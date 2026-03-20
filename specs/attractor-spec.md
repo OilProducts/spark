@@ -328,9 +328,28 @@ PARSE -> TRANSFORM -> VALIDATE -> INITIALIZE -> EXECUTE -> FINALIZE
 1. **Parse:** Read the `.dot` source and produce an in-memory Graph model (nodes, edges, attributes).
 2. **Transform:** Apply parse-time transforms (stylesheet, variable expansion, and custom AST transforms).
 3. **Validate:** Run lint rules (Section 7). Reject invalid graphs. Warn on suspicious patterns.
-4. **Initialize:** Create the run directory, initial context, and checkpoint. Mirror graph attributes into the context.
+4. **Initialize:** Create the run directory, initial context, and checkpoint. Mirror graph attributes into the context, then merge any validated host-supplied launch context.
 5. **Execute:** Traverse the graph from the start node, executing handlers and selecting edges.
 6. **Finalize:** Write the final checkpoint, emit completion events, and clean up resources (close sessions, release files).
+
+### 3.1.1 Host Launch Context
+
+An implementation may provide optional host-supplied launch context when starting a run:
+
+```
+launch_context : Map<String, Any> -- optional semantic state injected before the first node runs
+```
+
+Rules:
+
+- `launch_context` is optional. Missing `launch_context` is equivalent to an empty map.
+- Every key in `launch_context` must be in the `context.*` namespace.
+- Values must be serializable so they can be checkpointed and inspected later.
+- Invalid keys are a run-start validation error.
+- `launch_context` cannot populate `graph.*`, `internal.*`, or any other reserved namespace.
+- `launch_context` is merged during `INITIALIZE`, after graph attributes are mirrored into `graph.*` and before the initial checkpoint is written.
+
+This mechanism is for first-class run state, not prompt templating. The built-in prompt variable expansion rules remain unchanged (see Section 4.5 and Section 9.2).
 
 ### 3.2 Core Execution Loop
 
@@ -340,6 +359,7 @@ The following pseudocode defines the execution engine's traversal algorithm. Thi
 FUNCTION run(graph, config):
     context = new Context()
     mirror_graph_attributes(graph, context)
+    apply_launch_context(config.launch_context, context)
     checkpoint = new Checkpoint()
     completed_nodes = []
     node_outcomes = {}
@@ -704,7 +724,7 @@ CodergenHandler:
         RETURN outcome
 ```
 
-**Variable expansion:** The only built-in template variable is `$goal`, which resolves to the graph-level `goal` attribute. Variable expansion is simple string replacement, not a templating engine.
+**Variable expansion:** The only built-in template variable is `$goal`, which resolves to the graph-level `goal` attribute. Variable expansion is simple string replacement, not a templating engine. Host-supplied `launch_context` does not create additional built-in prompt variables.
 
 **Status file:** The handler writes `status.json` in the stage directory with the Outcome fields serialized as JSON. This file serves as an audit trail and enables the status-file contract: external tools or agents can write `status.json` to communicate outcomes back to the engine.
 
@@ -1077,7 +1097,7 @@ Context:
 
 | Prefix        | Purpose                                        |
 |---------------|------------------------------------------------|
-| `context.*`   | Semantic state shared between nodes            |
+| `context.*`   | Semantic state shared between nodes. May be seeded by the host at launch and extended during execution via `context_updates`. |
 | `graph.*`     | Graph attributes mirrored at initialization    |
 | `internal.*`  | Engine bookkeeping (retry counters, timing)    |
 | `parallel.*`  | Parallel handler state (results, counts)       |
