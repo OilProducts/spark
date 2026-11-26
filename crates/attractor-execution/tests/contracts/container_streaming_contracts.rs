@@ -189,10 +189,7 @@ fn fixture(
         run_paths: Some(paths),
         run_workdir: temp.path().into(),
         run_id: run_id.into(),
-        fallback_model: None,
-        fallback_provider: None,
-        fallback_profile: None,
-        fallback_reasoning_effort: None,
+        agent_settings: [("task".to_string(), Default::default())].into(),
     };
     (temp, executor, request, delivered, notifications)
 }
@@ -479,7 +476,7 @@ fn worker_protocol_preserves_repeated_visit_and_retry_execution_identity() {
             logs_root: Some(paths.logs_dir()),
             working_dir: temp.path().into(),
             backend_name: None,
-            model: None,
+            agent_settings: [("task".to_string(), Default::default())].into(),
             config_dir: None,
             run_root: Some(RunRootMetadata {
                 runs_root: paths.runs_root.clone(),
@@ -772,7 +769,7 @@ fn worker_clarification(
         logs_root: Some(paths.logs_dir()),
         working_dir: temp.path().into(),
         backend_name: None,
-        model: None,
+        agent_settings: [("task".to_string(), Default::default())].into(),
         config_dir: None,
         run_root: Some(RunRootMetadata {
             runs_root: paths.runs_root.clone(),

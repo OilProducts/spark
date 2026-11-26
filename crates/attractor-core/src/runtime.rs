@@ -114,6 +114,47 @@ pub struct RunExecutionLock {
     pub queue_position: Option<u64>,
 }
 
+/// The harness, model and controls one agent node executes with, resolved
+/// once when its run launches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSettings {
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_budget_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_summary: Option<String>,
+    /// An ACP harness's session controls, config ID to value ID.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub session_config: std::collections::BTreeMap<String, String>,
+}
+
+/// What a node runs with when nothing selects anything: Codex, no model.
+impl Default for AgentSettings {
+    fn default() -> Self {
+        Self {
+            provider: "codex".to_string(),
+            llm_profile: None,
+            model: None,
+            reasoning_effort: None,
+            thinking: None,
+            thinking_budget_tokens: None,
+            reasoning_mode: None,
+            reasoning_summary: None,
+            session_config: Default::default(),
+        }
+    }
+}
+
 /// Status of a listed run whose stored state can't be read. It is never written
 /// to disk; `last_error` on that listed record says what failed.
 pub const RUN_STATUS_UNREADABLE: &str = "unreadable";
@@ -152,6 +193,16 @@ pub struct RunRecord {
     pub reasoning_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_summary: Option<String>,
+    /// What each agent node executes with, resolved at launch.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub agent_settings: std::collections::BTreeMap<String, AgentSettings>,
+    /// Each overridden agent node's launch-time override and each role-bearing
+    /// node's role settings: the layers outside the flow snapshot that a
+    /// continuation of this run resolves from again.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub node_overrides: std::collections::BTreeMap<String, crate::ExecutionConfig>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub role_settings: std::collections::BTreeMap<String, crate::ExecutionConfig>,
 
     #[serde(default)]
     pub started_at: String,

@@ -78,10 +78,8 @@ pub use request::{
     Warning,
 };
 pub use resolution::{
-    is_display_model_placeholder, resolve_effective_llm_model, resolve_effective_llm_profile,
-    resolve_effective_llm_provider, resolve_effective_reasoning_effort,
-    resolve_high_level_provider_and_model, ActiveLlmProfile, HighLevelLlmResolutionInputs,
-    LlmResolutionInputs, ModelCapabilities, ResolvedLlmModel, DISPLAY_MODEL_PLACEHOLDER,
+    is_display_model_placeholder, resolve_high_level_provider_and_model, ActiveLlmProfile,
+    HighLevelLlmResolutionInputs, ModelCapabilities, ResolvedLlmModel, DISPLAY_MODEL_PLACEHOLDER,
     RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROFILE_KEY, RUNTIME_LAUNCH_PROVIDER_KEY,
     RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
 };

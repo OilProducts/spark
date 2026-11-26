@@ -391,9 +391,9 @@ fn autostart_child_pipeline(
         org: context_path(context, "internal.org_root"),
         bundled: bundled_root,
     };
-    let (child_flow, child_flow_files) =
+    let (child_flow, child_roles, child_flow_files) =
         match attractor_dsl::load_flow(&roots, &child_flow_name_ref) {
-            Ok(loaded) => (loaded.flow, loaded.manifest),
+            Ok(loaded) => (loaded.flow, loaded.roles, loaded.manifest),
             Err(error) if error.status_code() == 404 => {
                 return Ok(Some(fail_outcome(format!(
                     "Child flow not found: {child_flow_name_ref}"
@@ -450,6 +450,7 @@ fn autostart_child_pipeline(
     let request = ChildRunRequest {
         child_run_id: child_run_id.clone(),
         child_flow: child_flow.clone(),
+        child_roles,
         child_flow_name: child_flow_name.clone(),
         child_flow_ref: child_flow_name_ref.clone(),
         child_workdir: child_workdir_path.clone(),
@@ -918,22 +919,16 @@ fn launch_default_child_run(
     record.root_run_id = Some(request.root_run_id.clone());
     record.child_invocation_index = Some(child_invocation_index);
     record.started_at = crate::events::utc_timestamp();
-    record.model = context_string(&child_context, "_attractor.runtime.launch_model");
-    let provider = non_empty(context_string(
-        &child_context,
-        "_attractor.runtime.launch_provider",
-    ))
-    .unwrap_or_else(|| "codex".to_string());
-    record.provider = provider.clone();
-    record.llm_provider = provider;
-    record.llm_profile = non_empty(context_string(
-        &child_context,
-        "_attractor.runtime.launch_profile",
-    ));
-    record.reasoning_effort = non_empty(context_string(
-        &child_context,
-        "_attractor.runtime.launch_reasoning_effort",
-    ));
+    // A child launch resolves its own nodes under the parent's launch request
+    // and captured settings, which its context carries.
+    crate::agent_settings::launch_record(
+        &mut record,
+        &request.child_flow,
+        BTreeMap::new(),
+        request.child_roles.clone(),
+        &mut child_context,
+    )
+    .map_err(|error| format!("Child flow cannot launch: {error}"))?;
     if let Ok(Some(parent)) = store.read_run_record(parent_paths) {
         record.execution_mode = parent.execution_mode;
         record.execution_profile_id = parent.execution_profile_id;

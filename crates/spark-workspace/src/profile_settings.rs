@@ -265,32 +265,43 @@ pub fn validate_profile_candidate(
             WorkspaceError::Validation("Cannot enumerate flows to check profile references.".into())
         })?;
         for name in names {
-            let mut flow = roots
+            let invalid_flow = || {
+                WorkspaceError::Validation(format!(
+                    "Invalid flow {name}{scope}; repair it before deleting profiles."
+                ))
+            };
+            let (mut flow, roles) = roots
                 .read_named_flow_source(&name)
                 .and_then(|source| attractor_dsl::resolve_flow_roles(&source.flow, roots))
                 .map_err(|error| {
-                    WorkspaceError::Validation(if error.status_code() == 422 {
-                        format!("Invalid flow {name}{scope}; repair it before deleting profiles.")
+                    if error.status_code() == 422 {
+                        invalid_flow()
                     } else {
-                        format!("Cannot read flow {name}{scope} to check profile references.")
-                    })
+                        WorkspaceError::Validation(format!(
+                            "Cannot read flow {name}{scope} to check profile references."
+                        ))
+                    }
                 })?;
             if !execution {
-                for node in flow.nodes.values_mut() {
+                let defaults = attractor_core::ExecutionConfig {
+                    llm_provider: flow.defaults.llm_provider.clone(),
+                    llm_profile: flow.defaults.llm_profile.clone(),
+                    llm_model: flow.defaults.llm_model.clone(),
+                    ..Default::default()
+                };
+                for (id, node) in flow.nodes.iter_mut() {
                     let selection = node.execution.get_or_insert_with(Default::default);
-                    let inputs = unified_llm_adapter::LlmResolutionInputs {
-                        node_model: selection.llm_model.clone(),
-                        node_profile: selection.llm_profile.clone(),
-                        fallback_model: flow.defaults.llm_model.clone(),
-                        fallback_profile: flow.defaults.llm_profile.clone(),
-                        ..Default::default()
-                    };
-                    // Resolve authored inheritance only; runtime captures are not references.
-                    let context = Default::default();
-                    selection.llm_profile =
-                        unified_llm_adapter::resolve_effective_llm_profile(&inputs, &context);
-                    selection.llm_model =
-                        unified_llm_adapter::resolve_effective_llm_model(&inputs, &context);
+                    let none = Default::default();
+                    let layers = [&*selection, roles.get(id).unwrap_or(&none), &defaults];
+                    // Resolve authored inheritance only; runtime captures are not
+                    // references. The profile's provider does not matter here.
+                    let resolved =
+                        attractor_runtime::agent_settings::resolve_agent_settings(&layers, |_| {
+                            Some(String::new())
+                        })
+                        .map_err(|_| invalid_flow())?;
+                    selection.llm_profile = resolved.llm_profile;
+                    selection.llm_model = resolved.model;
                 }
             }
             inspect(json!(flow), format!("flow {name}{scope}"));

@@ -3,6 +3,7 @@
 //! Durable Attractor runtime storage for run records, events, journals,
 //! checkpoints, manifests, artifacts, and result files.
 
+pub mod agent_settings;
 pub mod artifacts;
 pub mod checkpoints;
 pub mod clarification;

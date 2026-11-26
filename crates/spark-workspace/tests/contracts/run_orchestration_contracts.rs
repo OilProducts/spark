@@ -126,7 +126,7 @@ fn direct_launch_by_conversation_handle_creates_flow_launch_and_starts_run() {
 }
 
 #[test]
-fn direct_launch_carries_node_overrides_into_the_launch_artifact_and_snapshot() {
+fn direct_launch_carries_node_overrides_into_the_launch_artifact_and_run() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let project_path = temp.path().join("project");
@@ -167,16 +167,13 @@ fn direct_launch_carries_node_overrides_into_the_launch_artifact_and_snapshot() 
         .find_run_root(response["run_id"].as_str().expect("run id"))
         .expect("find run")
         .expect("run");
-    let execution = store
-        .read_graph_source(&paths)
-        .expect("read snapshot")
-        .expect("snapshot")
-        .nodes["task"]
-        .execution
-        .clone()
-        .expect("execution");
-    assert_eq!(execution.llm_model.as_deref(), Some("M1"));
-    assert_eq!(execution.reasoning_effort.as_deref(), Some("high"));
+    let record = store
+        .read_run_record(&paths)
+        .expect("read record")
+        .expect("record");
+    let task = &record.agent_settings["task"];
+    assert_eq!(task.model.as_deref(), Some("M1"));
+    assert_eq!(task.reasoning_effort.as_deref(), Some("high"));
 
     let error = launch(json!({"start": {"llm_model": "M1"}}))
         .expect_err("start is not an agent_task")

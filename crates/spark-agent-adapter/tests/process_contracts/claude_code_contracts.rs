@@ -2083,10 +2083,7 @@ fn envelope_node_request(
         .unwrap()
         .to_runtime_dot_graph();
     let node = graph.nodes.get_mut("review").unwrap();
-    let mut attrs = vec![
-        ("llm_provider", "claude-code"),
-        ("spark.writes_context", r#"["context.review.notes"]"#),
-    ];
+    let mut attrs = vec![("spark.writes_context", r#"["context.review.notes"]"#)];
     attrs.extend(response_contract.map(|value| ("codergen.response_contract", value)));
     for (key, value) in attrs {
         node.attrs.insert(
@@ -2105,10 +2102,10 @@ fn envelope_node_request(
         graph,
         context: Default::default(),
         logs_root: None,
-        fallback_model: None,
-        fallback_provider: None,
-        fallback_profile: None,
-        fallback_reasoning_effort: None,
+        settings: attractor_core::AgentSettings {
+            provider: "claude-code".to_string(),
+            ..Default::default()
+        },
         project_path: Some(project_path.to_path_buf()),
         metadata: BTreeMap::new(),
         session: None,

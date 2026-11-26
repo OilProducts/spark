@@ -488,7 +488,6 @@ fn worker_run_node_process_accepts_json_line_request() {
         "logs_root": null,
         "working_dir": ".",
         "backend_name": null,
-        "model": null,
         "config_dir": null
     });
     let mut child = Command::new(binary)
@@ -563,7 +562,7 @@ fn worker_run_node_process_routes_llm_nodes_to_rust_adapter_boundary() {
         "logs_root": null,
         "working_dir": ".",
         "backend_name": null,
-        "model": null,
+        "agent_settings": {"task": {"provider": "openai", "model": "gpt-boundary"}},
         "config_dir": null
     });
     let listener = TcpListener::bind("127.0.0.1:0").expect("unused local listener");
@@ -697,7 +696,7 @@ fn assert_worker_stops_stalled_agent(provider: &str, cancel: bool) {
         "logs_root": paths.logs_dir(),
         "working_dir": temp.path(),
         "backend_name": null,
-        "model": null,
+        "agent_settings": {"task": {"provider": provider, "model": "test-model"}},
         "config_dir": null,
         "run_root": {"runs_root": paths.runs_root, "project_id": paths.project_id, "root": paths.root}
     });
@@ -1006,7 +1005,7 @@ fn worker_agent_environment(
         "logs_root": null,
         "working_dir": temp.path(),
         "backend_name": null,
-        "model": null,
+        "agent_settings": {"task": {"provider": provider, "model": "test-model"}},
         "config_dir": null
     });
     let mut command = Command::new(env!("CARGO_BIN_EXE_spark-server"));

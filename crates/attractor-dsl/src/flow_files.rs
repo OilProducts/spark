@@ -3,7 +3,7 @@
 //! A flow is a directory holding `flow.md` (`type: Flow`, body = goal) and one
 //! `<node_id>.md` per node (`type: <node kind>`, frontmatter = config and the
 //! node's outgoing `routes`, body = prompt or command). Roles live in
-//! `roles/<name>.md` (`type: Role`, body = persona) and are merged into
+//! `roles/<name>.md` (`type: Role`, body = persona) and are resolved for
 //! `agent_task` nodes only by [`resolve_flow_roles`].
 
 use std::collections::BTreeMap;
@@ -366,12 +366,13 @@ fn write_file_atomic(dir: &Path, name: &str, text: &str) -> Result<(), FlowSourc
     fs::rename(&temp, &path).map_err(|error| write_error(&path, error))
 }
 
-/// A flow loaded for a run: the resolved form runs execute, and the manifest
-/// of every file it used.
+/// A flow loaded for a run: the resolved form runs execute, each role-bearing
+/// node's role settings, and the manifest of every file it used.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoadedFlow {
     pub name: String,
     pub flow: FlowDefinition,
+    pub roles: BTreeMap<String, ExecutionConfig>,
     pub manifest: FlowManifest,
 }
 
@@ -394,7 +395,7 @@ pub fn load_flow(roots: &FlowRoots, flow_name: &str) -> Result<LoadedFlow, FlowS
             )
         })
         .collect::<BTreeMap<_, _>>();
-    let flow = resolve_flow_roles_with(&authored, |name| {
+    let (flow, roles) = resolve_flow_roles_with(&authored, |name| {
         roots.role_text(name).map(|(key, text)| {
             files.insert(key, spark_common::project::sha256_hex(text.as_bytes()));
             text
@@ -404,6 +405,7 @@ pub fn load_flow(roots: &FlowRoots, flow_name: &str) -> Result<LoadedFlow, FlowS
     Ok(LoadedFlow {
         name: resolved.name,
         flow,
+        roles,
         manifest: FlowManifest {
             sessions: authored.sessions(),
             files,
@@ -413,12 +415,13 @@ pub fn load_flow(roots: &FlowRoots, flow_name: &str) -> Result<LoadedFlow, FlowS
 }
 
 /// Resolves roles into the executable form: each role's persona is
-/// prepended to the node prompt (followed by a blank line) and its
-/// `execution` is merged under the node's own, field by field.
+/// prepended to the node prompt (followed by a blank line). Its `execution`
+/// stays a layer of its own, returned by node ID, which a launch resolves
+/// under the node's settings.
 pub fn resolve_flow_roles(
     flow: &FlowDefinition,
     roots: &FlowRoots,
-) -> Result<FlowDefinition, FlowSourceError> {
+) -> Result<(FlowDefinition, BTreeMap<String, ExecutionConfig>), FlowSourceError> {
     resolve_flow_roles_with(flow, |name| roots.role_text(name).map(|(_, text)| text))
 }
 
@@ -426,8 +429,9 @@ pub fn resolve_flow_roles(
 pub(crate) fn resolve_flow_roles_with(
     flow: &FlowDefinition,
     mut role_text: impl FnMut(&str) -> Result<String, String>,
-) -> Result<FlowDefinition, FlowSourceError> {
+) -> Result<(FlowDefinition, BTreeMap<String, ExecutionConfig>), FlowSourceError> {
     let mut resolved = flow.clone();
+    let mut roles = BTreeMap::new();
     let mut errors = Vec::new();
     for (node_id, node) in resolved.nodes.iter_mut() {
         let Some(role) = node.role.take() else {
@@ -468,17 +472,26 @@ pub(crate) fn resolve_flow_roles_with(
         if let Some(NodeConfig::AgentTask { prompt }) = node.config.as_mut() {
             *prompt = format!("{persona}\n\n{prompt}");
         }
-        node.execution = merge_execution(node.execution.take(), execution);
-    }
-    // Role settings merged into a node must pass the same checks as node settings.
-    if errors.is_empty() {
-        let authored = flow.diagnostics();
-        errors.extend(
-            resolved
-                .diagnostics()
-                .into_iter()
-                .filter(|diagnostic| !authored.contains(diagnostic)),
-        );
+        let Some(execution) = execution else {
+            continue;
+        };
+        // A role's settings pass the same checks as a node's.
+        if let Err(message) = spark_common::settings::validate_reasoning_control_fields(
+            execution.thinking.as_deref(),
+            execution.thinking_budget_tokens,
+            execution.reasoning_mode.as_deref(),
+            execution.reasoning_summary.as_deref(),
+        ) {
+            errors.push(FlowDiagnostic {
+                rule_id: "reasoning_controls".to_string(),
+                message: format!("node '{node_id}': role '{role}': {message}"),
+                node_id: Some(node_id.clone()),
+                edge: None,
+                decision: None,
+                node_label: None,
+            });
+        }
+        roles.insert(node_id.clone(), execution);
     }
     if !errors.is_empty() {
         return Err(FlowDefinitionError {
@@ -492,7 +505,7 @@ pub(crate) fn resolve_flow_roles_with(
         }
         .into());
     }
-    Ok(resolved.normalize())
+    Ok((resolved.normalize(), roles))
 }
 
 /// Parses a role file.
@@ -517,39 +530,6 @@ pub fn parse_role(name: &str, text: &str) -> Result<Role, String> {
         isolated: role.isolated,
         standing: role.standing,
         budget: role.budget.unwrap_or_default(),
-    })
-}
-
-/// Merges two execution configs field by field; `node` wins where both set a field.
-pub fn merge_execution(
-    node: Option<ExecutionConfig>,
-    role: Option<ExecutionConfig>,
-) -> Option<ExecutionConfig> {
-    let (node, role) = match (node, role) {
-        (node, None) => return node,
-        (None, role) => return role,
-        (Some(node), Some(role)) => (node, role),
-    };
-    // Controls belong to a harness: a node that picks another selection drops the role's.
-    let switched = node.llm_profile.is_some()
-        || node
-            .llm_provider
-            .as_ref()
-            .is_some_and(|provider| Some(provider) != role.llm_provider.as_ref());
-    Some(ExecutionConfig {
-        session_config: if node.session_config.is_empty() && !switched {
-            role.session_config
-        } else {
-            node.session_config
-        },
-        llm_provider: node.llm_provider.or(role.llm_provider),
-        llm_profile: node.llm_profile.or(role.llm_profile),
-        llm_model: node.llm_model.or(role.llm_model),
-        reasoning_effort: node.reasoning_effort.or(role.reasoning_effort),
-        thinking: node.thinking.or(role.thinking),
-        thinking_budget_tokens: node.thinking_budget_tokens.or(role.thinking_budget_tokens),
-        reasoning_mode: node.reasoning_mode.or(role.reasoning_mode),
-        reasoning_summary: node.reasoning_summary.or(role.reasoning_summary),
     })
 }
 
