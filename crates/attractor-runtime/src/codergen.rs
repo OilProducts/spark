@@ -5,7 +5,7 @@ use attractor_core::{ContextMap, DotGraph, Outcome};
 use serde_json::Value;
 use spark_agent_adapter::{
     CodergenBackend, CodergenError, CodergenExecution, CodergenHandler, CodergenRequest,
-    CodergenSession,
+    CodergenSession, OwnerClarification,
 };
 
 pub struct RuntimeCodergen {
@@ -19,6 +19,7 @@ pub struct RuntimeCodergen {
     project_path: Option<PathBuf>,
     metadata: BTreeMap<String, Value>,
     session: Option<CodergenSession>,
+    owner_clarifications: Vec<OwnerClarification>,
 }
 
 impl RuntimeCodergen {
@@ -34,6 +35,7 @@ impl RuntimeCodergen {
             project_path: None,
             metadata: BTreeMap::new(),
             session: None,
+            owner_clarifications: Vec::new(),
         }
     }
 
@@ -53,6 +55,7 @@ impl RuntimeCodergen {
             project_path: None,
             metadata: BTreeMap::new(),
             session: None,
+            owner_clarifications: Vec::new(),
         }
     }
 
@@ -72,6 +75,7 @@ impl RuntimeCodergen {
             project_path: None,
             metadata: BTreeMap::new(),
             session: None,
+            owner_clarifications: Vec::new(),
         }
     }
 
@@ -102,6 +106,12 @@ impl RuntimeCodergen {
     /// The named session the node continues.
     pub fn with_session(mut self, session: Option<CodergenSession>) -> Self {
         self.session = session;
+        self
+    }
+
+    /// The run owner's answered clarifications every prompt carries.
+    pub fn with_owner_clarifications(mut self, clarifications: Vec<OwnerClarification>) -> Self {
+        self.owner_clarifications = clarifications;
         self
     }
 
@@ -137,6 +147,7 @@ impl RuntimeCodergen {
                 project_path: self.project_path.clone(),
                 metadata: self.metadata.clone(),
                 session: self.session.clone(),
+                owner_clarifications: self.owner_clarifications.clone(),
             },
             event_sink,
         )

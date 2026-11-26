@@ -3253,6 +3253,7 @@ fn chat_and_workflow_preserve_unlisted_effort_through_compatible_provider_dispat
                     project_path: None,
                     metadata: BTreeMap::new(),
                     session: None,
+                    owner_clarifications: Vec::new(),
                 })
                 .unwrap();
         }

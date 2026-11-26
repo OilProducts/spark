@@ -121,6 +121,68 @@ pub fn reply_summary(schema: &Value, reply: &FormReply) -> String {
     }
 }
 
+/// What an accepted reply's fields mean, read from the schema: each answered
+/// field's label, optional description, and the titles (plus optional
+/// descriptions) of the choices it selected, keyed by the stored values, which
+/// may be opaque IDs. Forms hold no secret fields (`check_schema`), so no value
+/// here needs withholding.
+pub fn reply_labels(schema: &Value, reply: &FormReply) -> Map<String, Value> {
+    let FormReply::Accept { content } = reply else {
+        return Map::new();
+    };
+    let non_empty = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    let properties = schema["properties"].as_object();
+    content
+        .iter()
+        .filter_map(|(name, value)| {
+            let property = properties?.get(name)?;
+            let options = property
+                .get("oneOf")
+                .or_else(|| property["items"].get("anyOf"));
+            let selected = match value {
+                Value::Array(items) => items.iter().collect(),
+                value => vec![value],
+            };
+            let choices = options
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|option| selected.contains(&&option["const"]))
+                .filter_map(|option| {
+                    let key = option["const"].as_str()?.to_string();
+                    let rendered = match non_empty(option.get("description")) {
+                        Some(description) => {
+                            let mut choice = Map::new();
+                            if !option["title"].is_null() {
+                                choice.insert("title".into(), option["title"].clone());
+                            }
+                            choice.insert("description".into(), Value::String(description));
+                            Value::Object(choice)
+                        }
+                        None => option["title"].clone(),
+                    };
+                    Some((key, rendered))
+                })
+                .collect::<Map<_, _>>();
+            let mut entry =
+                Map::from_iter([("label".to_string(), Value::String(label(name, property)))]);
+            if let Some(description) = non_empty(property.get("description")) {
+                entry.insert("description".into(), Value::String(description));
+            }
+            if !choices.is_empty() {
+                entry.insert("choices".into(), Value::Object(choices));
+            }
+            Some((name.clone(), Value::Object(entry)))
+        })
+        .collect()
+}
+
 fn properties(schema: &Value) -> Result<&Map<String, Value>, String> {
     static EMPTY: std::sync::OnceLock<Map<String, Value>> = std::sync::OnceLock::new();
     match schema.get("properties") {
