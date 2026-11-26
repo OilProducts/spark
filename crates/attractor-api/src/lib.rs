@@ -2286,6 +2286,16 @@ impl AttractorApiService {
     ) -> RuntimeRouteResponse {
         self.with_pipeline_artifact(pipeline_id, artifact_path, |file| {
             let content_type = artifact_media_type(&file.absolute_path);
+            // HTML and SVG run script when a browser opens them as documents
+            // on Spark's origin, so they are only ever served as downloads.
+            if content_type.starts_with("text/html") || content_type.starts_with("image/svg+xml") {
+                return artifact_attachment(file);
+            }
+            // ponytail: previews are text only, so a binary image such as a PNG
+            // answers 415 here. The run's owner chose to leave passive images
+            // as they were rather than add inline image serving, which the
+            // Runs UI does not use (it previews via fetch().text()). Add an
+            // image/* bytes path when an inline image viewer needs one.
             match String::from_utf8(file.content) {
                 Ok(body) => RuntimeRouteResponse::file(200, content_type, body),
                 Err(_) => RuntimeRouteResponse::json(
@@ -2303,22 +2313,7 @@ impl AttractorApiService {
         pipeline_id: &str,
         artifact_path: &str,
     ) -> RuntimeRouteResponse {
-        self.with_pipeline_artifact(pipeline_id, artifact_path, |file| {
-            // Named by the file storage resolved, not the path as spelled.
-            let name = attachment_file_name(
-                &file
-                    .absolute_path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy(),
-            );
-            RuntimeRouteResponse {
-                status_code: 200,
-                content_type: artifact_media_type(&file.absolute_path),
-                body: Value::Null,
-                download: Some((format!("attachment; filename=\"{name}\""), file.content)),
-            }
-        })
+        self.with_pipeline_artifact(pipeline_id, artifact_path, artifact_attachment)
     }
 
     pub fn get_pipeline_journal(
@@ -4331,6 +4326,24 @@ fn is_terminal_status(status: &str) -> bool {
         status,
         "completed" | "failed" | "validation_error" | "paused" | "canceled"
     )
+}
+
+/// The artifact's exact bytes as an attachment, named after the file storage
+/// resolved rather than the path as spelled.
+fn artifact_attachment(file: attractor_runtime::RunArtifactFile) -> RuntimeRouteResponse {
+    let name = attachment_file_name(
+        &file
+            .absolute_path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy(),
+    );
+    RuntimeRouteResponse {
+        status_code: 200,
+        content_type: artifact_media_type(&file.absolute_path),
+        body: Value::Null,
+        download: Some((format!("attachment; filename=\"{name}\""), file.content)),
+    }
 }
 
 /// `name` with only characters safe inside a quoted `Content-Disposition`
