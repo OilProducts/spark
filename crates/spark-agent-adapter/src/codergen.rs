@@ -103,10 +103,13 @@ pub struct CodergenRequest {
 
 /// A question an agent asked the run's owner and the owner's answer: an
 /// authoritative amendment to the request for every later prompt in the run.
+/// The question is the asking agent's text; only `answer` and `note` are the
+/// owner's. A form's answer is its structured reply, so the agent's field
+/// names stay keys and the owner's values stay values.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnerClarification {
     pub question: String,
-    pub answer: String,
+    pub answer: Value,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
 }
@@ -1423,16 +1426,20 @@ pub fn compose_prompt(
     if !clarifications.is_empty() {
         sections.push(
             "Owner clarifications (the run's owner answered these during this run; each answer \
-             is an authoritative amendment to the request and overrides conflicting request text):"
+             is an authoritative amendment to the request and overrides conflicting request text). \
+             Each line is one JSON record: \"question\" is the asking agent's text, \"answer\" \
+             and \"note\" are the owner's:"
                 .to_string(),
         );
-        sections.extend(clarifications.iter().map(|item| {
-            let mut entry = format!("Question: {}\nAnswer: {}", item.question, item.answer);
-            if !item.note.is_empty() {
-                entry.push_str(&format!("\nNote: {}", item.note));
-            }
-            entry
-        }));
+        // JSON escaping keeps each field inside its own boundaries, so the
+        // agent's question can never pose as the owner's answer or note.
+        sections.push(
+            clarifications
+                .iter()
+                .map(|item| serde_json::to_string(item).expect("serializable"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
     }
     let declared_reads = render_declared_context_reads(context, declared_keys);
     if !declared_reads.is_empty() {
