@@ -833,7 +833,6 @@ impl FlowDefinition {
             diagnostics.extend(self.node_route_diagnostics(node_id, node));
         }
         diagnostics.extend(self.exit_result_diagnostics());
-        diagnostics.extend(self.session_diagnostics());
         for (key, _) in self
             .extensions
             .iter()
@@ -1600,46 +1599,6 @@ impl FlowDefinition {
             }
         }
         sessions
-    }
-
-    /// Nodes sharing a session continue one provider session, so they may
-    /// not name different providers or models.
-    fn session_diagnostics(&self) -> Vec<FlowDiagnostic> {
-        let mut diagnostics = Vec::new();
-        for (session, node_ids) in self.sessions() {
-            let executions = node_ids
-                .iter()
-                .filter_map(|node_id| self.nodes[node_id].execution.as_ref())
-                .collect::<Vec<_>>();
-            for (field, values) in [
-                (
-                    "llm_provider",
-                    executions
-                        .iter()
-                        .filter_map(|e| e.llm_provider.as_deref())
-                        .collect::<BTreeSet<_>>(),
-                ),
-                (
-                    "llm_model",
-                    executions
-                        .iter()
-                        .filter_map(|e| e.llm_model.as_deref())
-                        .collect::<BTreeSet<_>>(),
-                ),
-            ] {
-                if values.len() > 1 {
-                    diagnostics.push(diagnostic(
-                        "session_conflict",
-                        format!(
-                            "nodes in session '{session}' ({}) set conflicting {field} values: {}",
-                            node_ids.join(", "),
-                            values.into_iter().collect::<Vec<_>>().join(", ")
-                        ),
-                    ));
-                }
-            }
-        }
-        diagnostics
     }
 }
 

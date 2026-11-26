@@ -200,7 +200,7 @@ models = ["launch-model"]
                 ),
                 (
                     unified_llm_adapter::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
-                    json!("Gemini"),
+                    json!("OpenAI-Compatible"),
                 ),
                 (
                     unified_llm_adapter::RUNTIME_LAUNCH_PROFILE_KEY.to_string(),
@@ -219,7 +219,7 @@ models = ["launch-model"]
 
     assert_eq!(response.status_code, 200);
     assert_eq!(response.body["model"], json!("launch-model"));
-    assert_eq!(response.body["llm_provider"], json!("gemini"));
+    assert_eq!(response.body["llm_provider"], json!("openai_compatible"));
     assert_eq!(response.body["llm_profile"], json!("launch-profile"));
     // A compatible endpoint's effort IDs are kept as given.
     assert_eq!(response.body["reasoning_effort"], json!("HIGH"));
@@ -230,7 +230,7 @@ models = ["launch-model"]
         .expect("run exists");
     let record = bundle.record.expect("record");
     assert_eq!(record.model, "launch-model");
-    assert_eq!(record.llm_provider, "gemini");
+    assert_eq!(record.llm_provider, "openai_compatible");
     assert_eq!(record.llm_profile.as_deref(), Some("launch-profile"));
     assert_eq!(record.reasoning_effort.as_deref(), Some("HIGH"));
     let checkpoint = bundle.checkpoint.expect("checkpoint");
@@ -240,7 +240,7 @@ models = ["launch-model"]
     );
     assert_eq!(
         checkpoint.context[unified_llm_adapter::RUNTIME_LAUNCH_PROVIDER_KEY],
-        json!("gemini")
+        json!("OpenAI-Compatible")
     );
     assert_eq!(
         checkpoint.context[unified_llm_adapter::RUNTIME_LAUNCH_REASONING_EFFORT_KEY],

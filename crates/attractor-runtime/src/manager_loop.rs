@@ -926,7 +926,7 @@ fn launch_default_child_run(
         &request.child_flow,
         BTreeMap::new(),
         request.child_roles.clone(),
-        &mut child_context,
+        &child_context,
     )
     .map_err(|error| format!("Child flow cannot launch: {error}"))?;
     if let Ok(Some(parent)) = store.read_run_record(parent_paths) {

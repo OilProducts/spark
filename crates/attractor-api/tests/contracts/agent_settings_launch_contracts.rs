@@ -190,6 +190,12 @@ fn nodes_run_with_settings_only_from_layers_of_their_harness() {
             "role_blank",
             json!({"role": "claude", "execution": {"llm_provider": "  "}}),
         ),
+        // Overridden below: a blank provider under a selector of another
+        // harness than the role's takes none of the role's settings.
+        (
+            "role_blank_over",
+            json!({"role": "claude", "execution": {"llm_provider": "\t"}}),
+        ),
         // Overridden below: provider-only over a model-only node.
         (
             "over_model",
@@ -218,6 +224,7 @@ fn nodes_run_with_settings_only_from_layers_of_their_harness() {
             llm_provider: Some("claude-code".into()),
             model: Some("launch-model".into()),
             node_overrides: serde_json::from_value(json!({
+                "role_blank_over": {"llm_provider": "codex"},
                 "over_model": {"llm_provider": "claude_code"},
                 "over_back": {"llm_provider": "claude-code"},
                 "acp": {"llm_provider": "acp:fake"},
@@ -243,6 +250,7 @@ fn nodes_run_with_settings_only_from_layers_of_their_harness() {
             sent("role_model", "claude-code", Some("role-model")),
             sent("role_switched", "codex", Some("workspace-model")),
             sent("role_blank", "claude-code", Some("claude-role")),
+            sent("role_blank_over", "codex", Some("workspace-model")),
             sent("over_model", "claude-code", Some("node-model")),
             sent("over_back", "claude-code", Some("claude-role")),
             sent("alias", "claude-code", Some("launch-model")),
@@ -250,32 +258,25 @@ fn nodes_run_with_settings_only_from_layers_of_their_harness() {
         ]
     );
 
-    // A continuation is a new launch: a request switching the harness takes
-    // none of the source launch's models for it.
+    // A continuation is a new launch whose request is a layer over the
+    // source's: a node switched away from the request's harness keeps the
+    // source request's model for its own, and one that follows it gets none.
     let continued = h.service.continue_pipeline_route(
         "run-harness",
         ContinuePipelineRequest {
-            start_node: "alias".into(),
+            start_node: "over_back".into(),
             flow_source_mode: "snapshot".into(),
             llm_provider: Some("codex".into()),
             ..Default::default()
         },
     );
     assert_eq!(continued.body["status"], "started", "{}", continued.body);
-    let run_id = continued.body["run_id"].as_str().unwrap().to_string();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while h.status(&run_id) != "completed" {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{}",
-            h.status(&run_id)
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    wait_completed(&h, continued.body["run_id"].as_str().unwrap());
     assert_eq!(
         h.backend.take(),
         vec![
-            sent("alias", "claude-code", None),
+            sent("over_back", "claude-code", Some("claude-role")),
+            sent("alias", "claude-code", Some("launch-model")),
             sent("acp", "acp:fake", None),
         ]
     );
@@ -384,4 +385,168 @@ fn session_members_must_resolve_the_settings_they_run_with() {
             sent("c", "codex", Some("shared-model")),
         ]
     );
+
+    // Aliases of one harness are one session's harness.
+    let body = h.start(
+        "run-aliases",
+        flow(
+            "session_aliases",
+            json!({}),
+            &[
+                (
+                    "b",
+                    json!({"runtime": {"session": "s"}, "execution": {"llm_provider": "claude_code"}}),
+                ),
+                (
+                    "c",
+                    json!({"runtime": {"session": "s"}, "execution": {"llm_provider": "claude-code"}}),
+                ),
+            ],
+        ),
+        PipelineStartRequest {
+            llm_provider: Some("claude-code".into()),
+            model: Some("shared-model".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(body["status"], "started", "{body}");
+    assert_eq!(h.status("run-aliases"), "completed");
+    assert_eq!(
+        h.backend.take(),
+        vec![
+            sent("b", "claude-code", Some("shared-model")),
+            sent("c", "claude-code", Some("shared-model")),
+        ]
+    );
+}
+
+/// A profile and a provider in one layer must name one harness, and aliases
+/// dispatch routes alike are one harness at launch.
+#[test]
+fn selectors_name_the_harness_dispatch_runs() {
+    let temp = tempfile::tempdir().unwrap();
+    let h = harness(
+        temp.path(),
+        "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n[llm_profiles.local]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"local-only\"]\ndefault_model = \"local-only\"\n",
+    );
+    let task = |execution: Value| {
+        flow(
+            "selectors",
+            json!({}),
+            &[("task", json!({"execution": execution}))],
+        )
+    };
+    assert_eq!(
+        h.start(
+            "run-mismatch",
+            task(json!({"llm_profile": "local", "llm_provider": "codex"})),
+            PipelineStartRequest::default(),
+        ),
+        json!({"status": "validation_error", "error": "node 'task': LLM profile 'local' runs on provider 'openai_compatible', not 'codex'; select the profile or a provider, not both"})
+    );
+    assert!(h.backend.take().is_empty());
+
+    let body = h.start(
+        "run-match",
+        task(json!({"llm_profile": "local", "llm_provider": "openai-compatible"})),
+        PipelineStartRequest::default(),
+    );
+    assert_eq!(body["status"], "started", "{body}");
+    assert_eq!(
+        h.backend.take(),
+        vec![sent("task", "openai_compatible", None)]
+    );
+
+    // `google` is Gemini, so a Gemini launch's model is its model.
+    let body = h.start(
+        "run-google",
+        task(json!({"llm_provider": "google"})),
+        PipelineStartRequest {
+            llm_provider: Some("gemini".into()),
+            model: Some("gemini-model".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(body["status"], "started", "{body}");
+    assert_eq!(
+        h.backend.take(),
+        vec![sent("task", "gemini", Some("gemini-model"))]
+    );
+}
+
+/// A child flow and a continuation into another installed flow launch with
+/// their own flow's defaults; the source's defaults are not a launch request.
+#[test]
+fn child_and_continued_flows_resolve_their_own_defaults() {
+    let temp = tempfile::tempdir().unwrap();
+    let h = harness(
+        temp.path(),
+        "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n",
+    );
+    let source_defaults = json!({"llm_provider": "claude-code", "llm_model": "source-model"});
+    let target_defaults = json!({"llm_model": "target-model"});
+    crate::install_flow(
+        &h.settings,
+        flow(
+            "defaults_child",
+            target_defaults.clone(),
+            &[("child_task", json!({}))],
+        ),
+    );
+    let mut parent = flow(
+        "defaults_parent",
+        source_defaults.clone(),
+        &[("task", json!({}))],
+    );
+    parent["nodes"]["task"]["routes"]["done"]["to"] = json!("child");
+    parent["nodes"]["child"] = json!({
+        "kind": "subflow",
+        "config": {"kind": "subflow", "flow_ref": "defaults-child", "results": {"completed": "done"}},
+        "routes": {"done": {"to": "done", "description": "The step is complete."}}
+    });
+    let body = h.start("run-parent", parent, PipelineStartRequest::default());
+    assert_eq!(body["status"], "started", "{body}");
+    assert_eq!(h.status("run-parent"), "completed");
+    assert_eq!(
+        h.backend.take(),
+        vec![
+            sent("task", "claude-code", Some("source-model")),
+            sent("child_task", "codex", Some("target-model")),
+        ]
+    );
+
+    let body = h.start(
+        "run-source",
+        flow("defaults_source", source_defaults, &[("task", json!({}))]),
+        PipelineStartRequest::default(),
+    );
+    assert_eq!(body["status"], "started", "{body}");
+    h.backend.take();
+    let target = crate::install_flow(
+        &h.settings,
+        flow("defaults_target", target_defaults, &[("task", json!({}))]),
+    );
+    let continued = h.service.continue_pipeline_route(
+        "run-source",
+        ContinuePipelineRequest {
+            start_node: "task".into(),
+            flow_source_mode: "flow_name".into(),
+            flow_name: Some(target),
+            ..Default::default()
+        },
+    );
+    assert_eq!(continued.body["status"], "started", "{}", continued.body);
+    wait_completed(&h, continued.body["run_id"].as_str().unwrap());
+    assert_eq!(
+        h.backend.take(),
+        vec![sent("task", "codex", Some("target-model"))]
+    );
+}
+
+fn wait_completed(h: &Harness, run_id: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.status(run_id) != "completed" {
+        assert!(std::time::Instant::now() < deadline, "{}", h.status(run_id));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
