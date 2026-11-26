@@ -381,9 +381,9 @@ runtime:
   thread, and native providers reload the saved history from
   `<run dir>/sessions/<scope>/<name>.json`. When a stored session cannot be
   resumed, the node starts a fresh one and records a `continuity_reset` event.
-- Nodes sharing a session may not set different `llm_provider` or `llm_model`
-  values, a launch fails unless they all resolve the same provider, profile
-  and model, and a node whose provider differs from the one its session
+- A launch fails unless every node sharing a session resolves the same
+  provider, profile and model (after aliases, roles, overrides and
+  inheritance), and a node whose provider differs from the one its session
   started with fails. Two nodes may not run in one session at once, so do not
   share a session across parallel branches.
 - `session` is only allowed on `agent_task` nodes. The former `fidelity` and

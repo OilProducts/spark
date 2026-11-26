@@ -604,6 +604,22 @@ where
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(&record.working_directory));
             let node_attrs = crate::flow_runtime::node_attrs_for_handler(&current_node, node);
+            let mut agent_settings = record.agent_settings.clone();
+            if flow.nodes.values().any(|node| {
+                matches!(
+                    node.config.as_ref(),
+                    Some(attractor_core::NodeConfig::Exit {
+                        result_summary: true,
+                        ..
+                    })
+                )
+            }) {
+                if let Some(settings) = record.run_settings.clone() {
+                    agent_settings
+                        .entry(RESULT_SUMMARY_NODE_ID.to_string())
+                        .or_insert(settings);
+                }
+            }
             let execution_request = NodeExecutionRequest {
                 node_id: current_node.clone(),
                 stage_index,
@@ -617,7 +633,7 @@ where
                 run_paths: Some(paths.clone()),
                 run_workdir,
                 run_id: run_id.clone(),
-                agent_settings: record.agent_settings.clone(),
+                agent_settings,
             };
 
             // A response is written before the checkpoint advances. On

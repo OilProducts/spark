@@ -798,3 +798,552 @@ fn launch_effort_is_normalized_for_every_harness_but_acp() {
         assert_eq!(efforts, vec![Some(expected.to_string())], "{run_id}");
     }
 }
+
+struct ScopedEnv(Vec<(String, Option<String>)>);
+
+impl ScopedEnv {
+    fn set(vars: &[(&str, &str)]) -> Self {
+        let saved = vars
+            .iter()
+            .map(|(k, v)| {
+                let prev = std::env::var(k).ok();
+                std::env::set_var(k, v);
+                ((*k).to_string(), prev)
+            })
+            .collect();
+        Self(saved)
+    }
+}
+
+impl Drop for ScopedEnv {
+    fn drop(&mut self) {
+        for (k, prev) in self.0.drain(..).rev() {
+            match prev {
+                Some(value) => std::env::set_var(k, value),
+                None => std::env::remove_var(k),
+            }
+        }
+    }
+}
+
+struct RecordingDocker(Arc<Mutex<Vec<attractor_execution::CommandSpec>>>);
+
+impl attractor_execution::ContainerCommandRunner for RecordingDocker {
+    fn command_exists(&self, _: &str) -> bool {
+        true
+    }
+
+    fn run(
+        &mut self,
+        spec: attractor_execution::CommandSpec,
+    ) -> std::io::Result<attractor_execution::CommandResult> {
+        let first = spec.args.first().map(String::as_str);
+        let is_run = first == Some("run");
+        let is_resolve_paths =
+            first == Some("exec") && spec.args.get(2).map(String::as_str) == Some("sh");
+        let is_exec = first == Some("exec");
+        self.0.lock().unwrap().push(spec);
+        let stdout = if is_run {
+            "container-cred-test\n".into()
+        } else if is_resolve_paths {
+            "/usr/bin/codex\0/usr/bin/claude\0/rt\0/seed\0/claude\0".into()
+        } else if is_exec {
+            serde_json::to_string(&json!({
+                "type": "result",
+                "outcome": {
+                    "status": "completed",
+                    "decision": "done",
+                    "context_updates": {},
+                    "failure_reason": "",
+                    "notes": "ok",
+                    "retryable": false,
+                    "raw_response_text": "## Result"
+                },
+                "context": {}
+            }))
+            .unwrap()
+                + "\n"
+        } else {
+            String::new()
+        };
+        Ok(attractor_execution::CommandResult {
+            exit_code: 0,
+            stdout,
+            stderr: String::new(),
+        })
+    }
+}
+
+/// Local-container startup forwards custom credentials for every profile or
+/// provider selected in the stored agent settings (workspace, role, node
+/// override, and opted-in result summary) and excludes unrelated custom ones.
+#[test]
+fn local_container_forwards_credentials_from_stored_agent_settings() {
+    let _env = ScopedEnv::set(&[
+        ("SPARK_TEST_CONTAINER_WS_KEY", "ws-secret"),
+        ("SPARK_TEST_CONTAINER_ROLE_KEY", "role-secret"),
+        ("SPARK_TEST_CONTAINER_OVERRIDE_KEY", "override-secret"),
+        ("SPARK_TEST_CONTAINER_UNUSED_PROF_KEY", "unused-prof-secret"),
+        ("SPARK_TEST_CONTAINER_UNRELATED_COMPAT_KEY", "compat-secret"),
+        (
+            "SPARK_TEST_CONTAINER_UNRELATED_ANTHROPIC_KEY",
+            "anthropic-secret",
+        ),
+    ]);
+    let temp = tempfile::tempdir().unwrap();
+    let settings = SparkSettings {
+        startup_sources: Default::default(),
+        connections: Default::default(),
+        providers: Default::default(),
+        agents: Default::default(),
+        project_root: temp.path().join("project"),
+        data_dir: temp.path().join("spark-home"),
+        config_dir: temp.path().join("spark-home/config"),
+        runtime_dir: temp.path().join("spark-home/runtime"),
+        runs_dir: None,
+        ui_dir: None,
+        project_roots: Vec::new(),
+    };
+    fs::create_dir_all(&settings.config_dir).unwrap();
+    fs::create_dir_all(&settings.project_root).unwrap();
+    fs::write(
+        settings.config_dir.join("spark.toml"),
+        r#"[execution_profiles.container]
+label = "Container"
+mode = "local_container"
+image = "spark-worker:test"
+
+[models]
+llm_profile = "ws_prof"
+
+[providers.openai_compatible]
+base_url = "http://localhost:4999/v1"
+api_key_env = "SPARK_TEST_CONTAINER_UNRELATED_COMPAT_KEY"
+
+[providers.anthropic]
+base_url = "http://localhost:4998/v1"
+api_key_env = "SPARK_TEST_CONTAINER_UNRELATED_ANTHROPIC_KEY"
+
+[llm_profiles.ws_prof]
+provider = "openai_compatible"
+base_url = "http://localhost:4001/v1"
+models = ["ws-model"]
+default_model = "ws-model"
+api_key_env = "SPARK_TEST_CONTAINER_WS_KEY"
+
+[llm_profiles.role_prof]
+provider = "openai_compatible"
+base_url = "http://localhost:4002/v1"
+models = ["role-model"]
+default_model = "role-model"
+api_key_env = "SPARK_TEST_CONTAINER_ROLE_KEY"
+
+[llm_profiles.override_prof]
+provider = "openai_compatible"
+base_url = "http://localhost:4003/v1"
+models = ["override-model"]
+default_model = "override-model"
+api_key_env = "SPARK_TEST_CONTAINER_OVERRIDE_KEY"
+
+[llm_profiles.unused_prof]
+provider = "openai_compatible"
+base_url = "http://localhost:4004/v1"
+models = ["unused-model"]
+default_model = "unused-model"
+api_key_env = "SPARK_TEST_CONTAINER_UNUSED_PROF_KEY"
+"#,
+    )
+    .unwrap();
+    let roles = settings.bundled_dir().join("roles");
+    fs::create_dir_all(&roles).unwrap();
+    fs::write(
+        roles.join("role-prof.md"),
+        "---\ntype: Role\nexecution:\n  llm_profile: role_prof\n---\n\nDo the step.\n",
+    )
+    .unwrap();
+
+    let commands = Arc::new(Mutex::new(Vec::new()));
+    let captured = commands.clone();
+    let service = AttractorApiService::new(settings.clone()).with_container_command_runner_factory(
+        Arc::new(move || Box::new(RecordingDocker(captured.clone()))),
+    );
+    let project = settings.project_root.to_string_lossy().into_owned();
+
+    let has_docker_env = |spec: &attractor_execution::CommandSpec, key: &str| {
+        spec.args
+            .windows(2)
+            .any(|pair| pair[0] == "-e" && pair[1] == key)
+    };
+
+    // Workspace profile + role profile + node override profile all forward;
+    // unused profile and unrelated provider credentials do not cross.
+    let multi = flow(
+        "container_creds",
+        json!({}),
+        &[
+            ("ws_node", json!({})),
+            ("role_node", json!({"role": "role-prof"})),
+            ("override_node", json!({})),
+        ],
+    );
+    let body = service
+        .start_pipeline(PipelineStartRequest {
+            wait: Some(true),
+            run_id: Some("run-container-creds".into()),
+            flow_name: Some(crate::install_flow(&settings, multi)),
+            working_directory: project.clone(),
+            execution_profile_id: Some("container".into()),
+            node_overrides: serde_json::from_value(json!({
+                "override_node": {"llm_profile": "override_prof"}
+            }))
+            .unwrap(),
+            ..Default::default()
+        })
+        .body;
+    assert_eq!(body["status"], "started", "{body}");
+    let run_cmd = commands
+        .lock()
+        .unwrap()
+        .drain(..)
+        .find(|spec| spec.args.first().map(String::as_str) == Some("run"))
+        .expect("docker run command");
+    for (key, value) in [
+        ("SPARK_TEST_CONTAINER_WS_KEY", "ws-secret"),
+        ("SPARK_TEST_CONTAINER_ROLE_KEY", "role-secret"),
+        ("SPARK_TEST_CONTAINER_OVERRIDE_KEY", "override-secret"),
+    ] {
+        assert!(
+            has_docker_env(&run_cmd, key),
+            "missing -e {key}: {:?}",
+            run_cmd.args
+        );
+        assert_eq!(run_cmd.env.get(key).map(String::as_str), Some(value));
+    }
+    for excluded in [
+        "SPARK_TEST_CONTAINER_UNUSED_PROF_KEY",
+        "SPARK_TEST_CONTAINER_UNRELATED_COMPAT_KEY",
+        "SPARK_TEST_CONTAINER_UNRELATED_ANTHROPIC_KEY",
+    ] {
+        assert!(
+            !has_docker_env(&run_cmd, excluded),
+            "unrelated -e {excluded} crossed boundary: {:?}",
+            run_cmd.args
+        );
+        assert!(!run_cmd.env.contains_key(excluded));
+    }
+
+    // When every agent node overrides away from the workspace profile (and the
+    // exit has no result summary), the workspace profile key is not forwarded.
+    let switched = flow(
+        "container_switched",
+        json!({}),
+        &[(
+            "codex_node",
+            json!({"execution": {"llm_provider": "codex"}}),
+        )],
+    );
+    let body = service
+        .start_pipeline(PipelineStartRequest {
+            wait: Some(true),
+            run_id: Some("run-container-switched".into()),
+            flow_name: Some(crate::install_flow(&settings, switched)),
+            working_directory: project.clone(),
+            execution_profile_id: Some("container".into()),
+            ..Default::default()
+        })
+        .body;
+    assert_eq!(body["status"], "started", "{body}");
+    let run_cmd = commands
+        .lock()
+        .unwrap()
+        .drain(..)
+        .find(|spec| spec.args.first().map(String::as_str) == Some("run"))
+        .expect("docker run command");
+    assert!(!has_docker_env(&run_cmd, "SPARK_TEST_CONTAINER_WS_KEY"));
+    assert!(!run_cmd.env.contains_key("SPARK_TEST_CONTAINER_WS_KEY"));
+
+    // With result_summary opted in on the exit, the run-wide workspace profile
+    // credential is forwarded even when the task node runs on Codex.
+    let mut summarized = flow(
+        "container_summarized",
+        json!({}),
+        &[(
+            "codex_node",
+            json!({"execution": {"llm_provider": "codex"}}),
+        )],
+    );
+    summarized["nodes"]["done"]["config"]["result_summary"] = json!(true);
+    let body = service
+        .start_pipeline(PipelineStartRequest {
+            wait: Some(true),
+            run_id: Some("run-container-summarized".into()),
+            flow_name: Some(crate::install_flow(&settings, summarized)),
+            working_directory: project,
+            execution_profile_id: Some("container".into()),
+            ..Default::default()
+        })
+        .body;
+    assert_eq!(body["status"], "started", "{body}");
+    let run_cmd = commands
+        .lock()
+        .unwrap()
+        .drain(..)
+        .find(|spec| spec.args.first().map(String::as_str) == Some("run"))
+        .expect("docker run command");
+    assert!(has_docker_env(&run_cmd, "SPARK_TEST_CONTAINER_WS_KEY"));
+    assert_eq!(
+        run_cmd
+            .env
+            .get("SPARK_TEST_CONTAINER_WS_KEY")
+            .map(String::as_str),
+        Some("ws-secret")
+    );
+    assert!(!has_docker_env(
+        &run_cmd,
+        "SPARK_TEST_CONTAINER_UNUSED_PROF_KEY"
+    ));
+}
+
+/// When a normalized provider alias (`google` -> `gemini`) is also a configured
+/// LLM profile ID, launch resolves it to that profile so inherited models,
+/// shared-session validation, and worker backend routing all agree.
+#[test]
+fn normalized_provider_alias_routes_to_profile_with_inherited_model() {
+    use std::collections::BTreeMap;
+    use std::io::{BufRead, Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let mut received = Vec::new();
+        for _ in 0..3 {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let (mut stream, _) = loop {
+                match listener.accept() {
+                    Ok(stream) => break stream,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("expected OpenAI-compatible profile request: {error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0usize;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let parsed: Value = serde_json::from_slice(&body).unwrap();
+            received.push(parsed);
+            let reply = json!({
+                "id": "chatcmpl-alias",
+                "object": "chat.completion",
+                "model": "inherited-model",
+                "choices": [{
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": "{\"decision\":\"done\",\"notes\":\"routed through gemini profile\"}"
+                    },
+                    "finish_reason": "stop"
+                }],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}
+            })
+            .to_string();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                reply.len(),
+                reply
+            )
+            .unwrap();
+        }
+        received
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let settings = SparkSettings {
+        startup_sources: Default::default(),
+        connections: Default::default(),
+        providers: Default::default(),
+        agents: Default::default(),
+        project_root: temp.path().join("project"),
+        data_dir: temp.path().join("spark-home"),
+        config_dir: temp.path().join("spark-home/config"),
+        runtime_dir: temp.path().join("spark-home/runtime"),
+        runs_dir: None,
+        ui_dir: None,
+        project_roots: Vec::new(),
+    };
+    fs::create_dir_all(&settings.config_dir).unwrap();
+    fs::create_dir_all(&settings.project_root).unwrap();
+    fs::write(
+        settings.config_dir.join("spark.toml"),
+        format!(
+            "[models]\nllm_profile = \"gemini\"\nmodel = \"inherited-model\"\n\
+             [llm_profiles.gemini]\nprovider = \"openai_compatible\"\n\
+             base_url = \"http://{address}/v1\"\n\
+             models = [\"profile-default\", \"inherited-model\"]\n\
+             default_model = \"profile-default\"\n"
+        ),
+    )
+    .unwrap();
+    let profiles = unified_llm_adapter::load_llm_profiles(&settings.config_dir).unwrap();
+    // Build the client with an empty env map so there is no direct Gemini
+    // adapter regardless of host environment variables.
+    let make_runner = {
+        let profiles = profiles.clone();
+        move || {
+            let client = unified_llm_adapter::Client::from_env_map_and_profile_definitions(
+                &BTreeMap::new(),
+                profiles.clone(),
+                None,
+            )
+            .unwrap();
+            attractor_runtime::RuntimeHandlerRunner::new().with_codergen_backend_factory(
+                move || {
+                    Box::new(spark_agent_adapter::RustLlmCodergenBackend::new(
+                        client.clone(),
+                    ))
+                },
+            )
+        }
+    };
+    let service = AttractorApiService::new_with_runtime_handler_runner_factory(
+        settings.clone(),
+        Arc::new(make_runner.clone()),
+    );
+
+    // Two shared-session nodes: one selects `llm_provider: google`, the other
+    // `llm_profile: gemini`. Neither sets a model; both must resolve to the
+    // `gemini` profile and inherit `inherited-model`.
+    let alias_flow = flow(
+        "alias_profile_route",
+        json!({}),
+        &[
+            (
+                "alias_node",
+                json!({
+                    "runtime": {"session": "shared"},
+                    "contracts": {"response": "decision_envelope", "runtime_mode": "text_only"},
+                    "execution": {"llm_provider": "google"}
+                }),
+            ),
+            (
+                "profile_node",
+                json!({
+                    "runtime": {"session": "shared"},
+                    "contracts": {"response": "decision_envelope", "runtime_mode": "text_only"},
+                    "execution": {"llm_profile": "gemini"}
+                }),
+            ),
+        ],
+    );
+    let body = service
+        .start_pipeline(PipelineStartRequest {
+            wait: Some(true),
+            run_id: Some("run-alias-profile".into()),
+            flow_name: Some(crate::install_flow(&settings, alias_flow.clone())),
+            working_directory: settings.project_root.to_string_lossy().into_owned(),
+            ..Default::default()
+        })
+        .body;
+    assert_eq!(body["status"], "started", "{body}");
+
+    let bundle = RunStore::for_settings(&settings)
+        .read_run_bundle("run-alias-profile")
+        .unwrap()
+        .expect("run bundle");
+    let record = bundle.record.expect("run record");
+    assert_eq!(record.status, "completed", "{record:?}");
+    for node_id in ["alias_node", "profile_node"] {
+        let resolved = &record.agent_settings[node_id];
+        assert_eq!(resolved.provider, "openai_compatible", "{node_id}");
+        assert_eq!(resolved.llm_profile.as_deref(), Some("gemini"), "{node_id}");
+        assert_eq!(
+            resolved.model.as_deref(),
+            Some("inherited-model"),
+            "{node_id}"
+        );
+    }
+
+    // Exercise the worker boundary directly with the stored agent_settings to
+    // verify the worker uses the canonical route resolved at launch.
+    let parsed_flow =
+        attractor_dsl::validated_flow(serde_json::from_value(alias_flow).unwrap()).unwrap();
+    let worker_request = attractor_execution::WorkerNodeRequest {
+        run_id: "run-alias-profile".into(),
+        flow: parsed_flow,
+        node_id: "alias_node".into(),
+        stage_index: 0,
+        attempt: 0,
+        prompt: "Do the step.".into(),
+        context: bundle.checkpoint.expect("checkpoint").context,
+        context_logs: Vec::new(),
+        logs_root: None,
+        working_dir: settings.project_root.clone(),
+        backend_name: Some("provider-router".into()),
+        agent_settings: record.agent_settings.clone(),
+        config_dir: Some(settings.config_dir.clone()),
+        run_root: None,
+    };
+    #[derive(Clone, Default)]
+    struct SharedOutput(Arc<Mutex<Vec<u8>>>);
+    impl Write for SharedOutput {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let input = serde_json::to_vec(&worker_request).unwrap();
+    let output = SharedOutput::default();
+    let exit_code = attractor_execution::run_worker_node_from_reader_writer(
+        input.as_slice(),
+        output.clone(),
+        make_runner(),
+    );
+    assert_eq!(exit_code, 0);
+    let frames: Vec<attractor_execution::WorkerFrame> =
+        String::from_utf8(output.0.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+    let result = frames
+        .iter()
+        .find_map(|frame| match frame {
+            attractor_execution::WorkerFrame::Result(frame) => Some(frame),
+            _ => None,
+        })
+        .expect("worker result frame");
+    assert_eq!(result.outcome["status"], "completed", "{result:?}");
+    assert_eq!(result.outcome["decision"], "done", "{result:?}");
+
+    let received = server.join().unwrap();
+    assert_eq!(received.len(), 3);
+    for (idx, req) in received.iter().enumerate() {
+        assert_eq!(req["model"], "inherited-model", "request {idx}: {req}");
+    }
+}

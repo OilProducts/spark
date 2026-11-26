@@ -156,19 +156,29 @@ fn selection(
 }
 
 /// A provider selector's harness: a CLI or ACP harness, else the captured
-/// profile it names, else the provider, as the adapter routes it.
+/// profile its normalized selector names, else the provider, as the adapter
+/// routes it.
 fn provider_selection(
     provider: &str,
     profiles: &impl Fn(&str) -> Option<(String, String)>,
 ) -> Result<Option<Selection>, String> {
-    if HarnessIdentity::parse(provider)?.is_none() {
-        if let Some((id, runs_on)) = profiles(provider) {
-            return profile_selection(id, &runs_on).map(Some);
-        }
+    if let Some(harness) = HarnessIdentity::parse(provider)? {
+        let selector = harness.selector();
+        return Ok(Some(Selection {
+            harness: selector.clone(),
+            provider: selector,
+            profile: None,
+        }));
     }
-    Ok(provider_identity(provider)?.map(|provider| Selection {
-        harness: provider.clone(),
-        provider,
+    let Some(normalized) = provider_identity(provider)? else {
+        return Ok(None);
+    };
+    if let Some((id, runs_on)) = profiles(&normalized) {
+        return profile_selection(id, &runs_on).map(Some);
+    }
+    Ok(Some(Selection {
+        harness: normalized.clone(),
+        provider: normalized,
         profile: None,
     }))
 }
