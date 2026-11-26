@@ -2112,6 +2112,7 @@ fn envelope_node_request(
         project_path: Some(project_path.to_path_buf()),
         metadata: BTreeMap::new(),
         session: None,
+        owner_clarifications: Vec::new(),
     }
 }
 

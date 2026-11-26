@@ -1112,6 +1112,12 @@ impl RuntimeHandlerRunner {
                 }),
                 name,
             });
+        let owner_clarifications = match runtime.run_paths.as_ref() {
+            Some(paths) => {
+                crate::clarification::owner_answers(paths).map_err(RuntimeNodeError::runtime)?
+            }
+            None => Vec::new(),
+        };
         let clarification_interrupted = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut codergen = if let Some(factory) = self.codergen_backend_factory.as_ref() {
             RuntimeCodergen::with_boxed_backend(
@@ -1199,7 +1205,8 @@ impl RuntimeHandlerRunner {
             }
             metadata
         })
-        .with_session(session);
+        .with_session(session)
+        .with_owner_clarifications(owner_clarifications);
         // Persist detailed codergen events in the owning execution while the
         // node runs, then materialize completed logical units into its transcript.
         let live_sink_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
