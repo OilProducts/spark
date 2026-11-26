@@ -103,12 +103,14 @@ pub struct CodergenRequest {
 
 /// A question an agent asked the run's owner and the owner's answer: an
 /// authoritative amendment to the request for every later prompt in the run.
-/// The question is the asking agent's text; only `answer` and `note` are the
-/// owner's. A form's answer is its structured reply, so the agent's field
-/// names stay keys and the owner's values stay values.
+/// `question` and `form_fields` are the asking agent's text; only `answer` and
+/// `note` are the owner's. A form's answer is its structured reply, and
+/// `form_fields` gives the labels of its answered fields and selected choices.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnerClarification {
     pub question: String,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub form_fields: serde_json::Map<String, Value>,
     pub answer: Value,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
@@ -1427,8 +1429,9 @@ pub fn compose_prompt(
         sections.push(
             "Owner clarifications (the run's owner answered these during this run; each answer \
              is an authoritative amendment to the request and overrides conflicting request text). \
-             Each line is one JSON record: \"question\" is the asking agent's text, \"answer\" \
-             and \"note\" are the owner's:"
+             Each line is one JSON record: \"question\" and \"form_fields\" (labels of the form \
+             fields and choices answered) are the asking agent's text; \"answer\" and \"note\" \
+             are the owner's:"
                 .to_string(),
         );
         // JSON escaping keeps each field inside its own boundaries, so the
