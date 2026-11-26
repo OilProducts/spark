@@ -2202,3 +2202,148 @@ fn acp_repairs_and_session_nodes_keep_their_context_across_fresh_sessions() {
         }
     }
 }
+
+/// The prompt a fresh-session agent task composes in a run whose journal
+/// already holds `events`.
+fn agent_prompt_after(events: Vec<attractor_core::RawRuntimeEvent>) -> String {
+    let flow = serde_json::from_value::<FlowDefinition>(json!({
+        "schema_version": "2", "id": "g",
+        "nodes": {"task": {"kind": "agent_task", "config": {"kind": "agent_task", "prompt": "Ship it"}}}
+    }))
+    .expect("flow parses");
+    let node = flow.nodes.get("task").expect("task").clone();
+    let temp = tempdir().unwrap();
+    let paths = RunRootPaths::new(
+        attractor_runtime::RunsRoot::External(temp.path().into()),
+        "project",
+        "run-1",
+    )
+    .unwrap();
+    std::fs::create_dir_all(paths.logs_dir()).unwrap();
+    for event in events {
+        attractor_runtime::append_event(&paths, event).unwrap();
+    }
+    RuntimeHandlerRunner::new()
+        .execute(NodeExecutionRequest {
+            node_id: "task".to_string(),
+            stage_index: 3,
+            attempt: 0,
+            context: ContextMap::new(),
+            prompt: "Ship it".to_string(),
+            node_attrs: node_attrs_for_handler("task", &node),
+            node,
+            flow: flow.clone(),
+            outgoing_edges: outgoing_routing_edges(&flow, "task").unwrap(),
+            run_paths: Some(paths.clone()),
+            run_workdir: temp.path().to_path_buf(),
+            run_id: "run-1".to_string(),
+            fallback_model: None,
+            fallback_provider: None,
+            fallback_profile: None,
+            fallback_reasoning_effort: None,
+        })
+        .expect("codergen executes");
+    std::fs::read_to_string(paths.logs_dir().join("task/executions/3-0/prompt.md"))
+        .unwrap()
+        .trim_end()
+        .to_string()
+}
+
+/// A question an earlier agent asked the owner, as the runtime journals it.
+fn asked(question_id: &str, question: &str) -> attractor_core::RawRuntimeEvent {
+    let mut event = attractor_runtime::human_gate_pending_event(
+        "run-1",
+        question_id,
+        "implement",
+        "",
+        question,
+        None,
+        Vec::new(),
+    );
+    event
+        .payload
+        .insert("origin".into(), json!("agent_clarification"));
+    event
+}
+
+/// The owner's answer to `asked`, as the answer route journals it.
+fn answered(
+    question_id: &str,
+    question: &str,
+    answer: &str,
+    note: Option<&str>,
+) -> attractor_core::RawRuntimeEvent {
+    let mut event = attractor_runtime::human_gate_answered_event(
+        "run-1",
+        question_id,
+        Some("implement".into()),
+        None,
+        Some(question.into()),
+        answer,
+        note.map(str::to_string),
+    );
+    event
+        .payload
+        .insert("origin".into(), json!("agent_clarification"));
+    event
+}
+
+#[test]
+fn agent_task_prompt_is_unchanged_without_owner_clarifications() {
+    assert_eq!(agent_prompt_after(Vec::new()), "Ship it");
+}
+
+#[test]
+fn later_agent_tasks_receive_answered_owner_clarifications_only() {
+    let mut form_answer = answered(
+        "clarification-a-1",
+        "Pick the scope.",
+        "Accepted.\nScope: api",
+        None,
+    );
+    form_answer.payload.insert(
+        "form_reply".into(),
+        json!({"action": "accept", "content": {"scope": "api"}}),
+    );
+    // A flow's own human gate is a routing decision, not a clarification.
+    let gate_answer = attractor_runtime::human_gate_answered_event(
+        "run-1",
+        "gate-1",
+        Some("approve".into()),
+        None,
+        Some("Approve the plan?".into()),
+        "approve",
+        None,
+    );
+    let prompt = agent_prompt_after(vec![
+        asked("clarification-a-0", "Is the CLI in scope?"),
+        asked("clarification-a-1", "Pick the scope."),
+        asked("clarification-b-0", "Which database?"),
+        answered(
+            "clarification-a-0",
+            "Is the CLI in scope?",
+            "No; ship the API only.",
+            Some("Reviewers must not require the CLI."),
+        ),
+        form_answer,
+        gate_answer,
+    ]);
+
+    assert!(
+        prompt.contains(
+            "Question: Is the CLI in scope?\nAnswer: No; ship the API only.\n\
+             Note: Reviewers must not require the CLI.\n\n\
+             Question: Pick the scope.\nAnswer: Accepted.\nScope: api\n\n"
+        ),
+        "{prompt}"
+    );
+    assert!(prompt.starts_with("Owner clarifications"), "{prompt}");
+    assert!(
+        prompt.ends_with("Current stage task:\n\nShip it"),
+        "{prompt}"
+    );
+    // Unanswered questions, raw form replies and gate decisions stay out.
+    for absent in ["Which database?", "\"action\"", "Approve the plan?"] {
+        assert!(!prompt.contains(absent), "{absent} leaked: {prompt}");
+    }
+}

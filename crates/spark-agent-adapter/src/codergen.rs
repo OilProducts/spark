@@ -96,6 +96,19 @@ pub struct CodergenRequest {
     pub metadata: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<CodergenSession>,
+    /// The run owner's answered clarifications, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owner_clarifications: Vec<OwnerClarification>,
+}
+
+/// A question an agent asked the run's owner and the owner's answer: an
+/// authoritative amendment to the request for every later prompt in the run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerClarification {
+    pub question: String,
+    pub answer: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -890,7 +903,12 @@ impl CodergenHandler {
                 )
             );
         }
-        prompt = compose_prompt(&prompt, &request.context, &read_contract.declared_keys);
+        prompt = compose_prompt(
+            &prompt,
+            &request.context,
+            &read_contract.declared_keys,
+            &request.owner_clarifications,
+        );
         write_stage_file(stage_dir.as_deref(), "prompt.md", &prompt)?;
         let resolution_inputs = resolution_inputs_for_request(&request);
         let mut metadata = request.metadata.clone();
@@ -1395,8 +1413,27 @@ pub fn expand_goal(prompt: &str, context: &ContextMap, graph: &DotGraph) -> Stri
     prompt.replace("$goal", &goal)
 }
 
-pub fn compose_prompt(prompt: &str, context: &ContextMap, declared_keys: &[String]) -> String {
+pub fn compose_prompt(
+    prompt: &str,
+    context: &ContextMap,
+    declared_keys: &[String],
+    clarifications: &[OwnerClarification],
+) -> String {
     let mut sections = Vec::new();
+    if !clarifications.is_empty() {
+        sections.push(
+            "Owner clarifications (the run's owner answered these during this run; each answer \
+             is an authoritative amendment to the request and overrides conflicting request text):"
+                .to_string(),
+        );
+        sections.extend(clarifications.iter().map(|item| {
+            let mut entry = format!("Question: {}\nAnswer: {}", item.question, item.answer);
+            if !item.note.is_empty() {
+                entry.push_str(&format!("\nNote: {}", item.note));
+            }
+            entry
+        }));
+    }
     let declared_reads = render_declared_context_reads(context, declared_keys);
     if !declared_reads.is_empty() {
         sections.push("Declared context reads:".to_string());

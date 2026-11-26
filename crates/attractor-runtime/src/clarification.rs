@@ -97,3 +97,34 @@ pub fn accept_answer(
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
+
+/// The run owner's answers to agents' questions, oldest first, read from the
+/// run's journal. Only the answer record is read, never the asking agent's
+/// transcript, so isolated nodes see the amendment and nothing else. A form's
+/// answer is its reply summary, never the raw reply; forms cannot ask for
+/// secrets (`spark_common::forms::check_schema`), so the summary holds none.
+/// Unanswered questions have no answer record and so never appear.
+pub fn owner_answers(
+    paths: &RunRootPaths,
+) -> Result<Vec<spark_agent_adapter::OwnerClarification>, String> {
+    Ok(crate::read_raw_events(paths)
+        .map_err(|e| e.to_string())?
+        .iter()
+        .filter(|event| {
+            event.event_type == "InterviewCompleted"
+                && event.payload.get("origin").and_then(Value::as_str)
+                    == Some("agent_clarification")
+        })
+        .map(|event| {
+            let text = |key: &str| {
+                let value = event.payload.get(key).and_then(Value::as_str);
+                value.unwrap_or_default().trim().to_string()
+            };
+            spark_agent_adapter::OwnerClarification {
+                question: text("question"),
+                answer: text("answer"),
+                note: text("note"),
+            }
+        })
+        .collect())
+}
