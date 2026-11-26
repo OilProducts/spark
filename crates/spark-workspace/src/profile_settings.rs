@@ -294,12 +294,16 @@ pub fn validate_profile_candidate(
                     let none = Default::default();
                     let layers = [&*selection, roles.get(id).unwrap_or(&none), &defaults];
                     // Resolve authored inheritance only; runtime captures are not
-                    // references. The profile's provider does not matter here.
-                    let resolved =
-                        attractor_runtime::agent_settings::resolve_agent_settings(&layers, |_| {
-                            Some(String::new())
-                        })
-                        .map_err(|_| invalid_flow())?;
+                    // references.
+                    let resolved = attractor_runtime::agent_settings::resolve_agent_settings(
+                        &layers,
+                        |selector| {
+                            llm.iter()
+                                .find(|(id, _)| id.eq_ignore_ascii_case(selector.trim()))
+                                .map(|(id, profile)| (id.clone(), profile.provider.clone()))
+                        },
+                    )
+                    .map_err(|_| invalid_flow())?;
                     selection.llm_profile = resolved.llm_profile;
                     selection.llm_model = resolved.model;
                 }

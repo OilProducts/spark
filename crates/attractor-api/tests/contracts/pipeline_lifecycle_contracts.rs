@@ -221,8 +221,8 @@ models = ["launch-model"]
     assert_eq!(response.body["model"], json!("launch-model"));
     assert_eq!(response.body["llm_provider"], json!("openai_compatible"));
     assert_eq!(response.body["llm_profile"], json!("launch-profile"));
-    // A compatible endpoint's effort IDs are kept as given.
-    assert_eq!(response.body["reasoning_effort"], json!("HIGH"));
+    // A launch's chosen effort is lowercased for every harness but ACP.
+    assert_eq!(response.body["reasoning_effort"], json!("high"));
 
     let bundle = RunStore::for_settings(&settings)
         .read_run_bundle("run-api-launch-context")
@@ -232,7 +232,7 @@ models = ["launch-model"]
     assert_eq!(record.model, "launch-model");
     assert_eq!(record.llm_provider, "openai_compatible");
     assert_eq!(record.llm_profile.as_deref(), Some("launch-profile"));
-    assert_eq!(record.reasoning_effort.as_deref(), Some("HIGH"));
+    assert_eq!(record.reasoning_effort.as_deref(), Some("high"));
     let checkpoint = bundle.checkpoint.expect("checkpoint");
     assert_eq!(
         checkpoint.context[unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY],

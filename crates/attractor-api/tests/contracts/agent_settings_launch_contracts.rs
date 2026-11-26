@@ -10,9 +10,16 @@ use attractor_runtime::RunStore;
 use serde_json::{json, Value};
 use spark_common::settings::SparkSettings;
 
-/// What one backend request carried: its node, provider, model and ACP
-/// session controls.
-type Sent = (String, String, Option<String>, Value);
+/// What one backend request carried: its node, provider, model, ACP session
+/// controls, LLM profile and reasoning effort.
+type Sent = (
+    String,
+    String,
+    Option<String>,
+    Value,
+    Option<String>,
+    Option<String>,
+);
 
 #[derive(Clone, Default)]
 struct RecordingBackend(Arc<Mutex<Vec<Sent>>>);
@@ -24,12 +31,21 @@ impl spark_agent_adapter::CodergenBackend for RecordingBackend {
     ) -> Result<spark_agent_adapter::CodergenBackendOutput, spark_agent_adapter::CodergenError>
     {
         let controls = request.metadata["spark.execution.reasoning"]["session_config"].clone();
-        self.0
-            .lock()
-            .unwrap()
-            .push((request.node_id, request.provider, request.model, controls));
+        let summary = request.node_id == "result_summary";
+        self.0.lock().unwrap().push((
+            request.node_id,
+            request.provider,
+            request.model,
+            controls,
+            request.llm_profile,
+            request.reasoning_effort,
+        ));
         Ok(spark_agent_adapter::CodergenBackendOutput::text(
-            r#"{"decision": "done"}"#,
+            if summary {
+                "## Result"
+            } else {
+                r#"{"decision": "done"}"#
+            },
         ))
     }
 }
@@ -37,12 +53,14 @@ impl spark_agent_adapter::CodergenBackend for RecordingBackend {
 impl RecordingBackend {
     /// Each node's (provider, model), dropping what earlier launches sent.
     fn take(&self) -> Vec<(String, String, Option<String>)> {
-        self.0
-            .lock()
-            .unwrap()
-            .drain(..)
-            .map(|(node, provider, model, _)| (node, provider, model))
+        self.take_all()
+            .into_iter()
+            .map(|(node, provider, model, ..)| (node, provider, model))
             .collect()
+    }
+
+    fn take_all(&self) -> Vec<Sent> {
+        self.0.lock().unwrap().drain(..).collect()
     }
 }
 
@@ -239,7 +257,7 @@ fn nodes_run_with_settings_only_from_layers_of_their_harness() {
     assert_eq!(
         requests
             .last()
-            .map(|(node, _, _, controls)| (node.as_str(), controls)),
+            .map(|(node, _, _, controls, ..)| (node.as_str(), controls)),
         Some(("acp", &json!({"mode": "plan"})))
     );
     assert_eq!(
@@ -548,5 +566,235 @@ fn wait_completed(h: &Harness, run_id: &str) {
     while h.status(run_id) != "completed" {
         assert!(std::time::Instant::now() < deadline, "{}", h.status(run_id));
         std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Profile selectors name one profile as the adapter routes them: a launch
+/// provider naming a profile, and a node's profile ID in another case.
+#[test]
+fn profile_selectors_name_the_profile_the_adapter_runs() {
+    let temp = tempfile::tempdir().unwrap();
+    let h = harness(
+        temp.path(),
+        "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n[llm_profiles.implementation]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"local-explicit\"]\n",
+    );
+    let body = h.start(
+        "run-profile-selectors",
+        flow(
+            "profile_selectors",
+            json!({}),
+            &[
+                ("inherits", json!({})),
+                (
+                    "names",
+                    json!({"execution": {"llm_profile": "Implementation"}}),
+                ),
+            ],
+        ),
+        PipelineStartRequest {
+            llm_provider: Some("implementation".into()),
+            model: Some("local-explicit".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(body["status"], "started", "{body}");
+    assert_eq!(body["llm_profile"], "implementation");
+    let sent = h
+        .backend
+        .take_all()
+        .into_iter()
+        .map(|(node, provider, model, _, profile, _)| (node, provider, profile, model))
+        .collect::<Vec<_>>();
+    let profile = |node: &str| {
+        (
+            node.to_string(),
+            "openai_compatible".to_string(),
+            Some("implementation".to_string()),
+            Some("local-explicit".to_string()),
+        )
+    };
+    assert_eq!(sent, vec![profile("inherits"), profile("names")]);
+}
+
+/// A continuation into another project resolves from that project's model
+/// settings, not the source project's.
+#[test]
+fn continuation_into_another_project_uses_its_model_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let h = harness(
+        temp.path(),
+        "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n",
+    );
+    let other = temp.path().join("project-b");
+    fs::create_dir_all(&other).unwrap();
+    let other = other.to_string_lossy().into_owned();
+    let registry = spark_storage::ProjectRegistry::new(&h.settings.data_dir);
+    for (project, model) in [(&h.project, "model-a"), (&other, "model-b")] {
+        registry.ensure_project_paths(project).unwrap();
+        let revision = registry.project_settings(project).unwrap().revision;
+        registry
+            .update_project_model_settings(
+                project,
+                &revision,
+                Some(&json!({"provider": "codex", "model": model})),
+            )
+            .unwrap();
+    }
+    let task = flow("project_settings", json!({}), &[("task", json!({}))]);
+    let body = h.start(
+        "run-project-a",
+        task.clone(),
+        PipelineStartRequest::default(),
+    );
+    assert_eq!(body["status"], "started", "{body}");
+    assert_eq!(
+        h.backend.take(),
+        vec![sent("task", "codex", Some("model-a"))]
+    );
+    let continued = h.service.continue_pipeline_route(
+        "run-project-a",
+        ContinuePipelineRequest {
+            start_node: "task".into(),
+            flow_source_mode: "flow_name".into(),
+            flow_name: Some(crate::install_flow(&h.settings, task)),
+            project_path: Some(other),
+            ..Default::default()
+        },
+    );
+    assert_eq!(continued.body["status"], "started", "{}", continued.body);
+    wait_completed(&h, continued.body["run_id"].as_str().unwrap());
+    assert_eq!(
+        h.backend.take(),
+        vec![sent("task", "codex", Some("model-b"))]
+    );
+}
+
+/// The result summary runs with the run-wide settings resolved at launch,
+/// complete, on the first run and on a continuation.
+#[test]
+fn result_summary_runs_with_the_launch_resolved_run_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let h = harness(
+        temp.path(),
+        "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n[llm_profiles.openai_compatible]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"profile-model\"]\n",
+    );
+    let summarized = |id: &str, defaults: Value| {
+        let mut flow = flow(id, defaults, &[("task", json!({}))]);
+        flow["nodes"]["done"]["config"]["result_summary"] = json!(true);
+        flow
+    };
+    // ACP session controls authored in the flow's defaults reach it.
+    let body = h.start(
+        "run-summary-acp",
+        summarized(
+            "summary_acp",
+            json!({"llm_provider": "acp:fake", "session_config": {"mode": "plan"}}),
+        ),
+        PipelineStartRequest::default(),
+    );
+    assert_eq!(body["status"], "started", "{body}");
+    let controls = h
+        .backend
+        .take_all()
+        .into_iter()
+        .map(|(node, provider, _, controls, ..)| (node, provider, controls))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        controls,
+        vec![
+            ("task".into(), "acp:fake".into(), json!({"mode": "plan"})),
+            (
+                "result_summary".into(),
+                "acp:fake".into(),
+                json!({"mode": "plan"})
+            ),
+        ]
+    );
+
+    // A profile whose ID is its provider keeps routing to it on a continuation.
+    let body = h.start(
+        "run-summary-profile",
+        summarized("summary_profile", json!({})),
+        PipelineStartRequest {
+            llm_profile: Some("openai_compatible".into()),
+            model: Some("profile-model".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(body["status"], "started", "{body}");
+    let continued = h.service.continue_pipeline_route(
+        "run-summary-profile",
+        ContinuePipelineRequest {
+            start_node: "task".into(),
+            flow_source_mode: "snapshot".into(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(continued.body["status"], "started", "{}", continued.body);
+    // The summary runs after the run's status settles.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h
+        .backend
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|sent| sent.0 == "result_summary")
+        .count()
+        < 2
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no continuation summary"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let summaries = h
+        .backend
+        .take_all()
+        .into_iter()
+        .filter(|(node, ..)| node == "result_summary")
+        .map(|(_, provider, model, _, profile, _)| (provider, profile, model))
+        .collect::<Vec<_>>();
+    let routed = (
+        "openai_compatible".to_string(),
+        Some("openai_compatible".to_string()),
+        Some("profile-model".to_string()),
+    );
+    assert_eq!(summaries, vec![routed.clone(), routed]);
+}
+
+/// A launch's chosen effort is lowercased for a direct API provider, and an
+/// ACP harness's effort ID is kept exactly.
+#[test]
+fn launch_effort_is_normalized_for_every_harness_but_acp() {
+    let temp = tempfile::tempdir().unwrap();
+    let h = harness(
+        temp.path(),
+        "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n",
+    );
+    for (run_id, provider, expected) in [
+        ("run-effort-openai", "openai", "high"),
+        ("run-effort-acp", "acp:fake", "HIGH"),
+    ] {
+        let body = h.start(
+            run_id,
+            flow("launch_effort", json!({}), &[("task", json!({}))]),
+            PipelineStartRequest {
+                llm_provider: Some(provider.into()),
+                model: Some("m".into()),
+                reasoning_effort: Some("HIGH".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(body["status"], "started", "{body}");
+        assert_eq!(body["reasoning_effort"], expected, "{run_id}");
+        let efforts = h
+            .backend
+            .take_all()
+            .into_iter()
+            .map(|(.., effort)| effort)
+            .collect::<Vec<_>>();
+        assert_eq!(efforts, vec![Some(expected.to_string())], "{run_id}");
     }
 }

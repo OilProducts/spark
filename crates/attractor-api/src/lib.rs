@@ -498,6 +498,10 @@ pub struct ResolvedContinueFlow {
     /// The flow's role settings, by node.
     #[serde(default)]
     pub roles: BTreeMap<String, ExecutionConfig>,
+    /// The new run's project's model settings and LLM profiles, as captured
+    /// context entries.
+    #[serde(default)]
+    pub captured_settings: ContextMap,
 }
 
 #[derive(Debug, Clone)]
@@ -561,6 +565,7 @@ impl RuntimeControlService {
             project_work_dir: resolved_flow.project_work_dir,
             node_overrides: resolved_flow.node_overrides,
             roles: resolved_flow.roles,
+            captured_settings: resolved_flow.captured_settings,
         };
         match self.controls.continue_from_snapshot(request) {
             Ok(started) => RuntimeRouteResponse::json(200, json!(started)),
@@ -1727,6 +1732,66 @@ impl AttractorApiService {
         execution_placement_settings(&self.settings)
     }
 
+    /// One read of the installation document and of `project_path`'s private
+    /// row, with the model settings and LLM profiles a launch there resolves
+    /// from, as the context entries it captures. Every model/execution default
+    /// writer holds the profile-reference lock, so holding it here keeps the
+    /// row unchanged across both reads and the pair is one state of the
+    /// installation and the project.
+    fn launch_settings(
+        &self,
+        project_path: &str,
+    ) -> Result<
+        (
+            spark_storage::settings::SettingsDocument,
+            spark_storage::ProjectSettings,
+            BTreeMap<String, unified_llm_adapter::profiles::LlmProfile>,
+            ContextMap,
+        ),
+        String,
+    > {
+        let (core, project_settings) = {
+            let _references =
+                spark_storage::settings::lock_profile_references(&self.settings.config_dir)
+                    .map_err(|error| error.to_string())?;
+            let core = spark_storage::settings::read_settings_document(
+                &self.settings.config_dir.join("spark.toml"),
+            )
+            .map_err(|error| error.to_string())?;
+            let project_settings = spark_storage::ProjectRegistry::new(&self.settings.data_dir)
+                .project_settings(project_path)
+                .map_err(|error| error.to_string())?;
+            (core, project_settings)
+        };
+        let profiles = unified_llm_adapter::profiles::parse_llm_profiles(&core.values);
+        let (defaults, defaults_source) = spark_storage::settings::project_model_defaults(
+            &self.settings,
+            &core,
+            &project_settings,
+        )
+        .map_err(|error| error.to_string())
+        .and_then(|defaults| {
+            spark_agent_adapter::config::validate_model_settings_with_profiles(
+                profiles.as_ref().unwrap_or(&BTreeMap::new()),
+                &defaults.0,
+            )
+            .map(|_| defaults)
+        })?;
+        let profiles = profiles
+            .map_err(|_| "Invalid LLM profiles; check [llm_profiles] in spark.toml.".to_string())?;
+        let captured = ContextMap::from([
+            (
+                attractor_runtime::agent_settings::MODEL_DEFAULTS_SNAPSHOT_KEY.into(),
+                json!({"group": defaults, "source": defaults_source}),
+            ),
+            (
+                attractor_runtime::agent_settings::LLM_PROFILES_SNAPSHOT_KEY.into(),
+                json!(profiles),
+            ),
+        ]);
+        Ok((core, project_settings, profiles, captured))
+    }
+
     pub fn start_pipeline(&self, request: PipelineStartRequest) -> RuntimeRouteResponse {
         let store = self.observed_store();
         let wait_for_terminal = request.wait.unwrap_or(false);
@@ -1792,47 +1857,11 @@ impl AttractorApiService {
             Ok(lock) => lock,
             Err(error) => return validation_error_response(error),
         };
-        // One read of the installation document and of the owning project's
-        // private row: everything below resolves from this snapshot. Every
-        // model/execution default writer holds the profile-reference lock, so
-        // holding it here keeps the row unchanged across both reads and the
-        // pair is one state of the installation and the project.
-        let (core, project_settings) = {
-            let _references =
-                match spark_storage::settings::lock_profile_references(&self.settings.config_dir) {
-                    Ok(lock) => lock,
-                    Err(error) => return validation_error_response(error.to_string()),
-                };
-            let core = match spark_storage::settings::read_settings_document(
-                &self.settings.config_dir.join("spark.toml"),
-            ) {
-                Ok(core) => core,
-                Err(error) => return validation_error_response(error.to_string()),
+        let (core, project_settings, profiles, captured_settings) =
+            match self.launch_settings(&project_path) {
+                Ok(settings) => settings,
+                Err(error) => return validation_error_response(error),
             };
-            match spark_storage::ProjectRegistry::new(&self.settings.data_dir)
-                .project_settings(&project_path)
-            {
-                Ok(project_settings) => (core, project_settings),
-                Err(error) => return validation_error_response(error.to_string()),
-            }
-        };
-        let profiles = unified_llm_adapter::profiles::parse_llm_profiles(&core.values);
-        let (defaults, defaults_source) = match spark_storage::settings::project_model_defaults(
-            &self.settings,
-            &core,
-            &project_settings,
-        )
-        .map_err(|error| error.to_string())
-        .and_then(|defaults| {
-            spark_agent_adapter::config::validate_model_settings_with_profiles(
-                profiles.as_ref().unwrap_or(&BTreeMap::new()),
-                &defaults.0,
-            )
-            .map(|_| defaults)
-        }) {
-            Ok(defaults) => defaults,
-            Err(error) => return validation_error_response(error),
-        };
         let mut configuration = match spark_storage::settings::execution_configuration(
             &self.settings.config_dir,
             &core,
@@ -1842,11 +1871,6 @@ impl AttractorApiService {
             Err(error) => return validation_error_response(&error.to_string()),
         };
         configuration.retain_startup_settings(&self.settings);
-        let Ok(profiles) = profiles else {
-            return validation_error_response(
-                "Invalid LLM profiles; check [llm_profiles] in spark.toml.",
-            );
-        };
         let diagnostic_payloads = flow_diagnostics_payload(&flow.diagnostics());
         let error_payloads = diagnostic_payloads.clone();
         let execution_selection = match attractor_execution::resolve_execution_profile(
@@ -1900,14 +1924,7 @@ impl AttractorApiService {
         attractor_execution::apply_launch_metadata_to_record(&mut record, &execution_metadata);
 
         let mut runtime_context = requested_context;
-        runtime_context.insert(
-            attractor_runtime::agent_settings::MODEL_DEFAULTS_SNAPSHOT_KEY.into(),
-            json!({"group": defaults, "source": defaults_source}),
-        );
-        runtime_context.insert(
-            attractor_runtime::agent_settings::LLM_PROFILES_SNAPSHOT_KEY.into(),
-            json!(profiles),
-        );
+        runtime_context.extend(captured_settings);
         // The launch request: its fields, else a caller's launch_context keys.
         for (key, value) in [
             (
@@ -2566,6 +2583,12 @@ impl AttractorApiService {
             Ok(lock) => lock,
             Err(error) => return validation_error_response(error),
         };
+        // A continuation is a new launch: it resolves from its project's
+        // current model settings and LLM profiles.
+        let captured_settings = match self.launch_settings(&absolutize_path(&lock_project)) {
+            Ok((_, _, _, captured)) => captured,
+            Err(error) => return validation_error_response(error),
+        };
         // A run moved to another project works in that project's area.
         let project_work_dir = match request
             .project_path
@@ -2594,6 +2617,7 @@ impl AttractorApiService {
                 project_work_dir,
                 node_overrides,
                 roles,
+                captured_settings,
             },
         );
         self.execute_prepared_route_response(&response, flow);

@@ -88,6 +88,10 @@ pub struct ContinueRunRequest {
     /// The flow's role settings, by node.
     #[serde(default)]
     pub roles: BTreeMap<String, attractor_core::ExecutionConfig>,
+    /// The model settings and LLM profiles of the new run's project, as
+    /// context entries a launch captures; none keeps the source's.
+    #[serde(default)]
+    pub captured_settings: ContextMap,
     /// The flow's lock resolved against the new run's project; none clears it.
     #[serde(default)]
     pub execution_lock: Option<attractor_core::RunExecutionLock>,
@@ -256,6 +260,7 @@ impl RuntimeControls {
         if record.project_path.trim().is_empty() {
             record.project_path = working_directory.clone();
         }
+        context.extend(request.captured_settings);
         let run = crate::agent_settings::launch_record(
             &mut record,
             &request.flow,

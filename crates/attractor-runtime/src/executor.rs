@@ -1054,9 +1054,10 @@ fn launch_fresh_run(
             runtime_context.insert(key.to_string(), json!(value));
         }
     }
-    let (_, nodes) =
+    let (run, nodes) =
         crate::agent_settings::resolve_launch(flow, &BTreeMap::new(), &BTreeMap::new(), &context)
             .map_err(|reason| RuntimeStorageError::InvalidRuntimeGraph { reason })?;
+    record.run_settings = Some(run);
     record.agent_settings = nodes;
     Ok(runtime_context)
 }
@@ -1434,10 +1435,9 @@ fn run_result_summary<E: NodeExecutor>(
         json!(paths.root.to_string_lossy().to_string()),
     );
     let mut agent_settings = record.agent_settings.clone();
-    agent_settings.insert(
-        RESULT_SUMMARY_NODE_ID.to_string(),
-        crate::agent_settings::run_agent_settings(record),
-    );
+    if let Some(settings) = record.run_settings.clone() {
+        agent_settings.insert(RESULT_SUMMARY_NODE_ID.to_string(), settings);
+    }
     let request = NodeExecutionRequest {
         node_id: RESULT_SUMMARY_NODE_ID.to_string(),
         stage_index: 0,

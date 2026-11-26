@@ -17,7 +17,13 @@ fn layer(provider: Option<&str>, profile: Option<&str>, model: Option<&str>) -> 
 
 fn resolve(layers: &[ExecutionConfig]) -> (String, Option<String>) {
     let layers = layers.iter().collect::<Vec<_>>();
-    let settings = resolve_agent_settings(&layers, |_| Some("openai_compatible".into())).unwrap();
+    let settings = resolve_agent_settings(&layers, |selector| {
+        selector
+            .trim()
+            .eq_ignore_ascii_case("local")
+            .then(|| ("local".to_string(), "openai_compatible".to_string()))
+    })
+    .unwrap();
     (settings.provider, settings.model)
 }
 
@@ -67,6 +73,22 @@ fn a_setting_applies_only_from_a_layer_of_the_resolved_harness() {
     assert_eq!(
         resolve(&[layer(None, Some("local"), None), low]),
         expect("openai_compatible", None)
+    );
+    // A profile's ID in any case, or as a provider, is that profile.
+    assert_eq!(
+        resolve(&[
+            layer(None, Some("LOCAL"), None),
+            layer(Some("local"), None, Some("local-model"))
+        ]),
+        expect("openai_compatible", Some("local-model"))
+    );
+    // A layer naming a profile and another provider is rejected.
+    assert!(
+        resolve_agent_settings(&[&layer(Some("codex"), Some("local"), None)], |_| Some((
+            "local".to_string(),
+            "openai_compatible".to_string()
+        )))
+        .is_err()
     );
     // The display placeholder is no model.
     assert_eq!(
@@ -119,6 +141,11 @@ fn controls_follow_the_harness_and_budget_follows_budget_thinking() {
     let on_adaptive = resolve_agent_settings(&[&adaptive, &codex], none).unwrap();
     assert_eq!(on_adaptive.thinking.as_deref(), Some("adaptive"));
     assert_eq!(on_adaptive.thinking_budget_tokens, None);
-    // A profile with no known provider is an error, not a guess.
-    assert!(resolve_agent_settings(&[&layer(None, Some("gone"), None)], none).is_err());
+    // A profile the launch did not capture runs on no known provider (a
+    // launch rejects it).
+    let gone = resolve_agent_settings(&[&layer(None, Some("gone"), None)], none).unwrap();
+    assert_eq!(
+        (gone.provider.as_str(), gone.llm_profile.as_deref()),
+        ("", Some("gone"))
+    );
 }
