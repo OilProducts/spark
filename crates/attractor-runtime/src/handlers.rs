@@ -1648,6 +1648,14 @@ impl RuntimeHandlerRunner {
                     json!(if form.is_some() { "FORM" } else { "FREEFORM" }),
                 ),
             ]));
+            if question
+                .get("is_secret")
+                .or_else(|| question.get("isSecret"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                event.payload.insert("is_secret".into(), json!(true));
+            }
             if let Some(form) = &form {
                 event.payload.insert("form".into(), form.clone());
             }
