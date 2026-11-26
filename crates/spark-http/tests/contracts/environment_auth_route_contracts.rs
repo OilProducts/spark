@@ -2505,7 +2505,9 @@ async fn active_document_artifacts_are_attachments_with_or_without_the_download_
     }
 
     // A passive image is not forced to download: its preview is the ordinary
-    // one (text only), and an explicit download keeps its name.
+    // one (text only, so a binary PNG answers 415; the run's owner chose not
+    // to add inline image serving, see `get_pipeline_artifact_file`), and an
+    // explicit download keeps its name.
     let preview = send(&app, "GET", &uri("pixel.png"), Some(LOCAL), &[], None).await;
     assert_eq!(preview.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
     assert_eq!(header(&preview, "content-disposition"), None);

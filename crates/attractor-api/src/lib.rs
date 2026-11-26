@@ -2291,6 +2291,11 @@ impl AttractorApiService {
             if content_type.starts_with("text/html") || content_type.starts_with("image/svg+xml") {
                 return artifact_attachment(file);
             }
+            // ponytail: previews are text only, so a binary image such as a PNG
+            // answers 415 here. The run's owner chose to leave passive images
+            // as they were rather than add inline image serving, which the
+            // Runs UI does not use (it previews via fetch().text()). Add an
+            // image/* bytes path when an inline image viewer needs one.
             match String::from_utf8(file.content) {
                 Ok(body) => RuntimeRouteResponse::file(200, content_type, body),
                 Err(_) => RuntimeRouteResponse::json(
