@@ -2452,6 +2452,84 @@ async fn artifact_downloads_are_exact_attachments_the_browser_does_not_sniff() {
 }
 
 #[tokio::test]
+async fn active_document_artifacts_are_attachments_with_or_without_the_download_flag() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cfg = settings(temp.path());
+    let app = crate::store_app_default(cfg.clone());
+    let paths = attractor_runtime::RunStore::for_settings(&cfg)
+        .create_run(attractor_runtime::CreateRunRequest {
+            record: attractor_core::RunRecord::new(
+                "run-active",
+                cfg.project_root.to_string_lossy(),
+            ),
+            ..Default::default()
+        })
+        .expect("run");
+    fs::create_dir_all(paths.artifacts_dir()).expect("artifacts");
+    let html = b"<!doctype html><p>report</p>\n".to_vec();
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"1\" height=\"1\"/></svg>\n"
+        .to_vec();
+    let png = vec![
+        0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 0x00, 0xff,
+    ];
+    fs::write(paths.artifacts_dir().join("report.html"), &html).expect("html");
+    fs::write(paths.artifacts_dir().join("graph.SVG"), &svg).expect("svg");
+    fs::write(paths.artifacts_dir().join("pixel.png"), &png).expect("png");
+    let uri = |name: &str| format!("/attractor/pipelines/run-active/artifacts/artifacts/{name}");
+
+    // Active documents are never rendered inline on Spark's origin.
+    for (name, content_type, content) in [
+        ("report.html", "text/html; charset=utf-8", &html),
+        ("graph.SVG", "image/svg+xml", &svg),
+    ] {
+        for query in ["", "?download=0", "?download=1", "?download=true"] {
+            let response = send(
+                &app,
+                "GET",
+                &format!("{}{query}", uri(name)),
+                Some(LOCAL),
+                &[],
+                None,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK, "{name}{query}");
+            assert_eq!(header(&response, "content-type"), Some(content_type));
+            assert_eq!(
+                header(&response, "content-disposition"),
+                Some(format!("attachment; filename=\"{name}\"").as_str()),
+                "{name}{query}"
+            );
+            assert_eq!(header(&response, "x-content-type-options"), Some("nosniff"));
+            assert_eq!(&bytes(response).await, content, "{name}{query}");
+        }
+    }
+
+    // A passive image is not forced to download: its preview is the ordinary
+    // one (text only, so a binary PNG answers 415; the run's owner chose not
+    // to add inline image serving, see `get_pipeline_artifact_file`), and an
+    // explicit download keeps its name.
+    let preview = send(&app, "GET", &uri("pixel.png"), Some(LOCAL), &[], None).await;
+    assert_eq!(preview.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(header(&preview, "content-disposition"), None);
+    let download = send(
+        &app,
+        "GET",
+        &format!("{}?download=1", uri("pixel.png")),
+        Some(LOCAL),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(download.status(), StatusCode::OK);
+    assert_eq!(
+        header(&download, "content-disposition"),
+        Some("attachment; filename=\"pixel.png\"")
+    );
+    assert_eq!(header(&download, "x-content-type-options"), Some("nosniff"));
+    assert_eq!(bytes(download).await, png);
+}
+
+#[tokio::test]
 async fn delegation_routes_refuse_dot_identifiers_before_contacting_the_peer() {
     use spark_storage::environment::{DelegationOut, EnvironmentLink, EnvironmentRepository};
     use std::io::{BufRead, BufReader, Read, Write};
