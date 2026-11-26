@@ -19,6 +19,7 @@ const STARTER_FLOW_NAMES: &[&str] = &[
     "math-research/research-program",
     "software-development/audit-codebase",
     "software-development/design-change",
+    "software-development/focused-change",
     "software-development/hill-climb",
     "software-development/implement-change",
     "software-development/investigate-bug",
@@ -136,7 +137,7 @@ fn frontend_asset_lookup_rejects_unsafe_paths_and_symlink_escapes() {
 #[test]
 fn starter_flow_inventory_is_packaged_sorted_and_assembles() {
     let names = flows::starter_flow_names().expect("starter flow names");
-    assert_eq!(names.len(), 21);
+    assert_eq!(names.len(), 22);
     assert_eq!(
         names,
         STARTER_FLOW_NAMES
@@ -260,6 +261,10 @@ fn bundled_flows_use_named_sessions_instead_of_fidelity() {
     }
     let roots = attractor_dsl::FlowRoots::new(temp.path(), None);
     for (name, sessions) in [
+        (
+            "software-development/focused-change",
+            json!({"implementer": ["implement"]}),
+        ),
         (
             "software-development/implement-change",
             json!({"implementer": ["implement"]}),
@@ -522,6 +527,7 @@ fn reviewers_hold_the_evidence_rules_and_authors_resolve_findings_within_a_cap()
     let node = |flow: &str, id: &str| json!(bundled_flow(flow).nodes[id]);
     let contested = json!("context.review.contested");
     for (flow, id, cap) in [
+        ("software-development/focused-change", "implement", 3),
         ("software-development/implement-change", "implement", 5),
         ("software-development/investigate-bug", "investigate", 4),
         ("software-development/investigate-bug", "propose_plan", 4),
@@ -550,6 +556,11 @@ fn reviewers_hold_the_evidence_rules_and_authors_resolve_findings_within_a_cap()
     // The implementer and conflict resolver are agent steps run in their worktree.
     for (flow, id, key) in [
         (
+            "software-development/focused-change",
+            "implement",
+            "context.workspace.path",
+        ),
+        (
             "software-development/implement-change",
             "implement",
             "context.workspace.path",
@@ -565,6 +576,7 @@ fn reviewers_hold_the_evidence_rules_and_authors_resolve_findings_within_a_cap()
         assert_eq!(node["runtime"]["workdir_from"], json!(key), "{flow}/{id}");
     }
     for (flow, id) in [
+        ("software-development/focused-change", "review"),
         ("software-development/implement-change", "evaluate"),
         (
             "software-development/investigate-bug",
@@ -1062,6 +1074,104 @@ fn mission_retrospective_locates_mission_in_state_db_and_resolves_runs_dir() {
         );
     }
     assert!(!locate("mission-missing").status.success());
+}
+
+#[test]
+fn focused_change_workspace_commits_branch_and_cleans_up_worktree() {
+    let flow = bundled_flow("software-development/focused-change");
+    for (from, decision, to) in [
+        ("start", "next", "prepare_workspace"),
+        ("prepare_workspace", "done", "implement"),
+        ("implement", "ready_for_review", "review"),
+        ("review", "fix", "implement"),
+        ("review", "ready", "validate"),
+        ("validate", "rejected", "implement"),
+        ("validate", "passed", "finalize_commit"),
+        ("finalize_commit", "done", "cleanup_workspace"),
+        ("cleanup_workspace", "done", "done"),
+    ] {
+        assert_eq!(route_to(&flow, from, decision), to, "{from}.{decision}");
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("project");
+    fs::create_dir(&repo).unwrap();
+    seed_change_repository(&repo);
+    let work = temp.path().join("work");
+
+    let prepare = serde_json::to_value(&flow.nodes["prepare_workspace"].config).unwrap();
+    let finalize = serde_json::to_value(&flow.nodes["finalize_commit"].config).unwrap();
+    let cleanup = serde_json::to_value(&flow.nodes["cleanup_workspace"].config).unwrap();
+
+    let run_prepare = || {
+        Command::new("sh")
+            .arg("-c")
+            .arg(prepare["command"].as_str().unwrap())
+            .current_dir(&repo)
+            .env("SPARK_RUN_ID", "focused-1")
+            .env("SPARK_PROJECT_WORK_DIR", &work)
+            .output()
+            .expect("prepare_workspace")
+    };
+    let output = run_prepare();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let prepared: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let checkout = Path::new(prepared["path"].as_str().unwrap());
+    assert_eq!(checkout, work.join("checkouts/focused-1"));
+    assert_eq!(prepared["branch"], "spark/focused-change/focused-1");
+    assert_eq!(prepared["source_dirty"], false);
+    assert!(!repo.join(".spark").exists());
+    // Re-running prepare_workspace for the same run id is idempotent.
+    assert!(run_prepare().status.success());
+
+    fs::write(checkout.join("seed.txt"), "updated\n").unwrap();
+    let finalized = Command::new("sh")
+        .arg("-c")
+        .arg(finalize["command"].as_str().unwrap())
+        .current_dir(&repo)
+        .env("SPARK_RUN_ID", "focused-1")
+        .env("SPARK_WORKSPACE_PATH", checkout)
+        .env("GIT_AUTHOR_NAME", "Contracts")
+        .env("GIT_AUTHOR_EMAIL", "contracts@example.com")
+        .env("GIT_COMMITTER_NAME", "Contracts")
+        .env("GIT_COMMITTER_EMAIL", "contracts@example.com")
+        .output()
+        .expect("finalize_commit");
+    assert!(
+        finalized.status.success(),
+        "{}",
+        String::from_utf8_lossy(&finalized.stderr)
+    );
+    let finalized_json: serde_json::Value = serde_json::from_slice(&finalized.stdout).unwrap();
+    let commit = finalized_json["commit"].as_str().unwrap();
+    assert_ne!(commit, prepared["base_commit"].as_str().unwrap());
+
+    let cleaned = Command::new("sh")
+        .arg("-c")
+        .arg(cleanup["command"].as_str().unwrap())
+        .current_dir(&repo)
+        .env("SPARK_WORKSPACE_PATH", checkout)
+        .output()
+        .expect("cleanup_workspace");
+    assert!(
+        cleaned.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cleaned.stderr)
+    );
+    assert!(!checkout.exists());
+    // The committed branch remains available while the main checkout stays untouched.
+    let branch_tip = Command::new("git")
+        .args(["rev-parse", "spark/focused-change/focused-1"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(branch_tip.status.success());
+    assert_eq!(String::from_utf8_lossy(&branch_tip.stdout).trim(), commit);
+    assert_eq!(fs::read_to_string(repo.join("seed.txt")).unwrap(), "seed");
 }
 
 #[test]
