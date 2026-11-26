@@ -525,7 +525,7 @@ impl ProviderAdapter for RecordingAdapter {
 }
 
 #[test]
-fn reasoning_controls_resolve_flow_defaults_and_reach_session_requests() {
+fn resolved_reasoning_controls_reach_session_requests() {
     use spark_agent_adapter::{
         CodergenBackend, CodergenBackendOutput, CodergenBackendRequest, CodergenError,
         CodergenHandler, CodergenRequest,
@@ -567,10 +567,19 @@ fn reasoning_controls_resolve_flow_defaults_and_reach_session_requests() {
         "{diagnostics:?}"
     );
     let graph = attractor_dsl::apply_graph_transforms(&graph);
-    let request: CodergenRequest = serde_json::from_value(
+    let mut request: CodergenRequest = serde_json::from_value(
         json!({"node_id":"work", "node": graph.nodes["work"], "graph":graph, "context":{}}),
     )
     .unwrap();
+    // The node's settings as its launch resolves them over the flow defaults.
+    request.settings = attractor_core::AgentSettings {
+        reasoning_effort: Some("ultra".to_string()),
+        thinking: Some("budget".to_string()),
+        thinking_budget_tokens: Some(4096),
+        reasoning_mode: Some("pro".to_string()),
+        reasoning_summary: Some("detailed".to_string()),
+        ..Default::default()
+    };
     CodergenHandler::with_backend(Capture)
         .execute(request)
         .unwrap();

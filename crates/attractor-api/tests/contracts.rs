@@ -1,3 +1,5 @@
+#[path = "contracts/agent_settings_launch_contracts.rs"]
+mod agent_settings_launch_contracts;
 #[path = "contracts/execution_lock_contracts.rs"]
 mod execution_lock_contracts;
 #[path = "contracts/execution_placement_contracts.rs"]

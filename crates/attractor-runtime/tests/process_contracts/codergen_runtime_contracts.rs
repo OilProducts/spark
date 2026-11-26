@@ -88,8 +88,9 @@ fn runtime_codergen_executes_text_only_rust_backend_through_public_api() {
             }
         }
     }))
-    .expect("flow parses")
-    .to_runtime_dot_graph();
+    .expect("flow parses");
+    let settings = node_settings(&graph, "task");
+    let graph = graph.to_runtime_dot_graph();
     let logs_root = tempdir().unwrap();
     let project = tempdir().unwrap();
     let calls = Arc::new(Mutex::new(Vec::new()));
@@ -99,6 +100,7 @@ fn runtime_codergen_executes_text_only_rust_backend_through_public_api() {
     let backend = RustLlmCodergenBackend::new(client);
     let mut codergen =
         RuntimeCodergen::with_backend(graph, Some(logs_root.path().to_path_buf()), backend)
+            .with_agent_settings(settings)
             .with_runtime_context(
                 Some(project.path().to_path_buf()),
                 BTreeMap::from([("test.marker".to_string(), json!("runtime-codergen"))]),
@@ -177,8 +179,9 @@ fn initial_context_persistence_failure_prevents_provider_execution() {
             }
         }
     }))
-    .expect("flow parses")
-    .to_runtime_dot_graph();
+    .expect("flow parses");
+    let settings = node_settings(&graph, "task");
+    let graph = graph.to_runtime_dot_graph();
     let logs_root = tempdir().unwrap();
     std::fs::create_dir_all(logs_root.path().join("task/initial-context.txt"))
         .expect("blocking directory");
@@ -190,7 +193,8 @@ fn initial_context_persistence_failure_prevents_provider_execution() {
         graph,
         Some(logs_root.path().to_path_buf()),
         RustLlmCodergenBackend::new(client),
-    );
+    )
+    .with_agent_settings(settings);
 
     let error = codergen
         .execute("task", ContextMap::new())
@@ -227,8 +231,9 @@ fn runtime_codergen_executes_agent_required_rust_session_backend_through_public_
             }
         }
     }))
-    .expect("flow parses")
-    .to_runtime_dot_graph();
+    .expect("flow parses");
+    let settings = node_settings(&graph, "task");
+    let graph = graph.to_runtime_dot_graph();
     let logs_root = tempdir().unwrap();
     let project = tempdir().unwrap();
     std::fs::write(
@@ -245,6 +250,7 @@ fn runtime_codergen_executes_agent_required_rust_session_backend_through_public_
     let backend = RustLlmCodergenBackend::new(client);
     let mut codergen =
         RuntimeCodergen::with_backend(graph, Some(logs_root.path().to_path_buf()), backend)
+            .with_agent_settings(settings)
             .with_runtime_context(
                 Some(project.path().to_path_buf()),
                 BTreeMap::from([
@@ -549,10 +555,7 @@ fn codergen_external_sink_wins_over_reconstructed_run_paths() {
             run_paths: Some(paths.clone()),
             run_workdir: temp.path().to_path_buf(),
             run_id: "run-1".to_string(),
-            fallback_model: None,
-            fallback_provider: None,
-            fallback_profile: None,
-            fallback_reasoning_effort: None,
+            agent_settings: launch_settings(&flow),
         })
         .expect("codergen executes");
 
@@ -663,10 +666,7 @@ fn node_thinking_reaches_the_publisher_without_touching_the_run_record() {
             run_paths: Some(paths.clone()),
             run_workdir: temp.path().to_path_buf(),
             run_id: "run-thinking".to_string(),
-            fallback_model: None,
-            fallback_provider: None,
-            fallback_profile: None,
-            fallback_reasoning_effort: None,
+            agent_settings: launch_settings(&flow),
         })
         .expect("codergen executes");
 
@@ -746,8 +746,9 @@ send({'type':'result','subtype':'success','is_error':False,'result':'Steered','s
             }
         }
     }))
-    .expect("flow parses")
-    .to_runtime_dot_graph();
+    .expect("flow parses");
+    let settings = node_settings(&graph, "task");
+    let graph = graph.to_runtime_dot_graph();
     let logs_root = tempdir().unwrap();
     let project = tempdir().unwrap();
     let backend = RustLlmCodergenBackend::with_intervention_broker(
@@ -756,6 +757,7 @@ send({'type':'result','subtype':'success','is_error':False,'result':'Steered','s
     );
     let mut codergen =
         RuntimeCodergen::with_backend(graph, Some(logs_root.path().to_path_buf()), backend)
+            .with_agent_settings(settings)
             .with_runtime_context(
                 Some(project.path().to_path_buf()),
                 BTreeMap::from([
@@ -881,10 +883,7 @@ fn run_status_events_node(paths: &RunRootPaths) -> spark_storage::ActivityReposi
             run_paths: Some(paths.clone()),
             run_workdir: paths.logs_dir(),
             run_id: "run-1".to_string(),
-            fallback_model: None,
-            fallback_provider: None,
-            fallback_profile: None,
-            fallback_reasoning_effort: None,
+            agent_settings: launch_settings(&flow),
         })
         .expect("codergen executes");
     spark_storage::ActivityRepository::new(paths.logs_dir().join("task/executions/0-0"))
@@ -1321,10 +1320,13 @@ fn run_sessions_with_context(
     let backend = backend.clone();
     let runner = RuntimeHandlerRunner::new()
         .with_codergen_backend_factory(move || Box::new(backend.clone()));
+    // A checkpoint start runs with the settings its launch resolved.
+    let mut record = attractor_core::RunRecord::new(run_id, temp.to_string_lossy());
+    record.agent_settings = launch_settings(&flow);
     attractor_runtime::PipelineExecutor::new(runner)
         .execute(attractor_runtime::ExecuteRunRequest {
             store: attractor_runtime::RunStore::for_runs_dir(temp.join("runs")),
-            record: attractor_core::RunRecord::new(run_id, temp.to_string_lossy()),
+            record,
             flow,
             flow_definition_json: None,
             launch_context: attractor_core::LaunchContext::empty(),
@@ -1338,13 +1340,12 @@ fn run_sessions_with_context(
 #[test]
 fn nodes_sharing_a_session_continue_it_across_nodes_loops_and_checkpoints() {
     let temp = tempdir().unwrap();
-    let mut nodes = json!({
+    let nodes = json!({
         "start": start_to("a"), "done": exit_node(),
         "a": agent_in(Some("s"), "b"), "b": agent_in(Some("s"), "check"),
         "check": agent_routes(None, &[("again", "a"), ("done", "c")]),
         "c": agent_in(Some("s"), "done"),
     });
-    nodes["c"]["execution"] = json!({"llm_provider": "other-provider"});
     let flow = session_flow(nodes);
     let backend = SessionBackend::default();
     let result = run_sessions(
@@ -1365,21 +1366,14 @@ fn nodes_sharing_a_session_continue_it_across_nodes_loops_and_checkpoints() {
             ("a".to_string(), handle("h-2")),
             ("b".to_string(), handle("h-4")),
             ("check".to_string(), None),
+            ("c".to_string(), handle("h-5")),
         ]
     );
-    // `c` resolves another provider than the session started with.
-    assert_eq!(result.status, "failed");
-    assert!(
-        result
-            .failure_reason
-            .contains("session 's' was started with provider"),
-        "{}",
-        result.failure_reason
-    );
+    assert_eq!(result.status, "completed", "{}", result.failure_reason);
     let sessions = result.context["_attractor.runtime.sessions"].clone();
     assert_eq!(
         sessions["named"]["s"]["resume"]["spark.runtime.claude_code.session_id"],
-        "h-5"
+        "h-7"
     );
 
     // A run restored from that checkpoint context continues the session.
@@ -1406,7 +1400,7 @@ fn nodes_sharing_a_session_continue_it_across_nodes_loops_and_checkpoints() {
     );
     assert_eq!(
         backend.calls.lock().unwrap().first(),
-        Some(&("b".to_string(), handle("h-5")))
+        Some(&("b".to_string(), handle("h-7")))
     );
 }
 
@@ -1418,6 +1412,7 @@ fn bundled_design_change() -> FlowDefinition {
         &attractor_dsl::FlowRoots::new(&assets, None),
     )
     .unwrap()
+    .0
 }
 
 #[test]
@@ -2237,10 +2232,7 @@ fn agent_prompt_after(events: Vec<attractor_core::RawRuntimeEvent>) -> String {
             run_paths: Some(paths.clone()),
             run_workdir: temp.path().to_path_buf(),
             run_id: "run-1".to_string(),
-            fallback_model: None,
-            fallback_provider: None,
-            fallback_profile: None,
-            fallback_reasoning_effort: None,
+            agent_settings: launch_settings(&flow),
         })
         .expect("codergen executes");
     std::fs::read_to_string(paths.logs_dir().join("task/executions/3-0/prompt.md"))
@@ -2411,4 +2403,20 @@ fn later_agent_tasks_receive_answered_owner_clarifications_only() {
     ] {
         assert!(!prompt.contains(absent), "{absent} leaked: {prompt}");
     }
+}
+
+/// Each agent node's settings, as a launch with no other layers resolves them.
+fn launch_settings(flow: &FlowDefinition) -> BTreeMap<String, attractor_core::AgentSettings> {
+    attractor_runtime::agent_settings::resolve_launch(
+        flow,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &ContextMap::new(),
+    )
+    .expect("launch resolves")
+    .1
+}
+
+fn node_settings(flow: &FlowDefinition, node: &str) -> attractor_core::AgentSettings {
+    launch_settings(flow).remove(node).expect("agent node")
 }

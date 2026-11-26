@@ -262,11 +262,7 @@ impl ContainerizedNodeExecutor {
             logs_root: request.run_paths.as_ref().map(|paths| paths.logs_dir()),
             working_dir: request.run_workdir.clone(),
             backend_name: Some("provider-router".to_string()),
-            model: request
-                .context
-                .get("_attractor.runtime.launch_model")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            agent_settings: request.agent_settings.clone(),
             config_dir: std::env::var_os("SPARK_CONFIG_DIR").map(PathBuf::from),
             run_root: request.run_paths.as_ref().map(|paths| RunRootMetadata {
                 runs_root: paths.runs_root.clone(),

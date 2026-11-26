@@ -202,13 +202,13 @@ fn role_files_reject_unknown_and_misplaced_fields() {
 }
 
 #[test]
-fn roles_prepend_their_persona_and_merge_execution_under_the_node() {
+fn roles_prepend_their_persona_and_keep_execution_as_their_own_layer() {
     let temp = tempfile::tempdir().expect("tempdir");
     let roles_dir = temp.path().join("roles");
     fs::create_dir_all(&roles_dir).expect("roles");
     fs::write(roles_dir.join("reviewer.md"), ROLE).expect("role");
 
-    let resolved =
+    let (resolved, roles) =
         resolve_flow_roles(&flow(), &FlowRoots::new(temp.path(), None)).expect("resolve");
     let review = &resolved.nodes["review"];
     assert_eq!(review.role, None);
@@ -218,13 +218,18 @@ fn roles_prepend_their_persona_and_merge_execution_under_the_node() {
             prompt: "You are a careful reviewer.\n\nReview the diff.".to_string()
         })
     );
+    // The role's execution stays its own layer, resolved at launch.
+    assert_eq!(review.execution, flow().nodes["review"].execution);
     assert_eq!(
-        review.execution,
-        Some(ExecutionConfig {
-            llm_model: Some("node-model".to_string()),
-            reasoning_effort: Some("high".to_string()),
-            ..Default::default()
-        })
+        roles,
+        BTreeMap::from([(
+            "review".to_string(),
+            ExecutionConfig {
+                llm_model: Some("role-model".to_string()),
+                reasoning_effort: Some("high".to_string()),
+                ..Default::default()
+            }
+        )])
     );
 
     let error = resolve_flow_roles(&flow(), &FlowRoots::new(temp.path().join("missing"), None))
