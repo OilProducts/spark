@@ -82,6 +82,24 @@ fn a_setting_applies_only_from_a_layer_of_the_resolved_harness() {
         ]),
         expect("openai_compatible", Some("local-model"))
     );
+    // A provider alias whose normalized ID names a profile resolves to that
+    // profile and inherits the profile layer's model.
+    let alias_profile = resolve_agent_settings(
+        &[
+            &layer(Some("google"), None, None),
+            &layer(None, Some("gemini"), Some("profile-model")),
+        ],
+        |selector| {
+            selector
+                .trim()
+                .eq_ignore_ascii_case("gemini")
+                .then(|| ("gemini".to_string(), "openai_compatible".to_string()))
+        },
+    )
+    .unwrap();
+    assert_eq!(alias_profile.provider, "openai_compatible");
+    assert_eq!(alias_profile.llm_profile.as_deref(), Some("gemini"));
+    assert_eq!(alias_profile.model.as_deref(), Some("profile-model"));
     // A layer naming a profile and another provider is rejected.
     assert!(
         resolve_agent_settings(&[&layer(Some("codex"), Some("local"), None)], |_| Some((

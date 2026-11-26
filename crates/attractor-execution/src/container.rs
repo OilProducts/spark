@@ -477,7 +477,7 @@ path "${5:-${SPARK_CLAUDE_CODE_CONFIG_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}}
         }
         let environment = container_env(
             &request.context,
-            &serde_json::to_value(&request.flow).expect("serializable flow"),
+            &request.agent_settings,
             &spark_common::paths::ProcessEnvironment,
         );
         for key in environment.keys() {
@@ -548,7 +548,7 @@ fn format_diagnostic(message: &str, result: &CommandResult) -> String {
 
 fn container_env(
     context: &attractor_core::ContextMap,
-    flow: &Value,
+    agent_settings: &BTreeMap<String, attractor_core::AgentSettings>,
     env: &impl spark_common::paths::Environment,
 ) -> BTreeMap<String, String> {
     const PROVIDER_ENV_ALLOWLIST: &[&str] = &[
@@ -574,59 +574,48 @@ fn container_env(
         .iter()
         .map(|key| (*key).to_owned())
         .collect();
-    if let Some(captured) = context.get("internal.execution_configuration_snapshot") {
-        let mut selections = std::collections::BTreeSet::new();
-        fn inspect(value: &Value, selections: &mut std::collections::BTreeSet<String>) {
-            match value {
-                Value::Object(fields) => {
-                    for (key, value) in fields {
-                        if [
-                            "provider",
-                            "llm_provider",
-                            "llm_profile",
-                            "_attractor.runtime.launch_profile",
-                            "_attractor.runtime.launch_provider",
-                        ]
-                        .contains(&key.as_str())
-                        {
-                            if let Some(value) = value.as_str() {
-                                selections.insert(value.trim().to_owned());
-                            }
-                        } else if !key.starts_with("internal.") {
-                            inspect(value, selections);
-                        }
-                    }
-                }
-                Value::Array(values) => {
-                    for value in values {
-                        inspect(value, selections);
-                    }
-                }
-                _ => (),
+    let mut selected_profiles = std::collections::BTreeSet::new();
+    let mut selected_providers = std::collections::BTreeSet::new();
+    for settings in agent_settings.values() {
+        if let Some(profile) = settings
+            .llm_profile
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            selected_profiles.insert(profile.to_ascii_lowercase());
+        } else {
+            let provider = settings.provider.trim();
+            if !provider.is_empty() {
+                selected_providers.insert(provider.to_ascii_lowercase());
             }
         }
-        inspect(&serde_json::json!(context), &mut selections);
-        inspect(flow, &mut selections);
-        // Only credential references for selected providers/profiles cross the boundary.
-        for section in [
-            captured.get("providers"),
+    }
+    // Only credential references for selected providers/profiles cross the boundary.
+    for (section, selected) in [
+        (
+            context
+                .get("internal.execution_configuration_snapshot")
+                .and_then(|captured| captured.get("providers")),
+            &selected_providers,
+        ),
+        (
             context.get("internal.llm_profiles_snapshot"),
-        ] {
-            if let Some(profiles) = section.and_then(Value::as_object) {
-                for (id, profile) in profiles {
-                    if !selections.contains(id) {
-                        continue;
-                    }
-                    if let Some(key) = profile.get("api_key_env").and_then(Value::as_str) {
-                        if !key.is_empty()
-                            && key.bytes().enumerate().all(|(i, c)| {
-                                c == b'_'
-                                    || c.is_ascii_alphabetic()
-                                    || (i > 0 && c.is_ascii_digit())
-                            })
-                        {
-                            keys.insert(key.to_owned());
-                        }
+            &selected_profiles,
+        ),
+    ] {
+        if let Some(entries) = section.and_then(Value::as_object) {
+            for (id, entry) in entries {
+                if !selected.contains(&id.to_ascii_lowercase()) {
+                    continue;
+                }
+                if let Some(key) = entry.get("api_key_env").and_then(Value::as_str) {
+                    if !key.is_empty()
+                        && key.bytes().enumerate().all(|(i, c)| {
+                            c == b'_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
+                        })
+                    {
+                        keys.insert(key.to_owned());
                     }
                 }
             }
@@ -736,30 +725,49 @@ mod settings_tests {
     #[test]
     fn only_selected_credential_references_cross_the_environment_boundary() {
         let context = BTreeMap::from([
-            ("_attractor.runtime.launch_profile".into(), json!("team")),
             (
                 "internal.llm_profiles_snapshot".into(),
                 json!({"team":{"api_key_env":"TEAM_KEY"}, "unused":{"api_key_env":"UNUSED_KEY"}}),
             ),
             (
                 "internal.execution_configuration_snapshot".into(),
-                json!({"providers":{"openai":{"api_key_env":"CUSTOM_OPENAI_KEY"}}}),
+                json!({"providers":{
+                    "openai":{"api_key_env":"CUSTOM_OPENAI_KEY"},
+                    "openai_compatible":{"api_key_env":"UNRELATED_COMPAT_KEY"}
+                }}),
+            ),
+        ]);
+        let agent_settings = BTreeMap::from([
+            (
+                "profile_node".into(),
+                attractor_core::AgentSettings {
+                    provider: "openai_compatible".into(),
+                    llm_profile: Some("team".into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "provider_node".into(),
+                attractor_core::AgentSettings {
+                    provider: "openai".into(),
+                    ..Default::default()
+                },
             ),
         ]);
         let env = BTreeMap::from([
             ("TEAM_KEY".into(), "secret-test-sentinel".into()),
             ("UNUSED_KEY".into(), "unused".into()),
             ("CUSTOM_OPENAI_KEY".into(), "provider-test-sentinel".into()),
+            ("UNRELATED_COMPAT_KEY".into(), "compat-unused".into()),
             ("HOME".into(), "/host-home".into()),
             ("CODEX_HOME".into(), "/host-codex".into()),
         ]);
-        let result = container_env(
-            &context,
-            &json!({"nodes":[{"llm_provider":"openai"}]}),
-            &env,
-        );
+        let result = container_env(&context, &agent_settings, &env);
         assert_eq!(result.len(), 2);
         assert_eq!(result["TEAM_KEY"], "secret-test-sentinel");
+        assert_eq!(result["CUSTOM_OPENAI_KEY"], "provider-test-sentinel");
+        assert!(!result.contains_key("UNUSED_KEY"));
+        assert!(!result.contains_key("UNRELATED_COMPAT_KEY"));
         assert!(!serde_json::to_string(&context)
             .unwrap()
             .contains("secret-test-sentinel"));
