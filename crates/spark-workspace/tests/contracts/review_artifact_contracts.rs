@@ -1131,7 +1131,9 @@ fn turns_pin_the_assistant_frame_as_instructions_and_send_the_raw_message() {
     let work = format!("private work area is {}", storage.join("work").display());
     for expected in [
         "You are the Spark workspace assistant",
-        "spark run start --conversation",
+        "spark run start --flow",
+        "spark mission create --json -",
+        "SPARK_CONVERSATION_HANDLE",
         "launches the flow immediately",
         "do not use any other Spark installation",
         "Every flow can be launched",

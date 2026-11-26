@@ -4511,17 +4511,17 @@ fn workspace_assistant_frame(
         Project path: {project_path}",
         work = project_storage_instructions(settings, project_path),
         questions = run_question_instructions("this conversation"),
-        playbooks = playbook_instructions(conversation_handle, project_path),
-        control = spark_control_surface(conversation_handle, project_path),
+        playbooks = playbook_instructions(project_path),
+        control = spark_control_surface(project_path),
         handle = conversation_handle,
         project_path = project_path,
     )
 }
 
 /// How a chat or standing role runs a playbook through a mission.
-pub(crate) fn playbook_instructions(conversation_handle: &str, project_path: &str) -> String {
+pub(crate) fn playbook_instructions(project_path: &str) -> String {
     format!(
-        "To run a playbook against an issue: `spark playbook list --project {project_path}` to pick one, create a mission with the playbook and the issue as its objective (`spark mission create --conversation {conversation_handle} --json -` with a JSON body whose `fields` object holds `title`, `description` set to the issue, and `playbook` set to its name), then start it with `spark mission start <mission id> --project {project_path}`."
+        "To run a playbook against an issue: `spark playbook list --project {project_path}` to pick one, create a mission with the playbook and the issue as its objective (`spark mission create --json -` with a JSON body whose `fields` object holds `title`, `description` set to the issue, and `playbook` set to its name), then start it with `spark mission start <mission id> --project {project_path}`."
     )
 }
 
@@ -4550,15 +4550,14 @@ pub(crate) fn run_question_instructions(sources: &str) -> String {
 }
 
 /// How a conversation agent drives Spark, shared by the chat, role, and mission frames.
-pub(crate) fn spark_control_surface(conversation_handle: &str, project_path: &str) -> String {
+pub(crate) fn spark_control_surface(project_path: &str) -> String {
     format!(
-        "The Spark control surface is the `spark` CLI from this workspace's runtime, already configured for this Spark: SPARK_HOME, SPARK_API_BASE_URL, and SPARK_CONVERSATION_HANDLE are set in your environment. `spark <domain> --help` lists every command and flag; `spark --help` lists the domains. Flows are directories of markdown files (flow.md plus one file per node) and roles are <name>.md files. They resolve project first, then bundled: this project's definitions {org} (flows/ and roles/) replace any bundled flow or role of the same name in $SPARK_HOME/bundled, which is a read-only library rewritten on every start. Every flow can be launched; `spark flow list --project {project_path}` includes this project's flows.\n\
+        "The Spark control surface is the `spark` CLI from this workspace's runtime, already configured for this Spark: SPARK_HOME, SPARK_API_BASE_URL, and SPARK_CONVERSATION_HANDLE are set in your environment, so commands that take a conversation (`spark run start`, `spark mission create`, `spark delegation start`, `spark send`) default to this conversation. `spark <domain> --help` lists every command and flag; `spark --help` lists the domains. Flows are directories of markdown files (flow.md plus one file per node) and roles are <name>.md files. They resolve project first, then bundled: this project's definitions {org} (flows/ and roles/) replace any bundled flow or role of the same name in $SPARK_HOME/bundled, which is a read-only library rewritten on every start. Every flow can be launched; `spark flow list --project {project_path}` includes this project's flows.\n\
         - Before launching, read the flow's declared inputs with `spark flow get <name> --inputs` and supply the required ones with `--context`, keyed by input key.\n\
-        - `spark run start --conversation {handle} --flow <name> --summary <text>` launches the flow immediately and prints its run id. This is the only way you start workflow runs.\n\
+        - `spark run start --flow <name> --summary <text>` launches the flow immediately and prints its run id. This is the only way you start workflow runs.\n\
         - `spark delegation --help` hands a whole task to a linked environment; `spark environment --help` manages links and discovers their projects (`spark environment link projects <environment_id>`), and `spark flow list --environment <environment_id> --project <path>` / `spark flow get <name> --environment <environment_id> --project <path> --inputs` inspect remote flows before delegating.\n\n\
         Before you write or change a flow or role, read $SPARK_HOME/bundled/guides/flow-definition-authoring.md and follow its writing principles. Never edit $SPARK_HOME/bundled.\n\n\
         Never launch runs by other means: do not call the run APIs directly, do not invent run ids, and do not use any other Spark installation found on the filesystem (for example ~/.spark or ~/.local/bin/spark — these may be stale). If the control surface fails, report the failure instead of working around it.",
-        handle = conversation_handle,
         org = spark_common::project::definitions_dir(Path::new(project_path)).display(),
     )
 }
