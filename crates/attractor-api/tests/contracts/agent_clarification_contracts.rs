@@ -1327,3 +1327,180 @@ fn native_node_clarification_outlasts_its_timeout_and_stops_on_cancel() {
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn codex_secret_clarification_is_excluded_from_downstream_prompt_while_option_description_reaches_it(
+) {
+    let _env = AGENT_BIN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    fs::create_dir_all(&settings.project_root).unwrap();
+    let fake_codex = r#"#!/usr/bin/env python3
+import json, sys
+cwd = ''
+def send(x):
+    print(json.dumps(x), flush=True)
+while True:
+    line = sys.stdin.readline()
+    if not line:
+        break
+    m = json.loads(line)
+    if cwd:
+        with open(cwd + '/rpc.jsonl', 'a') as f:
+            f.write(json.dumps(m) + '\n')
+    method = m.get('method')
+    if method == 'initialize':
+        send({'id': m['id'], 'result': {}})
+    elif method == 'thread/start':
+        cwd = m['params']['cwd']
+        send({'id': m['id'], 'result': {'thread': {'id': 'thread'}}})
+    elif method == 'turn/start':
+        prompt = ''.join(item.get('text', '') for item in m['params'].get('input', []))
+        send({'id': m['id'], 'result': {'turn': {'id': 'turn'}}})
+        if 'Ask scope and secret' in prompt:
+            send({'id': 'req-1', 'method': 'item/tool/requestUserInput', 'params': {
+                'threadId': 'thread', 'turnId': 'turn', 'questions': [
+                    {'id': 'scope', 'question': 'Pick scope', 'isSecret': False, 'options': [
+                        {'label': 'First', 'description': 'API route only, skip CLI.'},
+                        {'label': 'Second', 'description': 'Unselected option.'}]},
+                    {'id': 'token', 'question': 'Deploy token?', 'isSecret': True, 'options': []}]}})
+        else:
+            send({'method': 'item/completed', 'params': {'threadId': 'thread', 'turnId': 'turn',
+                'item': {'id': 'msg', 'type': 'agentMessage', 'text': json.dumps({'decision': 'done'})}}})
+            send({'method': 'turn/completed', 'params': {'threadId': 'thread', 'turn': {'id': 'turn', 'status': 'completed'}}})
+    elif method is None and m.get('id') == 'req-1':
+        send({'method': 'item/completed', 'params': {'threadId': 'thread', 'turnId': 'turn',
+            'item': {'id': 'msg', 'type': 'agentMessage', 'text': json.dumps({'decision': 'next'})}}})
+        send({'method': 'turn/completed', 'params': {'threadId': 'thread', 'turn': {'id': 'turn', 'status': 'completed'}}})
+"#;
+    let bin = install(temp.path(), "codex", fake_codex);
+    let old_bin = std::env::var_os("SPARK_CODEX_APP_SERVER_BIN");
+    let old_runtime = std::env::var_os("ATTRACTOR_CODEX_RUNTIME_ROOT");
+    std::env::set_var("SPARK_CODEX_APP_SERVER_BIN", &bin);
+    std::env::set_var(
+        "ATTRACTOR_CODEX_RUNTIME_ROOT",
+        temp.path().join("codex-runtime"),
+    );
+    let service = AttractorApiService::new_with_runtime_handler_runner_factory(
+        settings.clone(),
+        attractor_api::rust_llm_runtime_handler_runner_factory(unified_llm_adapter::Client::new()),
+    );
+    let flow = crate::install_flow(
+        &settings,
+        json!({
+            "schema_version": "2",
+            "id": "clarify_secret_downstream",
+            "nodes": {
+                "start": {
+                    "kind": "start",
+                    "config": {"kind": "start"},
+                    "routes": {"next": {"to": "work", "description": "Start work."}}
+                },
+                "work": {
+                    "kind": "agent_task",
+                    "config": {"kind": "agent_task", "prompt": "Ask scope and secret"},
+                    "contracts": {"response": "decision_envelope"},
+                    "routes": {"next": {"to": "review", "description": "Proceed to review."}}
+                },
+                "review": {
+                    "kind": "agent_task",
+                    "config": {"kind": "agent_task", "prompt": "Review the work"},
+                    "contracts": {"response": "decision_envelope"},
+                    "routes": {"done": {"to": "done", "description": "Complete."}}
+                },
+                "done": {
+                    "kind": "exit",
+                    "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}
+                }
+            }
+        }),
+    );
+    let start = service.start_pipeline(PipelineStartRequest {
+        run_id: Some("secret-downstream".into()),
+        working_directory: settings.project_root.to_string_lossy().into(),
+        llm_provider: Some("codex".into()),
+        model: Some("test-model".into()),
+        flow_name: Some(flow),
+        ..Default::default()
+    });
+    assert_eq!(start.status_code, 200, "{}", start.body);
+    wait(|| {
+        service.list_pipeline_questions("secret-downstream").body["questions"]
+            .as_array()
+            .is_some_and(|q| q.len() == 2)
+    });
+    let questions = service.list_pipeline_questions("secret-downstream").body["questions"]
+        .as_array()
+        .unwrap()
+        .clone();
+    for q in &questions {
+        let qid = q["question_id"].as_str().unwrap();
+        let body = if q["agent_question_id"] == "scope" {
+            r#"{"selected_value":"First","note":"Keep CLI out of scope."}"#
+        } else {
+            r#"{"selected_value":"top-secret-codex-token-999","note":"secret-note-999"}"#
+        };
+        let path = format!("/attractor/pipelines/secret-downstream/questions/{qid}/answer");
+        assert_eq!(service.dispatch("POST", &path, body).status_code, 200);
+    }
+    wait(|| {
+        let status = run_status(&settings, "secret-downstream");
+        assert_ne!(
+            status,
+            "failed",
+            "{:?}",
+            stage_failures(&settings, "secret-downstream")
+        );
+        status == "completed"
+    });
+    let rpc = fs::read_to_string(settings.project_root.join("rpc.jsonl")).unwrap();
+    let review_turn = rpc
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|m| {
+            m.get("method").and_then(Value::as_str) == Some("turn/start")
+                && m["params"]["input"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| item.get("text").and_then(Value::as_str))
+                    .any(|text| text.contains("Review the work"))
+        })
+        .expect("downstream review turn/start");
+    let review_prompt = review_turn["params"]["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("");
+    assert!(
+        review_prompt.contains("API route only, skip CLI."),
+        "{review_prompt}"
+    );
+    assert!(
+        review_prompt.contains("Keep CLI out of scope."),
+        "{review_prompt}"
+    );
+    for secret in [
+        "top-secret-codex-token-999",
+        "secret-note-999",
+        "Deploy token?",
+        "Unselected option.",
+    ] {
+        assert!(
+            !review_prompt.contains(secret),
+            "{secret} leaked into downstream turn/start: {review_prompt}"
+        );
+    }
+    if let Some(value) = old_bin {
+        std::env::set_var("SPARK_CODEX_APP_SERVER_BIN", value);
+    } else {
+        std::env::remove_var("SPARK_CODEX_APP_SERVER_BIN");
+    }
+    if let Some(value) = old_runtime {
+        std::env::set_var("ATTRACTOR_CODEX_RUNTIME_ROOT", value);
+    } else {
+        std::env::remove_var("ATTRACTOR_CODEX_RUNTIME_ROOT");
+    }
+}

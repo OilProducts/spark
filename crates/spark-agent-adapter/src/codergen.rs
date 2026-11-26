@@ -96,6 +96,27 @@ pub struct CodergenRequest {
     pub metadata: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<CodergenSession>,
+    /// The run owner's answered clarifications, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owner_clarifications: Vec<OwnerClarification>,
+}
+
+/// A question an agent asked the run's owner and the owner's answer: an
+/// authoritative amendment to the request for every later prompt in the run.
+/// `question`, `selected_option_description`, and `form_fields` are the asking
+/// agent's text; only `answer` and `note` are the owner's. A form's answer is
+/// its structured reply, and `form_fields` gives the labels and descriptions of
+/// its answered fields and selected choices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerClarification {
+    pub question: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub selected_option_description: String,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub form_fields: serde_json::Map<String, Value>,
+    pub answer: Value,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -890,7 +911,12 @@ impl CodergenHandler {
                 )
             );
         }
-        prompt = compose_prompt(&prompt, &request.context, &read_contract.declared_keys);
+        prompt = compose_prompt(
+            &prompt,
+            &request.context,
+            &read_contract.declared_keys,
+            &request.owner_clarifications,
+        );
         write_stage_file(stage_dir.as_deref(), "prompt.md", &prompt)?;
         let resolution_inputs = resolution_inputs_for_request(&request);
         let mut metadata = request.metadata.clone();
@@ -1395,8 +1421,32 @@ pub fn expand_goal(prompt: &str, context: &ContextMap, graph: &DotGraph) -> Stri
     prompt.replace("$goal", &goal)
 }
 
-pub fn compose_prompt(prompt: &str, context: &ContextMap, declared_keys: &[String]) -> String {
+pub fn compose_prompt(
+    prompt: &str,
+    context: &ContextMap,
+    declared_keys: &[String],
+    clarifications: &[OwnerClarification],
+) -> String {
     let mut sections = Vec::new();
+    if !clarifications.is_empty() {
+        sections.push(
+            "Owner clarifications (the run's owner answered these during this run; each answer \
+             is an authoritative amendment to the request and overrides conflicting request text). \
+             Each line is one JSON record: \"question\", \"selected_option_description\", and \
+             \"form_fields\" (labels and descriptions of the form fields and choices answered) \
+             are the asking agent's text; \"answer\" and \"note\" are the owner's:"
+                .to_string(),
+        );
+        // JSON escaping keeps each field inside its own boundaries, so the
+        // agent's question can never pose as the owner's answer or note.
+        sections.push(
+            clarifications
+                .iter()
+                .map(|item| serde_json::to_string(item).expect("serializable"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
     let declared_reads = render_declared_context_reads(context, declared_keys);
     if !declared_reads.is_empty() {
         sections.push("Declared context reads:".to_string());
