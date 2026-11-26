@@ -200,7 +200,7 @@ models = ["launch-model"]
                 ),
                 (
                     unified_llm_adapter::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
-                    json!("Gemini"),
+                    json!("OpenAI-Compatible"),
                 ),
                 (
                     unified_llm_adapter::RUNTIME_LAUNCH_PROFILE_KEY.to_string(),
@@ -219,8 +219,9 @@ models = ["launch-model"]
 
     assert_eq!(response.status_code, 200);
     assert_eq!(response.body["model"], json!("launch-model"));
-    assert_eq!(response.body["llm_provider"], json!("gemini"));
+    assert_eq!(response.body["llm_provider"], json!("openai_compatible"));
     assert_eq!(response.body["llm_profile"], json!("launch-profile"));
+    // A launch's chosen effort is lowercased for every harness but ACP.
     assert_eq!(response.body["reasoning_effort"], json!("high"));
 
     let bundle = RunStore::for_settings(&settings)
@@ -229,7 +230,7 @@ models = ["launch-model"]
         .expect("run exists");
     let record = bundle.record.expect("record");
     assert_eq!(record.model, "launch-model");
-    assert_eq!(record.llm_provider, "gemini");
+    assert_eq!(record.llm_provider, "openai_compatible");
     assert_eq!(record.llm_profile.as_deref(), Some("launch-profile"));
     assert_eq!(record.reasoning_effort.as_deref(), Some("high"));
     let checkpoint = bundle.checkpoint.expect("checkpoint");
@@ -239,11 +240,11 @@ models = ["launch-model"]
     );
     assert_eq!(
         checkpoint.context[unified_llm_adapter::RUNTIME_LAUNCH_PROVIDER_KEY],
-        json!("gemini")
+        json!("OpenAI-Compatible")
     );
     assert_eq!(
         checkpoint.context[unified_llm_adapter::RUNTIME_LAUNCH_REASONING_EFFORT_KEY],
-        json!("high")
+        json!("HIGH")
     );
 }
 
@@ -645,6 +646,7 @@ fn retry_route_executes_the_prepared_run() {
     record.execution_profile_id = Some("native".to_string());
     record.flow_name = "retry-exec".to_string();
     record.status = "failed".to_string();
+    record.agent_settings = [("task".to_string(), Default::default())].into();
     let flow = attractor_dsl::validated_flow(
         serde_json::from_value(simple_flow()).expect("flow definition JSON"),
     )
@@ -779,17 +781,6 @@ fn launch_defaults_follow_precedence_and_capture_profiles_without_mutating_histo
         assert_eq!(
             context["internal.execution_profile_snapshot"]["profile"]["id"],
             "native"
-        );
-        assert_eq!(
-            unified_llm_adapter::resolve_effective_llm_model(
-                &unified_llm_adapter::LlmResolutionInputs {
-                    node_model: Some("node-model".into()),
-                    ..Default::default()
-                },
-                &context
-            )
-            .as_deref(),
-            Some("node-model")
         );
     }
     let revision = registry.project_settings(project).unwrap().revision;
@@ -1163,10 +1154,15 @@ fn node_override_flow() -> serde_json::Value {
 }
 
 #[test]
-fn node_overrides_patch_the_snapshot_and_reject_invalid_targets_and_split_sessions() {
+fn node_overrides_resolve_their_nodes_and_reject_invalid_targets_and_split_sessions() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     fs::create_dir_all(&settings.config_dir).expect("config dir");
+    fs::write(
+        settings.config_dir.join("spark.toml"),
+        "[llm_profiles.gw]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"M2\"]\ndefault_model = \"M2\"\n",
+    )
+    .expect("profiles");
     let roles = settings.bundled_dir().join("roles");
     fs::create_dir_all(&roles).expect("roles");
     fs::write(
@@ -1198,11 +1194,7 @@ fn node_overrides_patch_the_snapshot_and_reject_invalid_targets_and_split_sessio
         let paths = store.find_run_root(run_id).unwrap().expect("run exists");
         let flow = store.read_graph_source(&paths).unwrap().expect("snapshot");
         let record = store.read_run_record(&paths).unwrap().expect("record");
-        let files = fs::read_to_string(paths.artifacts_dir().join("flow/files.json")).unwrap();
-        (flow, record.effective_flow_hash, files)
-    };
-    let execution = |flow: &attractor_core::FlowDefinition, node: &str| {
-        flow.nodes[node].execution.clone().unwrap_or_default()
+        (flow, record)
     };
 
     let plain = launch(&flow_name, "run-plain", Some("M2"), json!(null));
@@ -1214,26 +1206,22 @@ fn node_overrides_patch_the_snapshot_and_reject_invalid_targets_and_split_sessio
         json!({"a": {"llm_model": "M1"}, "r": {"llm_model": "M3"}}),
     );
     assert_eq!(patched.body["status"], "started", "{}", patched.body);
-    let (plain_flow, plain_hash, plain_files) = snapshot("run-plain");
-    let (flow, hash, files) = snapshot("run-patched");
+    let (plain_flow, plain) = snapshot("run-plain");
+    let (flow, record) = snapshot("run-patched");
+    let (plain, patched) = (plain.agent_settings, record.agent_settings.clone());
     // The override beats the node's own value and its role's; nothing else moves.
-    assert_eq!(execution(&flow, "a").llm_model.as_deref(), Some("M1"));
-    assert_eq!(
-        execution(&flow, "a").reasoning_effort.as_deref(),
-        Some("low")
-    );
-    assert_eq!(
-        execution(&plain_flow, "r").llm_model.as_deref(),
-        Some("role-model")
-    );
-    assert_eq!(execution(&flow, "r").llm_model.as_deref(), Some("M3"));
+    assert_eq!(patched["a"].model.as_deref(), Some("M1"));
+    assert_eq!(patched["a"].reasoning_effort.as_deref(), Some("low"));
+    assert_eq!(plain["r"].model.as_deref(), Some("role-model"));
+    assert_eq!(patched["r"].model.as_deref(), Some("M3"));
     for node in ["b", "c"] {
-        assert_eq!(flow.nodes[node], plain_flow.nodes[node], "{node}");
+        assert_eq!(patched[node], plain[node], "{node}");
     }
-    assert_eq!(files, plain_files);
-    assert_ne!(hash, plain_hash);
+    // The run keeps the authored flow and stores the overrides as their own layer.
+    assert_eq!(flow, plain_flow);
+    assert_eq!(record.node_overrides["a"].llm_model.as_deref(), Some("M1"));
 
-    // A snapshot continuation keeps the patched node.
+    // A snapshot continuation keeps the override.
     let continued = service.continue_pipeline_route(
         "run-patched",
         attractor_api::ContinuePipelineRequest {
@@ -1249,7 +1237,7 @@ fn node_overrides_patch_the_snapshot_and_reject_invalid_targets_and_split_sessio
         .to_string();
     wait_for_terminal_status(&settings, &continued);
     assert_eq!(
-        execution(&snapshot(&continued).0, "a").llm_model.as_deref(),
+        snapshot(&continued).1.agent_settings["a"].model.as_deref(),
         Some("M1")
     );
 
@@ -1295,7 +1283,7 @@ fn node_overrides_patch_the_snapshot_and_reject_invalid_targets_and_split_sessio
             &flow_name,
             Some("M2"),
             json!({"b": {"llm_profile": "gw"}}),
-            "session 's' members must use the same provider, profile and model: b=codex/gw/M2, c=codex/-/M2; set the same values on every member through node_overrides".to_string(),
+            "session 's' members must use the same provider, profile and model: b=openai_compatible/gw/default, c=codex/-/M2; set the same values on every member through node_overrides".to_string(),
         ),
         (
             "run-split-explicit",
@@ -1481,9 +1469,9 @@ fn acp_effort_ids_reach_flow_nodes_exactly() {
     let cases = [
         (Some("acp:fake"), Some("High"), json!({}), ""),
         (
-            Some("acp:fake"),
             None,
-            json!({"reasoning_effort": "High"}),
+            None,
+            json!({"llm_provider": "acp:fake", "reasoning_effort": "High"}),
             "",
         ),
         (

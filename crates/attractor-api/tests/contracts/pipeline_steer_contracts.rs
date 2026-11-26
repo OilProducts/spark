@@ -1127,7 +1127,8 @@ fn flow_default_effort_reaches_the_cli_on_every_launch_path() {
         ["minimal"]
     );
 
-    // Parallel branches and subflows inherit the parent's resolved effort.
+    // Parallel branches run with their flow's resolved effort; a subflow
+    // launches with its own flow's defaults, so the project's.
     let mut child = xhigh_flow("effort_child");
     child.as_object_mut().unwrap().remove("defaults");
     crate::install_flow(&settings, child);
@@ -1175,7 +1176,7 @@ fn flow_default_effort_reaches_the_cli_on_every_launch_path() {
     });
     assert_eq!(
         launch("effort-nested", content(&settings, nested)),
-        ["xhigh", "xhigh", "xhigh"]
+        ["xhigh", "xhigh", "minimal"]
     );
 
     // Continue keeps the resolved effort unless the request replaces it.

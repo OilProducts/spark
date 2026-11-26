@@ -324,10 +324,8 @@ pub struct HandlerRuntime {
     pub stage_index: u64,
     pub attempt: u64,
     pub run_paths: Option<RunRootPaths>,
-    pub fallback_model: Option<String>,
-    pub fallback_provider: Option<String>,
-    pub fallback_profile: Option<String>,
-    pub fallback_reasoning_effort: Option<String>,
+    /// What each agent node of the run executes with, resolved at launch.
+    pub agent_settings: BTreeMap<String, attractor_core::AgentSettings>,
     /// Set by the owning fork when this node runs in a branch: raised when
     /// the fork stops its remaining branches.
     pub cancel: Option<Arc<AtomicBool>>,
@@ -363,10 +361,7 @@ impl HandlerRuntime {
             stage_index: request.stage_index,
             attempt: request.attempt,
             run_paths: request.run_paths,
-            fallback_model: request.fallback_model,
-            fallback_provider: request.fallback_provider,
-            fallback_profile: request.fallback_profile,
-            fallback_reasoning_effort: request.fallback_reasoning_effort,
+            agent_settings: request.agent_settings,
             cancel: None,
             interrupted: Arc::new(AtomicBool::new(false)),
         }
@@ -495,6 +490,9 @@ impl Interviewer for AutoApproveInterviewer {
 pub struct ChildRunRequest {
     pub child_run_id: String,
     pub child_flow: FlowDefinition,
+    /// Each role-bearing child node's role settings.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub child_roles: BTreeMap<String, attractor_core::ExecutionConfig>,
     pub child_flow_name: String,
     /// The child's flow name, resolved from its `flow_ref`.
     pub child_flow_ref: String,
@@ -1118,6 +1116,16 @@ impl RuntimeHandlerRunner {
             }
             None => Vec::new(),
         };
+        let Some(settings) = runtime.agent_settings.get(&runtime.node_id).cloned() else {
+            return Ok(Outcome::error(
+                FailureKind::Runtime,
+                format!(
+                    "node '{}' has no agent settings: its run resolved none at launch",
+                    runtime.node_id
+                ),
+                Some(false),
+            ));
+        };
         let clarification_interrupted = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut codergen = if let Some(factory) = self.codergen_backend_factory.as_ref() {
             RuntimeCodergen::with_boxed_backend(
@@ -1173,12 +1181,7 @@ impl RuntimeHandlerRunner {
         } else {
             RuntimeCodergen::simulation(runtime.handler_graph.clone(), runtime.logs_root.clone())
         }
-        .with_llm_fallbacks(
-            runtime.fallback_model.clone(),
-            runtime.fallback_provider.clone(),
-            runtime.fallback_profile.clone(),
-            runtime.fallback_reasoning_effort.clone(),
-        )
+        .with_agent_settings(settings)
         .with_runtime_context(Some(agent_workdir), {
             let mut metadata = BTreeMap::from([
                 (
@@ -1192,7 +1195,7 @@ impl RuntimeHandlerRunner {
                 ),
             ]);
             if let Some(configuration) = runtime.context.get("internal.execution_configuration_snapshot") {
-                metadata.insert("spark.execution.settings".into(), json!({"configuration": configuration, "model_settings": runtime.context.get("internal.model_defaults_snapshot").and_then(|v| v.get("reasoning_controls").or_else(|| v.get("group")))}));
+                metadata.insert("spark.execution.settings".into(), json!({"configuration": configuration}));
             }
             if let Some(root) = execution_root.as_ref() {
                 metadata.insert("spark.runtime.execution_root".to_string(), json!(root));
@@ -2426,10 +2429,7 @@ impl RuntimeHandlerRunner {
                 run_paths: runtime.run_paths.clone(),
                 run_workdir: runtime.run_workdir.clone(),
                 run_id: runtime.run_id.clone(),
-                fallback_model: runtime.fallback_model.clone(),
-                fallback_provider: runtime.fallback_provider.clone(),
-                fallback_profile: runtime.fallback_profile.clone(),
-                fallback_reasoning_effort: runtime.fallback_reasoning_effort.clone(),
+                agent_settings: runtime.agent_settings.clone(),
             };
             let _ = self.emit(
                 runtime,

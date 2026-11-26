@@ -8,7 +8,7 @@ use attractor_core::{
     FlowNode, LaunchContext, Outcome, OutcomeStatus, RoutingEdge, RunManifest, RunRecord,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::artifacts::NodeArtifacts;
 use crate::context::{
@@ -31,10 +31,6 @@ use crate::routing::{
 };
 use crate::store::{CreateRunRequest, RunStore};
 use crate::terminal::{exit_terminal_outcome, TerminalWorkflowOutcome};
-use unified_llm_adapter::{
-    is_display_model_placeholder, RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROFILE_KEY,
-    RUNTIME_LAUNCH_PROVIDER_KEY, RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
-};
 
 #[derive(Debug, Clone)]
 pub struct ExecuteRunRequest {
@@ -83,10 +79,8 @@ pub struct NodeExecutionRequest {
     pub run_paths: Option<crate::paths::RunRootPaths>,
     pub run_workdir: PathBuf,
     pub run_id: String,
-    pub fallback_model: Option<String>,
-    pub fallback_provider: Option<String>,
-    pub fallback_profile: Option<String>,
-    pub fallback_reasoning_effort: Option<String>,
+    /// What each agent node of the run executes with, resolved at launch.
+    pub agent_settings: BTreeMap<String, attractor_core::AgentSettings>,
 }
 
 pub trait NodeExecutor {
@@ -247,6 +241,8 @@ where
 
         let (paths, resumed) = match start {
             ExecutionStart::Fresh => {
+                let runtime_context =
+                    launch_fresh_run(&flow, &mut record, &launch_context, &runtime_context)?;
                 let fresh =
                     build_fresh_run_state(&flow, &record, &launch_context, &runtime_context)?;
                 context = fresh.context;
@@ -607,8 +603,23 @@ where
                 .filter(|value| !value.trim().is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(&record.working_directory));
-            let llm_fallbacks = llm_fallbacks_for_record(&record);
             let node_attrs = crate::flow_runtime::node_attrs_for_handler(&current_node, node);
+            let mut agent_settings = record.agent_settings.clone();
+            if flow.nodes.values().any(|node| {
+                matches!(
+                    node.config.as_ref(),
+                    Some(attractor_core::NodeConfig::Exit {
+                        result_summary: true,
+                        ..
+                    })
+                )
+            }) {
+                if let Some(settings) = record.run_settings.clone() {
+                    agent_settings
+                        .entry(RESULT_SUMMARY_NODE_ID.to_string())
+                        .or_insert(settings);
+                }
+            }
             let execution_request = NodeExecutionRequest {
                 node_id: current_node.clone(),
                 stage_index,
@@ -622,10 +633,7 @@ where
                 run_paths: Some(paths.clone()),
                 run_workdir,
                 run_id: run_id.clone(),
-                fallback_model: llm_fallbacks.model,
-                fallback_provider: llm_fallbacks.provider,
-                fallback_profile: llm_fallbacks.profile,
-                fallback_reasoning_effort: llm_fallbacks.reasoning_effort,
+                agent_settings,
             };
 
             // A response is written before the checkpoint advances. On
@@ -1025,6 +1033,51 @@ struct FreshRunState {
     current_node: String,
 }
 
+/// A run the executor starts itself has no launcher above it: its record's
+/// selection is the launch request, and its agent nodes resolve here, once.
+/// Returns `runtime_context` with the launch request it resolved from.
+fn launch_fresh_run(
+    flow: &FlowDefinition,
+    record: &mut RunRecord,
+    launch_context: &LaunchContext,
+    runtime_context: &ContextMap,
+) -> Result<ContextMap> {
+    use unified_llm_adapter::{
+        RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROFILE_KEY, RUNTIME_LAUNCH_PROVIDER_KEY,
+        RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
+    };
+    let mut context = launch_context.values().clone();
+    context.extend(runtime_context.clone());
+    let mut runtime_context = runtime_context.clone();
+    for (key, value) in [
+        (RUNTIME_LAUNCH_MODEL_KEY, Some(record.model.as_str())),
+        (
+            RUNTIME_LAUNCH_PROVIDER_KEY,
+            Some(record.llm_provider.as_str()),
+        ),
+        (RUNTIME_LAUNCH_PROFILE_KEY, record.llm_profile.as_deref()),
+        (
+            RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
+            record.reasoning_effort.as_deref(),
+        ),
+    ] {
+        let given = context
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty());
+        if let Some(value) = value.filter(|value| !given && !value.trim().is_empty()) {
+            context.insert(key.to_string(), json!(value));
+            runtime_context.insert(key.to_string(), json!(value));
+        }
+    }
+    let (run, nodes) =
+        crate::agent_settings::resolve_launch(flow, &BTreeMap::new(), &BTreeMap::new(), &context)
+            .map_err(|reason| RuntimeStorageError::InvalidRuntimeGraph { reason })?;
+    record.run_settings = Some(run);
+    record.agent_settings = nodes;
+    Ok(runtime_context)
+}
+
 fn build_fresh_run_state(
     flow: &FlowDefinition,
     record: &RunRecord,
@@ -1105,27 +1158,6 @@ fn seed_execution_record_context(context: &mut AttractorContext, record: &RunRec
         .execution_profile_capabilities
         .clone()
         .unwrap_or_else(|| json!([]));
-    let llm_fallbacks = llm_fallbacks_for_record(record);
-    set_launch_context_if_missing(
-        context,
-        RUNTIME_LAUNCH_MODEL_KEY,
-        llm_fallbacks.model.as_deref(),
-    )?;
-    set_launch_context_if_missing(
-        context,
-        RUNTIME_LAUNCH_PROVIDER_KEY,
-        llm_fallbacks.provider.as_deref(),
-    )?;
-    set_launch_context_if_missing(
-        context,
-        RUNTIME_LAUNCH_PROFILE_KEY,
-        llm_fallbacks.profile.as_deref(),
-    )?;
-    set_launch_context_if_missing(
-        context,
-        RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
-        llm_fallbacks.reasoning_effort.as_deref(),
-    )?;
     for (key, value) in [
         ("execution_mode", json!(execution_mode)),
         ("execution_profile_id", json!(profile_id.clone())),
@@ -1157,70 +1189,6 @@ fn seed_execution_record_context(context: &mut AttractorContext, record: &RunRec
         context.set(key, value)?;
     }
     Ok(())
-}
-
-#[derive(Debug, Clone, Default)]
-struct LlmFallbacks {
-    model: Option<String>,
-    provider: Option<String>,
-    profile: Option<String>,
-    reasoning_effort: Option<String>,
-}
-
-fn llm_fallbacks_for_record(record: &RunRecord) -> LlmFallbacks {
-    let provider = if record.llm_provider.trim().is_empty() {
-        record.provider.trim()
-    } else {
-        record.llm_provider.trim()
-    };
-    LlmFallbacks {
-        model: trimmed_real_model(&record.model),
-        provider: trimmed_text(provider).map(|value| value.to_ascii_lowercase()),
-        profile: record
-            .llm_profile
-            .as_deref()
-            .and_then(trimmed_text)
-            .map(str::to_string),
-        reasoning_effort: record
-            .reasoning_effort
-            .as_deref()
-            .and_then(trimmed_text)
-            .map(|value| value.to_ascii_lowercase()),
-    }
-}
-
-fn set_launch_context_if_missing(
-    context: &mut AttractorContext,
-    key: &str,
-    value: Option<&str>,
-) -> Result<()> {
-    if context.get(key).is_some_and(context_value_has_text) {
-        return Ok(());
-    }
-    if let Some(value) = value.and_then(trimmed_text) {
-        context.set(key, json!(value))?;
-    }
-    Ok(())
-}
-
-fn trimmed_real_model(value: &str) -> Option<String> {
-    trimmed_text(value)
-        .filter(|value| !is_display_model_placeholder(value))
-        .map(str::to_string)
-}
-
-fn trimmed_text(value: &str) -> Option<&str> {
-    let value = value.trim();
-    (!value.is_empty()).then_some(value)
-}
-
-fn context_value_has_text(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::Null => false,
-        serde_json::Value::String(value) => !value.trim().is_empty(),
-        serde_json::Value::Bool(_) | serde_json::Value::Number(_) => true,
-        serde_json::Value::Array(_) | serde_json::Value::Object(_) => true,
-    }
 }
 
 fn ensure_run_record_defaults(record: &mut RunRecord) -> String {
@@ -1482,7 +1450,10 @@ fn run_result_summary<E: NodeExecutor>(
         "internal.run_workdir".to_string(),
         json!(paths.root.to_string_lossy().to_string()),
     );
-    let llm_fallbacks = llm_fallbacks_for_record(record);
+    let mut agent_settings = record.agent_settings.clone();
+    if let Some(settings) = record.run_settings.clone() {
+        agent_settings.insert(RESULT_SUMMARY_NODE_ID.to_string(), settings);
+    }
     let request = NodeExecutionRequest {
         node_id: RESULT_SUMMARY_NODE_ID.to_string(),
         stage_index: 0,
@@ -1496,10 +1467,7 @@ fn run_result_summary<E: NodeExecutor>(
         run_paths: Some(paths.clone()),
         run_workdir: paths.root.clone(),
         run_id: run_id.to_string(),
-        fallback_model: llm_fallbacks.model,
-        fallback_provider: llm_fallbacks.provider,
-        fallback_profile: llm_fallbacks.profile,
-        fallback_reasoning_effort: llm_fallbacks.reasoning_effort,
+        agent_settings,
     };
     let outcome = match catch_unwind(AssertUnwindSafe(|| node_executor.execute(request))) {
         Ok(Ok(outcome)) => outcome,

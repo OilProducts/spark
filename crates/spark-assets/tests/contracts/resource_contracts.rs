@@ -288,7 +288,7 @@ fn bundled_flows_use_named_sessions_instead_of_fidelity() {
     ] {
         let flow = attractor_dsl::resolve_flow_roles(&bundled_flow(name), &roots)
             .unwrap_or_else(|error| panic!("{name}: {}", error.detail()));
-        assert_eq!(json!(flow.sessions()), sessions, "{name}");
+        assert_eq!(json!(flow.0.sessions()), sessions, "{name}");
     }
     let reviewer = attractor_dsl::parse_role(
         "adversarial-reviewer",

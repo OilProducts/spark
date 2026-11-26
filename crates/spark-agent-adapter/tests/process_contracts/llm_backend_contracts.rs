@@ -3132,7 +3132,6 @@ fn chat_and_workflow_preserve_unlisted_effort_through_compatible_provider_dispat
     use unified_llm_adapter::{
         NativeCompleteRequest, NativeCompleteResponse, NativeCompleteTransport,
         NativeStreamResponse, OpenAICompatibleAdapter, OpenAICompatibleRequestConfig,
-        RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
     };
 
     #[derive(Default)]
@@ -3198,69 +3197,49 @@ fn chat_and_workflow_preserve_unlisted_effort_through_compatible_provider_dispat
 
     let mut handler =
         spark_agent_adapter::CodergenHandler::with_backend(RustLlmCodergenBackend::new(client));
-    // Exercise node, launch, and fallback resolution in both workflow execution modes.
-    for source in ["node", "launch", "fallback"] {
-        let context = if source == "launch" {
-            BTreeMap::from([(
-                RUNTIME_LAUNCH_REASONING_EFFORT_KEY.to_string(),
-                json!("FutureEffort"),
-            )])
-        } else {
-            BTreeMap::new()
-        };
-        for runtime_mode in ["text_only", "agent"] {
-            let mut attrs = BTreeMap::new();
-            for (key, value) in [
-                ("prompt", "Reply"),
-                ("llm_provider", "implementation"),
-                ("codergen.runtime_mode", runtime_mode),
-                (
-                    "reasoning_effort",
-                    if source == "node" { "FutureEffort" } else { "" },
-                ),
-            ] {
-                if !value.is_empty() {
-                    attrs.insert(
-                        key.to_string(),
-                        attractor_core::DotAttribute {
-                            key: key.to_string(),
-                            value: attractor_core::DotValue::String(value.to_string()),
-                            value_type: attractor_core::DotValueType::String,
-                            line: 1,
-                        },
-                    );
-                }
-            }
-            let node = attractor_core::DotNode {
-                node_id: "effort-case".to_string(),
-                attrs,
-                line: 1,
-                declaration_order: 0,
-                explicit_attr_keys: Default::default(),
-            };
-            handler
-                .execute(spark_agent_adapter::CodergenRequest {
-                    node_id: node.node_id.clone(),
-                    node,
-                    graph: serde_json::from_value(json!({"graph_id": "effort-case"})).unwrap(),
-                    context: context.clone(),
-                    logs_root: None,
-                    fallback_provider: None,
-                    fallback_model: None,
-                    fallback_profile: None,
-                    fallback_reasoning_effort: (source == "fallback")
-                        .then(|| "FutureEffort".to_string()),
-                    project_path: None,
-                    metadata: BTreeMap::new(),
-                    session: None,
-                    owner_clarifications: Vec::new(),
-                })
-                .unwrap();
+    // The launch-resolved effort reaches the provider in both workflow execution modes.
+    for runtime_mode in ["text_only", "agent"] {
+        let mut attrs = BTreeMap::new();
+        for (key, value) in [("prompt", "Reply"), ("codergen.runtime_mode", runtime_mode)] {
+            attrs.insert(
+                key.to_string(),
+                attractor_core::DotAttribute {
+                    key: key.to_string(),
+                    value: attractor_core::DotValue::String(value.to_string()),
+                    value_type: attractor_core::DotValueType::String,
+                    line: 1,
+                },
+            );
         }
+        let node = attractor_core::DotNode {
+            node_id: "effort-case".to_string(),
+            attrs,
+            line: 1,
+            declaration_order: 0,
+            explicit_attr_keys: Default::default(),
+        };
+        handler
+            .execute(spark_agent_adapter::CodergenRequest {
+                node_id: node.node_id.clone(),
+                node,
+                graph: serde_json::from_value(json!({"graph_id": "effort-case"})).unwrap(),
+                context: BTreeMap::new(),
+                logs_root: None,
+                settings: attractor_core::AgentSettings {
+                    provider: "implementation".to_string(),
+                    reasoning_effort: Some("FutureEffort".to_string()),
+                    ..Default::default()
+                },
+                project_path: None,
+                metadata: BTreeMap::new(),
+                session: None,
+                owner_clarifications: Vec::new(),
+            })
+            .unwrap();
     }
 
     let requests = transport.0.lock().unwrap();
-    assert_eq!(requests.len(), 7);
+    assert_eq!(requests.len(), 3);
     for request in requests.iter() {
         assert_eq!(request.body["model"], "custom-model");
         assert_eq!(request.body["reasoning_effort"], "FutureEffort");

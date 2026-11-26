@@ -162,10 +162,7 @@ fn node_request(
         run_paths,
         run_workdir: run_workdir.to_path_buf(),
         run_id: run_id.to_string(),
-        fallback_model: None,
-        fallback_provider: None,
-        fallback_profile: None,
-        fallback_reasoning_effort: None,
+        agent_settings: Default::default(),
     }
 }
 

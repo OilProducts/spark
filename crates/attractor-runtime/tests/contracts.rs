@@ -1,3 +1,5 @@
+#[path = "contracts/agent_settings_contracts.rs"]
+mod agent_settings_contracts;
 #[path = "contracts/explicit_retry_contracts.rs"]
 mod explicit_retry_contracts;
 #[path = "contracts/failure_reason_contracts.rs"]

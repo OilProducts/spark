@@ -721,7 +721,8 @@ fn sessions_output_maps_and_removed_fidelity_fields_are_validated() {
             "config": {"kind": "tool", "command": "true", "exit_codes": {"0": "done"}}})
     };
 
-    // Shared sessions with matching (or unset) providers and models are valid.
+    // Shared sessions are valid; their members' resolved settings are
+    // checked when a run launches.
     assert_eq!(
         rules(linear(
             agent(
@@ -732,23 +733,6 @@ fn sessions_output_maps_and_removed_fidelity_fields_are_validated() {
         )),
         Vec::new()
     );
-
-    // Conflicting providers or models in one session are rejected.
-    let diagnostics = rules(linear(
-        agent(
-            json!({"session": "author"}),
-            json!({"llm_provider": "codex", "llm_model": "m1"}),
-        ),
-        agent(
-            json!({"session": "author"}),
-            json!({"llm_provider": "claude-code", "llm_model": "m2"}),
-        ),
-    ));
-    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
-    assert!(diagnostics
-        .iter()
-        .all(|(rule, _)| rule == "session_conflict"));
-    assert!(diagnostics[0].1.contains("llm_provider") && diagnostics[1].1.contains("llm_model"));
 
     // `session` is only for agent tasks, and its name must be a valid id.
     let diagnostics = rules(linear(

@@ -84,7 +84,15 @@ fn spawn_flow_run(
     let store = temp_store(temp);
     let project_path = temp.path().join("project");
     std::fs::create_dir_all(&project_path).expect("project dir");
-    let run_record = record(run_id, &project_path);
+    let mut run_record = record(run_id, &project_path);
+    attractor_runtime::agent_settings::launch_record(
+        &mut run_record,
+        &flow,
+        Default::default(),
+        Default::default(),
+        &Default::default(),
+    )
+    .expect("launch");
     let paths = prepare_fresh_run(
         &store,
         &run_record,
