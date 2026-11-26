@@ -101,8 +101,9 @@ pub fn accept_answer(
 /// The run owner's answers to agents' questions, oldest first, read from the
 /// run's journal. Only the answer record is read, never the asking agent's
 /// transcript, so isolated nodes see the amendment and nothing else. A form's
-/// answer is its reply summary, never the raw reply; forms cannot ask for
-/// secrets (`spark_common::forms::check_schema`), so the summary holds none.
+/// answer is its structured reply, never the summary that mixes the agent's
+/// field titles with the owner's values; forms cannot ask for secrets
+/// (`spark_common::forms::check_schema`), so the reply holds none.
 /// Unanswered questions have no answer record and so never appear.
 pub fn owner_answers(
     paths: &RunRootPaths,
@@ -122,7 +123,11 @@ pub fn owner_answers(
             };
             spark_agent_adapter::OwnerClarification {
                 question: text("question"),
-                answer: text("answer"),
+                answer: event
+                    .payload
+                    .get("form_reply")
+                    .cloned()
+                    .unwrap_or_else(|| Value::String(text("answer"))),
                 note: text("note"),
             }
         })
