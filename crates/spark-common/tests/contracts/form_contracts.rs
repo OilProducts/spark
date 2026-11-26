@@ -340,5 +340,46 @@ fn a_reply_names_its_answered_fields_and_selected_choices() {
             "tags": {"label": "tags"},
         })
     );
+    let described_schema = json!({
+        "type": "object",
+        "properties": {
+            "confirm": {
+                "type": "boolean",
+                "title": "Confirm",
+                "description": "Ship only the API and skip the CLI."
+            },
+            "scope": {
+                "type": "string",
+                "title": "Scope",
+                "oneOf": [
+                    {"const": "c1", "title": "First", "description": "API route only"},
+                    {"const": "c2", "title": "Second", "description": "Full rewrite"}
+                ]
+            },
+            "unused": {
+                "type": "string",
+                "title": "Unused",
+                "description": "Must not appear"
+            }
+        }
+    });
+    assert_eq!(
+        Value::Object(reply_labels(
+            &described_schema,
+            &accept(json!({"confirm": true, "scope": "c1"})),
+        )),
+        json!({
+            "confirm": {
+                "label": "Confirm",
+                "description": "Ship only the API and skip the CLI."
+            },
+            "scope": {
+                "label": "Scope",
+                "choices": {
+                    "c1": {"title": "First", "description": "API route only"}
+                }
+            }
+        })
+    );
     assert!(reply_labels(&schema(), &FormReply::Decline).is_empty());
 }
