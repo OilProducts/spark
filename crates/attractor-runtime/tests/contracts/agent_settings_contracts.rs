@@ -1,0 +1,169 @@
+//! An agent node's settings resolve from the layers of its own harness only.
+
+use std::collections::BTreeMap;
+
+use attractor_core::ExecutionConfig;
+use attractor_runtime::agent_settings::resolve_agent_settings;
+use unified_llm_adapter::DISPLAY_MODEL_PLACEHOLDER;
+
+fn layer(provider: Option<&str>, profile: Option<&str>, model: Option<&str>) -> ExecutionConfig {
+    ExecutionConfig {
+        llm_provider: provider.map(str::to_string),
+        llm_profile: profile.map(str::to_string),
+        llm_model: model.map(str::to_string),
+        ..ExecutionConfig::default()
+    }
+}
+
+fn resolve(layers: &[ExecutionConfig]) -> (String, Option<String>) {
+    let layers = layers.iter().collect::<Vec<_>>();
+    let settings = resolve_agent_settings(&layers, |selector| {
+        selector
+            .trim()
+            .eq_ignore_ascii_case("local")
+            .then(|| ("local".to_string(), "openai_compatible".to_string()))
+    })
+    .unwrap();
+    (settings.provider, settings.model)
+}
+
+fn expect(provider: &str, model: Option<&str>) -> (String, Option<String>) {
+    (provider.to_string(), model.map(str::to_string))
+}
+
+#[test]
+fn a_setting_applies_only_from_a_layer_of_the_resolved_harness() {
+    // Nothing selected: Codex with no model.
+    assert_eq!(resolve(&[]), expect("codex", None));
+    // A model-only layer belongs to the harness below it.
+    assert_eq!(
+        resolve(&[
+            layer(None, None, Some("m")),
+            layer(Some("claude_code"), None, None)
+        ]),
+        expect("claude-code", Some("m"))
+    );
+    // A switch drops the lower harness's model; a return takes it back.
+    let low = layer(Some("codex"), None, Some("gpt"));
+    assert_eq!(
+        resolve(&[layer(Some("claude-code"), None, None), low.clone()]),
+        expect("claude-code", None)
+    );
+    assert_eq!(
+        resolve(&[
+            layer(Some("codex"), None, None),
+            layer(Some("claude-code"), None, Some("claude")),
+            low.clone()
+        ]),
+        expect("codex", Some("gpt"))
+    );
+    // A blank selection selects nothing; aliases are one harness.
+    assert_eq!(
+        resolve(&[layer(Some("  "), None, None), low.clone()]),
+        expect("codex", Some("gpt"))
+    );
+    assert_eq!(
+        resolve(&[
+            layer(Some("claude_code"), None, None),
+            layer(Some("claude-code"), None, Some("claude"))
+        ]),
+        expect("claude-code", Some("claude"))
+    );
+    // A profile is its own harness and runs on its provider.
+    assert_eq!(
+        resolve(&[layer(None, Some("local"), None), low]),
+        expect("openai_compatible", None)
+    );
+    // A profile's ID in any case, or as a provider, is that profile.
+    assert_eq!(
+        resolve(&[
+            layer(None, Some("LOCAL"), None),
+            layer(Some("local"), None, Some("local-model"))
+        ]),
+        expect("openai_compatible", Some("local-model"))
+    );
+    // A provider alias whose normalized ID names a profile resolves to that
+    // profile and inherits the profile layer's model.
+    let alias_profile = resolve_agent_settings(
+        &[
+            &layer(Some("google"), None, None),
+            &layer(None, Some("gemini"), Some("profile-model")),
+        ],
+        |selector| {
+            selector
+                .trim()
+                .eq_ignore_ascii_case("gemini")
+                .then(|| ("gemini".to_string(), "openai_compatible".to_string()))
+        },
+    )
+    .unwrap();
+    assert_eq!(alias_profile.provider, "openai_compatible");
+    assert_eq!(alias_profile.llm_profile.as_deref(), Some("gemini"));
+    assert_eq!(alias_profile.model.as_deref(), Some("profile-model"));
+    // A layer naming a profile and another provider is rejected.
+    assert!(
+        resolve_agent_settings(&[&layer(Some("codex"), Some("local"), None)], |_| Some((
+            "local".to_string(),
+            "openai_compatible".to_string()
+        )))
+        .is_err()
+    );
+    // The display placeholder is no model.
+    assert_eq!(
+        resolve(&[layer(None, None, Some(DISPLAY_MODEL_PLACEHOLDER))]),
+        expect("codex", None)
+    );
+}
+
+#[test]
+fn controls_follow_the_harness_and_budget_follows_budget_thinking() {
+    let acp = ExecutionConfig {
+        llm_provider: Some("acp:fake".into()),
+        reasoning_effort: Some("Deep".into()),
+        session_config: BTreeMap::from([("Mode".into(), "Auto".into())]),
+        ..ExecutionConfig::default()
+    };
+    let codex = ExecutionConfig {
+        llm_provider: Some("codex".into()),
+        reasoning_effort: Some("HIGH".into()),
+        thinking: Some("budget".into()),
+        thinking_budget_tokens: Some(1000),
+        ..ExecutionConfig::default()
+    };
+    let none = |_: &str| None;
+    let on_acp =
+        resolve_agent_settings(&[&layer(Some("acp:fake"), None, None), &acp, &codex], none)
+            .unwrap();
+    assert_eq!(on_acp.reasoning_effort.as_deref(), Some("Deep"));
+    assert_eq!(on_acp.session_config, acp.session_config);
+    assert_eq!(on_acp.thinking, None);
+    let on_codex = resolve_agent_settings(&[&codex, &acp], none).unwrap();
+    assert_eq!(on_codex.reasoning_effort.as_deref(), Some("high"));
+    assert!(on_codex.session_config.is_empty());
+    assert_eq!(on_codex.thinking_budget_tokens, Some(1000));
+    // Only native CLI harnesses normalize effort; a compatible endpoint's IDs are opaque.
+    let compatible = ExecutionConfig {
+        llm_provider: Some("openai_compatible".into()),
+        reasoning_effort: Some("FutureEffort".into()),
+        ..ExecutionConfig::default()
+    };
+    let on_compatible = resolve_agent_settings(&[&compatible], none).unwrap();
+    assert_eq!(
+        on_compatible.reasoning_effort.as_deref(),
+        Some("FutureEffort")
+    );
+    let adaptive = ExecutionConfig {
+        thinking: Some("adaptive".into()),
+        ..ExecutionConfig::default()
+    };
+    let on_adaptive = resolve_agent_settings(&[&adaptive, &codex], none).unwrap();
+    assert_eq!(on_adaptive.thinking.as_deref(), Some("adaptive"));
+    assert_eq!(on_adaptive.thinking_budget_tokens, None);
+    // A profile the launch did not capture runs on no known provider (a
+    // launch rejects it).
+    let gone = resolve_agent_settings(&[&layer(None, Some("gone"), None)], none).unwrap();
+    assert_eq!(
+        (gone.provider.as_str(), gone.llm_profile.as_deref()),
+        ("", Some("gone"))
+    );
+}

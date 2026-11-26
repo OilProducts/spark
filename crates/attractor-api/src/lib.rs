@@ -14,9 +14,9 @@ use attractor_core::{
 };
 pub use attractor_dsl::NamedFlowSource;
 use attractor_dsl::{
-    assemble_flow_files, flow_file_list, flow_ref_name, load_flow, merge_execution,
-    resolve_flow_roles, validate_flow_definition, validated_flow, write_flow_dir, write_flow_files,
-    FlowFileText, FlowRoots, FlowSourceError, BUNDLED_LAYER, FLOW_FILE,
+    assemble_flow_files, flow_file_list, flow_ref_name, load_flow, resolve_flow_roles,
+    validated_flow, write_flow_dir, write_flow_files, FlowFileText, FlowRoots, FlowSourceError,
+    BUNDLED_LAYER, FLOW_FILE,
 };
 pub use attractor_runtime::RunEventObserver;
 use attractor_runtime::{
@@ -492,6 +492,16 @@ pub struct ResolvedContinueFlow {
     /// The work area of a project the run moves to; none keeps the source's.
     #[serde(default)]
     pub project_work_dir: Option<String>,
+    /// The launch's per-node overrides.
+    #[serde(default)]
+    pub node_overrides: BTreeMap<String, ExecutionConfig>,
+    /// The flow's role settings, by node.
+    #[serde(default)]
+    pub roles: BTreeMap<String, ExecutionConfig>,
+    /// The new run's project's model settings and LLM profiles, as captured
+    /// context entries.
+    #[serde(default)]
+    pub captured_settings: ContextMap,
 }
 
 #[derive(Debug, Clone)]
@@ -553,6 +563,9 @@ impl RuntimeControlService {
             reasoning_effort: request.reasoning_effort,
             execution_lock: resolved_flow.execution_lock,
             project_work_dir: resolved_flow.project_work_dir,
+            node_overrides: resolved_flow.node_overrides,
+            roles: resolved_flow.roles,
+            captured_settings: resolved_flow.captured_settings,
         };
         match self.controls.continue_from_snapshot(request) {
             Ok(started) => RuntimeRouteResponse::json(200, json!(started)),
@@ -1638,7 +1651,7 @@ impl AttractorApiService {
         }
         if let Err(error) = spark_storage::settings::validate_profile_references(
             &self.settings.config_dir,
-            &json!(resolved),
+            &json!({"flow": resolved.0, "roles": resolved.1}),
         ) {
             return RuntimeRouteResponse::json(400, json!({"detail": error.to_string()}));
         }
@@ -1719,6 +1732,66 @@ impl AttractorApiService {
         execution_placement_settings(&self.settings)
     }
 
+    /// One read of the installation document and of `project_path`'s private
+    /// row, with the model settings and LLM profiles a launch there resolves
+    /// from, as the context entries it captures. Every model/execution default
+    /// writer holds the profile-reference lock, so holding it here keeps the
+    /// row unchanged across both reads and the pair is one state of the
+    /// installation and the project.
+    fn launch_settings(
+        &self,
+        project_path: &str,
+    ) -> Result<
+        (
+            spark_storage::settings::SettingsDocument,
+            spark_storage::ProjectSettings,
+            BTreeMap<String, unified_llm_adapter::profiles::LlmProfile>,
+            ContextMap,
+        ),
+        String,
+    > {
+        let (core, project_settings) = {
+            let _references =
+                spark_storage::settings::lock_profile_references(&self.settings.config_dir)
+                    .map_err(|error| error.to_string())?;
+            let core = spark_storage::settings::read_settings_document(
+                &self.settings.config_dir.join("spark.toml"),
+            )
+            .map_err(|error| error.to_string())?;
+            let project_settings = spark_storage::ProjectRegistry::new(&self.settings.data_dir)
+                .project_settings(project_path)
+                .map_err(|error| error.to_string())?;
+            (core, project_settings)
+        };
+        let profiles = unified_llm_adapter::profiles::parse_llm_profiles(&core.values);
+        let (defaults, defaults_source) = spark_storage::settings::project_model_defaults(
+            &self.settings,
+            &core,
+            &project_settings,
+        )
+        .map_err(|error| error.to_string())
+        .and_then(|defaults| {
+            spark_agent_adapter::config::validate_model_settings_with_profiles(
+                profiles.as_ref().unwrap_or(&BTreeMap::new()),
+                &defaults.0,
+            )
+            .map(|_| defaults)
+        })?;
+        let profiles = profiles
+            .map_err(|_| "Invalid LLM profiles; check [llm_profiles] in spark.toml.".to_string())?;
+        let captured = ContextMap::from([
+            (
+                attractor_runtime::agent_settings::MODEL_DEFAULTS_SNAPSHOT_KEY.into(),
+                json!({"group": defaults, "source": defaults_source}),
+            ),
+            (
+                attractor_runtime::agent_settings::LLM_PROFILES_SNAPSHOT_KEY.into(),
+                json!(profiles),
+            ),
+        ]);
+        Ok((core, project_settings, profiles, captured))
+    }
+
     pub fn start_pipeline(&self, request: PipelineStartRequest) -> RuntimeRouteResponse {
         let store = self.observed_store();
         let wait_for_terminal = request.wait.unwrap_or(false);
@@ -1747,10 +1820,11 @@ impl AttractorApiService {
         if let Some(goal) = trimmed_option(request.goal.as_deref()) {
             flow.goal = goal;
         }
-        let node_overrides = request.node_overrides.unwrap_or_default();
-        if let Err(error) = apply_node_overrides(&mut flow, &node_overrides) {
-            return validation_error_response(error);
-        }
+        let node_overrides =
+            match node_override_layers(&flow, &request.node_overrides.unwrap_or_default()) {
+                Ok(overrides) => overrides,
+                Err(error) => return validation_error_response(error),
+            };
         let flow = flow.normalize();
         let flow_definition_json = flow.to_canonical_json_string();
 
@@ -1783,92 +1857,11 @@ impl AttractorApiService {
             Ok(lock) => lock,
             Err(error) => return validation_error_response(error),
         };
-        // One read of the installation document and of the owning project's
-        // private row: everything below resolves from this snapshot. Every
-        // model/execution default writer holds the profile-reference lock, so
-        // holding it here keeps the row unchanged across both reads and the
-        // pair is one state of the installation and the project.
-        let (core, project_settings) = {
-            let _references =
-                match spark_storage::settings::lock_profile_references(&self.settings.config_dir) {
-                    Ok(lock) => lock,
-                    Err(error) => return validation_error_response(error.to_string()),
-                };
-            let core = match spark_storage::settings::read_settings_document(
-                &self.settings.config_dir.join("spark.toml"),
-            ) {
-                Ok(core) => core,
-                Err(error) => return validation_error_response(error.to_string()),
+        let (core, project_settings, profiles, captured_settings) =
+            match self.launch_settings(&project_path) {
+                Ok(settings) => settings,
+                Err(error) => return validation_error_response(error),
             };
-            match spark_storage::ProjectRegistry::new(&self.settings.data_dir)
-                .project_settings(&project_path)
-            {
-                Ok(project_settings) => (core, project_settings),
-                Err(error) => return validation_error_response(error.to_string()),
-            }
-        };
-        let profiles = unified_llm_adapter::profiles::parse_llm_profiles(&core.values);
-        let (defaults, defaults_source) = match spark_storage::settings::project_model_defaults(
-            &self.settings,
-            &core,
-            &project_settings,
-        )
-        .map_err(|error| error.to_string())
-        .and_then(|defaults| {
-            spark_agent_adapter::config::validate_model_settings_with_profiles(
-                profiles.as_ref().unwrap_or(&BTreeMap::new()),
-                &defaults.0,
-            )
-            .map(|_| defaults)
-        }) {
-            Ok(defaults) => defaults,
-            Err(error) => return validation_error_response(error),
-        };
-        let (mut selected_model, _) =
-            resolve_launch_model(&flow, request.model.as_deref(), &requested_context);
-        let explicit_provider =
-            resolve_launch_provider(&flow, request.llm_provider.as_deref(), &requested_context);
-        let explicit_profile =
-            resolve_launch_profile(&flow, request.llm_profile.as_deref(), &requested_context);
-        // Authored selectors keep their precedence. Only a compatible selector can
-        // borrow the inherited group's model; a provider switch starts fresh.
-        let use_defaults = explicit_provider
-            .as_ref()
-            .is_none_or(|provider| Some(provider) == defaults.provider.as_ref())
-            && explicit_profile
-                .as_ref()
-                .is_none_or(|profile| Some(profile) == defaults.llm_profile.as_ref());
-        let selected_profile = explicit_profile.or_else(|| {
-            (explicit_provider.is_none())
-                .then(|| defaults.llm_profile.clone())
-                .flatten()
-        });
-        let has_explicit_provider = explicit_provider.is_some();
-        let mut selected_provider = explicit_provider
-            .or_else(|| {
-                selected_profile
-                    .is_none()
-                    .then(|| defaults.provider.clone())
-                    .flatten()
-            })
-            .unwrap_or_else(|| "codex".to_string());
-        if use_defaults && selected_model.is_none() {
-            selected_model = defaults.model.clone();
-        }
-        let display_model = selected_model
-            .clone()
-            .unwrap_or_else(|| unified_llm_adapter::DISPLAY_MODEL_PLACEHOLDER.to_string());
-        let selected_reasoning_effort = resolve_launch_reasoning_effort(
-            &flow,
-            request.reasoning_effort.as_deref(),
-            &requested_context,
-            &selected_provider,
-        )
-        .or_else(|| {
-            use_defaults
-                .then(|| defaults.reasoning_effort.clone())
-                .flatten()
-        });
         let mut configuration = match spark_storage::settings::execution_configuration(
             &self.settings.config_dir,
             &core,
@@ -1878,50 +1871,6 @@ impl AttractorApiService {
             Err(error) => return validation_error_response(&error.to_string()),
         };
         configuration.retain_startup_settings(&self.settings);
-        let Ok(profiles) = profiles else {
-            return validation_error_response(
-                "Invalid LLM profiles; check [llm_profiles] in spark.toml.",
-            );
-        };
-        if defaults.llm_profile.is_some()
-            && selected_profile == defaults.llm_profile
-            && selected_profile
-                .as_ref()
-                .is_some_and(|id| !profiles.contains_key(id))
-        {
-            return validation_error_response("Selected default LLM profile does not exist.");
-        }
-        if let Some(profile) = selected_profile.as_ref().and_then(|id| profiles.get(id)) {
-            if !has_explicit_provider {
-                selected_provider = profile.provider.clone();
-            }
-            if selected_model
-                .as_ref()
-                .is_some_and(|model| !profile.models.contains(model))
-            {
-                return validation_error_response("Select a model supported by the LLM profile.");
-            }
-            if selected_model.is_none() && profile.default_model.is_none() {
-                return validation_error_response(
-                    "Selected LLM profile requires an explicit model.",
-                );
-            }
-        }
-        if !node_overrides.is_empty() {
-            if let Err(error) = check_overridden_sessions(
-                &flow,
-                &node_overrides,
-                &selected_provider,
-                selected_profile.as_deref(),
-                selected_model.as_deref(),
-            ) {
-                return validation_error_response(error);
-            }
-            // The authored flow passed load_flow; a new diagnostic comes from a patch.
-            if let Err(error) = validate_flow_definition(&flow) {
-                return flow_definition_validation_response(error.into());
-            }
-        }
         let diagnostic_payloads = flow_diagnostics_payload(&flow.diagnostics());
         let error_payloads = diagnostic_payloads.clone();
         let execution_selection = match attractor_execution::resolve_execution_profile(
@@ -1960,22 +1909,6 @@ impl AttractorApiService {
         record.flow_title = trimmed_option(Some(flow.title.as_str()));
         record.working_directory = working_directory.clone();
         record.project_path = project_path;
-        record.model = display_model.clone();
-        record.provider = selected_provider.clone();
-        record.llm_provider = selected_provider.clone();
-        record.llm_profile = selected_profile.clone();
-        record.reasoning_effort = selected_reasoning_effort.clone();
-        record.thinking = use_defaults.then(|| defaults.thinking.clone()).flatten();
-        record.thinking_budget_tokens = use_defaults
-            .then(|| defaults.thinking_budget_tokens.clone())
-            .flatten();
-        record.reasoning_mode = use_defaults
-            .then(|| defaults.reasoning_mode.clone())
-            .flatten();
-        record.reasoning_summary = use_defaults
-            .then(|| defaults.reasoning_summary.clone())
-            .flatten();
-
         record.spec_id = trimmed_option(request.spec_id.as_deref());
         record.plan_id = trimmed_option(request.plan_id.as_deref());
         record.root_run_id = Some(run_id.clone());
@@ -1991,34 +1924,59 @@ impl AttractorApiService {
         attractor_execution::apply_launch_metadata_to_record(&mut record, &execution_metadata);
 
         let mut runtime_context = requested_context;
-        runtime_context.insert(
-            unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
-            json!(selected_model.clone().unwrap_or_default()),
-        );
-        runtime_context.insert(
-            unified_llm_adapter::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
-            json!(selected_provider.clone()),
-        );
-        runtime_context.insert(
-            unified_llm_adapter::RUNTIME_LAUNCH_PROFILE_KEY.to_string(),
-            json!(selected_profile.clone().unwrap_or_default()),
-        );
-        runtime_context.insert(
-            unified_llm_adapter::RUNTIME_LAUNCH_REASONING_EFFORT_KEY.to_string(),
-            json!(selected_reasoning_effort.clone().unwrap_or_default()),
-        );
-        runtime_context.insert(
-            "internal.model_defaults_snapshot".into(),
-            json!({
-                "group": defaults, "source": defaults_source, "reasoning_controls": if use_defaults { json!(defaults) } else { json!({}) },
-            }),
-        );
+        runtime_context.extend(captured_settings);
+        // The launch request: its fields, else a caller's launch_context keys.
+        for (key, value) in [
+            (
+                unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY,
+                &request.model,
+            ),
+            (
+                unified_llm_adapter::RUNTIME_LAUNCH_PROVIDER_KEY,
+                &request.llm_provider,
+            ),
+            (
+                unified_llm_adapter::RUNTIME_LAUNCH_PROFILE_KEY,
+                &request.llm_profile,
+            ),
+            (
+                unified_llm_adapter::RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
+                &request.reasoning_effort,
+            ),
+        ] {
+            if let Some(value) = trimmed_option(value.as_deref()) {
+                runtime_context.insert(key.to_string(), json!(value));
+            }
+        }
+        let run = match attractor_runtime::agent_settings::launch_record(
+            &mut record,
+            &flow,
+            node_overrides,
+            loaded.roles,
+            &runtime_context,
+        ) {
+            Ok(run) => run,
+            Err(error) => return validation_error_response(error),
+        };
+        if let Some(profile) = run.llm_profile.as_ref().and_then(|id| profiles.get(id)) {
+            if run
+                .model
+                .as_ref()
+                .is_some_and(|model| !profile.models.contains(model))
+            {
+                return validation_error_response("Select a model supported by the LLM profile.");
+            }
+            if run.model.is_none() && profile.default_model.is_none() {
+                return validation_error_response(
+                    "Selected LLM profile requires an explicit model.",
+                );
+            }
+        }
         configuration.agents.redact_acp_env();
         runtime_context.insert(
             "internal.execution_configuration_snapshot".into(),
             json!(configuration),
         );
-        runtime_context.insert("internal.llm_profiles_snapshot".into(), json!(profiles));
         runtime_context.insert(
             "internal.execution_profile_snapshot".into(),
             json!(execution_selection),
@@ -2147,10 +2105,12 @@ impl AttractorApiService {
                 execution_lock_value,
                 &run_id,
                 &working_directory,
-                &display_model,
-                &selected_provider,
-                selected_profile.as_deref(),
-                selected_reasoning_effort.as_deref(),
+                run.model
+                    .as_deref()
+                    .unwrap_or(unified_llm_adapter::DISPLAY_MODEL_PLACEHOLDER),
+                &run.provider,
+                run.llm_profile.as_deref(),
+                run.reasoning_effort.as_deref(),
                 execution_metadata_value,
                 diagnostic_payloads,
                 error_payloads,
@@ -2523,7 +2483,9 @@ impl AttractorApiService {
         }
         let source_record = source.record.as_ref();
         let mode = request.flow_source_mode.trim().to_lowercase();
-        let (flow_name, flow, flow_files, project_path) = if mode == "snapshot" {
+        let (flow_name, flow, flow_files, project_path, node_overrides, roles) = if mode
+            == "snapshot"
+        {
             let flow_name = source_record
                 .map(|record| record.flow_name.clone())
                 .unwrap_or_default();
@@ -2539,7 +2501,19 @@ impl AttractorApiService {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok());
             match store.read_graph_source(&source.paths) {
-                Ok(Some(flow)) => (flow_name, flow, flow_files, None),
+                // It also keeps the source's override and role layers.
+                Ok(Some(flow)) => (
+                    flow_name,
+                    flow,
+                    flow_files,
+                    None,
+                    source_record
+                        .map(|record| record.node_overrides.clone())
+                        .unwrap_or_default(),
+                    source_record
+                        .map(|record| record.role_settings.clone())
+                        .unwrap_or_default(),
+                ),
                 Ok(None) => {
                     return RuntimeRouteResponse::json(
                         200,
@@ -2563,7 +2537,14 @@ impl AttractorApiService {
                 .clone()
                 .or_else(|| run_flow_project(&source));
             match load_flow(&self.flow_roots(project_path.as_deref()), &flow_name) {
-                Ok(loaded) => (flow_name, loaded.flow, Some(loaded.manifest), project_path),
+                Ok(loaded) => (
+                    flow_name,
+                    loaded.flow,
+                    Some(loaded.manifest),
+                    project_path,
+                    BTreeMap::new(),
+                    loaded.roles,
+                ),
                 Err(error) => {
                     return RuntimeRouteResponse::json(
                         200,
@@ -2602,6 +2583,12 @@ impl AttractorApiService {
             Ok(lock) => lock,
             Err(error) => return validation_error_response(error),
         };
+        // A continuation is a new launch: it resolves from its project's
+        // current model settings and LLM profiles.
+        let captured_settings = match self.launch_settings(&absolutize_path(&lock_project)) {
+            Ok((_, _, _, captured)) => captured,
+            Err(error) => return validation_error_response(error),
+        };
         // A run moved to another project works in that project's area.
         let project_work_dir = match request
             .project_path
@@ -2628,6 +2615,9 @@ impl AttractorApiService {
                 flow_name: Some(flow_name),
                 execution_lock,
                 project_work_dir,
+                node_overrides,
+                roles,
+                captured_settings,
             },
         );
         self.execute_prepared_route_response(&response, flow);
@@ -3665,14 +3655,14 @@ fn default_working_directory() -> String {
     "./workspace".to_string()
 }
 
-/// Patches each named `agent_task` node; a supplied field beats the node's own
-/// value and its role's, which the loader has already merged into `execution`.
-fn apply_node_overrides(
-    flow: &mut FlowDefinition,
+/// The launch-time override layer of each named `agent_task` node.
+fn node_override_layers(
+    flow: &FlowDefinition,
     overrides: &BTreeMap<String, NodeOverride>,
-) -> Result<(), String> {
+) -> Result<BTreeMap<String, ExecutionConfig>, String> {
+    let mut layers = BTreeMap::new();
     for (node_id, patch) in overrides {
-        let Some(node) = flow.nodes.get_mut(node_id) else {
+        let Some(node) = flow.nodes.get(node_id) else {
             return Err(format!("node_overrides names unknown node '{node_id}'"));
         };
         if node.kind != NodeKind::AgentTask {
@@ -3681,7 +3671,7 @@ fn apply_node_overrides(
                 node.kind.as_str()
             ));
         }
-        // The resolvers skip blanks, which would fall through to a lower-precedence value.
+        // Resolution skips blanks, which would fall through to a lower layer.
         for (field, value) in [
             ("llm_model", &patch.llm_model),
             ("llm_provider", &patch.llm_provider),
@@ -3697,65 +3687,18 @@ fn apply_node_overrides(
                 ));
             }
         }
-        let patch = ExecutionConfig {
-            llm_model: patch.llm_model.clone(),
-            llm_provider: patch.llm_provider.clone(),
-            llm_profile: patch.llm_profile.clone(),
-            reasoning_effort: patch.reasoning_effort.clone(),
-            ..ExecutionConfig::default()
-        };
-        node.execution = merge_execution(Some(patch), node.execution.take());
+        layers.insert(
+            node_id.clone(),
+            ExecutionConfig {
+                llm_model: patch.llm_model.clone(),
+                llm_provider: patch.llm_provider.clone(),
+                llm_profile: patch.llm_profile.clone(),
+                reasoning_effort: patch.reasoning_effort.clone(),
+                ..ExecutionConfig::default()
+            },
+        );
     }
-    Ok(())
-}
-
-/// A shared session continues one provider session, so once a member is
-/// overridden every member must resolve to the same provider, profile and
-/// model settings: the node's value, else the run-wide one, as codergen does.
-fn check_overridden_sessions(
-    flow: &FlowDefinition,
-    overrides: &BTreeMap<String, NodeOverride>,
-    provider: &str,
-    profile: Option<&str>,
-    model: Option<&str>,
-) -> Result<(), String> {
-    for (session, members) in flow.sessions() {
-        if !members.iter().any(|id| overrides.contains_key(id)) {
-            continue;
-        }
-        let settings = members
-            .iter()
-            .map(|id| {
-                let execution = flow.nodes[id].execution.clone().unwrap_or_default();
-                let provider = trimmed_option(execution.llm_provider.as_deref())
-                    .unwrap_or_else(|| provider.trim().to_string())
-                    .to_lowercase();
-                let profile = trimmed_option(execution.llm_profile.as_deref())
-                    .or_else(|| trimmed_option(profile));
-                let model = trimmed_option(execution.llm_model.as_deref())
-                    .or_else(|| trimmed_option(model));
-                (id, (provider, profile, model))
-            })
-            .collect::<Vec<_>>();
-        if settings.iter().all(|(_, member)| *member == settings[0].1) {
-            continue;
-        }
-        let listed = settings
-            .iter()
-            .map(|(id, (provider, profile, model))| {
-                format!(
-                    "{id}={provider}/{}/{}",
-                    profile.as_deref().unwrap_or("-"),
-                    model.as_deref().unwrap_or("default")
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(format!(
-            "session '{session}' members must use the same provider, profile and model: {listed}; set the same values on every member through node_overrides"
-        ));
-    }
-    Ok(())
+    Ok(layers)
 }
 
 fn validation_error_response(error: impl Into<String>) -> RuntimeRouteResponse {
@@ -3829,102 +3772,6 @@ fn normalize_path_string(path: PathBuf) -> String {
         .collect::<PathBuf>()
         .to_string_lossy()
         .to_string()
-}
-
-fn resolve_launch_model(
-    flow: &FlowDefinition,
-    requested_model: Option<&str>,
-    launch_context: &ContextMap,
-) -> (Option<String>, String) {
-    if let Some(model) = trimmed_real_model(requested_model) {
-        return (Some(model.clone()), model);
-    }
-    if let Some(model) = trimmed_real_model(
-        context_value_text(
-            launch_context,
-            unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY,
-        )
-        .as_deref(),
-    ) {
-        return (Some(model.clone()), model);
-    }
-    if let Some(model) = trimmed_real_model(flow.defaults.llm_model.as_deref()) {
-        return (Some(model.clone()), model);
-    }
-    (
-        None,
-        unified_llm_adapter::DISPLAY_MODEL_PLACEHOLDER.to_string(),
-    )
-}
-
-fn resolve_launch_provider(
-    flow: &FlowDefinition,
-    requested_provider: Option<&str>,
-    launch_context: &ContextMap,
-) -> Option<String> {
-    trimmed_option(requested_provider)
-        .or_else(|| {
-            context_value_text(
-                launch_context,
-                unified_llm_adapter::RUNTIME_LAUNCH_PROVIDER_KEY,
-            )
-        })
-        .or_else(|| trimmed_option(flow.defaults.llm_provider.as_deref()))
-        .map(|provider| provider.to_lowercase())
-}
-
-fn resolve_launch_profile(
-    flow: &FlowDefinition,
-    requested_profile: Option<&str>,
-    launch_context: &ContextMap,
-) -> Option<String> {
-    trimmed_option(requested_profile)
-        .or_else(|| {
-            context_value_text(
-                launch_context,
-                unified_llm_adapter::RUNTIME_LAUNCH_PROFILE_KEY,
-            )
-        })
-        .or_else(|| trimmed_option(flow.defaults.llm_profile.as_deref()))
-}
-
-fn resolve_launch_reasoning_effort(
-    flow: &FlowDefinition,
-    requested: Option<&str>,
-    launch_context: &ContextMap,
-    provider: &str,
-) -> Option<String> {
-    trimmed_option(requested)
-        .or_else(|| {
-            context_value_text(
-                launch_context,
-                unified_llm_adapter::RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
-            )
-        })
-        .or_else(|| trimmed_option(flow.defaults.reasoning_effort.as_deref()))
-        .map(|value| {
-            if spark_common::agent_settings::HarnessIdentity::is_acp(provider) {
-                value
-            } else {
-                value.to_lowercase()
-            }
-        })
-}
-
-fn context_value_text(context: &ContextMap, key: &str) -> Option<String> {
-    let value = context.get(key)?;
-    Some(match value {
-        Value::Null => String::new(),
-        Value::String(text) => text.clone(),
-        Value::Bool(value) => value.to_string(),
-        Value::Number(number) => number.to_string(),
-        Value::Array(_) | Value::Object(_) => serde_json::to_string(value).ok()?,
-    })
-    .and_then(|value| trimmed_option(Some(value.as_str())))
-}
-
-fn trimmed_real_model(value: Option<&str>) -> Option<String> {
-    trimmed_option(value).filter(|value| !unified_llm_adapter::is_display_model_placeholder(value))
 }
 
 fn start_response_payload(

@@ -335,11 +335,21 @@ You are an adversarial reviewer. ...
 
 An `agent_task` node sets `role: <name>`. Unknown roles, and `role` on any other
 kind, fail validation. When a flow loads for a run, the role body is prepended
-to the node's prompt, followed by a blank line, and the role's `execution` is
-merged under the node's own field by field: node values win. The merged values
-then behave like node settings, so they also beat launch-time model and
-reasoning overrides. The editor shows the authored form (`role` set, prompt
-without role text); runs execute and snapshot the resolved form.
+to the node's prompt, followed by a blank line. The role's `execution` stays a
+layer of its own, just below the node's. The editor shows the authored form
+(`role` set, prompt without role text); runs execute and snapshot the prompt
+with the role text.
+
+A run resolves each agent node's settings once, at launch, from these layers,
+highest first: the launch's override for the node, the node, its role, the
+launch request, the flow's `defaults`, then the project or workspace settings.
+The node's harness is the highest layer's `llm_profile`, else its
+`llm_provider`; a provider naming a profile's ID selects that profile, and a
+layer that sets both must name the profile's provider. A
+child flow or continuation resolves again with its own flow's `defaults`. Its model, reasoning effort and other controls come from the
+highest layer that sets them and belongs to that harness; a layer that selects
+no harness belongs to the one the layers below it select. So a node that
+switches harness without naming a model gets no other harness's model.
 
 A role may set `isolated: true`. Its nodes always run in a fresh session: a
 node using an isolated role may not set `runtime.session`. Reviewers and
@@ -371,8 +381,9 @@ runtime:
   thread, and native providers reload the saved history from
   `<run dir>/sessions/<scope>/<name>.json`. When a stored session cannot be
   resumed, the node starts a fresh one and records a `continuity_reset` event.
-- Nodes sharing a session may not set different `llm_provider` or `llm_model`
-  values, and a node whose resolved provider differs from the one its session
+- A launch fails unless every node sharing a session resolves the same
+  provider, profile and model (after aliases, roles, overrides and
+  inheritance), and a node whose provider differs from the one its session
   started with fails. Two nodes may not run in one session at once, so do not
   share a session across parallel branches.
 - `session` is only allowed on `agent_task` nodes. The former `fidelity` and

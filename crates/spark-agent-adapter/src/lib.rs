@@ -85,8 +85,8 @@ pub use history::{
     TurnContent, UserTurn,
 };
 pub use llm_backend::{
-    run_utility_call, utility_cli_command, utility_llm_request, RustLlmAgentTurnBackend,
-    RustLlmCodergenBackend, UtilityCall,
+    provider_identity, run_utility_call, utility_cli_command, utility_llm_request,
+    RustLlmAgentTurnBackend, RustLlmCodergenBackend, UtilityCall,
 };
 pub use local_environment::LocalExecutionEnvironment;
 pub use profiles::{

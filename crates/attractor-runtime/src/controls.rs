@@ -16,10 +16,6 @@ use crate::records::{
     mark_record_retry_started,
 };
 use crate::store::{CreateRunRequest, RunStore};
-use unified_llm_adapter::{
-    is_display_model_placeholder, RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROFILE_KEY,
-    RUNTIME_LAUNCH_PROVIDER_KEY, RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
-};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeControlError {
@@ -86,6 +82,16 @@ pub struct ContinueRunRequest {
     pub llm_profile: Option<String>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    /// The launch's per-node overrides.
+    #[serde(default)]
+    pub node_overrides: BTreeMap<String, attractor_core::ExecutionConfig>,
+    /// The flow's role settings, by node.
+    #[serde(default)]
+    pub roles: BTreeMap<String, attractor_core::ExecutionConfig>,
+    /// The model settings and LLM profiles of the new run's project, as
+    /// context entries a launch captures; none keeps the source's.
+    #[serde(default)]
+    pub captured_settings: ContextMap,
     /// The flow's lock resolved against the new run's project; none clears it.
     #[serde(default)]
     pub execution_lock: Option<attractor_core::RunExecutionLock>,
@@ -205,71 +211,16 @@ impl RuntimeControls {
             .ok_or_else(|| {
                 RuntimeControlError::Conflict("Continue requires a working directory".to_string())
             })?;
-        let model = request
-            .model
-            .as_deref()
-            .and_then(trimmed_real_model)
-            .or_else(|| {
-                context_string(&context, RUNTIME_LAUNCH_MODEL_KEY)
-                    .and_then(|value| trimmed_real_model(&value))
-            })
-            .or_else(|| trimmed_real_model(&source_record.model))
-            .unwrap_or_default();
-        let provider = request
-            .llm_provider
-            .as_deref()
-            .and_then(normalized_lowercase)
-            .or_else(|| {
-                context_string(&context, RUNTIME_LAUNCH_PROVIDER_KEY)
-                    .and_then(|value| normalized_lowercase(&value))
-            })
-            .or_else(|| normalized_lowercase(&source_record.llm_provider))
-            .or_else(|| normalized_lowercase(&source_record.provider))
-            .unwrap_or_else(|| "codex".to_string());
-        let llm_profile = request
-            .llm_profile
-            .as_deref()
-            .and_then(non_empty_string)
-            .or_else(|| context_string(&context, RUNTIME_LAUNCH_PROFILE_KEY))
-            .or_else(|| {
-                source_record
-                    .llm_profile
-                    .as_deref()
-                    .and_then(non_empty_string)
-            });
-        let reasoning_effort = request
-            .reasoning_effort
-            .as_deref()
-            .and_then(normalized_lowercase)
-            .or_else(|| {
-                context_string(&context, RUNTIME_LAUNCH_REASONING_EFFORT_KEY)
-                    .and_then(|value| normalized_lowercase(&value))
-            })
-            .or_else(|| {
-                source_record
-                    .reasoning_effort
-                    .as_deref()
-                    .and_then(normalized_lowercase)
-            });
-        set_launch_context_value(
+        // A continuation's request is a launch layer over the source's.
+        crate::agent_settings::continue_launch_request(
             &mut context,
-            RUNTIME_LAUNCH_MODEL_KEY,
-            non_empty_string(&model),
-        );
-        set_launch_context_value(
-            &mut context,
-            RUNTIME_LAUNCH_PROVIDER_KEY,
-            Some(provider.clone()),
-        );
-        set_launch_context_value(
-            &mut context,
-            RUNTIME_LAUNCH_PROFILE_KEY,
-            llm_profile.clone(),
-        );
-        set_launch_context_value(
-            &mut context,
-            RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
-            reasoning_effort.clone(),
+            &attractor_core::ExecutionConfig {
+                llm_provider: request.llm_provider.clone(),
+                llm_profile: request.llm_profile.clone(),
+                llm_model: request.model.clone(),
+                reasoning_effort: request.reasoning_effort.clone(),
+                ..Default::default()
+            },
         );
 
         let flow_name = request
@@ -309,11 +260,15 @@ impl RuntimeControls {
         if record.project_path.trim().is_empty() {
             record.project_path = working_directory.clone();
         }
-        record.model = model.clone();
-        record.provider = provider.clone();
-        record.llm_provider = provider.clone();
-        record.llm_profile = llm_profile.clone();
-        record.reasoning_effort = reasoning_effort.clone();
+        context.extend(request.captured_settings);
+        let run = crate::agent_settings::launch_record(
+            &mut record,
+            &request.flow,
+            request.node_overrides,
+            request.roles,
+            &context,
+        )
+        .map_err(RuntimeControlError::Validation)?;
         record.execution_lock = request.execution_lock.clone();
         record.started_at = crate::events::utc_timestamp();
         record.ended_at = None;
@@ -374,11 +329,11 @@ impl RuntimeControls {
             pipeline_id: new_run_id.clone(),
             run_id: new_run_id,
             working_directory,
-            model,
-            provider: provider.clone(),
-            llm_provider: provider,
-            llm_profile,
-            reasoning_effort,
+            model: run.model.unwrap_or_default(),
+            provider: run.provider.clone(),
+            llm_provider: run.provider,
+            llm_profile: run.llm_profile,
+            reasoning_effort: run.reasoning_effort,
         })
     }
 
@@ -908,42 +863,6 @@ fn generated_run_id() -> String {
 fn non_empty_string(value: &str) -> Option<String> {
     let value = value.trim();
     (!value.is_empty()).then(|| value.to_string())
-}
-
-fn normalized_lowercase(value: &str) -> Option<String> {
-    non_empty_string(value).map(|value| value.to_ascii_lowercase())
-}
-
-fn trimmed_real_model(value: &str) -> Option<String> {
-    non_empty_string(value).filter(|value| !is_display_model_placeholder(value))
-}
-
-fn set_launch_context_value(context: &mut ContextMap, key: &str, value: Option<String>) {
-    match value.and_then(|value| non_empty_string(&value)) {
-        Some(value) => {
-            context.insert(key.to_string(), json!(value));
-        }
-        None => {
-            context.remove(key);
-        }
-    }
-}
-
-fn context_string(context: &ContextMap, key: &str) -> Option<String> {
-    context
-        .get(key)
-        .and_then(value_to_string)
-        .filter(|value| !value.is_empty())
-}
-
-fn value_to_string(value: &Value) -> Option<String> {
-    match value {
-        Value::Null => None,
-        Value::String(value) => Some(value.trim().to_string()),
-        Value::Bool(value) => Some(value.to_string()),
-        Value::Number(value) => Some(value.to_string()),
-        _ => None,
-    }
 }
 
 impl From<RuntimeControlError> for RuntimeStorageError {

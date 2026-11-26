@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use attractor_core::{
     attr_bool, attr_string, attr_text, dot_value_text, node_has_explicit_attr,
-    resolve_context_read_contract, resolve_context_write_contract, ContextMap,
+    resolve_context_read_contract, resolve_context_write_contract, AgentSettings, ContextMap,
     ContextWriteContract, DotAttribute, DotGraph, DotNode, DotValue, FailureKind, Outcome,
 };
 use serde::{Deserialize, Serialize};
@@ -13,10 +13,7 @@ use serde_json::{json, Value};
 use spark_common::debug::{CODEX_JSONRPC_TRACE_FILE_NAME, CODEX_JSONRPC_TRACE_PATH_METADATA_KEY};
 use spark_storage::{write_json_atomic, write_text_atomic, JsonWriteOptions};
 use thiserror::Error;
-use unified_llm_adapter::{
-    resolve_effective_llm_model, resolve_effective_llm_profile, resolve_effective_llm_provider,
-    resolve_effective_reasoning_effort, LlmResolutionInputs, Usage,
-};
+use unified_llm_adapter::Usage;
 
 use crate::session::SessionSteeringHandle;
 use crate::status_envelope::{
@@ -82,14 +79,9 @@ pub struct CodergenRequest {
     pub context: ContextMap,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logs_root: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fallback_model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fallback_provider: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fallback_profile: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fallback_reasoning_effort: Option<String>,
+    /// The harness, model and controls the node's run resolved for it at launch.
+    #[serde(default)]
+    pub settings: AgentSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -918,64 +910,31 @@ impl CodergenHandler {
             &request.owner_clarifications,
         );
         write_stage_file(stage_dir.as_deref(), "prompt.md", &prompt)?;
-        let resolution_inputs = resolution_inputs_for_request(&request);
+        let settings = &request.settings;
         let mut metadata = request.metadata.clone();
-        let mut reasoning = metadata
-            .get("spark.execution.settings")
-            .and_then(|v| v.get("model_settings"))
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        if attr_text(&request.node.attrs, "thinking").is_some_and(|v| v != "budget") {
-            reasoning["thinking_budget_tokens"] = Value::Null;
-        }
-        for key in [
-            "thinking",
-            "thinking_budget_tokens",
-            "reasoning_mode",
-            "reasoning_summary",
-        ] {
-            if let Some(value) = attr_text(&request.node.attrs, key).filter(|v| !v.is_empty()) {
-                reasoning[key] = if key == "thinking_budget_tokens" {
-                    json!(value.parse::<u64>().map_err(|_| CodergenError::Backend(
-                        "thinking_budget_tokens must be an integer".into()
-                    ))?)
-                } else {
-                    json!(value)
-                };
-            }
-        }
         spark_common::settings::validate_reasoning_controls(
-            reasoning["thinking"].as_str(),
-            reasoning["thinking_budget_tokens"].as_u64(),
-            reasoning["reasoning_mode"].as_str(),
-            reasoning["reasoning_summary"].as_str(),
+            settings.thinking.as_deref(),
+            settings.thinking_budget_tokens,
+            settings.reasoning_mode.as_deref(),
+            settings.reasoning_summary.as_deref(),
         )
         .map_err(CodergenError::Backend)?;
-        let provider = resolve_effective_llm_provider(&resolution_inputs, &request.context);
-        // Session controls are a harness's own: a node's apply to the harness
-        // it resolves, the flow default's only on the flow's default harness.
-        let graph_attr = |key| attr_text(&request.graph.graph_attrs, key);
-        let session_config = attr_text(&request.node.attrs, "session_config").or_else(|| {
-            (graph_attr("ui_default_llm_provider").as_deref() == Some(provider.as_str()))
-                .then(|| graph_attr("ui_default_session_config"))
-                .flatten()
+        let provider = settings.provider.clone();
+        let mut reasoning = json!({
+            "thinking": settings.thinking,
+            "thinking_budget_tokens": settings.thinking_budget_tokens,
+            "reasoning_mode": settings.reasoning_mode,
+            "reasoning_summary": settings.reasoning_summary,
         });
-        if let Some(text) = session_config.filter(|text| !text.trim().is_empty()) {
-            let controls =
-                serde_json::from_str::<BTreeMap<String, String>>(&text).map_err(|_| {
-                    CodergenError::Backend("session_config must map config IDs to value IDs".into())
-                })?;
-            if !matches!(
-                spark_common::agent_settings::HarnessIdentity::parse(&provider),
-                Ok(Some(spark_common::agent_settings::HarnessIdentity::Acp(_)))
-            ) {
+        if !settings.session_config.is_empty() {
+            if !spark_common::agent_settings::HarnessIdentity::is_acp(&provider) {
                 return Err(CodergenError::Backend(format!(
                     "session_config applies only to an ACP harness, but node '{}' resolves provider '{provider}'",
                     request.node_id
                 )));
             }
             reasoning["provider"] = json!(provider);
-            reasoning["session_config"] = json!(controls);
+            reasoning["session_config"] = json!(settings.session_config);
         }
         metadata.insert("spark.execution.reasoning".into(), reasoning);
         if response_contract == DECISION_ENVELOPE_RESPONSE_CONTRACT {
@@ -1042,12 +1001,9 @@ impl CodergenHandler {
             timeout_seconds: timeout_seconds(&request.node.attrs),
             write_contract: write_contract.clone(),
             provider,
-            model: resolve_effective_llm_model(&resolution_inputs, &request.context),
-            llm_profile: resolve_effective_llm_profile(&resolution_inputs, &request.context),
-            reasoning_effort: resolve_effective_reasoning_effort(
-                &resolution_inputs,
-                &request.context,
-            ),
+            model: settings.model.clone(),
+            llm_profile: settings.llm_profile.clone(),
+            reasoning_effort: settings.reasoning_effort.clone(),
             repair_attempt: None,
             runtime_mode,
             project_path: request.project_path.clone(),
@@ -1472,22 +1428,6 @@ pub fn render_declared_context_reads(context: &ContextMap, declared_keys: &[Stri
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn resolution_inputs_for_request(request: &CodergenRequest) -> LlmResolutionInputs {
-    let reasoning_attr = request.node.attrs.get("reasoning_effort");
-    LlmResolutionInputs {
-        node_model: attr_text(&request.node.attrs, "llm_model"),
-        node_provider: attr_text(&request.node.attrs, "llm_provider"),
-        node_profile: attr_text(&request.node.attrs, "llm_profile"),
-        node_reasoning_effort: attr_text(&request.node.attrs, "reasoning_effort"),
-        node_reasoning_is_default_placeholder: reasoning_attr.is_some()
-            && !attractor_core::node_has_explicit_attr(&request.node, "reasoning_effort"),
-        fallback_model: request.fallback_model.clone(),
-        fallback_provider: request.fallback_provider.clone(),
-        fallback_profile: request.fallback_profile.clone(),
-        fallback_reasoning_effort: request.fallback_reasoning_effort.clone(),
-    }
 }
 
 fn normalized_response_contract_name(attrs: &BTreeMap<String, DotAttribute>) -> String {

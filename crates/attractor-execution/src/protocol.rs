@@ -27,8 +27,9 @@ pub struct WorkerNodeRequest {
     pub working_dir: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
+    /// Each agent node's settings, as its run resolved them at launch.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub agent_settings: std::collections::BTreeMap<String, attractor_core::AgentSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

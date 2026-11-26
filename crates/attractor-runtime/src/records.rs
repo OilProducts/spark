@@ -24,6 +24,10 @@ const RUN_RECORD_FIELDS: &[&str] = &[
     "thinking_budget_tokens",
     "reasoning_mode",
     "reasoning_summary",
+    "run_settings",
+    "agent_settings",
+    "node_overrides",
+    "role_settings",
     "started_at",
     "ended_at",
     "idle_ms",
@@ -140,19 +144,12 @@ pub fn normalize_record(record: &mut RunRecord) {
 
 pub fn normalize_record_for_write(record: &mut RunRecord) {
     normalize_record(record);
-    let mut provider = record
+    let provider = record
         .llm_provider
         .trim()
         .to_string()
         .if_empty_then(record.provider.trim().to_string())
         .if_empty_then("codex".to_string());
-    if record
-        .llm_profile
-        .as_deref()
-        .is_some_and(|profile| !profile.trim().is_empty() && profile.trim() == provider)
-    {
-        provider = "codex".to_string();
-    }
     record.provider = provider.clone();
     record.llm_provider = provider;
 }

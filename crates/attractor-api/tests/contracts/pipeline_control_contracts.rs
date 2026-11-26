@@ -364,6 +364,8 @@ fn failed_record(run_id: &str, project_path: &Path) -> RunRecord {
     record.status = "failed".to_string();
     record.last_error = "previous failure".to_string();
     record.started_at = "2026-06-23T10:00:00Z".to_string();
+    // The settings its launch resolved, which a retry runs with.
+    record.agent_settings = [("task".to_string(), Default::default())].into();
     record
 }
 

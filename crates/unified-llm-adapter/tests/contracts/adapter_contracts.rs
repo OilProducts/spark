@@ -5,44 +5,9 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 use unified_llm_adapter::{
     calculate_retry_delay, classify_provider_error_message, error_from_status_code, get_model_info,
-    list_models, resolve_effective_llm_model, resolve_effective_llm_provider,
-    resolve_effective_reasoning_effort, AdapterError, AdapterErrorKind, FinishReason,
-    LlmResolutionInputs, ProviderConfig, ProviderEnvironment, RetryPolicy, StreamAccumulator,
-    StreamEvent, Usage, RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROVIDER_KEY,
-    RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
+    list_models, AdapterError, AdapterErrorKind, FinishReason, ProviderConfig, ProviderEnvironment,
+    RetryPolicy, StreamAccumulator, StreamEvent, Usage,
 };
-
-#[test]
-fn llm_resolution_preserves_node_launch_fallback_order_and_reasoning_rule() {
-    let mut context = BTreeMap::new();
-    context.insert(RUNTIME_LAUNCH_MODEL_KEY.to_string(), json!("gpt-launch"));
-    context.insert(RUNTIME_LAUNCH_PROVIDER_KEY.to_string(), json!("Anthropic"));
-    context.insert(
-        RUNTIME_LAUNCH_REASONING_EFFORT_KEY.to_string(),
-        json!("Medium"),
-    );
-    let inputs = LlmResolutionInputs {
-        node_model: Some("gpt-node".to_string()),
-        node_reasoning_effort: Some("low".to_string()),
-        node_reasoning_is_default_placeholder: true,
-        fallback_provider: Some("openai".to_string()),
-        fallback_reasoning_effort: Some("high".to_string()),
-        ..LlmResolutionInputs::default()
-    };
-
-    assert_eq!(
-        resolve_effective_llm_model(&inputs, &context).as_deref(),
-        Some("gpt-node")
-    );
-    assert_eq!(
-        resolve_effective_llm_provider(&inputs, &context),
-        "anthropic"
-    );
-    assert_eq!(
-        resolve_effective_reasoning_effort(&inputs, &context).as_deref(),
-        Some("Medium")
-    );
-}
 
 #[test]
 fn retry_error_usage_stream_observation_matches_committed_fixture() {
