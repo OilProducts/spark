@@ -1936,7 +1936,7 @@ impl AttractorApiService {
             &flow,
             node_overrides,
             loaded.roles,
-            &mut runtime_context,
+            &runtime_context,
         ) {
             Ok(run) => run,
             Err(error) => return validation_error_response(error),

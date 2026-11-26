@@ -90,7 +90,7 @@ fn spawn_flow_run(
         &flow,
         Default::default(),
         Default::default(),
-        &mut Default::default(),
+        &Default::default(),
     )
     .expect("launch");
     let paths = prepare_fresh_run(

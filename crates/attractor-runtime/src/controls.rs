@@ -207,8 +207,7 @@ impl RuntimeControls {
             .ok_or_else(|| {
                 RuntimeControlError::Conflict("Continue requires a working directory".to_string())
             })?;
-        // A continuation launches under the source's run-wide selection,
-        // with its request over it.
+        // A continuation's request is a launch layer over the source's.
         crate::agent_settings::continue_launch_request(
             &mut context,
             &attractor_core::ExecutionConfig {
@@ -218,8 +217,7 @@ impl RuntimeControls {
                 reasoning_effort: request.reasoning_effort.clone(),
                 ..Default::default()
             },
-        )
-        .map_err(RuntimeControlError::Validation)?;
+        );
 
         let flow_name = request
             .flow_name
@@ -263,7 +261,7 @@ impl RuntimeControls {
             &request.flow,
             request.node_overrides,
             request.roles,
-            &mut context,
+            &context,
         )
         .map_err(RuntimeControlError::Validation)?;
         record.execution_lock = request.execution_lock.clone();

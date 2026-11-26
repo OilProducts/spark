@@ -260,7 +260,7 @@ async fn run_launch_route_executes_codergen_through_injected_rust_llm_client() {
             "summary": "Launch through the Rust adapter boundary.",
             "project_path": project_path.to_string_lossy(),
             "model": "gpt-route-boundary",
-            "llm_provider": "OpenAI",
+            "llm_provider": "openai_compatible",
             "llm_profile": "frontier",
             "reasoning_effort": "HIGH"
         })),

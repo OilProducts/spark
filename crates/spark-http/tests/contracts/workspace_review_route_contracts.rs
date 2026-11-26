@@ -121,7 +121,7 @@ async fn run_request_executes_codergen_through_injected_rust_llm_client() {
             "flow_name": flow_name,
             "summary": "Run with Rust adapter.",
             "model": "gpt-review-boundary",
-            "llm_provider": "OpenAI",
+            "llm_provider": "openai_compatible",
             "llm_profile": "frontier",
             "reasoning_effort": "HIGH"
         })),

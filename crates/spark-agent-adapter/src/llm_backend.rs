@@ -3108,6 +3108,16 @@ fn capabilities_for_codergen(request: &CodergenBackendRequest) -> ModelCapabilit
     }
 }
 
+/// The harness a provider selector runs on, spelled one way for every alias
+/// dispatch routes alike (`claude_code`/`claude-code`, `google`/`gemini`);
+/// `None` for a blank or placeholder selector.
+pub fn provider_identity(provider: &str) -> Result<Option<String>, String> {
+    Ok(match HarnessIdentity::parse(provider)? {
+        Some(harness) => Some(harness.selector()),
+        None => normalize_request_provider_selector(provider),
+    })
+}
+
 fn normalize_request_provider_selector(provider: &str) -> Option<String> {
     let provider = provider.trim();
     if provider.is_empty()
