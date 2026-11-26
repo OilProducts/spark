@@ -2,7 +2,7 @@
 //! replies answer them, as every boundary checks them.
 
 use serde_json::{json, Value};
-use spark_common::forms::{check_reply, check_schema, reply_summary, FormReply};
+use spark_common::forms::{check_reply, check_schema, reply_labels, reply_summary, FormReply};
 
 fn schema() -> Value {
     json!({
@@ -326,4 +326,19 @@ fn a_reply_reads_as_its_labelled_values() {
     assert_eq!(reply_summary(&schema(), &accept(json!({}))), "Accepted.");
     assert_eq!(reply_summary(&schema(), &FormReply::Decline), "Declined.");
     assert_eq!(reply_summary(&schema(), &FormReply::Cancel), "Cancelled.");
+}
+
+#[test]
+fn a_reply_names_its_answered_fields_and_selected_choices() {
+    let reply = accept(json!({"name": "Ann", "size": "l", "picks": ["x"], "tags": ["a"]}));
+    assert_eq!(
+        Value::Object(reply_labels(&schema(), &reply)),
+        json!({
+            "name": {"label": "Name"},
+            "size": {"label": "size", "choices": {"l": "Large"}},
+            "picks": {"label": "picks", "choices": {"x": "Ex"}},
+            "tags": {"label": "tags"},
+        })
+    );
+    assert!(reply_labels(&schema(), &FormReply::Decline).is_empty());
 }

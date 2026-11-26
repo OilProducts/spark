@@ -121,6 +121,48 @@ pub fn reply_summary(schema: &Value, reply: &FormReply) -> String {
     }
 }
 
+/// What an accepted reply's fields mean, read from the schema: each answered
+/// field's label and the titles of the choices it selected, keyed by the
+/// stored values, which may be opaque IDs. Forms hold no secret fields
+/// (`check_schema`), so no value here needs withholding.
+pub fn reply_labels(schema: &Value, reply: &FormReply) -> Map<String, Value> {
+    let FormReply::Accept { content } = reply else {
+        return Map::new();
+    };
+    let properties = schema["properties"].as_object();
+    content
+        .iter()
+        .filter_map(|(name, value)| {
+            let property = properties?.get(name)?;
+            let options = property
+                .get("oneOf")
+                .or_else(|| property["items"].get("anyOf"));
+            let selected = match value {
+                Value::Array(items) => items.iter().collect(),
+                value => vec![value],
+            };
+            let choices = options
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|option| selected.contains(&&option["const"]))
+                .filter_map(|option| {
+                    Some((
+                        option["const"].as_str()?.to_string(),
+                        option["title"].clone(),
+                    ))
+                })
+                .collect::<Map<_, _>>();
+            let mut entry =
+                Map::from_iter([("label".to_string(), Value::String(label(name, property)))]);
+            if !choices.is_empty() {
+                entry.insert("choices".into(), Value::Object(choices));
+            }
+            Some((name.clone(), Value::Object(entry)))
+        })
+        .collect()
+}
+
 fn properties(schema: &Value) -> Result<&Map<String, Value>, String> {
     static EMPTY: std::sync::OnceLock<Map<String, Value>> = std::sync::OnceLock::new();
     match schema.get("properties") {

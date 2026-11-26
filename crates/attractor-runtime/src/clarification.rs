@@ -99,37 +99,60 @@ pub fn accept_answer(
 }
 
 /// The run owner's answers to agents' questions, oldest first, read from the
-/// run's journal. Only the answer record is read, never the asking agent's
-/// transcript, so isolated nodes see the amendment and nothing else. A form's
-/// answer is its structured reply, never the summary that mixes the agent's
-/// field titles with the owner's values; forms cannot ask for secrets
-/// (`spark_common::forms::check_schema`), so the reply holds none.
+/// run's journal. Only the question and answer records are read, never the
+/// asking agent's transcript, so isolated nodes see the amendment and nothing
+/// else. A form's answer is its structured reply; the labels of the fields
+/// and choices it answered come from the asked form's schema, as question
+/// data. Forms cannot ask for secrets (`spark_common::forms::check_schema`).
 /// Unanswered questions have no answer record and so never appear.
 pub fn owner_answers(
     paths: &RunRootPaths,
 ) -> Result<Vec<spark_agent_adapter::OwnerClarification>, String> {
-    Ok(crate::read_raw_events(paths)
-        .map_err(|e| e.to_string())?
+    let events = crate::read_raw_events(paths).map_err(|e| e.to_string())?;
+    let clarification = |event: &&attractor_core::RawRuntimeEvent, kind: &str| {
+        event.event_type == kind
+            && event.payload.get("origin").and_then(Value::as_str) == Some("agent_clarification")
+    };
+    let forms = events
         .iter()
-        .filter(|event| {
-            event.event_type == "InterviewCompleted"
-                && event.payload.get("origin").and_then(Value::as_str)
-                    == Some("agent_clarification")
+        .filter(|event| clarification(event, "human_gate"))
+        .filter_map(|event| {
+            Some((
+                event.payload.get("question_id")?,
+                event.payload.get("form")?,
+            ))
         })
+        .collect::<std::collections::HashMap<_, _>>();
+    events
+        .iter()
+        .filter(|event| clarification(event, "InterviewCompleted"))
         .map(|event| {
             let text = |key: &str| {
                 let value = event.payload.get(key).and_then(Value::as_str);
                 value.unwrap_or_default().trim().to_string()
             };
-            spark_agent_adapter::OwnerClarification {
-                question: text("question"),
-                answer: event
+            let reply = event.payload.get("form_reply");
+            let form_fields = match (
+                reply,
+                event
                     .payload
-                    .get("form_reply")
+                    .get("question_id")
+                    .and_then(|id| forms.get(id)),
+            ) {
+                (Some(reply), Some(form)) => spark_common::forms::reply_labels(
+                    &form["schema"],
+                    &serde_json::from_value(reply.clone()).map_err(|e| e.to_string())?,
+                ),
+                _ => Default::default(),
+            };
+            Ok(spark_agent_adapter::OwnerClarification {
+                question: text("question"),
+                form_fields,
+                answer: reply
                     .cloned()
                     .unwrap_or_else(|| Value::String(text("answer"))),
                 note: text("note"),
-            }
+            })
         })
-        .collect())
+        .collect()
 }
