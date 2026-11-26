@@ -193,6 +193,10 @@ pub struct RunRecord {
     pub reasoning_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_summary: Option<String>,
+    /// The run-wide settings resolved at launch: what an agent the flow does
+    /// not declare (the result summary) executes with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_settings: Option<AgentSettings>,
     /// What each agent node executes with, resolved at launch.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub agent_settings: std::collections::BTreeMap<String, AgentSettings>,

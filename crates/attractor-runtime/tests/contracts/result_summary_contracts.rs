@@ -325,6 +325,14 @@ fn summarizer_resolves_through_the_real_codergen_graph_lookup() {
     let flow = flow_with_exit("printf worked", summary_exit(true, None));
     let mut record = RunRecord::new("run-summary-lookup", workdir.to_string_lossy());
     record.flow_name = flow.title.clone();
+    attractor_runtime::agent_settings::launch_record(
+        &mut record,
+        &flow,
+        Default::default(),
+        Default::default(),
+        &Default::default(),
+    )
+    .expect("launch");
     let launch_context = LaunchContext::empty();
     let runtime_context = attractor_core::ContextMap::from([(
         "internal.run_workdir".to_string(),

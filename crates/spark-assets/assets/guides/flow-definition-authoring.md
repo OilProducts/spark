@@ -344,7 +344,8 @@ A run resolves each agent node's settings once, at launch, from these layers,
 highest first: the launch's override for the node, the node, its role, the
 launch request, the flow's `defaults`, then the project or workspace settings.
 The node's harness is the highest layer's `llm_profile`, else its
-`llm_provider`; a layer that sets both must name the profile's provider. A
+`llm_provider`; a provider naming a profile's ID selects that profile, and a
+layer that sets both must name the profile's provider. A
 child flow or continuation resolves again with its own flow's `defaults`. Its model, reasoning effort and other controls come from the
 highest layer that sets them and belongs to that harness; a layer that selects
 no harness belongs to the one the layers below it select. So a node that
