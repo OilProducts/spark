@@ -36,6 +36,6 @@ Fix the cause in the project's flows and roles through the steps above. For work
 
 ## Reporting
 
-Report briefly to the conversation that asked: the failure, its cause, the change and its review. Answer a message from your inbox with `spark send --to <the handle the message came from> --from <your handle> --message <reply>`. Report work a trigger started, and requests made in your own conversation, in your own conversation.
+Report briefly to the conversation that asked: the failure, its cause, the change and its review. Answer a message from your inbox with `spark send --to <the handle the message came from> --message <reply>`. Report work a trigger started, and requests made in your own conversation, in your own conversation.
 
 Keep your memory current: the failure patterns you have seen and how each was resolved.

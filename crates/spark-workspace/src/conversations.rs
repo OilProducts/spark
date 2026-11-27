@@ -4573,18 +4573,16 @@ fn workspace_assistant_frame(
         Project path: {project_path}",
         work = project_storage_instructions(settings, project_path),
         questions = run_question_instructions("this conversation"),
-        playbooks = playbook_instructions(project_path),
-        control = spark_control_surface(project_path),
+        playbooks = playbook_instructions(),
+        control = spark_control_surface(project_path, false),
         handle = conversation_handle,
         project_path = project_path,
     )
 }
 
 /// How a chat or standing role runs a playbook through a mission.
-pub(crate) fn playbook_instructions(project_path: &str) -> String {
-    format!(
-        "To run a playbook against an issue: `spark playbook list --project {project_path}` to pick one, create a mission with the playbook and the issue as its objective (`spark mission create --json -` with a JSON body whose `fields` object holds `title`, `description` set to the issue, and `playbook` set to its name), then start it with `spark mission start <mission id> --project {project_path}`."
-    )
+pub(crate) fn playbook_instructions() -> &'static str {
+    "To run a playbook against an issue, pick one with `spark playbook list` and start a mission with `spark mission create --title <title> --description <issue> --playbook <name> --start`."
 }
 
 /// Where a chat, mission or standing role finds this project's run files
@@ -4607,18 +4605,26 @@ pub(crate) fn project_storage_instructions(settings: &SparkSettings, project_pat
 /// `sources` names the frame's own context, ahead of the runs and repository.
 pub(crate) fn run_question_instructions(sources: &str) -> String {
     format!(
-        "When a run or descendant asks a question, you answer it. First decide whether you have the information to: {sources}, the runs' results and logs, and the repository. Investigate before deciding. If you have it, answer with `spark run answer <owning run id> --question <question id> --option <value>` (or `--text <text>` for a free-text answer) and state your reasoning in your reply. Use the owning run id, not the root run id; `spark run questions <run id>` lists open questions. Only if you do not have the information, ask the user for exactly what is missing and end your turn; relay their reply the same way on the next turn. Never guess an answer."
+        "When a run or descendant asks a question, you answer it. First decide whether you have the information to: {sources}, the runs' results and logs, and the repository. Investigate before deciding. If you have it, answer with `spark run answer` (which resolves descendant questions and omits `--question` when only one is open) and state your reasoning in your reply. Only if you do not have the information, ask the user for exactly what is missing and end your turn; relay their reply the same way on the next turn. Never guess an answer."
     )
 }
 
 /// How a conversation agent drives Spark, shared by the chat, role, and mission frames.
-pub(crate) fn spark_control_surface(project_path: &str) -> String {
+pub(crate) fn spark_control_surface(project_path: &str, in_mission: bool) -> String {
+    let (session_env, defaults) = if in_mission {
+        (
+            "SPARK_HOME, SPARK_API_BASE_URL, SPARK_CONVERSATION_HANDLE, SPARK_PROJECT_PATH, SPARK_PROJECT_WORK_DIR, and SPARK_MISSION_ID",
+            "conversation, project, and mission flags",
+        )
+    } else {
+        (
+            "SPARK_HOME, SPARK_API_BASE_URL, SPARK_CONVERSATION_HANDLE, SPARK_PROJECT_PATH, and SPARK_PROJECT_WORK_DIR",
+            "conversation and project flags",
+        )
+    };
     format!(
-        "The Spark control surface is the `spark` CLI from this workspace's runtime, already configured for this Spark: SPARK_HOME, SPARK_API_BASE_URL, and SPARK_CONVERSATION_HANDLE are set in your environment, so commands that take a conversation (`spark run start`, `spark mission create`, `spark delegation start`, `spark send`) default to this conversation. `spark <domain> --help` lists every command and flag; `spark --help` lists the domains. Flows are directories of markdown files (flow.md plus one file per node) and roles are <name>.md files. They resolve project first, then bundled: this project's definitions {org} (flows/ and roles/) replace any bundled flow or role of the same name in $SPARK_HOME/bundled, which is a read-only library rewritten on every start. Every flow can be launched; `spark flow list --project {project_path}` includes this project's flows.\n\
-        - Before launching, read the flow's declared inputs with `spark flow get <name> --inputs` and supply the required ones with `--context`, keyed by input key.\n\
-        - `spark run start --flow <name> --summary <text>` launches the flow immediately and prints its run id. This is the only way you start workflow runs.\n\
-        - `spark delegation --help` hands a whole task to a linked environment; `spark environment --help` manages links and discovers their projects (`spark environment link projects <environment_id>`), and `spark flow list --environment <environment_id> --project <path>` / `spark flow get <name> --environment <environment_id> --project <path> --inputs` inspect remote flows before delegating.\n\n\
-        Before you write or change a flow or role, read $SPARK_HOME/bundled/guides/flow-definition-authoring.md and follow its writing principles. Never edit $SPARK_HOME/bundled.\n\n\
+        "The Spark control surface is the `spark` CLI, pre-configured for this session ({session_env} are set in your environment), so {defaults} default automatically. Run `spark --help` or `spark <domain> --help` for commands, flags, and JSON examples, and read $SPARK_HOME/bundled/guides/spark-operations.md when needed.\n\n\
+        `spark run start` is the only way to start workflow runs; read required flow inputs with `spark flow get <name> --inputs` and supply them via `--input` or `--context`. Every flow can be launched. Project definitions in {org} (flows/ and roles/) override the read-only $SPARK_HOME/bundled library, which Spark rewrites on every start. Before you write or change a flow or role, read $SPARK_HOME/bundled/guides/flow-definition-authoring.md and follow its writing principles. Never edit $SPARK_HOME/bundled.\n\n\
         Never launch runs by other means: do not call the run APIs directly, do not invent run ids, and do not use any other Spark installation found on the filesystem (for example ~/.spark or ~/.local/bin/spark — these may be stale). If the control surface fails, report the failure instead of working around it.",
         org = spark_common::project::definitions_dir(Path::new(project_path)).display(),
     )
