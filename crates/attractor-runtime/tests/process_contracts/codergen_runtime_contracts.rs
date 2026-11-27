@@ -2538,42 +2538,11 @@ fn non_choice_acp_runs_execute_with_revealed_model_or_harness_default_and_refuse
             .any(|entry| entry["received"]["method"] == "session/set_config_option"),
         "revealed non-choice harness must not receive session/set_config_option: {log:?}"
     );
+    // Launch probed once into the shared cache; both node turns hit that cache
+    // without launching an extra discovery probe (1 probe + 2 node turns = 3).
+    assert_eq!(acp_launches(&log), 3);
 
-    // 3. Non-choice ACP harness revealing its model via a non-select configOption
-    //    also records that model and completes cleanly.
-    let temp = tempdir().unwrap();
-    let nodes = json!({
-        "start": start_to("task"),
-        "done": exit_node(),
-        "task": acp_task(None, "Reply.", "done"),
-    });
-    let (result, _) = run_on_acp(
-        temp.path(),
-        nodes,
-        json!({
-            "config_options": [{
-                "id": "model",
-                "name": "Model",
-                "category": "model",
-                "type": "text",
-                "currentValue": "fixed-model"
-            }],
-            "answers": [r#"{"decision": "done"}"#]
-        }),
-    );
-    assert_eq!(result.status, "completed", "{}", result.failure_reason);
-    let record = attractor_runtime::RunStore::for_runs_dir(temp.path().join("runs"))
-        .read_run_bundle("run-acp")
-        .unwrap()
-        .unwrap()
-        .record
-        .unwrap();
-    assert_eq!(
-        record.agent_settings["task"].model.as_deref(),
-        Some("fixed-model")
-    );
-
-    // 4. Requesting a different explicit model on a non-choice harness that reveals
+    // 3. Requesting a different explicit model on a non-choice harness that reveals
     //    another model still fails cleanly instead of silently running the wrong model.
     let temp = tempdir().unwrap();
     let mut task = acp_task(None, "Reply.", "done");

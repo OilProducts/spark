@@ -1070,6 +1070,22 @@ fn launch_fresh_run(
             runtime_context.insert(key.to_string(), json!(value));
         }
     }
+    if !context
+        .get("internal.run_workdir")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        if let Some(work_area) = [
+            record.project_path.as_str(),
+            record.working_directory.as_str(),
+        ]
+        .into_iter()
+        .map(str::trim)
+        .find(|path| !path.is_empty())
+        {
+            context.insert("internal.run_workdir".to_string(), json!(work_area));
+        }
+    }
     let (run, nodes) =
         crate::agent_settings::resolve_launch(flow, &BTreeMap::new(), &BTreeMap::new(), &context)
             .map_err(|reason| RuntimeStorageError::InvalidRuntimeGraph { reason })?;
