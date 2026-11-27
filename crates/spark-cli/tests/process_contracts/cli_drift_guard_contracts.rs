@@ -25,10 +25,28 @@ fn every_taught_spark_command_parses() {
             &root.join("crates/spark-assets/assets").join(dir),
         ));
     }
-    let env = BTreeMap::from([(
-        "SPARK_API_BASE_URL".to_string(),
-        "http://127.0.0.1:9".to_string(),
-    )]);
+    let env = BTreeMap::from([
+        (
+            "SPARK_API_BASE_URL".to_string(),
+            "http://127.0.0.1:9".to_string(),
+        ),
+        (
+            spark_common::project::CONVERSATION_HANDLE_ENV.to_string(),
+            "amber-owl".to_string(),
+        ),
+        (
+            spark_common::project::PROJECT_PATH_ENV.to_string(),
+            "/tmp/project".to_string(),
+        ),
+        (
+            spark_common::project::MISSION_ID_ENV.to_string(),
+            "mission-1".to_string(),
+        ),
+        (
+            spark_common::project::RUN_ID_ENV.to_string(),
+            "run-1".to_string(),
+        ),
+    ]);
     let mut checked = 0;
     let mut broken = Vec::new();
     for file in &files {
@@ -41,8 +59,9 @@ fn every_taught_spark_command_parses() {
             if let Err(output) = request_plan_with_args_env_and_stdin(&args, &env, "{}") {
                 if output.exit_code == EXIT_USAGE_ERROR {
                     broken.push(format!(
-                        "{}: `{command}` -> {args:?}: {}",
+                        "{}: `{}` -> {args:?}: {}",
                         file.display(),
+                        command.text,
                         output.stderr.trim()
                     ));
                 }
@@ -60,15 +79,38 @@ fn every_taught_spark_command_parses() {
 #[test]
 fn the_drift_guard_rejects_a_command_that_does_not_parse() {
     let env = BTreeMap::new();
-    let text = "Launch with `spark convo run-request --conversation {handle} --flow <name>`.";
+    let text = "Launch with `spark convo run-request --conversation {handle} --flow <name>`, `spark convo start`, or `spark mission bogus`.";
     let commands = taught_commands(text);
     assert_eq!(
-        commands,
-        ["spark convo run-request --conversation {handle} --flow <name>"]
+        commands
+            .iter()
+            .map(|command| command.text.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "spark convo run-request --conversation {handle} --flow <name>",
+            "spark convo start",
+            "spark mission bogus",
+        ]
     );
-    let output = request_plan_with_args_env_and_stdin(sample_arguments(&commands[0]), &env, "")
-        .expect_err("convo is not a domain");
-    assert_eq!(output.exit_code, EXIT_USAGE_ERROR);
+    assert_eq!(
+        sample_arguments(&commands[1]),
+        ["spark", "convo", "start", "--help"]
+    );
+    assert_eq!(
+        sample_arguments(&commands[2]),
+        ["spark", "mission", "bogus", "--help"]
+    );
+    for command in &commands {
+        let output = request_plan_with_args_env_and_stdin(sample_arguments(command), &env, "")
+            .expect_err("invalid command must fail");
+        assert_eq!(output.exit_code, EXIT_USAGE_ERROR, "{}", command.text);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TaughtCommand {
+    text: String,
+    in_prose: bool,
 }
 
 fn markdown_files(dir: &Path) -> Vec<PathBuf> {
@@ -80,27 +122,65 @@ fn markdown_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Backticked spans and fenced lines that start with `spark `.
-fn taught_commands(text: &str) -> Vec<String> {
+fn taught_commands(text: &str) -> Vec<TaughtCommand> {
     let mut commands = Vec::new();
     let mut fenced = false;
     for line in text.lines() {
         if line.trim_start().starts_with("```") {
             fenced = !fenced;
         } else if fenced {
-            commands.push(line.trim().to_string());
+            commands.push(TaughtCommand {
+                text: line.trim().to_string(),
+                in_prose: false,
+            });
         } else {
-            commands.extend(line.split('`').skip(1).step_by(2).map(str::to_string));
+            commands.extend(
+                line.split('`')
+                    .skip(1)
+                    .step_by(2)
+                    .map(|span| TaughtCommand {
+                        text: span.to_string(),
+                        in_prose: true,
+                    }),
+            );
         }
     }
-    commands.retain(|command| command.starts_with("spark "));
+    commands.retain(|command| command.text.starts_with("spark "));
     commands
+}
+
+/// Whether an inline prose span only names a command path (e.g. `spark run start`),
+/// with no flags, placeholders, quotes, or shell operators.
+fn is_bare_command_name(command: &str) -> bool {
+    if command.contains(['<', '>', '{', '}', '\'', '"', '|', '&', ';']) {
+        return false;
+    }
+    let words: Vec<&str> = command.split_whitespace().collect();
+    words.len() >= 2
+        && words[0] == "spark"
+        && words[1..].iter().all(|word| {
+            word.starts_with(|ch: char| ch.is_ascii_lowercase())
+                && word
+                    .chars()
+                    .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+        })
 }
 
 /// The command's words with sample values for its placeholders: `<...>`
 /// and `{...}` become `x`, `a|b` becomes `a`, and `spark <domain>` names a
-/// real domain. Stops at a shell operator.
-fn sample_arguments(command: &str) -> Vec<String> {
-    let command = command.replace("spark <domain>", "spark run");
+/// real domain. Bare command-name mentions in prose are checked via `--help`.
+/// Stops at a shell operator.
+fn sample_arguments(command: &TaughtCommand) -> Vec<String> {
+    if command.in_prose && is_bare_command_name(&command.text) {
+        let mut args: Vec<String> = command
+            .text
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        args.push("--help".to_string());
+        return args;
+    }
+    let command = command.text.replace("spark <domain>", "spark run");
     let mut sample = String::new();
     let mut closing = None;
     for ch in command.chars() {

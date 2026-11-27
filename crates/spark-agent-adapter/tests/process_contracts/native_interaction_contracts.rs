@@ -356,14 +356,32 @@ fn native_node_shell_sees_the_runs_project_work_dir() {
             vec![call(
                 "env",
                 "shell",
-                json!({"command": "printf '%s' \"$SPARK_PROJECT_WORK_DIR\""}),
+                json!({
+                    "command": "printf '%s|%s|%s|%s|%s' \"$SPARK_PROJECT_PATH\" \"$SPARK_PROJECT_WORK_DIR\" \"$SPARK_RUN_ID\" \"$SPARK_CONVERSATION_HANDLE\" \"$SPARK_MISSION_ID\""
+                }),
             )],
         ),
     });
     let mut request = node_request("Show the work area", CodergenRuntimeMode::agent());
     request.metadata.insert(
+        spark_agent_adapter::PROJECT_PATH_METADATA_KEY.to_string(),
+        json!("/repo/project"),
+    );
+    request.metadata.insert(
         spark_agent_adapter::PROJECT_WORK_DIR_METADATA_KEY.to_string(),
         json!("/spark-home/projects/p/work"),
+    );
+    request.metadata.insert(
+        spark_agent_adapter::RUN_ID_METADATA_KEY.to_string(),
+        json!("run-ambient-1"),
+    );
+    request.metadata.insert(
+        spark_agent_adapter::CONVERSATION_HANDLE_METADATA_KEY.to_string(),
+        json!("amber-owl"),
+    );
+    request.metadata.insert(
+        spark_agent_adapter::MISSION_ID_METADATA_KEY.to_string(),
+        json!("mission-ambient-1"),
     );
 
     let output = RustLlmCodergenBackend::new(client)
@@ -372,7 +390,9 @@ fn native_node_shell_sees_the_runs_project_work_dir() {
 
     assert_eq!(adapter.requests().len(), 2);
     assert!(
-        response_text(&output.response).contains("/spark-home/projects/p/work"),
+        response_text(&output.response).contains(
+            "/repo/project|/spark-home/projects/p/work|run-ambient-1|amber-owl|mission-ambient-1"
+        ),
         "{:?}",
         output.response
     );

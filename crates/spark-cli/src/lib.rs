@@ -278,7 +278,9 @@ fn cli() -> Command {
 fn flow_command() -> Command {
     domain("flow", "Find, read and validate flows.").subcommands([
         leaf("list", "List the flows this Spark can run.").args([
-            project("Include this project's flows"),
+            project(
+                "Include this project's flows; defaults to SPARK_PROJECT_PATH unless --environment is set",
+            ),
             value(
                 "environment",
                 "ID",
@@ -295,7 +297,9 @@ fn flow_command() -> Command {
                 "NAME",
                 "Flow name as spark flow list shows it, e.g. team/work",
             ),
-            project("Resolve the flow through this project's definitions"),
+            project(
+                "Resolve the flow through this project's definitions; defaults to SPARK_PROJECT_PATH unless --environment is set",
+            ),
             value(
                 "environment",
                 "ID",
@@ -318,7 +322,9 @@ fn flow_command() -> Command {
                 .help("Flow name as spark flow list shows it")
                 .value_parser(non_blank),
             value("dir", "DIR", "Flow directory to validate locally instead"),
-            project("Resolve flows and roles through this project's definitions"),
+            project(
+                "Resolve flows and roles through this project's definitions; defaults to SPARK_PROJECT_PATH",
+            ),
             switch("text", "Print a readable report instead of JSON"),
         ])
         .group(
@@ -340,9 +346,16 @@ fn run_command() -> Command {
             value(
                 "conversation",
                 "HANDLE",
-                "Start from this conversation, in its project and under its mission or role budget; defaults to SPARK_CONVERSATION_HANDLE when --project is omitted",
+                "Start from this conversation, in its project and under its mission or role budget; defaults to SPARK_CONVERSATION_HANDLE when neither --detached nor --project is given",
             ),
-            project("Start in this project, with no conversation"),
+            project(
+                "Start a detached run in this project, with no conversation; defaults to SPARK_PROJECT_PATH when --detached is set or SPARK_CONVERSATION_HANDLE is unset",
+            ),
+            switch(
+                "detached",
+                "Start an unowned run instead of using SPARK_CONVERSATION_HANDLE; uses --project or SPARK_PROJECT_PATH",
+            )
+            .conflicts_with("conversation"),
             value("flow", "NAME", "Flow to run, from spark flow list").required(true),
             text_value("summary", "TEXT", "One line on what this run is for").required(true),
             goal_arg(),
@@ -359,7 +372,10 @@ fn run_command() -> Command {
             "ID",
             "Execution profile to run on",
         )),
-        leaf("list", "List runs.").arg(project("Only this project's runs")),
+        leaf("list", "List runs.").args([
+            project("Only this project's runs; defaults to SPARK_PROJECT_PATH unless --all-projects is set"),
+            all_projects("List runs across all projects, ignoring SPARK_PROJECT_PATH"),
+        ]),
         leaf("get", "Print a run's status and details.").arg(run_id()),
         leaf("cancel", "Cancel a run.").arg(run_id()),
         leaf("retry", "Retry a failed run from where it failed.").args([
@@ -382,9 +398,14 @@ fn run_command() -> Command {
                 value(
                     "conversation",
                     "HANDLE",
-                    "Conversation that asks for the run; defaults to SPARK_CONVERSATION_HANDLE when --project is omitted",
+                    "Conversation that asks for the run; defaults to SPARK_CONVERSATION_HANDLE when neither --detached nor --project is given",
                 ),
-                project("Project to run in"),
+                project("Override the project to run in"),
+                switch(
+                    "detached",
+                    "Continue without a conversation instead of using SPARK_CONVERSATION_HANDLE",
+                )
+                .conflicts_with("conversation"),
             ])
             .args(model_args()),
         leaf(
@@ -438,14 +459,26 @@ fn send_command() -> Command {
 }
 
 fn mission_command() -> Command {
-    let mission_id = || primary("MISSION_ID", "Mission id, from spark mission list");
-    let project = || project("The mission's project").required(true);
+    let mission_id = || {
+        Arg::new("id")
+            .value_name("MISSION_ID")
+            .help("Mission id, from spark mission list; defaults to SPARK_MISSION_ID")
+            .value_parser(non_blank)
+    };
+    let project = || project("The mission's project; defaults to SPARK_PROJECT_PATH");
     domain("mission", "Manage a project's missions.").subcommands([
-        leaf("list", "List a project's missions.").arg(project()),
+        leaf("list", "List missions.").args([
+            self::project(
+                "Only this project's missions; defaults to SPARK_PROJECT_PATH unless --all-projects is set",
+            ),
+            all_projects("List missions across all projects, ignoring SPARK_PROJECT_PATH"),
+        ]),
         leaf("get", "Print a mission.").args([mission_id(), project()]),
         leaf("create", "Create a mission.")
             .args([
-                self::project("The mission's project"),
+                self::project(
+                    "The mission's project; defaults to SPARK_PROJECT_PATH when SPARK_CONVERSATION_HANDLE is unset",
+                ),
                 value(
                     "conversation",
                     "HANDLE",
@@ -491,7 +524,7 @@ fn mission_command() -> Command {
 
 fn role_command() -> Command {
     let name = || primary("NAME", "Role name, from spark role list");
-    let project = || project("The role's project").required(true);
+    let project = || project("The role's project; defaults to SPARK_PROJECT_PATH");
     domain("role", "Start and stop a project's standing roles.").subcommands([
         leaf("list", "List a project's roles.").arg(project()),
         leaf("start", "Start a role.").args([name(), project()]),
@@ -501,21 +534,28 @@ fn role_command() -> Command {
 
 fn playbook_command() -> Command {
     domain("playbook", "Find mission playbooks.").subcommands([
-        leaf("list", "List playbooks.").arg(project("Include this project's playbooks")),
+        leaf("list", "List playbooks.").arg(project(
+            "Include this project's playbooks; defaults to SPARK_PROJECT_PATH",
+        )),
         leaf("get", "Print a playbook.").args([
             primary("NAME", "Playbook name, from spark playbook list"),
-            project("Resolve the playbook through this project's definitions"),
+            project(
+                "Resolve the playbook through this project's definitions; defaults to SPARK_PROJECT_PATH",
+            ),
         ]),
     ])
 }
 
 fn trigger_command() -> Command {
     let trigger_id = || primary("TRIGGER_ID", "Trigger id, from spark trigger list");
-    let project = || project("The trigger's project").required(true);
+    let project = || project("The trigger's project; defaults to SPARK_PROJECT_PATH");
     let message = || text_value("message", "TEXT", "Why, recorded with the change");
     domain("trigger", "Manage workspace triggers.").subcommands([
         leaf("list", "List triggers.").args([
-            self::project("Only this project's triggers"),
+            self::project(
+                "Only this project's triggers; defaults to SPARK_PROJECT_PATH unless --all-projects is set",
+            ),
+            all_projects("List triggers across all projects, ignoring SPARK_PROJECT_PATH"),
             switch("text", "Print a readable list instead of JSON"),
         ]),
         leaf("get", "Print a trigger, with its current revision.").args([
@@ -554,7 +594,7 @@ fn settings_command() -> Command {
     };
     domain("settings", "Read, validate and save workspace settings.").subcommands([
         leaf("get", "Print the effective settings.").args([
-            project("Include this project's settings"),
+            project("Include this project's settings; defaults to SPARK_PROJECT_PATH"),
             value(
                 "conversation-id",
                 "ID",
@@ -654,11 +694,16 @@ fn delegation_command() -> Command {
                 "Your key for this task; resending it never starts a second task",
             )
             .required(true),
-            value("run", "RUN_ID", "Your run the task belongs to").conflicts_with("conversation"),
+            value(
+                "run",
+                "RUN_ID",
+                "Your run the task belongs to; defaults to SPARK_RUN_ID when neither --conversation nor SPARK_CONVERSATION_HANDLE is set",
+            )
+            .conflicts_with("conversation"),
             value(
                 "conversation",
                 "HANDLE",
-                "Your conversation the task belongs to",
+                "Your conversation the task belongs to; defaults to SPARK_CONVERSATION_HANDLE when --run is omitted",
             ),
             value("flow", "NAME", "Flow to run, for --kind flow")
                 .required_if_eq("kind", "flow")
@@ -772,6 +817,10 @@ fn switch(id: &'static str, help: &'static str) -> Arg {
 
 fn project(help: &'static str) -> Arg {
     value("project", "PATH", help)
+}
+
+fn all_projects(help: &'static str) -> Arg {
+    switch("all-projects", help).conflicts_with("project")
 }
 
 fn goal_arg() -> Arg {
@@ -929,14 +978,29 @@ fn route(
     use HttpMethod::{Delete, Get, Patch, Post};
     let id = value_of(m, "id").unwrap_or_default();
     let enc_id = encode(&id);
-    let project = value_of(m, "project");
-    let in_project = query(&[("project_path", project.clone())]);
+    let explicit_project = value_of(m, "project");
+    let defaulted_project = explicit_project.clone().or_else(|| env_project_path(env));
+    let listed_project = if switch_of(m, "all-projects") {
+        None
+    } else {
+        defaulted_project.clone()
+    };
+    let in_defaulted_project = query(&[("project_path", defaulted_project.clone())]);
+    let in_listed_project = query(&[("project_path", listed_project.clone())]);
     let text = switch_of(m, "text");
-    let flow_hint = |name: String| {
+    let flow_hint = |name: String, project: Option<String>, conversation: Option<String>| {
         Some(Hint::Flow {
             name,
-            project: project.clone(),
-            conversation: value_of(m, "conversation"),
+            project,
+            conversation,
+        })
+    };
+    let require_project = |command: &str| {
+        defaulted_project.clone().ok_or_else(|| {
+            usage_error(format!(
+                "{command} requires --project <PATH> (or {}).",
+                spark_common::project::PROJECT_PATH_ENV
+            ))
         })
     };
     let body = |body: Map<String, Value>| Some(Value::Object(body));
@@ -944,10 +1008,11 @@ fn route(
         ["flow", "list"] => {
             let path = match value_of(m, "environment") {
                 Some(environment) => format!(
-                    "/workspace/api/environments/links/{}/flows{in_project}",
-                    encode(&environment)
+                    "/workspace/api/environments/links/{}/flows{}",
+                    encode(&environment),
+                    query(&[("project_path", explicit_project.clone())])
                 ),
-                None => format!("/workspace/api/flows{in_project}"),
+                None => format!("/workspace/api/flows{in_defaulted_project}"),
             };
             ApiRequestPlan {
                 view: if text { View::FlowListText } else { View::Json },
@@ -958,10 +1023,11 @@ fn route(
             let environment = value_of(m, "environment");
             let path = match environment.as_deref() {
                 Some(environment) => format!(
-                    "/workspace/api/environments/links/{}/flows/{enc_id}/files{in_project}",
-                    encode(environment)
+                    "/workspace/api/environments/links/{}/flows/{enc_id}/files{}",
+                    encode(environment),
+                    query(&[("project_path", explicit_project.clone())])
                 ),
-                None => format!("/workspace/api/flows/{enc_id}/files{in_project}"),
+                None => format!("/workspace/api/flows/{enc_id}/files{in_defaulted_project}"),
             };
             ApiRequestPlan {
                 view: if switch_of(m, "inputs") {
@@ -973,58 +1039,75 @@ fn route(
                 },
                 hint: environment
                     .is_none()
-                    .then(|| flow_hint(id.clone()))
+                    .then(|| flow_hint(id.clone(), defaulted_project.clone(), None))
                     .flatten(),
                 ..request(Get, path)
             }
         }
         ["flow", "validate"] => match value_of(m, "dir") {
-            Some(dir) => return Ok(Route::ValidateDir { dir, project, text }),
+            Some(dir) => {
+                return Ok(Route::ValidateDir {
+                    dir,
+                    project: defaulted_project,
+                    text,
+                })
+            }
             None => ApiRequestPlan {
                 view: View::Validation { text },
-                hint: flow_hint(id.clone()),
+                hint: flow_hint(id.clone(), defaulted_project.clone(), None),
                 ..request(
                     Get,
-                    format!("/workspace/api/flows/{enc_id}/validate{in_project}"),
+                    format!("/workspace/api/flows/{enc_id}/validate{in_defaulted_project}"),
                 )
             },
         },
         ["run", "start"] => {
             let explicit_conversation = value_of(m, "conversation");
-            if explicit_conversation.is_some() && project.is_some() {
+            let detached = switch_of(m, "detached");
+            if explicit_conversation.is_some() && explicit_project.is_some() {
                 return Err(usage_error(
                     "spark run start takes --conversation or --project, not both: a run started from a conversation runs in that conversation's project, under its mission or role budget. Drop --project.",
                 ));
             }
             let conversation = explicit_conversation.or_else(|| {
-                project
-                    .is_none()
+                (!detached && explicit_project.is_none())
                     .then(|| env_conversation_handle(env))
                     .flatten()
             });
-            if conversation.is_none() && project.is_none() {
-                return Err(usage_error(
-                    "spark run start requires --conversation <HANDLE> (or SPARK_CONVERSATION_HANDLE) or --project <PATH>.",
-                ));
+            let launch_project = if conversation.is_some() {
+                None
+            } else {
+                defaulted_project.clone()
+            };
+            if conversation.is_none() && launch_project.is_none() {
+                return Err(usage_error(if detached {
+                    "spark run start --detached requires --project <PATH> (or SPARK_PROJECT_PATH)."
+                } else {
+                    "spark run start requires --conversation <HANDLE> (or SPARK_CONVERSATION_HANDLE) or --project <PATH> (or SPARK_PROJECT_PATH)."
+                }));
             }
             let mut launch = launch_body(m, stdin)?;
-            let path = match conversation {
+            let path = match &conversation {
                 Some(handle) => format!(
                     "/workspace/api/conversations/by-handle/{}/flow-run-requests",
-                    encode(&handle)
+                    encode(handle)
                 ),
                 None => {
-                    put(&mut launch, "project_path", project.clone());
+                    put(&mut launch, "project_path", launch_project.clone());
                     "/workspace/api/runs/launch".to_string()
                 }
             };
             ApiRequestPlan {
                 body: body(launch),
-                hint: flow_hint(value_of(m, "flow").unwrap_or_default()),
+                hint: flow_hint(
+                    value_of(m, "flow").unwrap_or_default(),
+                    launch_project,
+                    conversation,
+                ),
                 ..request(Post, path)
             }
         }
-        ["run", "list"] => request(Get, format!("/attractor/runs{in_project}")),
+        ["run", "list"] => request(Get, format!("/attractor/runs{in_listed_project}")),
         ["run", "get"] => request(Get, format!("/attractor/pipelines/{enc_id}")),
         ["run", "cancel"] => request(Post, format!("/attractor/pipelines/{enc_id}/cancel")),
         ["run", "retry"] => {
@@ -1047,25 +1130,22 @@ fn route(
             } else {
                 "snapshot"
             };
+            let detached = switch_of(m, "detached");
+            let conversation = value_of(m, "conversation").or_else(|| {
+                (!detached && explicit_project.is_none())
+                    .then(|| env_conversation_handle(env))
+                    .flatten()
+            });
             let mut resume = Map::new();
             put(&mut resume, "start_node", value_of(m, "from"));
             put(&mut resume, "flow_source_mode", Some(mode.to_string()));
             put(&mut resume, "flow_name", flow.clone());
-            put(&mut resume, "project_path", project.clone());
-            put(
-                &mut resume,
-                "conversation_handle",
-                value_of(m, "conversation").or_else(|| {
-                    project
-                        .is_none()
-                        .then(|| env_conversation_handle(env))
-                        .flatten()
-                }),
-            );
+            put(&mut resume, "project_path", explicit_project.clone());
+            put(&mut resume, "conversation_handle", conversation.clone());
             model_fields(&mut resume, m);
             ApiRequestPlan {
                 body: body(resume),
-                hint: flow.and_then(flow_hint),
+                hint: flow.and_then(|name| flow_hint(name, explicit_project.clone(), conversation)),
                 ..request(Post, format!("/workspace/api/runs/{enc_id}/continue"))
             }
         }
@@ -1129,30 +1209,47 @@ fn route(
         ["mission", leaf] => {
             let mut path = "/workspace/api/missions".to_string();
             if !matches!(*leaf, "list" | "create") {
-                path = format!("{path}/{enc_id}");
+                let Some(mission_id) = value_of(m, "id").or_else(|| env_mission_id(env)) else {
+                    return Err(usage_error(format!(
+                        "spark mission {leaf} requires <MISSION_ID> (or {}).",
+                        spark_common::project::MISSION_ID_ENV
+                    )));
+                };
+                path = format!("{path}/{}", encode(&mission_id));
             }
             if matches!(*leaf, "start" | "wait" | "close") {
                 path = format!("{path}/{leaf}");
             }
-            let conversation = if *leaf == "create" {
-                let resolved = value_of(m, "conversation").or_else(|| {
-                    project
-                        .is_none()
-                        .then(|| env_conversation_handle(env))
-                        .flatten()
-                });
-                if resolved.is_none() && project.is_none() {
-                    return Err(usage_error(
-                        "spark mission create requires --conversation <HANDLE> (or SPARK_CONVERSATION_HANDLE) or --project <PATH>.",
-                    ));
+            let (conversation, mission_project) = match *leaf {
+                "list" => (None, listed_project.clone()),
+                "create" => {
+                    let explicit_conversation = value_of(m, "conversation");
+                    match (explicit_conversation, explicit_project.clone()) {
+                        (Some(conversation), None) => (Some(conversation), None),
+                        (None, Some(project)) => (None, Some(project)),
+                        (None, None) => match env_conversation_handle(env) {
+                            Some(conversation) => (Some(conversation), None),
+                            None => match env_project_path(env) {
+                                Some(project) => (None, Some(project)),
+                                None => {
+                                    return Err(usage_error(
+                                        "spark mission create requires --conversation <HANDLE> (or SPARK_CONVERSATION_HANDLE) or --project <PATH> (or SPARK_PROJECT_PATH).",
+                                    ));
+                                }
+                            },
+                        },
+                        // `--project` and `--conversation` share an exclusive ArgGroup.
+                        (Some(conversation), Some(project)) => (Some(conversation), Some(project)),
+                    }
                 }
-                resolved
-            } else {
-                value_of(m, "conversation")
+                _ => (
+                    None,
+                    Some(require_project(&format!("spark mission {leaf}"))?),
+                ),
             };
             path.push_str(&query(&[
                 ("conversation_handle", conversation),
-                ("project_path", project.clone()),
+                ("project_path", mission_project),
             ]));
             let mission = match *leaf {
                 "create" | "update" => {
@@ -1179,18 +1276,36 @@ fn route(
                 ..request(method, path)
             }
         }
-        ["role", "list"] => request(Get, format!("/workspace/api/roles{in_project}")),
-        ["role", verb] => ApiRequestPlan {
-            body: Some(json!({})),
-            ..request(
-                Post,
-                format!("/workspace/api/roles/{enc_id}/{verb}{in_project}"),
+        ["role", "list"] => {
+            let role_project = require_project("spark role list")?;
+            request(
+                Get,
+                format!(
+                    "/workspace/api/roles{}",
+                    query(&[("project_path", Some(role_project))])
+                ),
             )
-        },
-        ["playbook", "list"] => request(Get, format!("/workspace/api/playbooks{in_project}")),
+        }
+        ["role", verb] => {
+            let role_project = require_project(&format!("spark role {verb}"))?;
+            ApiRequestPlan {
+                body: Some(json!({})),
+                ..request(
+                    Post,
+                    format!(
+                        "/workspace/api/roles/{enc_id}/{verb}{}",
+                        query(&[("project_path", Some(role_project))])
+                    ),
+                )
+            }
+        }
+        ["playbook", "list"] => request(
+            Get,
+            format!("/workspace/api/playbooks{in_defaulted_project}"),
+        ),
         ["playbook", "get"] => request(
             Get,
-            format!("/workspace/api/playbooks/{enc_id}{in_project}"),
+            format!("/workspace/api/playbooks/{enc_id}{in_defaulted_project}"),
         ),
         ["trigger", "list"] => ApiRequestPlan {
             view: if text {
@@ -1198,15 +1313,25 @@ fn route(
             } else {
                 View::Json
             },
-            ..request(Get, format!("/workspace/api/triggers{in_project}"))
+            ..request(Get, format!("/workspace/api/triggers{in_listed_project}"))
         },
-        ["trigger", "get"] => ApiRequestPlan {
-            view: if text { View::TriggerText } else { View::Json },
-            ..request(Get, format!("/workspace/api/triggers/{enc_id}{in_project}"))
-        },
+        ["trigger", "get"] => {
+            let trigger_project = require_project("spark trigger get")?;
+            ApiRequestPlan {
+                view: if text { View::TriggerText } else { View::Json },
+                ..request(
+                    Get,
+                    format!(
+                        "/workspace/api/triggers/{enc_id}{}",
+                        query(&[("project_path", Some(trigger_project))])
+                    ),
+                )
+            }
+        }
         ["trigger", "create"] => {
+            let trigger_project = require_project("spark trigger create")?;
             let mut fields = json_input(m, "json", stdin)?.unwrap_or_default();
-            put(&mut fields, "project_path", project.clone());
+            put(&mut fields, "project_path", Some(trigger_project));
             put(&mut fields, "message", value_of(m, "message"));
             ApiRequestPlan {
                 body: body(fields),
@@ -1214,19 +1339,24 @@ fn route(
             }
         }
         ["trigger", "update"] => {
+            let trigger_project = require_project("spark trigger update")?;
             let mut fields = json_input(m, "json", stdin)?.unwrap_or_default();
             put(&mut fields, "message", value_of(m, "message"));
             ApiRequestPlan {
                 body: body(fields),
                 ..request(
                     Patch,
-                    format!("/workspace/api/triggers/{enc_id}{in_project}"),
+                    format!(
+                        "/workspace/api/triggers/{enc_id}{}",
+                        query(&[("project_path", Some(trigger_project))])
+                    ),
                 )
             }
         }
         ["trigger", "delete"] => {
+            let trigger_project = require_project("spark trigger delete")?;
             let query = query(&[
-                ("project_path", project.clone()),
+                ("project_path", Some(trigger_project)),
                 ("expected_revision", value_of(m, "expected-revision")),
                 ("message", value_of(m, "message")),
             ]);
@@ -1234,7 +1364,7 @@ fn route(
         }
         ["settings", "get"] => {
             let query = query(&[
-                ("project_path", project.clone()),
+                ("project_path", defaulted_project.clone()),
                 ("conversation_id", value_of(m, "conversation-id")),
                 ("client_id", value_of(m, "client")),
             ]);
@@ -1312,20 +1442,23 @@ fn route(
                 ("environment", "environment_id"),
                 ("target-project", "project_path"),
                 ("request-key", "request_key"),
-                ("run", "run_id"),
             ] {
                 put(&mut task, key, value_of(m, flag));
             }
-            put(
-                &mut task,
-                "conversation_handle",
-                value_of(m, "conversation").or_else(|| {
-                    value_of(m, "run")
-                        .is_none()
-                        .then(|| env_conversation_handle(env))
-                        .flatten()
-                }),
-            );
+            let explicit_conversation = value_of(m, "conversation");
+            let explicit_run = value_of(m, "run");
+            let (conversation, run_id) = match (explicit_conversation, explicit_run) {
+                (Some(conversation), None) => (Some(conversation), None),
+                (None, Some(run_id)) => (None, Some(run_id)),
+                (None, None) => match env_conversation_handle(env) {
+                    Some(conversation) => (Some(conversation), None),
+                    None => (None, env_run_id(env)),
+                },
+                // `--run` conflicts_with `conversation` in clap.
+                (Some(conversation), Some(run_id)) => (Some(conversation), Some(run_id)),
+            };
+            put(&mut task, "run_id", run_id);
+            put(&mut task, "conversation_handle", conversation);
             ApiRequestPlan {
                 body: body(task),
                 ..request(Post, "/workspace/api/delegations".to_string())
@@ -1411,9 +1544,19 @@ fn launch_body(
 }
 
 fn env_conversation_handle(env: &impl Environment) -> Option<String> {
-    env.get_var(spark_common::project::CONVERSATION_HANDLE_ENV)
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    env_value(env, spark_common::project::CONVERSATION_HANDLE_ENV)
+}
+
+fn env_project_path(env: &impl Environment) -> Option<String> {
+    env_value(env, spark_common::project::PROJECT_PATH_ENV)
+}
+
+fn env_mission_id(env: &impl Environment) -> Option<String> {
+    env_value(env, spark_common::project::MISSION_ID_ENV)
+}
+
+fn env_run_id(env: &impl Environment) -> Option<String> {
+    env_value(env, spark_common::project::RUN_ID_ENV)
 }
 
 fn model_fields(body: &mut Map<String, Value>, m: &ArgMatches) {
