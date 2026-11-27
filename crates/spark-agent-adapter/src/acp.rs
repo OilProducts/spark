@@ -1001,6 +1001,7 @@ struct DiscoveryCheck {
 struct DiscoveryCache {
     entries: Mutex<Vec<DiscoveryCheck>>,
     done: Condvar,
+    next_probe: AtomicU64,
 }
 
 fn discovery_cache() -> &'static DiscoveryCache {
@@ -1008,6 +1009,7 @@ fn discovery_cache() -> &'static DiscoveryCache {
     CACHE.get_or_init(|| DiscoveryCache {
         entries: Mutex::new(Vec::new()),
         done: Condvar::new(),
+        next_probe: AtomicU64::new(0),
     })
 }
 
@@ -1054,6 +1056,70 @@ pub fn retain_discoveries_for_work_area(work_area: &Path) {
     cache.done.notify_all();
 }
 
+fn find_entry(
+    entries: &[DiscoveryCheck],
+    work_area: &Path,
+    harness_id: &str,
+    generation: &str,
+    version: &'static str,
+) -> Option<usize> {
+    entries.iter().position(|check| {
+        check.work_area == work_area
+            && check.harness_id == harness_id
+            && check.generation == generation
+            && check.version == version
+    })
+}
+
+/// Starts a background [`discover`] probe for `check` if none is already
+/// running and either no result is cached or `refresh` requests a fresh one.
+/// Uses the shared cache's single probe counter so concurrent probes across
+/// callers, harnesses, and work areas can never claim another entry.
+fn start_probe_if_needed(
+    cache: &'static DiscoveryCache,
+    check: &mut DiscoveryCheck,
+    harness: &AcpHarness,
+    inheritance: EnvironmentInheritancePolicy,
+    refresh: bool,
+    finished: impl FnOnce() + Send + 'static,
+) {
+    if check.running.is_some() || (check.result.is_some() && !refresh) {
+        return;
+    }
+    let number = cache.next_probe.fetch_add(1, Ordering::Relaxed);
+    check.running = Some(number);
+    let (id, harness, work_area) = (
+        check.harness_id.clone(),
+        harness.clone(),
+        check.work_area.clone(),
+    );
+    std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            discover(&id, &harness, inheritance, &work_area)
+        }));
+        let mut entries = cache.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let stored = if let Some(check) = entries
+            .iter_mut()
+            .find(|check| check.running == Some(number))
+        {
+            check.running = None;
+            if let Ok(result) = result {
+                check.result = Some(result);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        cache.done.notify_all();
+        drop(entries);
+        if stored {
+            finished();
+        }
+    });
+}
+
 /// `harness_id`'s cached discovery in `work_area`, or `None` while its first
 /// probe runs in the background. When no probe is running and there is no
 /// cached result (or `refresh` asks for a new one), starts [`discover`] in the
@@ -1071,12 +1137,7 @@ pub fn discover_cached_or_start(
     let version = env!("CARGO_PKG_VERSION");
     let cache = discovery_cache();
     let mut entries = cache.entries.lock().unwrap_or_else(PoisonError::into_inner);
-    let index = match entries.iter().position(|check| {
-        check.work_area == work_area
-            && check.harness_id == harness_id
-            && check.generation == generation
-            && check.version == version
-    }) {
+    let index = match find_entry(&entries, &work_area, harness_id, &generation, version) {
         Some(index) => index,
         None => {
             entries.push(DiscoveryCheck {
@@ -1091,38 +1152,7 @@ pub fn discover_cached_or_start(
         }
     };
     let check = &mut entries[index];
-    if check.running.is_none() && (check.result.is_none() || refresh) {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        check.running = Some(number);
-        let (id, harness, work_area) = (harness_id.to_string(), harness.clone(), work_area.clone());
-        std::thread::spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                discover(&id, &harness, inheritance, &work_area)
-            }));
-            let cache = discovery_cache();
-            let mut entries = cache.entries.lock().unwrap_or_else(PoisonError::into_inner);
-            let stored = if let Some(check) = entries
-                .iter_mut()
-                .find(|check| check.running == Some(number))
-            {
-                check.running = None;
-                if let Ok(result) = result {
-                    check.result = Some(result);
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-            cache.done.notify_all();
-            drop(entries);
-            if stored {
-                finished();
-            }
-        });
-    }
+    start_probe_if_needed(cache, check, harness, inheritance, refresh, finished);
     check
         .result
         .clone()
@@ -1142,15 +1172,13 @@ pub fn discover_cached(
     let version = env!("CARGO_PKG_VERSION");
     let cache = discovery_cache();
     let mut entries = cache.entries.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut waited_probe: Option<u64> = None;
     loop {
-        let index = match entries.iter().position(|check| {
-            check.work_area == work_area
-                && check.harness_id == harness_id
-                && check.generation == generation
-                && check.version == version
-        }) {
+        let index = match find_entry(&entries, &work_area, harness_id, &generation, version) {
             Some(index) => index,
             None => {
+                // Entry was cleared while waiting; start a fresh probe.
+                waited_probe = None;
                 entries.push(DiscoveryCheck {
                     work_area: work_area.clone(),
                     harness_id: harness_id.to_string(),
@@ -1166,36 +1194,27 @@ pub fn discover_cached(
             drop(entries);
             return with_acknowledged(discovery, &work_area, harness_id, &generation);
         }
-        if entries[index].running.is_some() {
-            entries = cache
-                .done
-                .wait(entries)
-                .unwrap_or_else(PoisonError::into_inner);
-            continue;
-        }
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        entries[index].running = Some(number);
-        drop(entries);
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            discover(harness_id, harness, inheritance, &work_area)
-        }));
-        let mut entries = cache.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(check) = entries
-            .iter_mut()
-            .find(|check| check.running == Some(number))
-        {
-            check.running = None;
-            if let Ok(ref discovery) = outcome {
-                check.result = Some(discovery.clone());
+        if entries[index].running.is_none() {
+            if waited_probe.is_some() {
+                drop(entries);
+                return discovery(Err(ProbeFailure::from(
+                    "ACP discovery probe did not produce a result.".to_string(),
+                )));
             }
+            start_probe_if_needed(
+                cache,
+                &mut entries[index],
+                harness,
+                inheritance,
+                false,
+                || {},
+            );
         }
-        cache.done.notify_all();
-        drop(entries);
-        return match outcome {
-            Ok(discovery) => with_acknowledged(discovery, &work_area, harness_id, &generation),
-            Err(payload) => std::panic::resume_unwind(payload),
-        };
+        waited_probe = entries[index].running;
+        entries = cache
+            .done
+            .wait(entries)
+            .unwrap_or_else(PoisonError::into_inner);
     }
 }
 
