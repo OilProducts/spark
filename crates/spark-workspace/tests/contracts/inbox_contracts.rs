@@ -271,7 +271,8 @@ fn inbox_batches_start_idle_turns_join_live_ones_and_drain_after_a_user_turn() {
     assert!(frame.contains(
         "When a run or descendant asks a question, you answer it. First decide whether you have the information to: this conversation,"
     ));
-    assert!(frame.contains("`spark <domain> --help` lists every command and flag"));
+    assert!(frame.contains("`spark --help` or `spark <domain> --help`"));
+    assert!(frame.contains("$SPARK_HOME/bundled/guides/spark-operations.md"));
 
     // A running turn that takes live messages gets the batch live.
     h.agent.live.store(true, Ordering::SeqCst);

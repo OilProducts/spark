@@ -392,6 +392,8 @@ fn writing_principles_live_in_the_authoring_guide_and_roles_stand_alone() {
     // its proposal as an artifact.
     let chief = role("chief-of-staff.md");
     assert!(chief.contains("software-development/design-change"));
+    assert!(chief.contains("spark send --to <the handle the message came from> --message <reply>"));
+    assert!(!chief.contains("--from <your handle>"));
     let inputs = json!(bundled_flow("software-development/design-change"))["inputs"]
         .as_array()
         .unwrap()
@@ -1452,11 +1454,40 @@ fn guide_model_icon_and_provider_template_resources_are_available() {
         .text()
         .expect("guide utf-8")
         .contains("type: Flow"));
-    assert!(guides::spark_operations_guide()
-        .expect("operations")
-        .text()
-        .expect("guide utf-8")
-        .contains("Spark"));
+    let operations_guide = guides::spark_operations_guide().expect("operations");
+    let operations = operations_guide.text().expect("guide utf-8");
+    for expected in [
+        "Spark",
+        "SPARK_CONVERSATION_HANDLE",
+        "SPARK_PROJECT_PATH",
+        "SPARK_PROJECT_WORK_DIR",
+        "SPARK_MISSION_ID",
+        "SPARK_RUN_ID",
+        "--all-projects",
+        "--detached",
+        "spark conversation list",
+        "spark conversation read",
+        "spark models",
+        "spark project list",
+        "spark settings get --conversation",
+        "spark run journal",
+        "spark run context",
+        "spark run artifacts",
+        "spark mission create --title",
+        "--playbook",
+        "--start",
+        "--input",
+        "serde-verified JSON examples",
+    ] {
+        assert!(
+            operations.contains(expected),
+            "spark-operations.md lacks {expected}"
+        );
+    }
+    assert!(
+        !operations.contains("have no CLI command"),
+        "spark-operations.md still claims journal/context/artifacts have no CLI command"
+    );
 
     let catalog = models::model_catalog_resource();
     assert_eq!(catalog.source(), ResourceSource::Packaged);
