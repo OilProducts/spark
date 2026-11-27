@@ -242,4 +242,30 @@ nodeDiagnostics: {
             ),
         ).toBe(true)
     })
+
+    it('keeps the editor canvas unchanged and never shows run agent settings there', () => {
+        renderWithFlowProvider(
+            <CanvasHarness
+                mode="editor"
+                nodes={[{
+                    id: 'implement',
+                    type: 'task',
+                    position: { x: 0, y: 0 },
+                    data: {
+                        label: 'Implement',
+                        kind: 'agent_task',
+                        shape: 'box',
+                        llm_provider: 'claude-code',
+                        llm_model: 'claude-opus-5-5[1m]',
+                        reasoning_effort: 'high',
+                        runAgentSettingsLine: 'claude-code · claude-opus-5-5[1m] · high',
+                    },
+                }]}
+            />,
+        )
+
+        expect(screen.getByText('Implement')).toBeInTheDocument()
+        expect(screen.queryByTestId('node-agent-settings')).not.toBeInTheDocument()
+        expect(screen.getByTestId('workflow-node-box')).not.toHaveAttribute('title')
+    })
 })

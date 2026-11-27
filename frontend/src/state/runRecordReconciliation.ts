@@ -47,5 +47,6 @@ export function toRunRecord(status: PipelineStatusResponse): RunRecord {
         execution_lock: status.execution_lock ?? undefined,
         cleanup_error: status.cleanup_error,
         launch_context: status.launch_context ?? null,
+        ...(status.agent_settings ? { agent_settings: status.agent_settings } : {}),
     }
 }

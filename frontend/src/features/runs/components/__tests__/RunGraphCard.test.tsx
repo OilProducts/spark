@@ -1,4 +1,5 @@
 import { RunGraphCard } from '@/features/runs/components/RunGraphCard'
+import type { RunRecord } from '@/features/runs/model/shared'
 import { useStore } from '@/store'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,11 +12,11 @@ vi.mock('@/features/runs/services/runGraphTransport', () => ({
     loadRunGraphPreview: loadRunGraphPreviewMock,
 }))
 
-const makeRun = (runId = 'run-graph') => ({
+const makeRun = (runId = 'run-graph', overrides: Partial<RunRecord> = {}): RunRecord => ({
     run_id: runId,
     flow_name: 'review.dot',
-    status: 'completed' as const,
-    outcome: 'success' as const,
+    status: 'completed',
+    outcome: 'success',
     outcome_reason_code: null,
     outcome_reason_message: null,
     working_directory: '/tmp/project-one/workdir',
@@ -27,13 +28,14 @@ const makeRun = (runId = 'run-graph') => ({
     model: 'gpt-5.4',
     started_at: '2026-03-22T00:00:00Z',
     ended_at: '2026-03-22T00:05:00Z',
-    last_error: null,
+    last_error: '',
     token_usage: 89,
     current_node: 'done',
     continued_from_run_id: null,
     continued_from_node: null,
     continued_from_flow_mode: null,
     continued_from_flow_name: null,
+    ...overrides,
 })
 
 const resetRunGraphState = () => {
@@ -217,6 +219,175 @@ describe('RunGraphCard', () => {
         canvasWidth = 400
         act(() => window.dispatchEvent(new Event('resize')))
         expect(canvas.querySelector('.react-flow__minimap')).toBeNull()
+    })
+
+    it('shows stored agent settings on agent nodes including pending ones, uses profile when set, omits unset parts, and shows nothing on non-agent nodes', async () => {
+        const run = makeRun('run-agent-settings', {
+            status: 'running',
+            outcome: null,
+            current_node: 'implement',
+            agent_settings: {
+                implement: {
+                    provider: 'claude-code',
+                    llm_profile: null,
+                    model: 'claude-opus-5-5[1m]',
+                    reasoning_effort: 'high',
+                },
+                review: {
+                    provider: 'openai',
+                    llm_profile: 'team-profile',
+                    model: 'gpt-5.4',
+                    reasoning_effort: 'medium',
+                },
+                acp_check: {
+                    provider: 'acp:fake',
+                    llm_profile: null,
+                    model: 'harness default',
+                    reasoning_effort: null,
+                },
+                provider_only: {
+                    provider: 'codex',
+                    llm_profile: null,
+                    model: null,
+                    reasoning_effort: null,
+                },
+            },
+        })
+        useStore.getState().setRunsSelectedRunId(run.run_id)
+        loadRunGraphPreviewMock.mockResolvedValue({
+            status: 'ok',
+            graph: {
+                graph_attrs: {},
+                nodes: [
+                    { id: 'start', label: 'Start', kind: 'start' },
+                    { id: 'implement', label: 'Implement', kind: 'agent_task' },
+                    { id: 'review', label: 'Review', kind: 'agent_task' },
+                    { id: 'acp_check', label: 'Check', kind: 'agent_task' },
+                    { id: 'provider_only', label: 'Fallback', kind: 'agent_task' },
+                    { id: 'gate', label: 'Approve', kind: 'human_gate' },
+                    { id: 'done', label: 'Done', kind: 'exit' },
+                ],
+                edges: [
+                    { from: 'start', to: 'implement' },
+                    { from: 'implement', to: 'review' },
+                    { from: 'review', to: 'acp_check' },
+                    { from: 'acp_check', to: 'provider_only' },
+                    { from: 'provider_only', to: 'gate' },
+                    { from: 'gate', to: 'done' },
+                ],
+            },
+            diagnostics: [],
+            errors: [],
+        })
+
+        render(
+            <RunGraphCard
+                run={run}
+                nodeStatusesById={{ implement: 'running' }}
+                selectedNodeId={null}
+                onSelectNode={vi.fn()}
+            />,
+        )
+
+        const implementNode = await screen.findByTestId('rf__node-implement')
+        const reviewNode = screen.getByTestId('rf__node-review')
+        const acpNode = screen.getByTestId('rf__node-acp_check')
+        const providerOnlyNode = screen.getByTestId('rf__node-provider_only')
+        const startNode = screen.getByTestId('rf__node-start')
+        const gateNode = screen.getByTestId('rf__node-gate')
+        const doneNode = screen.getByTestId('rf__node-done')
+
+        // Running node shows provider · model · effort verbatim and exposes full text as tooltip/title.
+        const implementLine = within(implementNode).getByTestId('node-agent-settings')
+        expect(implementLine).toHaveTextContent('claude-code · claude-opus-5-5[1m] · high')
+        expect(implementLine).toHaveAttribute('title', 'claude-code · claude-opus-5-5[1m] · high')
+        expect(implementNode.querySelector('[data-node-id="implement"]')).toHaveAttribute(
+            'title',
+            'claude-code · claude-opus-5-5[1m] · high',
+        )
+
+        // Pending (idle) node uses llm_profile in place of provider.
+        expect(reviewNode.querySelector('[data-node-id="review"]')).toHaveAttribute('data-node-status', 'idle')
+        expect(within(reviewNode).getByTestId('node-agent-settings')).toHaveTextContent('team-profile · gpt-5.4 · medium')
+        expect(reviewNode.querySelector('[data-node-id="review"]')).toHaveAttribute(
+            'title',
+            'team-profile · gpt-5.4 · medium',
+        )
+
+        // Pending node with no effort omits effort and keeps 'harness default' verbatim.
+        expect(within(acpNode).getByTestId('node-agent-settings')).toHaveTextContent('acp:fake · harness default')
+        expect(within(providerOnlyNode).getByTestId('node-agent-settings')).toHaveTextContent('codex')
+
+        // Non-agent nodes show no settings line and no node title.
+        for (const nonAgent of [startNode, gateNode, doneNode]) {
+            expect(within(nonAgent).queryByTestId('node-agent-settings')).not.toBeInTheDocument()
+            expect(nonAgent.querySelector('[data-node-id]')).not.toHaveAttribute('title')
+        }
+    })
+
+    it('does not show parent agent settings on expanded child flow nodes', async () => {
+        const run = makeRun('run-expanded-child-settings', {
+            agent_settings: {
+                implement: {
+                    provider: 'claude-code',
+                    model: 'claude-opus-5-5[1m]',
+                    reasoning_effort: 'high',
+                },
+            },
+        })
+        useStore.getState().setRunsSelectedRunId(run.run_id)
+        useStore.getState().updateRunDetailSession(run.run_id, { expandChildFlows: true })
+        loadRunGraphPreviewMock.mockResolvedValue({
+            status: 'ok',
+            graph: {
+                graph_attrs: {},
+                nodes: [
+                    { id: 'implement', label: 'Implement', kind: 'agent_task' },
+                    { id: 'manager', label: 'Subflow', kind: 'subflow' },
+                ],
+                edges: [{ from: 'implement', to: 'manager' }],
+                child_previews: {
+                    manager: {
+                        flow_name: 'child.yaml',
+                        flow_label: 'Child Flow',
+                        graph: {
+                            nodes: [{ id: 'implement', label: 'Child Implement', kind: 'agent_task' }],
+                            edges: [],
+                        },
+                    },
+                },
+            },
+            diagnostics: [],
+            errors: [],
+        })
+
+        render(<RunGraphCard run={run} nodeStatusesById={{}} selectedNodeId={null} onSelectNode={vi.fn()} />)
+
+        const parentNode = await screen.findByTestId('rf__node-implement')
+        const childNode = screen.getByTestId('rf__node-__child_preview__manager__implement')
+        expect(within(parentNode).getByTestId('node-agent-settings')).toHaveTextContent('claude-code · claude-opus-5-5[1m] · high')
+        expect(within(childNode).queryByTestId('node-agent-settings')).not.toBeInTheDocument()
+    })
+
+    it('shows no settings line on agent nodes when the run record has no agent_settings', async () => {
+        const run = makeRun('run-without-agent-settings')
+        useStore.getState().setRunsSelectedRunId(run.run_id)
+        loadRunGraphPreviewMock.mockResolvedValue({
+            status: 'ok',
+            graph: {
+                graph_attrs: {},
+                nodes: [{ id: 'implement', label: 'Implement', kind: 'agent_task' }],
+                edges: [],
+            },
+            diagnostics: [],
+            errors: [],
+        })
+
+        render(<RunGraphCard run={run} nodeStatusesById={{}} selectedNodeId={null} onSelectNode={vi.fn()} />)
+
+        const implementNode = await screen.findByTestId('rf__node-implement')
+        expect(within(implementNode).queryByTestId('node-agent-settings')).not.toBeInTheDocument()
+        expect(implementNode.querySelector('[data-node-id="implement"]')).not.toHaveAttribute('title')
     })
 })
 

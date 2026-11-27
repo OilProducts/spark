@@ -1223,3 +1223,113 @@ fn answer_pipeline_question_resolves_unique_descendant_and_notifies_owning_run()
         2
     );
 }
+
+#[test]
+fn pipeline_detail_and_runs_list_expose_stored_agent_settings() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project = temp.path().join("Project Agent Settings");
+    fs::create_dir_all(&project).expect("project");
+    let store = RunStore::for_settings(&settings);
+
+    let mut with_settings =
+        attractor_core::RunRecord::new("run-agent-settings", project.to_string_lossy());
+    with_settings.status = "running".to_string();
+    with_settings.agent_settings = [
+        (
+            "implement".to_string(),
+            attractor_core::AgentSettings {
+                provider: "claude-code".to_string(),
+                llm_profile: None,
+                model: Some("claude-opus-5-5[1m]".to_string()),
+                reasoning_effort: Some("high".to_string()),
+                ..Default::default()
+            },
+        ),
+        (
+            "review".to_string(),
+            attractor_core::AgentSettings {
+                provider: "openai".to_string(),
+                llm_profile: Some("team-profile".to_string()),
+                model: Some("gpt-5.4".to_string()),
+                reasoning_effort: None,
+                ..Default::default()
+            },
+        ),
+        (
+            "acp_step".to_string(),
+            attractor_core::AgentSettings {
+                provider: "acp:fake".to_string(),
+                llm_profile: None,
+                model: Some(spark_common::agent_settings::ACP_HARNESS_DEFAULT_MODEL.to_string()),
+                reasoning_effort: None,
+                ..Default::default()
+            },
+        ),
+    ]
+    .into_iter()
+    .collect();
+    store
+        .create_run(CreateRunRequest {
+            record: with_settings,
+            ..Default::default()
+        })
+        .expect("create run with agent_settings");
+
+    let mut without_settings =
+        attractor_core::RunRecord::new("run-no-agent-settings", project.to_string_lossy());
+    without_settings.status = "completed".to_string();
+    store
+        .create_run(CreateRunRequest {
+            record: without_settings,
+            ..Default::default()
+        })
+        .expect("create run without agent_settings");
+
+    let detail = handle_attractor_request(
+        "GET",
+        "/attractor/pipelines/run-agent-settings",
+        "",
+        settings.clone(),
+    );
+    assert_eq!(detail.status_code, 200);
+    assert_eq!(
+        detail.body["agent_settings"],
+        json!({
+            "implement": {
+                "provider": "claude-code",
+                "model": "claude-opus-5-5[1m]",
+                "reasoning_effort": "high"
+            },
+            "review": {
+                "provider": "openai",
+                "llm_profile": "team-profile",
+                "model": "gpt-5.4"
+            },
+            "acp_step": {
+                "provider": "acp:fake",
+                "model": spark_common::agent_settings::ACP_HARNESS_DEFAULT_MODEL
+            }
+        })
+    );
+    assert!(detail.body["agent_settings"].get("start").is_none());
+
+    let listed = handle_attractor_request("GET", "/attractor/runs", "", settings.clone());
+    assert_eq!(listed.status_code, 200);
+    let listed_run = listed.body["runs"]
+        .as_array()
+        .expect("runs")
+        .iter()
+        .find(|run| run["run_id"] == json!("run-agent-settings"))
+        .expect("listed run");
+    assert_eq!(listed_run["agent_settings"], detail.body["agent_settings"]);
+
+    let legacy = handle_attractor_request(
+        "GET",
+        "/attractor/pipelines/run-no-agent-settings",
+        "",
+        settings,
+    );
+    assert_eq!(legacy.status_code, 200);
+    assert!(legacy.body.get("agent_settings").is_none());
+}
