@@ -149,6 +149,10 @@ pub fn router() -> Router<HttpAppState> {
             post(answer_conversation_request_user_input),
         )
         .route(
+            "/conversations/by-handle/{conversation_handle}",
+            get(get_conversation_by_handle),
+        )
+        .route(
             "/conversations/by-handle/{conversation_handle}/flow-run-requests",
             post(create_flow_run_request_by_handle),
         )
@@ -203,6 +207,12 @@ struct ConversationQuery {
 #[derive(Debug, Default, Deserialize)]
 struct ConversationPageQuery {
     project_path: Option<String>,
+    limit: Option<String>,
+    before: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ConversationByHandlePageQuery {
     limit: Option<String>,
     before: Option<String>,
 }
@@ -393,6 +403,35 @@ fn decimal_param(value: Option<&str>, field: &str) -> Result<i64, WorkspaceError
         .ok_or_else(|| WorkspaceError::Validation(format!("{field} must be a decimal revision.")))
 }
 
+fn parse_conversation_page_limit(limit: Option<&str>) -> Result<usize, WorkspaceError> {
+    match limit {
+        None => Ok(spark_workspace::live::DEFAULT_PAGE_LIMIT),
+        Some(limit) => limit
+            .parse::<usize>()
+            .ok()
+            .filter(|limit| (1..=spark_workspace::live::MAX_PAGE_LIMIT).contains(limit))
+            .ok_or_else(|| {
+                WorkspaceError::Validation(format!(
+                    "limit must be an integer from 1 to {}.",
+                    spark_workspace::live::MAX_PAGE_LIMIT
+                ))
+            }),
+    }
+}
+
+fn resolve_conversation_handle(
+    store: &Arc<ConversationStore>,
+    conversation_handle: &str,
+) -> Result<spark_storage::ConversationHandleMatch, WorkspaceError> {
+    spark_storage::ConversationRepository::new(store.clone())
+        .find_conversation_by_handle(conversation_handle)?
+        .ok_or_else(|| {
+            WorkspaceError::NotFound(format!(
+                "Unknown conversation handle: {conversation_handle}"
+            ))
+        })
+}
+
 async fn get_conversation(
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
@@ -401,22 +440,39 @@ async fn get_conversation(
 ) -> Result<Response, WorkspaceApiError> {
     let query = optional_query_payload(payload)?;
     let project_path = required_project_path(query.project_path)?;
-    let limit = match query.limit.as_deref() {
-        None => spark_workspace::live::DEFAULT_PAGE_LIMIT,
-        Some(limit) => limit
-            .parse::<usize>()
-            .ok()
-            .filter(|limit| (1..=spark_workspace::live::MAX_PAGE_LIMIT).contains(limit))
-            .ok_or_else(|| {
-                WorkspaceError::Validation("limit must be an integer from 1 to 100.".to_string())
-            })?,
-    };
+    let limit = parse_conversation_page_limit(query.limit.as_deref())?;
     let outcome = tokio::task::spawn_blocking(move || {
         read_conversation_page(
             &settings,
             &store,
             &conversation_id,
             &project_path,
+            limit,
+            query.before.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| {
+        WorkspaceError::Internal(format!("conversation read task failed: {error}"))
+    })??;
+    Ok(conversation_read_response(outcome))
+}
+
+async fn get_conversation_by_handle(
+    State(settings): State<Arc<SparkSettings>>,
+    State(store): State<Arc<ConversationStore>>,
+    AxumPath(conversation_handle): AxumPath<String>,
+    payload: Result<Query<ConversationByHandlePageQuery>, QueryRejection>,
+) -> Result<Response, WorkspaceApiError> {
+    let query = optional_query_payload(payload)?;
+    let limit = parse_conversation_page_limit(query.limit.as_deref())?;
+    let outcome = tokio::task::spawn_blocking(move || {
+        let matched = resolve_conversation_handle(&store, &conversation_handle)?;
+        read_conversation_page(
+            &settings,
+            &store,
+            &matched.conversation_id,
+            &matched.project_path,
             limit,
             query.before.as_deref(),
         )
@@ -1633,6 +1689,7 @@ struct SettingsQuery {
     client_id: Option<String>,
     project_path: Option<String>,
     conversation_id: Option<String>,
+    conversation_handle: Option<String>,
 }
 
 async fn settings(
@@ -1641,7 +1698,10 @@ async fn settings(
     Query(query): Query<SettingsQuery>,
 ) -> ApiResult<Value> {
     if let Some(id) = query.client_id {
-        if query.project_path.is_some() || query.conversation_id.is_some() {
+        if query.project_path.is_some()
+            || query.conversation_id.is_some()
+            || query.conversation_handle.is_some()
+        {
             return Err(WorkspaceError::Validation(
                 "Client scope cannot be combined with project or conversation scope.".into(),
             )
@@ -1650,6 +1710,24 @@ async fn settings(
         return spark_workspace::settings::client_settings(&settings, &id)
             .map(Json)
             .map_err(Into::into);
+    }
+    if query.conversation_handle.is_some() && query.conversation_id.is_some() {
+        return Err(WorkspaceError::Validation(
+            "conversation_handle cannot be combined with conversation_id.".into(),
+        )
+        .into());
+    }
+    if let Some(handle) = query.conversation_handle {
+        let view = tokio::task::spawn_blocking(move || {
+            let matched = resolve_conversation_handle(&store, &handle)?;
+            WorkspaceConversationService::new((*settings).clone(), store)
+                .conversation_settings_view(&matched.conversation_id, &matched.project_path)
+        })
+        .await
+        .map_err(|error| {
+            WorkspaceError::Internal(format!("conversation settings task failed: {error}"))
+        })??;
+        return Ok(Json(view));
     }
     match (query.project_path, query.conversation_id) {
         (project_path, Some(id)) => {

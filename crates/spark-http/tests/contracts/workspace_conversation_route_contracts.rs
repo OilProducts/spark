@@ -844,3 +844,161 @@ async fn acceptance_progress_and_settings_results_stay_bounded_by_their_changes(
     assert_eq!(saved.1["changes"]["rows"].as_array().unwrap().len(), 1);
     assert!(saved.1.to_string().len() < 8 * 1024);
 }
+
+#[tokio::test]
+async fn conversation_by_handle_read_and_settings_handle_scope_contracts() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_path = "/projects/handle-read";
+    let project = ProjectRegistry::new(&settings.data_dir)
+        .ensure_project_paths(project_path)
+        .expect("project");
+    write_state(
+        &project.conversations_dir,
+        "conversation-by-handle",
+        json!({
+            "schema_version": 5,
+            "settings_schema_version": 1,
+            "revision": 1,
+            "conversation_id": "conversation-by-handle",
+            "conversation_handle": "bright-lynx",
+            "project_path": project_path,
+            "chat_mode": "chat",
+            "provider": "codex",
+            "model": null,
+            "reasoning_effort": null,
+            "title": "Handle Read Thread",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:02Z",
+            "turns": [
+                history_turn("t0", "complete", "first"),
+                history_turn("t1", "complete", "second"),
+                history_turn("t2", "complete", "third")
+            ],
+            "segments": []
+        }),
+    );
+    let app = crate::store_app_default(settings.clone());
+
+    let newest = request_json(
+        app.clone(),
+        "GET",
+        "/workspace/api/conversations/by-handle/bright-lynx?limit=2",
+        None,
+    )
+    .await;
+    assert_eq!(newest.0, StatusCode::OK, "{}", newest.1);
+    assert_eq!(newest.1["conversation_id"], "conversation-by-handle");
+    assert_eq!(newest.1["turn_ids"], json!(["t1", "t2"]));
+    let cursor = newest.1["older_cursor"]
+        .as_str()
+        .expect("older cursor")
+        .to_string();
+
+    let older = request_json(
+        app.clone(),
+        "GET",
+        &format!("/workspace/api/conversations/by-handle/bright-lynx?limit=2&before={cursor}"),
+        None,
+    )
+    .await;
+    assert_eq!(older.0, StatusCode::OK, "{}", older.1);
+    assert_eq!(older.1["turn_ids"], json!(["t0"]));
+    assert_eq!(older.1["older_cursor"], Value::Null);
+
+    for bad_limit in ["0", "101", "abc"] {
+        let invalid = request_json(
+            app.clone(),
+            "GET",
+            &format!("/workspace/api/conversations/by-handle/bright-lynx?limit={bad_limit}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            invalid.0,
+            StatusCode::BAD_REQUEST,
+            "{bad_limit}: {}",
+            invalid.1
+        );
+    }
+
+    let unknown = request_json(
+        app.clone(),
+        "GET",
+        "/workspace/api/conversations/by-handle/no-such-handle",
+        None,
+    )
+    .await;
+    assert_eq!(unknown.0, StatusCode::NOT_FOUND, "{}", unknown.1);
+
+    // Settings by conversation_handle match settings by conversation_id + project_path.
+    let settings_by_handle = request_json(
+        app.clone(),
+        "GET",
+        "/workspace/api/settings?conversation_handle=bright-lynx",
+        None,
+    )
+    .await;
+    let settings_by_id = request_json(
+        app.clone(),
+        "GET",
+        "/workspace/api/settings?conversation_id=conversation-by-handle&project_path=/projects/handle-read",
+        None,
+    )
+    .await;
+    assert_eq!(
+        settings_by_handle.0,
+        StatusCode::OK,
+        "{}",
+        settings_by_handle.1
+    );
+    assert_eq!(settings_by_handle.1, settings_by_id.1);
+
+    let unknown_settings = request_json(
+        app.clone(),
+        "GET",
+        "/workspace/api/settings?conversation_handle=no-such-handle",
+        None,
+    )
+    .await;
+    assert_eq!(
+        unknown_settings.0,
+        StatusCode::NOT_FOUND,
+        "{}",
+        unknown_settings.1
+    );
+
+    for bad_combo in [
+        "/workspace/api/settings?conversation_handle=bright-lynx&conversation_id=conversation-by-handle",
+        "/workspace/api/settings?conversation_handle=bright-lynx&client_id=client-1",
+    ] {
+        let rejected = request_json(app.clone(), "GET", bad_combo, None).await;
+        assert_eq!(rejected.0, StatusCode::BAD_REQUEST, "{bad_combo}: {}", rejected.1);
+    }
+
+    // Deleted conversations return 404 on both by-handle routes.
+    let deleted = request_json(
+        app.clone(),
+        "DELETE",
+        "/workspace/api/conversations/conversation-by-handle?project_path=/projects/handle-read",
+        None,
+    )
+    .await;
+    assert_eq!(deleted.0, StatusCode::OK);
+    let after_delete_read = request_json(
+        app.clone(),
+        "GET",
+        "/workspace/api/conversations/by-handle/bright-lynx",
+        None,
+    )
+    .await;
+    assert_eq!(after_delete_read.0, StatusCode::NOT_FOUND);
+    let after_delete_settings = request_json(
+        app,
+        "GET",
+        "/workspace/api/settings?conversation_handle=bright-lynx",
+        None,
+    )
+    .await;
+    assert_eq!(after_delete_settings.0, StatusCode::NOT_FOUND);
+}

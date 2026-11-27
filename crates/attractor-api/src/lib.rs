@@ -2907,25 +2907,17 @@ impl AttractorApiService {
         match store.read_run_bundle(pipeline_id) {
             Ok(Some(bundle)) => {
                 let mut questions = pending_pipeline_questions(&bundle);
-                let mut parents = vec![pipeline_id.to_string()];
-                let mut visited = std::collections::BTreeSet::new();
-                while let Some(parent) = parents.pop() {
-                    if !visited.insert(parent.clone()) {
-                        continue;
+                match collect_descendant_run_bundles(&store, pipeline_id) {
+                    Ok(descendants) => {
+                        for child in descendants {
+                            questions.extend(pending_pipeline_questions(&child));
+                        }
                     }
-                    match store.list_child_run_bundles(&parent) {
-                        Ok(children) => {
-                            for child in children {
-                                questions.extend(pending_pipeline_questions(&child));
-                                parents.push(child.paths.run_id.clone());
-                            }
-                        }
-                        Err(error) => {
-                            return RuntimeRouteResponse::json(
-                                500,
-                                json!({"detail": error.to_string()}),
-                            )
-                        }
+                    Err(error) => {
+                        return RuntimeRouteResponse::json(
+                            500,
+                            json!({"detail": error.to_string()}),
+                        )
                     }
                 }
                 RuntimeRouteResponse::json(200, json!({"questions": questions}))
@@ -2953,17 +2945,58 @@ impl AttractorApiService {
                 return RuntimeRouteResponse::json(500, json!({"detail": error.to_string()}));
             }
         };
-        let question = pending_pipeline_questions(&bundle)
+        let (target_bundle, question) = if let Some(question) = pending_pipeline_questions(&bundle)
             .into_iter()
             .find(|question| {
                 question.get("question_id").and_then(Value::as_str) == Some(question_id)
-            });
-        let Some(question) = question else {
-            return RuntimeRouteResponse::json(
-                404,
-                json!({"detail": "Unknown question for pipeline"}),
-            );
+            }) {
+            (bundle, question)
+        } else {
+            let descendants = match collect_descendant_run_bundles(&store, pipeline_id) {
+                Ok(descendants) => descendants,
+                Err(error) => {
+                    return RuntimeRouteResponse::json(500, json!({"detail": error.to_string()}));
+                }
+            };
+            let mut matches = descendants
+                .into_iter()
+                .filter_map(|child| {
+                    let question =
+                        pending_pipeline_questions(&child)
+                            .into_iter()
+                            .find(|question| {
+                                question.get("question_id").and_then(Value::as_str)
+                                    == Some(question_id)
+                            })?;
+                    Some((child, question))
+                })
+                .collect::<Vec<_>>();
+            match matches.len() {
+                0 => {
+                    return RuntimeRouteResponse::json(
+                        404,
+                        json!({"detail": "Unknown question for pipeline"}),
+                    );
+                }
+                1 => matches.pop().expect("single descendant question match"),
+                _ => {
+                    let owners = matches
+                        .iter()
+                        .map(|(child, _)| child.paths.run_id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return RuntimeRouteResponse::json(
+                        409,
+                        json!({
+                            "detail": format!(
+                                "Question {question_id} is pending on multiple descendant runs ({owners}); answer on the owning pipeline_id directly."
+                            )
+                        }),
+                    );
+                }
+            }
         };
+        let owning_pipeline_id = target_bundle.paths.run_id.as_str();
         let answer = match (question.get("form"), &request.form) {
             (Some(form), Some(reply)) => {
                 if let Err(error) = spark_common::forms::check_reply(&form["schema"], reply) {
@@ -3005,7 +3038,7 @@ impl AttractorApiService {
         }
         let note = Some(request.note.trim().to_string()).filter(|note| !note.is_empty());
         let mut event = attractor_runtime::human_gate_answered_event(
-            pipeline_id,
+            owning_pipeline_id,
             question_id,
             question
                 .get("node_id")
@@ -3039,22 +3072,26 @@ impl AttractorApiService {
                 }
             }
         }
-        let result = if question.get("origin").and_then(Value::as_str)
-            == Some("agent_clarification")
-        {
-            attractor_runtime::clarification::accept_answer(&store, &bundle.paths, &question, event)
-        } else {
-            store
-                .append_event(&bundle.paths, event)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        };
+        let result =
+            if question.get("origin").and_then(Value::as_str) == Some("agent_clarification") {
+                attractor_runtime::clarification::accept_answer(
+                    &store,
+                    &target_bundle.paths,
+                    &question,
+                    event,
+                )
+            } else {
+                store
+                    .append_event(&target_bundle.paths, event)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            };
         if let Err(error) = result {
             return RuntimeRouteResponse::json(409, json!({"detail": error}));
         }
         RuntimeRouteResponse::json(
             200,
-            json!({"status": "accepted", "pipeline_id": pipeline_id, "question_id": question_id}),
+            json!({"status": "accepted", "pipeline_id": owning_pipeline_id, "question_id": question_id}),
         )
     }
 
@@ -4057,6 +4094,25 @@ fn pipeline_detail_payload(bundle: &RunBundle, children: &[RunBundle]) -> Value 
         .unwrap_or_default();
     payload.insert("executions".to_string(), json!(executions));
     Value::Object(payload)
+}
+
+fn collect_descendant_run_bundles(
+    store: &RunStore,
+    pipeline_id: &str,
+) -> std::result::Result<Vec<RunBundle>, attractor_runtime::RuntimeStorageError> {
+    let mut descendants = Vec::new();
+    let mut parents = vec![pipeline_id.to_string()];
+    let mut visited = std::collections::BTreeSet::new();
+    while let Some(parent) = parents.pop() {
+        if !visited.insert(parent.clone()) {
+            continue;
+        }
+        for child in store.list_child_run_bundles(&parent)? {
+            parents.push(child.paths.run_id.clone());
+            descendants.push(child);
+        }
+    }
+    Ok(descendants)
 }
 
 fn pending_pipeline_questions(bundle: &RunBundle) -> Vec<Value> {
