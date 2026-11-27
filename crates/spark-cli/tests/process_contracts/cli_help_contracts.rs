@@ -9,7 +9,10 @@ const TREE: &[(&str, &[&str])] = &[
         &[
             "flow",
             "run",
+            "conversation",
             "send",
+            "models",
+            "project",
             "mission",
             "role",
             "playbook",
@@ -30,10 +33,15 @@ const TREE: &[(&str, &[&str])] = &[
             "retry",
             "continue",
             "events",
+            "journal",
+            "context",
+            "artifacts",
             "questions",
             "answer",
         ],
     ),
+    ("conversation", &["list", "read"]),
+    ("project", &["list"]),
     (
         "mission",
         &["list", "get", "create", "update", "start", "wait", "close"],
@@ -132,6 +140,22 @@ fn domains_list_their_commands_and_help_exits_zero() {
         (
             &["delegation", "start", "--help"][..],
             &["SPARK_CONVERSATION_HANDLE", "SPARK_RUN_ID"][..],
+        ),
+        (
+            &["conversation", "list", "--help"][..],
+            &["--all-projects", "SPARK_PROJECT_PATH", "--text"][..],
+        ),
+        (
+            &["conversation", "read", "--help"][..],
+            &["--last", "--before", "--text"][..],
+        ),
+        (
+            &["models", "--help"][..],
+            &["--project", "--refresh", "--text"][..],
+        ),
+        (
+            &["settings", "get", "--help"][..],
+            &["--conversation", "--conversation-id", "--client"][..],
         ),
     ] {
         let text = help(args);

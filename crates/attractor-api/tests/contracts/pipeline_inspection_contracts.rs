@@ -1065,3 +1065,161 @@ fn settings(root: &Path) -> SparkSettings {
     .expect("spark.toml");
     settings
 }
+
+#[test]
+fn answer_pipeline_question_resolves_unique_descendant_and_notifies_owning_run() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_path = temp.path().join("ProjectDescendant");
+    let observed_runs = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let observed_sink = observed_runs.clone();
+    let observer: attractor_api::RunEventObserver = std::sync::Arc::new(move |run_id: &str| {
+        observed_sink
+            .lock()
+            .expect("observed lock")
+            .push(run_id.to_string());
+    });
+    let service = AttractorApiService::new(settings.clone()).with_run_event_observer(observer);
+    service.start_pipeline(PipelineStartRequest {
+        wait: Some(true),
+        run_id: Some("run-root".to_string()),
+        flow_name: Some(crate::install_flow(&settings, simple_flow())),
+        working_directory: project_path.to_string_lossy().to_string(),
+        ..PipelineStartRequest::default()
+    });
+    let store = RunStore::for_settings(&settings);
+    store
+        .update_run_record("run-root", |record| record.status = "waiting".to_string())
+        .expect("root waiting");
+
+    let make_child = |id: &str, parent: &str| {
+        let mut record =
+            attractor_core::RunRecord::new(id, project_path.to_string_lossy().to_string());
+        record.status = "waiting".to_string();
+        record.parent_run_id = Some(parent.to_string());
+        record.root_run_id = Some("run-root".to_string());
+        store
+            .create_run(CreateRunRequest {
+                record,
+                checkpoint: None,
+                manifest: None,
+                flow_definition_json: None,
+                flow_files: None,
+            })
+            .expect("create descendant run")
+    };
+    let _child_paths = make_child("run-child-a", "run-root");
+    let grandchild_paths = make_child("run-grandchild", "run-child-a");
+    let sibling_paths = make_child("run-child-b", "run-root");
+
+    store
+        .append_event(
+            &grandchild_paths,
+            human_gate_pending_event(
+                "run-grandchild",
+                "q-unique",
+                "gate",
+                "SubFlow",
+                "Approve grandchild?",
+                None,
+                vec![json!({"label": "Approve", "value": "approve"})],
+            ),
+        )
+        .expect("grandchild question");
+
+    let listed = service.list_pipeline_questions("run-root");
+    assert_eq!(listed.status_code, 200);
+    assert_eq!(listed.body["questions"].as_array().unwrap().len(), 1);
+    assert_eq!(listed.body["questions"][0]["run_id"], "run-grandchild");
+
+    observed_runs.lock().expect("observed lock").clear();
+    let answered = service.answer_pipeline_question(
+        "run-root",
+        "q-unique",
+        attractor_api::HumanAnswerRequest {
+            selected_value: "approve".to_string(),
+            note: "From root".to_string(),
+            form: None,
+        },
+    );
+    assert_eq!(answered.status_code, 200, "{}", answered.body);
+    assert_eq!(
+        answered.body,
+        json!({
+            "status": "accepted",
+            "pipeline_id": "run-grandchild",
+            "question_id": "q-unique"
+        })
+    );
+    assert_eq!(
+        service.list_pipeline_questions("run-root").body,
+        json!({"questions": []})
+    );
+    assert!(
+        observed_runs
+            .lock()
+            .expect("observed lock")
+            .iter()
+            .any(|run_id| run_id == "run-grandchild"),
+        "expected observer notification for owning descendant run"
+    );
+    let grandchild_bundle = store
+        .read_run_bundle("run-grandchild")
+        .expect("read grandchild")
+        .expect("grandchild bundle");
+    assert!(grandchild_bundle.raw_events.iter().any(|event| {
+        event.event_type == "InterviewCompleted"
+            && event.payload.get("question_id") == Some(&json!("q-unique"))
+            && event.payload.get("answer") == Some(&json!("approve"))
+            && event.payload.get("note") == Some(&json!("From root"))
+    }));
+    let root_bundle = store
+        .read_run_bundle("run-root")
+        .expect("read root")
+        .expect("root bundle");
+    assert!(!root_bundle
+        .raw_events
+        .iter()
+        .any(|event| event.event_type == "InterviewCompleted"));
+
+    // Ambiguous question_id pending on two descendants returns 409 and answers neither.
+    for (run_id, paths) in [
+        ("run-grandchild", &grandchild_paths),
+        ("run-child-b", &sibling_paths),
+    ] {
+        store
+            .append_event(
+                paths,
+                human_gate_pending_event(
+                    run_id,
+                    "q-dup",
+                    "gate",
+                    "SubFlow",
+                    "Approve?",
+                    None,
+                    vec![json!({"label": "Approve", "value": "approve"})],
+                ),
+            )
+            .expect("dup question");
+    }
+    let ambiguous = service.answer_pipeline_question(
+        "run-root",
+        "q-dup",
+        attractor_api::HumanAnswerRequest {
+            selected_value: "approve".to_string(),
+            note: String::new(),
+            form: None,
+        },
+    );
+    assert_eq!(ambiguous.status_code, 409, "{}", ambiguous.body);
+    let detail = ambiguous.body["detail"].as_str().unwrap_or_default();
+    assert!(detail.contains("run-grandchild"), "{detail}");
+    assert!(detail.contains("run-child-b"), "{detail}");
+    assert_eq!(
+        service.list_pipeline_questions("run-root").body["questions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
