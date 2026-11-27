@@ -103,10 +103,6 @@ pub struct AcpSessionRecord {
     pub configuration_generation: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions_sha256: Option<String>,
-    /// The model this session revealed at setup when the harness offers no
-    /// model selection, kept across resumes whose responses omit `models`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revealed_model: Option<String>,
 }
 
 impl AcpSessionRecord {
@@ -127,7 +123,6 @@ impl AcpSessionRecord {
         Self {
             session_id: current.session_id.clone(),
             cwd: cwd.to_string_lossy().into_owned(),
-            revealed_model: current.revealed_model.clone(),
             ..self.clone()
         } == *current
     }
@@ -544,6 +539,8 @@ struct Plan {
     harness_id: String,
     /// The registration's display name, shown with the forms it asks.
     harness_label: String,
+    harness: AcpHarness,
+    inheritance: EnvironmentInheritancePolicy,
     /// A flow's: forms go to it instead of waiting for a chat answer.
     clarification: Option<ClarificationHandler>,
     policy: AcpPermissionPolicy,
@@ -980,15 +977,12 @@ impl AcpDiscovery {
     }
 
     /// The active model the harness revealed at discovery when it offers no
-    /// model choice: a non-select `configOptions` entry of category `model`
-    /// with a string `currentValue`, else the legacy `session/new`
-    /// `models.currentModelId`. Returns `None` when the harness offers a model
-    /// choice or reveals no model.
+    /// model choice: the legacy `session/new` `models.currentModelId`. Returns
+    /// `None` when the harness offers a model choice or reveals no model.
     pub fn revealed_model(&self) -> Option<&str> {
-        if self.offers_model_selection() {
-            return None;
-        }
-        non_select_model_value(&self.config_options).or(self.reported_model.as_deref())
+        (!self.offers_model_selection())
+            .then_some(self.reported_model.as_deref())
+            .flatten()
     }
 }
 
@@ -1461,7 +1455,7 @@ async fn probe_protocol(
     let failure = Failure::default();
     let transport = Lines::new(
         Box::pin(outgoing(stdin)),
-        Box::pin(incoming(stdout, Arc::clone(&failure), None)),
+        Box::pin(incoming(stdout, Arc::clone(&failure))),
     );
     let result = Client
         .v1()
@@ -1625,17 +1619,6 @@ pub fn select_option<'a>(options: &'a [Value], category: &str) -> Option<&'a Val
         .find(|option| option["category"] == category && option["type"] == "select")
 }
 
-/// A non-select `configOptions` entry of category `model` that reveals a
-/// non-empty string `currentValue`.
-fn non_select_model_value(options: &[Value]) -> Option<&str> {
-    options
-        .iter()
-        .find(|option| option["category"] == "model" && option["type"] != "select")
-        .and_then(|option| option["currentValue"].as_str())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-}
-
 /// Legacy `session/new` `models.currentModelId` (`SessionModelState`).
 fn reported_session_model(session: &Value) -> Option<String> {
     session
@@ -1644,21 +1627,6 @@ fn reported_session_model(session: &Value) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
-}
-
-/// The active model revealed by a raw `session/new` (or resume/load) result
-/// when the harness offers no `select` model config option.
-fn session_revealed_model(session: &Value) -> Option<String> {
-    let options = session["configOptions"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    if select_option(options, "model").is_some() {
-        return None;
-    }
-    non_select_model_value(options)
-        .map(str::to_string)
-        .or_else(|| reported_session_model(session))
 }
 
 /// Spark's effective support, from what the probe saw and what this backend
@@ -1906,6 +1874,8 @@ fn turn(
     let plan = Plan {
         harness_id: harness_id.to_string(),
         harness_label: harness.name.clone(),
+        harness: harness.clone(),
+        inheritance: config.environment_inheritance,
         clarification,
         policy: harness.permission_policy,
         generation: launch_generation(&harness, config.environment_inheritance),
@@ -2290,18 +2260,12 @@ type Failure = Arc<OnceLock<String>>;
 
 /// The transport's stdout as the SDK's line stream: a read failure or a line
 /// that is not a JSON-RPC message is an error, EOF or drained output ends it.
-/// When `observed_model` is provided, also captures any model a non-choice
-/// harness reveals in a raw session setup response (legacy `models.currentModelId`
-/// or a non-select `configOptions` entry of category `model`), which the typed
-/// v1 SDK response structs drop.
 fn incoming(
     stdout: Incoming,
     failure: Failure,
-    observed_model: Option<Arc<Mutex<Option<String>>>>,
 ) -> impl futures_util::Stream<Item = std::io::Result<String>> {
     futures_util::stream::unfold(Some(stdout), move |stdout| {
         let failure = Arc::clone(&failure);
-        let observed_model = observed_model.clone();
         async move {
             let mut stdout = stdout?;
             let error = match stdout.next().await {
@@ -2311,26 +2275,7 @@ fn incoming(
                         "the harness wrote malformed protocol output: {}",
                         error.message
                     ),
-                    _ => {
-                        if let Some(slot) = observed_model.as_ref() {
-                            if line.text.contains("\"result\"")
-                                && (line.text.contains("\"models\"")
-                                    || line.text.contains("\"configOptions\""))
-                            {
-                                if let Ok(frame) = serde_json::from_str::<Value>(&line.text) {
-                                    if let Some(result) =
-                                        frame.get("result").filter(|value| value.is_object())
-                                    {
-                                        if let Some(model) = session_revealed_model(result) {
-                                            *slot.lock().unwrap_or_else(PoisonError::into_inner) =
-                                                Some(model);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        return Some((Ok(line.text), Some(stdout)));
-                    }
+                    _ => return Some((Ok(line.text), Some(stdout))),
                 },
                 None => match stdout.end() {
                     Some(stdio_transport::End::Failed(error)) => error.clone(),
@@ -2406,15 +2351,9 @@ async fn drive_session(
         stop,
     } = endpoints;
     let failure = Failure::default();
-    let observed_model: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let observed_model_closure = Arc::clone(&observed_model);
     let transport = Lines::new(
         Box::pin(outgoing(stdin)),
-        Box::pin(incoming(
-            stdout,
-            Arc::clone(&failure),
-            Some(Arc::clone(&observed_model)),
-        )),
+        Box::pin(incoming(stdout, Arc::clone(&failure))),
     );
     // Holds the active turn's output channel if `connect_with` itself fails
     // before the closure can deliver `Message::Done`.
@@ -2431,7 +2370,7 @@ async fn drive_session(
         .name("spark")
         .connect_with(transport, async move |cx| {
             let mut more_turns = more_turns_closure.lock().unwrap().take().unwrap();
-            let mut runner = Turn::new(first_work, stop, observed_model_closure);
+            let mut runner = Turn::new(first_work, stop);
             let established = runner.run_first(&cx, &failure_closure).await;
             if let Ok(Some((mut session, mut options, record))) = established {
                 active_out_closure.lock().unwrap().take();
@@ -2668,9 +2607,6 @@ struct Turn {
     /// Whether instructions are pinned into each prompt because the harness has
     /// neither a declared instruction channel nor ACP `systemPrompt` support.
     in_prompt: bool,
-    /// Model revealed by the harness's raw session setup response when it
-    /// offers no `select` model option.
-    observed_model: Arc<Mutex<Option<String>>>,
 }
 
 /// A harness's `elicitation/create` waiting for its reply.
@@ -2774,7 +2710,7 @@ fn advance_deferred_at(
 }
 
 impl Turn {
-    fn new(work: PromptWork, stop: Stop, observed_model: Arc<Mutex<Option<String>>>) -> Self {
+    fn new(work: PromptWork, stop: Stop) -> Self {
         let harness_id = work.plan.harness_id.clone();
         Self {
             plan: work.plan,
@@ -2790,7 +2726,6 @@ impl Turn {
             live_messages: work.live_messages,
             accepting_messages: work.accepting_messages,
             in_prompt: false,
-            observed_model,
         }
     }
 
@@ -3093,7 +3028,6 @@ impl Turn {
             cwd: self.plan.cwd.to_string_lossy().into_owned(),
             configuration_generation: self.plan.generation.clone(),
             instructions_sha256: self.plan.instructions_sha256.clone(),
-            revealed_model: None,
         };
         let mut reset = None;
         let mut restored = None;
@@ -3158,27 +3092,8 @@ impl Turn {
         }
         let resumed = restored.is_some();
         let (session, mut options) = match restored {
-            Some(setup) => {
-                // Resumed/loaded sessions may omit `models` from their response;
-                // retain the model observed when this session was created.
-                let mut observed = self
-                    .observed_model
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                if observed.is_none() {
-                    *observed = self
-                        .plan
-                        .saved
-                        .as_ref()
-                        .and_then(|saved| saved.revealed_model.clone());
-                }
-                setup
-            }
+            Some(setup) => setup,
             None => {
-                *self
-                    .observed_model
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = None;
                 let request =
                     NewSessionRequest::new(&self.plan.cwd).system_prompt(system_prompt.clone());
                 cx.build_session_from(request)
@@ -3195,14 +3110,8 @@ impl Turn {
                     .map_err(|error| setup_error(&error, "session/new"))?
             }
         };
-        let revealed_model = self
-            .observed_model
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
         let record = AcpSessionRecord {
             session_id: session.session_id().0.to_string(),
-            revealed_model,
             ..current
         };
         self.translate.session_id = Some(record.session_id.clone());
@@ -3244,11 +3153,6 @@ impl Turn {
                 "the harness offers a choice of model, so {ACP_HARNESS_DEFAULT_MODEL:?} cannot be used; select a model"
             ));
         }
-        let observed_model = self
-            .observed_model
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
         let mut chosen = BTreeMap::<String, String>::new();
         for (selector, value) in self.plan.selections.clone() {
             let Some(option) = options.iter().find(|option| match &selector {
@@ -3256,13 +3160,27 @@ impl Turn {
                 Selector::Id(id, _) => option.id.0.as_ref() == id,
             }) else {
                 // A non-choice harness that revealed this exact active model
-                // at session setup already runs it without set_config_option.
+                // through shared discovery already runs it without set_config_option.
                 if matches!(
                     &selector,
                     Selector::Category(SessionConfigOptionCategory::Model, _)
-                ) && observed_model.as_deref() == Some(value.as_str())
-                {
-                    continue;
+                ) {
+                    let (harness_id, harness, inheritance, cwd) = (
+                        self.plan.harness_id.clone(),
+                        self.plan.harness.clone(),
+                        self.plan.inheritance,
+                        self.plan.cwd.clone(),
+                    );
+                    let discovery = tokio::task::spawn_blocking(move || {
+                        discover_cached(&harness_id, &harness, inheritance, &cwd)
+                    })
+                    .await
+                    .map_err(|error| format!("ACP discovery task failed: {error}"))?;
+                    if discovery.setup_status == "ready"
+                        && discovery.revealed_model() == Some(value.as_str())
+                    {
+                        continue;
+                    }
                 }
                 return Err(match &selector {
                     Selector::Category(_, label) => format!(
@@ -4696,7 +4614,6 @@ done
             cwd: r"C:\proj".into(),
             configuration_generation: "1".into(),
             instructions_sha256: None,
-            revealed_model: None,
         };
         let saved = |cwd: &str| AcpSessionRecord {
             session_id: "session".into(),

@@ -1115,7 +1115,6 @@ fn saved(dir: &Path, request: &AgentTurnRequest, session_id: &str) -> AcpSession
             .into_owned(),
         configuration_generation: acp::launch_generation(&harness, Default::default()),
         instructions_sha256: None,
-        revealed_model: None,
     }
 }
 
@@ -2482,4 +2481,33 @@ fn acp_harness_default_marker_runs_on_non_choice_harness_and_refuses_choice_harn
         error.contains("offers a choice of model") && error.contains(ACP_HARNESS_DEFAULT_MODEL),
         "{error}"
     );
+
+    // Non-choice harness with legacy `models.currentModelId`: on a cold cache,
+    // `Turn::select` probes through the shared discovery cache and accepts the
+    // matching revealed model without `session/set_config_option`, while
+    // refusing a mismatched model.
+    let dir = tempfile::tempdir().unwrap();
+    let legacy_script = json!({
+        "models": {"currentModelId": "gemini-2.5-pro"},
+        "updates": [chunk("agent_message_chunk", "Legacy done.")]
+    });
+    let mut legacy = request(dir.path(), legacy_script.clone(), json!({}));
+    legacy.model = Some("gemini-2.5-pro".to_string());
+    let (result, _) = run(&legacy, |_| {});
+    assert_eq!(
+        result
+            .expect("revealed model turn")
+            .output
+            .final_assistant_text
+            .as_deref(),
+        Some("Legacy done.")
+    );
+    assert!(received(dir.path(), "session/set_config_option").is_empty());
+
+    let mut mismatched = request(dir.path(), legacy_script, json!({}));
+    mismatched.conversation_id = "acp-mismatch".to_string();
+    mismatched.model = Some("other-model".to_string());
+    let (result, _) = run(&mismatched, |_| {});
+    let error = result.err().expect("mismatched model must fail");
+    assert!(error.contains("offers no model selection"), "{error}");
 }

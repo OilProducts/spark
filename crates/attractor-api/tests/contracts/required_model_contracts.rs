@@ -704,15 +704,6 @@ fn non_choice_acp_harness_records_revealed_model_or_harness_default_and_marker_i
             "availableModels": [{"modelId": "gemini-2.5-pro", "name": "Gemini 2.5 Pro"}]
         }
     });
-    let nonselect_script = json!({
-        "config_options": [{
-            "id": "model",
-            "name": "Model",
-            "category": "model",
-            "type": "text",
-            "currentValue": "fixed-readonly-model"
-        }]
-    });
     let opaque_script = json!({
         "modes": {
             "currentModeId": "default",
@@ -743,9 +734,8 @@ fn non_choice_acp_harness_records_revealed_model_or_harness_default_and_marker_i
         &format!(
             "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n\
              [llm_profiles.with_default]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"m1\"]\ndefault_model = \"m1\"\n\
-             {}{}{}{}",
+             {}{}{}",
             acp_harness_toml("legacy", FAKE_ACP, &legacy_script),
-            acp_harness_toml("nonselect", FAKE_ACP, &nonselect_script),
             acp_harness_toml("opaque", FAKE_ACP, &opaque_script),
             acp_harness_toml("choosy_both", FAKE_ACP, &choosy_with_legacy_script),
         ),
@@ -823,36 +813,7 @@ fn non_choice_acp_harness_records_revealed_model_or_harness_default_and_marker_i
     );
     f.take();
 
-    // 2. Non-select configOption of category `model` reveals the model at discovery.
-    let nonselect_body = f.start(
-        "run-acp-nonselect",
-        flow(
-            "acp_nonselect",
-            json!({}),
-            &[(
-                "task",
-                json!({"execution": {"llm_provider": "acp:nonselect"}}),
-            )],
-        ),
-        PipelineStartRequest::default(),
-    );
-    assert_eq!(nonselect_body["status"], "started", "{nonselect_body}");
-    assert_eq!(
-        read_record("run-acp-nonselect").agent_settings["task"]
-            .model
-            .as_deref(),
-        Some("fixed-readonly-model")
-    );
-    assert_eq!(
-        f.take(),
-        vec![(
-            "task".into(),
-            "acp:nonselect".into(),
-            Some("fixed-readonly-model".into()),
-        )]
-    );
-
-    // 3. Opaque harness revealing no model stores explicit 'harness default' marker
+    // 2. Opaque harness revealing no model stores explicit 'harness default' marker
     //    in both run-wide and node settings instead of leaving model empty.
     let opaque_body = f.start(
         "run-acp-opaque",
