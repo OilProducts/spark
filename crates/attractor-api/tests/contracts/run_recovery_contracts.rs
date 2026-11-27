@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use spark_common::settings::SparkSettings;
 
 fn settings(root: &Path) -> SparkSettings {
-    SparkSettings {
+    let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
         providers: Default::default(),
@@ -24,7 +24,14 @@ fn settings(root: &Path) -> SparkSettings {
         runs_dir: None,
         ui_dir: None,
         project_roots: Vec::new(),
-    }
+    };
+    std::fs::create_dir_all(&settings.config_dir).expect("config dir");
+    std::fs::write(
+        settings.config_dir.join("spark.toml"),
+        "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\n",
+    )
+    .expect("spark.toml");
+    settings
 }
 
 fn gate_flow_json() -> Value {
@@ -899,6 +906,12 @@ fn orphan_processes_life() {
             }
         });
     };
+    let orphan_record = || {
+        let mut record =
+            attractor_core::RunRecord::new(ORPHAN_RUN, root.join("project").to_string_lossy());
+        record.model = "test-model".to_string();
+        record
+    };
     if life == "accepted" {
         let conductor = root.clone();
         std::thread::spawn(move || hold_sibling_record_then_crash(&conductor));
@@ -906,10 +919,7 @@ fn orphan_processes_life() {
         let _ = attractor_runtime::PipelineExecutor::new(RuntimeHandlerRunner::new()).execute(
             attractor_runtime::ExecuteRunRequest {
                 store: RunStore::for_settings(&settings),
-                record: attractor_core::RunRecord::new(
-                    ORPHAN_RUN,
-                    root.join("project").to_string_lossy(),
-                ),
+                record: orphan_record(),
                 flow_definition_json: Some(flow.to_canonical_json_string()),
                 flow,
                 launch_context: attractor_core::LaunchContext::empty(),
@@ -927,10 +937,7 @@ fn orphan_processes_life() {
         let _ = attractor_runtime::PipelineExecutor::new(RuntimeHandlerRunner::new()).execute(
             attractor_runtime::ExecuteRunRequest {
                 store: RunStore::for_settings(&settings),
-                record: attractor_core::RunRecord::new(
-                    ORPHAN_RUN,
-                    root.join("project").to_string_lossy(),
-                ),
+                record: orphan_record(),
                 flow_definition_json: Some(
                     boundary_flow(&root, &exit_code).to_canonical_json_string(),
                 ),
@@ -950,10 +957,7 @@ fn orphan_processes_life() {
         let _ = attractor_runtime::PipelineExecutor::new(RuntimeHandlerRunner::new()).execute(
             attractor_runtime::ExecuteRunRequest {
                 store,
-                record: attractor_core::RunRecord::new(
-                    ORPHAN_RUN,
-                    root.join("project").to_string_lossy(),
-                ),
+                record: orphan_record(),
                 flow_definition_json: Some(orphan_flow(&root, in_child).to_canonical_json_string()),
                 flow: orphan_flow(&root, in_child),
                 launch_context: attractor_core::LaunchContext::empty(),

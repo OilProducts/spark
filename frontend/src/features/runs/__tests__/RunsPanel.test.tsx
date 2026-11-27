@@ -1143,7 +1143,7 @@ describe('RunsPanel', () => {
       status: 'failed',
       project_path: '/tmp/project-one',
       working_directory: '/tmp/project-one/worktree',
-      model: 'codex default (config/profile)',
+      model: '',
     })
 
     const graphPreviewPayload = {

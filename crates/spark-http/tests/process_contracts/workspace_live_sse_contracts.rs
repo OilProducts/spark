@@ -3033,7 +3033,7 @@ fn latest_journal_sequence(settings: &SparkSettings, run_id: &str) -> u64 {
 
 fn settings(root: &Path) -> SparkSettings {
     crate::isolate_home();
-    SparkSettings {
+    let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
         providers: Default::default(),
@@ -3045,7 +3045,14 @@ fn settings(root: &Path) -> SparkSettings {
         runs_dir: None,
         ui_dir: None,
         project_roots: Vec::new(),
-    }
+    };
+    std::fs::create_dir_all(&settings.config_dir).expect("config dir");
+    std::fs::write(
+        settings.config_dir.join("spark.toml"),
+        "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\n",
+    )
+    .expect("spark.toml");
+    settings
 }
 
 /// Registers the project so triggers can be written in it.
@@ -3664,7 +3671,7 @@ async fn settings_only_stream_receives_conversation_resource_changes() {
     assert_eq!(next_sse_chunk(&mut stream).await, ": keepalive\n\n");
     for (path, payload, section) in [(
         "/workspace/api/conversations/settings-live/settings",
-        json!({"project_path":project_path, "expected_revision":rows_of(&conversation, "conversation")[0]["settings"]["models"]["revision"], "model_settings":{"provider":"claude-code"}}),
+        json!({"project_path":project_path, "expected_revision":rows_of(&conversation, "conversation")[0]["settings"]["models"]["revision"], "model_settings":{"provider":"claude-code", "model":"claude-sonnet"}}),
         "models",
     )] {
         let saved = request(app.clone(), "PUT", path, Some(payload)).await;

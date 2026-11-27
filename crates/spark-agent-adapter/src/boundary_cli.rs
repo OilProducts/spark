@@ -128,19 +128,33 @@ fn capture_configuration(payload: &mut Value) -> Result<(), Value> {
         value.is_null() || value.as_str().is_some_and(|value| value.trim().is_empty())
     };
     let project_path = payload["project_path"].as_str().unwrap_or(".");
-    let (models, _) = spark_storage::ProjectRegistry::new(&settings.data_dir)
+    let defaults = spark_storage::ProjectRegistry::new(&settings.data_dir)
         .project_settings(project_path)
         .and_then(|project| {
             spark_storage::settings::project_model_defaults(&settings, &core, &project)
         })
         .map_err(|error| error.to_string())
         .and_then(|defaults| {
-            crate::config::validate_model_settings_with_profiles(&profiles, &defaults.0)
-                .map(|_| defaults)
+            if let Some((ref group, _)) = defaults {
+                crate::config::validate_model_settings_with_profiles_in_work_area(
+                    &settings,
+                    Some(Path::new(project_path)),
+                    &profiles,
+                    group,
+                )?;
+            }
+            Ok(defaults)
         })
         .map_err(|error| error_payload("invalid_configuration", error, false))?;
     let inherits = omitted(&payload["provider"]) && omitted(&payload["llm_profile"]);
-    if inherits {
+    let mut model_settings = if inherits {
+        let (models, _) = defaults.ok_or_else(|| {
+            error_payload(
+                "invalid_configuration",
+                "Provider codex requires an explicit model.",
+                false,
+            )
+        })?;
         payload["provider"] = json!(models.provider);
         payload["llm_profile"] = json!(models.llm_profile);
         if omitted(&payload["model"]) {
@@ -149,8 +163,10 @@ fn capture_configuration(payload: &mut Value) -> Result<(), Value> {
         if omitted(&payload["reasoning_effort"]) {
             payload["reasoning_effort"] = json!(models.reasoning_effort);
         }
-    }
-    let mut model_settings = if inherits { json!(models) } else { json!({}) };
+        json!(models)
+    } else {
+        json!({})
+    };
     for key in ["provider", "llm_profile", "model", "reasoning_effort"] {
         model_settings[key] = payload[key].clone();
     }

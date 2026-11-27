@@ -1959,6 +1959,7 @@ fn claude_code_live_text_completions_update_delta_segments_in_place() {
                 project_path: "/projects/claude-live".to_string(),
                 message: "Stream blocks".to_string(),
                 provider: Some("claude-code".to_string()),
+                model: Some("claude-sonnet-4-6".to_string()),
                 chat_mode: Some("chat".to_string()),
                 ..ConversationTurnRequest::default()
             },
@@ -2037,6 +2038,7 @@ cat > /dev/null
                     project_path: temp.path().to_string_lossy().to_string(),
                     message: "Build it".to_string(),
                     provider: Some("claude-code".to_string()),
+                    model: Some("claude-sonnet-4-6".to_string()),
                     chat_mode: Some("chat".to_string()),
                     ..ConversationTurnRequest::default()
                 },
@@ -2080,6 +2082,7 @@ fn claude_code_completed_tool_segment_preserves_canonical_command_payload() {
                 project_path: "/projects/claude-tool".to_string(),
                 message: "Run tests".to_string(),
                 provider: Some("claude-code".to_string()),
+                model: Some("claude-sonnet-4-6".to_string()),
                 chat_mode: Some("chat".to_string()),
                 ..ConversationTurnRequest::default()
             },
@@ -3480,7 +3483,7 @@ fn write_state(conversations_dir: &Path, conversation_id: &str, state: Value) {
 }
 
 pub(crate) fn settings(root: &Path) -> SparkSettings {
-    SparkSettings {
+    let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
         providers: Default::default(),
@@ -3492,7 +3495,17 @@ pub(crate) fn settings(root: &Path) -> SparkSettings {
         runs_dir: None,
         ui_dir: None,
         project_roots: Vec::<PathBuf>::new(),
+    };
+    let config_path = settings.config_dir.join("spark.toml");
+    if !config_path.exists() {
+        fs::create_dir_all(&settings.config_dir).expect("config dir");
+        fs::write(
+            &config_path,
+            "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\n",
+        )
+        .expect("write default models");
     }
+    settings
 }
 
 #[test]
@@ -3636,7 +3649,7 @@ fn claude_code_failed_resume_is_tombstoned() {
             ConversationSettingsUpdate {
                 project_path: project_path.to_string(),
                 provider: Some("claude-code".to_string()),
-                model: Some(String::new()),
+                model: Some("claude-sonnet-4-6".to_string()),
                 expected_revision: Some("0".into()),
                 llm_profile: None,
                 ..ConversationSettingsUpdate::default()
@@ -3704,7 +3717,7 @@ fn claude_code_recovery_keeps_fresh_turn_and_replaces_runtime_session() {
             ConversationSettingsUpdate {
                 project_path: project_path.to_string(),
                 provider: Some("claude-code".to_string()),
-                model: Some(String::new()),
+                model: Some("claude-sonnet-4-6".to_string()),
                 expected_revision: Some("0".into()),
                 llm_profile: None,
                 ..ConversationSettingsUpdate::default()
@@ -3895,6 +3908,7 @@ fn claude_questions_checkpoint_resume_and_expire_using_existing_segments() {
                     project_path: project.clone(),
                     message: "Ask me which color".into(),
                     provider: Some("claude-code".into()),
+                    model: Some("claude-sonnet-4-6".into()),
                     ..ConversationTurnRequest::default()
                 },
             )
@@ -4028,6 +4042,7 @@ fn claude_chat_turns_on_one_session_each_report_their_own_usage_delta() {
                     project_path: project.clone(),
                     message: message.into(),
                     provider: Some("claude-code".into()),
+                    model: Some("claude-sonnet-4-6".into()),
                     ..ConversationTurnRequest::default()
                 },
             )
@@ -4081,6 +4096,7 @@ fn claude_plan_mode_turn_creates_a_pending_review_proposed_plan() {
                 project_path: project,
                 message: "Plan it.".into(),
                 provider: Some("claude-code".into()),
+                model: Some("claude-sonnet-4-6".into()),
                 chat_mode: Some("plan".into()),
                 ..ConversationTurnRequest::default()
             },
@@ -4125,6 +4141,7 @@ fn claude_stream_interrupt_error_result_completes_shortened_turn() {
                 project_path: project.clone(),
                 message: "Start writing".into(),
                 provider: Some("claude-code".into()),
+                model: Some("claude-sonnet-4-6".into()),
                 ..ConversationTurnRequest::default()
             },
         )
@@ -4242,6 +4259,7 @@ fn a_chat_turn_failed_on_sign_in_retries_with_the_same_message() {
                     project_path: project.clone(),
                     message: "Summarize the plan".into(),
                     provider: Some("claude-code".into()),
+                    model: Some("claude-sonnet-4-6".into()),
                     ..ConversationTurnRequest::default()
                 },
             )
@@ -4294,6 +4312,7 @@ fn a_mission_turn_failed_on_sign_in_retries_with_the_same_delivered_prompt() {
             ConversationSettingsUpdate {
                 project_path: project.clone(),
                 provider: Some("claude-code".into()),
+                model: Some("claude-sonnet-4-6".into()),
                 expected_revision: Some("0".into()),
                 ..ConversationSettingsUpdate::default()
             },
@@ -4594,7 +4613,7 @@ fn a_thread_reported_after_a_provider_switch_stays_with_the_provider_that_ran_it
             ConversationSettingsUpdate {
                 project_path: project.to_string(),
                 provider: Some("claude-code".to_string()),
-                model: Some(String::new()),
+                model: Some("claude-sonnet-4-6".to_string()),
                 expected_revision: Some(revision),
                 ..ConversationSettingsUpdate::default()
             },
@@ -4782,6 +4801,7 @@ fn claude_turn_with_mid_turn_send(
             "mid-turn",
             ConversationTurnRequest {
                 provider: Some("claude-code".into()),
+                model: Some("claude-sonnet-4-6".into()),
                 ..request("Start")
             },
         )
@@ -5244,6 +5264,7 @@ fn a_message_with_attachments_sent_mid_turn_is_delivered_into_the_running_turn_f
             project_path: project.to_string(),
             message: message.to_string(),
             provider: Some(provider.to_string()),
+            model: Some("test-model".to_string()),
             attachment_ids,
             ..ConversationTurnRequest::default()
         };

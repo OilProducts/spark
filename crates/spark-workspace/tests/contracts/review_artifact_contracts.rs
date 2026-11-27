@@ -223,6 +223,7 @@ fn approvals_launch_with_an_acp_effort_id_exactly() {
                     disposition: "approved".to_string(),
                     message: "Reviewed.".to_string(),
                     llm_provider: Some(provider.to_string()),
+                    model: Some("test-model".to_string()),
                     reasoning_effort: Some("High".to_string()),
                     ..FlowRunRequestReviewRequest::default()
                 },
@@ -727,6 +728,10 @@ pub(super) fn write_native_execution_profile(settings: &SparkSettings) {
     fs::write(
         settings.config_dir.join("spark.toml"),
         r#"
+[models]
+provider = "codex"
+model = "test-model"
+
 [execution_profiles.native]
 label = "Native"
 mode = "native"
@@ -889,7 +894,7 @@ pub(super) fn settings(root: &Path) -> SparkSettings {
 }
 
 fn settings_for_project(project_root: &Path, root: &Path) -> SparkSettings {
-    SparkSettings {
+    let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
         providers: Default::default(),
@@ -901,7 +906,17 @@ fn settings_for_project(project_root: &Path, root: &Path) -> SparkSettings {
         runs_dir: None,
         ui_dir: None,
         project_roots: Vec::<PathBuf>::new(),
+    };
+    let config_path = settings.config_dir.join("spark.toml");
+    if !config_path.exists() {
+        fs::create_dir_all(&settings.config_dir).expect("config dir");
+        fs::write(
+            &config_path,
+            "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\n",
+        )
+        .expect("write default models");
     }
+    settings
 }
 
 fn write_legacy_conversation_files(data_dir: &Path, snapshot: &serde_json::Value) {

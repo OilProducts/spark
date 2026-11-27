@@ -4,8 +4,8 @@ use attractor_core::{FailureKind, Outcome, OutcomeStatus};
 use serde_json::{json, Map, Value};
 use spark_common::events::{TurnStreamEvent, TurnStreamEventKind, TurnStreamSource};
 use unified_llm_adapter::{
-    is_display_model_placeholder, resolve_high_level_provider_and_model, AdapterError, Client,
-    HighLevelLlmResolutionInputs, LlmProfileRoute, Message, ModelCapabilities, Request, Usage,
+    resolve_high_level_provider_and_model, AdapterError, Client, HighLevelLlmResolutionInputs,
+    LlmProfileRoute, Message, ModelCapabilities, Request, Usage,
 };
 
 use crate::agent::{
@@ -39,7 +39,6 @@ use agent_client_protocol::v1::schema::StopReason;
 use spark_common::agent_settings::HarnessIdentity;
 
 const BACKEND_NAME: &str = "rust_unified_llm_adapter";
-const PROVIDER_PLACEHOLDERS: &[&str] = &["codex default (config/profile)"];
 
 /// Request metadata naming the native conversation a contract repair continues.
 const NATIVE_RESUME_METADATA_KEY: &str = "spark.runtime.native.session_id";
@@ -3120,11 +3119,7 @@ pub fn provider_identity(provider: &str) -> Result<Option<String>, String> {
 
 fn normalize_request_provider_selector(provider: &str) -> Option<String> {
     let provider = provider.trim();
-    if provider.is_empty()
-        || PROVIDER_PLACEHOLDERS
-            .iter()
-            .any(|placeholder| provider.eq_ignore_ascii_case(placeholder))
-    {
+    if provider.is_empty() {
         return None;
     }
     if is_builtin_provider_alias(provider) {
@@ -3156,11 +3151,7 @@ fn is_builtin_provider_alias(provider: &str) -> bool {
 }
 
 fn normalize_model_selector(model: Option<&str>) -> Option<String> {
-    let model = model.and_then(non_empty)?;
-    if is_display_model_placeholder(model) {
-        return None;
-    }
-    Some(model.to_string())
+    model.and_then(non_empty).map(str::to_string)
 }
 
 fn normalize_optional(value: Option<&str>) -> Option<String> {

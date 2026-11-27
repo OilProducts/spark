@@ -612,7 +612,7 @@ fn write_flow(settings: &SparkSettings, name: &str) {
 
 fn settings(root: &Path) -> SparkSettings {
     crate::isolate_home();
-    SparkSettings {
+    let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
         providers: Default::default(),
@@ -624,7 +624,14 @@ fn settings(root: &Path) -> SparkSettings {
         runs_dir: None,
         ui_dir: None,
         project_roots: Vec::new(),
-    }
+    };
+    fs::create_dir_all(&settings.config_dir).expect("config dir");
+    fs::write(
+        settings.config_dir.join("spark.toml"),
+        "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\n",
+    )
+    .expect("spark.toml");
+    settings
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -955,6 +962,7 @@ impl spark_agent_adapter::AgentTurnBackend for QuietAgent {
 async fn settings_cli_validates_and_saves_through_the_real_revision_checked_route() {
     let temp = tempfile::tempdir().unwrap();
     let settings = settings(temp.path());
+    let _ = fs::remove_file(settings.config_dir.join("spark.toml"));
     let server = spawn_server(settings.clone()).await;
     let read = run_spark(
         temp.path(),

@@ -75,10 +75,12 @@ fn rejecting_agent_visit_carries_the_agents_evidence_to_the_run_result() {
     std::fs::create_dir_all(&project).unwrap();
     let runner = RuntimeHandlerRunner::new()
         .with_codergen_backend_factory(|| Box::new(ContractFollowingAgent));
+    let mut record = RunRecord::new("run-fail", project.to_string_lossy());
+    record.model = "test-model".to_string();
     let result = PipelineExecutor::new(runner)
         .execute(ExecuteRunRequest {
             store: store.clone(),
-            record: RunRecord::new("run-fail", project.to_string_lossy()),
+            record,
             flow: flow().normalize(),
             flow_definition_json: None,
             launch_context: LaunchContext::empty(),

@@ -209,7 +209,7 @@ async fn attachments_upload_send_download_and_restore_into_history() {
     let (status, _) = send(
         &app,
         "chat-a",
-        json!({"project_path": PROJECT, "message": "Follow up", "provider": "claude-code"}),
+        json!({"project_path": PROJECT, "message": "Follow up", "provider": "claude-code", "model": "claude-sonnet"}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -391,7 +391,7 @@ async fn unsupported_image_formats_are_detected_and_reported_for_each_provider()
             let (status, body) = send(
                 &app,
                 "chat-u",
-                json!({"project_path": PROJECT, "message": "x", "provider": provider, "attachment_ids": [image["id"]]}),
+                json!({"project_path": PROJECT, "message": "x", "provider": provider, "model": "test-model", "attachment_ids": [image["id"]]}),
             )
             .await;
             assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -668,7 +668,7 @@ async fn restored_history_with_a_missing_attachment_fails_after_restart_and_prov
     let (status, body) = send(
         &app,
         "chat-e",
-        json!({"project_path": PROJECT, "message": "Again", "provider": "claude-code"}),
+        json!({"project_path": PROJECT, "message": "Again", "provider": "claude-code", "model": "claude-sonnet"}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -693,7 +693,7 @@ async fn restored_history_with_a_missing_attachment_fails_after_restart_and_prov
     let (status, body) = send(
         &app,
         "chat-e",
-        json!({"project_path": PROJECT, "message": "Again", "provider": "codex"}),
+        json!({"project_path": PROJECT, "message": "Again", "provider": "codex", "model": "test-model"}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -714,7 +714,7 @@ async fn restored_history_with_a_missing_attachment_fails_after_restart_and_prov
     let (status, _) = send(
         &app,
         "chat-e",
-        json!({"project_path": PROJECT, "message": "Again", "provider": "claude-code"}),
+        json!({"project_path": PROJECT, "message": "Again", "provider": "claude-code", "model": "claude-sonnet"}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);

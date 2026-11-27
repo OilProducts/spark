@@ -263,7 +263,7 @@ fn continue_starts_a_new_run_without_retry_authority_or_execution_bases() {
             flow_name: None,
             project_path: None,
             working_directory: None,
-            model: None,
+            model: Some("test-model".into()),
             llm_provider: None,
             llm_profile: None,
             reasoning_effort: None,
@@ -329,7 +329,11 @@ fn looping_retry_resumes_the_prepared_visit_and_reuses_its_durable_response() {
         })
         .execute(ExecuteRunRequest {
             store: store.clone(),
-            record: RunRecord::new("retry", temp.path().to_string_lossy()),
+            record: {
+                let mut record = RunRecord::new("retry", temp.path().to_string_lossy());
+                record.model = "test-model".to_string();
+                record
+            },
             flow: loop_flow().normalize(),
             flow_definition_json: Some(loop_flow().to_canonical_json_string()),
             launch_context: LaunchContext::empty(),
@@ -509,7 +513,11 @@ fn stage_retry_backoff_sleeps_before_the_next_attempt() {
     })
     .execute(ExecuteRunRequest {
         store: store.clone(),
-        record: RunRecord::new("backoff-run", temp.path().to_string_lossy()),
+        record: {
+            let mut record = RunRecord::new("backoff-run", temp.path().to_string_lossy());
+            record.model = "test-model".to_string();
+            record
+        },
         flow: flow.clone().normalize(),
         flow_definition_json: Some(flow.to_canonical_json_string()),
         launch_context: LaunchContext::empty(),

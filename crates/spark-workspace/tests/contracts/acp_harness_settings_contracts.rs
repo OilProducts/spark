@@ -180,3 +180,108 @@ fn acp_harnesses_save_one_at_a_time_keep_hidden_values_and_a_misconfigured_one_s
     );
     assert!(workspace_settings(&settings).unwrap()["agents"]["detected_acp_harnesses"].is_array());
 }
+
+#[test]
+fn workspace_and_project_model_settings_require_models_for_choice_offering_harnesses() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = resolve_settings_with_env(
+        &SettingsOverrides {
+            data_dir: Some(temp.path().join("home")),
+            ..Default::default()
+        },
+        &std::collections::BTreeMap::new(),
+    )
+    .unwrap();
+    let project = temp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let project_path = project.to_string_lossy().into_owned();
+    spark_storage::ProjectRegistry::new(&settings.data_dir)
+        .register_project(&project_path)
+        .unwrap();
+    let path = settings.config_dir.join("spark.toml");
+    let store = super::shared_store(&settings.data_dir);
+    let save_workspace = |section: &str, value: Value| {
+        let revision = read_settings_document(&path).unwrap().revision;
+        update_workspace_settings(
+            &settings,
+            &store,
+            serde_json::from_value(
+                json!({"section": section, "expected_revision": revision, "value": value}),
+            )
+            .unwrap(),
+        )
+    };
+    let save_project = |value: Value| {
+        let view = spark_workspace::settings::project_model_settings_view(&settings, &project_path)
+            .unwrap();
+        update_workspace_settings(
+            &settings,
+            &store,
+            serde_json::from_value(json!({
+                "section": "project_models",
+                "expected_revision": view["models"]["revision"],
+                "value": {"project_path": project_path, "model_settings": value}
+            }))
+            .unwrap(),
+        )
+    };
+
+    let fake_acp = env!("CARGO_BIN_EXE_spark-workspace-fake-acp");
+    save_workspace(
+        "acp_harness",
+        json!({
+            "id": "plain",
+            "registration": {
+                "name": "Plain ACP",
+                "executable": fake_acp,
+                "env": {"SPARK_FAKE_ACP": json!({}).to_string()},
+            }
+        }),
+    )
+    .unwrap();
+    save_workspace(
+        "acp_harness",
+        json!({
+            "id": "choosy",
+            "registration": {
+                "name": "Choosy ACP",
+                "executable": fake_acp,
+                "env": {"SPARK_FAKE_ACP": json!({
+                    "config_options": [{
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "type": "select",
+                        "currentValue": "m-default",
+                        "options": [{"value": "m-default", "name": "Default"}]
+                    }]
+                }).to_string()},
+            }
+        }),
+    )
+    .unwrap();
+    spark_agent_adapter::acp::clear_discovery_cache();
+
+    for provider in ["codex", "claude-code", "openai", "acp:choosy"] {
+        assert!(
+            save_workspace("models", json!({"provider": provider})).is_err(),
+            "workspace models should reject {provider} without a model"
+        );
+        assert!(
+            save_project(json!({"provider": provider})).is_err(),
+            "project models should reject {provider} without a model"
+        );
+    }
+
+    // Choice-offering harnesses succeed with an explicit model.
+    save_workspace(
+        "models",
+        json!({"provider": "acp:choosy", "model": "m-default"}),
+    )
+    .unwrap();
+    save_project(json!({"provider": "codex", "model": "gpt-5.4"})).unwrap();
+
+    // An ACP harness that offers no model choice succeeds without a model.
+    save_workspace("models", json!({"provider": "acp:plain"})).unwrap();
+    save_project(json!({"provider": "acp:plain"})).unwrap();
+}

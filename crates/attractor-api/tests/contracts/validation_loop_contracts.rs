@@ -7,7 +7,7 @@ use serde_json::json;
 use spark_common::settings::SparkSettings;
 
 fn settings(root: &Path) -> SparkSettings {
-    SparkSettings {
+    let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
         providers: Default::default(),
@@ -19,7 +19,14 @@ fn settings(root: &Path) -> SparkSettings {
         runs_dir: None,
         ui_dir: None,
         project_roots: Vec::new(),
-    }
+    };
+    std::fs::create_dir_all(&settings.config_dir).expect("config dir");
+    std::fs::write(
+        settings.config_dir.join("spark.toml"),
+        "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\n",
+    )
+    .expect("spark.toml");
+    settings
 }
 
 /// Tool-only replica of implement-change's validate fix loop: a deterministic

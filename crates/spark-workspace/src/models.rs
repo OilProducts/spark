@@ -1,6 +1,6 @@
 use spark_agent_adapter::acp::{self, AcpDiscovery};
 use spark_common::agent_settings::{NativeAgentSettings, SessionConfig};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -18,10 +18,6 @@ type NativeModels = Result<Vec<ChatModelMetadata>, String>;
 type NativeCheck = (NativeModels, &'static str);
 static CODEX_MODELS_CACHE: Checks<(), NativeAgentSettings, NativeCheck> = Checks::new();
 static CLAUDE_CODE_MODELS_CACHE: Checks<(), NativeAgentSettings, NativeCheck> = Checks::new();
-/// ACP discoveries by work area and harness ID, for its launch generation
-/// and implementation version.
-static ACP_DISCOVERY_CACHE: Checks<(PathBuf, String), (String, &'static str), AcpDiscovery> =
-    Checks::new();
 
 /// Called with a provider, such as `codex` or `acp:<id>`, once a background
 /// check of it finished and its result is kept.
@@ -119,11 +115,6 @@ where
     fn clear(&self) {
         self.lock().clear();
     }
-
-    /// Drops entries that fail `keep`; any running checks among them are discarded.
-    fn retain(&self, keep: impl FnMut(&Check<H, R, V>) -> bool) {
-        self.lock().retain(keep);
-    }
 }
 
 pub fn invalidate_model_discovery(section: &str) {
@@ -140,7 +131,7 @@ pub fn invalidate_model_discovery(section: &str) {
         "agents" => {
             CODEX_MODELS_CACHE.clear();
             CLAUDE_CODE_MODELS_CACHE.clear();
-            ACP_DISCOVERY_CACHE.clear();
+            acp::clear_discovery_cache();
         }
         "codex" => CODEX_MODELS_CACHE.clear(),
         "claude_code" => CLAUDE_CODE_MODELS_CACHE.clear(),
@@ -404,49 +395,27 @@ fn acp_discoveries<'a>(
     &'a spark_common::agent_settings::AcpHarness,
     Option<AcpDiscovery>,
 )> {
-    // One check per directory however it is named, such as Home through a
-    // symlinked HOME, as sessions' acknowledged options are kept.
-    let work_area = spark_common::paths::canonicalize_clean(work_area)
-        .unwrap_or_else(|_| work_area.to_path_buf());
     if refresh {
         // Check again runs from Settings (Home), so drop other work areas'
         // cached results; each re-probes on its next listing.
-        ACP_DISCOVERY_CACHE.retain(|check| check.harness.0 == work_area);
+        acp::retain_discoveries_for_work_area(work_area);
     }
     agents
         .acp_harnesses
         .iter()
         .map(|(id, harness)| {
-            let generation = acp::launch_generation(harness, agents.environment_inheritance);
-            let run = {
-                let (id, harness, work_area) =
-                    (id.clone(), harness.clone(), work_area.to_path_buf());
-                let inheritance = agents.environment_inheritance;
-                // Its launch reports a program it cannot find as not installed.
-                move || acp::discover(&id, &harness, inheritance, &work_area)
-            };
             let finished = {
                 let (finished, provider) = (finished.clone(), format!("acp:{id}"));
                 move || finished(&provider)
             };
-            let discovery = ACP_DISCOVERY_CACHE
-                .result(
-                    (work_area.to_path_buf(), id.clone()),
-                    (generation.clone(), env!("CARGO_PKG_VERSION")),
-                    refresh,
-                    run,
-                    finished,
-                )
-                .map(|mut discovery| {
-                    // A session's acknowledged state supersedes the probe's.
-                    if let Some(options) = acp::acknowledged_options(&work_area, id, &generation)
-                        .filter(|_| discovery.setup_status == "ready")
-                    {
-                        discovery.config_options = options;
-                        discovery.modes = None;
-                    }
-                    discovery
-                });
+            let discovery = acp::discover_cached_or_start(
+                id,
+                harness,
+                agents.environment_inheritance,
+                work_area,
+                refresh,
+                finished,
+            );
             (id, harness, discovery)
         })
         .collect()

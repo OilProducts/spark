@@ -550,6 +550,7 @@ fn missing_project_profile_lookup_keeps_native_fallback_without_registration() {
                 super::review_artifact_contracts::simple_flow(),
             )),
             working_directory: settings.project_root.to_string_lossy().into_owned(),
+            model: Some("gpt-5.4".to_string()),
             wait: Some(true),
             ..attractor_api::PipelineStartRequest::default()
         },

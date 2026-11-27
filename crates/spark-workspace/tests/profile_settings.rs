@@ -82,7 +82,7 @@ fn llm_crud_is_revision_checked_preserves_extensions_and_blocks_referenced_delet
         &settings,
         "models",
         &models_rev,
-        json!({"provider":"codex"}),
+        json!({"provider":"codex", "model":"gpt-5.4"}),
     )
     .unwrap();
     let source = std::fs::read_to_string(&path).unwrap();
@@ -437,7 +437,13 @@ fn reference_creation_after_deletion_is_rejected() {
 fn connection_updates_preserve_other_sections_and_report_running_values() {
     let (_temp, mut settings) = fixture();
     settings.connections.server_port = Some(8000);
-    save(&settings, "models", "absent", json!({"provider":"codex"})).unwrap();
+    save(
+        &settings,
+        "models",
+        "absent",
+        json!({"provider":"codex", "model":"gpt-5.4"}),
+    )
+    .unwrap();
     let view = workspace_settings(&settings).unwrap();
     let revision = view["connections"]["revision"].as_str().unwrap();
     let saved = save(
@@ -540,7 +546,7 @@ fn invalid_model_reference_is_scoped_and_repairable_without_blocking_connections
         &settings,
         "models",
         saved["models"]["revision"].as_str().unwrap(),
-        json!({"provider":"codex"}),
+        json!({"provider":"codex", "model":"gpt-5.4"}),
     )
     .unwrap();
     assert_eq!(repaired["models"]["validation_errors"], json!([]));
@@ -582,7 +588,7 @@ fn invalid_section_shape_preserves_stored_value_and_can_be_replaced_independentl
     std::fs::create_dir_all(&settings.config_dir).unwrap();
     std::fs::write(
         &path,
-        "[runtime]\nproject_roots=42\n[models]\nprovider='codex'\n",
+        "[runtime]\nproject_roots=42\n[models]\nprovider='codex'\nmodel='gpt-5.4'\n",
     )
     .unwrap();
     let view = workspace_settings(&settings).unwrap();
