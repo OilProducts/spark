@@ -578,3 +578,37 @@ fn settings(root: &Path) -> SparkSettings {
 fn write_legacy_conversation_files(data_dir: &Path, snapshot: &serde_json::Value) {
     crate::write_conversation_snapshot(data_dir, snapshot);
 }
+
+#[test]
+fn workspace_launch_refuses_missing_required_flow_input_with_key_type_and_description() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_path = temp.path().join("project");
+    fs::create_dir_all(&project_path).expect("project dir");
+    let mut flow = simple_flow();
+    flow["inputs"] = json!([
+        {
+            "key": "context.request.objective",
+            "label": "Objective",
+            "type": "string",
+            "description": "Describe the change.",
+            "required": true
+        }
+    ]);
+    crate::install_named_flow(&settings, "ops/requires-input", flow);
+    let service = crate::conversations(settings);
+
+    let err = service
+        .launch_workspace_run(RunLaunchRequest {
+            flow_name: "ops/requires-input".to_string(),
+            summary: "Launch without required input.".to_string(),
+            project_path: Some(project_path.to_string_lossy().into_owned()),
+            ..RunLaunchRequest::default()
+        })
+        .expect_err("missing required input must be refused")
+        .to_string();
+    assert!(err.contains("context.request.objective"), "{err}");
+    assert!(err.contains("string"), "{err}");
+    assert!(err.contains("Describe the change."), "{err}");
+    assert!(err.contains("--input <key>=<value>"), "{err}");
+}

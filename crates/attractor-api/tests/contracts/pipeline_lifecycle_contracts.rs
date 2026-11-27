@@ -1529,3 +1529,125 @@ fn acp_effort_ids_reach_flow_nodes_exactly() {
         );
     }
 }
+
+#[test]
+fn start_pipeline_validates_required_flow_inputs_and_respects_defaults() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_path = temp.path().join("project");
+    fs::create_dir_all(&project_path).expect("project dir");
+    let service = AttractorApiService::new(settings.clone());
+
+    let mut flow = simple_flow();
+    flow["inputs"] = json!([
+        {
+            "key": "context.request.objective",
+            "label": "Objective",
+            "type": "string",
+            "description": "What change to implement.",
+            "required": true
+        },
+        {
+            "key": "context.request.target_score",
+            "label": "Target Score",
+            "type": "number",
+            "description": "Minimum passing score.",
+            "required": true
+        },
+        {
+            "key": "context.request.mode",
+            "label": "Mode",
+            "type": "string",
+            "description": "Execution mode with default.",
+            "required": true,
+            "default": "standard"
+        },
+        {
+            "key": "context.request.notes",
+            "label": "Notes",
+            "type": "string",
+            "description": "Optional notes.",
+            "required": false
+        }
+    ]);
+    let flow_name = crate::install_flow(&settings, flow);
+
+    // Missing all required inputs without defaults -> validation_error naming key, type, description, and hint.
+    let missing = service.start_pipeline(PipelineStartRequest {
+        wait: Some(true),
+        run_id: Some("run-missing-inputs".to_string()),
+        flow_name: Some(flow_name.clone()),
+        working_directory: project_path.to_string_lossy().to_string(),
+        ..PipelineStartRequest::default()
+    });
+    assert_eq!(missing.body["status"], json!("validation_error"));
+    let error = missing.body["error"].as_str().expect("error string");
+    assert!(error.contains("context.request.objective"), "{error}");
+    assert!(error.contains("string"), "{error}");
+    assert!(error.contains("What change to implement."), "{error}");
+    assert!(error.contains("context.request.target_score"), "{error}");
+    assert!(error.contains("number"), "{error}");
+    assert!(error.contains("Minimum passing score."), "{error}");
+    assert!(!error.contains("context.request.mode"), "{error}");
+    assert!(!error.contains("context.request.notes"), "{error}");
+    assert!(error.contains("--input <key>=<value>"), "{error}");
+    assert!(error.contains("--context"), "{error}");
+    assert!(
+        RunStore::for_settings(&settings)
+            .read_run_bundle("run-missing-inputs")
+            .unwrap()
+            .is_none(),
+        "rejected launch must not create a run record"
+    );
+
+    // Blank string and null values are rejected as missing.
+    let blank_and_null = service.start_pipeline(PipelineStartRequest {
+        wait: Some(true),
+        run_id: Some("run-blank-inputs".to_string()),
+        flow_name: Some(flow_name.clone()),
+        working_directory: project_path.to_string_lossy().to_string(),
+        launch_context: Some(
+            [
+                ("context.request.objective".to_string(), json!("   ")),
+                ("context.request.target_score".to_string(), json!(null)),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+        ..PipelineStartRequest::default()
+    });
+    assert_eq!(blank_and_null.body["status"], json!("validation_error"));
+    let error = blank_and_null.body["error"].as_str().expect("error string");
+    assert!(error.contains("context.request.objective"), "{error}");
+    assert!(error.contains("context.request.target_score"), "{error}");
+
+    // Supplying all required inputs without defaults (including 0) succeeds,
+    // without needing to pass the defaulted or optional inputs.
+    let started = service.start_pipeline(PipelineStartRequest {
+        wait: Some(true),
+        run_id: Some("run-valid-inputs".to_string()),
+        flow_name: Some(flow_name),
+        working_directory: project_path.to_string_lossy().to_string(),
+        model: Some("test-model".to_string()),
+        launch_context: Some(
+            [
+                (
+                    "context.request.objective".to_string(),
+                    json!("Ship the change"),
+                ),
+                ("context.request.target_score".to_string(), json!(0)),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+        ..PipelineStartRequest::default()
+    });
+    assert_eq!(started.status_code, 200, "{}", started.body);
+    assert_eq!(started.body["status"], json!("started"), "{}", started.body);
+    assert_eq!(
+        started.body["pipeline_id"],
+        json!("run-valid-inputs"),
+        "{}",
+        started.body
+    );
+}

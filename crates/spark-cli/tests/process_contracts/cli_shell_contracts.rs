@@ -2850,3 +2850,405 @@ fn run_inspection_subcommands_and_optional_question_answer_contracts() {
         "/attractor/pipelines/root-run/questions/q-1/answer"
     );
 }
+
+#[test]
+fn mission_create_ergonomic_flags_stdin_and_start_behavior() {
+    let env = BTreeMap::from([
+        (
+            "SPARK_API_BASE_URL".to_string(),
+            "http://127.0.0.1:8010".to_string(),
+        ),
+        (
+            spark_common::project::PROJECT_PATH_ENV.to_string(),
+            "/repo/project".to_string(),
+        ),
+    ]);
+
+    // Direct flags construct the same {"fields": {...}, "actor": "assistant"} body.
+    let plan = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "mission",
+            "create",
+            "--title",
+            "Ship v2",
+            "--description",
+            "Prepare the release",
+            "--playbook",
+            "ops/release",
+        ],
+        &env,
+        "",
+    )
+    .expect("mission create flags plan");
+    assert_eq!(plan.method, HttpMethod::Post);
+    assert_eq!(
+        plan.path,
+        "/workspace/api/missions?project_path=%2Frepo%2Fproject"
+    );
+    assert_eq!(
+        plan.body.expect("body"),
+        serde_json::json!({
+            "fields": {
+                "title": "Ship v2",
+                "description": "Prepare the release",
+                "playbook": "ops/release",
+            },
+            "actor": "assistant",
+        })
+    );
+
+    // `--description -` reads description from stdin via RuntimeStdin.
+    let stdin_plan = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "mission",
+            "create",
+            "--title",
+            "Ship v2",
+            "--description",
+            "-",
+        ],
+        &env,
+        "Line 1\nLine 2\n",
+    )
+    .expect("mission create stdin description");
+    assert_eq!(
+        stdin_plan.body.expect("body"),
+        serde_json::json!({
+            "fields": {
+                "title": "Ship v2",
+                "description": "Line 1\nLine 2",
+            },
+            "actor": "assistant",
+        })
+    );
+
+    // Requires either `--json` or `--title`, and direct flags conflict with `--json`.
+    for bad_args in [
+        vec!["spark", "mission", "create"],
+        vec!["spark", "mission", "create", "--description", "Only desc"],
+        vec![
+            "spark",
+            "mission",
+            "create",
+            "--json",
+            r#"{"fields":{"title":"A"}}"#,
+            "--title",
+            "B",
+        ],
+        vec![
+            "spark",
+            "mission",
+            "create",
+            "--json",
+            r#"{"fields":{"title":"A"}}"#,
+            "--description",
+            "Desc",
+        ],
+        vec![
+            "spark",
+            "mission",
+            "create",
+            "--json",
+            r#"{"fields":{"title":"A"}}"#,
+            "--playbook",
+            "release",
+        ],
+    ] {
+        let output = run_with_args_and_env(bad_args.clone(), &env);
+        assert_eq!(output.exit_code, 2, "{bad_args:?}: {output:?}");
+    }
+
+    // `--start` with `--title`: creates then starts using returned id and project_path.
+    let (base, requests) = serve_sequence(vec![
+        HttpResponse::json(
+            200,
+            r#"{"id":"mission-42","project_path":"/repo/my project","status":"draft"}"#,
+        ),
+        HttpResponse::json(
+            200,
+            r#"{"id":"mission-42","project_path":"/repo/my project","status":"running"}"#,
+        ),
+    ]);
+    let started = run_with_args_and_env(
+        [
+            "spark",
+            "mission",
+            "create",
+            "--title",
+            "Ship v2",
+            "--start",
+            "--base-url",
+            &base,
+        ],
+        &env,
+    );
+    assert_eq!(started.exit_code, 0, "{}", started.stderr);
+    assert_eq!(
+        serde_json::from_str::<Value>(&started.stdout).expect("started json")["status"],
+        "running"
+    );
+    let create_req = requests
+        .recv_timeout(Duration::from_secs(2))
+        .expect("create");
+    assert_eq!(create_req.method, "POST");
+    assert_eq!(
+        create_req.path,
+        "/workspace/api/missions?project_path=%2Frepo%2Fproject"
+    );
+    let start_req = requests
+        .recv_timeout(Duration::from_secs(2))
+        .expect("start");
+    assert_eq!(start_req.method, "POST");
+    assert_eq!(
+        start_req.path,
+        "/workspace/api/missions/mission-42/start?project_path=%2Frepo%2Fmy%20project"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&start_req.body).expect("start body"),
+        serde_json::json!({})
+    );
+
+    // `--start` also works with `--json`.
+    let (base, requests) = serve_sequence(vec![
+        HttpResponse::json(
+            200,
+            r#"{"id":"mission-99","project_path":"/repo/project","status":"draft"}"#,
+        ),
+        HttpResponse::json(
+            200,
+            r#"{"id":"mission-99","project_path":"/repo/project","status":"running"}"#,
+        ),
+    ]);
+    let started_json = run_with_args_and_env(
+        [
+            "spark",
+            "mission",
+            "create",
+            "--json",
+            r#"{"fields":{"title":"Via JSON"}}"#,
+            "--start",
+            "--base-url",
+            &base,
+        ],
+        &env,
+    );
+    assert_eq!(started_json.exit_code, 0, "{}", started_json.stderr);
+    assert_eq!(
+        serde_json::from_str::<Value>(&started_json.stdout).expect("started json")["id"],
+        "mission-99"
+    );
+    let _ = requests
+        .recv_timeout(Duration::from_secs(2))
+        .expect("create");
+    let start_req = requests
+        .recv_timeout(Duration::from_secs(2))
+        .expect("start");
+    assert_eq!(
+        start_req.path,
+        "/workspace/api/missions/mission-99/start?project_path=%2Frepo%2Fproject"
+    );
+
+    // Partial failure: create succeeds, start fails -> error names created mission ID.
+    let (base, _) = serve_sequence(vec![
+        HttpResponse::json(
+            200,
+            r#"{"id":"mission-partial-7","project_path":"/repo/project","status":"draft"}"#,
+        ),
+        HttpResponse::json(409, r#"{"detail":"Mission cannot start right now"}"#),
+    ]);
+    let partial = run_with_args_and_env(
+        [
+            "spark",
+            "mission",
+            "create",
+            "--title",
+            "Ship v2",
+            "--start",
+            "--base-url",
+            &base,
+        ],
+        &env,
+    );
+    assert_eq!(partial.exit_code, 1, "{partial:?}");
+    let err = stderr_json(&partial);
+    assert_eq!(err["status_code"], 409);
+    let message = err["error"].as_str().expect("error text");
+    assert!(message.contains("mission-partial-7"), "{message}");
+    assert!(
+        message.contains("Mission cannot start right now"),
+        "{message}"
+    );
+    assert!(
+        message.contains("spark mission start mission-partial-7"),
+        "{message}"
+    );
+}
+
+#[test]
+fn run_start_and_delegation_start_input_parsing_merging_stdin_and_collisions() {
+    let env = BTreeMap::from([(
+        "SPARK_API_BASE_URL".to_string(),
+        "http://127.0.0.1:8010".to_string(),
+    )]);
+
+    // Repeatable `--input`, splitting on first `=`, merged with `--context`, plus stdin `-`.
+    let plan = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "run",
+            "start",
+            "--project",
+            "/tmp/project",
+            "--flow",
+            "software-development/focused-change",
+            "--summary",
+            "Fix bug",
+            "--context",
+            r#"{"context.request.constraints":["No breaking changes"]}"#,
+            "--input",
+            "context.request.objective=-",
+            "--input",
+            "context.request.validation_command=FOO=1 cargo test",
+        ],
+        &env,
+        "Fix login timeout\n",
+    )
+    .expect("run start with --input");
+    assert_eq!(
+        plan.body.expect("body")["launch_context"],
+        serde_json::json!({
+            "context.request.constraints": ["No breaking changes"],
+            "context.request.objective": "Fix login timeout",
+            "context.request.validation_command": "FOO=1 cargo test",
+        })
+    );
+
+    // Delegation `--kind flow` supports `--input` and merges with `--context`.
+    let delegation_plan = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "delegation",
+            "start",
+            "--environment",
+            "env-1",
+            "--target-project",
+            "/remote/repo",
+            "--kind",
+            "flow",
+            "--request-key",
+            "req-1",
+            "--flow",
+            "software-development/focused-change",
+            "--summary",
+            "Remote fix",
+            "--context",
+            r#"{"context.request.validation_command":"cargo test"}"#,
+            "--input",
+            "context.request.objective=-",
+        ],
+        &env,
+        "Fix remote bug\n",
+    )
+    .expect("delegation flow with --input");
+    assert_eq!(
+        delegation_plan.body.expect("body")["launch_context"],
+        serde_json::json!({
+            "context.request.objective": "Fix remote bug",
+            "context.request.validation_command": "cargo test",
+        })
+    );
+
+    // Delegation `--input` conflicts with `--message`.
+    let delegation_conflict = run_with_args_and_env(
+        [
+            "spark",
+            "delegation",
+            "start",
+            "--environment",
+            "env-1",
+            "--target-project",
+            "/remote/repo",
+            "--kind",
+            "conversation",
+            "--request-key",
+            "req-2",
+            "--message",
+            "Hello",
+            "--input",
+            "context.request.objective=Hi",
+        ],
+        &env,
+    );
+    assert_eq!(delegation_conflict.exit_code, 2, "{delegation_conflict:?}");
+
+    // Usage errors: missing `=`, blank key, duplicate in `--input`, collision with `--context`,
+    // and multiple stdin readers.
+    for (extra, stdin_text, expected_needle) in [
+        (
+            vec!["--input", "context.request.objective"],
+            "",
+            "expected KEY=VALUE",
+        ),
+        (
+            vec!["--input", "  =value"],
+            "",
+            "key before '=' must not be empty",
+        ),
+        (
+            vec!["--input", "context.a=1", "--input", "context.a=2"],
+            "",
+            "Duplicate launch input key 'context.a'",
+        ),
+        (
+            vec![
+                "--context",
+                r#"{"context.a":"1"}"#,
+                "--input",
+                "context.a=2",
+            ],
+            "",
+            "Duplicate launch input key 'context.a'",
+        ),
+        (
+            vec!["--goal", "-", "--input", "context.a=-"],
+            "hello",
+            "both read stdin (-)",
+        ),
+        (
+            vec!["--context", "-", "--input", "context.a=-"],
+            "{}",
+            "both read stdin (-)",
+        ),
+        (
+            vec!["--input", "context.a=-", "--input", "context.b=-"],
+            "hello",
+            "both read stdin (-)",
+        ),
+    ] {
+        let args = [
+            "spark",
+            "run",
+            "start",
+            "--project",
+            "/tmp/project",
+            "--flow",
+            "test",
+            "--summary",
+            "Launch",
+        ]
+        .into_iter()
+        .chain(extra);
+        let output = run_with_args_env_and_stdin(args, &env, stdin_text);
+        assert_eq!(output.exit_code, 2, "{expected_needle}: {output:?}");
+        let message = stderr_json(&output)["error"]
+            .as_str()
+            .expect("error message")
+            .to_string();
+        assert!(
+            message.contains(expected_needle),
+            "expected {expected_needle:?} in {message:?}"
+        );
+    }
+}

@@ -157,6 +157,88 @@ fn domains_list_their_commands_and_help_exits_zero() {
             &["settings", "get", "--help"][..],
             &["--conversation", "--conversation-id", "--client"][..],
         ),
+        (
+            &["mission", "create", "--help"][..],
+            &[
+                "--title",
+                "--description",
+                "--playbook",
+                "--start",
+                "Examples:",
+                "\"fields\"",
+                "\"concurrent_runs\"",
+                "\"total_runs\"",
+            ][..],
+        ),
+        (
+            &["mission", "update", "--help"][..],
+            &["Examples:", "\"revision\"", "\"fields\"", "\"note\""][..],
+        ),
+        (
+            &["trigger", "create", "--help"][..],
+            &[
+                "Examples:",
+                "\"source_type\"",
+                "\"interval_seconds\"",
+                "\"action\"",
+                "\"flow_name\"",
+                "\"static_context\"",
+                "\"mission_id\"",
+            ][..],
+        ),
+        (
+            &["trigger", "update", "--help"][..],
+            &[
+                "Examples:",
+                "\"expected_revision\"",
+                "\"enabled\"",
+                "\"interval_seconds\"",
+            ][..],
+        ),
+        (
+            &["settings", "validate", "--help"][..],
+            &[
+                "Examples:",
+                "\"expected_revision\"",
+                "\"section\"",
+                "\"value\"",
+                "\"model_settings\"",
+                "\"reasoning_effort\"",
+            ][..],
+        ),
+        (
+            &["settings", "set", "--help"][..],
+            &[
+                "Examples:",
+                "\"expected_revision\"",
+                "\"section\"",
+                "\"value\"",
+                "\"model_settings\"",
+                "\"reasoning_effort\"",
+            ][..],
+        ),
+        (
+            &["run", "start", "--help"][..],
+            &[
+                "Examples:",
+                "--input",
+                "--context",
+                "--node-overrides",
+                "\"llm_provider\"",
+                "\"llm_model\"",
+                "\"reasoning_effort\"",
+            ][..],
+        ),
+        (
+            &["delegation", "answer", "--help"][..],
+            &[
+                "Examples:",
+                "--answers",
+                "--form",
+                "\"action\":\"accept\"",
+                "\"content\"",
+            ][..],
+        ),
     ] {
         let text = help(args);
         for needle in expected {
@@ -166,4 +248,68 @@ fn domains_list_their_commands_and_help_exits_zero() {
             );
         }
     }
+}
+
+#[test]
+fn help_examples_build_valid_request_plans() {
+    let env = std::collections::BTreeMap::from([
+        (
+            "SPARK_API_BASE_URL".to_string(),
+            "http://127.0.0.1:8010".to_string(),
+        ),
+        (
+            spark_common::project::PROJECT_PATH_ENV.to_string(),
+            "/tmp/project".to_string(),
+        ),
+    ]);
+    let commands: &[&[&str]] = &[
+        &["mission", "create", "--help"],
+        &["mission", "update", "--help"],
+        &["trigger", "create", "--help"],
+        &["trigger", "update", "--help"],
+        &["settings", "validate", "--help"],
+        &["settings", "set", "--help"],
+        &["run", "start", "--help"],
+        &["delegation", "answer", "--help"],
+    ];
+    let mut checked = 0usize;
+    for args in commands {
+        let text = help(args);
+        for line in text
+            .lines()
+            .skip_while(|line| *line != "Examples:")
+            .skip(1)
+            .take_while(|line| !line.trim().is_empty())
+        {
+            let tokens = split_shell_words(line.trim());
+            assert_eq!(tokens.first().map(String::as_str), Some("spark"), "{line}");
+            spark_cli::request_plan_with_args_env_and_stdin(&tokens, &env, "")
+                .unwrap_or_else(|err| panic!("help example failed to plan `{line}`: {err:?}"));
+            checked += 1;
+        }
+    }
+    assert!(
+        checked >= 13,
+        "expected at least 13 examples, got {checked}"
+    );
+}
+
+fn split_shell_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current: Option<String> = None;
+    let mut quote = None;
+    for ch in text.chars() {
+        match (quote, ch) {
+            (Some(open), ch) if ch == open => quote = None,
+            (Some(_), ch) => current.get_or_insert_with(String::new).push(ch),
+            (None, '\'' | '"') => {
+                quote = Some(ch);
+                current.get_or_insert_with(String::new);
+            }
+            (None, ch) if ch.is_whitespace() => words.extend(current.take()),
+            (None, ch) => current.get_or_insert_with(String::new).push(ch),
+        }
+    }
+    words.extend(current);
+    words
 }
