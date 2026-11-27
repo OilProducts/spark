@@ -1630,3 +1630,529 @@ fn mission_create_takes_a_project_or_a_conversation_not_both() {
         "{message}"
     );
 }
+
+#[test]
+fn ambient_project_path_defaults_on_local_commands_and_skips_remote_or_all_projects() {
+    let env = BTreeMap::from([
+        (
+            "SPARK_API_BASE_URL".to_string(),
+            "http://127.0.0.1:8010".to_string(),
+        ),
+        (
+            spark_common::project::PROJECT_PATH_ENV.to_string(),
+            "/repo/ambient".to_string(),
+        ),
+        (
+            spark_common::project::MISSION_ID_ENV.to_string(),
+            "mission-ambient".to_string(),
+        ),
+    ]);
+    let plan = |args: &[&str]| {
+        request_plan_with_args_env_and_stdin(args.iter().copied(), &env, "{}").expect("plan")
+    };
+    let encoded = "%2Frepo%2Fambient";
+
+    // Local project-scoped commands inherit SPARK_PROJECT_PATH.
+    assert_eq!(
+        plan(&["spark", "flow", "list"]).path,
+        format!("/workspace/api/flows?project_path={encoded}")
+    );
+    assert_eq!(
+        plan(&["spark", "flow", "get", "team/work"]).path,
+        format!("/workspace/api/flows/team%2Fwork/files?project_path={encoded}")
+    );
+    assert_eq!(
+        plan(&["spark", "flow", "validate", "team/work"]).path,
+        format!("/workspace/api/flows/team%2Fwork/validate?project_path={encoded}")
+    );
+    assert_eq!(
+        plan(&["spark", "run", "list"]).path,
+        format!("/attractor/runs?project_path={encoded}")
+    );
+    assert_eq!(
+        plan(&["spark", "mission", "list"]).path,
+        format!("/workspace/api/missions?project_path={encoded}")
+    );
+    assert_eq!(
+        plan(&["spark", "mission", "get"]).path,
+        format!("/workspace/api/missions/mission-ambient?project_path={encoded}")
+    );
+    assert_eq!(
+        plan(&["spark", "mission", "update", "--json", "{}"]).path,
+        format!("/workspace/api/missions/mission-ambient?project_path={encoded}")
+    );
+    assert_eq!(
+        plan(&["spark", "mission", "start"]).path,
+        format!("/workspace/api/missions/mission-ambient/start?project_path={encoded}")
+    );
+    assert_eq!(
+        plan(&["spark", "mission", "wait", "--reason", "Waiting"]).path,
+        format!("/workspace/api/missions/mission-ambient/wait?project_path={encoded}")
+    );
+    assert_eq!(
+        plan(&["spark", "mission", "close", "--status", "done", "--reason", "Shipped"]).path,
+        format!("/workspace/api/missions/mission-ambient/close?project_path={encoded}")
+    );
+    // Explicit MISSION_ID overrides SPARK_MISSION_ID.
+    assert_eq!(
+        plan(&["spark", "mission", "get", "mission-explicit"]).path,
+        format!("/workspace/api/missions/mission-explicit?project_path={encoded}")
+    );
+    assert_eq!(
+        plan(&["spark", "role", "list"]).path,
+        format!("/workspace/api/roles?project_path={encoded}")
+    );
+    assert_eq!(
+        plan(&["spark", "role", "start", "reviewer"]).path,
+        format!("/workspace/api/roles/reviewer/start?project_path={encoded}")
+    );
+    assert_eq!(
+        plan(&["spark", "role", "stop", "reviewer"]).path,
+        format!("/workspace/api/roles/reviewer/stop?project_path={encoded}")
+    );
+    assert_eq!(
+        plan(&["spark", "playbook", "list"]).path,
+        format!("/workspace/api/playbooks?project_path={encoded}")
+    );
+    assert_eq!(
+        plan(&["spark", "playbook", "get", "triage"]).path,
+        format!("/workspace/api/playbooks/triage?project_path={encoded}")
+    );
+    assert_eq!(
+        plan(&["spark", "trigger", "list"]).path,
+        format!("/workspace/api/triggers?project_path={encoded}")
+    );
+    assert_eq!(
+        plan(&["spark", "trigger", "get", "trg-1"]).path,
+        format!("/workspace/api/triggers/trg-1?project_path={encoded}")
+    );
+    let created_trigger = plan(&["spark", "trigger", "create", "--json", "{}"]);
+    assert_eq!(created_trigger.path, "/workspace/api/triggers");
+    assert_eq!(
+        created_trigger.body.unwrap()["project_path"],
+        "/repo/ambient"
+    );
+    assert_eq!(
+        plan(&["spark", "trigger", "update", "trg-1", "--json", "{}"]).path,
+        format!("/workspace/api/triggers/trg-1?project_path={encoded}")
+    );
+    assert_eq!(
+        plan(&[
+            "spark",
+            "trigger",
+            "delete",
+            "trg-1",
+            "--expected-revision",
+            "3"
+        ])
+        .path,
+        format!("/workspace/api/triggers/trg-1?project_path={encoded}&expected_revision=3")
+    );
+    assert_eq!(
+        plan(&["spark", "settings", "get"]).path,
+        format!("/workspace/api/settings?project_path={encoded}")
+    );
+
+    // Remote linked environments must not inherit local SPARK_PROJECT_PATH.
+    assert_eq!(
+        plan(&["spark", "flow", "list", "--environment", "env-1"]).path,
+        "/workspace/api/environments/links/env-1/flows"
+    );
+    assert_eq!(
+        plan(&[
+            "spark",
+            "flow",
+            "get",
+            "team/work",
+            "--environment",
+            "env-1"
+        ])
+        .path,
+        "/workspace/api/environments/links/env-1/flows/team%2Fwork/files"
+    );
+    assert_eq!(
+        plan(&[
+            "spark",
+            "flow",
+            "list",
+            "--environment",
+            "env-1",
+            "--project",
+            "/remote/repo"
+        ])
+        .path,
+        "/workspace/api/environments/links/env-1/flows?project_path=%2Fremote%2Frepo"
+    );
+
+    // --all-projects opts out of SPARK_PROJECT_PATH and conflicts with --project.
+    assert_eq!(
+        plan(&["spark", "run", "list", "--all-projects"]).path,
+        "/attractor/runs"
+    );
+    assert_eq!(
+        plan(&["spark", "trigger", "list", "--all-projects"]).path,
+        "/workspace/api/triggers"
+    );
+    assert_eq!(
+        plan(&["spark", "mission", "list", "--all-projects"]).path,
+        "/workspace/api/missions"
+    );
+    for command in [
+        &["spark", "run", "list", "--all-projects", "--project", "/p"][..],
+        &[
+            "spark",
+            "trigger",
+            "list",
+            "--all-projects",
+            "--project",
+            "/p",
+        ][..],
+        &[
+            "spark",
+            "mission",
+            "list",
+            "--all-projects",
+            "--project",
+            "/p",
+        ][..],
+    ] {
+        let err = request_plan_with_args_env_and_stdin(command.iter().copied(), &env, "")
+            .expect_err("all-projects conflicts with project");
+        assert_eq!(err.exit_code, 2, "{command:?}: {err:?}");
+    }
+
+    // Missing MISSION_ID or --project without ambient env produces a clear usage error naming both.
+    let empty_env = BTreeMap::from([(
+        "SPARK_API_BASE_URL".to_string(),
+        "http://127.0.0.1:8010".to_string(),
+    )]);
+    let missing_mission_id = request_plan_with_args_env_and_stdin(
+        ["spark", "mission", "get", "--project", "/p"],
+        &empty_env,
+        "",
+    )
+    .expect_err("mission get without id");
+    assert_eq!(missing_mission_id.exit_code, 2);
+    let msg = stderr_json(&missing_mission_id)["error"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        msg.contains("<MISSION_ID>") && msg.contains("SPARK_MISSION_ID"),
+        "{msg}"
+    );
+
+    for args in [
+        &["spark", "mission", "get", "m-1"][..],
+        &["spark", "role", "list"][..],
+        &["spark", "trigger", "get", "t-1"][..],
+    ] {
+        let missing_project =
+            request_plan_with_args_env_and_stdin(args.iter().copied(), &empty_env, "")
+                .expect_err("missing project");
+        assert_eq!(missing_project.exit_code, 2, "{args:?}");
+        let msg = stderr_json(&missing_project)["error"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            msg.contains("--project <PATH>") && msg.contains("SPARK_PROJECT_PATH"),
+            "{args:?}: {msg}"
+        );
+    }
+    // Unscoped mission list without env or flags lists across all projects.
+    assert_eq!(
+        request_plan_with_args_env_and_stdin(["spark", "mission", "list"], &empty_env, "")
+            .expect("unscoped mission list")
+            .path,
+        "/workspace/api/missions"
+    );
+}
+
+#[test]
+fn run_start_continue_mission_create_and_delegation_start_handle_simultaneous_session_env() {
+    let both_env = BTreeMap::from([
+        (
+            "SPARK_API_BASE_URL".to_string(),
+            "http://127.0.0.1:8010".to_string(),
+        ),
+        (
+            spark_common::project::CONVERSATION_HANDLE_ENV.to_string(),
+            "amber-owl".to_string(),
+        ),
+        (
+            spark_common::project::PROJECT_PATH_ENV.to_string(),
+            "/repo/ambient".to_string(),
+        ),
+        (
+            spark_common::project::RUN_ID_ENV.to_string(),
+            "run-ambient".to_string(),
+        ),
+    ]);
+    let flow_only_env = BTreeMap::from([
+        (
+            "SPARK_API_BASE_URL".to_string(),
+            "http://127.0.0.1:8010".to_string(),
+        ),
+        (
+            spark_common::project::PROJECT_PATH_ENV.to_string(),
+            "/repo/ambient".to_string(),
+        ),
+        (
+            spark_common::project::RUN_ID_ENV.to_string(),
+            "run-ambient".to_string(),
+        ),
+    ]);
+
+    // run start with both SPARK_CONVERSATION_HANDLE and SPARK_PROJECT_PATH defaults to conversation.
+    let owned = request_plan_with_args_env_and_stdin(
+        ["spark", "run", "start", "--flow", "f", "--summary", "s"],
+        &both_env,
+        "",
+    )
+    .expect("owned run start");
+    assert_eq!(
+        owned.path,
+        "/workspace/api/conversations/by-handle/amber-owl/flow-run-requests"
+    );
+    assert!(owned.body.unwrap().get("project_path").is_none());
+
+    // --detached starts an unowned run using SPARK_PROJECT_PATH (or explicit --project).
+    let detached = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "run",
+            "start",
+            "--detached",
+            "--flow",
+            "f",
+            "--summary",
+            "s",
+        ],
+        &both_env,
+        "",
+    )
+    .expect("detached run start");
+    assert_eq!(detached.path, "/workspace/api/runs/launch");
+    assert_eq!(detached.body.unwrap()["project_path"], "/repo/ambient");
+
+    let detached_explicit = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "run",
+            "start",
+            "--detached",
+            "--project",
+            "/repo/other",
+            "--flow",
+            "f",
+            "--summary",
+            "s",
+        ],
+        &both_env,
+        "",
+    )
+    .expect("detached explicit project");
+    assert_eq!(detached_explicit.path, "/workspace/api/runs/launch");
+    assert_eq!(
+        detached_explicit.body.unwrap()["project_path"],
+        "/repo/other"
+    );
+
+    // Explicit --project without --conversation stays detached.
+    let explicit_project = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "run",
+            "start",
+            "--project",
+            "/repo/other",
+            "--flow",
+            "f",
+            "--summary",
+            "s",
+        ],
+        &both_env,
+        "",
+    )
+    .expect("explicit project run start");
+    assert_eq!(explicit_project.path, "/workspace/api/runs/launch");
+    assert_eq!(
+        explicit_project.body.unwrap()["project_path"],
+        "/repo/other"
+    );
+
+    // Only SPARK_PROJECT_PATH (flow agent without conversation) launches in that project.
+    let flow_node_start = request_plan_with_args_env_and_stdin(
+        ["spark", "run", "start", "--flow", "f", "--summary", "s"],
+        &flow_only_env,
+        "",
+    )
+    .expect("flow node run start");
+    assert_eq!(flow_node_start.path, "/workspace/api/runs/launch");
+    assert_eq!(
+        flow_node_start.body.unwrap()["project_path"],
+        "/repo/ambient"
+    );
+
+    // Conflicts: --detached + --conversation, and --conversation + --project.
+    for invalid in [
+        &[
+            "spark",
+            "run",
+            "start",
+            "--detached",
+            "--conversation",
+            "amber-owl",
+            "--flow",
+            "f",
+            "--summary",
+            "s",
+        ][..],
+        &[
+            "spark",
+            "run",
+            "start",
+            "--conversation",
+            "amber-owl",
+            "--project",
+            "/repo/other",
+            "--flow",
+            "f",
+            "--summary",
+            "s",
+        ][..],
+    ] {
+        let err = request_plan_with_args_env_and_stdin(invalid.iter().copied(), &both_env, "")
+            .expect_err("conflicting run start flags");
+        assert_eq!(err.exit_code, 2, "{invalid:?}");
+    }
+
+    // run continue defaults to SPARK_CONVERSATION_HANDLE without leaking SPARK_PROJECT_PATH.
+    let cont_owned = request_plan_with_args_env_and_stdin(
+        ["spark", "run", "continue", "run-1", "--from", "step"],
+        &both_env,
+        "",
+    )
+    .expect("continue owned");
+    let cont_owned_body = cont_owned.body.unwrap();
+    assert_eq!(cont_owned_body["conversation_handle"], "amber-owl");
+    assert!(cont_owned_body.get("project_path").is_none());
+
+    // run continue --detached omits both conversation_handle and project_path.
+    let cont_detached = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "run",
+            "continue",
+            "run-1",
+            "--from",
+            "step",
+            "--detached",
+        ],
+        &both_env,
+        "",
+    )
+    .expect("continue detached");
+    let cont_detached_body = cont_detached.body.unwrap();
+    assert!(cont_detached_body.get("conversation_handle").is_none());
+    assert!(cont_detached_body.get("project_path").is_none());
+
+    // run continue --project overrides project and detaches from SPARK_CONVERSATION_HANDLE.
+    let cont_project = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "run",
+            "continue",
+            "run-1",
+            "--from",
+            "step",
+            "--project",
+            "/repo/other",
+        ],
+        &both_env,
+        "",
+    )
+    .expect("continue explicit project");
+    let cont_project_body = cont_project.body.unwrap();
+    assert!(cont_project_body.get("conversation_handle").is_none());
+    assert_eq!(cont_project_body["project_path"], "/repo/other");
+
+    // run continue --detached conflicts with --conversation.
+    let cont_conflict = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "run",
+            "continue",
+            "run-1",
+            "--from",
+            "step",
+            "--detached",
+            "--conversation",
+            "amber-owl",
+        ],
+        &both_env,
+        "",
+    )
+    .expect_err("continue detached conflict");
+    assert_eq!(cont_conflict.exit_code, 2);
+
+    // mission create with both conversation and project env prefers conversation without leaking project_path.
+    let mission_from_conv = request_plan_with_args_env_and_stdin(
+        ["spark", "mission", "create", "--json", "{}"],
+        &both_env,
+        "",
+    )
+    .expect("mission create from conv");
+    assert_eq!(
+        mission_from_conv.path,
+        "/workspace/api/missions?conversation_handle=amber-owl"
+    );
+    let mission_from_proj = request_plan_with_args_env_and_stdin(
+        ["spark", "mission", "create", "--json", "{}"],
+        &flow_only_env,
+        "",
+    )
+    .expect("mission create from project env");
+    assert_eq!(
+        mission_from_proj.path,
+        "/workspace/api/missions?project_path=%2Frepo%2Fambient"
+    );
+
+    // delegation start defaults to SPARK_CONVERSATION_HANDLE first, then SPARK_RUN_ID.
+    let del_args = [
+        "spark",
+        "delegation",
+        "start",
+        "--environment",
+        "env-1",
+        "--target-project",
+        "/remote/p",
+        "--kind",
+        "conversation",
+        "--request-key",
+        "req-1",
+        "--message",
+        "Hi",
+    ];
+    let del_both =
+        request_plan_with_args_env_and_stdin(del_args, &both_env, "").expect("del both env");
+    let del_both_body = del_both.body.unwrap();
+    assert_eq!(del_both_body["conversation_handle"], "amber-owl");
+    assert!(del_both_body.get("run_id").is_none());
+
+    let del_run =
+        request_plan_with_args_env_and_stdin(del_args, &flow_only_env, "").expect("del run env");
+    let del_run_body = del_run.body.unwrap();
+    assert_eq!(del_run_body["run_id"], "run-ambient");
+    assert!(del_run_body.get("conversation_handle").is_none());
+
+    let mut del_explicit_run_args = del_args.to_vec();
+    del_explicit_run_args.extend(["--run", "run-explicit"]);
+    let del_explicit_run =
+        request_plan_with_args_env_and_stdin(del_explicit_run_args, &both_env, "")
+            .expect("del explicit run");
+    let del_explicit_run_body = del_explicit_run.body.unwrap();
+    assert_eq!(del_explicit_run_body["run_id"], "run-explicit");
+    assert!(del_explicit_run_body.get("conversation_handle").is_none());
+}

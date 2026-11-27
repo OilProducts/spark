@@ -585,6 +585,18 @@ fn acp_registrations_keep_literal_args_and_reject_reserved_or_unknown_bindings()
         spark_common::agent_settings::AcpPermissionPolicy::Allow
     );
 
+    assert_eq!(
+        spark_common::agent_settings::RESERVED_HARNESS_ENV,
+        [
+            "SPARK_HOME",
+            "SPARK_API_BASE_URL",
+            spark_common::project::PROJECT_PATH_ENV,
+            spark_common::project::PROJECT_WORK_DIR_ENV,
+            spark_common::project::CONVERSATION_HANDLE_ENV,
+            spark_common::project::MISSION_ID_ENV,
+            spark_common::project::RUN_ID_ENV,
+        ]
+    );
     for reserved in spark_common::agent_settings::RESERVED_HARNESS_ENV {
         assert!(acp_config(
             json!({"agent": {"name": "A", "executable": "a", "env": {reserved: "x"}}})

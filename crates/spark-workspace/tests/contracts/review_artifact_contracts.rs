@@ -1119,14 +1119,29 @@ fn turns_pin_the_assistant_frame_as_instructions_and_send_the_raw_message() {
         .expect("agent turn request");
 
     assert_eq!(request.prompt, "Kick off the implement-spec workflow.");
-    let frame = request.metadata[spark_agent_adapter::AGENT_INSTRUCTIONS_METADATA_KEY]
-        .as_str()
-        .expect("pinned frame");
     let storage = spark_common::project::project_storage_dir_for(
         &settings.data_dir,
         &project_path.to_string_lossy(),
     )
     .unwrap();
+    assert_eq!(
+        request.metadata[spark_agent_adapter::CONVERSATION_HANDLE_METADATA_KEY],
+        json!(prepared.conversation_handle)
+    );
+    assert_eq!(
+        request.metadata[spark_agent_adapter::PROJECT_PATH_METADATA_KEY],
+        json!(prepared.project_path)
+    );
+    assert_eq!(
+        request.metadata[spark_agent_adapter::PROJECT_WORK_DIR_METADATA_KEY],
+        json!(storage.join("work").to_string_lossy().to_string())
+    );
+    assert!(!request
+        .metadata
+        .contains_key(spark_agent_adapter::MISSION_ID_METADATA_KEY));
+    let frame = request.metadata[spark_agent_adapter::AGENT_INSTRUCTIONS_METADATA_KEY]
+        .as_str()
+        .expect("pinned frame");
     let runs = format!("{}/<run-id>/", storage.join("runs").display());
     let work = format!("private work area is {}", storage.join("work").display());
     for expected in [
@@ -1158,6 +1173,60 @@ fn turns_pin_the_assistant_frame_as_instructions_and_send_the_raw_message() {
         .find(|turn| turn["role"] == "user")
         .expect("user turn");
     assert_eq!(stored["content"], "Kick off the implement-spec workflow.");
+}
+
+#[test]
+fn mission_conversation_turns_attach_ambient_session_metadata_including_mission_id() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_path = temp.path().join("project");
+    fs::create_dir_all(&project_path).expect("project dir");
+    let project_text = project_path.to_string_lossy().into_owned();
+    let missions = crate::missions(settings.clone());
+    let mission = missions
+        .create(
+            &project_text,
+            serde_json::from_value(json!({
+                "fields": {"title": "Track ambient env", "description": "Check mission id"}
+            }))
+            .unwrap(),
+        )
+        .expect("create mission");
+    let service = crate::conversations(settings.clone());
+    let (prepared, _) = service
+        .start_turn(
+            &mission.id,
+            ConversationTurnRequest {
+                project_path: project_text.clone(),
+                message: "Proceed.".to_string(),
+                chat_mode: Some("chat".to_string()),
+                ..ConversationTurnRequest::default()
+            },
+        )
+        .expect("start mission turn");
+    let request = service
+        .prepare_agent_turn_request(&prepared)
+        .expect("prepare mission turn");
+    let expected_work =
+        spark_common::project::project_work_dir(&settings.data_dir, &prepared.project_path)
+            .expect("work dir");
+
+    assert_eq!(
+        request.metadata[spark_agent_adapter::CONVERSATION_HANDLE_METADATA_KEY],
+        json!(prepared.conversation_handle)
+    );
+    assert_eq!(
+        request.metadata[spark_agent_adapter::PROJECT_PATH_METADATA_KEY],
+        json!(prepared.project_path)
+    );
+    assert_eq!(
+        request.metadata[spark_agent_adapter::PROJECT_WORK_DIR_METADATA_KEY],
+        json!(expected_work.to_string_lossy().to_string())
+    );
+    assert_eq!(
+        request.metadata[spark_agent_adapter::MISSION_ID_METADATA_KEY],
+        json!(mission.id)
+    );
 }
 
 #[test]

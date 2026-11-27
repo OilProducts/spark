@@ -2528,11 +2528,21 @@ fn build_agent_session_for_source(
     let metadata_provider = normalize_optional(provider.as_deref());
     let metadata_model = normalize_optional(model.as_deref());
     let metadata_llm_profile = normalize_optional(llm_profile.as_deref());
+    let existing_project_path = metadata
+        .get(crate::agent::PROJECT_PATH_METADATA_KEY)
+        .and_then(Value::as_str)
+        .and_then(non_empty)
+        .map(str::to_string);
     metadata.extend(llm_metadata(
         source,
         [
             ("conversation_id", Some(conversation_id.as_str())),
-            ("project_path", Some(project_path.as_str())),
+            (
+                "project_path",
+                existing_project_path
+                    .as_deref()
+                    .or(Some(project_path.as_str())),
+            ),
             ("chat_mode", metadata_chat_mode.as_deref()),
             ("provider_selector", metadata_provider.as_deref()),
             ("model_selector", metadata_model.as_deref()),
