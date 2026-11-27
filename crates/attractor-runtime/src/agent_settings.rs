@@ -11,7 +11,9 @@ use attractor_core::{
 };
 use serde_json::Value;
 use spark_agent_adapter::provider_identity;
-use spark_common::agent_settings::HarnessIdentity;
+use spark_common::agent_settings::{
+    is_acp_harness_default_model, HarnessIdentity, ACP_HARNESS_DEFAULT_MODEL,
+};
 use spark_common::settings::ModelSettings;
 use unified_llm_adapter::{
     RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROFILE_KEY, RUNTIME_LAUNCH_PROVIDER_KEY,
@@ -264,9 +266,9 @@ fn resolve_launch_in(
             _ => Ok(settings),
         }
     };
-    let run = resolve(&below)?;
+    let mut run = resolve(&below)?;
     let none = ExecutionConfig::default();
-    let nodes = flow
+    let mut nodes = flow
         .nodes
         .iter()
         .filter(|(_, node)| node.kind == NodeKind::AgentTask)
@@ -284,30 +286,43 @@ fn resolve_launch_in(
                 .map_err(|error| format!("node '{id}': {error}"))
         })
         .collect::<Result<BTreeMap<_, _>, String>>()?;
-    check_models(&run, &nodes, context, work_area)?;
+    check_models(&mut run, &mut nodes, context, work_area)?;
     check_sessions(flow, &nodes)?;
     Ok((run, nodes))
 }
 
+#[derive(Clone)]
+enum AcpModelDiscovery {
+    OffersChoice,
+    Revealed(String),
+    Opaque,
+}
+
 /// Refuses the launch when any agent node or the run-wide settings resolve to
-/// a harness that offers a choice of model with no resolvable model, or when
-/// probing an uncached ACP harness fails.
+/// a harness that offers a choice of model with no resolvable model (or with
+/// the opaque harness-default marker), or when probing an uncached ACP harness
+/// fails. For an ACP harness that offers no model choice, stores either the
+/// model it revealed at discovery or the explicit harness-default marker.
 fn check_models(
-    run: &AgentSettings,
-    nodes: &BTreeMap<String, AgentSettings>,
+    run: &mut AgentSettings,
+    nodes: &mut BTreeMap<String, AgentSettings>,
     context: &ContextMap,
     work_area: Option<&Path>,
 ) -> Result<(), String> {
-    let mut acp_cache: BTreeMap<String, Result<bool, String>> = BTreeMap::new();
+    let mut acp_cache: BTreeMap<String, Result<AcpModelDiscovery, String>> = BTreeMap::new();
     let mut probe_errors: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
 
-    let mut check = |label: String, settings: &AgentSettings| {
-        if settings.model.is_some() {
+    let mut check = |label: String, settings: &mut AgentSettings| {
+        let is_marker = settings
+            .model
+            .as_deref()
+            .is_some_and(is_acp_harness_default_model);
+        if settings.model.is_some() && !is_marker {
             return;
         }
         if let Some(profile) = settings.llm_profile.as_deref() {
-            if captured_profile_default_model(context, profile).is_some() {
+            if !is_marker && captured_profile_default_model(context, profile).is_some() {
                 return;
             }
             missing.push(format!("{label} (profile '{profile}')"));
@@ -316,18 +331,27 @@ fn check_models(
         if let Ok(Some(HarnessIdentity::Acp(harness_id))) =
             HarnessIdentity::parse(&settings.provider)
         {
-            let offers_choice = match acp_cache.entry(harness_id.clone()) {
+            let discovery = match acp_cache.entry(harness_id.clone()) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.get().clone(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
-                    let probed = probe_acp_model_selection(context, work_area, &harness_id);
+                    let probed = probe_acp_model(context, work_area, &harness_id);
                     if let Err(ref error) = probed {
                         probe_errors.push(error.clone());
                     }
                     entry.insert(probed).clone()
                 }
             };
-            if matches!(offers_choice, Ok(true)) {
-                missing.push(format!("{label} ({})", settings.provider));
+            match discovery {
+                Ok(AcpModelDiscovery::OffersChoice) => {
+                    missing.push(format!("{label} ({})", settings.provider));
+                }
+                Ok(AcpModelDiscovery::Revealed(model)) => {
+                    settings.model = Some(model);
+                }
+                Ok(AcpModelDiscovery::Opaque) => {
+                    settings.model = Some(ACP_HARNESS_DEFAULT_MODEL.to_string());
+                }
+                Err(_) => {}
             }
             return;
         }
@@ -335,7 +359,7 @@ fn check_models(
     };
 
     check("run settings".to_string(), run);
-    for (id, settings) in nodes {
+    for (id, settings) in nodes.iter_mut() {
         check(format!("node '{id}'"), settings);
     }
 
@@ -353,13 +377,13 @@ fn check_models(
     }
 }
 
-/// Whether registered ACP harness `harness_id` offers a choice of model,
-/// reusing the shared discovery cache and probing on a cache miss.
-fn probe_acp_model_selection(
+/// What registered ACP harness `harness_id` reports about its model, reusing
+/// the shared discovery cache and probing on a cache miss.
+fn probe_acp_model(
     context: &ContextMap,
     work_area: Option<&Path>,
     harness_id: &str,
-) -> Result<bool, String> {
+) -> Result<AcpModelDiscovery, String> {
     let (harness, inheritance) = resolve_acp_harness(context, harness_id)?;
     let cwd = spark_agent_adapter::config::existing_work_area(
         work_area,
@@ -375,7 +399,13 @@ fn probe_acp_model_selection(
             harness_id, &discovery,
         ));
     }
-    Ok(discovery.offers_model_selection())
+    if discovery.offers_model_selection() {
+        Ok(AcpModelDiscovery::OffersChoice)
+    } else if let Some(model) = discovery.revealed_model() {
+        Ok(AcpModelDiscovery::Revealed(model.to_string()))
+    } else {
+        Ok(AcpModelDiscovery::Opaque)
+    }
 }
 
 fn resolve_acp_harness(

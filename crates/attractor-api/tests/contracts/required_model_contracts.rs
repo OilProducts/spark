@@ -279,8 +279,8 @@ fn acp_harness_probes_on_cache_miss_and_enforces_model_selection_capability() {
         ),
     );
 
-    // Uncached ACP harness with model_selection unsupported is probed at launch
-    // and launches without a model.
+    // Uncached ACP harness with model_selection unsupported and no revealed
+    // model is probed at launch and records the explicit harness-default marker.
     let plain_body = f.start(
         "run-acp-plain",
         flow(
@@ -296,7 +296,21 @@ fn acp_harness_probes_on_cache_miss_and_enforces_model_selection_capability() {
     assert_eq!(plain_body["status"], "started", "{plain_body}");
     assert_eq!(
         f.take(),
-        vec![("plain_node".into(), "acp:plain".into(), None)]
+        vec![(
+            "plain_node".into(),
+            "acp:plain".into(),
+            Some(spark_common::agent_settings::ACP_HARNESS_DEFAULT_MODEL.into()),
+        )]
+    );
+    let plain_record = RunStore::for_settings(&f.settings)
+        .read_run_bundle("run-acp-plain")
+        .unwrap()
+        .unwrap()
+        .record
+        .unwrap();
+    assert_eq!(
+        plain_record.agent_settings["plain_node"].model.as_deref(),
+        Some(spark_common::agent_settings::ACP_HARNESS_DEFAULT_MODEL),
     );
     // The probe actually ran on the cache miss.
     let probe_lines: Vec<Value> = fs::read_to_string(&plain_log)
@@ -675,4 +689,232 @@ fn concurrent_acp_probes_across_discover_cached_and_start_keep_their_own_results
         slow_cached.config_options[0]["currentValue"],
         json!("m-slow-a")
     );
+}
+
+#[test]
+fn non_choice_acp_harness_records_revealed_model_or_harness_default_and_marker_is_restricted() {
+    use spark_common::agent_settings::ACP_HARNESS_DEFAULT_MODEL;
+
+    let temp = tempfile::tempdir().unwrap();
+    let legacy_log = temp.path().join("legacy.log");
+    let legacy_script = json!({
+        "log": legacy_log,
+        "models": {
+            "currentModelId": "gemini-2.5-pro",
+            "availableModels": [{"modelId": "gemini-2.5-pro", "name": "Gemini 2.5 Pro"}]
+        }
+    });
+    let opaque_script = json!({
+        "modes": {
+            "currentModeId": "default",
+            "availableModes": [{"id": "default", "name": "Default"}]
+        }
+    });
+    // Like acp:agy, emits both a select model configOption and legacy models.currentModelId.
+    let choosy_with_legacy_script = json!({
+        "models": {
+            "currentModelId": "legacy-model-id",
+            "availableModels": [{"modelId": "legacy-model-id", "name": "Legacy"}]
+        },
+        "config_options": [{
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": "m-default",
+            "options": [
+                {"value": "m-default", "name": "Default Model"},
+                {"value": "m-alt", "name": "Alt Model"}
+            ]
+        }]
+    });
+
+    let f = fixture(
+        temp.path(),
+        &format!(
+            "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n\
+             [llm_profiles.with_default]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"m1\"]\ndefault_model = \"m1\"\n\
+             {}{}{}",
+            acp_harness_toml("legacy", FAKE_ACP, &legacy_script),
+            acp_harness_toml("opaque", FAKE_ACP, &opaque_script),
+            acp_harness_toml("choosy_both", FAKE_ACP, &choosy_with_legacy_script),
+        ),
+    );
+    let read_record = |run_id: &str| {
+        RunStore::for_settings(&f.settings)
+            .read_run_bundle(run_id)
+            .unwrap()
+            .unwrap()
+            .record
+            .unwrap()
+    };
+
+    // 1. Legacy session/new `models.currentModelId` without a select model option
+    //    stores the revealed model in resolved settings and reuses the discovery cache.
+    let legacy_body = f.start(
+        "run-acp-legacy",
+        flow(
+            "acp_legacy",
+            json!({"llm_provider": "acp:legacy"}),
+            &[("task", json!({}))],
+        ),
+        PipelineStartRequest::default(),
+    );
+    assert_eq!(legacy_body["status"], "started", "{legacy_body}");
+    assert_eq!(legacy_body["model"], "gemini-2.5-pro");
+    let legacy_record = read_record("run-acp-legacy");
+    assert_eq!(legacy_record.model, "gemini-2.5-pro");
+    assert_eq!(
+        legacy_record
+            .run_settings
+            .as_ref()
+            .and_then(|s| s.model.as_deref()),
+        Some("gemini-2.5-pro")
+    );
+    assert_eq!(
+        legacy_record.agent_settings["task"].model.as_deref(),
+        Some("gemini-2.5-pro")
+    );
+    assert_eq!(
+        f.take(),
+        vec![(
+            "task".into(),
+            "acp:legacy".into(),
+            Some("gemini-2.5-pro".into())
+        )]
+    );
+
+    // Second launch hits the shared discovery cache without re-probing.
+    let legacy_cached = f.start(
+        "run-acp-legacy-cached",
+        flow(
+            "acp_legacy_cached",
+            json!({}),
+            &[("task", json!({"execution": {"llm_provider": "acp:legacy"}}))],
+        ),
+        PipelineStartRequest::default(),
+    );
+    assert_eq!(legacy_cached["status"], "started", "{legacy_cached}");
+    assert_eq!(
+        read_record("run-acp-legacy-cached").agent_settings["task"]
+            .model
+            .as_deref(),
+        Some("gemini-2.5-pro")
+    );
+    let legacy_launches = fs::read_to_string(&legacy_log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|entry| entry.get("pid").is_some())
+        .count();
+    assert_eq!(
+        legacy_launches, 1,
+        "second launch must hit shared discovery cache"
+    );
+    f.take();
+
+    // 2. Opaque harness revealing no model stores explicit 'harness default' marker
+    //    in both run-wide and node settings instead of leaving model empty.
+    let opaque_body = f.start(
+        "run-acp-opaque",
+        flow(
+            "acp_opaque",
+            json!({"llm_provider": "acp:opaque"}),
+            &[("task", json!({}))],
+        ),
+        PipelineStartRequest::default(),
+    );
+    assert_eq!(opaque_body["status"], "started", "{opaque_body}");
+    assert_eq!(opaque_body["model"], ACP_HARNESS_DEFAULT_MODEL);
+    let opaque_record = read_record("run-acp-opaque");
+    assert_eq!(opaque_record.model, ACP_HARNESS_DEFAULT_MODEL);
+    assert_eq!(
+        opaque_record
+            .run_settings
+            .as_ref()
+            .and_then(|s| s.model.as_deref()),
+        Some(ACP_HARNESS_DEFAULT_MODEL)
+    );
+    assert_eq!(
+        opaque_record.agent_settings["task"].model.as_deref(),
+        Some(ACP_HARNESS_DEFAULT_MODEL)
+    );
+    assert_eq!(
+        f.take(),
+        vec![(
+            "task".into(),
+            "acp:opaque".into(),
+            Some(ACP_HARNESS_DEFAULT_MODEL.into()),
+        )]
+    );
+
+    // 4. Choice-offering ACP harness that ALSO sends legacy models.currentModelId
+    //    still refuses an empty model (unchanged behavior for choice-offering harnesses).
+    let choosy_empty = f.start(
+        "run-choosy-both-empty",
+        flow(
+            "choosy_both_empty",
+            json!({}),
+            &[(
+                "task",
+                json!({"execution": {"llm_provider": "acp:choosy_both"}}),
+            )],
+        ),
+        PipelineStartRequest::default(),
+    );
+    assert_eq!(choosy_empty["status"], "validation_error", "{choosy_empty}");
+    assert!(choosy_empty["error"]
+        .as_str()
+        .unwrap()
+        .contains("acp:choosy_both"));
+
+    // 5. Explicit 'harness default' marker is refused for every harness that
+    //    offers a choice: choice-offering ACP, native harnesses, direct API, and profiles.
+    for (run_id, execution, expected_label) in [
+        (
+            "run-marker-choosy",
+            json!({"llm_provider": "acp:choosy_both", "llm_model": ACP_HARNESS_DEFAULT_MODEL}),
+            "acp:choosy_both",
+        ),
+        (
+            "run-marker-codex",
+            json!({"llm_provider": "codex", "llm_model": ACP_HARNESS_DEFAULT_MODEL}),
+            "codex",
+        ),
+        (
+            "run-marker-claude",
+            json!({"llm_provider": "claude-code", "llm_model": ACP_HARNESS_DEFAULT_MODEL}),
+            "claude-code",
+        ),
+        (
+            "run-marker-anthropic",
+            json!({"llm_provider": "anthropic", "llm_model": ACP_HARNESS_DEFAULT_MODEL}),
+            "anthropic",
+        ),
+        (
+            "run-marker-profile",
+            json!({"llm_profile": "with_default", "llm_model": ACP_HARNESS_DEFAULT_MODEL}),
+            "with_default",
+        ),
+    ] {
+        let refused = f.start(
+            run_id,
+            flow(
+                run_id,
+                json!({}),
+                &[("task", json!({"execution": execution}))],
+            ),
+            PipelineStartRequest::default(),
+        );
+        assert_eq!(
+            refused["status"], "validation_error",
+            "{run_id} must refuse harness-default marker: {refused}"
+        );
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains("task") && error.contains(expected_label),
+            "{run_id}: expected task and {expected_label}: {error}"
+        );
+    }
+    assert!(f.take().is_empty());
 }

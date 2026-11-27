@@ -285,7 +285,11 @@ fn nodes_run_with_settings_only_from_layers_of_their_harness() {
             sent("over_model", "claude-code", Some("node-model")),
             sent("over_back", "claude-code", Some("claude-role")),
             sent("alias", "claude-code", Some("launch-model")),
-            sent("acp", "acp:fake", None),
+            sent(
+                "acp",
+                "acp:fake",
+                Some(spark_common::agent_settings::ACP_HARNESS_DEFAULT_MODEL),
+            ),
         ]
     );
 
@@ -308,7 +312,11 @@ fn nodes_run_with_settings_only_from_layers_of_their_harness() {
         vec![
             sent("over_back", "claude-code", Some("claude-role")),
             sent("alias", "claude-code", Some("launch-model")),
-            sent("acp", "acp:fake", None),
+            sent(
+                "acp",
+                "acp:fake",
+                Some(spark_common::agent_settings::ACP_HARNESS_DEFAULT_MODEL),
+            ),
         ]
     );
 }
