@@ -278,7 +278,6 @@ fn acp_harness_probes_on_cache_miss_and_enforces_model_selection_capability() {
             acp_harness_toml("choosy", FAKE_ACP, &choosy_script),
         ),
     );
-    spark_agent_adapter::acp::clear_discovery_cache();
 
     // Uncached ACP harness with model_selection unsupported is probed at launch
     // and launches without a model.
@@ -399,7 +398,6 @@ fn acp_harness_whose_probe_fails_refuses_launch_with_harness_and_reason() {
             acp_harness_toml("locked", FAKE_ACP, &locked_script),
         ),
     );
-    spark_agent_adapter::acp::clear_discovery_cache();
 
     let not_installed = f.start(
         "run-acp-not-installed",
@@ -514,5 +512,167 @@ fn child_flow_and_continuation_refuse_missing_model_through_the_same_launch_path
     assert!(
         error.contains("step") && error.contains("claude-code"),
         "{error}"
+    );
+}
+
+#[test]
+fn concurrent_acp_probes_across_discover_cached_and_start_keep_their_own_results() {
+    use spark_common::agent_settings::{AcpHarness, EnvironmentInheritancePolicy};
+    use std::time::{Duration, Instant};
+
+    let temp = tempfile::tempdir().unwrap();
+    let area_a = temp.path().join("area-a");
+    let area_b = temp.path().join("area-b");
+    fs::create_dir_all(&area_a).unwrap();
+    fs::create_dir_all(&area_b).unwrap();
+
+    let slow_log = temp.path().join("slow.log");
+    let slow_gate = temp.path().join("slow.gate");
+    let slow_harness = |model_id: &str| -> AcpHarness {
+        serde_json::from_value(json!({
+            "name": "Slow Choosy",
+            "executable": FAKE_ACP,
+            "env": {
+                "SPARK_FAKE_ACP": json!({
+                    "log": slow_log,
+                    "new_gate": slow_gate,
+                    "config_options": [{
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "type": "select",
+                        "currentValue": model_id,
+                        "options": [{"value": model_id, "name": "Slow Model"}]
+                    }]
+                }).to_string()
+            }
+        }))
+        .unwrap()
+    };
+    let fast_harness: AcpHarness = serde_json::from_value(json!({
+        "name": "Fast Plain",
+        "executable": FAKE_ACP,
+        "env": {"SPARK_FAKE_ACP": json!({}).to_string()}
+    }))
+    .unwrap();
+    let inheritance = EnvironmentInheritancePolicy::default();
+
+    // Start the blocking launch probe first (holds its entry while waiting on slow_gate).
+    let slow_a = slow_harness("m-slow-a");
+    let area_a_thread = area_a.clone();
+    let slow_handle = std::thread::spawn(move || {
+        spark_agent_adapter::acp::discover_cached(
+            "slow_choosy",
+            &slow_a,
+            inheritance,
+            &area_a_thread,
+        )
+    });
+
+    // Wait until slow_choosy's fake ACP process has started and reached session/new.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(&slow_log)
+        .unwrap_or_default()
+        .contains("\"method\":\"session/new\"")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "slow_choosy probe did not reach session/new"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // While slow_choosy is in-flight, trigger concurrent probes via discover_cached_or_start:
+    // a different harness in the same work area and another work area.
+    let (fast_tx, fast_rx) = std::sync::mpsc::channel();
+    assert!(spark_agent_adapter::acp::discover_cached_or_start(
+        "fast_plain",
+        &fast_harness,
+        inheritance,
+        &area_a,
+        false,
+        move || {
+            let _ = fast_tx.send(());
+        },
+    )
+    .is_none());
+    let (area_b_tx, area_b_rx) = std::sync::mpsc::channel();
+    assert!(spark_agent_adapter::acp::discover_cached_or_start(
+        "fast_plain",
+        &fast_harness,
+        inheritance,
+        &area_b,
+        false,
+        move || {
+            let _ = area_b_tx.send(());
+        },
+    )
+    .is_none());
+
+    // Both fast probes complete while slow_choosy is still gated.
+    fast_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("fast_plain in area_a completes");
+    area_b_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("fast_plain in area_b completes");
+
+    // Release slow_choosy and verify every entry kept its own discovery.
+    fs::write(&slow_gate, "go").unwrap();
+    let slow_result = slow_handle.join().expect("slow_choosy thread");
+    assert_eq!(slow_result.setup_status, "ready");
+    assert!(
+        slow_result.offers_model_selection(),
+        "slow_choosy must keep its own model_selection=supported result: {slow_result:?}"
+    );
+    assert_eq!(
+        slow_result.config_options[0]["currentValue"],
+        json!("m-slow-a")
+    );
+
+    let fast_a = spark_agent_adapter::acp::discover_cached_or_start(
+        "fast_plain",
+        &fast_harness,
+        inheritance,
+        &area_a,
+        false,
+        || {},
+    )
+    .expect("fast_plain in area_a cached");
+    assert_eq!(fast_a.setup_status, "ready");
+    assert!(
+        !fast_a.offers_model_selection(),
+        "fast_plain in area_a must keep its own model_selection=unsupported result: {fast_a:?}"
+    );
+
+    let fast_b = spark_agent_adapter::acp::discover_cached_or_start(
+        "fast_plain",
+        &fast_harness,
+        inheritance,
+        &area_b,
+        false,
+        || {},
+    )
+    .expect("fast_plain in area_b cached");
+    assert_eq!(fast_b.setup_status, "ready");
+    assert!(
+        !fast_b.offers_model_selection(),
+        "fast_plain in area_b must keep its own model_selection=unsupported result: {fast_b:?}"
+    );
+
+    // Re-reading slow_choosy from the cache also returns its own result, not fast_plain's.
+    let slow_cached = spark_agent_adapter::acp::discover_cached_or_start(
+        "slow_choosy",
+        &slow_harness("m-slow-a"),
+        inheritance,
+        &area_a,
+        false,
+        || {},
+    )
+    .expect("slow_choosy cached");
+    assert!(slow_cached.offers_model_selection());
+    assert_eq!(
+        slow_cached.config_options[0]["currentValue"],
+        json!("m-slow-a")
     );
 }
