@@ -398,7 +398,7 @@ async fn trigger_data_supplies_the_flows_launch_inputs_and_a_missing_required_on
     assert_eq!(refused.status, "failed");
     assert_eq!(
         refused.message,
-        "Release Check needs Version to start. Set it on the trigger, under What each run needs."
+        "Release Check needs Version (context.request.version) to start. Set it on the trigger, under What each run needs."
     );
     assert!(refused.run_id.is_none());
 
