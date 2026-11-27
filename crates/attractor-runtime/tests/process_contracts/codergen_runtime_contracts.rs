@@ -1973,6 +1973,28 @@ fn run_on_acp(
     run_flow_on_acp(temp, session_flow(nodes), script)
 }
 
+fn acp_execution_snapshot(temp: &std::path::Path, script: &serde_json::Value) -> serde_json::Value {
+    let config_dir = temp.join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("spark.toml"),
+        format!(
+            "[agents.acp_harnesses.fake]\nname = \"Fake ACP\"\nexecutable = {}\n\
+             [agents.acp_harnesses.fake.env]\nSPARK_FAKE_ACP = {}\n",
+            json!(FAKE_ACP),
+            json!(script.to_string()),
+        ),
+    )
+    .unwrap();
+    let mut configuration = spark_storage::settings::read_execution_configuration(
+        &config_dir,
+        &spark_common::paths::ProcessEnvironment,
+    )
+    .unwrap();
+    configuration.agents.redact_acp_env();
+    json!(configuration)
+}
+
 fn run_flow_on_acp(
     temp: &std::path::Path,
     flow: FlowDefinition,
@@ -1984,8 +2006,7 @@ fn run_flow_on_acp(
     let log = temp.join("acp.log");
     let mut script = script;
     script["log"] = json!(log);
-    let harness = json!({"name": "Fake ACP", "executable": FAKE_ACP,
-        "env": {"SPARK_FAKE_ACP": script.to_string()}});
+    let snapshot = acp_execution_snapshot(temp, &script);
     let runner = RuntimeHandlerRunner::new()
         .with_codergen_backend_factory(|| Box::new(RustLlmCodergenBackend::new(Client::new())));
     let mut record = attractor_core::RunRecord::new("run-acp", temp.to_string_lossy());
@@ -1999,7 +2020,7 @@ fn run_flow_on_acp(
             launch_context: attractor_core::LaunchContext::empty(),
             runtime_context: ContextMap::from([(
                 "internal.execution_configuration_snapshot".to_string(),
-                json!({"agents": {"acp_harnesses": {"fake": harness}}}),
+                snapshot,
             )]),
             max_steps: None,
             start: Default::default(),
@@ -2156,8 +2177,7 @@ fn acp_workflow_with_captured_profiles_runs_under_a_non_utf8_home() {
     assert!(std::env::var_os("HOME").unwrap().to_str().is_none());
     let log = temp.path().join("acp.log");
     let script = json!({"log": log, "answers": [r#"{"decision": "done"}"#]});
-    let harness = json!({"name": "Fake ACP", "executable": FAKE_ACP,
-        "env": {"SPARK_FAKE_ACP": script.to_string()}});
+    let snapshot = acp_execution_snapshot(temp.path(), &script);
     let runner = RuntimeHandlerRunner::new().with_rust_llm_client(Client::new());
     let mut record = attractor_core::RunRecord::new("run-acp", temp.path().to_string_lossy());
     record.model = "test-model".to_string();
@@ -2172,7 +2192,7 @@ fn acp_workflow_with_captured_profiles_runs_under_a_non_utf8_home() {
             runtime_context: ContextMap::from([
                 (
                     "internal.execution_configuration_snapshot".to_string(),
-                    json!({"providers": {}, "agents": {"acp_harnesses": {"fake": harness}}}),
+                    snapshot,
                 ),
                 ("internal.llm_profiles_snapshot".to_string(), json!({})),
             ]),

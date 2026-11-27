@@ -388,41 +388,33 @@ fn resolve_acp_harness(
     ),
     String,
 > {
-    let snapshot = context.get("internal.execution_configuration_snapshot");
-    if let Some(config_dir) = snapshot
+    let Some(config_dir) = context
+        .get("internal.execution_configuration_snapshot")
         .and_then(|value| value.get("config_dir"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|dir| !dir.is_empty())
-    {
-        let configuration = spark_storage::settings::read_execution_configuration(
-            Path::new(config_dir),
-            &spark_common::paths::ProcessEnvironment,
-        )
-        .map_err(|error| error.to_string())?;
-        if let Some(misconfigured) = configuration.misconfigured_acp_harnesses.get(harness_id) {
-            return Err(format!(
-                "ACP harness 'acp:{harness_id}' is misconfigured: {}",
-                misconfigured.error
-            ));
-        }
-        if let Some(harness) = configuration.agents.acp_harnesses.get(harness_id) {
-            return Ok((
-                harness.clone(),
-                configuration.agents.environment_inheritance,
-            ));
-        }
+    else {
+        return Err(format!(
+            "Cannot resolve ACP harness 'acp:{harness_id}': the run's execution configuration has no config location."
+        ));
+    };
+    let configuration = spark_storage::settings::read_execution_configuration(
+        Path::new(config_dir),
+        &spark_common::paths::ProcessEnvironment,
+    )
+    .map_err(|error| error.to_string())?;
+    if let Some(misconfigured) = configuration.misconfigured_acp_harnesses.get(harness_id) {
+        return Err(format!(
+            "ACP harness 'acp:{harness_id}' is misconfigured: {}",
+            misconfigured.error
+        ));
     }
-    if let Some(agents) = snapshot
-        .and_then(|value| value.get("agents"))
-        .and_then(|value| {
-            serde_json::from_value::<spark_common::agent_settings::SessionConfig>(value.clone())
-                .ok()
-        })
-    {
-        if let Some(harness) = agents.acp_harnesses.get(harness_id) {
-            return Ok((harness.clone(), agents.environment_inheritance));
-        }
+    if let Some(harness) = configuration.agents.acp_harnesses.get(harness_id) {
+        return Ok((
+            harness.clone(),
+            configuration.agents.environment_inheritance,
+        ));
     }
     Err(format!("ACP harness 'acp:{harness_id}' is not registered."))
 }
