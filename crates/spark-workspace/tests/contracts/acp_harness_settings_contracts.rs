@@ -285,3 +285,142 @@ fn workspace_and_project_model_settings_require_models_for_choice_offering_harne
     save_workspace("models", json!({"provider": "acp:plain"})).unwrap();
     save_project(json!({"provider": "acp:plain"})).unwrap();
 }
+
+#[test]
+fn model_only_conversation_turn_surfaces_inherited_settings_error_without_running() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use spark_agent_adapter::{
+        AgentError, AgentRequestUserInputAnswerRequest, AgentTurnBackend, AgentTurnEventSink,
+        AgentTurnOutput, AgentTurnRequest,
+    };
+    use spark_workspace::{ConversationSettingsUpdate, ConversationTurnRequest};
+
+    struct CountingBackend(Arc<AtomicUsize>);
+
+    impl AgentTurnBackend for CountingBackend {
+        fn run_turn(&self, request: AgentTurnRequest) -> Result<AgentTurnOutput, AgentError> {
+            self.run_turn_with_event_sink(request, None)
+        }
+
+        fn run_turn_with_event_sink(
+            &self,
+            _request: AgentTurnRequest,
+            _event_sink: Option<AgentTurnEventSink>,
+        ) -> Result<AgentTurnOutput, AgentError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(AgentTurnOutput {
+                final_assistant_text: Some("unexpected".into()),
+                ..Default::default()
+            })
+        }
+
+        fn answer_request_user_input(
+            &self,
+            _request: AgentRequestUserInputAnswerRequest,
+        ) -> Result<AgentTurnOutput, AgentError> {
+            unreachable!("no user input expected")
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let settings = resolve_settings_with_env(
+        &SettingsOverrides {
+            data_dir: Some(temp.path().join("home")),
+            ..Default::default()
+        },
+        &std::collections::BTreeMap::new(),
+    )
+    .unwrap();
+    let project = temp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let project_path = project.to_string_lossy().into_owned();
+    spark_storage::ProjectRegistry::new(&settings.data_dir)
+        .register_project(&project_path)
+        .unwrap();
+    let path = settings.config_dir.join("spark.toml");
+    let store = super::shared_store(&settings.data_dir);
+    let save_acp = |script: Value| {
+        let revision = read_settings_document(&path).unwrap().revision;
+        update_workspace_settings(
+            &settings,
+            &store,
+            serde_json::from_value(json!({
+                "section": "acp_harness",
+                "expected_revision": revision,
+                "value": {
+                    "id": "locked",
+                    "registration": {
+                        "name": "Locked ACP",
+                        "executable": env!("CARGO_BIN_EXE_spark-workspace-fake-acp"),
+                        "env": {"SPARK_FAKE_ACP": script.to_string()},
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    };
+
+    // Start with a healthy ACP harness so the conversation saves it cleanly.
+    save_acp(json!({}));
+    spark_agent_adapter::acp::clear_discovery_cache();
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let service = super::conversations_with_backend(
+        settings.clone(),
+        Arc::new(CountingBackend(calls.clone())),
+    );
+    service
+        .update_conversation_settings(
+            "conv-acp-broken",
+            ConversationSettingsUpdate {
+                project_path: project_path.clone(),
+                expected_revision: Some("0".into()),
+                provider: Some("acp:locked".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // Now the ACP harness probe fails.
+    save_acp(json!({
+        "new_error": {
+            "code": -32000,
+            "message": "Authentication required: run locked login"
+        }
+    }));
+    spark_agent_adapter::acp::clear_discovery_cache();
+
+    // A turn that names only a model must return the inherited settings error
+    // instead of falling back to the default harness and running.
+    let error = service
+        .execute_turn(
+            "conv-acp-broken",
+            ConversationTurnRequest {
+                project_path: project_path.clone(),
+                message: "hello".into(),
+                model: Some("gpt-5.4".into()),
+                ..Default::default()
+            },
+        )
+        .expect_err("model-only turn must surface inherited ACP probe error");
+    let message = error.to_string();
+    assert!(
+        message.contains("acp:locked")
+            && message.contains("unauthenticated")
+            && message.contains("Authentication required"),
+        "expected ACP probe error, got: {message}"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "backend must not run when inherited settings fail to load"
+    );
+    let snapshot = service
+        .get_snapshot("conv-acp-broken", Some(&project_path))
+        .unwrap();
+    assert_eq!(snapshot["turns"].as_array().unwrap().len(), 0);
+    assert_eq!(snapshot["provider"], "acp:locked");
+}
