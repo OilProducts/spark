@@ -216,7 +216,11 @@ fn write_container_profile(settings: &SparkSettings, image: &str) {
     std::fs::write(
         settings.config_dir.join("spark.toml"),
         format!(
-            r#"[execution_profiles.container]
+            r#"[models]
+provider = "codex"
+model = "test-model"
+
+[execution_profiles.container]
 label = "Container"
 mode = "local_container"
 image = "{image}"
@@ -230,7 +234,11 @@ fn write_container_profile_with_missing_default(settings: &SparkSettings) {
     std::fs::create_dir_all(&settings.config_dir).expect("config dir");
     std::fs::write(
         settings.config_dir.join("spark.toml"),
-        r#"[execution_defaults]
+        r#"[models]
+provider = "codex"
+model = "test-model"
+
+[execution_defaults]
 execution_profile_id = "missing-default"
 
 [execution_profiles.container]

@@ -4,6 +4,7 @@
 //! from the stored result and never resolves again.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use attractor_core::{
     AgentSettings, ContextMap, ExecutionConfig, FlowDefaults, FlowDefinition, NodeKind, RunRecord,
@@ -13,8 +14,8 @@ use spark_agent_adapter::provider_identity;
 use spark_common::agent_settings::HarnessIdentity;
 use spark_common::settings::ModelSettings;
 use unified_llm_adapter::{
-    is_display_model_placeholder, DISPLAY_MODEL_PLACEHOLDER, RUNTIME_LAUNCH_MODEL_KEY,
-    RUNTIME_LAUNCH_PROFILE_KEY, RUNTIME_LAUNCH_PROVIDER_KEY, RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
+    RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROFILE_KEY, RUNTIME_LAUNCH_PROVIDER_KEY,
+    RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
 };
 
 /// The workspace or project model settings a launch captured.
@@ -68,9 +69,7 @@ pub fn resolve_agent_settings(
     let native = matches!(provider.as_str(), "codex" | "claude-code");
     Ok(AgentSettings {
         llm_profile,
-        model: own()
-            .find_map(|l| text(&l.llm_model).filter(|m| !is_display_model_placeholder(m)))
-            .map(str::to_string),
+        model: first_text(|l| &l.llm_model).map(str::to_string),
         reasoning_effort: first_text(|l| &l.reasoning_effort).map(|effort| {
             if native {
                 effort.to_lowercase()
@@ -216,6 +215,22 @@ pub fn resolve_launch(
     roles: &BTreeMap<String, ExecutionConfig>,
     context: &ContextMap,
 ) -> Result<(AgentSettings, BTreeMap<String, AgentSettings>), String> {
+    let work_area = context
+        .get("internal.run_workdir")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(Path::new);
+    resolve_launch_in(flow, overrides, roles, context, work_area)
+}
+
+fn resolve_launch_in(
+    flow: &FlowDefinition,
+    overrides: &BTreeMap<String, ExecutionConfig>,
+    roles: &BTreeMap<String, ExecutionConfig>,
+    context: &ContextMap,
+    work_area: Option<&Path>,
+) -> Result<(AgentSettings, BTreeMap<String, AgentSettings>), String> {
     let launch = launch_layers(context);
     let defaults = defaults_layer(&flow.defaults);
     let workspace = context
@@ -269,8 +284,147 @@ pub fn resolve_launch(
                 .map_err(|error| format!("node '{id}': {error}"))
         })
         .collect::<Result<BTreeMap<_, _>, String>>()?;
+    check_models(&run, &nodes, context, work_area)?;
     check_sessions(flow, &nodes)?;
     Ok((run, nodes))
+}
+
+/// Refuses the launch when any agent node or the run-wide settings resolve to
+/// a harness that offers a choice of model with no resolvable model, or when
+/// probing an uncached ACP harness fails.
+fn check_models(
+    run: &AgentSettings,
+    nodes: &BTreeMap<String, AgentSettings>,
+    context: &ContextMap,
+    work_area: Option<&Path>,
+) -> Result<(), String> {
+    let mut acp_cache: BTreeMap<String, Result<bool, String>> = BTreeMap::new();
+    let mut probe_errors: Vec<String> = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
+
+    let mut check = |label: String, settings: &AgentSettings| {
+        if settings.model.is_some() {
+            return;
+        }
+        if let Some(profile) = settings.llm_profile.as_deref() {
+            if captured_profile_default_model(context, profile).is_some() {
+                return;
+            }
+            missing.push(format!("{label} (profile '{profile}')"));
+            return;
+        }
+        if let Ok(Some(HarnessIdentity::Acp(harness_id))) =
+            HarnessIdentity::parse(&settings.provider)
+        {
+            let offers_choice = match acp_cache.entry(harness_id.clone()) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.get().clone(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    let probed = probe_acp_model_selection(context, work_area, &harness_id);
+                    if let Err(ref error) = probed {
+                        probe_errors.push(error.clone());
+                    }
+                    entry.insert(probed).clone()
+                }
+            };
+            if matches!(offers_choice, Ok(true)) {
+                missing.push(format!("{label} ({})", settings.provider));
+            }
+            return;
+        }
+        missing.push(format!("{label} ({})", settings.provider));
+    };
+
+    check("run settings".to_string(), run);
+    for (id, settings) in nodes {
+        check(format!("node '{id}'"), settings);
+    }
+
+    let mut errors = probe_errors;
+    if !missing.is_empty() {
+        errors.push(format!(
+            "No model resolved for {}: select a model for each harness that offers a choice.",
+            missing.join(", ")
+        ));
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+/// Whether registered ACP harness `harness_id` offers a choice of model,
+/// reusing the shared discovery cache and probing on a cache miss.
+fn probe_acp_model_selection(
+    context: &ContextMap,
+    work_area: Option<&Path>,
+    harness_id: &str,
+) -> Result<bool, String> {
+    let (harness, inheritance) = resolve_acp_harness(context, harness_id)?;
+    let cwd = spark_agent_adapter::config::existing_work_area(
+        work_area,
+        context
+            .get("internal.run_workdir")
+            .and_then(Value::as_str)
+            .map(Path::new),
+    );
+    let discovery =
+        spark_agent_adapter::acp::discover_cached(harness_id, &harness, inheritance, &cwd);
+    if discovery.setup_status != "ready" {
+        return Err(spark_agent_adapter::acp::probe_error(
+            harness_id, &discovery,
+        ));
+    }
+    Ok(discovery.offers_model_selection())
+}
+
+fn resolve_acp_harness(
+    context: &ContextMap,
+    harness_id: &str,
+) -> Result<
+    (
+        spark_common::agent_settings::AcpHarness,
+        spark_common::agent_settings::EnvironmentInheritancePolicy,
+    ),
+    String,
+> {
+    let snapshot = context.get("internal.execution_configuration_snapshot");
+    if let Some(config_dir) = snapshot
+        .and_then(|value| value.get("config_dir"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+    {
+        let configuration = spark_storage::settings::read_execution_configuration(
+            Path::new(config_dir),
+            &spark_common::paths::ProcessEnvironment,
+        )
+        .map_err(|error| error.to_string())?;
+        if let Some(misconfigured) = configuration.misconfigured_acp_harnesses.get(harness_id) {
+            return Err(format!(
+                "ACP harness 'acp:{harness_id}' is misconfigured: {}",
+                misconfigured.error
+            ));
+        }
+        if let Some(harness) = configuration.agents.acp_harnesses.get(harness_id) {
+            return Ok((
+                harness.clone(),
+                configuration.agents.environment_inheritance,
+            ));
+        }
+    }
+    if let Some(agents) = snapshot
+        .and_then(|value| value.get("agents"))
+        .and_then(|value| {
+            serde_json::from_value::<spark_common::agent_settings::SessionConfig>(value.clone())
+                .ok()
+        })
+    {
+        if let Some(harness) = agents.acp_harnesses.get(harness_id) {
+            return Ok((harness.clone(), agents.environment_inheritance));
+        }
+    }
+    Err(format!("ACP harness 'acp:{harness_id}' is not registered."))
 }
 
 /// A shared session continues one provider session, so its members must
@@ -316,11 +470,24 @@ pub fn launch_record(
     roles: BTreeMap<String, ExecutionConfig>,
     context: &ContextMap,
 ) -> Result<AgentSettings, String> {
-    let (run, nodes) = resolve_launch(flow, &overrides, &roles, context)?;
+    let work_area = [
+        record.project_path.as_str(),
+        record.working_directory.as_str(),
+    ]
+    .into_iter()
+    .map(str::trim)
+    .find(|path| !path.is_empty())
+    .map(Path::new);
+    let (run, nodes) = resolve_launch_in(flow, &overrides, &roles, context, work_area)?;
     record.model = run
         .model
         .clone()
-        .unwrap_or_else(|| DISPLAY_MODEL_PLACEHOLDER.to_string());
+        .or_else(|| {
+            run.llm_profile
+                .as_deref()
+                .and_then(|id| captured_profile_default_model(context, id))
+        })
+        .unwrap_or_default();
     record.provider = run.provider.clone();
     record.llm_provider = run.provider.clone();
     record.llm_profile = run.llm_profile.clone();
@@ -382,6 +549,21 @@ fn captured_profile(context: &ContextMap, selector: &str) -> Option<(String, Str
         .iter()
         .find(|(id, _)| id.eq_ignore_ascii_case(selector))?;
     Some((id.clone(), profile.get("provider")?.as_str()?.to_string()))
+}
+
+fn captured_profile_default_model(context: &ContextMap, selector: &str) -> Option<String> {
+    let selector = selector.trim();
+    let (_, profile) = context
+        .get(LLM_PROFILES_SNAPSHOT_KEY)?
+        .as_object()?
+        .iter()
+        .find(|(id, _)| id.eq_ignore_ascii_case(selector))?;
+    profile
+        .get("default_model")?
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
 }
 
 fn defaults_layer(defaults: &FlowDefaults) -> ExecutionConfig {

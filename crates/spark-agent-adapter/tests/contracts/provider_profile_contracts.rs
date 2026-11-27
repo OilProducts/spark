@@ -388,6 +388,77 @@ fn catalog_provider_check_applies_to_api_providers_not_harnesses() {
 }
 
 #[test]
+fn settings_validation_rejects_choice_offering_harnesses_without_a_model() {
+    let data = tempfile::tempdir().expect("tempdir");
+    let settings =
+        spark_common::settings::resolve_settings(&spark_common::settings::SettingsOverrides {
+            data_dir: Some(data.path().to_path_buf()),
+            ..Default::default()
+        })
+        .expect("settings");
+    std::fs::create_dir_all(&settings.config_dir).expect("config dir");
+    std::fs::write(
+        settings.config_dir.join("spark.toml"),
+        "[llm_profiles.no_default]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"m1\"]\n\
+         [llm_profiles.with_default]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"m1\"]\ndefault_model = \"m1\"\n",
+    )
+    .expect("spark.toml");
+
+    for provider in [
+        "codex",
+        "claude-code",
+        "openai",
+        "anthropic",
+        "gemini",
+        "openrouter",
+        "litellm",
+        "openai_compatible",
+    ] {
+        let missing = spark_common::settings::ModelSettings {
+            provider: Some(provider.into()),
+            model: None,
+            ..Default::default()
+        };
+        assert!(
+            spark_agent_adapter::config::validate_model_settings(&settings, &missing).is_err(),
+            "{provider} without a model must fail validation"
+        );
+        let present = spark_common::settings::ModelSettings {
+            provider: Some(provider.into()),
+            model: Some("chosen-model".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            spark_agent_adapter::config::validate_model_settings(&settings, &present),
+            Ok(()),
+            "{provider} with an explicit model must pass"
+        );
+    }
+
+    let missing_profile_model = spark_common::settings::ModelSettings {
+        provider: None,
+        llm_profile: Some("no_default".into()),
+        model: None,
+        ..Default::default()
+    };
+    assert!(spark_agent_adapter::config::validate_model_settings(
+        &settings,
+        &missing_profile_model
+    )
+    .is_err());
+    let profile_default_model = spark_common::settings::ModelSettings {
+        provider: None,
+        llm_profile: Some("with_default".into()),
+        model: None,
+        ..Default::default()
+    };
+    assert_eq!(
+        spark_agent_adapter::config::validate_model_settings(&settings, &profile_default_model),
+        Ok(())
+    );
+}
+
+#[test]
 fn openai_compatible_profiles_stream_by_default() {
     for selector in ["openai_compatible", "openrouter", "litellm"] {
         assert!(

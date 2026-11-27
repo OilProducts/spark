@@ -215,6 +215,7 @@ async fn a_role_started_again_after_project_removal_keeps_its_memory_in_a_new_co
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path().canonicalize().expect("canonical tempdir");
     let settings = settings(&root);
+    write_default_model(&settings);
     let roles = settings.bundled_dir().join("roles");
     fs::create_dir_all(&roles).unwrap();
     fs::write(
@@ -950,6 +951,7 @@ async fn a_chat_without_a_project_belongs_to_home_and_so_do_its_missions_and_run
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path().canonicalize().expect("canonical tempdir");
     let settings = settings(&root);
+    write_default_model(&settings);
     let flow_name = crate::install_flow(
         &settings,
         json!({
@@ -1128,6 +1130,15 @@ async fn execute_request(app: axum::Router, request: Request<Body>) -> (StatusCo
         .expect("body");
     let value = serde_json::from_slice::<Value>(&bytes).expect("json");
     (status, value, content_type)
+}
+
+fn write_default_model(settings: &SparkSettings) {
+    fs::create_dir_all(&settings.config_dir).expect("config dir");
+    fs::write(
+        settings.config_dir.join("spark.toml"),
+        "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\n",
+    )
+    .expect("spark.toml");
 }
 
 fn settings(root: &Path) -> SparkSettings {
@@ -1416,6 +1427,7 @@ impl spark_agent_adapter::AgentTurnBackend for RecordingAgent {
 async fn a_stopped_role_holds_user_messages_until_it_is_started_again() {
     let temp = tempfile::tempdir().unwrap();
     let settings = settings(temp.path());
+    write_default_model(&settings);
     let roles = settings.bundled_dir().join("roles");
     fs::create_dir_all(&roles).unwrap();
     fs::write(
@@ -1514,6 +1526,7 @@ async fn a_stopped_role_holds_user_messages_until_it_is_started_again() {
 async fn a_mission_agent_launches_runs_hears_their_events_and_closes_the_mission() {
     let temp = tempfile::tempdir().unwrap();
     let settings = settings(temp.path());
+    write_default_model(&settings);
     let project = temp.path().join("missions-project");
     fs::create_dir_all(&project).unwrap();
     // The scripted agent launches `tests/ok`.
@@ -1652,6 +1665,7 @@ async fn a_mission_agent_launches_runs_hears_their_events_and_closes_the_mission
 async fn mission_routes_enforce_records_revisions_messages_and_controls() {
     let temp = tempfile::tempdir().unwrap();
     let settings = settings(temp.path());
+    write_default_model(&settings);
     let project = temp.path().join("missions-project");
     fs::create_dir_all(&project).unwrap();
     let agent = std::sync::Arc::new(GatedAgent::default());
@@ -1920,7 +1934,20 @@ async fn model_settings_http_scopes_have_independent_conflicts_and_browser_impor
         .0,
         StatusCode::CONFLICT
     );
-    let payload = json!({"expected_revision": project["models"]["revision"], "section": "project_models", "value": {"project_path": "/projects/scoped", "model_settings": {"provider": "claude-code"}}});
+    let missing_model = request_json(
+        app.clone(),
+        "PATCH",
+        "/workspace/api/settings",
+        Some(json!({"expected_revision": project["models"]["revision"], "section": "project_models", "value": {"project_path": "/projects/scoped", "model_settings": {"provider": "claude-code"}}})),
+    )
+    .await;
+    assert_eq!(
+        missing_model.0,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        missing_model.1
+    );
+    let payload = json!({"expected_revision": project["models"]["revision"], "section": "project_models", "value": {"project_path": "/projects/scoped", "model_settings": {"provider": "claude-code", "model": "claude-sonnet"}}});
     let saved_project = request_json(
         app.clone(),
         "PATCH",
@@ -1930,7 +1957,10 @@ async fn model_settings_http_scopes_have_independent_conflicts_and_browser_impor
     .await;
     assert_eq!(saved_project.0, StatusCode::OK, "{}", saved_project.1);
     assert_eq!(saved_project.1["models"]["source"], "project");
-    assert!(saved_project.1["models"]["effective"]["model"].is_null());
+    assert_eq!(
+        saved_project.1["models"]["effective"]["model"],
+        "claude-sonnet"
+    );
     assert_eq!(
         request_json(
             app.clone(),
@@ -2065,7 +2095,7 @@ async fn scoped_conversation_settings_get_set_and_inherit_use_common_revisions()
     let before = request_json(app.clone(), "GET", uri, None).await;
     assert_eq!(before.0, StatusCode::OK);
     assert_eq!(before.1["models"]["scope"], "conversation");
-    let value = json!({"project_path":"/projects/scoped-chat", "conversation_id":"scoped-chat", "model_settings":{"provider":"claude-code"}});
+    let value = json!({"project_path":"/projects/scoped-chat", "conversation_id":"scoped-chat", "model_settings":{"provider":"claude-code", "model":"claude-sonnet"}});
     let payload = json!({"section":"conversation_models", "expected_revision":before.1["models"]["revision"], "value":value});
     let saved = request_json(
         app.clone(),
@@ -2226,7 +2256,7 @@ async fn project_settings_drafts_from_a_removed_registration_conflict() {
         "/workspace/api/settings",
         Some(json!({
             "section": "project_models", "expected_revision": stale["models"]["revision"],
-            "value": {"project_path": project, "model_settings": {"provider": "claude-code"}}
+            "value": {"project_path": project, "model_settings": {"provider": "claude-code", "model": "claude-sonnet"}}
         })),
     )
     .await;
@@ -2512,7 +2542,7 @@ async fn referenced_synthesized_native_profile_cannot_be_removed_and_project_sti
     );
     assert!(!path.exists());
     let launched = request_json(app, "POST", "/attractor/pipelines", Some(json!({
-        "run_id":"native-after-rejected-save", "working_directory":project, "wait":true,
+        "run_id":"native-after-rejected-save", "working_directory":project, "wait":true, "model": "test-model",
         "flow_name": crate::install_flow(&settings, json!({"schema_version": "2", "id": "native", "nodes": {"start": {"kind": "start", "config": {"kind": "start"}, "routes": {"next": {"to": "end", "description": "Enter the first workflow step."}}}, "end": {"kind": "exit", "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}}}}))
     }))).await;
     assert_eq!(launched.0, StatusCode::OK, "{launched:?}");

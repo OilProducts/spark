@@ -63,6 +63,11 @@ fn fixture() -> (tempfile::TempDir, SparkSettings) {
     )
     .unwrap();
     fs::create_dir_all(&settings.config_dir).unwrap();
+    fs::write(
+        core(&settings),
+        "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\n",
+    )
+    .unwrap();
     (temp, settings)
 }
 
@@ -103,7 +108,7 @@ fn fake_claude(settings: &SparkSettings, reply: &str, delay: &str, status: i32) 
     fs::write(
         &path,
         format!(
-            "{text}\n[agents.native]\nclaude_binary = '{}'\n\n[utility_models]\nprovider = 'claude-code'\n",
+            "{text}\n[agents.native]\nclaude_binary = '{}'\n\n[utility_models]\nprovider = 'claude-code'\nmodel = 'claude-sonnet-4-6'\n",
             script.display()
         ),
     )

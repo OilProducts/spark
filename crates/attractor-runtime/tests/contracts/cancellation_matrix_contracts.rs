@@ -615,9 +615,11 @@ fn executor(
 }
 
 fn fresh_request(flow: FlowDefinition, signals: &Signals) -> ExecuteRunRequest {
+    let mut record = RunRecord::new(RUN, signals.dir.to_string_lossy());
+    record.model = "test-model".to_string();
     ExecuteRunRequest {
         store: signals.store(),
-        record: RunRecord::new(RUN, signals.dir.to_string_lossy()),
+        record,
         flow_definition_json: Some(flow.to_canonical_json_string()),
         flow,
         launch_context: LaunchContext::empty(),
@@ -2559,6 +2561,7 @@ fn failed_child_first_life() {
         let signals = launcher_signals.clone();
         let store = signals.store();
         let mut record = RunRecord::new(&request.child_run_id, signals.dir.to_string_lossy());
+        record.model = "test-model".to_string();
         record.parent_run_id = Some(request.parent_run_id.clone());
         record.parent_node_id = Some(request.parent_node_id.clone());
         let result = PipelineExecutor::new(runner(case, &signals))

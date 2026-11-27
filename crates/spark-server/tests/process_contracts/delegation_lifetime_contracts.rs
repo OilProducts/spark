@@ -40,6 +40,13 @@ impl Server {
     fn new(root: PathBuf, codex: Option<PathBuf>) -> Self {
         fs::create_dir_all(root.join("ui")).unwrap();
         fs::write(root.join("ui/index.html"), "<!doctype html>\n").unwrap();
+        let config_dir = root.join("spark-home/config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(
+            config_dir.join("spark.toml"),
+            "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\n",
+        )
+        .unwrap();
         let agent =
             crate::server_shell_contracts::fake_agent(&root, "agent", "exit 1", "exit /b 1");
         let port = std::net::TcpListener::bind("127.0.0.1:0")

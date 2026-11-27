@@ -13,8 +13,8 @@ use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
@@ -957,6 +957,265 @@ pub struct AcpDiscovery {
     /// Legacy session modes, kept only when there are no config options.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modes: Option<Value>,
+}
+
+impl AcpDiscovery {
+    /// Whether discovery reported `model_selection` as supported.
+    pub fn offers_model_selection(&self) -> bool {
+        self.capabilities
+            .get("model_selection")
+            .is_some_and(Capability::supported)
+    }
+}
+
+/// Human-readable error when an ACP harness probe failed (`setup_status` is
+/// `unreachable`, `not_installed`, or `unauthenticated`).
+pub fn probe_error(harness_id: &str, discovery: &AcpDiscovery) -> String {
+    match discovery
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|detail| !detail.is_empty())
+    {
+        Some(detail) => format!(
+            "ACP harness 'acp:{harness_id}' is unavailable ({}: {detail})",
+            discovery.setup_status
+        ),
+        None => format!(
+            "ACP harness 'acp:{harness_id}' is unavailable ({})",
+            discovery.setup_status
+        ),
+    }
+}
+
+struct DiscoveryCheck {
+    work_area: PathBuf,
+    harness_id: String,
+    generation: String,
+    version: &'static str,
+    result: Option<AcpDiscovery>,
+    /// The running probe's number; entries cleared while running are discarded.
+    running: Option<u64>,
+}
+
+struct DiscoveryCache {
+    entries: Mutex<Vec<DiscoveryCheck>>,
+    done: Condvar,
+    next_probe: AtomicU64,
+}
+
+fn discovery_cache() -> &'static DiscoveryCache {
+    static CACHE: OnceLock<DiscoveryCache> = OnceLock::new();
+    CACHE.get_or_init(|| DiscoveryCache {
+        entries: Mutex::new(Vec::new()),
+        done: Condvar::new(),
+        next_probe: AtomicU64::new(0),
+    })
+}
+
+fn canonical_work_area(work_area: &Path) -> PathBuf {
+    spark_common::paths::canonicalize_clean(work_area).unwrap_or_else(|_| work_area.to_path_buf())
+}
+
+fn with_acknowledged(
+    mut discovery: AcpDiscovery,
+    work_area: &Path,
+    harness_id: &str,
+    generation: &str,
+) -> AcpDiscovery {
+    // A session's acknowledged state supersedes the probe's.
+    if discovery.setup_status == "ready" {
+        if let Some(options) = acknowledged_options(work_area, harness_id, generation) {
+            discovery.config_options = options;
+            discovery.modes = None;
+        }
+    }
+    discovery
+}
+
+/// Drops every cached ACP discovery; any running probes are discarded.
+pub fn clear_discovery_cache() {
+    let cache = discovery_cache();
+    cache
+        .entries
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    cache.done.notify_all();
+}
+
+/// Drops cached ACP discoveries for work areas other than `work_area`.
+pub fn retain_discoveries_for_work_area(work_area: &Path) {
+    let work_area = canonical_work_area(work_area);
+    let cache = discovery_cache();
+    cache
+        .entries
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|check| check.work_area == work_area);
+    cache.done.notify_all();
+}
+
+fn find_entry(
+    entries: &[DiscoveryCheck],
+    work_area: &Path,
+    harness_id: &str,
+    generation: &str,
+    version: &'static str,
+) -> Option<usize> {
+    entries.iter().position(|check| {
+        check.work_area == work_area
+            && check.harness_id == harness_id
+            && check.generation == generation
+            && check.version == version
+    })
+}
+
+/// Starts a background [`discover`] probe for `check` if none is already
+/// running and either no result is cached or `refresh` requests a fresh one.
+/// Uses the shared cache's single probe counter so concurrent probes across
+/// callers, harnesses, and work areas can never claim another entry.
+fn start_probe_if_needed(
+    cache: &'static DiscoveryCache,
+    check: &mut DiscoveryCheck,
+    harness: &AcpHarness,
+    inheritance: EnvironmentInheritancePolicy,
+    refresh: bool,
+    finished: impl FnOnce() + Send + 'static,
+) {
+    if check.running.is_some() || (check.result.is_some() && !refresh) {
+        return;
+    }
+    let number = cache.next_probe.fetch_add(1, Ordering::Relaxed);
+    check.running = Some(number);
+    let (id, harness, work_area) = (
+        check.harness_id.clone(),
+        harness.clone(),
+        check.work_area.clone(),
+    );
+    std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            discover(&id, &harness, inheritance, &work_area)
+        }));
+        let mut entries = cache.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let stored = if let Some(check) = entries
+            .iter_mut()
+            .find(|check| check.running == Some(number))
+        {
+            check.running = None;
+            if let Ok(result) = result {
+                check.result = Some(result);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        cache.done.notify_all();
+        drop(entries);
+        if stored {
+            finished();
+        }
+    });
+}
+
+/// `harness_id`'s cached discovery in `work_area`, or `None` while its first
+/// probe runs in the background. When no probe is running and there is no
+/// cached result (or `refresh` asks for a new one), starts [`discover`] in the
+/// background and calls `finished` once the result is stored.
+pub fn discover_cached_or_start(
+    harness_id: &str,
+    harness: &AcpHarness,
+    inheritance: EnvironmentInheritancePolicy,
+    work_area: &Path,
+    refresh: bool,
+    finished: impl FnOnce() + Send + 'static,
+) -> Option<AcpDiscovery> {
+    let work_area = canonical_work_area(work_area);
+    let generation = launch_generation(harness, inheritance);
+    let version = env!("CARGO_PKG_VERSION");
+    let cache = discovery_cache();
+    let mut entries = cache.entries.lock().unwrap_or_else(PoisonError::into_inner);
+    let index = match find_entry(&entries, &work_area, harness_id, &generation, version) {
+        Some(index) => index,
+        None => {
+            entries.push(DiscoveryCheck {
+                work_area: work_area.clone(),
+                harness_id: harness_id.to_string(),
+                generation: generation.clone(),
+                version,
+                result: None,
+                running: None,
+            });
+            entries.len() - 1
+        }
+    };
+    let check = &mut entries[index];
+    start_probe_if_needed(cache, check, harness, inheritance, refresh, finished);
+    check
+        .result
+        .clone()
+        .map(|discovery| with_acknowledged(discovery, &work_area, harness_id, &generation))
+}
+
+/// `harness_id`'s cached discovery in `work_area`, running [`discover`] (or
+/// waiting for an in-flight probe on the same cache) when no result is cached.
+pub fn discover_cached(
+    harness_id: &str,
+    harness: &AcpHarness,
+    inheritance: EnvironmentInheritancePolicy,
+    work_area: &Path,
+) -> AcpDiscovery {
+    let work_area = canonical_work_area(work_area);
+    let generation = launch_generation(harness, inheritance);
+    let version = env!("CARGO_PKG_VERSION");
+    let cache = discovery_cache();
+    let mut entries = cache.entries.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut waited_probe: Option<u64> = None;
+    loop {
+        let index = match find_entry(&entries, &work_area, harness_id, &generation, version) {
+            Some(index) => index,
+            None => {
+                // Entry was cleared while waiting; start a fresh probe.
+                waited_probe = None;
+                entries.push(DiscoveryCheck {
+                    work_area: work_area.clone(),
+                    harness_id: harness_id.to_string(),
+                    generation: generation.clone(),
+                    version,
+                    result: None,
+                    running: None,
+                });
+                entries.len() - 1
+            }
+        };
+        if let Some(discovery) = entries[index].result.clone() {
+            drop(entries);
+            return with_acknowledged(discovery, &work_area, harness_id, &generation);
+        }
+        if entries[index].running.is_none() {
+            if waited_probe.is_some() {
+                drop(entries);
+                return discovery(Err(ProbeFailure::from(
+                    "ACP discovery probe did not produce a result.".to_string(),
+                )));
+            }
+            start_probe_if_needed(
+                cache,
+                &mut entries[index],
+                harness,
+                inheritance,
+                false,
+                || {},
+            );
+        }
+        waited_probe = entries[index].running;
+        entries = cache
+            .done
+            .wait(entries)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
 }
 
 /// A sign-in method a harness offers: one Spark starts with [`sign_in`],

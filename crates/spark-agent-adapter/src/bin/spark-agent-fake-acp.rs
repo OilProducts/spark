@@ -176,6 +176,13 @@ impl Agent {
                         .unwrap_or_default()
                         .to_string();
                 }
+                if kind == "new" {
+                    if let Some(gate) = script["new_gate"].as_str() {
+                        while !std::path::Path::new(gate).exists() {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                    }
+                }
                 if kind == "load" {
                     for update in script["replay"].as_array().into_iter().flatten() {
                         self.update(update);

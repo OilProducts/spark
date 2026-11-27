@@ -106,6 +106,12 @@ fn settings(root: &Path) -> SparkSettings {
     settings.agents.native.codex_runtime_root =
         Some(root.join("codex-runtime").to_string_lossy().into());
     fs::create_dir_all(&settings.project_root).unwrap();
+    fs::create_dir_all(&settings.config_dir).unwrap();
+    fs::write(
+        settings.config_dir.join("spark.toml"),
+        "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\n",
+    )
+    .unwrap();
     settings
 }
 
@@ -1041,7 +1047,7 @@ fn flow_default_effort_reaches_the_cli_on_every_launch_path() {
     fs::create_dir_all(&settings.config_dir).unwrap();
     fs::write(
         settings.config_dir.join("spark.toml"),
-        "[models]\nprovider = \"claude-code\"\nreasoning_effort = \"minimal\"\n",
+        "[models]\nprovider = \"claude-code\"\nmodel = \"test-model\"\nreasoning_effort = \"minimal\"\n",
     )
     .unwrap();
     let service = service(&settings);

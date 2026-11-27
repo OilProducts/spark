@@ -78,10 +78,9 @@ pub use request::{
     Warning,
 };
 pub use resolution::{
-    is_display_model_placeholder, resolve_high_level_provider_and_model, ActiveLlmProfile,
-    HighLevelLlmResolutionInputs, ModelCapabilities, ResolvedLlmModel, DISPLAY_MODEL_PLACEHOLDER,
-    RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROFILE_KEY, RUNTIME_LAUNCH_PROVIDER_KEY,
-    RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
+    resolve_high_level_provider_and_model, ActiveLlmProfile, HighLevelLlmResolutionInputs,
+    ModelCapabilities, ResolvedLlmModel, RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROFILE_KEY,
+    RUNTIME_LAUNCH_PROVIDER_KEY, RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
 };
 pub use retry::{
     calculate_retry_delay, is_retryable_error, retry, retry_stream_before_first_event,
