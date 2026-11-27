@@ -51,6 +51,21 @@ it('keeps the time a retried run sat stopped from its status and live summaries'
     expect(selectSelectedRunSession(useStore.getState())?.record?.idle_ms).toBe(90_000)
 })
 
+it('preserves stored agent_settings from status payloads across live updates', () => {
+    const state = useStore.getState()
+    const agentSettings = {
+        implement: { provider: 'claude-code', model: 'claude-opus-5-5[1m]', reasoning_effort: 'high' },
+    }
+    const status = parsePipelineStatusResponse({
+        pipeline_id: 'a',
+        ...record('a', { status: 'running', agent_settings: agentSettings }),
+    })
+    state.reconcileRunRecord('a', 'status', toRunRecord(status))
+    expect(selectSelectedRunSession(useStore.getState())?.record?.agent_settings).toEqual(agentSettings)
+    state.reconcileRunRecord('a', 'live', record('a', { status: 'completed' }))
+    expect(selectSelectedRunSession(useStore.getState())?.record?.agent_settings).toEqual(agentSettings)
+})
+
 it('rolls back only unchanged optimistic fields in both snapshots', () => {
     const state = useStore.getState()
     state.updateRunsListSession({ runs: [record('a', { status: 'failed', last_error: 'summary error' })] })
