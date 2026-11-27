@@ -1183,17 +1183,32 @@ impl RuntimeHandlerRunner {
         }
         .with_agent_settings(settings)
         .with_runtime_context(Some(agent_workdir), {
+            let run_id = runtime
+                .context
+                .get("internal.run_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or(runtime.run_id.as_str())
+                .to_string();
+            let run_workdir = runtime.run_workdir.to_string_lossy().to_string();
             let mut metadata = BTreeMap::from([
                 (
-                    "spark.runtime.run_id".to_string(),
-                    json!(runtime.run_id.clone()),
+                    spark_agent_adapter::RUN_ID_METADATA_KEY.to_string(),
+                    json!(run_id),
                 ),
                 ("spark.runtime.root_run_id".to_string(), json!(root_run_id)),
                 (
                     "spark.runtime.run_workdir".to_string(),
-                    json!(runtime.run_workdir.to_string_lossy().to_string()),
+                    json!(run_workdir.clone()),
                 ),
             ]);
+            if !run_workdir.trim().is_empty() {
+                metadata.insert(
+                    spark_agent_adapter::PROJECT_PATH_METADATA_KEY.to_string(),
+                    json!(run_workdir),
+                );
+            }
             if let Some(configuration) = runtime.context.get("internal.execution_configuration_snapshot") {
                 metadata.insert("spark.execution.settings".into(), json!({"configuration": configuration}));
             }
@@ -2813,12 +2828,33 @@ fn resolve_tool_env_map(
 ) -> std::result::Result<BTreeMap<String, String>, String> {
     let bindings = tool_attr_string_map(runtime, "tool.env_map")?;
     let mut env = BTreeMap::new();
+    let run_workdir = runtime.run_workdir.to_string_lossy().trim().to_string();
+    if !run_workdir.is_empty() {
+        env.insert(
+            spark_common::project::PROJECT_PATH_ENV.to_string(),
+            run_workdir,
+        );
+    }
     if let Some(work) = runtime
         .context
         .get(crate::PROJECT_WORK_DIR_KEY)
         .and_then(Value::as_str)
     {
         env.insert(crate::PROJECT_WORK_DIR_ENV.to_string(), work.to_string());
+    }
+    let run_id = runtime
+        .context
+        .get("internal.run_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(runtime.run_id.as_str())
+        .trim();
+    if !run_id.is_empty() {
+        env.insert(
+            spark_common::project::RUN_ID_ENV.to_string(),
+            run_id.to_string(),
+        );
     }
     for (name, context_key) in bindings {
         if !is_valid_env_var_name(&name) {

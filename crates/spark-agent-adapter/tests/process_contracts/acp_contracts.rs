@@ -624,7 +624,17 @@ fn acp_pinned_instructions_reach_every_harness() {
     let dir = tempfile::tempdir().unwrap();
     let mut no_channel = request(
         dir.path(),
-        json!({"resume": true, "log_env": ["PATH", "SPARK_CONVERSATION_HANDLE"]}),
+        json!({
+            "resume": true,
+            "log_env": [
+                "PATH",
+                "SPARK_CONVERSATION_HANDLE",
+                "SPARK_PROJECT_PATH",
+                "SPARK_PROJECT_WORK_DIR",
+                "SPARK_MISSION_ID",
+                "SPARK_RUN_ID"
+            ]
+        }),
         json!({}),
     );
     no_channel.metadata.insert(
@@ -635,6 +645,18 @@ fn acp_pinned_instructions_reach_every_harness() {
         CONVERSATION_HANDLE_METADATA_KEY.to_string(),
         json!("delicate-owl"),
     );
+    no_channel.metadata.insert(
+        spark_agent_adapter::PROJECT_PATH_METADATA_KEY.to_string(),
+        json!("/repo/project"),
+    );
+    no_channel.metadata.insert(
+        PROJECT_WORK_DIR_METADATA_KEY.to_string(),
+        json!("/spark-home/projects/p/work"),
+    );
+    no_channel.metadata.insert(
+        spark_agent_adapter::MISSION_ID_METADATA_KEY.to_string(),
+        json!("mission-acp-1"),
+    );
     let turn = run(&no_channel, |_| {}).0.expect("turn");
     assert!(received(dir.path(), "session/new")[0]["systemPrompt"].is_null());
     let prompt = received(dir.path(), "session/prompt")[0].to_string();
@@ -644,6 +666,13 @@ fn acp_pinned_instructions_reach_every_harness() {
     );
     let startup_env = &log(dir.path())[0]["env"];
     assert_eq!(startup_env["SPARK_CONVERSATION_HANDLE"], "delicate-owl");
+    assert_eq!(startup_env["SPARK_PROJECT_PATH"], "/repo/project");
+    assert_eq!(
+        startup_env["SPARK_PROJECT_WORK_DIR"],
+        "/spark-home/projects/p/work"
+    );
+    assert_eq!(startup_env["SPARK_MISSION_ID"], "mission-acp-1");
+    assert!(startup_env["SPARK_RUN_ID"].is_null());
     let exe_dir = std::env::current_exe()
         .unwrap()
         .parent()

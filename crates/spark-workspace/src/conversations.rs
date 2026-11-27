@@ -969,6 +969,46 @@ impl WorkspaceConversationService {
         ))
     }
 
+    fn attach_conversation_session_metadata(
+        &self,
+        metadata: &mut BTreeMap<String, Value>,
+        project_path: &str,
+        conversation_id: &str,
+        conversation_handle: &str,
+    ) {
+        let handle = conversation_handle.trim();
+        if !handle.is_empty() {
+            metadata.insert(
+                spark_agent_adapter::CONVERSATION_HANDLE_METADATA_KEY.to_string(),
+                json!(handle),
+            );
+        }
+        let project = project_path.trim();
+        if !project.is_empty() {
+            metadata.insert(
+                spark_agent_adapter::PROJECT_PATH_METADATA_KEY.to_string(),
+                json!(project),
+            );
+            if let Ok(work_dir) =
+                spark_common::project::project_work_dir(&self.settings.data_dir, project)
+            {
+                metadata.insert(
+                    spark_agent_adapter::PROJECT_WORK_DIR_METADATA_KEY.to_string(),
+                    json!(work_dir.to_string_lossy().to_string()),
+                );
+            }
+        }
+        if let Some(mission) =
+            crate::missions::WorkspaceMissionService::new(self.settings.clone(), self.store.clone())
+                .conversation_mission(project_path, conversation_id)
+        {
+            metadata.insert(
+                spark_agent_adapter::MISSION_ID_METADATA_KEY.to_string(),
+                json!(mission.id),
+            );
+        }
+    }
+
     fn attach_model_settings(&self, snapshot: &mut Value) -> WorkspaceResult<()> {
         let project_path = snapshot_project_path(snapshot).unwrap_or_default();
         let group = snapshot_model_group(snapshot)?;
@@ -1999,12 +2039,12 @@ impl WorkspaceConversationService {
             spark_agent_adapter::AGENT_INSTRUCTIONS_METADATA_KEY.to_string(),
             json!(instructions),
         );
-        if !prepared.conversation_handle.trim().is_empty() {
-            metadata.insert(
-                spark_agent_adapter::CONVERSATION_HANDLE_METADATA_KEY.to_string(),
-                json!(prepared.conversation_handle),
-            );
-        }
+        self.attach_conversation_session_metadata(
+            &mut metadata,
+            project_path,
+            conversation_id,
+            &prepared.conversation_handle,
+        );
         let mut prompt = if rejection_notes.is_empty() {
             prepared.prompt.clone()
         } else {
@@ -2732,6 +2772,12 @@ impl WorkspaceConversationService {
         if let Some(captured) = captured {
             answer_metadata.insert("spark.execution.settings".into(), captured);
         }
+        self.attach_conversation_session_metadata(
+            &mut answer_metadata,
+            &project_path,
+            conversation_id,
+            snapshot["handle"].as_str().unwrap_or_default(),
+        );
         let answer_request = AgentRequestUserInputAnswerRequest {
             conversation_id: conversation_id.to_string(),
             project_path: project_path.clone(),

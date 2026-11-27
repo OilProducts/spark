@@ -478,6 +478,8 @@ path "${5:-${SPARK_CLAUDE_CODE_CONFIG_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}}
         let environment = container_env(
             &request.context,
             &request.agent_settings,
+            Some(&request.run_workdir),
+            Some(&request.run_id),
             &spark_common::paths::ProcessEnvironment,
         );
         for key in environment.keys() {
@@ -549,6 +551,8 @@ fn format_diagnostic(message: &str, result: &CommandResult) -> String {
 fn container_env(
     context: &attractor_core::ContextMap,
     agent_settings: &BTreeMap<String, attractor_core::AgentSettings>,
+    run_workdir: Option<&Path>,
+    run_id: Option<&str>,
     env: &impl spark_common::paths::Environment,
 ) -> BTreeMap<String, String> {
     const PROVIDER_ENV_ALLOWLIST: &[&str] = &[
@@ -621,9 +625,54 @@ fn container_env(
             }
         }
     }
-    keys.into_iter()
+    let mut resolved: BTreeMap<String, String> = keys
+        .into_iter()
         .filter_map(|key| env.get_var(&key).map(|value| (key, value)))
-        .collect()
+        .collect();
+    if let Some(project_path) = context
+        .get("internal.run_workdir")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            run_workdir
+                .map(|path| path.to_string_lossy().trim().to_string())
+                .filter(|value| !value.is_empty())
+        })
+    {
+        resolved.insert(
+            spark_common::project::PROJECT_PATH_ENV.to_string(),
+            project_path,
+        );
+    }
+    if let Some(work) = context
+        .get(attractor_runtime::PROJECT_WORK_DIR_KEY)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        resolved.insert(
+            spark_common::project::PROJECT_WORK_DIR_ENV.to_string(),
+            work.to_string(),
+        );
+    }
+    if let Some(run_id) = context
+        .get("internal.run_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            run_id
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        })
+    {
+        resolved.insert(spark_common::project::RUN_ID_ENV.to_string(), run_id);
+    }
+    resolved
 }
 
 /// Extra bind mounts declared by the execution profile as
@@ -762,7 +811,7 @@ mod settings_tests {
             ("HOME".into(), "/host-home".into()),
             ("CODEX_HOME".into(), "/host-codex".into()),
         ]);
-        let result = container_env(&context, &agent_settings, &env);
+        let result = container_env(&context, &agent_settings, None, None, &env);
         assert_eq!(result.len(), 2);
         assert_eq!(result["TEAM_KEY"], "secret-test-sentinel");
         assert_eq!(result["CUSTOM_OPENAI_KEY"], "provider-test-sentinel");

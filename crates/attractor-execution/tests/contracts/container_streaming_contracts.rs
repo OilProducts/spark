@@ -239,8 +239,8 @@ fn streams_canonical_events_to_host_once_in_order_before_exit_and_notifies() {
     );
 }
 
-/// Records every container command's arguments, answering like [`StreamingFake`].
-struct Recording(StreamingFake, Arc<Mutex<Vec<Vec<String>>>>);
+/// Records every container command spec, answering like [`StreamingFake`].
+struct Recording(StreamingFake, Arc<Mutex<Vec<CommandSpec>>>);
 
 impl ContainerCommandRunner for Recording {
     fn command_exists(&self, name: &str) -> bool {
@@ -248,7 +248,7 @@ impl ContainerCommandRunner for Recording {
     }
 
     fn run(&mut self, spec: CommandSpec) -> io::Result<CommandResult> {
-        self.1.lock().unwrap().push(spec.args.clone());
+        self.1.lock().unwrap().push(spec.clone());
         self.0.run(spec)
     }
 
@@ -307,7 +307,7 @@ fn containers_mount_the_project_work_dir_at_its_own_path_or_refuse_to_start() {
             .lock()
             .unwrap()
             .iter()
-            .find(|args| args[0] == "run")
+            .find(|spec| spec.args.first().map(String::as_str) == Some("run"))
             .cloned()
     };
 
@@ -317,12 +317,12 @@ fn containers_mount_the_project_work_dir_at_its_own_path_or_refuse_to_start() {
         "{}",
         missing.message
     );
-    assert_eq!(started(), None);
+    assert!(started().is_none());
 
     std::fs::create_dir_all(&work).unwrap();
     let invalid = execute(vec!["not-a-mount".into()]).unwrap_err();
     assert!(invalid.message.contains("must be host:container"));
-    assert_eq!(started(), None);
+    assert!(started().is_none());
 
     let shadowing = format!(
         "{}:{}",
@@ -337,12 +337,13 @@ fn containers_mount_the_project_work_dir_at_its_own_path_or_refuse_to_start() {
         "{}",
         conflict.message
     );
-    assert_eq!(started(), None);
+    assert!(started().is_none());
 
     let extra_mount = format!("{}:/other:ro", temp.path().display());
     let outcome = execute(vec![extra_mount.clone()]).unwrap();
     assert_eq!(outcome.status, OutcomeStatus::Completed);
-    let run = started().expect("container started");
+    let run_spec = started().expect("container started");
+    let run = &run_spec.args;
     let mount = format!(
         "{}:{}:rw",
         work.canonicalize().unwrap().display(),
@@ -358,6 +359,27 @@ fn containers_mount_the_project_work_dir_at_its_own_path_or_refuse_to_start() {
             .any(|pair| pair[0] == "-v" && pair[1] == extra_mount),
         "{run:?}"
     );
+    for (key, expected) in [
+        (
+            spark_common::project::PROJECT_PATH_ENV,
+            request.run_workdir.to_string_lossy().to_string(),
+        ),
+        (
+            spark_common::project::PROJECT_WORK_DIR_ENV,
+            work.to_string_lossy().to_string(),
+        ),
+        (spark_common::project::RUN_ID_ENV, request.run_id.clone()),
+    ] {
+        assert!(
+            run.windows(2).any(|pair| pair[0] == "-e" && pair[1] == key),
+            "missing -e {key} in {run:?}"
+        );
+        assert_eq!(
+            run_spec.env.get(key).map(String::as_str),
+            Some(expected.as_str()),
+            "env {key}"
+        );
+    }
 }
 
 #[test]
