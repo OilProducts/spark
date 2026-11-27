@@ -1,13 +1,13 @@
 use unified_llm_adapter::{
     resolve_high_level_provider_and_model, ActiveLlmProfile, HighLevelLlmResolutionInputs,
-    ModelCapabilities, DISPLAY_MODEL_PLACEHOLDER,
+    ModelCapabilities,
 };
 
 #[test]
-fn high_level_resolution_omits_display_model_placeholder_before_request_building() {
+fn high_level_resolution_falls_back_to_active_profile_default_model_when_model_is_blank() {
     let resolved = resolve_high_level_provider_and_model(&HighLevelLlmResolutionInputs {
         provider: Some("openai_compatible".to_string()),
-        model: Some(DISPLAY_MODEL_PLACEHOLDER.to_string()),
+        model: Some("   ".to_string()),
         active_profile: Some(ActiveLlmProfile::new(
             "openai_compatible",
             Some("profile-default".to_string()),

@@ -415,7 +415,6 @@ export function RunsPanel() {
 
     const beginContinuation = (run: RunRecord) => {
         const projectPath = run.project_path || run.working_directory || null
-        const normalizedModel = run.model === 'codex default (config/profile)' ? '' : run.model || ''
 
         setContinuationDraft({
             sourceRunId: run.run_id,
@@ -426,7 +425,7 @@ export function RunsPanel() {
             // "Continue from here" restarts at the selected visit's node.
             startNodeId: selectedNodeId,
             workingDir: run.working_directory || projectPath || '',
-            model: normalizedModel,
+            model: run.model || '',
             overrideFlowName: run.flow_name || null,
         })
     }
@@ -802,7 +801,7 @@ export function RunsPanel() {
                             projectPath={rerunRun.project_path || rerunRun.working_directory || null}
                             initialLaunchContext={rerunRun.launch_context ?? null}
                             initialWorkingDirectory={rerunRun.working_directory || rerunRun.project_path || ''}
-                            initialModel={rerunRun.model === 'codex default (config/profile)' ? '' : rerunRun.model || ''}
+                            initialModel={rerunRun.model || ''}
                             infoNotice={rerunRun.launch_context
                                 ? null
                                 : 'Original launch inputs were not recorded for this run; the form starts from the flow defaults.'}

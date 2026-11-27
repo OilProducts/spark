@@ -1322,6 +1322,7 @@ fn run_sessions_with_context(
         .with_codergen_backend_factory(move || Box::new(backend.clone()));
     // A checkpoint start runs with the settings its launch resolved.
     let mut record = attractor_core::RunRecord::new(run_id, temp.to_string_lossy());
+    record.model = "test-model".to_string();
     record.agent_settings = launch_settings(&flow);
     attractor_runtime::PipelineExecutor::new(runner)
         .execute(attractor_runtime::ExecuteRunRequest {
@@ -1637,11 +1638,13 @@ fn retries_and_crash_recovery_continue_the_failed_attempts_session() {
         "internal.bundled_root".to_string(),
         json!(temp.path().to_string_lossy()),
     )]);
+    let mut record = attractor_core::RunRecord::new("run-recover", temp.path().to_string_lossy());
+    record.model = "test-model".to_string();
     // Stop after `flaky`, as if the process died before `b` ran.
     let paused = attractor_runtime::PipelineExecutor::new(runner())
         .execute(attractor_runtime::ExecuteRunRequest {
             store: store.clone(),
-            record: attractor_core::RunRecord::new("run-recover", temp.path().to_string_lossy()),
+            record,
             flow: flow.clone(),
             flow_definition_json: None,
             launch_context: attractor_core::LaunchContext::empty(),
@@ -1791,13 +1794,15 @@ fn agent_task_runs_in_the_directory_named_by_runtime_workdir_from() {
             let backend = backend.clone();
             move || Box::new(backend.clone())
         });
+        let mut record = attractor_core::RunRecord::new(
+            format!("run-workdir-{}", ws.unwrap_or("none")),
+            temp.path().to_string_lossy(),
+        );
+        record.model = "test-model".to_string();
         let result = attractor_runtime::PipelineExecutor::new(runner)
             .execute(attractor_runtime::ExecuteRunRequest {
                 store: attractor_runtime::RunStore::for_runs_dir(temp.path().join("runs")),
-                record: attractor_core::RunRecord::new(
-                    format!("run-workdir-{}", ws.unwrap_or("none")),
-                    temp.path().to_string_lossy(),
-                ),
+                record,
                 flow,
                 flow_definition_json: None,
                 launch_context: attractor_core::LaunchContext::new(launch).unwrap(),
@@ -1908,6 +1913,10 @@ for line in [
                     "internal.execution_configuration_snapshot".to_string(),
                     json!({"agents": agents}),
                 ),
+                (
+                    unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
+                    json!("test-model"),
+                ),
             ]),
             max_steps: Some(2),
             start: Default::default(),
@@ -1975,10 +1984,12 @@ fn run_flow_on_acp(
         "env": {"SPARK_FAKE_ACP": script.to_string()}});
     let runner = RuntimeHandlerRunner::new()
         .with_codergen_backend_factory(|| Box::new(RustLlmCodergenBackend::new(Client::new())));
+    let mut record = attractor_core::RunRecord::new("run-acp", temp.to_string_lossy());
+    record.model = "test-model".to_string();
     let result = attractor_runtime::PipelineExecutor::new(runner)
         .execute(attractor_runtime::ExecuteRunRequest {
             store: attractor_runtime::RunStore::for_runs_dir(temp.join("runs")),
-            record: attractor_core::RunRecord::new("run-acp", temp.to_string_lossy()),
+            record,
             flow,
             flow_definition_json: None,
             launch_context: attractor_core::LaunchContext::empty(),
@@ -2024,9 +2035,10 @@ fn acp_nodes_never_resend_a_submitted_prompt_and_refuse_reasoning_controls() {
     );
     assert_eq!(result.status, "failed", "{}", result.failure_reason);
     assert_eq!(acp_prompts(&log).len(), 1, "never resent");
-    assert_eq!(acp_launches(&log), 1);
+    // 1 launch-time capability probe + 1 node attempt (never retried).
+    assert_eq!(acp_launches(&log), 2);
 
-    // A reasoning control ACP cannot apply is refused before any launch.
+    // A reasoning control ACP cannot apply is refused before any node launch.
     let temp = tempdir().unwrap();
     let mut nodes = nodes;
     nodes["task"]["execution"]["thinking"] = json!("off");
@@ -2037,7 +2049,9 @@ fn acp_nodes_never_resend_a_submitted_prompt_and_refuse_reasoning_controls() {
         "{}",
         result.failure_reason
     );
-    assert_eq!(acp_launches(&log), 0);
+    assert!(acp_prompts(&log).is_empty());
+    // Only the launch-time capability probe ran; the node itself never launched.
+    assert_eq!(acp_launches(&log), 1);
 }
 
 #[test]
@@ -2094,6 +2108,7 @@ fn acp_flow_session_controls_reach_the_resolved_harness_exactly_or_fail_before_p
     // Controls on a node that resolves no ACP harness fail before any launch.
     let temp = tempdir().unwrap();
     own["task"]["execution"]["llm_provider"] = json!("openai");
+    own["task"]["execution"]["llm_model"] = json!("gpt-5");
     let (result, log) = run_on_acp(temp.path(), own, script);
     assert_eq!(result.status, "failed");
     assert!(
@@ -2140,10 +2155,12 @@ fn acp_workflow_with_captured_profiles_runs_under_a_non_utf8_home() {
     let harness = json!({"name": "Fake ACP", "executable": FAKE_ACP,
         "env": {"SPARK_FAKE_ACP": script.to_string()}});
     let runner = RuntimeHandlerRunner::new().with_rust_llm_client(Client::new());
+    let mut record = attractor_core::RunRecord::new("run-acp", temp.path().to_string_lossy());
+    record.model = "test-model".to_string();
     let result = attractor_runtime::PipelineExecutor::new(runner)
         .execute(attractor_runtime::ExecuteRunRequest {
             store: attractor_runtime::RunStore::for_runs_dir(temp.path().join("runs")),
-            record: attractor_core::RunRecord::new("run-acp", temp.path().to_string_lossy()),
+            record,
             flow: session_flow(json!({"start": start_to("task"), "done": exit_node(),
                 "task": acp_task(None, "Ship it.", "done")})),
             flow_definition_json: None,
@@ -2405,13 +2422,17 @@ fn later_agent_tasks_receive_answered_owner_clarifications_only() {
     }
 }
 
-/// Each agent node's settings, as a launch with no other layers resolves them.
+/// Each agent node's settings, as a launch with a default model resolves them.
 fn launch_settings(flow: &FlowDefinition) -> BTreeMap<String, attractor_core::AgentSettings> {
+    let context = ContextMap::from([(
+        unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
+        json!("test-model"),
+    )]);
     attractor_runtime::agent_settings::resolve_launch(
         flow,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &ContextMap::new(),
+        &context,
     )
     .expect("launch resolves")
     .1

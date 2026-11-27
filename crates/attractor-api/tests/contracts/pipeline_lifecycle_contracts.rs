@@ -260,6 +260,7 @@ fn start_pipeline_reports_validation_errors_without_creating_duplicate_or_invali
         run_id: Some("run-duplicate".to_string()),
         flow_name: Some(crate::install_flow(&settings, simple_flow())),
         working_directory: project_path.to_string_lossy().to_string(),
+        model: Some("test-model".to_string()),
         ..PipelineStartRequest::default()
     });
     assert_eq!(first.body["status"], json!("started"));
@@ -399,6 +400,7 @@ fn an_invalid_project_copy_rejects_launch_with_its_path_instead_of_running_the_b
             flow_name: Some("shared".to_string()),
             working_directory: project_path.clone(),
             project_path: Some(project_path.clone()),
+            model: Some("test-model".to_string()),
             ..PipelineStartRequest::default()
         })
     };
@@ -1074,7 +1076,7 @@ fn retry_retains_captured_execution_profile_after_configuration_changes() {
     let settings = settings(temp.path());
     fs::create_dir_all(&settings.config_dir).unwrap();
     let path = settings.config_dir.join("spark.toml");
-    fs::write(&path, "[execution_defaults]\nexecution_profile_id='stable'\n[execution_profiles.stable]\nmode='native'\nlabel='Captured'\ncapabilities=['filesystem']\n[execution_profiles.stable.metadata]\nmarker='original'\n").unwrap();
+    fs::write(&path, "[models]\nprovider='codex'\nmodel='test-model'\n[execution_defaults]\nexecution_profile_id='stable'\n[execution_profiles.stable]\nmode='native'\nlabel='Captured'\ncapabilities=['filesystem']\n[execution_profiles.stable.metadata]\nmarker='original'\n").unwrap();
     let service = AttractorApiService::new(settings.clone());
     let response = service.start_pipeline(PipelineStartRequest {
         wait: Some(true),
@@ -1160,7 +1162,7 @@ fn node_overrides_resolve_their_nodes_and_reject_invalid_targets_and_split_sessi
     fs::create_dir_all(&settings.config_dir).expect("config dir");
     fs::write(
         settings.config_dir.join("spark.toml"),
-        "[llm_profiles.gw]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"M2\"]\ndefault_model = \"M2\"\n",
+        "[models]\nprovider = \"codex\"\nmodel = \"M0\"\n[llm_profiles.gw]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"M2\"]\ndefault_model = \"M2\"\n",
     )
     .expect("profiles");
     let roles = settings.bundled_dir().join("roles");
@@ -1276,7 +1278,7 @@ fn node_overrides_resolve_their_nodes_and_reject_invalid_targets_and_split_sessi
             &flow_name,
             None,
             json!({"b": {"llm_model": "M1"}}),
-            "session 's' members must use the same provider, profile and model: b=codex/-/M1, c=codex/-/default; set the same values on every member through node_overrides".to_string(),
+            "session 's' members must use the same provider, profile and model: b=codex/-/M1, c=codex/-/M0; set the same values on every member through node_overrides".to_string(),
         ),
         (
             "run-split-profile",

@@ -22,6 +22,8 @@ mod pipeline_lifecycle_contracts;
 mod pipeline_steer_contracts;
 #[path = "contracts/preview_route_contracts.rs"]
 mod preview_route_contracts;
+#[path = "contracts/required_model_contracts.rs"]
+mod required_model_contracts;
 #[path = "contracts/run_recovery_contracts.rs"]
 mod run_recovery_contracts;
 #[path = "contracts/status_route_contracts.rs"]

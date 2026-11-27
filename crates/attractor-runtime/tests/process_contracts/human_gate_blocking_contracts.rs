@@ -85,12 +85,16 @@ fn spawn_flow_run(
     let project_path = temp.path().join("project");
     std::fs::create_dir_all(&project_path).expect("project dir");
     let mut run_record = record(run_id, &project_path);
+    let launch_context = attractor_core::ContextMap::from([(
+        unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
+        serde_json::json!("compat-model"),
+    )]);
     attractor_runtime::agent_settings::launch_record(
         &mut run_record,
         &flow,
         Default::default(),
         Default::default(),
-        &Default::default(),
+        &launch_context,
     )
     .expect("launch");
     let paths = prepare_fresh_run(

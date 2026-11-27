@@ -7,7 +7,6 @@ pub const RUNTIME_LAUNCH_MODEL_KEY: &str = "_attractor.runtime.launch_model";
 pub const RUNTIME_LAUNCH_PROVIDER_KEY: &str = "_attractor.runtime.launch_provider";
 pub const RUNTIME_LAUNCH_PROFILE_KEY: &str = "_attractor.runtime.launch_profile";
 pub const RUNTIME_LAUNCH_REASONING_EFFORT_KEY: &str = "_attractor.runtime.launch_reasoning_effort";
-pub const DISPLAY_MODEL_PLACEHOLDER: &str = "codex default (config/profile)";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveLlmProfile {
@@ -116,7 +115,7 @@ pub fn resolve_high_level_provider_and_model(
 
     let profile_default_model =
         active_profile_default_model_for_provider(inputs.active_profile.as_ref(), &provider);
-    let model = first_model_text([inputs.model.as_deref(), profile_default_model.as_deref()])
+    let model = first_text([inputs.model.as_deref(), profile_default_model.as_deref()])
         .or_else(|| {
             latest_native_model(&provider, inputs.required_capabilities).map(|model| model.id)
         })
@@ -125,25 +124,12 @@ pub fn resolve_high_level_provider_and_model(
     Ok(ResolvedLlmModel { provider, model })
 }
 
-pub fn is_display_model_placeholder(value: &str) -> bool {
-    value.trim().eq_ignore_ascii_case(DISPLAY_MODEL_PLACEHOLDER)
-}
-
 fn first_text<'a>(values: impl IntoIterator<Item = Option<&'a str>>) -> Option<String> {
     values
         .into_iter()
         .flatten()
         .map(str::trim)
         .find(|value| !value.is_empty())
-        .map(str::to_string)
-}
-
-fn first_model_text<'a>(values: impl IntoIterator<Item = Option<&'a str>>) -> Option<String> {
-    values
-        .into_iter()
-        .flatten()
-        .map(str::trim)
-        .find(|value| !value.is_empty() && !is_display_model_placeholder(value))
         .map(str::to_string)
 }
 

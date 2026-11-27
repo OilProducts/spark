@@ -480,8 +480,15 @@ fn acp_chat_turns_answer_from_the_harness_and_continue_its_session() {
         .execute_turn("acp-chat", acp_turn(&project, "Again"))
         .unwrap();
     assert_eq!(assistant_turn(&second)["content"], "Hello from ACP.");
-    // The next turn reuses the live session process without restarting it.
-    assert_eq!(acp_received(temp.path(), "session/new").len(), 1);
+    // The next turn reuses the live session process without restarting it
+    // (one discovery probe + one live chat session with systemPrompt).
+    let chat_sessions = || {
+        acp_received(temp.path(), "session/new")
+            .into_iter()
+            .filter(|params| params.get("systemPrompt").is_some())
+            .count()
+    };
+    assert_eq!(chat_sessions(), 1);
     assert_eq!(acp_received(temp.path(), "session/resume").len(), 0);
     let prompts = acp_received(temp.path(), "session/prompt");
     assert_eq!(prompts.len(), 2);
@@ -499,7 +506,7 @@ fn acp_chat_turns_answer_from_the_harness_and_continue_its_session() {
         .execute_turn("acp-chat", acp_turn(&project, "Once more"))
         .unwrap();
     assert_eq!(assistant_turn(&third)["content"], "Hello from ACP.");
-    assert_eq!(acp_received(temp.path(), "session/new").len(), 1);
+    assert_eq!(chat_sessions(), 1);
     let resumed = acp_received(temp.path(), "session/resume");
     assert_eq!(resumed.len(), 1);
     assert_eq!(resumed[0]["sessionId"], "fake-session");
@@ -808,7 +815,11 @@ fn a_restart_with_a_changed_inherited_environment_resets_acp_continuity() {
     let changed = restart_and_chat("inherited-two");
     std::env::remove_var(PROBE);
     assert_eq!(acp_received(temp.path(), "session/resume").len(), 1);
-    assert_eq!(acp_received(temp.path(), "session/new").len(), 2);
+    let chat_sessions = acp_received(temp.path(), "session/new")
+        .into_iter()
+        .filter(|params| params.get("systemPrompt").is_some())
+        .count();
+    assert_eq!(chat_sessions, 2);
     assert!(
         changed.to_string().contains("continuity_reset"),
         "{changed}"

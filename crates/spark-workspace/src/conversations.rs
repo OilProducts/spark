@@ -894,16 +894,21 @@ impl WorkspaceConversationService {
             return Ok(None);
         }
         let current = snapshot_model_group(snapshot)?;
-        let (mut group, _) = crate::settings::conversation_model_settings(
+        let inherited = crate::settings::conversation_model_settings(
             &self.settings,
             project_path,
             self.role_model_settings(snapshot).as_ref(),
             current.as_ref(),
-        )?;
-        if profile.is_some()
-            || provider.is_some_and(|value| group.provider.as_deref() != Some(value))
-        {
-            group = ModelSettings {
+        );
+        let mut group = if profile.is_some()
+            || provider.is_some_and(|value| {
+                inherited
+                    .as_ref()
+                    .ok()
+                    .and_then(|(group, _)| group.provider.as_deref())
+                    != Some(value)
+            }) {
+            let mut next = ModelSettings {
                 provider: provider.map(str::to_owned),
                 llm_profile: profile.map(str::to_owned),
                 model: None,
@@ -911,9 +916,16 @@ impl WorkspaceConversationService {
                 ..ModelSettings::default()
             };
             if profile.is_some() {
-                group.provider = None;
+                next.provider = None;
             }
-        }
+            next
+        } else {
+            match inherited {
+                Ok((group, _)) => group,
+                Err(_) if model.is_some() => ModelSettings::default(),
+                Err(error) => return Err(error),
+            }
+        };
         if let Some(value) = model {
             group.model = non_empty_string(value);
         }
@@ -923,7 +935,11 @@ impl WorkspaceConversationService {
                 group.provider.as_deref(),
             )?);
         }
-        crate::settings::validate_model_settings(&self.settings, &group)?;
+        crate::settings::validate_model_settings_in_work_area(
+            &self.settings,
+            Some(Path::new(project_path)),
+            &group,
+        )?;
         Ok(Some(group))
     }
 
@@ -1242,7 +1258,11 @@ impl WorkspaceConversationService {
                 ));
             }
             if let Some(value) = group.as_ref() {
-                crate::settings::validate_model_settings(&self.settings, value)?;
+                crate::settings::validate_model_settings_in_work_area(
+                    &self.settings,
+                    Some(Path::new(&project_path)),
+                    value,
+                )?;
             }
             Some(group)
         } else {

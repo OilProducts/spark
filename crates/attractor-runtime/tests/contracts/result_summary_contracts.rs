@@ -325,12 +325,16 @@ fn summarizer_resolves_through_the_real_codergen_graph_lookup() {
     let flow = flow_with_exit("printf worked", summary_exit(true, None));
     let mut record = RunRecord::new("run-summary-lookup", workdir.to_string_lossy());
     record.flow_name = flow.title.clone();
+    let launch_model_context = attractor_core::ContextMap::from([(
+        unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
+        serde_json::json!("test-model"),
+    )]);
     attractor_runtime::agent_settings::launch_record(
         &mut record,
         &flow,
         Default::default(),
         Default::default(),
-        &Default::default(),
+        &launch_model_context,
     )
     .expect("launch");
     let launch_context = LaunchContext::empty();
@@ -430,9 +434,11 @@ fn execution_finalizes_before_return_on_every_exit_without_replacing_outcome() {
         if mode == "invalid" {
             flow.nodes.clear();
         }
+        let mut record = RunRecord::new(mode, temp.path().to_string_lossy());
+        record.model = "test-model".to_string();
         let result = executor.execute(ExecuteRunRequest {
             store: store.clone(),
-            record: RunRecord::new(mode, temp.path().to_string_lossy()),
+            record,
             flow,
             flow_definition_json: None,
             launch_context: LaunchContext::empty(),

@@ -77,7 +77,10 @@ fn workspace_and_project_groups_resolve_at_the_next_message_and_clearing_restore
     let service = conversations(settings.clone());
     let first = start(&service, "chat");
     assert_eq!(first.model.as_deref(), Some("workspace-one"));
-    save_workspace(&settings, group("codex", Some("workspace-two")));
+    save_workspace(
+        &settings,
+        json!({"provider": "codex", "model": "workspace-two", "reasoning_effort": "high"}),
+    );
     assert_eq!(first.model.as_deref(), Some("workspace-one"));
     service
         .ingest_agent_turn_output(
@@ -107,11 +110,12 @@ fn workspace_and_project_groups_resolve_at_the_next_message_and_clearing_restore
         "workspace-one"
     );
 
-    save_project(&settings, group("claude-code", None));
+    save_project(&settings, group("claude-code", Some("claude-sonnet-4-6")));
     let project = start(&service, "project-chat");
     assert_eq!(project.provider, "claude-code");
+    assert_eq!(project.model.as_deref(), Some("claude-sonnet-4-6"));
     assert_eq!(
-        project.model, None,
+        project.reasoning_effort, None,
         "omitted fields do not leak from workspace"
     );
     let initial = service
@@ -378,6 +382,7 @@ fn saved_and_file_edited_provider_and_session_settings_apply_only_to_new_message
         "agents",
         json!({"max_turns": 7, "default_command_timeout_ms": 321, "max_command_timeout_ms": 999}),
     );
+    save("models", group("codex", Some("gpt-5.4")));
     let service = conversations(settings.clone());
     let first = start(&service, "capture-first");
     let snapshot = first.execution_settings.clone();

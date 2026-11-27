@@ -81,6 +81,12 @@ fn scripted_runner(
     (runner, calls)
 }
 
+fn run_record(run_id: impl Into<String>, working_directory: impl Into<String>) -> RunRecord {
+    let mut record = RunRecord::new(run_id, working_directory);
+    record.model = "test-model".to_string();
+    record
+}
+
 struct Run {
     result: PipelineExecutionResult,
     store: RunStore,
@@ -106,10 +112,12 @@ fn execute_in(
     let store = RunStore::for_runs_dir(temp.path().join("runs"));
     let workdir = temp.path().join("work");
     std::fs::create_dir_all(&workdir).unwrap();
+    let mut record = run_record("run-contract", workdir.to_string_lossy());
+    record.model = "test-model".to_string();
     let result = PipelineExecutor::new(runner)
         .execute(ExecuteRunRequest {
             store: store.clone(),
-            record: RunRecord::new("run-contract", workdir.to_string_lossy()),
+            record,
             flow,
             flow_definition_json: None,
             launch_context: LaunchContext::empty(),
@@ -837,7 +845,7 @@ fn a_saved_routing_error_branch_is_fatal_on_resume() {
     let flow = fork_flow(true);
     let paths = attractor_runtime::prepare_fresh_run(
         &store,
-        &RunRecord::new("run-contract", workdir.to_string_lossy()),
+        &run_record("run-contract", workdir.to_string_lossy()),
         &flow,
         None,
         None,
@@ -888,7 +896,7 @@ fn a_resumed_fork_never_relaunches_settled_branches() {
     let flow = fork_flow(false);
     let paths = attractor_runtime::prepare_fresh_run(
         &store,
-        &RunRecord::new("run-contract", workdir.to_string_lossy()),
+        &run_record("run-contract", workdir.to_string_lossy()),
         &flow,
         None,
         None,
@@ -1487,7 +1495,7 @@ fn external_cancellation_of_a_fork_aborts_the_run_without_a_join() {
     })
     .execute(ExecuteRunRequest {
         store: store.clone(),
-        record: RunRecord::new("run-contract", temp.path().to_string_lossy()),
+        record: run_record("run-contract", temp.path().to_string_lossy()),
         flow,
         flow_definition_json: None,
         launch_context: LaunchContext::empty(),
@@ -1652,7 +1660,7 @@ fn run_until_interrupted(dir: &Path, flow: &FlowDefinition, test: &str) {
         let store = RunStore::for_runs_dir(child_dir.join("runs"));
         let _ = PipelineExecutor::new(runner).execute(ExecuteRunRequest {
             store,
-            record: RunRecord::new("run-contract", child_dir.to_string_lossy()),
+            record: run_record("run-contract", child_dir.to_string_lossy()),
             flow: flow.clone(),
             flow_definition_json: None,
             launch_context: LaunchContext::empty(),
@@ -1777,7 +1785,7 @@ fn prepare_saved_progress(temp: &tempfile::TempDir, progress: Value) -> RunRootP
     std::fs::create_dir_all(&workdir).unwrap();
     let paths = attractor_runtime::prepare_fresh_run(
         &store,
-        &RunRecord::new("run-contract", workdir.to_string_lossy()),
+        &run_record("run-contract", workdir.to_string_lossy()),
         &fork_flow(false),
         None,
         None,
@@ -1915,10 +1923,12 @@ fn branch_node_events_name_the_invocation_they_report() {
         attractor_runtime::retry::EXECUTION_BASES_KEY.to_string(),
         json!({"fork": 2}),
     )]);
+    let mut record = run_record("run-contract", workdir.to_string_lossy());
+    record.model = "test-model".to_string();
     let result = PipelineExecutor::new(runner)
         .execute(ExecuteRunRequest {
             store: store.clone(),
-            record: RunRecord::new("run-contract", workdir.to_string_lossy()),
+            record,
             flow: fork_flow(false),
             flow_definition_json: None,
             launch_context: LaunchContext::empty(),
@@ -2048,7 +2058,7 @@ fn external_cancellation_stops_branch_tools_that_never_return_on_their_own() {
     })
     .execute(ExecuteRunRequest {
         store: store.clone(),
-        record: RunRecord::new("run-contract", temp.path().to_string_lossy()),
+        record: run_record("run-contract", temp.path().to_string_lossy()),
         flow: tool_fork_flow("sleep 60", "sleep 60"),
         flow_definition_json: None,
         launch_context: LaunchContext::empty(),
@@ -2169,7 +2179,7 @@ fn run_bounded_manager(
     let result = PipelineExecutor::new(runner)
         .execute(ExecuteRunRequest {
             store: store.clone(),
-            record: RunRecord::new("run-contract", temp.path().to_string_lossy()),
+            record: run_record("run-contract", temp.path().to_string_lossy()),
             flow,
             flow_definition_json: None,
             launch_context: LaunchContext::empty(),
@@ -2393,7 +2403,7 @@ fn canceling_a_branch_tool_stops_its_descendants_promptly() {
     })
     .execute(ExecuteRunRequest {
         store: store.clone(),
-        record: RunRecord::new("run-contract", temp.path().to_string_lossy()),
+        record: run_record("run-contract", temp.path().to_string_lossy()),
         flow: tool_fork_flow(
             &nested_effect_command(&root, "a"),
             &nested_effect_command(&root, "b"),
@@ -2448,7 +2458,7 @@ fn a_finished_run_keeps_the_lock_state_taken_after_launch() {
         state: state.to_string(),
         queue_position: None,
     };
-    let mut record = RunRecord::new("run-contract", temp.path().to_string_lossy());
+    let mut record = run_record("run-contract", temp.path().to_string_lossy());
     record.execution_lock = Some(lock("queued"));
     let flow = tool_flow(
         json!({"command": "exit 0", "exit_codes": {"0": "passed", "1": "rejected"}}),
@@ -2544,7 +2554,7 @@ fn run_parent(
     PipelineExecutor::new(runner)
         .execute(ExecuteRunRequest {
             store: RunStore::for_runs_dir(temp.join("runs")),
-            record: RunRecord::new("run-parent", temp.to_string_lossy()),
+            record: run_record("run-parent", temp.to_string_lossy()),
             flow,
             flow_definition_json: None,
             launch_context: LaunchContext::empty(),
@@ -2603,7 +2613,7 @@ fn a_recovered_parent_keeps_its_failed_childs_routing_class() {
     let child = PipelineExecutor::new(runner)
         .execute(ExecuteRunRequest {
             store: RunStore::for_runs_dir(temp.path().join("runs")),
-            record: RunRecord::new("child-1", temp.path().to_string_lossy()),
+            record: run_record("child-1", temp.path().to_string_lossy()),
             flow: child_flow,
             flow_definition_json: None,
             launch_context: LaunchContext::empty(),
@@ -2823,7 +2833,7 @@ fn assert_external_cancel_stops_child(flow: FlowDefinition) {
         })
         .execute(ExecuteRunRequest {
             store: store.clone(),
-            record: RunRecord::new("run-parent", root.to_string_lossy()),
+            record: run_record("run-parent", root.to_string_lossy()),
             flow,
             flow_definition_json: None,
             launch_context: LaunchContext::empty(),
@@ -2868,7 +2878,7 @@ fn with_custom_child_launcher(
     runner.set_child_run_launcher(move |request| {
         let store = RunStore::for_runs_dir(runs.clone());
         let child_id = request.child_run_id.clone();
-        let mut record = RunRecord::new(&child_id, root.to_string_lossy());
+        let mut record = run_record(&child_id, root.to_string_lossy());
         record.parent_run_id = Some(request.parent_run_id.clone());
         record.parent_node_id = Some(request.parent_node_id.clone());
         let flow = request.child_flow.clone();
@@ -2957,7 +2967,7 @@ fn run_cancelable_parent(
     })
     .execute(ExecuteRunRequest {
         store,
-        record: RunRecord::new("run-parent", root.to_string_lossy()),
+        record: run_record("run-parent", root.to_string_lossy()),
         flow,
         flow_definition_json: None,
         launch_context: LaunchContext::empty(),
@@ -3043,7 +3053,7 @@ fn with_child_failing_after_cancel(
     runner.set_child_run_launcher(move |request| {
         let store = RunStore::for_runs_dir(runs.clone());
         let child_id = request.child_run_id.clone();
-        let mut record = RunRecord::new(&child_id, root.to_string_lossy());
+        let mut record = run_record(&child_id, root.to_string_lossy());
         record.parent_run_id = Some(request.parent_run_id.clone());
         record.parent_node_id = Some(request.parent_node_id.clone());
         attractor_runtime::prepare_fresh_run(
