@@ -99,4 +99,47 @@ fn domains_list_their_commands_and_help_exits_zero() {
         let help = help(&args);
         assert!(help.contains("Options:"), "spark {args:?}:\n{help}");
     }
+
+    for (args, expected) in [
+        (
+            &["run", "start", "--help"][..],
+            &[
+                "--detached",
+                "SPARK_CONVERSATION_HANDLE",
+                "SPARK_PROJECT_PATH",
+            ][..],
+        ),
+        (
+            &["run", "list", "--help"][..],
+            &["--all-projects", "SPARK_PROJECT_PATH"][..],
+        ),
+        (
+            &["run", "continue", "--help"][..],
+            &["--detached", "SPARK_CONVERSATION_HANDLE"][..],
+        ),
+        (
+            &["mission", "get", "--help"][..],
+            &["SPARK_MISSION_ID", "SPARK_PROJECT_PATH"][..],
+        ),
+        (
+            &["mission", "list", "--help"][..],
+            &["--all-projects", "SPARK_PROJECT_PATH"][..],
+        ),
+        (
+            &["trigger", "list", "--help"][..],
+            &["--all-projects", "SPARK_PROJECT_PATH"][..],
+        ),
+        (
+            &["delegation", "start", "--help"][..],
+            &["SPARK_CONVERSATION_HANDLE", "SPARK_RUN_ID"][..],
+        ),
+    ] {
+        let text = help(args);
+        for needle in expected {
+            assert!(
+                text.contains(needle),
+                "spark {args:?} help missing {needle}:\n{text}"
+            );
+        }
+    }
 }

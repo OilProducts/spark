@@ -15,6 +15,10 @@ use crate::history::HistoryTurn;
 /// text, so compaction cannot drop them.
 pub const AGENT_INSTRUCTIONS_METADATA_KEY: &str = "spark.agent.instructions";
 
+/// Metadata key for the active project path; every agent process and
+/// shell a turn starts sees it as `SPARK_PROJECT_PATH`.
+pub const PROJECT_PATH_METADATA_KEY: &str = "spark.runtime.project_path";
+
 /// Metadata key for the run's project work area; every agent process and
 /// shell a turn starts sees it as `SPARK_PROJECT_WORK_DIR`.
 pub const PROJECT_WORK_DIR_METADATA_KEY: &str = "spark.runtime.project_work_dir";
@@ -23,37 +27,48 @@ pub const PROJECT_WORK_DIR_METADATA_KEY: &str = "spark.runtime.project_work_dir"
 /// shell a turn starts sees it as `SPARK_CONVERSATION_HANDLE`.
 pub const CONVERSATION_HANDLE_METADATA_KEY: &str = "spark.runtime.conversation_handle";
 
+/// Metadata key for the active mission's ID; every agent process and
+/// shell a turn starts sees it as `SPARK_MISSION_ID`.
+pub const MISSION_ID_METADATA_KEY: &str = "spark.runtime.mission_id";
+
+/// Metadata key for the active flow run's ID; every agent process and
+/// shell a turn starts sees it as `SPARK_RUN_ID`.
+pub const RUN_ID_METADATA_KEY: &str = "spark.runtime.run_id";
+
 /// The environment a turn binds for its agent processes: this Spark's home
 /// and API, so `spark` reaches it from every backend, and the metadata's
-/// work area and conversation handle.
+/// ambient session bindings.
 pub(crate) fn agent_turn_env(metadata: &BTreeMap<String, Value>) -> BTreeMap<String, OsString> {
+    let session = [
+        (
+            PROJECT_PATH_METADATA_KEY,
+            spark_common::project::PROJECT_PATH_ENV,
+        ),
+        (
+            PROJECT_WORK_DIR_METADATA_KEY,
+            spark_common::project::PROJECT_WORK_DIR_ENV,
+        ),
+        (
+            CONVERSATION_HANDLE_METADATA_KEY,
+            spark_common::project::CONVERSATION_HANDLE_ENV,
+        ),
+        (
+            MISSION_ID_METADATA_KEY,
+            spark_common::project::MISSION_ID_ENV,
+        ),
+        (RUN_ID_METADATA_KEY, spark_common::project::RUN_ID_ENV),
+    ];
     crate::codex_app_server::spark_agent_environment(None)
         .into_iter()
         .filter(|(key, _)| key != "PATH")
-        .chain(
+        .chain(session.into_iter().filter_map(|(meta_key, env_key)| {
             metadata
-                .get(PROJECT_WORK_DIR_METADATA_KEY)
-                .and_then(Value::as_str)
-                .map(|work| {
-                    (
-                        spark_common::project::PROJECT_WORK_DIR_ENV.to_string(),
-                        work.into(),
-                    )
-                }),
-        )
-        .chain(
-            metadata
-                .get(CONVERSATION_HANDLE_METADATA_KEY)
+                .get(meta_key)
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|handle| !handle.is_empty())
-                .map(|handle| {
-                    (
-                        spark_common::project::CONVERSATION_HANDLE_ENV.to_string(),
-                        handle.into(),
-                    )
-                }),
-        )
+                .filter(|value| !value.is_empty())
+                .map(|value| (env_key.to_string(), value.into()))
+        }))
         .collect()
 }
 

@@ -81,11 +81,20 @@ pub fn project_storage_dir_for(home: &Path, project_path: &str) -> Result<PathBu
     Ok(project_storage_dir(home, &build_project_id(project_path)?))
 }
 
+/// The shell variable naming the active project path, for tools and agents.
+pub const PROJECT_PATH_ENV: &str = "SPARK_PROJECT_PATH";
+
 /// The shell variable naming a run's [`project_work_dir`], for tools and agents.
 pub const PROJECT_WORK_DIR_ENV: &str = "SPARK_PROJECT_WORK_DIR";
 
 /// The shell variable naming the calling conversation's handle, for tools and agents.
 pub const CONVERSATION_HANDLE_ENV: &str = "SPARK_CONVERSATION_HANDLE";
+
+/// The shell variable naming the active mission's ID, for tools and agents.
+pub const MISSION_ID_ENV: &str = "SPARK_MISSION_ID";
+
+/// The shell variable naming the active flow run's ID, for tools and agents.
+pub const RUN_ID_ENV: &str = "SPARK_RUN_ID";
 
 /// `G/work`: durable working files flows and agents keep for a project,
 /// bound to runs as `internal.project_work_dir` / `SPARK_PROJECT_WORK_DIR`.

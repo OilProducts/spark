@@ -228,8 +228,15 @@ pub const INSTRUCTIONS_PLACEHOLDER: &str = "{{instructions}}";
 /// Replaced by the path of a private file holding the exact instruction text.
 pub const INSTRUCTIONS_FILE_PLACEHOLDER: &str = "{{instructions_file}}";
 /// Spark's own bindings for every agent process, which no registration overrides.
-pub const RESERVED_HARNESS_ENV: [&str; 3] =
-    ["SPARK_HOME", "SPARK_API_BASE_URL", "SPARK_PROJECT_WORK_DIR"];
+pub const RESERVED_HARNESS_ENV: [&str; 7] = [
+    "SPARK_HOME",
+    "SPARK_API_BASE_URL",
+    crate::project::PROJECT_PATH_ENV,
+    crate::project::PROJECT_WORK_DIR_ENV,
+    crate::project::CONVERSATION_HANDLE_ENV,
+    crate::project::MISSION_ID_ENV,
+    crate::project::RUN_ID_ENV,
+];
 
 /// Who runs an agent turn: a native harness or a registered ACP harness.
 /// Direct API providers are not harnesses.

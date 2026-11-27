@@ -1859,7 +1859,11 @@ fn agent_processes_see_the_project_work_dir_in_worktrees_and_after_resume() {
 import json, os, sys
 sys.stdin.readline()
 with open('agent-env.txt', 'a') as f:
-    f.write(os.environ.get('SPARK_PROJECT_WORK_DIR', '<unset>') + '\n')
+    f.write(
+        os.environ.get('SPARK_PROJECT_PATH', '<unset>') + '|' +
+        os.environ.get('SPARK_PROJECT_WORK_DIR', '<unset>') + '|' +
+        os.environ.get('SPARK_RUN_ID', '<unset>') + '\n'
+    )
 for line in [
     {'type': 'system', 'subtype': 'init', 'session_id': 's1', 'model': 'm', 'tools': [], 'capabilities': []},
     {'type': 'result', 'subtype': 'success', 'is_error': False, 'result': '{"decision": "done"}', 'session_id': 's1'},
@@ -1890,7 +1894,7 @@ for line in [
     };
     let store = attractor_runtime::RunStore::for_runs_dir(temp.path().join("runs"));
     let seen = || std::fs::read_to_string(checkout.join("agent-env.txt")).unwrap_or_default();
-    let expected = format!("{}\n", work.display());
+    let expected = format!("{}|{}|run-work\n", temp.path().display(), work.display());
 
     // Stop after `first`, as if the process died before `second` ran.
     let paused = attractor_runtime::PipelineExecutor::new(runner())

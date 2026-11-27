@@ -1234,7 +1234,7 @@ fn app_server_runs_with_the_turns_project_work_dir() {
     fs::write(
         &wrapper,
         format!(
-            "#!/bin/sh\nprintf '%s' \"$SPARK_PROJECT_WORK_DIR\" > '{}'\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\nprintf '%s|%s|%s|%s|%s' \"$SPARK_PROJECT_PATH\" \"$SPARK_PROJECT_WORK_DIR\" \"$SPARK_CONVERSATION_HANDLE\" \"$SPARK_MISSION_ID\" \"$SPARK_RUN_ID\" > '{}'\nexec '{}' \"$@\"\n",
             seen.display(),
             fake_codex_app_server_bin()
         ),
@@ -1249,8 +1249,24 @@ fn app_server_runs_with_the_turns_project_work_dir() {
     );
     let mut request = turn_request(temp.path(), "codex-work");
     request.metadata.insert(
+        spark_agent_adapter::PROJECT_PATH_METADATA_KEY.to_string(),
+        json!("/repo/project"),
+    );
+    request.metadata.insert(
         spark_agent_adapter::PROJECT_WORK_DIR_METADATA_KEY.to_string(),
         json!("/spark-home/projects/p/work"),
+    );
+    request.metadata.insert(
+        spark_agent_adapter::CONVERSATION_HANDLE_METADATA_KEY.to_string(),
+        json!("amber-owl"),
+    );
+    request.metadata.insert(
+        spark_agent_adapter::MISSION_ID_METADATA_KEY.to_string(),
+        json!("mission-codex-1"),
+    );
+    request.metadata.insert(
+        spark_agent_adapter::RUN_ID_METADATA_KEY.to_string(),
+        json!("run-codex-1"),
     );
 
     CodexAppServerBackend::new()
@@ -1259,7 +1275,7 @@ fn app_server_runs_with_the_turns_project_work_dir() {
 
     assert_eq!(
         fs::read_to_string(&seen).expect("recorded"),
-        "/spark-home/projects/p/work"
+        "/repo/project|/spark-home/projects/p/work|amber-owl|mission-codex-1|run-codex-1"
     );
 }
 
