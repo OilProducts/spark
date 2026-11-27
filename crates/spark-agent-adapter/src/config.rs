@@ -84,7 +84,12 @@ pub fn validate_model_settings_with_profiles_in_work_area(
     value: &spark_common::settings::ModelSettings,
 ) -> Result<(), String> {
     validate_model_settings_with_profiles(profiles, value)?;
-    if value.model.is_none() {
+    let needs_acp_probe = value.model.is_none()
+        || value
+            .model
+            .as_deref()
+            .is_some_and(spark_common::agent_settings::is_acp_harness_default_model);
+    if needs_acp_probe {
         if let Some(provider) = value.provider.as_deref() {
             if let Ok(Some(spark_common::agent_settings::HarnessIdentity::Acp(harness_id))) =
                 spark_common::agent_settings::HarnessIdentity::parse(provider)
@@ -158,10 +163,24 @@ pub fn validate_model_settings_with_profiles(
                 return Err("The model belongs to a different provider.".into());
             }
         }
-        if !spark_common::agent_settings::HarnessIdentity::is_acp(provider) && value.model.is_none()
+        let is_harness_default = value
+            .model
+            .as_deref()
+            .is_some_and(spark_common::agent_settings::is_acp_harness_default_model);
+        if !spark_common::agent_settings::HarnessIdentity::is_acp(provider)
+            && (value.model.is_none() || is_harness_default)
         {
             return Err(format!("Provider {provider} requires an explicit model."));
         }
+    } else if value
+        .model
+        .as_deref()
+        .is_some_and(spark_common::agent_settings::is_acp_harness_default_model)
+    {
+        return Err(format!(
+            "Model '{}' is only valid for an ACP harness that offers no model choice.",
+            spark_common::agent_settings::ACP_HARNESS_DEFAULT_MODEL
+        ));
     }
     if let Some(profile_id) = value.llm_profile.as_deref() {
         let profile = profiles.get(profile_id.trim()).ok_or_else(|| {

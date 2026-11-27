@@ -1115,6 +1115,7 @@ fn saved(dir: &Path, request: &AgentTurnRequest, session_id: &str) -> AcpSession
             .into_owned(),
         configuration_generation: acp::launch_generation(&harness, Default::default()),
         instructions_sha256: None,
+        revealed_model: None,
     }
 }
 
@@ -2432,4 +2433,53 @@ fi"#,
     let error = acp::read_antigravity_usage(&harness, EnvironmentInheritancePolicy::InheritAll)
         .expect_err("unknown shape must fail");
     assert!(error.contains("unknown format"), "{error}");
+}
+
+#[test]
+fn acp_harness_default_marker_runs_on_non_choice_harness_and_refuses_choice_harness() {
+    use spark_common::agent_settings::ACP_HARNESS_DEFAULT_MODEL;
+
+    // Non-choice harness accepts the marker without sending session/set_config_option.
+    let dir = tempfile::tempdir().unwrap();
+    let mut plain = request(
+        dir.path(),
+        json!({"updates": [chunk("agent_message_chunk", "Done.")]}),
+        json!({}),
+    );
+    plain.model = Some(ACP_HARNESS_DEFAULT_MODEL.to_string());
+    let (result, _) = run(&plain, |_| {});
+    assert_eq!(
+        result
+            .expect("plain turn")
+            .output
+            .final_assistant_text
+            .as_deref(),
+        Some("Done.")
+    );
+    assert!(received(dir.path(), "session/set_config_option").is_empty());
+
+    // Choice-offering harness refuses the harness-default marker.
+    let dir = tempfile::tempdir().unwrap();
+    let mut choosy = request(
+        dir.path(),
+        json!({
+            "config_options": [{
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "m-default",
+                "options": [{"value": "m-default", "name": "Default"}]
+            }],
+            "updates": [chunk("agent_message_chunk", "Never.")]
+        }),
+        json!({}),
+    );
+    choosy.model = Some(ACP_HARNESS_DEFAULT_MODEL.to_string());
+    let (result, _) = run(&choosy, |_| {});
+    let error = result.err().expect("choosy harness must refuse marker");
+    assert!(
+        error.contains("offers a choice of model") && error.contains(ACP_HARNESS_DEFAULT_MODEL),
+        "{error}"
+    );
 }

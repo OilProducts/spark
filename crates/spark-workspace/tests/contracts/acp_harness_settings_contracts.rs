@@ -271,6 +271,25 @@ fn workspace_and_project_model_settings_require_models_for_choice_offering_harne
             save_project(json!({"provider": provider})).is_err(),
             "project models should reject {provider} without a model"
         );
+        assert!(
+            save_workspace(
+                "models",
+                json!({
+                    "provider": provider,
+                    "model": spark_common::agent_settings::ACP_HARNESS_DEFAULT_MODEL
+                })
+            )
+            .is_err(),
+            "workspace models should reject harness-default marker for {provider}"
+        );
+        assert!(
+            save_project(json!({
+                "provider": provider,
+                "model": spark_common::agent_settings::ACP_HARNESS_DEFAULT_MODEL
+            }))
+            .is_err(),
+            "project models should reject harness-default marker for {provider}"
+        );
     }
 
     // Choice-offering harnesses succeed with an explicit model.

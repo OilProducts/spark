@@ -36,7 +36,8 @@ use futures_util::{FutureExt as _, StreamExt as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use spark_common::agent_settings::{
-    AcpHarness, AcpPermissionPolicy, EnvironmentInheritancePolicy, HarnessIdentity,
+    is_acp_harness_default_model, AcpHarness, AcpPermissionPolicy, EnvironmentInheritancePolicy,
+    HarnessIdentity, ACP_HARNESS_DEFAULT_MODEL,
 };
 use spark_common::events::{
     TurnStreamChannel, TurnStreamEvent, TurnStreamEventKind, TurnStreamSource,
@@ -102,6 +103,10 @@ pub struct AcpSessionRecord {
     pub configuration_generation: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions_sha256: Option<String>,
+    /// The model this session revealed at setup when the harness offers no
+    /// model selection, kept across resumes whose responses omit `models`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revealed_model: Option<String>,
 }
 
 impl AcpSessionRecord {
@@ -122,6 +127,7 @@ impl AcpSessionRecord {
         Self {
             session_id: current.session_id.clone(),
             cwd: cwd.to_string_lossy().into_owned(),
+            revealed_model: current.revealed_model.clone(),
             ..self.clone()
         } == *current
     }
@@ -549,6 +555,9 @@ struct Plan {
     channel_rendered: bool,
     /// Required config selections: the model, the effort, then the channel's.
     selections: Vec<(Selector, String)>,
+    /// True when the request explicitly carried the opaque harness-default
+    /// marker (valid only when the harness offers no model choice).
+    harness_default_model: bool,
     saved: Option<AcpSessionRecord>,
     prompt: String,
     /// Earlier context for a session that starts fresh.
@@ -957,6 +966,9 @@ pub struct AcpDiscovery {
     /// Legacy session modes, kept only when there are no config options.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modes: Option<Value>,
+    /// Legacy `session/new` `models.currentModelId`, when the harness reported one.
+    #[serde(skip)]
+    pub reported_model: Option<String>,
 }
 
 impl AcpDiscovery {
@@ -965,6 +977,18 @@ impl AcpDiscovery {
         self.capabilities
             .get("model_selection")
             .is_some_and(Capability::supported)
+    }
+
+    /// The active model the harness revealed at discovery when it offers no
+    /// model choice: a non-select `configOptions` entry of category `model`
+    /// with a string `currentValue`, else the legacy `session/new`
+    /// `models.currentModelId`. Returns `None` when the harness offers a model
+    /// choice or reveals no model.
+    pub fn revealed_model(&self) -> Option<&str> {
+        if self.offers_model_selection() {
+            return None;
+        }
+        non_select_model_value(&self.config_options).or(self.reported_model.as_deref())
     }
 }
 
@@ -1437,7 +1461,7 @@ async fn probe_protocol(
     let failure = Failure::default();
     let transport = Lines::new(
         Box::pin(outgoing(stdin)),
-        Box::pin(incoming(stdout, Arc::clone(&failure))),
+        Box::pin(incoming(stdout, Arc::clone(&failure), None)),
     );
     let result = Client
         .v1()
@@ -1601,6 +1625,42 @@ pub fn select_option<'a>(options: &'a [Value], category: &str) -> Option<&'a Val
         .find(|option| option["category"] == category && option["type"] == "select")
 }
 
+/// A non-select `configOptions` entry of category `model` that reveals a
+/// non-empty string `currentValue`.
+fn non_select_model_value(options: &[Value]) -> Option<&str> {
+    options
+        .iter()
+        .find(|option| option["category"] == "model" && option["type"] != "select")
+        .and_then(|option| option["currentValue"].as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+/// Legacy `session/new` `models.currentModelId` (`SessionModelState`).
+fn reported_session_model(session: &Value) -> Option<String> {
+    session
+        .pointer("/models/currentModelId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// The active model revealed by a raw `session/new` (or resume/load) result
+/// when the harness offers no `select` model config option.
+fn session_revealed_model(session: &Value) -> Option<String> {
+    let options = session["configOptions"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if select_option(options, "model").is_some() {
+        return None;
+    }
+    non_select_model_value(options)
+        .map(str::to_string)
+        .or_else(|| reported_session_model(session))
+}
+
 /// Spark's effective support, from what the probe saw and what this backend
 /// implements.
 fn discovery(probed: Result<Probed, ProbeFailure>) -> AcpDiscovery {
@@ -1636,6 +1696,7 @@ fn discovery(probed: Result<Probed, ProbeFailure>) -> AcpDiscovery {
                 capabilities,
                 config_options: Vec::new(),
                 modes: None,
+                reported_model: None,
             };
         }
     };
@@ -1670,6 +1731,7 @@ fn discovery(probed: Result<Probed, ProbeFailure>) -> AcpDiscovery {
             None => unsupported("The agent offers no choice of reasoning effort."),
         },
     );
+    let reported_model = reported_session_model(&probed.session);
     AcpDiscovery {
         setup_status: "ready".to_string(),
         error: None,
@@ -1686,6 +1748,7 @@ fn discovery(probed: Result<Probed, ProbeFailure>) -> AcpDiscovery {
             })
             .flatten(),
         config_options: options,
+        reported_model,
     }
 }
 
@@ -1783,15 +1846,20 @@ fn turn(
     let persist = !request.metadata.contains_key("spark.runtime.run_id") && clarification.is_none();
 
     let mut selections = Vec::new();
+    let mut harness_default_model = false;
     if let Some(model) = request
         .model
         .as_deref()
         .filter(|model| !model.trim().is_empty())
     {
-        selections.push((
-            Selector::Category(SessionConfigOptionCategory::Model, "model"),
-            model.to_string(),
-        ));
+        if is_acp_harness_default_model(model) {
+            harness_default_model = true;
+        } else {
+            selections.push((
+                Selector::Category(SessionConfigOptionCategory::Model, "model"),
+                model.to_string(),
+            ));
+        }
     }
     if let Some(effort) = request
         .reasoning_effort
@@ -1847,6 +1915,7 @@ fn turn(
         instructions,
         channel_rendered: channel.is_some(),
         selections,
+        harness_default_model,
         saved: AcpSessionRecord::from_metadata(&request.metadata),
         prompt: crate::attachments::message_with_attachment_references(
             &request.prompt,
@@ -2221,12 +2290,18 @@ type Failure = Arc<OnceLock<String>>;
 
 /// The transport's stdout as the SDK's line stream: a read failure or a line
 /// that is not a JSON-RPC message is an error, EOF or drained output ends it.
+/// When `observed_model` is provided, also captures any model a non-choice
+/// harness reveals in a raw session setup response (legacy `models.currentModelId`
+/// or a non-select `configOptions` entry of category `model`), which the typed
+/// v1 SDK response structs drop.
 fn incoming(
     stdout: Incoming,
     failure: Failure,
+    observed_model: Option<Arc<Mutex<Option<String>>>>,
 ) -> impl futures_util::Stream<Item = std::io::Result<String>> {
     futures_util::stream::unfold(Some(stdout), move |stdout| {
         let failure = Arc::clone(&failure);
+        let observed_model = observed_model.clone();
         async move {
             let mut stdout = stdout?;
             let error = match stdout.next().await {
@@ -2236,7 +2311,26 @@ fn incoming(
                         "the harness wrote malformed protocol output: {}",
                         error.message
                     ),
-                    _ => return Some((Ok(line.text), Some(stdout))),
+                    _ => {
+                        if let Some(slot) = observed_model.as_ref() {
+                            if line.text.contains("\"result\"")
+                                && (line.text.contains("\"models\"")
+                                    || line.text.contains("\"configOptions\""))
+                            {
+                                if let Ok(frame) = serde_json::from_str::<Value>(&line.text) {
+                                    if let Some(result) =
+                                        frame.get("result").filter(|value| value.is_object())
+                                    {
+                                        if let Some(model) = session_revealed_model(result) {
+                                            *slot.lock().unwrap_or_else(PoisonError::into_inner) =
+                                                Some(model);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        return Some((Ok(line.text), Some(stdout)));
+                    }
                 },
                 None => match stdout.end() {
                     Some(stdio_transport::End::Failed(error)) => error.clone(),
@@ -2312,9 +2406,15 @@ async fn drive_session(
         stop,
     } = endpoints;
     let failure = Failure::default();
+    let observed_model: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let observed_model_closure = Arc::clone(&observed_model);
     let transport = Lines::new(
         Box::pin(outgoing(stdin)),
-        Box::pin(incoming(stdout, Arc::clone(&failure))),
+        Box::pin(incoming(
+            stdout,
+            Arc::clone(&failure),
+            Some(Arc::clone(&observed_model)),
+        )),
     );
     // Holds the active turn's output channel if `connect_with` itself fails
     // before the closure can deliver `Message::Done`.
@@ -2331,7 +2431,7 @@ async fn drive_session(
         .name("spark")
         .connect_with(transport, async move |cx| {
             let mut more_turns = more_turns_closure.lock().unwrap().take().unwrap();
-            let mut runner = Turn::new(first_work, stop);
+            let mut runner = Turn::new(first_work, stop, observed_model_closure);
             let established = runner.run_first(&cx, &failure_closure).await;
             if let Ok(Some((mut session, mut options, record))) = established {
                 active_out_closure.lock().unwrap().take();
@@ -2568,6 +2668,9 @@ struct Turn {
     /// Whether instructions are pinned into each prompt because the harness has
     /// neither a declared instruction channel nor ACP `systemPrompt` support.
     in_prompt: bool,
+    /// Model revealed by the harness's raw session setup response when it
+    /// offers no `select` model option.
+    observed_model: Arc<Mutex<Option<String>>>,
 }
 
 /// A harness's `elicitation/create` waiting for its reply.
@@ -2671,7 +2774,7 @@ fn advance_deferred_at(
 }
 
 impl Turn {
-    fn new(work: PromptWork, stop: Stop) -> Self {
+    fn new(work: PromptWork, stop: Stop, observed_model: Arc<Mutex<Option<String>>>) -> Self {
         let harness_id = work.plan.harness_id.clone();
         Self {
             plan: work.plan,
@@ -2687,6 +2790,7 @@ impl Turn {
             live_messages: work.live_messages,
             accepting_messages: work.accepting_messages,
             in_prompt: false,
+            observed_model,
         }
     }
 
@@ -2989,6 +3093,7 @@ impl Turn {
             cwd: self.plan.cwd.to_string_lossy().into_owned(),
             configuration_generation: self.plan.generation.clone(),
             instructions_sha256: self.plan.instructions_sha256.clone(),
+            revealed_model: None,
         };
         let mut reset = None;
         let mut restored = None;
@@ -3053,8 +3158,27 @@ impl Turn {
         }
         let resumed = restored.is_some();
         let (session, mut options) = match restored {
-            Some(setup) => setup,
+            Some(setup) => {
+                // Resumed/loaded sessions may omit `models` from their response;
+                // retain the model observed when this session was created.
+                let mut observed = self
+                    .observed_model
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if observed.is_none() {
+                    *observed = self
+                        .plan
+                        .saved
+                        .as_ref()
+                        .and_then(|saved| saved.revealed_model.clone());
+                }
+                setup
+            }
             None => {
+                *self
+                    .observed_model
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = None;
                 let request =
                     NewSessionRequest::new(&self.plan.cwd).system_prompt(system_prompt.clone());
                 cx.build_session_from(request)
@@ -3071,8 +3195,14 @@ impl Turn {
                     .map_err(|error| setup_error(&error, "session/new"))?
             }
         };
+        let revealed_model = self
+            .observed_model
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let record = AcpSessionRecord {
             session_id: session.session_id().0.to_string(),
+            revealed_model,
             ..current
         };
         self.translate.session_id = Some(record.session_id.clone());
@@ -3104,22 +3234,45 @@ impl Turn {
         session: &Session,
         options: &mut Vec<SessionConfigOption>,
     ) -> Result<(), String> {
+        if self.plan.harness_default_model
+            && options.iter().any(|option| {
+                option.category == Some(SessionConfigOptionCategory::Model)
+                    && matches!(option.kind, SessionConfigKind::Select(_))
+            })
+        {
+            return Err(format!(
+                "the harness offers a choice of model, so {ACP_HARNESS_DEFAULT_MODEL:?} cannot be used; select a model"
+            ));
+        }
+        let observed_model = self
+            .observed_model
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let mut chosen = BTreeMap::<String, String>::new();
         for (selector, value) in self.plan.selections.clone() {
-            let option = options
-                .iter()
-                .find(|option| match &selector {
-                    Selector::Category(category, _) => option.category.as_ref() == Some(category),
-                    Selector::Id(id, _) => option.id.0.as_ref() == id,
-                })
-                .ok_or_else(|| match &selector {
+            let Some(option) = options.iter().find(|option| match &selector {
+                Selector::Category(category, _) => option.category.as_ref() == Some(category),
+                Selector::Id(id, _) => option.id.0.as_ref() == id,
+            }) else {
+                // A non-choice harness that revealed this exact active model
+                // at session setup already runs it without set_config_option.
+                if matches!(
+                    &selector,
+                    Selector::Category(SessionConfigOptionCategory::Model, _)
+                ) && observed_model.as_deref() == Some(value.as_str())
+                {
+                    continue;
+                }
+                return Err(match &selector {
                     Selector::Category(_, label) => format!(
                         "the harness offers no {label} selection, so {label} {value:?} cannot be applied"
                     ),
-                    Selector::Id(id, source) => format!(
-                        "the harness offers no config option {id:?} {source}"
-                    ),
-                })?;
+                    Selector::Id(id, source) => {
+                        format!("the harness offers no config option {id:?} {source}")
+                    }
+                });
+            };
             let config_id = option.id.0.to_string();
             let SessionConfigKind::Select(select) = &option.kind else {
                 return Err(format!(
@@ -4543,6 +4696,7 @@ done
             cwd: r"C:\proj".into(),
             configuration_generation: "1".into(),
             instructions_sha256: None,
+            revealed_model: None,
         };
         let saved = |cwd: &str| AcpSessionRecord {
             session_id: "session".into(),
