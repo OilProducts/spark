@@ -64,10 +64,16 @@ pub struct ApiRequestPlan {
 pub enum View {
     /// The server payload, pretty-printed.
     Json,
+    /// Raw text response body (e.g. an artifact file).
+    RawText,
     FlowListText,
     FlowFilesText,
     /// Only the inputs `flow.md` declares.
     FlowInputs,
+    ConversationListText,
+    ConversationReadText,
+    ModelsText,
+    ProjectListText,
     TriggerListText,
     TriggerText,
     /// A validation report, exiting 1 when it records an error.
@@ -89,6 +95,10 @@ pub enum View {
     AnswerOnce,
     /// Reads the delegation at `path`, then answers its only open question once.
     AnswerOpenQuestion,
+    /// Reads open questions for `run_id`, then answers its only open question once.
+    AnswerOpenRunQuestion {
+        run_id: String,
+    },
 }
 
 /// What a failed request adds to its error to name the next step.
@@ -253,7 +263,7 @@ fn run_agent_shell(
 
 fn cli() -> Command {
     Command::new("spark")
-        .about("Drive Spark from a shell: flows, runs, messages, missions, roles, triggers, settings and delegation.")
+        .about("Drive Spark from a shell: flows, runs, conversations, models, projects, missions, roles, triggers, settings and delegation.")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .disable_help_subcommand(true)
@@ -264,7 +274,10 @@ fn cli() -> Command {
         .subcommands([
             flow_command(),
             run_command(),
+            conversation_command(),
             send_command(),
+            models_command(),
+            project_command(),
             mission_command(),
             role_command(),
             playbook_command(),
@@ -422,6 +435,31 @@ fn run_command() -> Command {
             switch("text", "Print one readable line per event"),
             switch("until-done", "Keep printing until the run has ended"),
         ]),
+        leaf("journal", "Read a run's journal entries.").args([
+            run_id(),
+            Arg::new("limit")
+                .long("limit")
+                .value_name("N")
+                .value_parser(clap::value_parser!(u64))
+                .help("Maximum number of journal entries to return"),
+            Arg::new("before")
+                .long("before")
+                .value_name("SEQ")
+                .value_parser(clap::value_parser!(u64))
+                .help("Only entries with sequence numbers before this one"),
+        ]),
+        leaf("context", "Print a run's current context.").arg(run_id()),
+        leaf(
+            "artifacts",
+            "List a run's artifacts, or read one artifact file.",
+        )
+        .args([
+            run_id(),
+            Arg::new("path")
+                .value_name("PATH")
+                .help("Artifact path to read, from spark run artifacts <RUN_ID>")
+                .value_parser(non_blank),
+        ]),
         leaf("questions", "List a run's open questions.").arg(run_id()),
         leaf("answer", "Answer a run's open question.")
             .args([
@@ -429,9 +467,8 @@ fn run_command() -> Command {
                 value(
                     "question",
                     "QUESTION_ID",
-                    "Question id, from spark run questions",
-                )
-                .required(true),
+                    "Question id, from spark run questions; optional when only one question is open",
+                ),
                 value("option", "VALUE", "Value of the option to choose"),
                 text_value("text", "TEXT", "Free-text answer"),
                 text_value("note", "TEXT", "Note recorded with the answer"),
@@ -442,6 +479,50 @@ fn run_command() -> Command {
                     .required(true),
             ),
     ])
+}
+
+fn conversation_command() -> Command {
+    domain("conversation", "List and read conversations.").subcommands([
+        leaf("list", "List conversations.").args([
+            project(
+                "Only this project's conversations; defaults to SPARK_PROJECT_PATH unless --all-projects is set",
+            ),
+            all_projects("List conversations across all projects, ignoring SPARK_PROJECT_PATH"),
+            switch("text", "Print a readable list instead of JSON"),
+        ]),
+        leaf("read", "Read a conversation's turns by handle.").args([
+            primary("HANDLE", "Conversation handle, from spark conversation list"),
+            Arg::new("last")
+                .long("last")
+                .value_name("N")
+                .value_parser(clap::value_parser!(u64))
+                .help("Number of most recent turns to return (1..=100)"),
+            value(
+                "before",
+                "CURSOR",
+                "Page cursor from an earlier read's older_cursor",
+            ),
+            switch("text", "Print a readable transcript instead of JSON"),
+        ]),
+    ])
+}
+
+fn models_command() -> Command {
+    leaf("models", "List available chat models, providers and profiles.").args([
+        project(
+            "Probe project-scoped harnesses and profiles in this project; defaults to SPARK_PROJECT_PATH",
+        ),
+        switch("refresh", "Re-check harnesses instead of reusing cached results"),
+        switch("text", "Print a readable summary instead of JSON"),
+    ])
+}
+
+fn project_command() -> Command {
+    domain("project", "Inspect registered projects.").subcommands([leaf(
+        "list",
+        "List registered projects.",
+    )
+    .arg(switch("text", "Print a readable list instead of JSON"))])
 }
 
 fn send_command() -> Command {
@@ -595,6 +676,12 @@ fn settings_command() -> Command {
     domain("settings", "Read, validate and save workspace settings.").subcommands([
         leaf("get", "Print the effective settings.").args([
             project("Include this project's settings; defaults to SPARK_PROJECT_PATH"),
+            value(
+                "conversation",
+                "HANDLE",
+                "Include this conversation's settings, by conversation handle",
+            )
+            .conflicts_with_all(["conversation-id", "client"]),
             value(
                 "conversation-id",
                 "ID",
@@ -1167,6 +1254,39 @@ fn route(
                 )
             }
         }
+        ["run", "journal"] => {
+            let q = query(&[
+                (
+                    "limit",
+                    m.try_get_one::<u64>("limit")
+                        .ok()
+                        .flatten()
+                        .map(|limit| limit.to_string()),
+                ),
+                (
+                    "before_sequence",
+                    m.try_get_one::<u64>("before")
+                        .ok()
+                        .flatten()
+                        .map(|before| before.to_string()),
+                ),
+            ]);
+            request(Get, format!("/attractor/pipelines/{enc_id}/journal{q}"))
+        }
+        ["run", "context"] => request(Get, format!("/attractor/pipelines/{enc_id}/context")),
+        ["run", "artifacts"] => match value_of(m, "path") {
+            Some(path) => ApiRequestPlan {
+                view: View::RawText,
+                ..request(
+                    Get,
+                    format!(
+                        "/attractor/pipelines/{enc_id}/artifacts/{}",
+                        encode_path_segments(&path)
+                    ),
+                )
+            },
+            None => request(Get, format!("/attractor/pipelines/{enc_id}/artifacts")),
+        },
         ["run", "questions"] => request(Get, format!("/attractor/pipelines/{enc_id}/questions")),
         ["run", "answer"] => {
             let mut answer = Map::new();
@@ -1176,15 +1296,79 @@ fn route(
                 value_of(m, "option").or_else(|| value_of(m, "text")),
             );
             put(&mut answer, "note", value_of(m, "note"));
-            let question = encode(&value_of(m, "question").unwrap_or_default());
+            match value_of(m, "question") {
+                Some(question) => ApiRequestPlan {
+                    body: body(answer),
+                    ..request(
+                        Post,
+                        format!(
+                            "/attractor/pipelines/{enc_id}/questions/{}/answer",
+                            encode(&question)
+                        ),
+                    )
+                },
+                None => ApiRequestPlan {
+                    body: body(answer),
+                    view: View::AnswerOpenRunQuestion { run_id: id.clone() },
+                    ..request(Post, format!("/attractor/pipelines/{enc_id}/questions"))
+                },
+            }
+        }
+        ["conversation", "list"] => ApiRequestPlan {
+            view: if text {
+                View::ConversationListText
+            } else {
+                View::Json
+            },
+            ..request(
+                Get,
+                format!("/workspace/api/projects/conversations{in_listed_project}"),
+            )
+        },
+        ["conversation", "read"] => {
+            let q = query(&[
+                (
+                    "limit",
+                    m.try_get_one::<u64>("last")
+                        .ok()
+                        .flatten()
+                        .map(|last| last.to_string()),
+                ),
+                ("before", value_of(m, "before")),
+            ]);
             ApiRequestPlan {
-                body: body(answer),
+                view: if text {
+                    View::ConversationReadText
+                } else {
+                    View::Json
+                },
                 ..request(
-                    Post,
-                    format!("/attractor/pipelines/{enc_id}/questions/{question}/answer"),
+                    Get,
+                    format!("/workspace/api/conversations/by-handle/{enc_id}{q}"),
                 )
             }
         }
+        ["models"] => {
+            let q = query(&[
+                ("project_path", defaulted_project.clone()),
+                (
+                    "refresh",
+                    switch_of(m, "refresh").then(|| "true".to_string()),
+                ),
+            ]);
+            ApiRequestPlan {
+                view: if text { View::ModelsText } else { View::Json },
+                ..request(Get, format!("/workspace/api/projects/chat-models{q}"))
+            }
+        }
+        ["project", "list"] => ApiRequestPlan {
+            view: if text {
+                View::ProjectListText
+            } else {
+                View::Json
+            },
+            ..request(Get, "/workspace/api/projects".to_string())
+        },
         ["send"] => {
             let from = value_of(m, "from").or_else(|| env_conversation_handle(env));
             let Some(from) = from else {
@@ -1363,10 +1547,18 @@ fn route(
             request(Delete, format!("/workspace/api/triggers/{enc_id}{query}"))
         }
         ["settings", "get"] => {
+            let conversation_handle = value_of(m, "conversation");
+            let client_id = value_of(m, "client");
+            let settings_project = if conversation_handle.is_some() || client_id.is_some() {
+                explicit_project.clone()
+            } else {
+                defaulted_project.clone()
+            };
             let query = query(&[
-                ("project_path", defaulted_project.clone()),
+                ("project_path", settings_project),
+                ("conversation_handle", conversation_handle),
                 ("conversation_id", value_of(m, "conversation-id")),
-                ("client_id", value_of(m, "client")),
+                ("client_id", client_id),
             ]);
             request(Get, format!("/workspace/api/settings{query}"))
         }
@@ -1653,6 +1845,11 @@ fn encode(value: &str) -> String {
     encoded
 }
 
+/// Percent-encodes each path segment while preserving `/` separators.
+fn encode_path_segments(path: &str) -> String {
+    path.split('/').map(encode).collect::<Vec<_>>().join("/")
+}
+
 /// `--base-url`, then `SPARK_API_BASE_URL` (or its loopback companion), then
 /// the saved target, then the default; a source checkout refuses the default.
 fn with_target(
@@ -1769,6 +1966,7 @@ fn execute(plan: &ApiRequestPlan, env: &impl Environment, out: &mut dyn Write) -
             .zip(env_value(env, "SPARK_AGENT_API_ORIGIN").and_then(|origin| origin_url(&origin))),
     };
     let payload = match &plan.view {
+        View::RawText => return request_raw_text(plan, token),
         View::Events {
             run_id,
             after,
@@ -1777,6 +1975,9 @@ fn execute(plan: &ApiRequestPlan, env: &impl Environment, out: &mut dyn Write) -
         } => return stream_events(plan, run_id, *after, *text, *until_done, token, out),
         View::DelegationWait { timeout } => return wait_for_delegation(plan, *timeout, token),
         View::AnswerOnce | View::AnswerOpenQuestion => return answer_once(plan, token),
+        View::AnswerOpenRunQuestion { run_id } => {
+            return answer_open_run_question(plan, run_id, token)
+        }
         _ => request_json(plan, token),
     };
     let payload = match payload {
@@ -1784,8 +1985,10 @@ fn execute(plan: &ApiRequestPlan, env: &impl Environment, out: &mut dyn Write) -
         Err(error) => return failure_output(plan, error, token),
     };
     let shaped = match plan.view {
-        View::FlowListText => payload.is_array(),
+        View::FlowListText | View::ProjectListText => payload.is_array(),
         View::FlowFilesText | View::FlowInputs => payload["files"].is_array(),
+        View::ConversationListText | View::ConversationReadText => payload["rows"].is_array(),
+        View::ModelsText => payload.is_object() && payload["models"].is_array(),
         _ => true,
     };
     if !shaped {
@@ -1803,6 +2006,10 @@ fn execute(plan: &ApiRequestPlan, env: &impl Environment, out: &mut dyn Write) -
         View::FlowListText => CommandOutput::stdout(0, flow_list_text(&payload)),
         View::FlowFilesText => CommandOutput::stdout(0, flow_files_text(&payload)),
         View::FlowInputs => flow_inputs_output(&payload),
+        View::ConversationListText => CommandOutput::stdout(0, conversation_list_text(&payload)),
+        View::ConversationReadText => CommandOutput::stdout(0, conversation_read_text(&payload)),
+        View::ModelsText => CommandOutput::stdout(0, models_text(&payload)),
+        View::ProjectListText => CommandOutput::stdout(0, project_list_text(&payload)),
         View::TriggerListText => CommandOutput::stdout(0, trigger_list_text(&payload)),
         View::TriggerText => CommandOutput::stdout(0, trigger_text(&payload)),
         View::Validation { text } => flow_validation_output(&payload, text),
@@ -1899,6 +2106,17 @@ fn read_payload(response: reqwest::blocking::Response) -> Result<Value, Failure>
 
 fn request_json(plan: &ApiRequestPlan, token: &Tokens) -> Result<Value, Failure> {
     read_payload(send(plan, token, Some(REQUEST_TIMEOUT))?)
+}
+
+fn request_raw_text(plan: &ApiRequestPlan, token: &Tokens) -> CommandOutput {
+    let response = match send(plan, token, Some(REQUEST_TIMEOUT)).and_then(check_status) {
+        Ok(response) => response,
+        Err(error) => return failure_output(plan, error, token),
+    };
+    match response.text().map_err(transport) {
+        Ok(text) => CommandOutput::stdout(0, text),
+        Err(error) => failure_output(plan, error, token),
+    }
 }
 
 /// The failure as JSON on stderr, naming the target, with the plan's hint
@@ -2180,12 +2398,92 @@ fn answer_once(plan: &ApiRequestPlan, token: &Tokens) -> CommandOutput {
         };
         plan.path = format!("{}/questions/{}/answer", plan.path, encode(question));
     }
-    let response = match send(&plan, token, Some(REQUEST_TIMEOUT)) {
+    submit_answer_once(&plan, token, "spark delegation get")
+}
+
+/// Fetches a run's open questions, and when exactly one is open, submits the
+/// answer once to that question's owning run ID and question ID.
+fn answer_open_run_question(plan: &ApiRequestPlan, run_id: &str, token: &Tokens) -> CommandOutput {
+    let read = ApiRequestPlan {
+        method: HttpMethod::Get,
+        body: None,
+        ..plan.clone()
+    };
+    let payload = match request_json(&read, token) {
+        Ok(payload) => payload,
+        Err(error) => return failure_output(&read, error, token),
+    };
+    let Some(questions) = payload["questions"].as_array() else {
+        return failure(
+            format!(
+                "The server answered with JSON this command cannot read: {}",
+                payload.to_string().chars().take(200).collect::<String>()
+            ),
+            EXIT_GENERAL_FAILURE,
+            None,
+            Some((&plan.base_url, plan.target_source)),
+        );
+    };
+    let open = questions
+        .iter()
+        .filter_map(|question| {
+            let question_id = question["question_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())?;
+            let owner = question["run_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .unwrap_or(run_id);
+            Some((owner, question_id))
+        })
+        .collect::<Vec<_>>();
+    let [(owner, question_id)] = open.as_slice() else {
+        if open.is_empty() {
+            return json_error(
+                format!("Run {run_id} has no open questions."),
+                EXIT_GENERAL_FAILURE,
+            );
+        }
+        let listed = open
+            .iter()
+            .map(|(owner, question_id)| {
+                if *owner == run_id {
+                    (*question_id).to_string()
+                } else {
+                    format!("{question_id} (run {owner})")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        return json_error(
+            format!(
+                "Run {run_id} has {} open questions ({listed}); pass --question with one of them, from spark run questions {run_id}.",
+                open.len()
+            ),
+            EXIT_GENERAL_FAILURE,
+        );
+    };
+    let post = ApiRequestPlan {
+        method: HttpMethod::Post,
+        path: format!(
+            "/attractor/pipelines/{}/questions/{}/answer",
+            encode(owner),
+            encode(question_id)
+        ),
+        ..plan.clone()
+    };
+    submit_answer_once(&post, token, &format!("spark run questions {run_id}"))
+}
+
+fn submit_answer_once(plan: &ApiRequestPlan, token: &Tokens, check_command: &str) -> CommandOutput {
+    let response = match send(plan, token, Some(REQUEST_TIMEOUT)) {
         Ok(response) => response,
         Err(Failure::Transport(error) | Failure::Http(_, error)) => {
             return failure(
                 format!(
-                    "The answer's outcome is unknown ({error}); it was not resent. Run spark delegation get to see whether the question closed."
+                    "The answer's outcome is unknown ({error}); it was not resent. Run {check_command} to see whether the question closed."
                 ),
                 EXIT_GENERAL_FAILURE,
                 None,
@@ -2195,7 +2493,7 @@ fn answer_once(plan: &ApiRequestPlan, token: &Tokens) -> CommandOutput {
     };
     match read_payload(response) {
         Ok(payload) => success_json(&payload),
-        Err(error) => failure_output(&plan, error, token),
+        Err(error) => failure_output(plan, error, token),
     }
 }
 
@@ -2395,6 +2693,502 @@ fn flow_list_text(payload: &Value) -> String {
         if !description.is_empty() {
             writeln!(&mut text, "  {description}").expect("writing to String cannot fail");
         }
+    }
+    text
+}
+
+fn conversation_list_text(payload: &Value) -> String {
+    let rows = payload["rows"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let mut text = String::new();
+    for row in rows {
+        if row["kind"] != "conversation" || row["deleted"] == true {
+            continue;
+        }
+        let Some(summary) = row["payload"].as_object() else {
+            continue;
+        };
+        let handle = summary
+            .get("handle")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| row["id"].as_str())
+            .unwrap_or_default()
+            .trim();
+        let title = summary
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let running = summary
+            .get("running")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let needs_attention = summary
+            .get("needs_attention")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let updated_at = summary
+            .get("updated_at")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let mut flags = Vec::new();
+        if running {
+            flags.push("running");
+        }
+        if needs_attention {
+            flags.push("needs_attention");
+        }
+        write!(&mut text, "{handle}").expect("writing to String cannot fail");
+        if !title.is_empty() {
+            write!(&mut text, ": {title}").expect("writing to String cannot fail");
+        }
+        if !flags.is_empty() {
+            write!(&mut text, " [{}]", flags.join(", ")).expect("writing to String cannot fail");
+        }
+        if !updated_at.is_empty() {
+            write!(&mut text, " ({updated_at})").expect("writing to String cannot fail");
+        }
+        text.push('\n');
+    }
+    if text.is_empty() {
+        "No conversations found.\n".to_string()
+    } else {
+        text
+    }
+}
+
+fn conversation_read_text(payload: &Value) -> String {
+    let rows = payload["rows"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let mut text = String::new();
+
+    if let Some(conv) = rows
+        .iter()
+        .find(|row| row["kind"] == "conversation" && row["payload"].is_object())
+        .and_then(|row| row["payload"].as_object())
+    {
+        let handle = conv
+            .get("handle")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let title = conv
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        match (handle.is_empty(), title.is_empty()) {
+            (false, false) => {
+                writeln!(&mut text, "Conversation: {handle} — {title}")
+                    .expect("writing to String cannot fail");
+            }
+            (false, true) => {
+                writeln!(&mut text, "Conversation: {handle}")
+                    .expect("writing to String cannot fail");
+            }
+            (true, false) => {
+                writeln!(&mut text, "Conversation: {title}")
+                    .expect("writing to String cannot fail");
+            }
+            (true, true) => {}
+        }
+    }
+
+    let mut segments_by_turn: std::collections::BTreeMap<&str, Vec<(i64, &str, &Value)>> =
+        std::collections::BTreeMap::new();
+    for row in rows {
+        if row["kind"] != "segment" || row["deleted"] == true || !row["payload"].is_object() {
+            continue;
+        }
+        let Some(turn_id) = row["turn_id"]
+            .as_str()
+            .or_else(|| row["payload"]["turn_id"].as_str())
+        else {
+            continue;
+        };
+        let order = row["order"]
+            .as_str()
+            .and_then(|value| value.parse::<i64>().ok())
+            .or_else(|| row["payload"]["order"].as_i64())
+            .unwrap_or(i64::MAX);
+        let seg_id = row["id"].as_str().unwrap_or_default();
+        segments_by_turn
+            .entry(turn_id)
+            .or_default()
+            .push((order, seg_id, &row["payload"]));
+    }
+    for segments in segments_by_turn.values_mut() {
+        segments.sort_by(|left, right| (left.0, left.1).cmp(&(right.0, right.1)));
+    }
+
+    let mut turns = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| {
+            row["kind"] == "turn" && row["deleted"] != true && row["payload"].is_object()
+        })
+        .map(|(index, row)| {
+            let position = row["position"]
+                .as_str()
+                .and_then(|value| value.parse::<i64>().ok());
+            (position, index, row)
+        })
+        .collect::<Vec<_>>();
+    turns.sort_by_key(|(position, index, _)| (position.unwrap_or(*index as i64), *index));
+
+    if turns.is_empty() {
+        if text.is_empty() {
+            return "No turns found.\n".to_string();
+        }
+        writeln!(&mut text, "(no turns)").expect("writing to String cannot fail");
+    }
+
+    for (position, _, row) in turns {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        let turn = &row["payload"];
+        let role = turn["role"].as_str().unwrap_or("unknown").trim();
+        let kind = turn["kind"]
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("message");
+        let timestamp = turn["timestamp"].as_str().unwrap_or_default().trim();
+        let status = turn["status"].as_str().unwrap_or_default().trim();
+        let turn_id = row["id"]
+            .as_str()
+            .or_else(|| turn["id"].as_str())
+            .unwrap_or_default();
+        let content = turn["content"].as_str().unwrap_or_default().trim();
+
+        match (position, timestamp.is_empty()) {
+            (Some(pos), false) => {
+                write!(&mut text, "[#{pos} {timestamp}] ").expect("writing to String cannot fail");
+            }
+            (Some(pos), true) => {
+                write!(&mut text, "[#{pos}] ").expect("writing to String cannot fail");
+            }
+            (None, false) => {
+                write!(&mut text, "[{timestamp}] ").expect("writing to String cannot fail");
+            }
+            (None, true) => {}
+        }
+        write!(&mut text, "{role} ({kind})").expect("writing to String cannot fail");
+        if !status.is_empty() && status != "complete" {
+            write!(&mut text, " [{status}]").expect("writing to String cannot fail");
+        }
+        text.push_str(":\n");
+
+        let mut printed_text = false;
+        if let Some(segments) = segments_by_turn.get(turn_id) {
+            for (_, _, segment) in segments {
+                let seg_kind = segment["kind"].as_str().unwrap_or("segment").trim();
+                let seg_content = segment["content"].as_str().unwrap_or_default().trim();
+                if seg_kind == "assistant_message" {
+                    if !seg_content.is_empty() {
+                        writeln!(&mut text, "{seg_content}")
+                            .expect("writing to String cannot fail");
+                        printed_text = true;
+                    }
+                } else {
+                    writeln!(&mut text, "  {}", summarize_segment(segment))
+                        .expect("writing to String cannot fail");
+                }
+            }
+        }
+        if !printed_text && !content.is_empty() {
+            writeln!(&mut text, "{content}").expect("writing to String cannot fail");
+        }
+        if let Some(error) = turn["error"]
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            writeln!(&mut text, "  [error: {error}]").expect("writing to String cannot fail");
+        }
+    }
+
+    if let Some(cursor) = payload["older_cursor"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        writeln!(&mut text, "\nOlder turns available: --before {cursor}")
+            .expect("writing to String cannot fail");
+    }
+    text
+}
+
+fn summarize_segment(segment: &Value) -> String {
+    let kind = segment["kind"].as_str().unwrap_or("segment").trim();
+    let status = segment["status"].as_str().unwrap_or_default().trim();
+    let mut summary = match kind {
+        "tool_call" | "model_tool_call" => {
+            let tool = &segment["tool_call"];
+            let label = tool["title"]
+                .as_str()
+                .or_else(|| tool["name"].as_str())
+                .or_else(|| tool["kind"].as_str())
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            let tool_status = tool["status"]
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or(status);
+            match (label, tool_status.is_empty()) {
+                (Some(label), false) => format!("[{kind}: {label} ({tool_status})]"),
+                (Some(label), true) => format!("[{kind}: {label}]"),
+                (None, false) => format!("[{kind} ({tool_status})]"),
+                (None, true) => format!("[{kind}]"),
+            }
+        }
+        "plan" => {
+            let preview = segment["content"]
+                .as_str()
+                .and_then(|content| content.lines().find(|line| !line.trim().is_empty()))
+                .map(|line| {
+                    let trimmed = line.trim();
+                    let truncated: String = trimmed.chars().take(80).collect();
+                    if trimmed.chars().count() > 80 {
+                        format!("{truncated}...")
+                    } else {
+                        truncated
+                    }
+                });
+            match (preview, status.is_empty()) {
+                (Some(preview), false) => format!("[plan ({status}): {preview}]"),
+                (Some(preview), true) => format!("[plan: {preview}]"),
+                (None, false) => format!("[plan ({status})]"),
+                (None, true) => "[plan]".to_string(),
+            }
+        }
+        _ => {
+            if status.is_empty() || status == "complete" {
+                format!("[{kind}]")
+            } else {
+                format!("[{kind} ({status})]")
+            }
+        }
+    };
+    if let Some(error) = segment["error"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let _ = write!(summary, " — {error}");
+    }
+    summary
+}
+
+fn models_text(payload: &Value) -> String {
+    let mut text = String::new();
+    if let Some(providers) = payload["providers"].as_object() {
+        if !providers.is_empty() {
+            writeln!(&mut text, "Providers:").expect("writing to String cannot fail");
+            let mut entries = providers.iter().collect::<Vec<_>>();
+            entries.sort_by_key(|(name, _)| name.as_str());
+            for (name, info) in entries {
+                let status = info["status"].as_str().unwrap_or("unknown");
+                let label = info["label"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty() && *value != name);
+                let setup = info["setup_status"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty());
+                let error = info["error"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty());
+                write!(&mut text, "- {name}").expect("writing to String cannot fail");
+                if let Some(label) = label {
+                    write!(&mut text, " ({label})").expect("writing to String cannot fail");
+                }
+                write!(&mut text, ": {status}").expect("writing to String cannot fail");
+                if let Some(setup) = setup {
+                    write!(&mut text, " [{setup}]").expect("writing to String cannot fail");
+                }
+                if let Some(error) = error {
+                    write!(&mut text, " — {error}").expect("writing to String cannot fail");
+                }
+                text.push('\n');
+            }
+        }
+    }
+
+    let models = payload["models"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let (profiles, direct): (Vec<_>, Vec<_>) = models.iter().partition(|model| {
+        model["llm_profile"]
+            .as_str()
+            .is_some_and(|value| !value.trim().is_empty())
+    });
+
+    if !direct.is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        writeln!(&mut text, "Models:").expect("writing to String cannot fail");
+        for model in direct {
+            write_model_line(&mut text, model, false);
+        }
+    }
+
+    if !profiles.is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        writeln!(&mut text, "Profiles:").expect("writing to String cannot fail");
+        for model in profiles {
+            write_model_line(&mut text, model, true);
+        }
+    }
+
+    if let Some(efforts) = payload["provider_reasoning_efforts"].as_object() {
+        let mut entries = efforts
+            .iter()
+            .filter_map(|(provider, values)| {
+                let levels = values
+                    .as_array()?
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>();
+                (!levels.is_empty()).then_some((provider.as_str(), levels))
+            })
+            .collect::<Vec<_>>();
+        entries.sort_by_key(|(provider, _)| *provider);
+        if !entries.is_empty() {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            writeln!(&mut text, "Reasoning efforts by provider:")
+                .expect("writing to String cannot fail");
+            for (provider, levels) in entries {
+                writeln!(&mut text, "- {provider}: {}", levels.join(", "))
+                    .expect("writing to String cannot fail");
+            }
+        }
+    }
+
+    if text.is_empty() {
+        "No models or providers found.\n".to_string()
+    } else {
+        text
+    }
+}
+
+fn write_model_line(text: &mut String, model: &Value, is_profile: bool) {
+    let provider = model["provider"].as_str().unwrap_or_default().trim();
+    let id = model["id"].as_str().unwrap_or_default().trim();
+    let display = model["display"].as_str().unwrap_or_default().trim();
+    let is_default = model["is_default"].as_bool().unwrap_or(false);
+    let default_effort = model["default_reasoning_effort"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let efforts = model["supported_reasoning_efforts"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|effort| {
+                    if default_effort == Some(effort) {
+                        format!("{effort}*")
+                    } else {
+                        effort.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let shown_id = if id.is_empty() { "(default)" } else { id };
+    if is_profile {
+        let profile = model["llm_profile"].as_str().unwrap_or_default().trim();
+        write!(text, "- {profile} ({provider}) / {shown_id}")
+            .expect("writing to String cannot fail");
+    } else {
+        write!(text, "- {provider} / {shown_id}").expect("writing to String cannot fail");
+        if !display.is_empty() && display != id {
+            write!(text, " ({display})").expect("writing to String cannot fail");
+        }
+    }
+    if is_default {
+        text.push_str(" [default]");
+    }
+    if !efforts.is_empty() {
+        write!(text, " (efforts: {})", efforts.join(", ")).expect("writing to String cannot fail");
+    }
+    text.push('\n');
+}
+
+fn project_list_text(payload: &Value) -> String {
+    let rows = payload.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if rows.is_empty() {
+        return "No projects found.\n".to_string();
+    }
+    let mut text = String::new();
+    for row in rows {
+        let Some(project) = row.as_object() else {
+            continue;
+        };
+        let name = project
+            .get("display_name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let path = project
+            .get("project_path")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let is_default = project
+            .get("is_default")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let is_favorite = project
+            .get("is_favorite")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let folder_exists = project
+            .get("folder_exists")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let profile = project
+            .get("execution_profile_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+
+        let mut flags = Vec::new();
+        if is_default {
+            flags.push("default");
+        }
+        if is_favorite {
+            flags.push("favorite");
+        }
+        if !folder_exists {
+            flags.push("missing");
+        }
+
+        if name.is_empty() {
+            write!(&mut text, "{path}").expect("writing to String cannot fail");
+        } else {
+            write!(&mut text, "{name}: {path}").expect("writing to String cannot fail");
+        }
+        if !flags.is_empty() {
+            write!(&mut text, " [{}]", flags.join(", ")).expect("writing to String cannot fail");
+        }
+        if let Some(profile) = profile {
+            write!(&mut text, " (profile: {profile})").expect("writing to String cannot fail");
+        }
+        text.push('\n');
     }
     text
 }

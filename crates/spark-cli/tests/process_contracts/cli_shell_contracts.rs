@@ -1167,31 +1167,39 @@ struct CapturedRequest {
 }
 
 fn serve_once(response: HttpResponse) -> (String, mpsc::Receiver<CapturedRequest>) {
+    serve_sequence(vec![response])
+}
+
+fn serve_sequence(responses: Vec<HttpResponse>) -> (String, mpsc::Receiver<CapturedRequest>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
     let base_url = format!("http://{}", listener.local_addr().expect("local addr"));
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let Ok((mut stream, _addr)) = listener.accept() else {
-            return;
-        };
-        let request = read_http_request(&mut stream);
-        let _ = sender.send(request);
-        let reason = match response.status {
-            200 => "OK",
-            404 => "Not Found",
-            422 => "Unprocessable Entity",
-            500 => "Internal Server Error",
-            _ => "OK",
-        };
-        let wire_response = format!(
-            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            response.status,
-            reason,
-            response.content_type,
-            response.body.as_bytes().len(),
-            response.body
-        );
-        let _ = stream.write_all(wire_response.as_bytes());
+        for response in responses {
+            let Ok((mut stream, _addr)) = listener.accept() else {
+                return;
+            };
+            let request = read_http_request(&mut stream);
+            let _ = sender.send(request);
+            let reason = match response.status {
+                200 => "OK",
+                400 => "Bad Request",
+                404 => "Not Found",
+                415 => "Unsupported Media Type",
+                422 => "Unprocessable Entity",
+                500 => "Internal Server Error",
+                _ => "OK",
+            };
+            let wire_response = format!(
+                "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response.status,
+                reason,
+                response.content_type,
+                response.body.as_bytes().len(),
+                response.body
+            );
+            let _ = stream.write_all(wire_response.as_bytes());
+        }
     });
     (base_url, receiver)
 }
@@ -1567,7 +1575,7 @@ fn a_leading_base_url_keeps_each_commands_error_guidance() {
     let unknown = error(&["run", "bogus"]);
     assert!(
         unknown.contains(
-            "valid subcommands: start, list, get, cancel, retry, continue, events, questions, answer"
+            "valid subcommands: start, list, get, cancel, retry, continue, events, journal, context, artifacts, questions, answer"
         ),
         "{unknown}"
     );
@@ -2155,4 +2163,690 @@ fn run_start_continue_mission_create_and_delegation_start_handle_simultaneous_se
     let del_explicit_run_body = del_explicit_run.body.unwrap();
     assert_eq!(del_explicit_run_body["run_id"], "run-explicit");
     assert!(del_explicit_run_body.get("conversation_handle").is_none());
+}
+
+#[test]
+fn conversation_list_and_read_routes_flags_and_text_rendering() {
+    let ambient = BTreeMap::from([
+        (
+            "SPARK_API_BASE_URL".to_string(),
+            "http://127.0.0.1:9".to_string(),
+        ),
+        (
+            spark_common::project::PROJECT_PATH_ENV.to_string(),
+            "/repo/ambient".to_string(),
+        ),
+    ]);
+
+    // Defaults --project from SPARK_PROJECT_PATH; --all-projects omits it; flags conflict.
+    let list_default =
+        request_plan_with_args_env_and_stdin(["spark", "conversation", "list"], &ambient, "")
+            .unwrap();
+    assert_eq!(list_default.method, HttpMethod::Get);
+    assert_eq!(
+        list_default.path,
+        "/workspace/api/projects/conversations?project_path=%2Frepo%2Fambient"
+    );
+
+    let list_all = request_plan_with_args_env_and_stdin(
+        ["spark", "conversation", "list", "--all-projects"],
+        &ambient,
+        "",
+    )
+    .unwrap();
+    assert_eq!(list_all.path, "/workspace/api/projects/conversations");
+
+    let conflict = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "conversation",
+            "list",
+            "--project",
+            "/repo/x",
+            "--all-projects",
+        ],
+        &ambient,
+        "",
+    )
+    .expect_err("project and all-projects must conflict");
+    assert_eq!(conflict.exit_code, 2);
+
+    // conversation list --text rendering
+    let (base, requests) = serve_once(HttpResponse::json(
+        200,
+        serde_json::json!({
+            "rows": [
+                {
+                    "kind": "conversation",
+                    "id": "c-1",
+                    "deleted": false,
+                    "payload": {
+                        "handle": "amber-owl",
+                        "title": "Fix CLI",
+                        "running": true,
+                        "needs_attention": true,
+                        "updated_at": "2026-01-01T00:00:05Z"
+                    }
+                },
+                {
+                    "kind": "conversation",
+                    "id": "c-2",
+                    "deleted": false,
+                    "payload": {
+                        "handle": "calm-fox",
+                        "title": "Idle thread",
+                        "running": false,
+                        "needs_attention": false,
+                        "updated_at": "2026-01-01T00:00:01Z"
+                    }
+                }
+            ]
+        })
+        .to_string(),
+    ));
+    let output = run_with_args_and_env(
+        [
+            "spark",
+            "conversation",
+            "list",
+            "--all-projects",
+            "--text",
+            "--base-url",
+            &base,
+        ],
+        &ambient,
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    assert_eq!(
+        requests.recv_timeout(Duration::from_secs(2)).unwrap().path,
+        "/workspace/api/projects/conversations"
+    );
+    assert!(
+        output
+            .stdout
+            .contains("amber-owl: Fix CLI [running, needs_attention] (2026-01-01T00:00:05Z)"),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        output
+            .stdout
+            .contains("calm-fox: Idle thread (2026-01-01T00:00:01Z)"),
+        "{}",
+        output.stdout
+    );
+
+    // conversation read routing + --text rendering
+    let read_plan = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "conversation",
+            "read",
+            "amber-owl",
+            "--last",
+            "10",
+            "--before",
+            "cur-1",
+        ],
+        &ambient,
+        "",
+    )
+    .unwrap();
+    assert_eq!(read_plan.method, HttpMethod::Get);
+    assert_eq!(
+        read_plan.path,
+        "/workspace/api/conversations/by-handle/amber-owl?limit=10&before=cur-1"
+    );
+
+    let (base, requests) = serve_once(HttpResponse::json(
+        200,
+        serde_json::json!({
+            "conversation_id": "c-1",
+            "rows": [
+                {
+                    "kind": "conversation",
+                    "id": "c-1",
+                    "deleted": false,
+                    "payload": {"handle": "amber-owl", "title": "Fix CLI"}
+                },
+                {
+                    "kind": "turn",
+                    "id": "t-0",
+                    "position": "0",
+                    "deleted": false,
+                    "payload": {
+                        "id": "t-0",
+                        "role": "user",
+                        "kind": "message",
+                        "content": "Check status",
+                        "timestamp": "2026-01-01T00:00:00Z",
+                        "status": "complete"
+                    }
+                },
+                {
+                    "kind": "turn",
+                    "id": "t-1",
+                    "position": "1",
+                    "deleted": false,
+                    "payload": {
+                        "id": "t-1",
+                        "role": "assistant",
+                        "kind": "message",
+                        "content": "",
+                        "timestamp": "2026-01-01T00:00:01Z",
+                        "status": "complete"
+                    }
+                },
+                {
+                    "kind": "segment",
+                    "id": "s-1",
+                    "turn_id": "t-1",
+                    "order": "1",
+                    "deleted": false,
+                    "payload": {
+                        "kind": "tool_call",
+                        "status": "complete",
+                        "tool_call": {
+                            "title": "Run tests",
+                            "status": "completed",
+                            "output": "huge raw payload"
+                        }
+                    }
+                },
+                {
+                    "kind": "segment",
+                    "id": "s-2",
+                    "turn_id": "t-1",
+                    "order": "2",
+                    "deleted": false,
+                    "payload": {
+                        "kind": "assistant_message",
+                        "status": "complete",
+                        "content": "Everything is green."
+                    }
+                }
+            ],
+            "older_cursor": "cursor-older"
+        })
+        .to_string(),
+    ));
+    let output = run_with_args_and_env(
+        [
+            "spark",
+            "conversation",
+            "read",
+            "amber-owl",
+            "--last",
+            "5",
+            "--text",
+            "--base-url",
+            &base,
+        ],
+        &ambient,
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    assert_eq!(
+        requests.recv_timeout(Duration::from_secs(2)).unwrap().path,
+        "/workspace/api/conversations/by-handle/amber-owl?limit=5"
+    );
+    assert!(
+        output.stdout.contains("Conversation: amber-owl — Fix CLI"),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        output
+            .stdout
+            .contains("[#0 2026-01-01T00:00:00Z] user (message):"),
+        "{}",
+        output.stdout
+    );
+    assert!(output.stdout.contains("Check status"), "{}", output.stdout);
+    assert!(
+        output
+            .stdout
+            .contains("[#1 2026-01-01T00:00:01Z] assistant (message):"),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        output.stdout.contains("[tool_call: Run tests (completed)]"),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        !output.stdout.contains("huge raw payload"),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        output.stdout.contains("Everything is green."),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        output.stdout.contains("--before cursor-older"),
+        "{}",
+        output.stdout
+    );
+
+    // 404 exits with EXIT_NOT_FOUND (3)
+    let (base, _) = serve_once(HttpResponse::json(
+        404,
+        r#"{"detail":"Unknown conversation handle: missing"}"#,
+    ));
+    let missing = run_with_args_and_env(
+        [
+            "spark",
+            "conversation",
+            "read",
+            "missing",
+            "--base-url",
+            &base,
+        ],
+        &ambient,
+    );
+    assert_eq!(missing.exit_code, 3);
+    assert!(stderr_json(&missing)["error"]
+        .as_str()
+        .unwrap()
+        .contains("Unknown conversation handle"));
+}
+
+#[test]
+fn models_and_project_list_routes_and_text_rendering() {
+    let ambient = BTreeMap::from([
+        (
+            "SPARK_API_BASE_URL".to_string(),
+            "http://127.0.0.1:9".to_string(),
+        ),
+        (
+            spark_common::project::PROJECT_PATH_ENV.to_string(),
+            "/repo/ambient".to_string(),
+        ),
+    ]);
+
+    let models_plan =
+        request_plan_with_args_env_and_stdin(["spark", "models", "--refresh"], &ambient, "")
+            .unwrap();
+    assert_eq!(models_plan.method, HttpMethod::Get);
+    assert_eq!(
+        models_plan.path,
+        "/workspace/api/projects/chat-models?project_path=%2Frepo%2Fambient&refresh=true"
+    );
+
+    let (base, _) = serve_once(HttpResponse::json(
+        200,
+        serde_json::json!({
+            "providers": {
+                "codex": {"status": "available", "label": "Codex", "setup_status": "ready"},
+                "acp:goose": {"status": "unavailable", "label": "Goose", "error": "not installed"}
+            },
+            "models": [
+                {
+                    "provider": "codex",
+                    "id": "gpt-5.4",
+                    "display": "GPT-5.4",
+                    "is_default": true,
+                    "supported_reasoning_efforts": ["low", "medium", "high"],
+                    "default_reasoning_effort": "medium"
+                },
+                {
+                    "provider": "openai_compatible",
+                    "llm_profile": "local-vllm",
+                    "id": "qwen-32b",
+                    "display": "Local vLLM / qwen-32b",
+                    "is_default": true,
+                    "supported_reasoning_efforts": ["high"],
+                    "default_reasoning_effort": null
+                }
+            ],
+            "provider_reasoning_efforts": {
+                "codex": ["low", "medium", "high"]
+            }
+        })
+        .to_string(),
+    ));
+    let output =
+        run_with_args_and_env(["spark", "models", "--text", "--base-url", &base], &ambient);
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    assert!(output.stdout.contains("Providers:"), "{}", output.stdout);
+    assert!(
+        output.stdout.contains("codex (Codex): available [ready]"),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        output
+            .stdout
+            .contains("acp:goose (Goose): unavailable — not installed"),
+        "{}",
+        output.stdout
+    );
+    assert!(output.stdout.contains("Models:"), "{}", output.stdout);
+    assert!(
+        output
+            .stdout
+            .contains("codex / gpt-5.4 (GPT-5.4) [default] (efforts: low, medium*, high)"),
+        "{}",
+        output.stdout
+    );
+    assert!(output.stdout.contains("Profiles:"), "{}", output.stdout);
+    assert!(
+        output
+            .stdout
+            .contains("local-vllm (openai_compatible) / qwen-32b [default] (efforts: high)"),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        output.stdout.contains("Reasoning efforts by provider:"),
+        "{}",
+        output.stdout
+    );
+
+    let project_plan =
+        request_plan_with_args_env_and_stdin(["spark", "project", "list"], &ambient, "").unwrap();
+    assert_eq!(project_plan.method, HttpMethod::Get);
+    assert_eq!(project_plan.path, "/workspace/api/projects");
+
+    let (base, _) = serve_once(HttpResponse::json(
+        200,
+        serde_json::json!([
+            {
+                "project_id": "p-home",
+                "project_path": "/Users/test",
+                "display_name": "Home",
+                "is_default": true,
+                "is_favorite": false,
+                "folder_exists": true,
+                "execution_profile_id": null
+            },
+            {
+                "project_id": "p-app",
+                "project_path": "/repo/app",
+                "display_name": "app",
+                "is_default": false,
+                "is_favorite": true,
+                "folder_exists": true,
+                "execution_profile_id": "docker"
+            }
+        ])
+        .to_string(),
+    ));
+    let output = run_with_args_and_env(
+        ["spark", "project", "list", "--text", "--base-url", &base],
+        &ambient,
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    assert!(
+        output.stdout.contains("Home: /Users/test [default]"),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        output
+            .stdout
+            .contains("app: /repo/app [favorite] (profile: docker)"),
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
+fn settings_get_accepts_conversation_handle_without_auto_defaulting_from_env() {
+    let env = BTreeMap::from([
+        (
+            "SPARK_API_BASE_URL".to_string(),
+            "http://127.0.0.1:9".to_string(),
+        ),
+        (
+            spark_common::project::PROJECT_PATH_ENV.to_string(),
+            "/repo/ambient".to_string(),
+        ),
+        (
+            spark_common::project::CONVERSATION_HANDLE_ENV.to_string(),
+            "amber-owl".to_string(),
+        ),
+    ]);
+
+    // Without flags, settings get stays at project scope and does NOT use SPARK_CONVERSATION_HANDLE.
+    let default_plan =
+        request_plan_with_args_env_and_stdin(["spark", "settings", "get"], &env, "").unwrap();
+    assert_eq!(
+        default_plan.path,
+        "/workspace/api/settings?project_path=%2Frepo%2Fambient"
+    );
+
+    // Explicit --conversation sends conversation_handle without ambient project_path.
+    let by_handle = request_plan_with_args_env_and_stdin(
+        ["spark", "settings", "get", "--conversation", "bright-lynx"],
+        &env,
+        "",
+    )
+    .unwrap();
+    assert_eq!(
+        by_handle.path,
+        "/workspace/api/settings?conversation_handle=bright-lynx"
+    );
+
+    // Conflicts with --conversation-id and --client.
+    for extra in [["--conversation-id", "c-1"], ["--client", "web-1"]] {
+        let mut args = vec!["spark", "settings", "get", "--conversation", "bright-lynx"];
+        args.extend(extra);
+        let err = request_plan_with_args_env_and_stdin(args, &env, "")
+            .expect_err("conflicting scope flags must fail");
+        assert_eq!(err.exit_code, 2);
+    }
+}
+
+#[test]
+fn run_inspection_subcommands_and_optional_question_answer_contracts() {
+    let env = BTreeMap::from([(
+        "SPARK_API_BASE_URL".to_string(),
+        "http://127.0.0.1:9".to_string(),
+    )]);
+
+    // run journal
+    let journal = request_plan_with_args_env_and_stdin(
+        [
+            "spark", "run", "journal", "run-1", "--limit", "25", "--before", "100",
+        ],
+        &env,
+        "",
+    )
+    .unwrap();
+    assert_eq!(journal.method, HttpMethod::Get);
+    assert_eq!(
+        journal.path,
+        "/attractor/pipelines/run-1/journal?limit=25&before_sequence=100"
+    );
+
+    // run context
+    let context =
+        request_plan_with_args_env_and_stdin(["spark", "run", "context", "run-1"], &env, "")
+            .unwrap();
+    assert_eq!(context.method, HttpMethod::Get);
+    assert_eq!(context.path, "/attractor/pipelines/run-1/context");
+
+    // run artifacts (list and encoded file path)
+    let artifacts_list =
+        request_plan_with_args_env_and_stdin(["spark", "run", "artifacts", "run-1"], &env, "")
+            .unwrap();
+    assert_eq!(artifacts_list.method, HttpMethod::Get);
+    assert_eq!(artifacts_list.path, "/attractor/pipelines/run-1/artifacts");
+
+    let artifact_file = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "run",
+            "artifacts",
+            "run-1",
+            "artifacts/notes (draft)#1.txt",
+        ],
+        &env,
+        "",
+    )
+    .unwrap();
+    assert_eq!(artifact_file.method, HttpMethod::Get);
+    assert_eq!(
+        artifact_file.path,
+        "/attractor/pipelines/run-1/artifacts/artifacts/notes%20%28draft%29%231.txt"
+    );
+
+    // Reading a plain-text artifact prints its raw content without requiring JSON.
+    let (base, requests) = serve_once(HttpResponse::text(200, "hello artifact\nline 2\n"));
+    let output = run_with_args_and_env(
+        [
+            "spark",
+            "run",
+            "artifacts",
+            "run-1",
+            "artifacts/notes (draft).txt",
+            "--base-url",
+            &base,
+        ],
+        &env,
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    assert_eq!(output.stdout, "hello artifact\nline 2\n");
+    assert_eq!(
+        requests.recv_timeout(Duration::from_secs(2)).unwrap().path,
+        "/attractor/pipelines/run-1/artifacts/artifacts/notes%20%28draft%29.txt"
+    );
+
+    // Non-text artifact (415) still reports a JSON error.
+    let (base, _) = serve_once(HttpResponse::json(
+        415,
+        r#"{"detail":"Artifact is not viewable as text"}"#,
+    ));
+    let binary = run_with_args_and_env(
+        [
+            "spark",
+            "run",
+            "artifacts",
+            "run-1",
+            "artifacts/image.png",
+            "--base-url",
+            &base,
+        ],
+        &env,
+    );
+    assert_eq!(binary.exit_code, 1);
+    assert!(stderr_json(&binary)["error"]
+        .as_str()
+        .unwrap()
+        .contains("not viewable as text"));
+
+    // run answer without --question: resolves single open question on owning child run.
+    let (base, requests) = serve_sequence(vec![
+        HttpResponse::json(
+            200,
+            r#"{"questions":[{"run_id":"child-run","question_id":"q-42"}]}"#,
+        ),
+        HttpResponse::json(
+            200,
+            r#"{"status":"accepted","pipeline_id":"child-run","question_id":"q-42"}"#,
+        ),
+    ]);
+    let answered = run_with_args_and_env(
+        [
+            "spark",
+            "run",
+            "answer",
+            "root-run",
+            "--option",
+            "approve",
+            "--note",
+            "LGTM",
+            "--base-url",
+            &base,
+        ],
+        &env,
+    );
+    assert_eq!(answered.exit_code, 0, "{}", answered.stderr);
+    let get_req = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(get_req.method, "GET");
+    assert_eq!(get_req.path, "/attractor/pipelines/root-run/questions");
+    let post_req = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(post_req.method, "POST");
+    assert_eq!(
+        post_req.path,
+        "/attractor/pipelines/child-run/questions/q-42/answer"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&post_req.body).unwrap(),
+        serde_json::json!({"selected_value": "approve", "note": "LGTM"})
+    );
+
+    // 0 open questions -> clear JSON error, no POST.
+    let (base, requests) = serve_once(HttpResponse::json(200, r#"{"questions":[]}"#));
+    let none_open = run_with_args_and_env(
+        [
+            "spark",
+            "run",
+            "answer",
+            "root-run",
+            "--option",
+            "approve",
+            "--base-url",
+            &base,
+        ],
+        &env,
+    );
+    assert_eq!(none_open.exit_code, 1);
+    assert!(stderr_json(&none_open)["error"]
+        .as_str()
+        .unwrap()
+        .contains("no open questions"));
+    let _ = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    // >1 open questions -> clear JSON error naming the open questions, no POST.
+    let (base, _) = serve_once(HttpResponse::json(
+        200,
+        r#"{"questions":[{"run_id":"root-run","question_id":"q-1"},{"run_id":"child-run","question_id":"q-2"}]}"#,
+    ));
+    let multi_open = run_with_args_and_env(
+        [
+            "spark",
+            "run",
+            "answer",
+            "root-run",
+            "--option",
+            "approve",
+            "--base-url",
+            &base,
+        ],
+        &env,
+    );
+    assert_eq!(multi_open.exit_code, 1);
+    let err = stderr_json(&multi_open)["error"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("2 open questions"), "{err}");
+    assert!(err.contains("q-1"), "{err}");
+    assert!(err.contains("q-2 (run child-run)"), "{err}");
+
+    // With --question supplied, keeps the direct POST plan.
+    let direct = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "run",
+            "answer",
+            "root-run",
+            "--question",
+            "q-1",
+            "--option",
+            "approve",
+        ],
+        &env,
+        "",
+    )
+    .unwrap();
+    assert_eq!(direct.method, HttpMethod::Post);
+    assert_eq!(
+        direct.path,
+        "/attractor/pipelines/root-run/questions/q-1/answer"
+    );
 }
