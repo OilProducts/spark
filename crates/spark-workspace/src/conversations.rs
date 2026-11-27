@@ -920,11 +920,7 @@ impl WorkspaceConversationService {
             }
             next
         } else {
-            match inherited {
-                Ok((group, _)) => group,
-                Err(_) if model.is_some() => ModelSettings::default(),
-                Err(error) => return Err(error),
-            }
+            inherited?.0
         };
         if let Some(value) = model {
             group.model = non_empty_string(value);
