@@ -939,7 +939,7 @@ fn resync_required(
 }
 
 fn public_run_record(record: attractor_core::RunRecord) -> Value {
-    json!({
+    let mut value = json!({
         "run_id": record.run_id,
         "title": record.title,
         "flow_name": record.flow_name,
@@ -978,7 +978,11 @@ fn public_run_record(record: attractor_core::RunRecord) -> Value {
         "execution_profile_id": record.execution_profile_id,
         "execution_profile_capabilities": record.execution_profile_capabilities.unwrap_or_else(|| json!({})),
         "first_launch_input": record.first_launch_input,
-    })
+    });
+    if !record.agent_settings.is_empty() {
+        value["agent_settings"] = json!(record.agent_settings);
+    }
+    value
 }
 
 fn run_sort_key(record: &attractor_core::RunRecord) -> String {

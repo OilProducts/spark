@@ -489,6 +489,22 @@ describe('Frontend contract behavior', () => {
       continued_from_node: 'Audit Milestone',
       continued_from_flow_mode: 'snapshot',
       continued_from_flow_name: 'implement-spec.yaml',
+      agent_settings: {
+        implement: {
+          provider: 'claude-code',
+          model: 'claude-opus-5-5[1m]',
+          reasoning_effort: 'high',
+        },
+        review: {
+          provider: 'openai',
+          llm_profile: 'team-profile',
+          model: 'gpt-5.4',
+        },
+        acp_step: {
+          provider: 'acp:fake',
+          model: 'harness default',
+        },
+      },
     })).toMatchObject({
       pipeline_id: 'run-1',
       run_id: 'run-1',
@@ -504,6 +520,22 @@ describe('Frontend contract behavior', () => {
         status: 'estimated',
       },
       completed_nodes: ['start', 'done'],
+      agent_settings: {
+        implement: {
+          provider: 'claude-code',
+          model: 'claude-opus-5-5[1m]',
+          reasoning_effort: 'high',
+        },
+        review: {
+          provider: 'openai',
+          llm_profile: 'team-profile',
+          model: 'gpt-5.4',
+        },
+        acp_step: {
+          provider: 'acp:fake',
+          model: 'harness default',
+        },
+      },
     })
     expect(() => parsePipelineStatusResponse({ status: 'running' })).toThrow(ApiSchemaError)
     expect(parseRuntimeStatusResponse({ status: 'idle' }).status).toBe('idle')

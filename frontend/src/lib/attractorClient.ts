@@ -24,6 +24,7 @@ export {
     type TokenUsageBreakdownResponse,
     type ModelEstimatedCostResponse,
     type EstimatedModelCostResponse,
+    type RunAgentSettingsResponse,
     type RunRecordResponse,
     type RunsListResponse,
     type RuntimeStatusResponse,

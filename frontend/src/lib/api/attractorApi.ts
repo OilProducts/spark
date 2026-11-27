@@ -196,6 +196,7 @@ export interface PipelineStatusResponse {
     } | null
     cleanup_error?: string
     launch_context?: Record<string, unknown> | null
+    agent_settings?: Record<string, RunAgentSettingsResponse>
     executions?: NodeExecutionResponse[]
     child_runs?: ChildRunActivityResponse[]
 }
@@ -340,6 +341,7 @@ export interface RunRecordResponse {
     } | null
     cleanup_error?: string
     launch_context?: Record<string, unknown> | null
+    agent_settings?: Record<string, RunAgentSettingsResponse>
 }
 
 interface PreviewRequestOptions {
@@ -348,6 +350,18 @@ interface PreviewRequestOptions {
     expandChildren?: boolean
     /** The environment to preview in, when not the active one. */
     environmentId?: string | null
+}
+
+export interface RunAgentSettingsResponse {
+    provider: string
+    llm_profile?: string | null
+    model?: string | null
+    reasoning_effort?: string | null
+    thinking?: string | null
+    thinking_budget_tokens?: number | null
+    reasoning_mode?: string | null
+    reasoning_summary?: string | null
+    session_config?: Record<string, string>
 }
 
 export interface RunsListResponse {
@@ -828,6 +842,43 @@ function parseEstimatedModelCost(value: unknown): EstimatedModelCostResponse | n
     }
 }
 
+function parseRunAgentSettings(value: unknown): Record<string, RunAgentSettingsResponse> | undefined {
+    const record = asUnknownRecord(value)
+    if (!record) {
+        return undefined
+    }
+    const entries: Record<string, RunAgentSettingsResponse> = {}
+    for (const [nodeId, raw] of Object.entries(record)) {
+        const entry = asUnknownRecord(raw)
+        if (!entry || typeof entry.provider !== 'string') {
+            continue
+        }
+        const sessionConfigRecord = asUnknownRecord(entry.session_config)
+        const sessionConfig = sessionConfigRecord
+            ? Object.fromEntries(
+                Object.entries(sessionConfigRecord)
+                    .filter((pair): pair is [string, string] => typeof pair[1] === 'string'),
+            )
+            : undefined
+        entries[nodeId] = {
+            provider: entry.provider,
+            llm_profile: asOptionalNullableString(entry.llm_profile),
+            model: asOptionalNullableString(entry.model),
+            reasoning_effort: asOptionalNullableString(entry.reasoning_effort),
+            thinking: asOptionalNullableString(entry.thinking),
+            thinking_budget_tokens: typeof entry.thinking_budget_tokens === 'number'
+                ? entry.thinking_budget_tokens
+                : entry.thinking_budget_tokens === null
+                    ? null
+                    : undefined,
+            reasoning_mode: asOptionalNullableString(entry.reasoning_mode),
+            reasoning_summary: asOptionalNullableString(entry.reasoning_summary),
+            ...(sessionConfig && Object.keys(sessionConfig).length > 0 ? { session_config: sessionConfig } : {}),
+        }
+    }
+    return Object.keys(entries).length > 0 ? entries : undefined
+}
+
 function parseRunRecord(
     payload: unknown,
     options: { currentNode?: string | null } = {},
@@ -904,6 +955,7 @@ function parseRunRecord(
             : null,
         cleanup_error: asOptionalString(record.cleanup_error),
         launch_context: asUnknownRecord(record.launch_context) ?? (record.launch_context === null ? null : undefined),
+        agent_settings: parseRunAgentSettings(record.agent_settings),
     }
 }
 

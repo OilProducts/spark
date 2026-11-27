@@ -22,6 +22,7 @@ import {
     CanvasViewControls,
     ChildFlowExpansionToggle,
     edgeTypes,
+    isDerivedPreviewNode,
     layoutWithElk,
     nodeTypes,
     nowMs,
@@ -37,7 +38,7 @@ import {
     EmptyHeader,
 } from '@/components/ui/empty'
 import { diagnosticSentence } from '@/lib/problemText'
-import type { RunRecord } from '../model/shared'
+import { formatRunAgentSettingsLine, type RunRecord } from '../model/shared'
 import { loadRunGraphPreview } from '../services/runGraphTransport'
 
 const MIN_GRAPH_PANE_HEIGHT = 280
@@ -124,7 +125,15 @@ function RunGraphCanvasInner({
             const status = nodeStatusesById[node.id] ?? 'idle'
             const selected = node.id === selectedNodeId
             const size = measured.get(node.id)
-            if ((node.data?.status ?? 'idle') === status && Boolean(node.selected) === selected && node.measured === size) {
+            const runAgentSettingsLine = isDerivedPreviewNode(node)
+                ? null
+                : formatRunAgentSettingsLine(run.agent_settings?.[node.id])
+            if (
+                (node.data?.status ?? 'idle') === status
+                && Boolean(node.selected) === selected
+                && node.measured === size
+                && (node.data?.runAgentSettingsLine ?? null) === runAgentSettingsLine
+            ) {
                 return node
             }
             return {
@@ -134,10 +143,11 @@ function RunGraphCanvasInner({
                 data: {
                     ...node.data,
                     status,
+                    runAgentSettingsLine,
                 },
             }
         })
-    ), [nodes, nodeStatusesById, selectedNodeId, measured])
+    ), [nodes, nodeStatusesById, selectedNodeId, measured, run.agent_settings])
 
     useEffect(() => {
         const statusIds = Object.keys(nodeStatusesById)
