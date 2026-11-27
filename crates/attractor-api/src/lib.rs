@@ -1834,6 +1834,14 @@ impl AttractorApiService {
             Ok(launch_context) => launch_context,
             Err(error) => return validation_error_response(error.to_string()),
         };
+        if let Err(error) = validate_required_flow_inputs(
+            &flow,
+            &flow_name,
+            launch_context.values(),
+            &requested_context,
+        ) {
+            return validation_error_response(error);
+        }
         let _start_node = match attractor_runtime::resolve_start_node(&flow) {
             Ok(start_node) => start_node,
             Err(error) => return validation_error_response(error.to_string()),
@@ -3731,6 +3739,47 @@ fn node_override_layers(
         );
     }
     Ok(layers)
+}
+
+/// Checks every declared flow input with `required: true` and no `default`.
+/// Refuses the launch if neither `launch_context` nor the incoming runtime
+/// context supplies a non-null, non-blank value, naming each missing input's
+/// key, type, and description.
+fn validate_required_flow_inputs(
+    flow: &FlowDefinition,
+    flow_name: &str,
+    launch_context: &ContextMap,
+    runtime_context: &ContextMap,
+) -> Result<(), String> {
+    let mut missing = Vec::new();
+    for input in &flow.inputs {
+        if !input.required || input.default.is_some() {
+            continue;
+        }
+        let supplied = launch_context
+            .get(&input.key)
+            .or_else(|| runtime_context.get(&input.key))
+            .is_some_and(|value| {
+                !value.is_null() && value.as_str().is_none_or(|text| !text.trim().is_empty())
+            });
+        if !supplied {
+            let kind = input.r#type.trim();
+            let kind = if kind.is_empty() { "string" } else { kind };
+            let description = input.description.trim();
+            if description.is_empty() {
+                missing.push(format!("{} ({kind})", input.key));
+            } else {
+                missing.push(format!("{} ({kind}): {description}", input.key));
+            }
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "Flow '{flow_name}' is missing required launch input(s): {} — supply them with --input <key>=<value> or --context.",
+        missing.join("; ")
+    ))
 }
 
 fn validation_error_response(error: impl Into<String>) -> RuntimeRouteResponse {
