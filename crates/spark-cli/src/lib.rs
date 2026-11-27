@@ -99,6 +99,8 @@ pub enum View {
     AnswerOpenRunQuestion {
         run_id: String,
     },
+    /// Creates a mission, then immediately starts it using the created id and project_path.
+    MissionCreateAndStart,
 }
 
 /// What a failed request adds to its error to name the next step.
@@ -372,6 +374,7 @@ fn run_command() -> Command {
             value("flow", "NAME", "Flow to run, from spark flow list").required(true),
             text_value("summary", "TEXT", "One line on what this run is for").required(true),
             goal_arg(),
+            input_arg(),
             context_arg(),
             value(
                 "node-overrides",
@@ -384,7 +387,12 @@ fn run_command() -> Command {
             "execution-profile",
             "ID",
             "Execution profile to run on",
-        )),
+        ))
+        .after_help(
+            "Examples:\n  \
+             spark run start --flow software-development/focused-change --summary \"Fix login\" --input context.request.objective=\"Fix login timeout\"\n  \
+             spark run start --flow software-development/focused-change --summary \"Fix login\" --context '{\"context.request.objective\":\"Fix login timeout\"}' --node-overrides '{\"implement\":{\"llm_provider\":\"codex\",\"llm_model\":\"gpt-5.4\",\"reasoning_effort\":\"high\"}}'",
+        ),
         leaf("list", "List runs.").args([
             project("Only this project's runs; defaults to SPARK_PROJECT_PATH unless --all-projects is set"),
             all_projects("List runs across all projects, ignoring SPARK_PROJECT_PATH"),
@@ -570,19 +578,44 @@ fn mission_command() -> Command {
                     "JSON",
                     "Mission fields: inline JSON, a file path, or - for stdin",
                 )
+                .conflicts_with_all(["title", "description", "playbook"]),
+                text_value("title", "TEXT", "Mission title").conflicts_with("json"),
+                text_value(
+                    "description",
+                    "TEXT",
+                    "Mission description; - reads it from stdin",
+                )
+                .conflicts_with("json"),
+                value("playbook", "NAME", "Playbook name, from spark playbook list")
+                    .conflicts_with("json"),
+                switch("start", "Start the mission immediately after creating it"),
+            ])
+            .group(ArgGroup::new("origin").args(["project", "conversation"]))
+            .group(
+                ArgGroup::new("mission-body")
+                    .args(["json", "title"])
+                    .required(true),
+            )
+            .after_help(
+                "Examples:\n  \
+                 spark mission create --title \"Ship v2\" --description \"Prepare release\" --playbook release --start\n  \
+                 spark mission create --json '{\"fields\":{\"title\":\"Ship v2\",\"description\":\"Prepare release\",\"budget\":{\"concurrent_runs\":4,\"total_runs\":25}}}' --start",
+            ),
+        leaf("update", "Change a mission's fields.")
+            .args([
+                mission_id(),
+                project(),
+                value(
+                    "json",
+                    "JSON",
+                    "Fields to change: inline JSON, a file path, or - for stdin",
+                )
                 .required(true),
             ])
-            .group(ArgGroup::new("origin").args(["project", "conversation"])),
-        leaf("update", "Change a mission's fields.").args([
-            mission_id(),
-            project(),
-            value(
-                "json",
-                "JSON",
-                "Fields to change: inline JSON, a file path, or - for stdin",
-            )
-            .required(true),
-        ]),
+            .after_help(
+                "Examples:\n  \
+                 spark mission update <MISSION_ID> --json '{\"revision\":1,\"fields\":{\"title\":\"Ship v2.1\",\"description\":\"Updated scope\"},\"note\":\"Clarified scope\"}'",
+            ),
         leaf("start", "Start a mission.").args([mission_id(), project()]),
         leaf("wait", "Mark a mission as waiting.").args([
             mission_id(),
@@ -644,17 +677,31 @@ fn trigger_command() -> Command {
             project(),
             switch("text", "Print a readable summary instead of JSON"),
         ]),
-        leaf("create", "Create a trigger.").args([
-            project(),
-            value("json", "JSON", "Trigger fields: inline JSON, a file path, or - for stdin").required(true),
-            message(),
-        ]),
-        leaf("update", "Change a trigger.").args([
-            trigger_id(),
-            project(),
-            value("json", "JSON", "Fields to change, with the revision from spark trigger get: inline JSON, a file path, or -").required(true),
-            message(),
-        ]),
+        leaf("create", "Create a trigger.")
+            .args([
+                project(),
+                value("json", "JSON", "Trigger fields: inline JSON, a file path, or - for stdin")
+                    .required(true),
+                message(),
+            ])
+            .after_help(
+                "Examples:\n  \
+                 spark trigger create --json '{\"name\":\"Hourly check\",\"source_type\":\"schedule\",\"source\":{\"kind\":\"interval\",\"interval_seconds\":3600},\"action\":{\"mode\":\"static\",\"flow_name\":\"ops/check\",\"static_context\":{\"context.request.env\":\"prod\"}}}'\n  \
+                 spark trigger create --json '{\"name\":\"Nightly mission\",\"source_type\":\"schedule\",\"source\":{\"kind\":\"weekly\",\"weekdays\":[\"mon\"],\"hour\":9,\"minute\":0},\"action\":{\"mode\":\"mission\",\"mission_id\":\"<MISSION_ID>\"}}'",
+            ),
+        leaf("update", "Change a trigger.")
+            .args([
+                trigger_id(),
+                project(),
+                value("json", "JSON", "Fields to change, with the revision from spark trigger get: inline JSON, a file path, or -")
+                    .required(true),
+                message(),
+            ])
+            .after_help(
+                "Examples:\n  \
+                 spark trigger update <TRIGGER_ID> --json '{\"expected_revision\":\"<REVISION>\",\"enabled\":false}'\n  \
+                 spark trigger update <TRIGGER_ID> --json '{\"expected_revision\":\"<REVISION>\",\"name\":\"Half-hourly check\",\"source\":{\"kind\":\"interval\",\"interval_seconds\":1800}}'",
+            ),
         leaf("delete", "Delete a trigger.").args([
             trigger_id(),
             project(),
@@ -689,8 +736,20 @@ fn settings_command() -> Command {
             ),
             value("client", "ID", "Include this client's settings"),
         ]),
-        leaf("validate", "Check settings without saving them.").arg(json()),
-        leaf("set", "Save settings.").arg(json()),
+        leaf("validate", "Check settings without saving them.")
+            .arg(json())
+            .after_help(
+                "Examples:\n  \
+                 spark settings validate --json '{\"expected_revision\":\"<REVISION>\",\"section\":\"models\",\"value\":{\"provider\":\"codex\",\"model\":\"gpt-5.4\",\"reasoning_effort\":\"high\"}}'\n  \
+                 spark settings validate --json '{\"expected_revision\":\"<REVISION>\",\"section\":\"project_models\",\"value\":{\"project_path\":\"/path/to/repo\",\"model_settings\":{\"provider\":\"codex\",\"model\":\"gpt-5.4\"}}}'",
+            ),
+        leaf("set", "Save settings.")
+            .arg(json())
+            .after_help(
+                "Examples:\n  \
+                 spark settings set --json '{\"expected_revision\":\"<REVISION>\",\"section\":\"models\",\"value\":{\"provider\":\"codex\",\"model\":\"gpt-5.4\",\"reasoning_effort\":\"high\"}}'\n  \
+                 spark settings set --json '{\"expected_revision\":\"<REVISION>\",\"section\":\"project_models\",\"value\":{\"project_path\":\"/path/to/repo\",\"model_settings\":{\"provider\":\"codex\",\"model\":\"gpt-5.4\"}}}'",
+            ),
     ])
 }
 
@@ -803,6 +862,7 @@ fn delegation_command() -> Command {
             .required_if_eq("kind", "flow")
             .conflicts_with("message"),
             goal_arg().conflicts_with("message"),
+            input_arg().conflicts_with("message"),
             context_arg().conflicts_with("message"),
             text_value("message", "TEXT", "First message, for --kind conversation")
                 .required_if_eq("kind", "conversation"),
@@ -861,6 +921,12 @@ fn delegation_command() -> Command {
                 ArgGroup::new("answer")
                     .args(["option", "text", "answers", "form"])
                     .required(true),
+            )
+            .after_help(
+                "Examples:\n  \
+                 spark delegation answer <DELEGATION_ID> --question <QUESTION_ID> --option approve\n  \
+                 spark delegation answer <DELEGATION_ID> --answers '{\"q1\":\"Approve\",\"q2\":\"Use default\"}'\n  \
+                 spark delegation answer <DELEGATION_ID> --form '{\"action\":\"accept\",\"content\":{\"branch\":\"main\"}}'",
             ),
     ])
 }
@@ -912,6 +978,14 @@ fn all_projects(help: &'static str) -> Arg {
 
 fn goal_arg() -> Arg {
     text_value("goal", "TEXT", "The run's goal; - reads it from stdin")
+}
+
+fn input_arg() -> Arg {
+    Arg::new("input")
+        .long("input")
+        .value_name("KEY=VALUE")
+        .action(ArgAction::Append)
+        .help("Launch input as KEY=VALUE (repeatable); use KEY=- to read value from stdin")
 }
 
 fn context_arg() -> Arg {
@@ -1436,7 +1510,32 @@ fn route(
                 ("project_path", mission_project),
             ]));
             let mission = match *leaf {
-                "create" | "update" => {
+                "create" => {
+                    if let Some(mut payload) = json_input(m, "json", stdin)? {
+                        payload.entry("actor").or_insert(json!("assistant"));
+                        body(payload)
+                    } else {
+                        let mut fields = Map::new();
+                        put(&mut fields, "title", value_of(m, "title"));
+                        let description = match value_of(m, "description") {
+                            Some(description) if description == "-" => {
+                                Some(stdin.read("description")?.trim().to_string())
+                            }
+                            description => description,
+                        };
+                        put(
+                            &mut fields,
+                            "description",
+                            description.filter(|d| !d.is_empty()),
+                        );
+                        put(&mut fields, "playbook", value_of(m, "playbook"));
+                        Some(json!({
+                            "fields": Value::Object(fields),
+                            "actor": "assistant",
+                        }))
+                    }
+                }
+                "update" => {
                     let mut fields = json_input(m, "json", stdin)?.unwrap_or_default();
                     fields.entry("actor").or_insert(json!("assistant"));
                     body(fields)
@@ -1455,8 +1554,14 @@ fn route(
                 "update" => Patch,
                 _ => Post,
             };
+            let view = if *leaf == "create" && switch_of(m, "start") {
+                View::MissionCreateAndStart
+            } else {
+                View::Json
+            };
             ApiRequestPlan {
                 body: mission,
+                view,
                 ..request(method, path)
             }
         }
@@ -1719,7 +1824,35 @@ fn launch_body(
         goal => goal,
     };
     put(&mut body, "goal", goal.filter(|goal| !goal.is_empty()));
-    if let Some(context) = json_input(m, "context", stdin)? {
+    let mut launch_context = json_input(m, "context", stdin)?;
+    if let Some(inputs) = m.try_get_many::<String>("input").ok().flatten() {
+        let map = launch_context.get_or_insert_with(Map::new);
+        for entry in inputs {
+            let Some((raw_key, raw_value)) = entry.split_once('=') else {
+                return Err(usage_error(format!(
+                    "Invalid --input {entry:?}: expected KEY=VALUE."
+                )));
+            };
+            let key = raw_key.trim();
+            if key.is_empty() {
+                return Err(usage_error(format!(
+                    "Invalid --input {entry:?}: key before '=' must not be empty."
+                )));
+            }
+            if map.contains_key(key) {
+                return Err(usage_error(format!(
+                    "Duplicate launch input key '{key}': each key may be set once across --input and --context."
+                )));
+            }
+            let value = if raw_value == "-" {
+                stdin.read(&format!("input {key}"))?.trim().to_string()
+            } else {
+                raw_value.to_string()
+            };
+            map.insert(key.to_string(), Value::String(value));
+        }
+    }
+    if let Some(context) = launch_context {
         body.insert("launch_context".to_string(), Value::Object(context));
     }
     // The server checks each override's fields.
@@ -1978,6 +2111,7 @@ fn execute(plan: &ApiRequestPlan, env: &impl Environment, out: &mut dyn Write) -
         View::AnswerOpenRunQuestion { run_id } => {
             return answer_open_run_question(plan, run_id, token)
         }
+        View::MissionCreateAndStart => return create_and_start_mission(plan, token),
         _ => request_json(plan, token),
     };
     let payload = match payload {
@@ -2494,6 +2628,75 @@ fn submit_answer_once(plan: &ApiRequestPlan, token: &Tokens, check_command: &str
     match read_payload(response) {
         Ok(payload) => success_json(&payload),
         Err(error) => failure_output(plan, error, token),
+    }
+}
+
+/// Creates a mission, then starts it immediately using its returned `id` and
+/// `project_path`. If create succeeds and start fails, names the created
+/// mission ID so the caller can start it without creating a duplicate.
+fn create_and_start_mission(plan: &ApiRequestPlan, token: &Tokens) -> CommandOutput {
+    let created = match request_json(plan, token) {
+        Ok(created) => created,
+        Err(error) => return failure_output(plan, error, token),
+    };
+    let Some(mission_id) = created["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return failure(
+            format!(
+                "The server answered with JSON this command cannot read (missing mission id): {}",
+                created.to_string().chars().take(200).collect::<String>()
+            ),
+            EXIT_GENERAL_FAILURE,
+            None,
+            Some((&plan.base_url, plan.target_source)),
+        );
+    };
+    let Some(project_path) = created["project_path"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return failure(
+            format!(
+                "Created mission {mission_id}, but the server response omitted project_path so it could not be started automatically. Start it via `spark mission start {mission_id}`."
+            ),
+            EXIT_GENERAL_FAILURE,
+            None,
+            Some((&plan.base_url, plan.target_source)),
+        );
+    };
+    let start_plan = ApiRequestPlan {
+        method: HttpMethod::Post,
+        path: format!(
+            "/workspace/api/missions/{}/start{}",
+            encode(mission_id),
+            query(&[("project_path", Some(project_path.to_string()))])
+        ),
+        body: Some(json!({})),
+        view: View::Json,
+        hint: None,
+        ..plan.clone()
+    };
+    match request_json(&start_plan, token) {
+        Ok(started) => success_json(&started),
+        Err(error) => {
+            let target = Some((start_plan.base_url.as_str(), start_plan.target_source));
+            let (status, message) = match error {
+                Failure::Transport(message) => (None, message),
+                Failure::Http(status, message) => (Some(status), message),
+            };
+            failure(
+                format!(
+                    "Created mission {mission_id}, but failed to start it: {message}. Start it without creating a duplicate via `spark mission start {mission_id}`."
+                ),
+                status.map_or(EXIT_GENERAL_FAILURE, http_status_exit_code),
+                status,
+                target,
+            )
+        }
     }
 }
 

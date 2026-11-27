@@ -5464,7 +5464,10 @@ fn trigger_launch_inputs(
         if let Some(value) = value {
             inputs.insert(input.key.clone(), value.clone());
         } else if input.required {
-            missing.push(non_empty_string(&input.label).unwrap_or_else(|| input.key.clone()));
+            missing.push(match non_empty_string(&input.label) {
+                Some(label) if label != input.key => format!("{label} ({})", input.key),
+                _ => input.key.clone(),
+            });
         }
     }
     if missing.is_empty() {
