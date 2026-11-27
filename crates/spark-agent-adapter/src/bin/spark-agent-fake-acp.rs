@@ -118,7 +118,11 @@ impl Agent {
 
     fn setup_result(&self) -> Value {
         let mut result = json!({"sessionId": self.session_id});
-        for (key, field) in [("config_options", "configOptions"), ("modes", "modes")] {
+        for (key, field) in [
+            ("config_options", "configOptions"),
+            ("modes", "modes"),
+            ("models", "models"),
+        ] {
             if let Some(value) = self.script.get(key) {
                 result[field] = value.clone();
             }

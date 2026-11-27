@@ -1073,6 +1073,11 @@ fn launch_fresh_run(
     let (run, nodes) =
         crate::agent_settings::resolve_launch(flow, &BTreeMap::new(), &BTreeMap::new(), &context)
             .map_err(|reason| RuntimeStorageError::InvalidRuntimeGraph { reason })?;
+    if record.model.trim().is_empty() {
+        if let Some(model) = run.model.as_deref() {
+            record.model = model.to_string();
+        }
+    }
     record.run_settings = Some(run);
     record.agent_settings = nodes;
     Ok(runtime_context)

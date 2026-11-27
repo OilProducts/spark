@@ -223,6 +223,15 @@ impl NativeAgentSettings {
 
 /// The provider-selector namespace of registered ACP harnesses.
 pub const ACP_SELECTOR_PREFIX: &str = "acp:";
+/// Explicit model marker stored in resolved settings for an ACP harness that
+/// offers no choice of model and reveals no active model, so readers can tell
+/// an opaque harness default from a missing model.
+pub const ACP_HARNESS_DEFAULT_MODEL: &str = "harness default";
+
+/// Whether `value` is the [`ACP_HARNESS_DEFAULT_MODEL`] marker.
+pub fn is_acp_harness_default_model(value: &str) -> bool {
+    value.trim().eq_ignore_ascii_case(ACP_HARNESS_DEFAULT_MODEL)
+}
 /// Replaced by the exact instruction text.
 pub const INSTRUCTIONS_PLACEHOLDER: &str = "{{instructions}}";
 /// Replaced by the path of a private file holding the exact instruction text.

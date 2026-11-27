@@ -5027,6 +5027,7 @@ fn resume_runtime_session(
             cwd: session.cwd?,
             configuration_generation: session.configuration_generation?,
             instructions_sha256: session.instructions_sha256,
+            revealed_model: None,
         }
         .to_metadata(),
     };
