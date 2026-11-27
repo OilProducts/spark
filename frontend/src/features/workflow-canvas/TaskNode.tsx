@@ -121,6 +121,11 @@ function BaseWorkflowNode({ id, data, selected, defaultShape }: BaseWorkflowNode
     const showKind = derivedPreviewMeta?.kind !== 'child-cluster'
     const kindCaption = !showKind ? 'Child flow' : nodeKind.caption.toLowerCase() !== displayLabel.toLowerCase() ? nodeKind.caption : null
     const displayStatus = isWaiting ? 'waiting' : status
+    const agentSettingsLine = isRunCanvas
+        && typeof data.runAgentSettingsLine === 'string'
+        && data.runAgentSettingsLine.trim()
+        ? data.runAgentSettingsLine
+        : null
     const containerStyle = getWorkflowNodeContainerStyle(renderedShape)
     const handleClassName = cn(
         // Above the content layer, so a drag from anywhere on a handle wires a route instead of moving the node.
@@ -227,6 +232,7 @@ function BaseWorkflowNode({ id, data, selected, defaultShape }: BaseWorkflowNode
             data-node-id={id}
             data-node-status={isWaiting ? 'waiting' : status}
             data-node-selected={selected ? 'true' : 'false'}
+            title={agentSettingsLine ?? undefined}
             className={cn(
                 'group relative select-none',
                 isReadOnlyPreviewNode ? 'opacity-90' : null,
@@ -283,7 +289,10 @@ function BaseWorkflowNode({ id, data, selected, defaultShape }: BaseWorkflowNode
                     getWorkflowNodeContentClassName(renderedShape),
                 )}
             >
-                <div className="flex w-full min-w-0 flex-col items-center justify-center gap-1">
+                <div className={cn(
+                    'flex w-full min-w-0 flex-col items-center justify-center',
+                    agentSettingsLine ? 'gap-0.5' : 'gap-1',
+                )}>
                     {/* One caption line: the kind (a start node labelled Start needs no second Start),
                         or in a run its status, which the shape and icon already place, so the caption fits
                         narrow shapes and status costs the frame no extra height. Near a diamond's top
@@ -323,6 +332,15 @@ function BaseWorkflowNode({ id, data, selected, defaultShape }: BaseWorkflowNode
                             {displayLabel}
                         </span>
                     )}
+                    {agentSettingsLine ? (
+                        <span
+                            data-testid="node-agent-settings"
+                            title={agentSettingsLine}
+                            className="canvas-node-meta max-w-full truncate text-muted-foreground"
+                        >
+                            {agentSettingsLine}
+                        </span>
+                    ) : null}
                 </div>
             </div>
 

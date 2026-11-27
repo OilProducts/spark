@@ -27,6 +27,34 @@ export interface EstimatedModelCost {
     by_model?: Record<string, ModelEstimatedCost>
 }
 
+export interface RunAgentSettings {
+    provider: string
+    llm_profile?: string | null
+    model?: string | null
+    reasoning_effort?: string | null
+    thinking?: string | null
+    thinking_budget_tokens?: number | null
+    reasoning_mode?: string | null
+    reasoning_summary?: string | null
+    session_config?: Record<string, string>
+}
+
+/** One muted line for an agent node's stored launch settings: harness · model · effort. */
+export function formatRunAgentSettingsLine(settings?: RunAgentSettings | null): string | null {
+    if (!settings) {
+        return null
+    }
+    const harness = settings.llm_profile?.trim()
+        ? settings.llm_profile
+        : settings.provider?.trim()
+            ? settings.provider
+            : null
+    const model = settings.model?.trim() ? settings.model : null
+    const effort = settings.reasoning_effort?.trim() ? settings.reasoning_effort : null
+    const parts = [harness, model, effort].filter((part): part is string => Boolean(part))
+    return parts.length > 0 ? parts.join(' · ') : null
+}
+
 export interface RunRecord {
     run_id: string
     /** Utility-generated title of a root run, when a utility model is set. */
@@ -81,6 +109,7 @@ export interface RunRecord {
     } | null
     cleanup_error?: string
     launch_context?: Record<string, unknown> | null
+    agent_settings?: Record<string, RunAgentSettings>
 }
 
 export interface CheckpointResponse {

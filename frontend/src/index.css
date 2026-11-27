@@ -209,6 +209,11 @@
     line-height: 1.35;
   }
 
+  .canvas-node-meta {
+    font-size: clamp(11px, calc(9px / var(--canvas-zoom, 1)), 14px);
+    line-height: 1.25;
+  }
+
   /* React Flow paints edge paths and arrowheads from this variable; ValidationEdge sets the width. */
   .react-flow {
     --xy-edge-stroke: hsl(var(--muted-foreground) / 0.8);
