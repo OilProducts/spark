@@ -413,6 +413,11 @@ export function RunsPanel() {
         }
     }, [selectedNodeId, selectNode])
 
+    const editableRunModel = (model: string | null | undefined) => {
+        const trimmed = (model || '').trim()
+        return trimmed.toLowerCase() === 'harness default' ? '' : trimmed
+    }
+
     const beginContinuation = (run: RunRecord) => {
         const projectPath = run.project_path || run.working_directory || null
 
@@ -425,7 +430,7 @@ export function RunsPanel() {
             // "Continue from here" restarts at the selected visit's node.
             startNodeId: selectedNodeId,
             workingDir: run.working_directory || projectPath || '',
-            model: run.model || '',
+            model: editableRunModel(run.model),
             overrideFlowName: run.flow_name || null,
         })
     }
@@ -801,7 +806,7 @@ export function RunsPanel() {
                             projectPath={rerunRun.project_path || rerunRun.working_directory || null}
                             initialLaunchContext={rerunRun.launch_context ?? null}
                             initialWorkingDirectory={rerunRun.working_directory || rerunRun.project_path || ''}
-                            initialModel={rerunRun.model || ''}
+                            initialModel={editableRunModel(rerunRun.model)}
                             infoNotice={rerunRun.launch_context
                                 ? null
                                 : 'Original launch inputs were not recorded for this run; the form starts from the flow defaults.'}

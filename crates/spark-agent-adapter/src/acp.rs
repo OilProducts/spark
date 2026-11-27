@@ -36,7 +36,8 @@ use futures_util::{FutureExt as _, StreamExt as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use spark_common::agent_settings::{
-    AcpHarness, AcpPermissionPolicy, EnvironmentInheritancePolicy, HarnessIdentity,
+    is_acp_harness_default_model, AcpHarness, AcpPermissionPolicy, EnvironmentInheritancePolicy,
+    HarnessIdentity, ACP_HARNESS_DEFAULT_MODEL,
 };
 use spark_common::events::{
     TurnStreamChannel, TurnStreamEvent, TurnStreamEventKind, TurnStreamSource,
@@ -538,6 +539,8 @@ struct Plan {
     harness_id: String,
     /// The registration's display name, shown with the forms it asks.
     harness_label: String,
+    harness: AcpHarness,
+    inheritance: EnvironmentInheritancePolicy,
     /// A flow's: forms go to it instead of waiting for a chat answer.
     clarification: Option<ClarificationHandler>,
     policy: AcpPermissionPolicy,
@@ -549,6 +552,9 @@ struct Plan {
     channel_rendered: bool,
     /// Required config selections: the model, the effort, then the channel's.
     selections: Vec<(Selector, String)>,
+    /// True when the request explicitly carried the opaque harness-default
+    /// marker (valid only when the harness offers no model choice).
+    harness_default_model: bool,
     saved: Option<AcpSessionRecord>,
     prompt: String,
     /// Earlier context for a session that starts fresh.
@@ -957,6 +963,9 @@ pub struct AcpDiscovery {
     /// Legacy session modes, kept only when there are no config options.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modes: Option<Value>,
+    /// Legacy `session/new` `models.currentModelId`, when the harness reported one.
+    #[serde(skip)]
+    pub reported_model: Option<String>,
 }
 
 impl AcpDiscovery {
@@ -965,6 +974,15 @@ impl AcpDiscovery {
         self.capabilities
             .get("model_selection")
             .is_some_and(Capability::supported)
+    }
+
+    /// The active model the harness revealed at discovery when it offers no
+    /// model choice: the legacy `session/new` `models.currentModelId`. Returns
+    /// `None` when the harness offers a model choice or reveals no model.
+    pub fn revealed_model(&self) -> Option<&str> {
+        (!self.offers_model_selection())
+            .then_some(self.reported_model.as_deref())
+            .flatten()
     }
 }
 
@@ -1601,6 +1619,16 @@ pub fn select_option<'a>(options: &'a [Value], category: &str) -> Option<&'a Val
         .find(|option| option["category"] == category && option["type"] == "select")
 }
 
+/// Legacy `session/new` `models.currentModelId` (`SessionModelState`).
+fn reported_session_model(session: &Value) -> Option<String> {
+    session
+        .pointer("/models/currentModelId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
 /// Spark's effective support, from what the probe saw and what this backend
 /// implements.
 fn discovery(probed: Result<Probed, ProbeFailure>) -> AcpDiscovery {
@@ -1636,6 +1664,7 @@ fn discovery(probed: Result<Probed, ProbeFailure>) -> AcpDiscovery {
                 capabilities,
                 config_options: Vec::new(),
                 modes: None,
+                reported_model: None,
             };
         }
     };
@@ -1670,6 +1699,7 @@ fn discovery(probed: Result<Probed, ProbeFailure>) -> AcpDiscovery {
             None => unsupported("The agent offers no choice of reasoning effort."),
         },
     );
+    let reported_model = reported_session_model(&probed.session);
     AcpDiscovery {
         setup_status: "ready".to_string(),
         error: None,
@@ -1686,6 +1716,7 @@ fn discovery(probed: Result<Probed, ProbeFailure>) -> AcpDiscovery {
             })
             .flatten(),
         config_options: options,
+        reported_model,
     }
 }
 
@@ -1783,15 +1814,20 @@ fn turn(
     let persist = !request.metadata.contains_key("spark.runtime.run_id") && clarification.is_none();
 
     let mut selections = Vec::new();
+    let mut harness_default_model = false;
     if let Some(model) = request
         .model
         .as_deref()
         .filter(|model| !model.trim().is_empty())
     {
-        selections.push((
-            Selector::Category(SessionConfigOptionCategory::Model, "model"),
-            model.to_string(),
-        ));
+        if is_acp_harness_default_model(model) {
+            harness_default_model = true;
+        } else {
+            selections.push((
+                Selector::Category(SessionConfigOptionCategory::Model, "model"),
+                model.to_string(),
+            ));
+        }
     }
     if let Some(effort) = request
         .reasoning_effort
@@ -1838,6 +1874,8 @@ fn turn(
     let plan = Plan {
         harness_id: harness_id.to_string(),
         harness_label: harness.name.clone(),
+        harness: harness.clone(),
+        inheritance: config.environment_inheritance,
         clarification,
         policy: harness.permission_policy,
         generation: launch_generation(&harness, config.environment_inheritance),
@@ -1847,6 +1885,7 @@ fn turn(
         instructions,
         channel_rendered: channel.is_some(),
         selections,
+        harness_default_model,
         saved: AcpSessionRecord::from_metadata(&request.metadata),
         prompt: crate::attachments::message_with_attachment_references(
             &request.prompt,
@@ -3104,22 +3143,54 @@ impl Turn {
         session: &Session,
         options: &mut Vec<SessionConfigOption>,
     ) -> Result<(), String> {
+        if self.plan.harness_default_model
+            && options.iter().any(|option| {
+                option.category == Some(SessionConfigOptionCategory::Model)
+                    && matches!(option.kind, SessionConfigKind::Select(_))
+            })
+        {
+            return Err(format!(
+                "the harness offers a choice of model, so {ACP_HARNESS_DEFAULT_MODEL:?} cannot be used; select a model"
+            ));
+        }
         let mut chosen = BTreeMap::<String, String>::new();
         for (selector, value) in self.plan.selections.clone() {
-            let option = options
-                .iter()
-                .find(|option| match &selector {
-                    Selector::Category(category, _) => option.category.as_ref() == Some(category),
-                    Selector::Id(id, _) => option.id.0.as_ref() == id,
-                })
-                .ok_or_else(|| match &selector {
+            let Some(option) = options.iter().find(|option| match &selector {
+                Selector::Category(category, _) => option.category.as_ref() == Some(category),
+                Selector::Id(id, _) => option.id.0.as_ref() == id,
+            }) else {
+                // A non-choice harness that revealed this exact active model
+                // through shared discovery already runs it without set_config_option.
+                if matches!(
+                    &selector,
+                    Selector::Category(SessionConfigOptionCategory::Model, _)
+                ) {
+                    let (harness_id, harness, inheritance, cwd) = (
+                        self.plan.harness_id.clone(),
+                        self.plan.harness.clone(),
+                        self.plan.inheritance,
+                        self.plan.cwd.clone(),
+                    );
+                    let discovery = tokio::task::spawn_blocking(move || {
+                        discover_cached(&harness_id, &harness, inheritance, &cwd)
+                    })
+                    .await
+                    .map_err(|error| format!("ACP discovery task failed: {error}"))?;
+                    if discovery.setup_status == "ready"
+                        && discovery.revealed_model() == Some(value.as_str())
+                    {
+                        continue;
+                    }
+                }
+                return Err(match &selector {
                     Selector::Category(_, label) => format!(
                         "the harness offers no {label} selection, so {label} {value:?} cannot be applied"
                     ),
-                    Selector::Id(id, source) => format!(
-                        "the harness offers no config option {id:?} {source}"
-                    ),
-                })?;
+                    Selector::Id(id, source) => {
+                        format!("the harness offers no config option {id:?} {source}")
+                    }
+                });
+            };
             let config_id = option.id.0.to_string();
             let SessionConfigKind::Select(select) = &option.kind else {
                 return Err(format!(
