@@ -161,3 +161,72 @@ fn controls_follow_the_harness_and_budget_follows_budget_thinking() {
         ("", Some("gone"))
     );
 }
+
+#[test]
+fn resolving_acp_harness_without_config_dir_returns_error_instead_of_using_redacted_snapshot() {
+    use attractor_core::{ContextMap, FlowDefinition};
+    use attractor_runtime::agent_settings::resolve_launch;
+    use serde_json::json;
+
+    let temp = tempfile::tempdir().unwrap();
+    let probe_log = temp.path().join("redacted-probe.log");
+    let flow: FlowDefinition = serde_json::from_value(json!({
+        "schema_version": "2",
+        "id": "acp_without_config_dir",
+        "defaults": {"llm_provider": "codex", "llm_model": "gpt-5.4"},
+        "nodes": {
+            "start": {
+                "kind": "start",
+                "config": {"kind": "start"},
+                "routes": {"next": {"to": "task", "description": "Start."}}
+            },
+            "task": {
+                "kind": "agent_task",
+                "execution": {"llm_provider": "acp:redacted"},
+                "config": {"kind": "agent_task", "prompt": "Work."},
+                "contracts": {"response": "decision_envelope"},
+                "routes": {"done": {"to": "done", "description": "Done."}}
+            },
+            "done": {
+                "kind": "exit",
+                "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}
+            }
+        }
+    }))
+    .unwrap();
+
+    let agents_snapshot = json!({
+        "acp_harnesses": {
+            "redacted": {
+                "name": "Redacted ACP",
+                "executable": env!("CARGO_BIN_EXE_attractor-runtime-fake-acp"),
+                "env": {
+                    "SPARK_FAKE_ACP": json!({"log": probe_log}).to_string(),
+                    "API_TOKEN": spark_common::agent_settings::HIDDEN_ENV_VALUE
+                }
+            }
+        }
+    });
+
+    for snapshot in [
+        Some(json!({"agents": agents_snapshot})),
+        Some(json!({"config_dir": "   ", "agents": agents_snapshot})),
+        None,
+    ] {
+        spark_agent_adapter::acp::clear_discovery_cache();
+        let mut context = ContextMap::new();
+        if let Some(snapshot) = snapshot {
+            context.insert("internal.execution_configuration_snapshot".into(), snapshot);
+        }
+        let error = resolve_launch(&flow, &BTreeMap::new(), &BTreeMap::new(), &context)
+            .expect_err("snapshot without config_dir must fail instead of falling back to agents");
+        assert!(
+            error.contains("acp:redacted") && error.contains("no config location"),
+            "expected missing config location error for acp:redacted, got: {error}"
+        );
+        assert!(
+            !probe_log.exists(),
+            "ACP harness must not be launched from redacted snapshot agents"
+        );
+    }
+}
