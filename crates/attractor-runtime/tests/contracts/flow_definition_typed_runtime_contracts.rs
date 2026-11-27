@@ -186,9 +186,11 @@ fn execute_request(
     max_steps: Option<usize>,
     start: attractor_runtime::ExecutionStart,
 ) -> ExecuteRunRequest {
+    let mut record = RunRecord::new(run_id, workdir.to_string_lossy());
+    record.model = "test-model".to_string();
     ExecuteRunRequest {
         store: store.clone(),
-        record: RunRecord::new(run_id, workdir.to_string_lossy()),
+        record,
         flow,
         flow_definition_json: None,
         launch_context: LaunchContext::empty(),
@@ -847,6 +849,10 @@ fn default_subflow_launch_maps_child_inputs_by_exact_key() {
                     "internal.run_workdir".to_string(),
                     json!(temp.path().to_string_lossy().to_string()),
                 ),
+                (
+                    unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
+                    json!("test-model"),
+                ),
             ]),
             Some(paths),
             temp.path(),
@@ -996,6 +1002,7 @@ fn default_child_launch_inherits_parent_project_and_keeps_worktree() {
     write_child_flow(&project.join("child"), child_flow_source());
     let store = RunStore::for_runs_dir(temp.path().join("runs"));
     let mut parent = RunRecord::new("parent-run", project.to_string_lossy());
+    parent.model = "test-model".to_string();
     parent.flow_name = "Parent".to_string();
     let parent_paths = store
         .create_run(CreateRunRequest {
@@ -1027,6 +1034,10 @@ fn default_child_launch_inherits_parent_project_and_keeps_worktree() {
                 ("internal.root_run_id".to_string(), json!("parent-run")),
                 ("internal.run_workdir".to_string(), json!(project)),
                 ("internal.bundled_root".to_string(), json!(project)),
+                (
+                    unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
+                    json!("test-model"),
+                ),
             ]),
             Some(parent_paths),
             &project,
@@ -1828,6 +1839,10 @@ fn reentry_context(temp: &std::path::Path, run_id: &str) -> ContextMap {
         (
             "internal.run_workdir".to_string(),
             json!(temp.to_string_lossy().to_string()),
+        ),
+        (
+            unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
+            json!("test-model"),
         ),
     ])
 }
@@ -2673,7 +2688,8 @@ fn persisted_cancellation_while_final_node_is_blocked_wins_over_completion() {
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let executor_store = store.clone();
-        let record = RunRecord::new("cancel-final-node", temp.path().to_string_lossy());
+        let mut record = RunRecord::new("cancel-final-node", temp.path().to_string_lossy());
+        record.model = "test-model".to_string();
         let worker = std::thread::spawn(move || {
             // No control probe: completion must honor the persisted control channel itself.
             PipelineExecutor::new(move |request: NodeExecutionRequest| {

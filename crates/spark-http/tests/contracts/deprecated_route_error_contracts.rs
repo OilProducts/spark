@@ -210,7 +210,7 @@ fn simple_flow() -> Value {
 
 fn settings(root: &Path) -> SparkSettings {
     crate::isolate_home();
-    SparkSettings {
+    let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
         providers: Default::default(),
@@ -222,5 +222,12 @@ fn settings(root: &Path) -> SparkSettings {
         runs_dir: None,
         ui_dir: None,
         project_roots: Vec::new(),
-    }
+    };
+    std::fs::create_dir_all(&settings.config_dir).expect("config dir");
+    std::fs::write(
+        settings.config_dir.join("spark.toml"),
+        "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\n",
+    )
+    .expect("spark.toml");
+    settings
 }

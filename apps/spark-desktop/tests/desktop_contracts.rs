@@ -598,6 +598,12 @@ fn desktop_server_runs_before_build_hook_with_its_agent_api_under_the_home_lock(
     let bootstrap =
         bootstrap_desktop_runtime(&DesktopServerSettings::default(), &spark_home(&paths)).unwrap();
     let data_dir = bootstrap.settings.data_dir.clone();
+    fs::create_dir_all(&bootstrap.settings.config_dir).unwrap();
+    fs::write(
+        bootstrap.settings.config_dir.join("spark.toml"),
+        "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\n",
+    )
+    .unwrap();
     // Startup launches it, and its unknown flow seals it at once.
     let admitted = admit(
         &data_dir,
@@ -672,6 +678,12 @@ fn the_app_server_gives_an_agent_launched_at_startup_its_home_and_url() {
     let bootstrap =
         bootstrap_desktop_runtime(&DesktopServerSettings::default(), &spark_home(&paths)).unwrap();
     let data_dir = bootstrap.settings.data_dir.clone();
+    fs::create_dir_all(&bootstrap.settings.config_dir).unwrap();
+    fs::write(
+        bootstrap.settings.config_dir.join("spark.toml"),
+        "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\n",
+    )
+    .unwrap();
     let project = root.join("project");
     fs::create_dir_all(&project).unwrap();
     let project = project.to_string_lossy().into_owned();

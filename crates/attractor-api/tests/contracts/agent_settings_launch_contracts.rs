@@ -10,6 +10,16 @@ use attractor_runtime::RunStore;
 use serde_json::{json, Value};
 use spark_common::settings::SparkSettings;
 
+const FAKE_ACP: &str = env!("CARGO_BIN_EXE_attractor-api-fake-acp");
+
+fn fake_acp_toml() -> String {
+    format!(
+        "[agents.acp_harnesses.fake]\nname = \"Fake ACP\"\nexecutable = {}\n\
+         [agents.acp_harnesses.fake.env]\nSPARK_FAKE_ACP = \"{{}}\"\n",
+        json!(FAKE_ACP)
+    )
+}
+
 /// What one backend request carried: its node, provider, model, ACP session
 /// controls, LLM profile and reasoning effort.
 type Sent = (
@@ -183,7 +193,10 @@ fn nodes_run_with_settings_only_from_layers_of_their_harness() {
     let temp = tempfile::tempdir().unwrap();
     let h = harness(
         temp.path(),
-        "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n",
+        &format!(
+            "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n{}",
+            fake_acp_toml()
+        ),
     );
     let nodes = [
         // Switching away from the launch's harness drops its model.
@@ -331,7 +344,7 @@ fn flow_defaults_belong_to_the_harness_they_inherit() {
     );
 
     // A model-only flow default over a workspace profile is that profile's,
-    // so a Codex launch does not send it.
+    // so a Codex launch does not inherit it and refuses with no model.
     let temp = tempfile::tempdir().unwrap();
     let h = harness(
         temp.path(),
@@ -349,12 +362,13 @@ fn flow_defaults_belong_to_the_harness_they_inherit() {
             ..Default::default()
         },
     );
-    assert_eq!(body["status"], "started", "{body}");
-    assert_eq!(
-        body["model"],
-        unified_llm_adapter::DISPLAY_MODEL_PLACEHOLDER
+    assert_eq!(body["status"], "validation_error", "{body}");
+    let error = body["error"].as_str().unwrap();
+    assert!(
+        error.contains("task") && error.contains("codex"),
+        "expected task and codex in error: {error}"
     );
-    assert_eq!(h.backend.take(), vec![sent("task", "codex", None)]);
+    assert!(h.backend.take().is_empty());
 }
 
 /// Shared-session validation compares the settings the nodes execute with.
@@ -676,7 +690,10 @@ fn result_summary_runs_with_the_launch_resolved_run_settings() {
     let temp = tempfile::tempdir().unwrap();
     let h = harness(
         temp.path(),
-        "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n[llm_profiles.openai_compatible]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"profile-model\"]\n",
+        &format!(
+            "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n[llm_profiles.openai_compatible]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"profile-model\"]\n{}",
+            fake_acp_toml()
+        ),
     );
     let summarized = |id: &str, defaults: Value| {
         let mut flow = flow(id, defaults, &[("task", json!({}))]);
@@ -1039,7 +1056,7 @@ api_key_env = "SPARK_TEST_CONTAINER_UNUSED_PROF_KEY"
         json!({}),
         &[(
             "codex_node",
-            json!({"execution": {"llm_provider": "codex"}}),
+            json!({"execution": {"llm_provider": "codex", "llm_model": "codex-model"}}),
         )],
     );
     let body = service
@@ -1069,7 +1086,7 @@ api_key_env = "SPARK_TEST_CONTAINER_UNUSED_PROF_KEY"
         json!({}),
         &[(
             "codex_node",
-            json!({"execution": {"llm_provider": "codex"}}),
+            json!({"execution": {"llm_provider": "codex", "llm_model": "codex-model"}}),
         )],
     );
     summarized["nodes"]["done"]["config"]["result_summary"] = json!(true);

@@ -1162,6 +1162,12 @@ fn serve_on_all_interfaces_gives_agents_a_loopback_base_url() {
     let project = root.join("project");
     fs::create_dir_all(&project).expect("project");
     let project = project.to_string_lossy().into_owned();
+    fs::create_dir_all(data_dir.join("config")).expect("config dir");
+    fs::write(
+        data_dir.join("config/spark.toml"),
+        "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\n",
+    )
+    .expect("spark.toml");
     spark_storage::ProjectRegistry::new(&data_dir)
         .ensure_project_paths(&project)
         .expect("register project");

@@ -30,8 +30,42 @@ pub fn capture_native_binaries(config: &mut SessionConfig) {
     });
 }
 
+/// Nearest existing directory for probing an ACP harness: prefers `preferred`,
+/// then `fallback`, then the user's home directory, then the current directory.
+pub fn existing_work_area(
+    preferred: Option<&std::path::Path>,
+    fallback: Option<&std::path::Path>,
+) -> std::path::PathBuf {
+    for candidate in [preferred, fallback].into_iter().flatten() {
+        if candidate.as_os_str().is_empty() {
+            continue;
+        }
+        let mut current = Some(candidate);
+        while let Some(path) = current {
+            if path.is_dir() {
+                return path.to_path_buf();
+            }
+            current = path.parent();
+        }
+    }
+    spark_common::paths::user_home_dir()
+        .filter(|path| path.is_dir())
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
 pub fn validate_model_settings(
     settings: &spark_common::settings::SparkSettings,
+    value: &spark_common::settings::ModelSettings,
+) -> Result<(), String> {
+    validate_model_settings_in_work_area(settings, None, value)
+}
+
+/// [`validate_model_settings`] with the work area an ACP harness probe uses
+/// when `value` selects an ACP harness without a model.
+pub fn validate_model_settings_in_work_area(
+    settings: &spark_common::settings::SparkSettings,
+    work_area: Option<&std::path::Path>,
     value: &spark_common::settings::ModelSettings,
 ) -> Result<(), String> {
     // An unloadable profile section fails only a selection that needs it.
@@ -39,7 +73,61 @@ pub fn validate_model_settings(
         Some(_) => unified_llm_adapter::load_llm_profiles(&settings.config_dir).unwrap_or_default(),
         None => Default::default(),
     };
-    validate_model_settings_with_profiles(&profiles, value)
+    validate_model_settings_with_profiles_in_work_area(settings, work_area, &profiles, value)
+}
+
+/// [`validate_model_settings_in_work_area`] against already-loaded profile contents.
+pub fn validate_model_settings_with_profiles_in_work_area(
+    settings: &spark_common::settings::SparkSettings,
+    work_area: Option<&std::path::Path>,
+    profiles: &std::collections::BTreeMap<String, unified_llm_adapter::LlmProfile>,
+    value: &spark_common::settings::ModelSettings,
+) -> Result<(), String> {
+    validate_model_settings_with_profiles(profiles, value)?;
+    if value.model.is_none() {
+        if let Some(provider) = value.provider.as_deref() {
+            if let Ok(Some(spark_common::agent_settings::HarnessIdentity::Acp(harness_id))) =
+                spark_common::agent_settings::HarnessIdentity::parse(provider)
+            {
+                let configuration = spark_storage::settings::read_execution_configuration(
+                    &settings.config_dir,
+                    &spark_common::paths::ProcessEnvironment,
+                )
+                .map_err(|error| error.to_string())?;
+                if let Some(misconfigured) =
+                    configuration.misconfigured_acp_harnesses.get(&harness_id)
+                {
+                    return Err(format!(
+                        "ACP harness 'acp:{harness_id}' is misconfigured: {}",
+                        misconfigured.error
+                    ));
+                }
+                let harness = configuration
+                    .agents
+                    .acp_harnesses
+                    .get(&harness_id)
+                    .ok_or_else(|| format!("ACP harness 'acp:{harness_id}' is not registered."))?;
+                let home = spark_common::paths::user_home_dir();
+                let cwd = existing_work_area(
+                    work_area,
+                    home.as_deref().or(Some(settings.project_root.as_path())),
+                );
+                let discovery = crate::acp::discover_cached(
+                    &harness_id,
+                    harness,
+                    configuration.agents.environment_inheritance,
+                    &cwd,
+                );
+                if discovery.setup_status != "ready" {
+                    return Err(crate::acp::probe_error(&harness_id, &discovery));
+                }
+                if discovery.offers_model_selection() {
+                    return Err(format!("Provider {provider} requires an explicit model."));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `validate_model_settings` against already-loaded profile contents.
@@ -70,8 +158,7 @@ pub fn validate_model_settings_with_profiles(
                 return Err("The model belongs to a different provider.".into());
             }
         }
-        if matches!(provider, "openrouter" | "litellm" | "openai_compatible")
-            && value.model.is_none()
+        if !spark_common::agent_settings::HarnessIdentity::is_acp(provider) && value.model.is_none()
         {
             return Err(format!("Provider {provider} requires an explicit model."));
         }
@@ -131,15 +218,21 @@ pub fn read_project_model_defaults(
     settings: &spark_common::settings::SparkSettings,
     project_path: &str,
 ) -> Result<
-    (
+    Option<(
         spark_common::settings::ModelSettings,
         spark_common::settings::ModelSettingsSource,
-    ),
+    )>,
     String,
 > {
     let defaults = spark_storage::settings::read_project_model_defaults(settings, project_path)
         .map_err(|error| error.to_string())?;
-    validate_model_settings(settings, &defaults.0)?;
+    if let Some((ref group, _)) = defaults {
+        validate_model_settings_in_work_area(
+            settings,
+            Some(std::path::Path::new(project_path)),
+            group,
+        )?;
+    }
     Ok(defaults)
 }
 

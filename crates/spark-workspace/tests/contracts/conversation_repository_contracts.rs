@@ -380,7 +380,7 @@ fn write_state(conversations_dir: &Path, conversation_id: &str, payload: Value) 
 }
 
 pub(super) fn settings(root: &Path) -> SparkSettings {
-    SparkSettings {
+    let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
         providers: Default::default(),
@@ -392,5 +392,15 @@ pub(super) fn settings(root: &Path) -> SparkSettings {
         runs_dir: None,
         ui_dir: None,
         project_roots: Vec::<PathBuf>::new(),
+    };
+    let config_path = settings.config_dir.join("spark.toml");
+    if !config_path.exists() {
+        std::fs::create_dir_all(&settings.config_dir).expect("config dir");
+        std::fs::write(
+            &config_path,
+            "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\n",
+        )
+        .expect("write default models");
     }
+    settings
 }

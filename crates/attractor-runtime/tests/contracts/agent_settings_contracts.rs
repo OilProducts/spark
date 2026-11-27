@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 
 use attractor_core::ExecutionConfig;
 use attractor_runtime::agent_settings::resolve_agent_settings;
-use unified_llm_adapter::DISPLAY_MODEL_PLACEHOLDER;
 
 fn layer(provider: Option<&str>, profile: Option<&str>, model: Option<&str>) -> ExecutionConfig {
     ExecutionConfig {
@@ -107,11 +106,6 @@ fn a_setting_applies_only_from_a_layer_of_the_resolved_harness() {
             "openai_compatible".to_string()
         )))
         .is_err()
-    );
-    // The display placeholder is no model.
-    assert_eq!(
-        resolve(&[layer(None, None, Some(DISPLAY_MODEL_PLACEHOLDER))]),
-        expect("codex", None)
     );
 }
 

@@ -1764,31 +1764,32 @@ impl AttractorApiService {
             (core, project_settings)
         };
         let profiles = unified_llm_adapter::profiles::parse_llm_profiles(&core.values);
-        let (defaults, defaults_source) = spark_storage::settings::project_model_defaults(
+        let defaults = spark_storage::settings::project_model_defaults(
             &self.settings,
             &core,
             &project_settings,
         )
-        .map_err(|error| error.to_string())
-        .and_then(|defaults| {
-            spark_agent_adapter::config::validate_model_settings_with_profiles(
+        .map_err(|error| error.to_string())?;
+        if let Some((ref group, _)) = defaults {
+            spark_agent_adapter::config::validate_model_settings_with_profiles_in_work_area(
+                &self.settings,
+                Some(Path::new(project_path)),
                 profiles.as_ref().unwrap_or(&BTreeMap::new()),
-                &defaults.0,
-            )
-            .map(|_| defaults)
-        })?;
+                group,
+            )?;
+        }
         let profiles = profiles
             .map_err(|_| "Invalid LLM profiles; check [llm_profiles] in spark.toml.".to_string())?;
-        let captured = ContextMap::from([
-            (
+        let mut captured = ContextMap::from([(
+            attractor_runtime::agent_settings::LLM_PROFILES_SNAPSHOT_KEY.into(),
+            json!(profiles),
+        )]);
+        if let Some((defaults, defaults_source)) = defaults {
+            captured.insert(
                 attractor_runtime::agent_settings::MODEL_DEFAULTS_SNAPSHOT_KEY.into(),
                 json!({"group": defaults, "source": defaults_source}),
-            ),
-            (
-                attractor_runtime::agent_settings::LLM_PROFILES_SNAPSHOT_KEY.into(),
-                json!(profiles),
-            ),
-        ]);
+            );
+        }
         Ok((core, project_settings, profiles, captured))
     }
 
@@ -1948,6 +1949,15 @@ impl AttractorApiService {
                 runtime_context.insert(key.to_string(), json!(value));
             }
         }
+        configuration.agents.redact_acp_env();
+        runtime_context.insert(
+            "internal.execution_configuration_snapshot".into(),
+            json!(configuration),
+        );
+        runtime_context.insert(
+            "internal.run_workdir".to_string(),
+            json!(working_directory.clone()),
+        );
         let run = match attractor_runtime::agent_settings::launch_record(
             &mut record,
             &flow,
@@ -1966,17 +1976,7 @@ impl AttractorApiService {
             {
                 return validation_error_response("Select a model supported by the LLM profile.");
             }
-            if run.model.is_none() && profile.default_model.is_none() {
-                return validation_error_response(
-                    "Selected LLM profile requires an explicit model.",
-                );
-            }
         }
-        configuration.agents.redact_acp_env();
-        runtime_context.insert(
-            "internal.execution_configuration_snapshot".into(),
-            json!(configuration),
-        );
         runtime_context.insert(
             "internal.execution_profile_snapshot".into(),
             json!(execution_selection),
@@ -1984,10 +1984,6 @@ impl AttractorApiService {
         runtime_context.extend(execution_metadata.as_context_updates());
         runtime_context.insert("internal.run_id".to_string(), json!(run_id.clone()));
         runtime_context.insert("internal.root_run_id".to_string(), json!(run_id.clone()));
-        runtime_context.insert(
-            "internal.run_workdir".to_string(),
-            json!(working_directory.clone()),
-        );
         // Flows that inspect other runs (e.g. retrospectives) need the runs
         // root from the runtime, not from ambient environment guesses.
         runtime_context.insert(
@@ -2029,6 +2025,7 @@ impl AttractorApiService {
                 return RuntimeRouteResponse::json(500, json!({"detail": error.to_string()}));
             }
         };
+        let display_model = record.model.clone();
         let execute_request = ExecuteRunRequest {
             store: store.clone(),
             record,
@@ -2105,9 +2102,7 @@ impl AttractorApiService {
                 execution_lock_value,
                 &run_id,
                 &working_directory,
-                run.model
-                    .as_deref()
-                    .unwrap_or(unified_llm_adapter::DISPLAY_MODEL_PLACEHOLDER),
+                &display_model,
                 &run.provider,
                 run.llm_profile.as_deref(),
                 run.reasoning_effort.as_deref(),

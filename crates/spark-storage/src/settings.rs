@@ -431,14 +431,17 @@ pub fn validate_core_version(path: &Path, values: &toml::Table) -> Result<()> {
 }
 
 /// Resolve authored defaults at launch time, including edits made since startup.
+/// Returns `None` when neither workspace nor project model settings are stored.
 /// Domain callers validate provider/profile compatibility before starting work.
 pub fn read_project_model_defaults(
     settings: &spark_common::settings::SparkSettings,
     project_path: &str,
-) -> Result<(
-    spark_common::settings::ModelSettings,
-    spark_common::settings::ModelSettingsSource,
-)> {
+) -> Result<
+    Option<(
+        spark_common::settings::ModelSettings,
+        spark_common::settings::ModelSettingsSource,
+    )>,
+> {
     let core = read_settings_document(&settings.config_dir.join("spark.toml"))?;
     let project = crate::ProjectRegistry::new(&settings.data_dir).project_settings(project_path)?;
     project_model_defaults(settings, &core, &project)
@@ -450,13 +453,15 @@ pub fn project_model_defaults(
     settings: &spark_common::settings::SparkSettings,
     core: &SettingsDocument,
     project: &crate::ProjectSettings,
-) -> Result<(
-    spark_common::settings::ModelSettings,
-    spark_common::settings::ModelSettingsSource,
-)> {
-    use spark_common::settings::{resolve_model_settings, ModelSettings};
+) -> Result<
+    Option<(
+        spark_common::settings::ModelSettings,
+        spark_common::settings::ModelSettingsSource,
+    )>,
+> {
+    use spark_common::settings::{ModelSettings, ModelSettingsSource};
     let path = settings.config_dir.join("spark.toml");
-    let workspace: ModelSettings = core.section(&path, "models")?.unwrap_or_default();
+    let workspace: Option<ModelSettings> = core.section(&path, "models")?;
     let project: Option<ModelSettings> = project
         .model_settings
         .clone()
@@ -470,9 +475,18 @@ pub fn project_model_defaults(
                 "Invalid project model_settings; check field names and types.",
             )
         })?;
-    let (group, source) = resolve_model_settings(&workspace, project.as_ref(), None)
-        .map_err(|_| invalid(&path, "Invalid model defaults; select exactly one provider or profile and nonempty optional fields."))?;
-    Ok((group.clone(), source))
+    let selected = match (project, workspace) {
+        (Some(project), _) => (project, ModelSettingsSource::Project),
+        (None, Some(workspace)) => (workspace, ModelSettingsSource::Workspace),
+        (None, None) => return Ok(None),
+    };
+    selected.0.validate().map_err(|_| {
+        invalid(
+            &path,
+            "Invalid model defaults; select exactly one provider or profile and nonempty optional fields.",
+        )
+    })?;
+    Ok(Some(selected))
 }
 
 pub use spark_common::settings::ExecutionConfiguration;

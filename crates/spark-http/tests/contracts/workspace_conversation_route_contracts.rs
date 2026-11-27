@@ -495,7 +495,7 @@ fn write_state(conversations_dir: &Path, conversation_id: &str, payload: Value) 
 
 fn settings(root: &Path) -> SparkSettings {
     crate::isolate_home();
-    SparkSettings {
+    let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
         providers: Default::default(),
@@ -507,7 +507,14 @@ fn settings(root: &Path) -> SparkSettings {
         runs_dir: None,
         ui_dir: None,
         project_roots: Vec::<PathBuf>::new(),
-    }
+    };
+    std::fs::create_dir_all(&settings.config_dir).expect("config dir");
+    std::fs::write(
+        settings.config_dir.join("spark.toml"),
+        "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\n",
+    )
+    .expect("spark.toml");
+    settings
 }
 
 fn history_turn(id: &str, status: &str, content: &str) -> Value {

@@ -1564,7 +1564,7 @@ fn source(app_turn_id: &str, item_id: &str) -> TurnStreamSource {
 
 pub(super) fn settings(root: &Path) -> SparkSettings {
     crate::isolate_home();
-    SparkSettings {
+    let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
         providers: Default::default(),
@@ -1576,7 +1576,14 @@ pub(super) fn settings(root: &Path) -> SparkSettings {
         runs_dir: None,
         ui_dir: None,
         project_roots: Vec::<PathBuf>::new(),
-    }
+    };
+    std::fs::create_dir_all(&settings.config_dir).expect("config dir");
+    std::fs::write(
+        settings.config_dir.join("spark.toml"),
+        "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\n",
+    )
+    .expect("spark.toml");
+    settings
 }
 
 #[tokio::test]
@@ -1607,6 +1614,7 @@ async fn conversation_stop_routes_to_backend_without_completing_or_failing_turn(
                 project_path: "/projects/stop".into(),
                 message: "Work".into(),
                 provider: Some("claude-code".into()),
+                model: Some("claude-sonnet".into()),
                 ..ConversationTurnRequest::default()
             },
         )
