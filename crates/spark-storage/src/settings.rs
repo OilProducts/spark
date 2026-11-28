@@ -434,39 +434,33 @@ pub fn validate_core_version(path: &Path, values: &toml::Table) -> Result<()> {
 
 /// Resolve authored defaults at launch time, including edits made since startup.
 /// Returns `None` when neither workspace nor project model settings are stored.
+/// On error, returns the level whose settings failed alongside the error.
 /// Domain callers validate provider/profile compatibility before starting work.
 pub fn read_project_model_defaults(
     settings: &spark_common::settings::SparkSettings,
     project_path: &str,
-) -> Result<
+) -> std::result::Result<
     Option<(
         spark_common::settings::ModelSettings,
         spark_common::settings::ModelSettingsSource,
     )>,
+    (
+        spark_common::settings::ModelSettingsSource,
+        crate::StorageError,
+    ),
 > {
-    let core = read_settings_document(&settings.config_dir.join("spark.toml"))?;
-    let project = crate::ProjectRegistry::new(&settings.data_dir).project_settings(project_path)?;
+    use spark_common::settings::ModelSettingsSource;
+    let core = read_settings_document(&settings.config_dir.join("spark.toml"))
+        .map_err(|error| (ModelSettingsSource::Workspace, error))?;
+    let project = crate::ProjectRegistry::new(&settings.data_dir)
+        .project_settings(project_path)
+        .map_err(|error| (ModelSettingsSource::Project, error))?;
     project_model_defaults(settings, &core, &project)
 }
 
 /// `read_project_model_defaults` over an already-read installation document
 /// and project row, for callers resolving one configuration snapshot.
 pub fn project_model_defaults(
-    settings: &spark_common::settings::SparkSettings,
-    core: &SettingsDocument,
-    project: &crate::ProjectSettings,
-) -> Result<
-    Option<(
-        spark_common::settings::ModelSettings,
-        spark_common::settings::ModelSettingsSource,
-    )>,
-> {
-    project_model_defaults_with_source(settings, core, project).map_err(|(_, error)| error)
-}
-
-/// Like [`project_model_defaults`], returning the level whose settings failed
-/// alongside the error.
-pub fn project_model_defaults_with_source(
     settings: &spark_common::settings::SparkSettings,
     core: &SettingsDocument,
     project: &crate::ProjectSettings,

@@ -132,6 +132,7 @@ fn capture_configuration(payload: &mut Value) -> Result<(), Value> {
         .project_settings(project_path)
         .and_then(|project| {
             spark_storage::settings::project_model_defaults(&settings, &core, &project)
+                .map_err(|(_, error)| error)
         })
         .map_err(|error| error.to_string())
         .and_then(|defaults| {

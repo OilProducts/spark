@@ -1769,7 +1769,7 @@ impl AttractorApiService {
             &core,
             &project_settings,
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|(_, error)| error.to_string())?;
         if let Some((ref group, _)) = defaults {
             spark_agent_adapter::config::validate_model_settings_with_profiles_in_work_area(
                 &self.settings,
