@@ -5,10 +5,11 @@ import { useSettingsNavigationProtection } from './useSettingsNavigationProtecti
 export function useModelSettingsEditor(projectPath?: string, section: ModelSettingsSection = 'models') {
     const [saved, setSaved] = useState<ModelSettingsView | null>(null)
     const [draft, setDraft] = useState<ModelSettings | null>(null)
+    const [repairing, setRepairing] = useState(false)
     const [pending, setPending] = useState(false)
     const [error, setError] = useState('')
     const [message, setMessage] = useState('')
-    const dirty = !!saved && JSON.stringify(saved.stored ?? null) !== JSON.stringify(draft)
+    const dirty = !!saved && (repairing || JSON.stringify(saved.stored ?? null) !== JSON.stringify(draft))
     useSettingsNavigationProtection(dirty, pending)
     useEffect(() => {
         let cancelled = false
@@ -18,7 +19,7 @@ export function useModelSettingsEditor(projectPath?: string, section: ModelSetti
                 if (cancelled || (value.revision === saved?.revision && JSON.stringify(value.effective) === JSON.stringify(saved?.effective))) return
                 if (dirty || pending) setMessage('Settings changed elsewhere. Your draft is retained; Discard reloads the latest values.')
                 else {
-                    setSaved(value); setDraft(value.stored ?? null); setError('')
+                    setSaved(value); setDraft(value.stored ?? null); setRepairing(false); setError('')
                 }
             }).catch(() => { if (!cancelled) setError('Unable to load model settings.') })
         }
@@ -32,7 +33,7 @@ export function useModelSettingsEditor(projectPath?: string, section: ModelSetti
         setPending(true); setError(''); setMessage('')
         try {
             const value = await saveModelSettings(saved.revision, draft, projectPath, section)
-            setSaved(value); setDraft(value.stored ?? null); setMessage('Saved. Applies to the next message.')
+            setSaved(value); setDraft(value.stored ?? null); setRepairing(false); setMessage('Saved. Applies to the next message.')
         } catch (error) { setError(error instanceof Error ? error.message : 'Unable to save model settings.') }
         finally { setPending(false) }
     }
@@ -41,9 +42,14 @@ export function useModelSettingsEditor(projectPath?: string, section: ModelSetti
         setPending(true)
         try {
             const value = await fetchModelSettings(projectPath, section)
-            setSaved(value); setDraft(value.stored ?? null); setMessage(''); setError('')
+            setSaved(value); setDraft(value.stored ?? null); setRepairing(false); setMessage(''); setError('')
         } catch (error) { setError(error instanceof Error ? error.message : 'Unable to reload model settings.') }
         finally { setPending(false) }
     }
-    return { saved, draft, setDraft, pending, error, message, dirty, save, discard }
+    const reset = () => {
+        if (!saved || saved.repair_defaults === undefined) return
+        setDraft(saved.repair_defaults)
+        setRepairing(true)
+    }
+    return { saved, draft, setDraft, repairing, reset, pending, error, message, dirty, save, discard }
 }

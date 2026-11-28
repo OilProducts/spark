@@ -148,10 +148,15 @@ fn capture_configuration(payload: &mut Value) -> Result<(), Value> {
         .map_err(|error| error_payload("invalid_configuration", error, false))?;
     let inherits = omitted(&payload["provider"]) && omitted(&payload["llm_profile"]);
     let mut model_settings = if inherits {
+        let has_fields = !omitted(&payload["model"]) || !omitted(&payload["reasoning_effort"]);
         let (models, _) = defaults.ok_or_else(|| {
             error_payload(
                 "invalid_configuration",
-                spark_common::settings::NO_MODEL_SELECTED_ERROR,
+                if has_fields {
+                    spark_common::settings::NO_HARNESS_SELECTED_ERROR
+                } else {
+                    spark_common::settings::NO_MODEL_SELECTED_ERROR
+                },
                 false,
             )
         })?;

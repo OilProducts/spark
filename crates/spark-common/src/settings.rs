@@ -343,6 +343,10 @@ impl RuntimeSettings {
 /// Refusal message when work requires a model and none is selected at any scope.
 pub const NO_MODEL_SELECTED_ERROR: &str = "No model is selected. Choose a model in Settings.";
 
+/// Refusal message when model fields are set without a provider or LLM profile at any scope.
+pub const NO_HARNESS_SELECTED_ERROR: &str =
+    "No harness is selected. Choose a provider or LLM profile in Settings.";
+
 /// A scope overrides the whole selection, including provider-default omissions.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -433,22 +437,7 @@ pub fn validate_reasoning_controls(
 }
 
 impl ModelSettings {
-    pub fn is_empty(&self) -> bool {
-        self.provider.is_none()
-            && self.llm_profile.is_none()
-            && self.model.is_none()
-            && self.reasoning_effort.is_none()
-            && self.thinking.is_none()
-            && self.thinking_budget_tokens.is_none()
-            && self.reasoning_mode.is_none()
-            && self.reasoning_summary.is_none()
-            && self.session_config.is_empty()
-    }
-
     pub fn validate(&self) -> Result<()> {
-        if self.is_empty() {
-            return Ok(());
-        }
         validate_reasoning_controls(
             self.thinking.as_deref(),
             self.thinking_budget_tokens,

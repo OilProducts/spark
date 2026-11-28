@@ -73,3 +73,43 @@ it('treats unset workspace model defaults as valid without showing a repair erro
     await waitFor(() => expect(fetch).toHaveBeenCalled())
     expect(screen.queryByTestId('model-defaults-error')).toBeNull()
 })
+
+it('parses and repairs malformed model defaults when repair_defaults is null', async () => {
+    const { ProjectModelSettingsEditor } = await import('../ProjectModelSettingsEditor')
+    let view: Record<string, unknown> = {
+        scope: 'project',
+        source: 'project',
+        revision: 'bad-one',
+        stored: { provider: 42 },
+        effective: null,
+        repair_defaults: null,
+        validation_errors: ['Invalid project model_settings; check field names and types.'],
+    }
+    const writes: Record<string, unknown>[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        if (init?.method === 'PATCH') {
+            const body = JSON.parse(String(init.body)) as Record<string, unknown>
+            writes.push(body)
+            view = { scope: 'project', source: 'workspace', revision: 'clean-two', stored: null, effective: null, validation_errors: [] }
+            return new Response(JSON.stringify({ models: view }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (url.includes('/llm-profiles')) return new Response(JSON.stringify({ profiles: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        if (url.includes('project_path=')) return new Response(JSON.stringify({ models: view }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        return new Response(JSON.stringify({
+            models: { scope: 'workspace', source: 'workspace', revision: 'absent', stored: null, effective: null, validation_errors: [] },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+    const user = userEvent.setup()
+    render(<DialogProvider><ProjectModelSettingsEditor projectPath="/project" /></DialogProvider>)
+    await screen.findByText('Invalid project model_settings; check field names and types.')
+    await user.click(screen.getByRole('button', { name: 'Reset to defaults' }))
+    expect(writes).toHaveLength(0)
+    await user.click(screen.getByRole('button', { name: 'Save project model defaults' }))
+    await waitFor(() => expect(writes).toHaveLength(1))
+    expect(writes[0]).toEqual({
+        expected_revision: 'bad-one',
+        section: 'project_models',
+        value: { project_path: '/project', model_settings: null },
+    })
+})
