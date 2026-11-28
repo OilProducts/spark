@@ -313,10 +313,15 @@ fn check_models(
     let mut probe_errors: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     let mut no_selection = false;
+    let mut no_harness = false;
 
     let mut check = |label: String, settings: &mut AgentSettings| {
         if settings.provider.is_empty() && settings.llm_profile.is_none() {
-            no_selection = true;
+            if *settings == AgentSettings::default() {
+                no_selection = true;
+            } else {
+                no_harness = true;
+            }
             return;
         }
         let is_marker = settings
@@ -369,7 +374,9 @@ fn check_models(
     }
 
     let mut errors = probe_errors;
-    if no_selection {
+    if no_harness {
+        errors.push(spark_common::settings::NO_HARNESS_SELECTED_ERROR.to_string());
+    } else if no_selection {
         errors.push(spark_common::settings::NO_MODEL_SELECTED_ERROR.to_string());
     }
     if !missing.is_empty() {

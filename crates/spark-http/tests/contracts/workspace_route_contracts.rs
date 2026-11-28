@@ -3175,11 +3175,10 @@ async fn fresh_install_defaults_validate_and_refuse_chat_and_flow_until_a_model_
     use spark_common::settings::{ModelSettings, NO_MODEL_SELECTED_ERROR};
 
     let defaults = ModelSettings::default();
-    assert!(defaults.is_empty());
     assert_eq!(defaults.provider, None);
     assert_eq!(defaults.llm_profile, None);
     assert_eq!(defaults.model, None);
-    assert!(defaults.validate().is_ok());
+    assert!(defaults.validate().is_err());
 
     let temp = tempfile::tempdir().unwrap();
     let config = settings(temp.path());
@@ -3327,4 +3326,340 @@ async fn fresh_install_defaults_validate_and_refuse_chat_and_flow_until_a_model_
     assert!(cleared["models"]["stored"].is_null());
     assert!(cleared["models"]["effective"].is_null());
     assert_eq!(cleared["models"]["validation_errors"], json!([]));
+}
+
+#[tokio::test]
+async fn empty_model_settings_group_is_rejected_on_save_and_on_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = settings(temp.path());
+    let project = temp.path().join("empty-group-project");
+    fs::create_dir_all(&project).unwrap();
+    let project_path = project.to_string_lossy().into_owned();
+    spark_storage::ProjectRegistry::new(&config.data_dir)
+        .register_project(&project_path)
+        .unwrap();
+    let app = build_app(config.clone()).expect("app");
+
+    let (status, workspace, _) =
+        request_json(app.clone(), "GET", "/workspace/api/settings", None).await;
+    assert_eq!(status, StatusCode::OK, "{workspace}");
+    let workspace_rev = workspace["models"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (status, project_view, _) = request_json(
+        app.clone(),
+        "GET",
+        &format!(
+            "/workspace/api/settings?project_path={}",
+            crate::encode_query(&project_path)
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{project_view}");
+    let project_rev = project_view["models"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Saving an empty group is rejected at every scope.
+    for (label, payload) in [
+        (
+            "workspace models",
+            json!({"expected_revision": workspace_rev, "section": "models", "value": {}}),
+        ),
+        (
+            "workspace utility_models",
+            json!({"expected_revision": workspace_rev, "section": "utility_models", "value": {}}),
+        ),
+        (
+            "project_models",
+            json!({"expected_revision": project_rev, "section": "project_models", "value": {"project_path": project_path, "model_settings": {}}}),
+        ),
+        (
+            "conversation_models",
+            json!({"expected_revision": "0", "section": "conversation_models", "value": {"conversation_id": "empty-chat", "project_path": project_path, "model_settings": {}}}),
+        ),
+    ] {
+        let (save_status, body, _) = request_json(
+            app.clone(),
+            "PATCH",
+            "/workspace/api/settings",
+            Some(payload),
+        )
+        .await;
+        assert_eq!(
+            save_status,
+            StatusCode::BAD_REQUEST,
+            "{label} must reject empty group: {body}"
+        );
+    }
+
+    let (put_status, put_body, _) = request_json(
+        app.clone(),
+        "PUT",
+        "/workspace/api/conversations/empty-chat/settings",
+        Some(json!({
+            "project_path": project_path,
+            "expected_revision": "0",
+            "model_settings": {}
+        })),
+    )
+    .await;
+    assert_eq!(put_status, StatusCode::BAD_REQUEST, "{put_body}");
+
+    // Reading hand-edited empty [models] and [utility_models] sections reports validation errors with null repair_defaults.
+    fs::create_dir_all(&config.config_dir).unwrap();
+    fs::write(
+        config.config_dir.join("spark.toml"),
+        "schema_version = 1\n\n[models]\n\n[utility_models]\n",
+    )
+    .unwrap();
+    assert!(
+        spark_storage::settings::load_core_settings(&config.config_dir.join("spark.toml")).is_err()
+    );
+    assert!(spark_storage::settings::read_project_model_defaults(&config, &project_path).is_err());
+
+    let (read_status, workspace_bad, _) =
+        request_json(app.clone(), "GET", "/workspace/api/settings", None).await;
+    assert_eq!(read_status, StatusCode::OK, "{workspace_bad}");
+    for section in ["models", "utility_models"] {
+        assert!(
+            workspace_bad[section]["effective"].is_null(),
+            "{section}: {workspace_bad}"
+        );
+        assert!(
+            workspace_bad[section]
+                .as_object()
+                .unwrap()
+                .contains_key("repair_defaults"),
+            "{section} should include repair_defaults: {workspace_bad}"
+        );
+        assert!(
+            workspace_bad[section]["repair_defaults"].is_null(),
+            "{section} repair_defaults should be null: {workspace_bad}"
+        );
+        assert!(
+            !workspace_bad[section]["validation_errors"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "{section} should report validation_errors: {workspace_bad}"
+        );
+    }
+
+    // Reading an empty group stored directly on a project also reports a validation error and null repair_defaults.
+    fs::write(config.config_dir.join("spark.toml"), "schema_version = 1\n").unwrap();
+    spark_storage::ProjectRegistry::new(&config.data_dir)
+        .update_project_model_settings(&project_path, &project_rev, Some(&json!({})))
+        .unwrap();
+    assert!(spark_storage::settings::read_project_model_defaults(&config, &project_path).is_err());
+    let (proj_status, proj_bad, _) = request_json(
+        app,
+        "GET",
+        &format!(
+            "/workspace/api/settings?project_path={}",
+            crate::encode_query(&project_path)
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(proj_status, StatusCode::OK, "{proj_bad}");
+    assert!(proj_bad["models"]["effective"].is_null());
+    assert!(proj_bad["models"]
+        .as_object()
+        .unwrap()
+        .contains_key("repair_defaults"));
+    assert!(proj_bad["models"]["repair_defaults"].is_null());
+    assert!(!proj_bad["models"]["validation_errors"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn missing_harness_refusal_wording_for_launch_and_standing_role_chat() {
+    use spark_common::settings::{NO_HARNESS_SELECTED_ERROR, NO_MODEL_SELECTED_ERROR};
+
+    let temp = tempfile::tempdir().unwrap();
+    let config = settings(temp.path());
+    let project = temp.path().join("no-harness-project");
+    let roles_dir = spark_common::project::definitions_dir(&project).join("roles");
+    fs::create_dir_all(&roles_dir).unwrap();
+    fs::write(
+        roles_dir.join("effort-only.md"),
+        "---\ntype: Role\nstanding: true\nexecution:\n  reasoning_effort: high\n---\n\nThink carefully.\n",
+    )
+    .unwrap();
+    fs::write(
+        roles_dir.join("plain-role.md"),
+        "---\ntype: Role\nstanding: true\nexecution: {}\n---\n\nJust help.\n",
+    )
+    .unwrap();
+    let project_path = project.to_string_lossy().into_owned();
+    let project_paths = spark_storage::ProjectRegistry::new(&config.data_dir)
+        .ensure_project_paths(&project_path)
+        .unwrap();
+    let app = build_app(config.clone()).expect("app");
+
+    // 1. Flow launch sending only a model (no harness anywhere) says no harness is selected.
+    let flow_name = crate::install_flow(
+        &config,
+        json!({
+            "schema_version": "2",
+            "id": "only-model-launch",
+            "nodes": {
+                "start": {
+                    "kind": "start",
+                    "config": {"kind": "start"},
+                    "routes": {"next": {"to": "done", "description": "Enter the first step."}}
+                },
+                "done": {
+                    "kind": "exit",
+                    "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}
+                }
+            }
+        }),
+    );
+    let (launch_status, launch_body, _) = request_json(
+        app.clone(),
+        "POST",
+        "/attractor/pipelines",
+        Some(json!({
+            "run_id": "launch-only-model",
+            "working_directory": project_path,
+            "flow_name": flow_name,
+            "model": "gpt-5.4",
+            "wait": true
+        })),
+    )
+    .await;
+    assert_eq!(launch_status, StatusCode::OK, "{launch_body}");
+    assert_eq!(launch_body["status"], "validation_error", "{launch_body}");
+    let launch_err = launch_body["error"].as_str().unwrap();
+    assert_eq!(launch_err, NO_HARNESS_SELECTED_ERROR);
+    assert!(!launch_err.contains("No model is selected."));
+    assert!(!launch_err.contains("Select exactly one provider or LLM profile."));
+
+    // 2. Standing role whose file sets only reasoning_effort refuses chat with no-harness wording.
+    let (start_status, start_body, _) = request_json(
+        app.clone(),
+        "POST",
+        &format!(
+            "/workspace/api/roles/effort-only/start?project_path={}",
+            crate::encode_query(&project_path)
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(start_status, StatusCode::OK, "{start_body}");
+    let effort_conv_id = start_body["conversation_id"].as_str().unwrap().to_string();
+    assert_eq!(
+        effort_conv_id,
+        spark_workspace::roles::conversation_id(&project_paths.project_id, "effort-only")
+    );
+
+    let (effort_view_status, effort_view, _) = request_json(
+        app.clone(),
+        "GET",
+        &format!(
+            "/workspace/api/settings?project_path={}&conversation_id={}",
+            crate::encode_query(&project_path),
+            crate::encode_query(&effort_conv_id),
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(effort_view_status, StatusCode::OK, "{effort_view}");
+    assert_eq!(
+        effort_view["models"]["validation_errors"],
+        json!([NO_HARNESS_SELECTED_ERROR])
+    );
+
+    let (turn_status, turn_body, _) = request_json(
+        app.clone(),
+        "POST",
+        &format!("/workspace/api/conversations/{effort_conv_id}/turns"),
+        Some(json!({
+            "project_path": project_path,
+            "message": "Status?"
+        })),
+    )
+    .await;
+    assert_eq!(turn_status, StatusCode::BAD_REQUEST, "{turn_body}");
+    let turn_err = turn_body["detail"].as_str().unwrap();
+    assert_eq!(turn_err, NO_HARNESS_SELECTED_ERROR);
+    assert!(!turn_err.contains("No model is selected."));
+    assert!(!turn_err.contains("Select exactly one provider or LLM profile."));
+
+    // 3. Standing role whose file sets no model fields contributes nothing and is never the reported source.
+    let (plain_start_status, plain_start_body, _) = request_json(
+        app.clone(),
+        "POST",
+        &format!(
+            "/workspace/api/roles/plain-role/start?project_path={}",
+            crate::encode_query(&project_path)
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(plain_start_status, StatusCode::OK, "{plain_start_body}");
+    let plain_conv_id = plain_start_body["conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        plain_conv_id,
+        spark_workspace::roles::conversation_id(&project_paths.project_id, "plain-role")
+    );
+
+    let (plain_turn_status, plain_turn_body, _) = request_json(
+        app.clone(),
+        "POST",
+        &format!("/workspace/api/conversations/{plain_conv_id}/turns"),
+        Some(json!({
+            "project_path": project_path,
+            "message": "Hello?"
+        })),
+    )
+    .await;
+    assert_eq!(
+        plain_turn_status,
+        StatusCode::BAD_REQUEST,
+        "{plain_turn_body}"
+    );
+    assert_eq!(plain_turn_body["detail"], NO_MODEL_SELECTED_ERROR);
+
+    let (status, workspace, _) =
+        request_json(app.clone(), "GET", "/workspace/api/settings", None).await;
+    assert_eq!(status, StatusCode::OK, "{workspace}");
+    let (save_status, saved, _) = request_json(
+        app.clone(),
+        "PATCH",
+        "/workspace/api/settings",
+        Some(json!({
+            "expected_revision": workspace["models"]["revision"],
+            "section": "models",
+            "value": {"provider": "codex", "model": "gpt-codex-test"}
+        })),
+    )
+    .await;
+    assert_eq!(save_status, StatusCode::OK, "{saved}");
+
+    let (conv_status, conv_view, _) = request_json(
+        app,
+        "GET",
+        &format!(
+            "/workspace/api/settings?project_path={}&conversation_id={}",
+            crate::encode_query(&project_path),
+            crate::encode_query(&plain_conv_id),
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(conv_status, StatusCode::OK, "{conv_view}");
+    assert_eq!(conv_view["models"]["source"], "workspace");
+    assert_eq!(conv_view["models"]["effective"]["model"], "gpt-codex-test");
 }

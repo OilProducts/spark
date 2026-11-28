@@ -6587,4 +6587,59 @@ describe('ProjectsPanel', () => {
     })
   })
 
+  it.each([
+    ['codex'],
+    ['claude-code'],
+  ])('tells the user to choose a model when %s is stored without a model', async (provider) => {
+    const user = userEvent.setup()
+    const effective = { provider, llm_profile: null, model: null, reasoning_effort: null }
+    const snapshot = conversationFixture({
+      conversation_id: `no-model-${provider}`,
+      project_path: '/tmp/model-project',
+      chat_mode: 'chat',
+      provider,
+      model: null,
+      reasoning_effort: null,
+      title: 'Missing model thread',
+      created_at: '2026-04-16T18:00:00Z',
+      updated_at: '2026-04-16T18:00:01Z',
+      revision_override: 1,
+      turns: [],
+      segments: [],
+      flow_run_requests: [],
+      flow_launches: [],
+      settings: {
+        models: {
+          scope: 'conversation',
+          revision: '1',
+          stored: effective,
+          effective,
+          source: 'conversation',
+        },
+      },
+    })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = resolveRequestUrl(input)
+      if (url.includes('/projects/chat-models')) return availableCodexModelsResponse()
+      if (url.includes('/projects/metadata')) return new Response(JSON.stringify({ branch: 'main', commit: 'abc123' }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (url.includes('/projects/conversations')) return new Response(JSON.stringify(summarySnapshot([snapshot], { project_path: projectPathParam(url) })), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (url.includes(`/conversations/no-model-${provider}`)) return new Response(JSON.stringify(conversationPage(snapshot)), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+
+    act(() => {
+      useStore.getState().registerProject('/tmp/model-project')
+      useStore.getState().setActiveProjectPath('/tmp/model-project')
+      selectActiveConversation(`no-model-${provider}`)
+    })
+
+    renderProjectsPanel()
+
+    const notice = await screen.findByTestId('project-chat-model-availability')
+    expect(notice).toHaveTextContent('Choose a model to send a message.')
+    expect(notice).not.toHaveTextContent(/no longer available/i)
+    await user.type(screen.getByTestId('project-ai-conversation-input'), 'Hello')
+    expect(screen.getByTestId('project-ai-conversation-send-button')).toBeDisabled()
+  })
+
 })
