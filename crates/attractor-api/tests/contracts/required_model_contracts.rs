@@ -955,6 +955,32 @@ fn launch_with_only_model_or_effort_without_harness_reports_no_harness_selected(
     assert!(!error.contains("No model is selected."));
     assert!(!error.contains("Select exactly one provider or LLM profile."));
 
+    for (run_id, execution) in [
+        ("run-only-thinking", json!({"thinking": "adaptive"})),
+        (
+            "run-only-reasoning-summary",
+            json!({"reasoning_summary": "concise"}),
+        ),
+        (
+            "run-only-thinking-budget",
+            json!({"thinking": "budget", "thinking_budget_tokens": 2048}),
+        ),
+        ("run-only-reasoning-mode", json!({"reasoning_mode": "pro"})),
+    ] {
+        let refused = f.start(
+            run_id,
+            flow(
+                run_id,
+                json!({}),
+                &[("step", json!({"execution": execution}))],
+            ),
+            PipelineStartRequest::default(),
+        );
+        assert_eq!(refused["status"], "validation_error", "{run_id}: {refused}");
+        let error = refused["error"].as_str().unwrap();
+        assert_eq!(error, NO_HARNESS_SELECTED_ERROR, "{run_id}: {error}");
+    }
+
     let nothing = f.start(
         "run-nothing",
         flow("nothing", json!({}), &[("step", json!({}))]),

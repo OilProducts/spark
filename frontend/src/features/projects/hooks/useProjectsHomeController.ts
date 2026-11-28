@@ -38,6 +38,7 @@ import {
 } from '../model/projectsHomeState'
 
 const INHERITED_MODEL_SETTINGS: ModelSettings = { provider: null, llm_profile: null, model: null, reasoning_effort: null }
+const NO_MODEL_SELECTED_MESSAGE = 'No model is selected. Choose a model in Settings.'
 
 const getConversationRecord = (conversationId: string) => useStore.getState().homeConversationCache.conversationsById[conversationId]
 
@@ -149,23 +150,36 @@ export function useProjectsHomeController() {
     } = projectsHomeViewModel
     const recordModelView = activeConversationRecord?.model_settings_view
     const inheritsRole = recordModelView?.source === 'role'
-    const inheritsProjectOrWorkspace = Boolean(recordModelView && !recordModelView.stored && !inheritsRole)
-    const liveInheritedEffective = inheritedModelView.status === 'loaded' ? inheritedModelView.effective : undefined
-    const liveInheritedSource = inheritedModelView.status === 'loaded' ? inheritedModelView.source : undefined
-    const effectiveModelSettings = inheritsRole
-        ? recordModelView?.effective
+    const inheritsProjectOrWorkspace = Boolean(
+        recordModelView
+        && !recordModelView.stored
+        && recordModelView.source !== 'conversation'
+        && !inheritsRole,
+    )
+    const liveInheritedView = inheritedModelView.status === 'loaded' ? inheritedModelView.view : undefined
+    const liveInheritedEffective = liveInheritedView?.effective ?? undefined
+    const liveInheritedSource = liveInheritedView?.source
+    const activeModelView = inheritsRole
+        ? recordModelView
         : inheritsProjectOrWorkspace
-            ? (liveInheritedEffective ?? recordModelView?.effective)
-            : (recordModelView?.effective ?? liveInheritedEffective)
+            ? (liveInheritedView ?? recordModelView)
+            : (recordModelView ?? liveInheritedView)
+    const effectiveModelSettings = activeModelView ? activeModelView.effective : undefined
     const activeProjectChatProvider = pendingChatSettings
         ? pendingChatSettings.llm_profile || pendingChatSettings.provider || ''
-        : effectiveModelSettings?.llm_profile || effectiveModelSettings?.provider || storedChatProvider
-    const currentModelSettings = useMemo<ModelSettings>(() => pendingChatSettings ?? effectiveModelSettings ?? {
-        provider: !activeConversationRecord && uiDefaults.llm_profile ? null : storedChatProvider || null,
-        llm_profile: !activeConversationRecord ? uiDefaults.llm_profile || null : null,
-        model: storedChatModel || null,
-        reasoning_effort: storedChatReasoningEffort || null,
-    }, [pendingChatSettings, effectiveModelSettings, activeConversationRecord, uiDefaults.llm_profile, storedChatProvider, storedChatModel, storedChatReasoningEffort])
+        : activeModelView
+            ? (effectiveModelSettings?.llm_profile || effectiveModelSettings?.provider || '')
+            : storedChatProvider
+    const currentModelSettings = useMemo<ModelSettings>(() => pendingChatSettings ?? (
+        activeModelView
+            ? (effectiveModelSettings ?? INHERITED_MODEL_SETTINGS)
+            : {
+                provider: !activeConversationRecord && uiDefaults.llm_profile ? null : storedChatProvider || null,
+                llm_profile: !activeConversationRecord ? uiDefaults.llm_profile || null : null,
+                model: storedChatModel || null,
+                reasoning_effort: storedChatReasoningEffort || null,
+            }
+    ), [pendingChatSettings, activeModelView, effectiveModelSettings, activeConversationRecord, uiDefaults.llm_profile, storedChatProvider, storedChatModel, storedChatReasoningEffort])
     // A saved chat's revision is unknown until its snapshot loads, so its settings can't be edited yet.
     const isConversationHydrating = Boolean(activeProjectPath && activeConversationId && !activeConversationRecord
         && conversationCache.summariesByProjectPath[activeProjectPath]?.some((entry) => entry.conversation_id === activeConversationId))
@@ -185,34 +199,30 @@ export function useProjectsHomeController() {
     const codexModels = activeProjectChatModels.filter((model) => model.provider === 'codex')
     const activeProjectChatModel = pendingChatSettings
         ? pendingChatSettings.model || ''
-        : effectiveModelSettings
-            ? effectiveModelSettings.model || ''
+        : activeModelView
+            ? (effectiveModelSettings?.model || '')
             : storedChatModel
-    const activeProfile = currentModelSettings.llm_profile
-        ? llmProfiles.find((entry) => entry.id === currentModelSettings.llm_profile)
-        : undefined
-    const missingModelSelection = Boolean(activeProjectChatProvider) && !activeProjectChatModel && (
-        currentModelSettings.llm_profile
-            ? Boolean(activeProfile && !activeProfile.default_model)
-            : activeProjectChatProvider.startsWith('acp:')
-                ? activeProviderStatus?.capabilities?.model_selection?.state === 'supported'
-                : true
-    )
+    const statusModelView = pendingChatSettings
+        ? ((!pendingChatSettings.provider && !pendingChatSettings.llm_profile)
+            ? (inheritsRole ? recordModelView : liveInheritedView)
+            : undefined)
+        : activeModelView
+    const backendModelError = statusModelView?.validation_errors?.filter(Boolean).join(' ') || null
+    const backendModelAvailabilityMessage = backendModelError
+        ?? (statusModelView && statusModelView.effective === null ? NO_MODEL_SELECTED_MESSAGE : null)
     const isCodexModelSelectable = Boolean(activeProjectChatModel) && codexModels.some((model) => model.id === activeProjectChatModel)
-    const isChatModelReady = !missingModelSelection && (!isCodexProvider || (Boolean(activeProjectChatModelsResponse) && isCodexModelSelectable))
-    const chatModelAvailabilityMessage = isCodexProvider
+    const codexAvailabilityMessage = isCodexProvider
         ? activeProjectChatModelsResponse?.providers.codex.status === 'unavailable'
             ? activeProjectChatModelsResponse.providers.codex.error || 'Codex model discovery failed.'
             : activeProjectChatModelsResponse?.providers.codex.status === 'available' && codexModels.length === 0
                 ? 'No Codex models are available.'
-                : missingModelSelection
-                    ? 'Choose a model to send a message.'
-                    : activeProjectChatModelsResponse && !isCodexModelSelectable
-                        ? 'The saved Codex model is no longer available. Select another model.'
-                        : null
-        : missingModelSelection
-            ? 'Choose a model to send a message.'
-            : null
+                : activeProjectChatModelsResponse && !isCodexModelSelectable
+                    ? 'The saved Codex model is no longer available. Select another model.'
+                    : null
+        : null
+    const chatModelAvailabilityMessage = backendModelAvailabilityMessage ?? codexAvailabilityMessage
+    const isChatModelReady = !backendModelAvailabilityMessage
+        && (!isCodexProvider || (Boolean(activeProjectChatModelsResponse) && isCodexModelSelectable))
     const isChatSubmissionDisabled = isConversationTurnStarting || !isChatModelReady
     const follow = useScrollFollow(activeConversationId, hasRenderableConversationHistory)
 
@@ -298,7 +308,7 @@ export function useProjectsHomeController() {
             : editableModelSettings === INHERITED_MODEL_SETTINGS
                 ? (inheritedModelView.status === 'loading'
                     ? undefined
-                    : (liveInheritedEffective ?? recordModelView?.effective ?? currentModelSettings))
+                    : (liveInheritedView ? (liveInheritedView.effective ?? undefined) : (recordModelView?.effective ?? currentModelSettings)))
                 : liveInheritedEffective
     const resolvedModelSettingsSource = pendingChatSettings
         ? ((!pendingChatSettings.provider && !pendingChatSettings.llm_profile) ? (inheritsRole ? 'role' : liveInheritedSource) : 'conversation')
@@ -612,7 +622,7 @@ export function useProjectsHomeController() {
             // A deleted chat takes no more messages.
             isChatInputDisabled: isChatInputDisabled || isConversationUnavailable,
             isChatSendDisabled: isChatSubmissionDisabled || isConversationUnavailable,
-            panelError: panelError || activeConversationRecord?.model_settings_view?.validation_errors?.join(' ') || null,
+            panelError,
             onStopTurn: projectsHomeViewModel.hasActiveAssistantTurn ? onStopTurn : undefined,
             onChatComposerSubmit,
             onChatDraftChange: setChatDraft,

@@ -148,15 +148,11 @@ fn capture_configuration(payload: &mut Value) -> Result<(), Value> {
         .map_err(|error| error_payload("invalid_configuration", error, false))?;
     let inherits = omitted(&payload["provider"]) && omitted(&payload["llm_profile"]);
     let mut model_settings = if inherits {
-        let has_fields = !omitted(&payload["model"]) || !omitted(&payload["reasoning_effort"]);
+        let requested = spark_common::settings::ModelSettings::from_json_fields(payload);
         let (models, _) = defaults.ok_or_else(|| {
             error_payload(
                 "invalid_configuration",
-                if has_fields {
-                    spark_common::settings::NO_HARNESS_SELECTED_ERROR
-                } else {
-                    spark_common::settings::NO_MODEL_SELECTED_ERROR
-                },
+                requested.missing_harness_or_model_error(),
                 false,
             )
         })?;
@@ -343,5 +339,48 @@ mod settings_tests {
         capture_configuration(&mut next).unwrap();
         assert_eq!(next["model"], "second");
         assert!(capture_configuration(&mut json!({"metadata": "invalid"})).is_err());
+    }
+
+    #[test]
+    fn missing_harness_reports_no_harness_for_any_model_field_and_no_model_when_empty() {
+        use spark_common::settings::{NO_HARNESS_SELECTED_ERROR, NO_MODEL_SELECTED_ERROR};
+
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+
+        for (label, extra) in [
+            ("model", json!({"model": "gpt-5.4"})),
+            ("reasoning_effort", json!({"reasoning_effort": "high"})),
+            ("thinking", json!({"thinking": "adaptive"})),
+            (
+                "thinking_budget_tokens",
+                json!({"thinking_budget_tokens": 2048}),
+            ),
+            ("reasoning_mode", json!({"reasoning_mode": "pro"})),
+            ("reasoning_summary", json!({"reasoning_summary": "concise"})),
+            (
+                "session_config",
+                json!({"session_config": {"mode": "fast"}}),
+            ),
+        ] {
+            let mut payload =
+                json!({"project_path": home.path(), "metadata": {"spark.config_dir": config}});
+            for (k, v) in extra.as_object().unwrap() {
+                payload[k] = v.clone();
+            }
+            let error = capture_configuration(&mut payload).unwrap_err();
+            assert_eq!(error["kind"], "invalid_configuration", "{label}: {error}");
+            assert_eq!(
+                error["message"], NO_HARNESS_SELECTED_ERROR,
+                "{label}: {error}"
+            );
+        }
+
+        let mut empty =
+            json!({"project_path": home.path(), "metadata": {"spark.config_dir": config}});
+        let error = capture_configuration(&mut empty).unwrap_err();
+        assert_eq!(error["kind"], "invalid_configuration", "{error}");
+        assert_eq!(error["message"], NO_MODEL_SELECTED_ERROR, "{error}");
     }
 }
