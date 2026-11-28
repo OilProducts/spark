@@ -174,6 +174,7 @@ spark run questions <run_id>
 spark run answer <run_id> --option approve
 spark run answer <run_id> --question <question_id> --option request_fixes --note "Tighten the error handling in the retry path."
 spark run answer <run_id> --text "Use the existing retry policy."
+spark run answer <run_id> --form '{"action":"accept","content":{"branch":"main"}}'
 ```
 
 `spark run questions` and `spark run answer` resolve descendant runs: passing a parent or root run ID lists and answers open questions from its child runs as well as the run itself. `--question <question_id>` is optional when only one question is open across that run tree; pass `--question` when more than one question is open.
@@ -182,7 +183,11 @@ Use an option's `value` (the gate's decision ID) from the question payload;
 labels and keys are display only and are not accepted. The option picks the
 route; it is not a feedback channel — anything other than a declared
 decision ID is rejected and the gate keeps waiting. Send feedback with the
-selection as `--note`. Use `--text` for a free-text question.
+selection as `--note`. Use `--text` for a free-text question. A question with
+a `form` takes one typed reply with `--form` (inline JSON, a file path, or `-`
+for stdin), such as `{"action":"accept","content":{"count":0}}`,
+`{"action":"decline"}` or `{"action":"cancel"}` (`--note` works with `--form`
+too). Run `spark run answer --help` for examples.
 
 The note reaches downstream nodes as the `human.gate.note` context value;
 nodes that should see it declare it in `contracts.reads_context`. Each
@@ -331,7 +336,7 @@ Archive with `fields.archived: true` and restore with `false`. On a revision con
 
 Creating a mission also creates its conversation (`conversation_id`, the mission ID) and handle, without starting a turn, so a draft can be messaged with `spark send` (see Conversation inboxes). A draft holds its inbox: messages and mission-targeted trigger deliveries wait until start, which sends the objective as the first turn together with them. From then on, the mission's inbox (see Conversation inboxes) delivers its events to that conversation as new turns, including while the mission waits; a closed mission still records events but never wakes. The mission agent launches flows with `spark run start --flow <name> --summary <text>` (defaulting `--conversation` from `SPARK_CONVERSATION_HANDLE`); each launch joins the mission's `runs` roster, so its events come back to the mission. A launch over budget is refused with the limit named. The agent closes the mission with `spark mission close --status done --reason <text>` (defaulting mission ID and project from env); `POST /workspace/api/missions/{id}/cancel?project_path=...` cancels in-flight runs and closes it.
 
-Questions from all descendants return to the mission. List open questions with `spark run questions <run_id>` and answer with `spark run answer <run_id> --option <value>` (or `--text <text>` for a free-text answer); `spark run answer` resolves descendant questions and omits `--question` when only one question is open. The mission agent answers every question itself when the objective, playbook, run results and logs, and the repository give it the information, stating its reasoning; only when that information is missing does it ask the user for exactly what is missing, end the turn, and relay their reply without guessing. A mission is Running during its question-handling turn and Needs you if it ends with an unanswered question. Answers from the Runs view also clear the roster wait.
+Questions from all descendants return to the mission. List open questions with `spark run questions <run_id>` and answer with `spark run answer <run_id> --option <value>` (`--text <text>` for a free-text answer, or `--form <JSON>` for a form question); `spark run answer` resolves descendant questions and omits `--question` when only one question is open. The mission agent answers every question itself when the objective, playbook, run results and logs, and the repository give it the information, stating its reasoning; only when that information is missing does it ask the user for exactly what is missing, end the turn, and relay their reply without guessing. A mission is Running during its question-handling turn and Needs you if it ends with an unanswered question. Answers from the Runs view also clear the roster wait.
 
 ### Playbooks
 
