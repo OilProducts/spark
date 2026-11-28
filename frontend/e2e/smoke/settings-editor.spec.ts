@@ -639,7 +639,7 @@ test('chat coalesces rapid custom model edits against real backend revisions', a
     mkdirSync(project, { recursive: true })
     expect((await page.request.post('/workspace/api/projects/register', { data: { project_path: project } })).ok()).toBeTruthy()
     const conversationPath = '/workspace/api/conversations/cr0125-browser-chat'
-    const initial = { provider: 'codex', llm_profile: null, model: null, reasoning_effort: 'low' }
+    const initial = { provider: 'codex', llm_profile: null, model: 'gpt-codex-test', reasoning_effort: 'low' }
     const created = await page.request.put(`${conversationPath}/settings`, { data: {
         project_path: project, expected_revision: '0', model_settings: initial,
     } })
@@ -748,38 +748,35 @@ test('picker default persists workspace and project resets', async ({ page }, te
             await customModel(page, 'picker-reset-custom', scope)
             await scope.getByRole('button', { name: /^Save/ }).click()
             await expect.poll(async () => (await read(scoped)).models.stored?.model).toBe('picker-reset-custom')
-            const expectedModel = scoped ? 'workspace-parent' : 'Discovery default'
-            const expectedEffort = scoped ? 'Low' : 'Medium'
-            const expected = `${expectedModel} · ${expectedEffort}`
+            const expectedModel = scoped ? 'workspace-parent' : 'No default model'
+            const expectedEffort = scoped ? 'Low' : 'Effort'
+            const expected = scoped ? `${expectedModel} · ${expectedEffort}` : expectedModel
             await expect(scope.getByRole('button', { name: /^Model:/ })).toContainText('picker-reset-custom')
             await expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toContainText('High')
             await openPicker(page, scope)
             await expect(page.getByRole('button', { name: /^Use default ·/ })).toHaveText(`Use default · ${expected}`)
             await page.getByRole('button', { name: /^Use default ·/ }).click()
             await expect(scope.getByRole('button', { name: /^Model:/ })).toContainText(expectedModel)
-            await expect(scope.getByRole('button', { name: /^Model:/ })).toContainText('Default')
-            await expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toContainText(expectedEffort)
-            if (!scoped) {
-                // The workspace default is the stored Codex group, so its effort stays settable.
-                await chooseEffort(page, 'High', scope)
-                const saved = page.waitForResponse(response => response.url().endsWith('/workspace/api/settings') && response.request().method() === 'PATCH')
-                await scope.getByRole('button', { name: /^Save/ }).click()
-                expect((await saved).status()).toBe(200)
-                await expect.poll(async () => (await read(scoped)).models.stored).toMatchObject({ provider: 'codex', llm_profile: null, model: null, reasoning_effort: 'high' })
-                await page.reload()
-                await page.getByTestId('activity-settings').click()
-                await expect(scope.getByRole('button', { name: /^Model:/ })).toContainText('Discovery default')
-                await expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toContainText('High')
-                await openPicker(page, scope)
-                await page.getByRole('button', { name: /^Use default ·/ }).click()
+            if (scoped) {
+                await expect(scope.getByRole('button', { name: /^Model:/ })).toContainText('Default')
+                await expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toContainText(expectedEffort)
+            } else {
+                await expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toBeDisabled()
             }
             await scope.getByRole('button', { name: /^Save/ }).click()
-            if (scoped) await expect.poll(async () => (await read(scoped)).models.stored).toBeNull()
-            else await expect.poll(async () => (await read(scoped)).models.stored).toMatchObject({ provider: 'codex', llm_profile: null, model: null, reasoning_effort: null })
-            if (scoped) await page.getByRole('switch', { name: 'Override workspace model settings' }).click()
-            await expect(scope.getByRole('button', { name: /^Model:/ })).toContainText(expectedModel)
-            await expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toContainText(expectedEffort)
-            if (scoped) await scope.getByRole('button', { name: /^Discard/ }).click()
+            await expect.poll(async () => (await read(scoped)).models.stored).toBeNull()
+            if (!scoped) {
+                await expect.poll(async () => (await read(scoped)).models.effective).toBeNull()
+                await page.reload()
+                await page.getByTestId('activity-settings').click()
+                await expect(scope.getByRole('button', { name: /^Model:/ })).toContainText(expectedModel)
+                await expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toBeDisabled()
+            } else {
+                await page.getByRole('switch', { name: 'Override workspace model settings' }).click()
+                await expect(scope.getByRole('button', { name: /^Model:/ })).toContainText(expectedModel)
+                await expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toContainText(expectedEffort)
+                await scope.getByRole('button', { name: /^Discard/ }).click()
+            }
         }
         await page.reload()
         await openProjectPage(page, project)

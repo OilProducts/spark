@@ -325,10 +325,16 @@ fn summarizer_resolves_through_the_real_codergen_graph_lookup() {
     let flow = flow_with_exit("printf worked", summary_exit(true, None));
     let mut record = RunRecord::new("run-summary-lookup", workdir.to_string_lossy());
     record.flow_name = flow.title.clone();
-    let launch_model_context = attractor_core::ContextMap::from([(
-        unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
-        serde_json::json!("test-model"),
-    )]);
+    let launch_model_context = attractor_core::ContextMap::from([
+        (
+            unified_llm_adapter::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
+            serde_json::json!("codex"),
+        ),
+        (
+            unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
+            serde_json::json!("test-model"),
+        ),
+    ]);
     attractor_runtime::agent_settings::launch_record(
         &mut record,
         &flow,
@@ -435,6 +441,8 @@ fn execution_finalizes_before_return_on_every_exit_without_replacing_outcome() {
             flow.nodes.clear();
         }
         let mut record = RunRecord::new(mode, temp.path().to_string_lossy());
+        record.provider = "codex".to_string();
+        record.llm_provider = "codex".to_string();
         record.model = "test-model".to_string();
         let result = executor.execute(ExecuteRunRequest {
             store: store.clone(),

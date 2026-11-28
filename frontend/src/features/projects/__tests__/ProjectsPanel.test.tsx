@@ -283,7 +283,7 @@ homeConversationSessionsById: {},
 homeProjectGitMetadataByPath: {},
 uiDefaults: {
       llm_model: 'gpt-5.4',
-      llm_provider: '',
+      llm_provider: 'codex',
       reasoning_effort: '',
     }});
 useStore.getState().setRunsSelectedRunId(null);
@@ -487,7 +487,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null },
+              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -599,7 +599,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null },
+              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -723,7 +723,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null },
+              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -865,7 +865,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null },
+              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -1537,7 +1537,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null },
+              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -2317,7 +2317,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null },
+              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -2579,7 +2579,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null },
+              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -2978,7 +2978,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null },
+              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -3246,7 +3246,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null },
+              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -3471,7 +3471,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null },
+              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -4027,7 +4027,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null },
+              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -4804,7 +4804,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null },
+              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -5137,7 +5137,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null },
+              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -5393,7 +5393,7 @@ describe('ProjectsPanel', () => {
     expect(turnRequests[0]).not.toHaveProperty('reasoning_effort')
   })
 
-  it('shows the Codex default model when no model default is configured', async () => {
+  it('does not invent a Codex default when no model default is configured', async () => {
     const user = userEvent.setup()
     vi.stubGlobal(
       'fetch',
@@ -5407,7 +5407,8 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null },
+              effective: null,
+              validation_errors: [],
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -5421,7 +5422,7 @@ describe('ProjectsPanel', () => {
     act(() => {
       useStore.setState((state) => ({
         ...state,
-        uiDefaults: { llm_model: '', llm_provider: 'codex', reasoning_effort: '' },
+        uiDefaults: { llm_model: '', llm_provider: '', reasoning_effort: '' },
       }))
       useStore.getState().registerProject('/tmp/model-project')
       useStore.getState().setActiveProjectPath('/tmp/model-project')
@@ -5430,10 +5431,9 @@ describe('ProjectsPanel', () => {
     renderProjectsPanel()
 
     await waitFor(() => {
-      // Compact model button shows the resolved model without verbose Default: prefix, naming inheritance in aria-label.
-      const modelButton = screen.getByRole('button', { name: /^Model: GPT-5\.4.*Workspace default/ })
-      expect(modelButton).toHaveTextContent(/GPT-5\.4/i)
-      expect(modelButton).not.toHaveTextContent(/^Default:|^Workspace default:/i)
+      const modelButton = screen.getByRole('button', { name: /^Model:/ })
+      expect(modelButton).not.toHaveTextContent(/GPT-5\.4/i)
+      expect(screen.getByRole('button', { name: /^Reasoning effort:/ })).toBeDisabled()
     })
     await user.type(screen.getByTestId('project-ai-conversation-input'), 'Hello')
     expect(screen.queryByText('The saved Codex model is no longer available. Select another model.')).toBeNull()
@@ -5598,7 +5598,7 @@ describe('ProjectsPanel', () => {
 
   it.each([false, true])('serializes custom edits with revision checks and delayed saves (conflict: %s)', async (conflict) => {
     const user = userEvent.setup()
-    const initial = { provider: 'codex', llm_profile: null, model: null as string | null, reasoning_effort: 'low', thinking: null, thinking_budget_tokens: null, reasoning_mode: null, reasoning_summary: null }
+    const initial = { provider: 'codex', llm_profile: null, model: 'gpt-5.4' as string | null, reasoning_effort: 'low', thinking: null, thinking_budget_tokens: null, reasoning_mode: null, reasoning_summary: null }
     let effective = { ...initial }
     let revision = 1
     const requests: { expected_revision: string; model_settings: typeof initial }[] = []
@@ -5828,6 +5828,7 @@ describe('ProjectsPanel', () => {
         conversation_id: 'conversation-thread-a',
         project_path: '/tmp/model-project',
         chat_mode: 'chat',
+        provider: 'codex',
         model: 'gpt-5.4',
         reasoning_effort: 'high',
         title: 'Full model thread',
@@ -5843,6 +5844,7 @@ describe('ProjectsPanel', () => {
         conversation_id: 'conversation-thread-b',
         project_path: '/tmp/model-project',
         chat_mode: 'chat',
+        provider: 'codex',
         model: 'gpt-5.4-mini',
         reasoning_effort: 'low',
         title: 'Mini model thread',

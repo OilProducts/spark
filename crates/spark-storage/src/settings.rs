@@ -461,11 +461,13 @@ pub fn project_model_defaults(
 > {
     use spark_common::settings::{ModelSettings, ModelSettingsSource};
     let path = settings.config_dir.join("spark.toml");
-    let workspace: Option<ModelSettings> = core.section(&path, "models")?;
+    let workspace: Option<ModelSettings> = core
+        .section::<ModelSettings>(&path, "models")?
+        .filter(|group| !group.is_empty());
     let project: Option<ModelSettings> = project
         .model_settings
         .clone()
-        .map(serde_json::from_value)
+        .map(serde_json::from_value::<ModelSettings>)
         .transpose()
         .map_err(|_| {
             invalid(
@@ -474,7 +476,8 @@ pub fn project_model_defaults(
                     .join(crate::conversation::STATE_DATABASE_FILE_NAME),
                 "Invalid project model_settings; check field names and types.",
             )
-        })?;
+        })?
+        .filter(|group| !group.is_empty());
     let selected = match (project, workspace) {
         (Some(project), _) => (project, ModelSettingsSource::Project),
         (None, Some(workspace)) => (workspace, ModelSettingsSource::Workspace),

@@ -2542,7 +2542,7 @@ async fn referenced_synthesized_native_profile_cannot_be_removed_and_project_sti
     );
     assert!(!path.exists());
     let launched = request_json(app, "POST", "/attractor/pipelines", Some(json!({
-        "run_id":"native-after-rejected-save", "working_directory":project, "wait":true, "model": "test-model",
+        "run_id":"native-after-rejected-save", "working_directory":project, "wait":true, "llm_provider": "codex", "model": "test-model",
         "flow_name": crate::install_flow(&settings, json!({"schema_version": "2", "id": "native", "nodes": {"start": {"kind": "start", "config": {"kind": "start"}, "routes": {"next": {"to": "end", "description": "Enter the first workflow step."}}}, "end": {"kind": "exit", "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}}}}))
     }))).await;
     assert_eq!(launched.0, StatusCode::OK, "{launched:?}");
@@ -3168,4 +3168,163 @@ EOF
         body["windows"][0]["resets_at"],
         json!("2026-11-21T18:35:29Z")
     );
+}
+
+#[tokio::test]
+async fn fresh_install_defaults_validate_and_refuse_chat_and_flow_until_a_model_is_chosen() {
+    use spark_common::settings::{ModelSettings, NO_MODEL_SELECTED_ERROR};
+
+    let defaults = ModelSettings::default();
+    assert!(defaults.is_empty());
+    assert_eq!(defaults.provider, None);
+    assert_eq!(defaults.llm_profile, None);
+    assert_eq!(defaults.model, None);
+    assert!(defaults.validate().is_ok());
+
+    let temp = tempfile::tempdir().unwrap();
+    let config = settings(temp.path());
+    let project = temp.path().join("fresh-project");
+    fs::create_dir_all(&project).unwrap();
+    let project_path = project.to_string_lossy().into_owned();
+    spark_storage::ProjectRegistry::new(&config.data_dir)
+        .register_project(&project_path)
+        .unwrap();
+    let app = build_app(config.clone()).expect("app");
+
+    // Fresh install loads workspace and project settings without validation errors.
+    let (status, workspace, _) =
+        request_json(app.clone(), "GET", "/workspace/api/settings", None).await;
+    assert_eq!(status, StatusCode::OK, "{workspace}");
+    assert!(workspace["models"]["stored"].is_null());
+    assert!(workspace["models"]["effective"].is_null());
+    assert_eq!(workspace["models"]["validation_errors"], json!([]));
+
+    let (status, project_view, _) = request_json(
+        app.clone(),
+        "GET",
+        &format!(
+            "/workspace/api/settings?project_path={}",
+            crate::encode_query(&project_path)
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{project_view}");
+    assert!(project_view["models"]["stored"].is_null());
+    assert!(project_view["models"]["effective"].is_null());
+    assert_eq!(project_view["models"]["validation_errors"], json!([]));
+
+    // Conversation view reports no model selected rather than invalid defaults.
+    let (status, conv_view, _) = request_json(
+        app.clone(),
+        "GET",
+        &format!(
+            "/workspace/api/settings?project_path={}&conversation_id=fresh-chat",
+            crate::encode_query(&project_path)
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{conv_view}");
+    assert!(conv_view["models"]["effective"].is_null());
+    assert_eq!(conv_view["models"]["validation_errors"], json!([]));
+
+    // Chat turn with no model chosen anywhere is refused with the choose-a-model error.
+    let (turn_status, turn_body, _) = request_json(
+        app.clone(),
+        "POST",
+        "/workspace/api/conversations/fresh-chat/turns",
+        Some(json!({
+            "project_path": project_path,
+            "message": "Hello?"
+        })),
+    )
+    .await;
+    assert_eq!(turn_status, StatusCode::BAD_REQUEST, "{turn_body}");
+    assert_eq!(turn_body["detail"], NO_MODEL_SELECTED_ERROR);
+
+    // Flow launch with no model chosen anywhere is refused with the choose-a-model error.
+    let flow_name = crate::install_flow(
+        &config,
+        json!({
+            "schema_version": "2",
+            "id": "fresh-install-flow",
+            "nodes": {
+                "start": {
+                    "kind": "start",
+                    "config": {"kind": "start"},
+                    "routes": {"next": {"to": "done", "description": "Enter the first step."}}
+                },
+                "done": {
+                    "kind": "exit",
+                    "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}
+                }
+            }
+        }),
+    );
+    let (launch_status, launch_body, _) = request_json(
+        app.clone(),
+        "POST",
+        "/attractor/pipelines",
+        Some(json!({
+            "run_id": "fresh-install-refused",
+            "working_directory": project_path,
+            "flow_name": flow_name,
+            "wait": true
+        })),
+    )
+    .await;
+    assert_eq!(launch_status, StatusCode::OK, "{launch_body}");
+    assert_eq!(launch_body["status"], "validation_error", "{launch_body}");
+    assert_eq!(launch_body["error"], NO_MODEL_SELECTED_ERROR);
+    assert!(attractor_runtime::RunStore::for_settings(&config)
+        .read_run_bundle("fresh-install-refused")
+        .unwrap()
+        .is_none());
+
+    // Choosing a model in workspace Settings lets the flow launch succeed; clearing it restores unset defaults cleanly.
+    let (save_status, saved, _) = request_json(
+        app.clone(),
+        "PATCH",
+        "/workspace/api/settings",
+        Some(json!({
+            "expected_revision": workspace["models"]["revision"],
+            "section": "models",
+            "value": {"provider": "codex", "model": "gpt-codex-test"}
+        })),
+    )
+    .await;
+    assert_eq!(save_status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["models"]["effective"]["model"], "gpt-codex-test");
+
+    let (ok_status, ok_launch, _) = request_json(
+        app.clone(),
+        "POST",
+        "/attractor/pipelines",
+        Some(json!({
+            "run_id": "fresh-install-started",
+            "working_directory": project_path,
+            "flow_name": flow_name,
+            "wait": true
+        })),
+    )
+    .await;
+    assert_eq!(ok_status, StatusCode::OK, "{ok_launch}");
+    assert_eq!(ok_launch["status"], "started", "{ok_launch}");
+
+    let (clear_status, cleared, _) = request_json(
+        app,
+        "PATCH",
+        "/workspace/api/settings",
+        Some(json!({
+            "expected_revision": saved["models"]["revision"],
+            "section": "models",
+            "value": null
+        })),
+    )
+    .await;
+    assert_eq!(clear_status, StatusCode::OK, "{cleared}");
+    assert!(cleared["models"]["stored"].is_null());
+    assert!(cleared["models"]["effective"].is_null());
+    assert_eq!(cleared["models"]["validation_errors"], json!([]));
 }

@@ -1322,6 +1322,8 @@ fn run_sessions_with_context(
         .with_codergen_backend_factory(move || Box::new(backend.clone()));
     // A checkpoint start runs with the settings its launch resolved.
     let mut record = attractor_core::RunRecord::new(run_id, temp.to_string_lossy());
+    record.provider = "codex".to_string();
+    record.llm_provider = "codex".to_string();
     record.model = "test-model".to_string();
     record.agent_settings = launch_settings(&flow);
     attractor_runtime::PipelineExecutor::new(runner)
@@ -1639,6 +1641,8 @@ fn retries_and_crash_recovery_continue_the_failed_attempts_session() {
         json!(temp.path().to_string_lossy()),
     )]);
     let mut record = attractor_core::RunRecord::new("run-recover", temp.path().to_string_lossy());
+    record.provider = "codex".to_string();
+    record.llm_provider = "codex".to_string();
     record.model = "test-model".to_string();
     // Stop after `flaky`, as if the process died before `b` ran.
     let paused = attractor_runtime::PipelineExecutor::new(runner())
@@ -1798,6 +1802,8 @@ fn agent_task_runs_in_the_directory_named_by_runtime_workdir_from() {
             format!("run-workdir-{}", ws.unwrap_or("none")),
             temp.path().to_string_lossy(),
         );
+        record.provider = "codex".to_string();
+        record.llm_provider = "codex".to_string();
         record.model = "test-model".to_string();
         let result = attractor_runtime::PipelineExecutor::new(runner)
             .execute(attractor_runtime::ExecuteRunRequest {
@@ -1918,6 +1924,10 @@ for line in [
                     json!({"agents": agents}),
                 ),
                 (
+                    unified_llm_adapter::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
+                    json!("codex"),
+                ),
+                (
                     unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
                     json!("test-model"),
                 ),
@@ -2010,6 +2020,8 @@ fn run_flow_on_acp(
     let runner = RuntimeHandlerRunner::new()
         .with_codergen_backend_factory(|| Box::new(RustLlmCodergenBackend::new(Client::new())));
     let mut record = attractor_core::RunRecord::new("run-acp", temp.to_string_lossy());
+    record.provider = "codex".to_string();
+    record.llm_provider = "codex".to_string();
     record.model = "test-model".to_string();
     let result = attractor_runtime::PipelineExecutor::new(runner)
         .execute(attractor_runtime::ExecuteRunRequest {
@@ -2180,6 +2192,8 @@ fn acp_workflow_with_captured_profiles_runs_under_a_non_utf8_home() {
     let snapshot = acp_execution_snapshot(temp.path(), &script);
     let runner = RuntimeHandlerRunner::new().with_rust_llm_client(Client::new());
     let mut record = attractor_core::RunRecord::new("run-acp", temp.path().to_string_lossy());
+    record.provider = "codex".to_string();
+    record.llm_provider = "codex".to_string();
     record.model = "test-model".to_string();
     let result = attractor_runtime::PipelineExecutor::new(runner)
         .execute(attractor_runtime::ExecuteRunRequest {
@@ -2448,10 +2462,16 @@ fn later_agent_tasks_receive_answered_owner_clarifications_only() {
 
 /// Each agent node's settings, as a launch with a default model resolves them.
 fn launch_settings(flow: &FlowDefinition) -> BTreeMap<String, attractor_core::AgentSettings> {
-    let context = ContextMap::from([(
-        unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
-        json!("test-model"),
-    )]);
+    let context = ContextMap::from([
+        (
+            unified_llm_adapter::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
+            json!("codex"),
+        ),
+        (
+            unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
+            json!("test-model"),
+        ),
+    ]);
     attractor_runtime::agent_settings::resolve_launch(
         flow,
         &BTreeMap::new(),

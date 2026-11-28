@@ -32,8 +32,8 @@ fn expect(provider: &str, model: Option<&str>) -> (String, Option<String>) {
 
 #[test]
 fn a_setting_applies_only_from_a_layer_of_the_resolved_harness() {
-    // Nothing selected: Codex with no model.
-    assert_eq!(resolve(&[]), expect("codex", None));
+    // Nothing selected: no harness or model.
+    assert_eq!(resolve(&[]), expect("", None));
     // A model-only layer belongs to the harness below it.
     assert_eq!(
         resolve(&[

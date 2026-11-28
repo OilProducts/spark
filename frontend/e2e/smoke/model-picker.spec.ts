@@ -7,6 +7,23 @@ for (const theme of ['light', 'dark']) for (const width of [1440, 390]) {
         await page.setViewportSize({ width, height: 900 })
         await stubProjectMetadata(page)
         const flow = await createFlowForSmokeTest(page, 'model-picker', '/tmp/model-picker-smoke')
+        await page.route('**/workspace/api/settings**', async route => {
+            if (route.request().method() !== 'GET') return route.continue()
+            const response = await route.fetch()
+            const payload = await response.json()
+            const model = { provider: 'codex', llm_profile: null, model: 'gpt-5.5', reasoning_effort: null }
+            await route.fulfill({
+                response,
+                json: {
+                    ...payload,
+                    models: {
+                        ...payload.models,
+                        effective: model,
+                        stored: payload.models?.scope === 'workspace' ? model : null,
+                    },
+                },
+            })
+        })
         await gotoWithRegisteredProject(page, '/tmp/model-picker-smoke')
         await page.route('**/workspace/api/projects/chat-models**', route => route.fulfill({ json: {
             providers: { codex: { status: 'available', error: null } },

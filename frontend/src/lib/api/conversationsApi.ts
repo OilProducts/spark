@@ -840,7 +840,7 @@ function parseConversationRowPayload(value: unknown, endpoint: string): Conversa
             ? record.launched_run_ids.filter((id): id is string => typeof id === 'string')
             : [],
         chat_mode: metadata.chat_mode === 'plan' ? 'plan' : 'chat',
-        provider: field('provider') || 'codex',
+        provider: field('provider') || '',
         model: field('model'),
         reasoning_effort: field('reasoning_effort'),
         model_settings_view: modelSettingsView,

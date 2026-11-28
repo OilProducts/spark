@@ -63,3 +63,13 @@ it.each([42, 'missing-profile'])('retains the revision and scoped error for stor
     expect(writes).toEqual([{ project_path: '/project', expected_revision: 'invalid-selection-revision', execution_profile_id: null }])
     expect(select).toHaveTextContent('Use workspace default')
 })
+
+it('treats unset workspace model defaults as valid without showing a repair error', async () => {
+    const { ModelDefaultsController } = await import('../ModelDefaultsController')
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+        models: { scope: 'workspace', source: 'workspace', revision: 'absent', stored: null, effective: null, validation_errors: [] },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } })))
+    render(<ModelDefaultsController />)
+    await waitFor(() => expect(fetch).toHaveBeenCalled())
+    expect(screen.queryByTestId('model-defaults-error')).toBeNull()
+})

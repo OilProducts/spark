@@ -2949,6 +2949,7 @@ fn workflow_native_tracing_uses_saved_settings_and_retains_captured_choice() {
         let request: CodergenRequest = serde_json::from_value(json!({
             "node_id": "task", "node": graph.nodes["task"], "graph": graph,
             "logs_root": logs, "project_path": temp.path(),
+            "settings": {"provider": "codex", "model": "gpt-codex-test"},
             "metadata": {"spark.execution.settings": {"configuration": configuration}}
         }))
         .unwrap();
