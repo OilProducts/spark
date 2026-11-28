@@ -295,11 +295,13 @@ pub fn validate_core_sections(path: &Path, values: &toml::Table) -> Result<()> {
     runtime
         .validate()
         .map_err(|error| invalid(path, error.to_string()))?;
-    let models: spark_common::settings::ModelSettings =
-        document.section(path, "models")?.unwrap_or_default();
-    models
-        .validate()
-        .map_err(|error| invalid(path, error.to_string()))?;
+    if let Some(models) =
+        document.section::<spark_common::settings::ModelSettings>(path, "models")?
+    {
+        models
+            .validate()
+            .map_err(|error| invalid(path, error.to_string()))?;
+    }
     if let Some(utility) =
         document.section::<spark_common::settings::ModelSettings>(path, "utility_models")?
     {
@@ -461,13 +463,11 @@ pub fn project_model_defaults(
 > {
     use spark_common::settings::{ModelSettings, ModelSettingsSource};
     let path = settings.config_dir.join("spark.toml");
-    let workspace: Option<ModelSettings> = core
-        .section::<ModelSettings>(&path, "models")?
-        .filter(|group| !group.is_empty());
+    let workspace: Option<ModelSettings> = core.section(&path, "models")?;
     let project: Option<ModelSettings> = project
         .model_settings
         .clone()
-        .map(serde_json::from_value::<ModelSettings>)
+        .map(serde_json::from_value)
         .transpose()
         .map_err(|_| {
             invalid(
@@ -476,8 +476,7 @@ pub fn project_model_defaults(
                     .join(crate::conversation::STATE_DATABASE_FILE_NAME),
                 "Invalid project model_settings; check field names and types.",
             )
-        })?
-        .filter(|group| !group.is_empty());
+        })?;
     let selected = match (project, workspace) {
         (Some(project), _) => (project, ModelSettingsSource::Project),
         (None, Some(workspace)) => (workspace, ModelSettingsSource::Workspace),

@@ -185,7 +185,7 @@ export interface ModelSettingsView {
     scope: 'workspace' | 'project' | 'conversation'
     revision: string
     stored: ModelSettings | null
-    repair_defaults?: ModelSettings
+    repair_defaults?: ModelSettings | null
     effective: ModelSettings | null
     validation_errors?: string[]
     source: 'workspace' | 'project' | 'role' | 'conversation'
@@ -212,7 +212,15 @@ export function parseModelSettingsView(payload: unknown, endpoint: string, secti
     const source = record.source
     if (scope !== 'workspace' && scope !== 'project' && scope !== 'conversation') throw new ApiSchemaError(endpoint, 'Invalid settings scope.')
     if (source !== 'workspace' && source !== 'project' && source !== 'role' && source !== 'conversation') throw new ApiSchemaError(endpoint, 'Invalid settings source.')
-    return { scope, source, revision: expectString(record.revision, endpoint, 'revision'), ...parseRepairableStored(record, group), effective: record.effective == null ? null : group(record.effective), ...parseSettingsFeedback(record, endpoint) }
+    let stored: ModelSettings | null = null
+    let repair_defaults: ModelSettings | null | undefined
+    try {
+        stored = record.stored == null ? null : group(record.stored)
+    } catch (error) {
+        if (!(error instanceof ApiSchemaError) || !Array.isArray(record.validation_errors) || !record.validation_errors.length || !('repair_defaults' in record)) throw error
+        repair_defaults = record.repair_defaults == null ? null : group(record.repair_defaults)
+    }
+    return { scope, source, revision: expectString(record.revision, endpoint, 'revision'), stored, ...(repair_defaults !== undefined ? { repair_defaults } : {}), effective: record.effective == null ? null : group(record.effective), ...parseSettingsFeedback(record, endpoint) }
 }
 
 export function fetchModelSettings(projectPath?: string, section: ModelSettingsSection = 'models'): Promise<ModelSettingsView> {

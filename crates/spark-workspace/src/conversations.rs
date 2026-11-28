@@ -921,11 +921,15 @@ impl WorkspaceConversationService {
             }
             next
         } else {
+            let has_fields = model.and_then(non_empty_string).is_some()
+                || effort.and_then(non_empty_string).is_some();
             inherited?
                 .ok_or_else(|| {
-                    WorkspaceError::Validation(
-                        spark_common::settings::NO_MODEL_SELECTED_ERROR.into(),
-                    )
+                    WorkspaceError::Validation(if has_fields {
+                        spark_common::settings::NO_HARNESS_SELECTED_ERROR.into()
+                    } else {
+                        spark_common::settings::NO_MODEL_SELECTED_ERROR.into()
+                    })
                 })?
                 .0
         };
@@ -1310,7 +1314,6 @@ impl WorkspaceConversationService {
                     "Send a model_settings group or individual selectors, not both.".into(),
                 ));
             }
-            let group = group.filter(|value| !value.is_empty());
             if let Some(value) = group.as_ref() {
                 crate::settings::validate_model_settings_in_work_area(
                     &self.settings,
