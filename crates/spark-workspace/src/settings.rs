@@ -1040,7 +1040,7 @@ pub fn conversation_model_settings(
             }
         } else {
             defaults.map(|(group, _)| group).ok_or_else(|| {
-                WorkspaceError::Validation(spark_common::settings::NO_HARNESS_SELECTED_ERROR.into())
+                WorkspaceError::Validation(role.missing_harness_or_model_error().into())
             })?
         };
         group.model = role.model.clone().or(group.model);

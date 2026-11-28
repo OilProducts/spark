@@ -3,6 +3,7 @@ import { fetchModelSettings, type ModelSettings, type ModelSettingsView } from '
 
 export interface InheritedModelSettingsState {
     status: 'idle' | 'loading' | 'loaded' | 'failed'
+    view: ModelSettingsView | undefined
     effective: ModelSettings | undefined
     source: ModelSettingsView['source'] | undefined
 }
@@ -10,6 +11,7 @@ export interface InheritedModelSettingsState {
 type LoadedState = {
     path: string | null | undefined
     status: 'loaded' | 'failed'
+    view: ModelSettingsView | undefined
     effective: ModelSettings | undefined
     source: ModelSettingsView['source'] | undefined
 }
@@ -39,6 +41,7 @@ export function useInheritedModelSettingsView(projectPath?: string | null): Inhe
                         setSettings({
                             path: projectPath,
                             status: 'loaded',
+                            view,
                             effective: view.effective ?? undefined,
                             source: view.source,
                         })
@@ -49,6 +52,7 @@ export function useInheritedModelSettingsView(projectPath?: string | null): Inhe
                         setSettings({
                             path: projectPath,
                             status: 'failed',
+                            view: undefined,
                             effective: undefined,
                             source: undefined,
                         })
@@ -67,13 +71,14 @@ export function useInheritedModelSettingsView(projectPath?: string | null): Inhe
     }, [projectPath])
 
     if (projectPath === null) {
-        return { status: 'idle', effective: undefined, source: undefined }
+        return { status: 'idle', view: undefined, effective: undefined, source: undefined }
     }
     if (!settings || settings.path !== projectPath) {
-        return { status: 'loading', effective: undefined, source: undefined }
+        return { status: 'loading', view: undefined, effective: undefined, source: undefined }
     }
     return {
         status: settings.status,
+        view: settings.view,
         effective: settings.effective,
         source: settings.source,
     }

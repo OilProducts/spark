@@ -233,10 +233,10 @@ export function parseSettingsFeedback(record: Record<string, unknown>, endpoint:
 
 // Malformed field shapes require an explicit replacement draft, followed by Save.
 // The server still returns the original stored section and never invents an effective value.
-export function parseRepairableStored<T>(record: Record<string, unknown>, parse: (value: unknown) => T): { stored: T | null; repair_defaults?: T } {
+export function parseRepairableStored<T>(record: Record<string, unknown>, parse: (value: unknown) => T): { stored: T | null; repair_defaults?: T | null } {
     try { return { stored: record.stored == null ? null : parse(record.stored) } }
     catch (error) {
-        if (!(error instanceof ApiSchemaError) || !Array.isArray(record.validation_errors) || !record.validation_errors.length || record.repair_defaults == null) throw error
-        return { stored: null, repair_defaults: parse(record.repair_defaults) }
+        if (!(error instanceof ApiSchemaError) || !Array.isArray(record.validation_errors) || !record.validation_errors.length || record.repair_defaults === undefined) throw error
+        return { stored: null, repair_defaults: record.repair_defaults === null ? null : parse(record.repair_defaults) }
     }
 }
