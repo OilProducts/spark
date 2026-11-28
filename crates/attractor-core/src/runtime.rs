@@ -138,11 +138,11 @@ pub struct AgentSettings {
     pub session_config: std::collections::BTreeMap<String, String>,
 }
 
-/// What a node runs with when nothing selects anything: Codex, no model.
+/// No harness or model selected until launch resolution populates it.
 impl Default for AgentSettings {
     fn default() -> Self {
         Self {
-            provider: "codex".to_string(),
+            provider: String::new(),
             llm_profile: None,
             model: None,
             reasoning_effort: None,
@@ -291,8 +291,8 @@ impl RunRecord {
         Self {
             run_id: run_id.clone(),
             status: "running".to_string(),
-            provider: "codex".to_string(),
-            llm_provider: "codex".to_string(),
+            provider: String::new(),
+            llm_provider: String::new(),
             project_path: project_path.clone(),
             working_directory: project_path,
             root_run_id: Some(run_id),

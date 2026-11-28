@@ -202,16 +202,11 @@ pub fn validate_provider(value: &str) -> Result<String, String> {
         return Ok(harness.selector());
     }
     let normalized = value.trim().to_lowercase();
-    let normalized = if normalized.is_empty() {
-        "codex".to_string()
-    } else {
-        normalized
-    };
     match normalized.as_str() {
         "codex" | "claude-code" | "openai" | "anthropic" | "gemini" | "openrouter" | "litellm"
         | "openai_compatible" => Ok(normalized),
         _ => Err(
-            "Provider must be blank, acp:<harness id>, or one of: codex, claude-code, openai, anthropic, gemini, openrouter, litellm, openai_compatible."
+            "Provider must be acp:<harness id> or one of: codex, claude-code, openai, anthropic, gemini, openrouter, litellm, openai_compatible."
                 .to_string(),
         ),
     }

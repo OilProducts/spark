@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
@@ -32,8 +32,13 @@ const dataDir = path.join(tmpRoot, 'spark-home')
 // Home is a project: its definitions are $HOME/.spark/definitions, so the server gets its own HOME.
 const homeDir = path.join(tmpRoot, 'home')
 rmSync(tmpRoot, { recursive: true, force: true })
-mkdirSync(dataDir, { recursive: true })
+mkdirSync(path.join(dataDir, 'config'), { recursive: true })
 mkdirSync(homeDir, { recursive: true })
+// Choose the fake Codex app-server's listed model explicitly so smoke tests have a valid default.
+writeFileSync(
+  path.join(dataDir, 'config', 'spark.toml'),
+  'schema_version = 1\n\n[models]\nprovider = "codex"\nmodel = "gpt-codex-test"\n',
+)
 
 const cargo = process.platform === 'win32' ? 'cargo.exe' : 'cargo'
 // Chat turns run against the repo's fake Codex app-server; the live-turn smoke opens its gates.

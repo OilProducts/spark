@@ -148,8 +148,7 @@ pub fn normalize_record_for_write(record: &mut RunRecord) {
         .llm_provider
         .trim()
         .to_string()
-        .if_empty_then(record.provider.trim().to_string())
-        .if_empty_then("codex".to_string());
+        .if_empty_then(record.provider.trim().to_string());
     record.provider = provider.clone();
     record.llm_provider = provider;
 }

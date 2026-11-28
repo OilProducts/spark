@@ -150,8 +150,8 @@ fn create_run_writes_current_run_root_layout_and_initial_events() {
         Some(format!("{:x}", Sha256::digest(captured_definition.as_bytes())).as_str()),
         "the durable hash must describe the exact captured flow-definition.json"
     );
-    assert_eq!(loaded.provider, "codex");
-    assert_eq!(loaded.llm_provider, "codex");
+    assert_eq!(loaded.provider, "");
+    assert_eq!(loaded.llm_provider, "");
 
     let events = store.read_raw_events(&paths).expect("events");
     assert_eq!(events.len(), 3);

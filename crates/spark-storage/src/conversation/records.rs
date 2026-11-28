@@ -32,7 +32,7 @@ pub struct ConversationMeta {
     pub project_path: String,
     #[serde(default = "default_chat_mode")]
     pub chat_mode: String,
-    #[serde(default = "default_provider")]
+    #[serde(default)]
     pub provider: String,
     #[serde(default)]
     pub model: Option<String>,
@@ -54,10 +54,6 @@ fn default_chat_mode() -> String {
     "chat".to_string()
 }
 
-fn default_provider() -> String {
-    "codex".to_string()
-}
-
 fn default_title() -> String {
     "New thread".to_string()
 }
@@ -73,7 +69,7 @@ impl ConversationMeta {
             conversation_handle: String::new(),
             project_path: project_path.to_string(),
             chat_mode: default_chat_mode(),
-            provider: default_provider(),
+            provider: String::new(),
             model: None,
             llm_profile: None,
             reasoning_effort: None,

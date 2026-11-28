@@ -158,10 +158,10 @@ export function useProjectsHomeController() {
             ? (liveInheritedEffective ?? recordModelView?.effective)
             : (recordModelView?.effective ?? liveInheritedEffective)
     const activeProjectChatProvider = pendingChatSettings
-        ? pendingChatSettings.llm_profile || pendingChatSettings.provider || 'codex'
+        ? pendingChatSettings.llm_profile || pendingChatSettings.provider || ''
         : effectiveModelSettings?.llm_profile || effectiveModelSettings?.provider || storedChatProvider
     const currentModelSettings = useMemo<ModelSettings>(() => pendingChatSettings ?? effectiveModelSettings ?? {
-        provider: !activeConversationRecord && uiDefaults.llm_profile ? null : storedChatProvider || 'codex',
+        provider: !activeConversationRecord && uiDefaults.llm_profile ? null : storedChatProvider || null,
         llm_profile: !activeConversationRecord ? uiDefaults.llm_profile || null : null,
         model: storedChatModel || null,
         reasoning_effort: storedChatReasoningEffort || null,
@@ -181,18 +181,15 @@ export function useProjectsHomeController() {
         : activeProjectChatProvider?.startsWith('acp:') && planModeCapability?.state !== 'supported'
             ? 'Plan mode is unavailable for this ACP harness.'
             : null
-    const isCodexProvider = (activeProjectChatProvider || 'codex') === 'codex'
+    const isCodexProvider = activeProjectChatProvider === 'codex'
     const codexModels = activeProjectChatModels.filter((model) => model.provider === 'codex')
-    // Keep the resolved Codex default separate from the editable model settings,
-    // tracking live inherited project/workspace default updates in open inherited chats.
     const configuredChatModel = pendingChatSettings
         ? pendingChatSettings.model || ''
         : effectiveModelSettings
             ? effectiveModelSettings.model || ''
             : storedChatModel
     const activeProjectChatModel = configuredChatModel
-        || (isCodexProvider ? codexModels.find((model) => model.is_default)?.id ?? '' : '')
-    const isChatModelSelectable = !isCodexProvider || codexModels.some((model) => model.id === activeProjectChatModel)
+    const isChatModelSelectable = !isCodexProvider || (Boolean(activeProjectChatModel) && codexModels.some((model) => model.id === activeProjectChatModel))
     const isChatModelReady = !isCodexProvider || Boolean(activeProjectChatModelsResponse) && isChatModelSelectable
     const chatModelAvailabilityMessage = isCodexProvider
         ? activeProjectChatModelsResponse?.providers.codex.status === 'unavailable'
@@ -583,9 +580,7 @@ export function useProjectsHomeController() {
             modelSettings: editableModelSettings,
             // While nothing is stored, the conversation's effective settings are what it inherits.
             inheritedModelSettings: resolvedInheritedModelSettings,
-            defaultModel: (!isFreshInheritedChat || inheritedModelView.status === 'loaded') && isCodexProvider && !currentModelSettings.model
-                ? activeProjectChatModel
-                : undefined,
+            defaultModel: undefined,
             onModelSettingsChange: (value: ModelSettings) => { void persistChatSettings(value) },
             isModelSettingsLocked,
             modelPickerOpen,

@@ -36,7 +36,8 @@ pub enum WorkspaceSettingsSection {
         preferences: spark_common::settings::ClientPreferences,
     },
     Runtime(RuntimeSettings),
-    Models(ModelSettings),
+    /// `None` or an empty group clears workspace model defaults.
+    Models(Option<ModelSettings>),
     /// `None` turns utility inference off.
     UtilityModels(Option<ModelSettings>),
     ConversationModels {
@@ -85,7 +86,9 @@ pub fn workspace_settings(settings: &SparkSettings) -> WorkspaceResult<Value> {
                 "runtime" => json!(document
                     .section::<RuntimeSettings>(&path, section)?
                     .unwrap_or_default()),
-                "models" => json!(document.section::<ModelSettings>(&path, section)?),
+                "models" => json!(document
+                    .section::<ModelSettings>(&path, section)?
+                    .filter(|models| !models.is_empty())),
                 "connections" => json!(document
                     .section::<spark_common::settings::ConnectionSettings>(&path, section)?
                     .unwrap_or_default()),
@@ -115,7 +118,10 @@ pub fn workspace_settings(settings: &SparkSettings) -> WorkspaceResult<Value> {
                         runtime_section(&path, &document)?;
                     }
                     "models" => {
-                        if let Some(models) = document.section::<ModelSettings>(&path, section)? {
+                        if let Some(models) = document
+                            .section::<ModelSettings>(&path, section)?
+                            .filter(|models| !models.is_empty())
+                        {
                             validate_model_settings(settings, &models)?;
                             view["effective"] = json!(models);
                         }
@@ -587,9 +593,10 @@ pub fn validate_workspace_settings_update(
             }
             Ok(())
         }
-        WorkspaceSettingsSection::Models(value) => validate_model_settings(settings, value),
-        WorkspaceSettingsSection::UtilityModels(value) => value
+        WorkspaceSettingsSection::Models(value)
+        | WorkspaceSettingsSection::UtilityModels(value) => value
             .as_ref()
+            .filter(|value| !value.is_empty())
             .map(|value| validate_model_settings(settings, value))
             .transpose()
             .map(|_| ()),
@@ -604,6 +611,7 @@ pub fn validate_workspace_settings_update(
         } => model_settings
             .as_ref()
             .and_then(Option::as_ref)
+            .filter(|value| !value.is_empty())
             .map(|value| {
                 validate_model_settings_in_work_area(
                     settings,
@@ -752,9 +760,25 @@ pub fn update_workspace_settings(
             return project_model_settings_view(settings, &project_path);
         }
         WorkspaceSettingsSection::Runtime(value) => ("runtime", toml::Value::try_from(value)),
-        WorkspaceSettingsSection::Models(value) => ("models", toml::Value::try_from(value)),
+        WorkspaceSettingsSection::Models(value) => {
+            let value = value
+                .filter(|value| !value.is_empty())
+                .map(toml::Value::try_from)
+                .transpose()
+                .map_err(|_| WorkspaceError::Validation("Invalid model settings.".into()))?;
+            // Validated above while holding the profile reference lock.
+            update_settings_section(
+                &path,
+                &request.expected_revision,
+                "models",
+                value,
+                |values| spark_storage::settings::validate_core_version(&path, values),
+            )?;
+            return workspace_settings(settings);
+        }
         WorkspaceSettingsSection::UtilityModels(value) => {
             let value = value
+                .filter(|value| !value.is_empty())
                 .map(toml::Value::try_from)
                 .transpose()
                 .map_err(|_| WorkspaceError::Validation("Invalid model settings.".into()))?;
@@ -787,7 +811,8 @@ pub fn update_workspace_settings(
                 &conversation_id,
                 crate::ConversationSettingsUpdate {
                     project_path: project_path.clone(),
-                    model_settings,
+                    model_settings: model_settings
+                        .map(|value| value.filter(|group| !group.is_empty())),
                     expected_revision: Some(request.expected_revision),
                     ..Default::default()
                 },
@@ -816,7 +841,10 @@ pub fn update_workspace_settings(
             registry.update_project_model_settings(
                 &project_path,
                 &request.expected_revision,
-                model_settings.map(|value| json!(value)).as_ref(),
+                model_settings
+                    .filter(|group| !group.is_empty())
+                    .map(|value| json!(value))
+                    .as_ref(),
             )?;
             return project_model_settings_view(settings, &project_path);
         }
@@ -832,19 +860,6 @@ pub fn update_workspace_settings(
             spark_storage::settings::validate_core_version(&path, values)?;
             let candidate = toml::Table::from_iter([(section.to_owned(), values[section].clone())]);
             spark_storage::settings::validate_core_sections(&path, &candidate)?;
-            if section == "models" {
-                let document = SettingsDocument {
-                    values: candidate,
-                    revision: String::new(),
-                };
-                let models: ModelSettings = document.section(&path, "models")?.unwrap_or_default();
-                validate_model_settings(settings, &models).map_err(|error| {
-                    spark_storage::StorageError::SettingsValidation {
-                        path: path.clone(),
-                        reason: error.to_string(),
-                    }
-                })?;
-            }
             Ok(())
         },
     )?;
@@ -917,7 +932,9 @@ pub fn workspace_model_settings(
     settings: &SparkSettings,
 ) -> WorkspaceResult<Option<ModelSettings>> {
     let path = settings.config_dir.join("spark.toml");
-    let group = read_settings_document(&path)?.section::<ModelSettings>(&path, "models")?;
+    let group = read_settings_document(&path)?
+        .section::<ModelSettings>(&path, "models")?
+        .filter(|group| !group.is_empty());
     if let Some(ref group) = group {
         validate_model_settings(settings, group)?;
     }
@@ -937,7 +954,9 @@ fn utility_section(
     path: &std::path::Path,
     document: &SettingsDocument,
 ) -> WorkspaceResult<Option<ModelSettings>> {
-    let group = document.section::<ModelSettings>(path, "utility_models")?;
+    let group = document
+        .section::<ModelSettings>(path, "utility_models")?
+        .filter(|group| !group.is_empty());
     if let Some(group) = &group {
         validate_model_settings(settings, group)?;
     }
@@ -961,13 +980,14 @@ pub fn project_model_settings_view(
         let stored: Option<ModelSettings> = stored
             .model_settings
             .clone()
-            .map(serde_json::from_value)
+            .map(serde_json::from_value::<ModelSettings>)
             .transpose()
             .map_err(|_| {
                 WorkspaceError::Validation(
                     "Invalid project model_settings; check field names and types.".into(),
                 )
-            })?;
+            })?
+            .filter(|group| !group.is_empty());
         let workspace = workspace_model_settings(settings)?;
         let effective = match (stored.as_ref(), workspace.as_ref()) {
             (Some(project), _) => {
@@ -1010,33 +1030,31 @@ pub fn project_model_settings_view(
 }
 
 /// A conversation's own settings win, then its standing role's file
-/// (`role`, unset fields `None`), then project defaults.
+/// (`role`, unset fields `None`), then project/workspace defaults. Returns
+/// `None` when no model is chosen at any level.
 pub fn conversation_model_settings(
     settings: &SparkSettings,
     project_path: &str,
     role: Option<&ModelSettings>,
     conversation: Option<&ModelSettings>,
-) -> WorkspaceResult<(ModelSettings, ModelSettingsSource)> {
+) -> WorkspaceResult<Option<(ModelSettings, ModelSettingsSource)>> {
     let work_area = Some(std::path::Path::new(project_path));
-    if let Some(conversation) = conversation {
+    if let Some(conversation) = conversation.filter(|group| !group.is_empty()) {
         validate_model_settings_in_work_area(settings, work_area, conversation)?;
-        return Ok((conversation.clone(), ModelSettingsSource::Conversation));
+        return Ok(Some((
+            conversation.clone(),
+            ModelSettingsSource::Conversation,
+        )));
     }
     let defaults = spark_agent_adapter::config::read_project_model_defaults(settings, project_path)
         .map_err(WorkspaceError::Validation)?;
     // A role naming its provider or profile starts from it, not from the project's model.
-    if let Some(role) = role {
+    if let Some(role) = role.filter(|group| !group.is_empty()) {
         let mut group = if role.provider.is_some() || role.llm_profile.is_some() {
             ModelSettings {
                 provider: role.provider.clone(),
                 llm_profile: role.llm_profile.clone(),
-                model: None,
-                reasoning_effort: None,
-                thinking: None,
-                thinking_budget_tokens: None,
-                reasoning_mode: None,
-                reasoning_summary: None,
-                session_config: Default::default(),
+                ..ModelSettings::default()
             }
         } else {
             defaults
@@ -1051,14 +1069,9 @@ pub fn conversation_model_settings(
         group.reasoning_mode = role.reasoning_mode.clone().or(group.reasoning_mode);
         group.reasoning_summary = role.reasoning_summary.clone().or(group.reasoning_summary);
         validate_model_settings_in_work_area(settings, work_area, &group)?;
-        return Ok((group, ModelSettingsSource::Role));
+        return Ok(Some((group, ModelSettingsSource::Role)));
     }
-    if let Some((defaults, source)) = defaults {
-        return Ok((defaults, source));
-    }
-    let fallback = ModelSettings::default();
-    validate_model_settings_in_work_area(settings, work_area, &fallback)?;
-    Ok((fallback, ModelSettingsSource::Workspace))
+    Ok(defaults)
 }
 
 pub fn validate_model_settings(

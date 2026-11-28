@@ -117,7 +117,7 @@ export function buildProjectsHomeViewModel({
         activeProjectChatProvider: (
             activeConversationRecord?.provider
             ?? uiDefaults.llm_provider
-            ?? 'codex'
+            ?? ''
         ),
         activeProjectChatReasoningEffort: (
             activeConversationRecord?.reasoning_effort

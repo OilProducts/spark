@@ -264,7 +264,7 @@ fn continue_starts_a_new_run_without_retry_authority_or_execution_bases() {
             project_path: None,
             working_directory: None,
             model: Some("test-model".into()),
-            llm_provider: None,
+            llm_provider: Some("codex".into()),
             llm_profile: None,
             reasoning_effort: None,
             execution_lock: None,
@@ -331,6 +331,8 @@ fn looping_retry_resumes_the_prepared_visit_and_reuses_its_durable_response() {
             store: store.clone(),
             record: {
                 let mut record = RunRecord::new("retry", temp.path().to_string_lossy());
+                record.provider = "codex".to_string();
+                record.llm_provider = "codex".to_string();
                 record.model = "test-model".to_string();
                 record
             },
@@ -515,6 +517,8 @@ fn stage_retry_backoff_sleeps_before_the_next_attempt() {
         store: store.clone(),
         record: {
             let mut record = RunRecord::new("backoff-run", temp.path().to_string_lossy());
+            record.provider = "codex".to_string();
+            record.llm_provider = "codex".to_string();
             record.model = "test-model".to_string();
             record
         },
