@@ -24,7 +24,7 @@ export interface ExecutionProfilesSettings {
     profiles: ExecutionProfileSettings[]
     default_execution_profile_id: string | null
 }
-export interface ProfileSettingsView<T> { revision: string; stored: T | null; repair_defaults?: T; validation_errors?: string[]; credential_status?: Record<string, string> }
+export interface ProfileSettingsView<T> { revision: string; stored: T | null; repair_defaults?: T | null; validation_errors?: string[]; credential_status?: Record<string, string> }
 export type ProfileSection = 'llm_profiles' | 'execution_profiles'
 
 const strings = (value: unknown, endpoint: string): string[] => {

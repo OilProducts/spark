@@ -5437,7 +5437,8 @@ describe('ProjectsPanel', () => {
     })
     await user.type(screen.getByTestId('project-ai-conversation-input'), 'Hello')
     expect(screen.queryByText('The saved Codex model is no longer available. Select another model.')).toBeNull()
-    expect(screen.getByTestId('project-ai-conversation-send-button')).toBeEnabled()
+    expect(screen.getByTestId('project-chat-model-availability')).toHaveTextContent('No model is selected. Choose a model in Settings.')
+    expect(screen.getByTestId('project-ai-conversation-send-button')).toBeDisabled()
   })
 
   it('commits explicit composer settings and sends later messages without copying selectors', async () => {
@@ -6588,16 +6589,16 @@ describe('ProjectsPanel', () => {
   })
 
   it.each([
-    ['codex'],
-    ['claude-code'],
-  ])('tells the user to choose a model when %s is stored without a model', async (provider) => {
+    ['codex', 'Provider codex requires an explicit model.'],
+    ['claude-code', 'Provider claude-code requires an explicit model.'],
+  ])('disables Send and shows the backend validation error when %s is stored without a model', async (provider, backendError) => {
     const user = userEvent.setup()
-    const effective = { provider, llm_profile: null, model: null, reasoning_effort: null }
+    const stored = { provider, llm_profile: null, model: null, reasoning_effort: null }
     const snapshot = conversationFixture({
       conversation_id: `no-model-${provider}`,
       project_path: '/tmp/model-project',
       chat_mode: 'chat',
-      provider,
+      provider: null,
       model: null,
       reasoning_effort: null,
       title: 'Missing model thread',
@@ -6612,9 +6613,10 @@ describe('ProjectsPanel', () => {
         models: {
           scope: 'conversation',
           revision: '1',
-          stored: effective,
-          effective,
+          stored,
+          effective: null,
           source: 'conversation',
+          validation_errors: [backendError],
         },
       },
     })
@@ -6636,10 +6638,104 @@ describe('ProjectsPanel', () => {
     renderProjectsPanel()
 
     const notice = await screen.findByTestId('project-chat-model-availability')
-    expect(notice).toHaveTextContent('Choose a model to send a message.')
+    expect(notice).toHaveTextContent(backendError)
     expect(notice).not.toHaveTextContent(/no longer available/i)
+    expect(screen.queryByTestId('project-panel-error')).not.toBeInTheDocument()
     await user.type(screen.getByTestId('project-ai-conversation-input'), 'Hello')
     expect(screen.getByTestId('project-ai-conversation-send-button')).toBeDisabled()
+  })
+
+  it('disables Send with the no-model wording when nothing is chosen and relies on backend validation rather than client rules', async () => {
+    const user = userEvent.setup()
+    const unsetSnapshot = conversationFixture({
+      conversation_id: 'unset-thread',
+      project_path: '/tmp/model-project',
+      chat_mode: 'chat',
+      provider: null,
+      model: null,
+      reasoning_effort: null,
+      title: 'Unset thread',
+      created_at: '2026-04-16T18:00:00Z',
+      updated_at: '2026-04-16T18:00:01Z',
+      revision_override: 1,
+      turns: [],
+      segments: [],
+      flow_run_requests: [],
+      flow_launches: [],
+      settings: {
+        models: {
+          scope: 'conversation',
+          revision: '1',
+          stored: null,
+          effective: null,
+          source: 'workspace',
+          validation_errors: [],
+        },
+      },
+    })
+    // A backend-validated selection with model: null (e.g. a harness without model selection) stays sendable: no client-side rule overrides the backend.
+    const backendValidWithoutModelSnapshot = conversationFixture({
+      conversation_id: 'backend-valid-no-model',
+      project_path: '/tmp/model-project',
+      chat_mode: 'chat',
+      provider: 'claude-code',
+      model: null,
+      reasoning_effort: null,
+      title: 'Backend-approved thread',
+      created_at: '2026-04-16T18:00:00Z',
+      updated_at: '2026-04-16T18:00:02Z',
+      revision_override: 1,
+      turns: [],
+      segments: [],
+      flow_run_requests: [],
+      flow_launches: [],
+      settings: {
+        models: {
+          scope: 'conversation',
+          revision: '1',
+          stored: { provider: 'claude-code', llm_profile: null, model: null, reasoning_effort: null },
+          effective: { provider: 'claude-code', llm_profile: null, model: null, reasoning_effort: null },
+          source: 'conversation',
+          validation_errors: [],
+        },
+      },
+    })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = resolveRequestUrl(input)
+      if (url.includes('/projects/chat-models')) return availableCodexModelsResponse()
+      if (url.includes('/workspace/api/settings')) {
+        return new Response(JSON.stringify({
+          models: { scope: 'project', source: 'workspace', revision: '1', stored: null, effective: null, validation_errors: [] },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.includes('/projects/metadata')) return new Response(JSON.stringify({ branch: 'main', commit: 'abc123' }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (url.includes('/projects/conversations')) {
+        return new Response(JSON.stringify(summarySnapshot([unsetSnapshot, backendValidWithoutModelSnapshot], { project_path: projectPathParam(url) })), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.includes('/conversations/unset-thread')) return new Response(JSON.stringify(conversationPage(unsetSnapshot)), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (url.includes('/conversations/backend-valid-no-model')) return new Response(JSON.stringify(conversationPage(backendValidWithoutModelSnapshot)), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+
+    act(() => {
+      useStore.getState().registerProject('/tmp/model-project')
+      useStore.getState().setActiveProjectPath('/tmp/model-project')
+      selectActiveConversation('unset-thread')
+    })
+
+    renderProjectsPanel()
+
+    const notice = await screen.findByTestId('project-chat-model-availability')
+    expect(notice).toHaveTextContent('No model is selected. Choose a model in Settings.')
+    await user.type(screen.getByTestId('project-ai-conversation-input'), 'Hello')
+    expect(screen.getByTestId('project-ai-conversation-send-button')).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: 'Backend-approved thread' }))
+    await waitFor(() => {
+      expect(screen.queryByTestId('project-chat-model-availability')).not.toBeInTheDocument()
+    })
+    await user.type(screen.getByTestId('project-ai-conversation-input'), 'Hello')
+    expect(screen.getByTestId('project-ai-conversation-send-button')).toBeEnabled()
   })
 
 })
