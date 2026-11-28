@@ -224,7 +224,7 @@ export function saveModelSettings(revision: string, value: ModelSettings | null,
     return fetchWorkspaceJsonValidated('/settings', {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(section === 'utility_models' ? { expected_revision: revision, section, value: modelSettingsForApi(value) } : { expected_revision: revision, section: projectPath ? 'project_models' : 'models',
-            value: projectPath ? { project_path: projectPath, model_settings: modelSettingsForApi(value) } : (modelSettingsForApi(value) ?? { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null }) }),
+            value: projectPath ? { project_path: projectPath, model_settings: modelSettingsForApi(value) } : modelSettingsForApi(value) }),
     }, '/workspace/api/settings', (payload, endpoint) => parseModelSettingsView(payload, endpoint, section))
 }
 

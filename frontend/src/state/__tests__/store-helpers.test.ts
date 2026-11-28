@@ -43,8 +43,8 @@ describe('normalizeGraphAttrs', () => {
 })
 
 describe('workspace model defaults', () => {
-    it('uses provider defaults while loading', () => {
-        expect(DEFAULT_UI_DEFAULTS).toEqual({ llm_provider: 'codex', llm_profile: '', llm_model: '', reasoning_effort: '' })
+    it('starts with no default provider or model while loading', () => {
+        expect(DEFAULT_UI_DEFAULTS).toEqual({ llm_provider: '', llm_profile: '', llm_model: '', reasoning_effort: '' })
     })
 })
 

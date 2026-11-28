@@ -121,11 +121,7 @@ export function ModelChooser({
     const isUsingDefault = isInherited || !value.model
     const effective = effectiveModelSettings(value, inherited)
     const resolved = resolveModelSettings(effective, profiles, discovery)
-    const defaults = resolveModelSettings(
-        inherited ?? { ...EMPTY_MODEL_SETTINGS, provider: value.provider, llm_profile: value.llm_profile },
-        profiles,
-        discovery,
-    )
+    const defaults = resolveModelSettings(inherited ?? EMPTY_MODEL_SETTINGS, profiles, discovery)
 
     const { groups, rows: allRows, unavailableProviders } = buildModelCatalog(profiles, discovery, excludeAcp)
 

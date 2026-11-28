@@ -83,6 +83,8 @@ fn scripted_runner(
 
 fn run_record(run_id: impl Into<String>, working_directory: impl Into<String>) -> RunRecord {
     let mut record = RunRecord::new(run_id, working_directory);
+    record.provider = "codex".to_string();
+    record.llm_provider = "codex".to_string();
     record.model = "test-model".to_string();
     record
 }

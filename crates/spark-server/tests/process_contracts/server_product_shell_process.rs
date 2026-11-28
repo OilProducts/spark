@@ -440,6 +440,7 @@ fn serve_binary_recovers_a_recursive_run_tree_after_process_kill() {
         &json!({
             "run_id": "process-tree-root",
             "flow_name": "root",
+            "llm_provider": "codex",
             "model": "test-model",
             "working_directory": project_dir,
             "project_path": project_dir,

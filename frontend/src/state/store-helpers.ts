@@ -12,7 +12,7 @@ import { isAbsoluteProjectPath, normalizeProjectPath } from '@/lib/projectPaths'
 
 export const DEFAULT_UI_DEFAULTS: UiDefaults = {
     llm_model: '',
-    llm_provider: 'codex',
+    llm_provider: '',
     llm_profile: '',
     reasoning_effort: '',
 }

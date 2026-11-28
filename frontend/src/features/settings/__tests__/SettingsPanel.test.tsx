@@ -203,7 +203,13 @@ it.each([false, true])('resolves reset from the parent instead of the saved over
     const override = { provider: 'anthropic', llm_profile: null, model: 'saved-override', reasoning_effort: 'high' }
     vi.mocked(fetchModelSettings).mockImplementation(async path => ({ scope: path ? 'project' : 'workspace', source: path ? 'project' : 'workspace', revision: 'one',
         stored: path || !projectScope ? override : workspace, effective: path || !projectScope ? override : workspace }))
-    vi.mocked(useModelOptions).mockReturnValue({ projectPath: '/project', payload: { models: [{ provider: 'codex', id: 'discovered', display: 'Discovered', is_default: true, default_reasoning_effort: 'medium' }], providers: { codex: { status: 'available', error: null } } } })
+    vi.mocked(useModelOptions).mockReturnValue({ projectPath: '/project', payload: {
+        models: [
+            { provider: 'codex', id: 'discovered', display: 'Discovered', is_default: true, default_reasoning_effort: 'medium' },
+            { provider: 'anthropic', id: 'claude-opus-4-6', display: 'claude-opus-4-6', is_default: true, default_reasoning_effort: 'medium' },
+        ],
+        providers: { codex: { status: 'available', error: null }, anthropic: { status: 'available', error: null } },
+    } })
     render(<DialogProvider><WithProject /></DialogProvider>)
     const scope = card(projectScope ? 'Project model defaults' : 'Model defaults (workspace)')
     await waitFor(() => {
@@ -211,13 +217,17 @@ it.each([false, true])('resolves reset from the parent instead of the saved over
         expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toHaveTextContent('High')
     })
     await openPicker(user, scope)
-    const expected = projectScope ? 'workspace-parent · Low' : 'Discovered · Medium'
+    const expected = projectScope ? 'workspace-parent · Low' : 'No default model'
     const reset = screen.getByRole('button', { name: /^Use default ·/ })
     expect(reset).toHaveTextContent(`Use default · ${expected}`)
     await user.click(reset)
-    expect(scope.getByRole('button', { name: /^Model:/ })).toHaveTextContent(projectScope ? 'workspace-parent' : 'Discovered')
-    expect(scope.getByRole('button', { name: /^Model:/ })).toHaveTextContent('Default')
-    expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toHaveTextContent(projectScope ? 'Low' : 'Medium')
+    expect(scope.getByRole('button', { name: /^Model:/ })).toHaveTextContent(projectScope ? 'workspace-parent' : 'No default model')
+    if (projectScope) {
+        expect(scope.getByRole('button', { name: /^Model:/ })).toHaveTextContent('Default')
+        expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toHaveTextContent('Low')
+    } else {
+        expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toBeDisabled()
+    }
 })
 
 it('keeps the utility model off until chosen, excludes ACP harnesses, and saves or clears it', async () => {
@@ -266,7 +276,6 @@ it('keeps the utility model off until chosen, excludes ACP harnesses, and saves 
 it.each([
     ['Codex, when both are available', { codex: 'available', 'claude-code': 'available' }, { provider: 'codex', model: 'gpt-5.6-luna' }],
     ['Claude Code, when only it is available', { codex: 'unavailable', 'claude-code': 'available' }, { provider: 'claude-code', model: 'claude-sonnet-5-5' }],
-    ['Codex, when neither is available', { codex: 'unavailable', 'claude-code': 'unavailable' }, { provider: 'codex', model: null }],
 ] as const)('turning the utility model on defaults to %s', async (_label, statuses, expected) => {
     const user = userEvent.setup()
     vi.mocked(useModelOptions).mockReturnValue({ projectPath: '/project', payload: { models: [], providers: Object.fromEntries(
@@ -278,4 +287,18 @@ it.each([
     await user.click(utility.getByRole('switch'))
     await user.click(utility.getByRole('button', { name: 'Save utility model' }))
     expect(saveModelSettings).toHaveBeenLastCalledWith('utility-one', expect.objectContaining(expected), undefined, 'utility_models')
+})
+
+it('turning the utility model on chooses no provider when neither native harness is available', async () => {
+    const user = userEvent.setup()
+    vi.mocked(useModelOptions).mockReturnValue({ projectPath: '/project', payload: { models: [], providers: {
+        codex: { status: 'unavailable', error: null },
+        'claude-code': { status: 'unavailable', error: null },
+    } } })
+    render(<DialogProvider><SettingsPanel /></DialogProvider>)
+    const utility = card('Utility model')
+    await waitFor(() => expect(utility.getByRole('switch')).toBeEnabled())
+    await user.click(utility.getByRole('switch'))
+    expect(utility.getByRole('button', { name: /^Model:/ })).toHaveTextContent('Choose a model')
+    expect(utility.getByRole('button', { name: 'Save utility model' })).toBeDisabled()
 })

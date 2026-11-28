@@ -76,6 +76,8 @@ fn rejecting_agent_visit_carries_the_agents_evidence_to_the_run_result() {
     let runner = RuntimeHandlerRunner::new()
         .with_codergen_backend_factory(|| Box::new(ContractFollowingAgent));
     let mut record = RunRecord::new("run-fail", project.to_string_lossy());
+    record.provider = "codex".to_string();
+    record.llm_provider = "codex".to_string();
     record.model = "test-model".to_string();
     let result = PipelineExecutor::new(runner)
         .execute(ExecuteRunRequest {
