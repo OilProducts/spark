@@ -1553,11 +1553,124 @@ fn run_questions_and_answers_use_existing_routes_and_owning_run() {
             expected
         );
     }
-    for args in [vec![], vec!["--option", "a", "--text", "b"]] {
+    for args in [
+        vec![],
+        vec!["--option", "a", "--text", "b"],
+        vec!["--option", "a", "--form", r#"{"action":"decline"}"#],
+        vec!["--text", "b", "--form", r#"{"action":"decline"}"#],
+    ] {
         let mut command = vec!["spark", "run", "answer", "child", "--question", "q1"];
         command.extend(args);
-        assert_ne!(run_with_args_and_env(command, &env).exit_code, 0);
+        assert_eq!(run_with_args_and_env(command, &env).exit_code, 2);
     }
+}
+
+#[test]
+fn run_answer_form_sends_reply_resolves_descendants_and_surfaces_validation_errors() {
+    let env = BTreeMap::new();
+
+    // Direct --question with --form and --note sends form reply (no selected_value).
+    let (base, requests) = serve_once(HttpResponse::json(200, r#"{"status":"accepted"}"#));
+    let output = run_with_args_and_env(
+        [
+            "spark",
+            "run",
+            "answer",
+            "child",
+            "--question",
+            "q-form",
+            "--form",
+            r#"{"action":"accept","content":{"branch":"main","count":2}}"#,
+            "--note",
+            "Verified branch",
+            "--base-url",
+            &base,
+        ],
+        &env,
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    let request = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(request.method, "POST");
+    assert_eq!(
+        request.path,
+        "/attractor/pipelines/child/questions/q-form/answer"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&request.body).unwrap(),
+        serde_json::json!({
+            "form": {"action": "accept", "content": {"branch": "main", "count": 2}},
+            "note": "Verified branch"
+        })
+    );
+
+    // Without --question, --form resolves the single open descendant question.
+    let (base, requests) = serve_sequence(vec![
+        HttpResponse::json(
+            200,
+            r#"{"questions":[{"run_id":"child-run","question_id":"q-form-2"}]}"#,
+        ),
+        HttpResponse::json(
+            200,
+            r#"{"status":"accepted","pipeline_id":"child-run","question_id":"q-form-2"}"#,
+        ),
+    ]);
+    let resolved = run_with_args_and_env(
+        [
+            "spark",
+            "run",
+            "answer",
+            "root-run",
+            "--form",
+            r#"{"action":"decline"}"#,
+            "--base-url",
+            &base,
+        ],
+        &env,
+    );
+    assert_eq!(resolved.exit_code, 0, "{}", resolved.stderr);
+    let get_req = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(get_req.method, "GET");
+    assert_eq!(get_req.path, "/attractor/pipelines/root-run/questions");
+    let post_req = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(post_req.method, "POST");
+    assert_eq!(
+        post_req.path,
+        "/attractor/pipelines/child-run/questions/q-form-2/answer"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&post_req.body).unwrap(),
+        serde_json::json!({"form": {"action": "decline"}})
+    );
+
+    // Server validation error for a bad form reply is reported like other answer errors.
+    let (base, _) = serve_once(HttpResponse::json(
+        400,
+        r#"{"detail":"Missing required field: branch"}"#,
+    ));
+    let invalid = run_with_args_and_env(
+        [
+            "spark",
+            "run",
+            "answer",
+            "child",
+            "--question",
+            "q-form",
+            "--form",
+            r#"{"action":"accept","content":{}}"#,
+            "--base-url",
+            &base,
+        ],
+        &env,
+    );
+    assert_eq!(invalid.exit_code, 1);
+    assert!(
+        stderr_json(&invalid)["error"]
+            .as_str()
+            .unwrap()
+            .contains("Missing required field: branch"),
+        "{}",
+        invalid.stderr
+    );
 }
 
 #[test]

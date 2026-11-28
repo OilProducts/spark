@@ -230,6 +230,18 @@ fn domains_list_their_commands_and_help_exits_zero() {
             ][..],
         ),
         (
+            &["run", "answer", "--help"][..],
+            &[
+                "Examples:",
+                "--option",
+                "--text",
+                "--form",
+                "--note",
+                "\"action\":\"accept\"",
+                "\"content\"",
+            ][..],
+        ),
+        (
             &["delegation", "answer", "--help"][..],
             &[
                 "Examples:",
@@ -270,6 +282,7 @@ fn help_examples_build_valid_request_plans() {
         &["settings", "validate", "--help"],
         &["settings", "set", "--help"],
         &["run", "start", "--help"],
+        &["run", "answer", "--help"],
         &["delegation", "answer", "--help"],
     ];
     let mut checked = 0usize;
