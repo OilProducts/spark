@@ -183,23 +183,36 @@ export function useProjectsHomeController() {
             : null
     const isCodexProvider = activeProjectChatProvider === 'codex'
     const codexModels = activeProjectChatModels.filter((model) => model.provider === 'codex')
-    const configuredChatModel = pendingChatSettings
+    const activeProjectChatModel = pendingChatSettings
         ? pendingChatSettings.model || ''
         : effectiveModelSettings
             ? effectiveModelSettings.model || ''
             : storedChatModel
-    const activeProjectChatModel = configuredChatModel
-    const isChatModelSelectable = !isCodexProvider || (Boolean(activeProjectChatModel) && codexModels.some((model) => model.id === activeProjectChatModel))
-    const isChatModelReady = !isCodexProvider || Boolean(activeProjectChatModelsResponse) && isChatModelSelectable
+    const activeProfile = currentModelSettings.llm_profile
+        ? llmProfiles.find((entry) => entry.id === currentModelSettings.llm_profile)
+        : undefined
+    const missingModelSelection = Boolean(activeProjectChatProvider) && !activeProjectChatModel && (
+        currentModelSettings.llm_profile
+            ? Boolean(activeProfile && !activeProfile.default_model)
+            : activeProjectChatProvider.startsWith('acp:')
+                ? activeProviderStatus?.capabilities?.model_selection?.state === 'supported'
+                : true
+    )
+    const isCodexModelSelectable = Boolean(activeProjectChatModel) && codexModels.some((model) => model.id === activeProjectChatModel)
+    const isChatModelReady = !missingModelSelection && (!isCodexProvider || (Boolean(activeProjectChatModelsResponse) && isCodexModelSelectable))
     const chatModelAvailabilityMessage = isCodexProvider
         ? activeProjectChatModelsResponse?.providers.codex.status === 'unavailable'
             ? activeProjectChatModelsResponse.providers.codex.error || 'Codex model discovery failed.'
             : activeProjectChatModelsResponse?.providers.codex.status === 'available' && codexModels.length === 0
                 ? 'No Codex models are available.'
-                : activeProjectChatModelsResponse && !isChatModelSelectable
-                    ? 'The saved Codex model is no longer available. Select another model.'
-                    : null
-        : null
+                : missingModelSelection
+                    ? 'Choose a model to send a message.'
+                    : activeProjectChatModelsResponse && !isCodexModelSelectable
+                        ? 'The saved Codex model is no longer available. Select another model.'
+                        : null
+        : missingModelSelection
+            ? 'Choose a model to send a message.'
+            : null
     const isChatSubmissionDisabled = isConversationTurnStarting || !isChatModelReady
     const follow = useScrollFollow(activeConversationId, hasRenderableConversationHistory)
 
@@ -580,7 +593,6 @@ export function useProjectsHomeController() {
             modelSettings: editableModelSettings,
             // While nothing is stored, the conversation's effective settings are what it inherits.
             inheritedModelSettings: resolvedInheritedModelSettings,
-            defaultModel: undefined,
             onModelSettingsChange: (value: ModelSettings) => { void persistChatSettings(value) },
             isModelSettingsLocked,
             modelPickerOpen,

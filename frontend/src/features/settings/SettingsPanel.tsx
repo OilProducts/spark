@@ -196,7 +196,7 @@ export function SettingsPanel() {
                             <Button aria-label="Save workspace model defaults" size="sm" disabled={!models.dirty || models.pending || !!invalidModel} onClick={() => void models.save()}>Save</Button>
                             <Button aria-label="Discard workspace model defaults changes" size="sm" variant="ghost" disabled={models.pending || (!models.dirty && !models.error)} onClick={() => void models.discard()}>Discard</Button>
                         </div>
-                        {!models.draft && models.saved?.repair_defaults && <Button variant="outline" disabled={models.pending} onClick={() => models.setDraft(models.saved!.repair_defaults!)}>Reset to defaults</Button>}
+                        {!models.draft && models.saved?.repair_defaults !== undefined && !models.repairing && <Button variant="outline" disabled={models.pending} onClick={models.reset}>Reset to defaults</Button>}
             {models.saved?.validation_errors?.map((error) => <p role="alert" key={error}>{error}</p>)}
                         <SaveStatus message={models.message} error={models.error} dirty={models.dirty} />
                     </CardContent>

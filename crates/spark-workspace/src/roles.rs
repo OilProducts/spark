@@ -112,10 +112,11 @@ pub(crate) fn role_file(
         .map_err(WorkspaceError::Validation)
 }
 
-/// A role file's model settings, unset fields left `None`.
+/// A role file's model settings, unset fields left `None`. Returns `None` when
+/// the role sets no model fields.
 pub(crate) fn role_model_settings(role: &attractor_dsl::Role) -> Option<ModelSettings> {
     let execution = role.execution.clone()?;
-    Some(ModelSettings {
+    let settings = ModelSettings {
         provider: execution.llm_provider,
         llm_profile: execution.llm_profile,
         model: execution.llm_model,
@@ -125,7 +126,8 @@ pub(crate) fn role_model_settings(role: &attractor_dsl::Role) -> Option<ModelSet
         reasoning_mode: execution.reasoning_mode,
         reasoning_summary: execution.reasoning_summary,
         session_config: Default::default(),
-    })
+    };
+    (settings != ModelSettings::default()).then_some(settings)
 }
 
 #[derive(Clone)]

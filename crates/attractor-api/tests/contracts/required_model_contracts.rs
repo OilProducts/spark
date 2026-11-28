@@ -918,3 +918,49 @@ fn non_choice_acp_harness_records_revealed_model_or_harness_default_and_marker_i
     }
     assert!(f.take().is_empty());
 }
+
+#[test]
+fn launch_with_only_model_or_effort_without_harness_reports_no_harness_selected() {
+    use spark_common::settings::{NO_HARNESS_SELECTED_ERROR, NO_MODEL_SELECTED_ERROR};
+
+    let temp = tempfile::tempdir().unwrap();
+    let f = fixture(temp.path(), "");
+
+    let only_model = f.start(
+        "run-only-model",
+        flow("only_model", json!({}), &[("step", json!({}))]),
+        PipelineStartRequest {
+            model: Some("gpt-5.4".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(only_model["status"], "validation_error", "{only_model}");
+    let error = only_model["error"].as_str().unwrap();
+    assert_eq!(error, NO_HARNESS_SELECTED_ERROR);
+    assert!(!error.contains("No model is selected."));
+    assert!(!error.contains("Select exactly one provider or LLM profile."));
+
+    let only_effort = f.start(
+        "run-only-effort",
+        flow(
+            "only_effort",
+            json!({}),
+            &[("step", json!({"execution": {"reasoning_effort": "high"}}))],
+        ),
+        PipelineStartRequest::default(),
+    );
+    assert_eq!(only_effort["status"], "validation_error", "{only_effort}");
+    let error = only_effort["error"].as_str().unwrap();
+    assert_eq!(error, NO_HARNESS_SELECTED_ERROR);
+    assert!(!error.contains("No model is selected."));
+    assert!(!error.contains("Select exactly one provider or LLM profile."));
+
+    let nothing = f.start(
+        "run-nothing",
+        flow("nothing", json!({}), &[("step", json!({}))]),
+        PipelineStartRequest::default(),
+    );
+    assert_eq!(nothing["status"], "validation_error", "{nothing}");
+    assert_eq!(nothing["error"], NO_MODEL_SELECTED_ERROR);
+    assert!(f.take().is_empty());
+}

@@ -47,7 +47,6 @@ interface ProjectConversationSurfaceProps {
     hasThinking: boolean
     showThinking: boolean
     onShowThinkingChange: (next: boolean) => void
-    defaultModel?: string
     modelSettings: ModelSettings
     inheritedModelSettings?: ModelSettings
     onModelSettingsChange: (value: ModelSettings) => void
@@ -139,7 +138,6 @@ export function ProjectConversationSurface({
     hasThinking,
     showThinking,
     onShowThinkingChange,
-    defaultModel,
     modelSettings,
     inheritedModelSettings,
     onModelSettingsChange,
@@ -400,7 +398,7 @@ export function ProjectConversationSurface({
                                     ) : null}
                                     {/* Compact model + effort controls; tooltips and aria-labels name the inheritance source. */}
                                     <ModelChooser inherited={inheritedModelSettings} value={modelSettings} onChange={onModelSettingsChange}
-                                        projectPath={activeProjectPath} inheritLabel={defaultModel || 'Provider default'}
+                                        projectPath={activeProjectPath} inheritLabel="Provider default"
                                         defaultPrefix={modelSettingsSource ? MODEL_SOURCES[modelSettingsSource].prefix : undefined}
                                         title={modelTriggerTitle}
                                         open={isModelPickerOpen} onOpenChange={setModelPickerOpen}
