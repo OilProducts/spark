@@ -437,6 +437,74 @@ pub fn validate_reasoning_controls(
 }
 
 impl ModelSettings {
+    /// Extracts any known `ModelSettings` fields from a JSON object, ignoring unrelated keys.
+    pub fn from_json_fields(value: &serde_json::Value) -> Self {
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+        };
+        let session_config = value
+            .get("session_config")
+            .and_then(serde_json::Value::as_object)
+            .map(|map| {
+                map.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            provider: text("provider"),
+            llm_profile: text("llm_profile"),
+            model: text("model"),
+            reasoning_effort: text("reasoning_effort"),
+            thinking: text("thinking"),
+            thinking_budget_tokens: value
+                .get("thinking_budget_tokens")
+                .and_then(serde_json::Value::as_u64),
+            reasoning_mode: text("reasoning_mode"),
+            reasoning_summary: text("reasoning_summary"),
+            session_config,
+        }
+    }
+
+    /// Whether any model field other than `provider` or `llm_profile` is set.
+    pub fn has_non_harness_fields(&self) -> bool {
+        let Self {
+            provider: _,
+            llm_profile: _,
+            model,
+            reasoning_effort,
+            thinking,
+            thinking_budget_tokens,
+            reasoning_mode,
+            reasoning_summary,
+            session_config,
+        } = self;
+        let present =
+            |value: &Option<String>| value.as_deref().is_some_and(|v| !v.trim().is_empty());
+        present(model)
+            || present(reasoning_effort)
+            || present(thinking)
+            || thinking_budget_tokens.is_some()
+            || present(reasoning_mode)
+            || present(reasoning_summary)
+            || !session_config.is_empty()
+    }
+
+    /// Refusal wording when no harness is selected at any scope: names the
+    /// missing harness if any model field is set, else the missing model selection.
+    pub fn missing_harness_or_model_error(&self) -> &'static str {
+        if self.has_non_harness_fields() {
+            NO_HARNESS_SELECTED_ERROR
+        } else {
+            NO_MODEL_SELECTED_ERROR
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         validate_reasoning_controls(
             self.thinking.as_deref(),
