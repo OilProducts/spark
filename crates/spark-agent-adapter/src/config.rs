@@ -228,6 +228,7 @@ pub fn validate_reasoning_effort(value: &str, provider: Option<&str>) -> Result<
 }
 
 /// Resolve persisted defaults and apply the same domain validation used by settings edits.
+/// On error, returns the level whose settings failed alongside the error message.
 pub fn read_project_model_defaults(
     settings: &spark_common::settings::SparkSettings,
     project_path: &str,
@@ -236,16 +237,25 @@ pub fn read_project_model_defaults(
         spark_common::settings::ModelSettings,
         spark_common::settings::ModelSettingsSource,
     )>,
-    String,
+    (spark_common::settings::ModelSettingsSource, String),
 > {
-    let defaults = spark_storage::settings::read_project_model_defaults(settings, project_path)
-        .map_err(|error| error.to_string())?;
-    if let Some((ref group, _)) = defaults {
+    use spark_common::settings::ModelSettingsSource;
+    let core =
+        spark_storage::settings::read_settings_document(&settings.config_dir.join("spark.toml"))
+            .map_err(|error| (ModelSettingsSource::Workspace, error.to_string()))?;
+    let project = spark_storage::ProjectRegistry::new(&settings.data_dir)
+        .project_settings(project_path)
+        .map_err(|error| (ModelSettingsSource::Project, error.to_string()))?;
+    let defaults =
+        spark_storage::settings::project_model_defaults_with_source(settings, &core, &project)
+            .map_err(|(source, error)| (source, error.to_string()))?;
+    if let Some((ref group, source)) = defaults {
         validate_model_settings_in_work_area(
             settings,
             Some(std::path::Path::new(project_path)),
             group,
-        )?;
+        )
+        .map_err(|error| (source, error))?;
     }
     Ok(defaults)
 }

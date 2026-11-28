@@ -461,20 +461,44 @@ pub fn project_model_defaults(
         spark_common::settings::ModelSettingsSource,
     )>,
 > {
+    project_model_defaults_with_source(settings, core, project).map_err(|(_, error)| error)
+}
+
+/// Like [`project_model_defaults`], returning the level whose settings failed
+/// alongside the error.
+pub fn project_model_defaults_with_source(
+    settings: &spark_common::settings::SparkSettings,
+    core: &SettingsDocument,
+    project: &crate::ProjectSettings,
+) -> std::result::Result<
+    Option<(
+        spark_common::settings::ModelSettings,
+        spark_common::settings::ModelSettingsSource,
+    )>,
+    (
+        spark_common::settings::ModelSettingsSource,
+        crate::StorageError,
+    ),
+> {
     use spark_common::settings::{ModelSettings, ModelSettingsSource};
     let path = settings.config_dir.join("spark.toml");
-    let workspace: Option<ModelSettings> = core.section(&path, "models")?;
+    let workspace: Option<ModelSettings> = core
+        .section(&path, "models")
+        .map_err(|error| (ModelSettingsSource::Workspace, error))?;
     let project: Option<ModelSettings> = project
         .model_settings
         .clone()
         .map(serde_json::from_value)
         .transpose()
         .map_err(|_| {
-            invalid(
-                &settings
-                    .data_dir
-                    .join(crate::conversation::STATE_DATABASE_FILE_NAME),
-                "Invalid project model_settings; check field names and types.",
+            (
+                ModelSettingsSource::Project,
+                invalid(
+                    &settings
+                        .data_dir
+                        .join(crate::conversation::STATE_DATABASE_FILE_NAME),
+                    "Invalid project model_settings; check field names and types.",
+                ),
             )
         })?;
     let selected = match (project, workspace) {
@@ -483,9 +507,12 @@ pub fn project_model_defaults(
         (None, None) => return Ok(None),
     };
     selected.0.validate().map_err(|_| {
-        invalid(
-            &path,
-            "Invalid model defaults; select exactly one provider or profile and nonempty optional fields.",
+        (
+            selected.1,
+            invalid(
+                &path,
+                "Invalid model defaults; select exactly one provider or profile and nonempty optional fields.",
+            ),
         )
     })?;
     Ok(Some(selected))

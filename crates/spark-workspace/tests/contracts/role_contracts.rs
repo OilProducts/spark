@@ -333,6 +333,147 @@ fn a_conversation_model_beats_its_role_file_which_beats_the_project() {
 }
 
 #[test]
+fn failing_inherited_model_settings_report_the_level_that_failed() {
+    let harness = Harness::new();
+    let registry = spark_storage::ProjectRegistry::new(&harness.settings.data_dir);
+    registry.ensure_project_paths(&harness.project).unwrap();
+    let set_project_models = |value: Option<serde_json::Value>| {
+        let revision = registry
+            .project_settings(&harness.project)
+            .unwrap()
+            .revision;
+        registry
+            .update_project_model_settings(&harness.project, &revision, value.as_ref())
+            .unwrap();
+    };
+    let conversations = harness.conversations();
+    let models = |id: &str| {
+        conversations
+            .get_snapshot(id, Some(&harness.project))
+            .unwrap()["settings"]["models"]
+            .clone()
+    };
+
+    // A conversation inheriting a failing project default reports source "project".
+    set_project_models(Some(json!({"provider": "codex"})));
+    let inherited_project = models("chat-1");
+    assert_eq!(
+        inherited_project["source"], "project",
+        "{inherited_project}"
+    );
+    assert!(
+        inherited_project["effective"].is_null(),
+        "{inherited_project}"
+    );
+    assert!(
+        inherited_project["validation_errors"][0]
+            .as_str()
+            .unwrap_or_default()
+            .contains("codex"),
+        "{inherited_project}"
+    );
+
+    // A role naming its own failing harness reports source "role" even when the project default also fails.
+    harness.org_role(
+        "broken-role",
+        "---\ntype: Role\nstanding: true\nexecution:\n  llm_provider: claude-code\n---\n\nFail on role.\n",
+    );
+    let broken_role = harness
+        .roles
+        .start(&harness.project, "broken-role")
+        .unwrap();
+    let broken_role_models = models(&broken_role.conversation_id);
+    assert_eq!(broken_role_models["source"], "role", "{broken_role_models}");
+    assert!(
+        broken_role_models["effective"].is_null(),
+        "{broken_role_models}"
+    );
+    assert!(
+        broken_role_models["validation_errors"][0]
+            .as_str()
+            .unwrap_or_default()
+            .contains("claude-code"),
+        "{broken_role_models}"
+    );
+
+    // A role that inherits its harness from a failing project default reports source "project".
+    harness.org_role(
+        "effort-only",
+        "---\ntype: Role\nstanding: true\nexecution:\n  reasoning_effort: high\n---\n\nInherit harness.\n",
+    );
+    let effort_only = harness
+        .roles
+        .start(&harness.project, "effort-only")
+        .unwrap();
+    let effort_only_models = models(&effort_only.conversation_id);
+    assert_eq!(
+        effort_only_models["source"], "project",
+        "{effort_only_models}"
+    );
+    assert!(
+        effort_only_models["effective"].is_null(),
+        "{effort_only_models}"
+    );
+    assert!(
+        effort_only_models["validation_errors"][0]
+            .as_str()
+            .unwrap_or_default()
+            .contains("codex"),
+        "{effort_only_models}"
+    );
+
+    // Against a valid project default, a role whose override fails validation reports source "role".
+    set_project_models(Some(
+        json!({"provider": "anthropic", "model": "claude-sonnet-4-6"}),
+    ));
+    harness.org_role(
+        "wrong-model",
+        "---\ntype: Role\nstanding: true\nexecution:\n  llm_model: gpt-6-astra\n---\n\nWrong model.\n",
+    );
+    let wrong_model = harness
+        .roles
+        .start(&harness.project, "wrong-model")
+        .unwrap();
+    let wrong_model_models = models(&wrong_model.conversation_id);
+    assert_eq!(wrong_model_models["source"], "role", "{wrong_model_models}");
+    assert!(
+        wrong_model_models["effective"].is_null(),
+        "{wrong_model_models}"
+    );
+    assert!(
+        wrong_model_models["validation_errors"][0]
+            .as_str()
+            .unwrap_or_default()
+            .contains("different provider"),
+        "{wrong_model_models}"
+    );
+
+    // Clearing the project default so the conversation inherits a failing workspace default reports source "workspace".
+    set_project_models(None);
+    std::fs::write(
+        harness.settings.config_dir.join("spark.toml"),
+        "schema_version = 1\n\n[models]\nprovider = \"codex\"\n",
+    )
+    .unwrap();
+    let inherited_workspace = models("chat-1");
+    assert_eq!(
+        inherited_workspace["source"], "workspace",
+        "{inherited_workspace}"
+    );
+    assert!(
+        inherited_workspace["effective"].is_null(),
+        "{inherited_workspace}"
+    );
+    assert!(
+        inherited_workspace["validation_errors"][0]
+            .as_str()
+            .unwrap_or_default()
+            .contains("codex"),
+        "{inherited_workspace}"
+    );
+}
+
+#[test]
 fn no_role_exists_until_it_is_started_and_started_roles_pin_by_name() {
     let harness = Harness::new();
     let project_id = spark_storage::ProjectRegistry::new(&harness.settings.data_dir)

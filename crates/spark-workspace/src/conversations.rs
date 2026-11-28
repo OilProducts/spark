@@ -899,7 +899,8 @@ impl WorkspaceConversationService {
             project_path,
             self.role_model_settings(snapshot).as_ref(),
             current.as_ref(),
-        );
+        )
+        .map_err(|(_, error)| error);
         let mut group = if profile.is_some()
             || provider.is_some_and(|value| {
                 inherited
@@ -1051,32 +1052,9 @@ impl WorkspaceConversationService {
                 snapshot["reasoning_effort"] = Value::Null;
                 return Ok(());
             }
-            Err(error) => {
-                let source = if group.is_some() {
-                    json!("conversation")
-                } else {
-                    let project_view =
-                        crate::settings::project_model_settings_view(&self.settings, &project_path)
-                            .ok();
-                    let project_has_errors = project_view.as_ref().is_some_and(|view| {
-                        view["models"]["validation_errors"]
-                            .as_array()
-                            .is_some_and(|errors| !errors.is_empty())
-                    });
-                    if role.is_some() && !project_has_errors {
-                        json!("role")
-                    } else {
-                        project_view
-                            .map(|view| view["models"]["source"].clone())
-                            .unwrap_or(json!("workspace"))
-                    }
-                };
+            Err((source, error)) => {
                 snapshot["settings"] = json!({"models":{"scope":"conversation", "revision":settings_revision(snapshot).to_string(),
                     "stored":group, "effective":null, "source":source, "restart_fields":[], "validation_errors":[error.to_string()]}});
-                snapshot["provider"] = Value::Null;
-                snapshot["llm_profile"] = Value::Null;
-                snapshot["model"] = Value::Null;
-                snapshot["reasoning_effort"] = Value::Null;
                 return Ok(());
             }
         };
@@ -1691,7 +1669,8 @@ impl WorkspaceConversationService {
             &project_path,
             self.role_model_settings(&snapshot).as_ref(),
             group.as_ref(),
-        )?
+        )
+        .map_err(|(_, error)| error)?
         .ok_or_else(|| {
             WorkspaceError::Validation(spark_common::settings::NO_MODEL_SELECTED_ERROR.into())
         })?;
