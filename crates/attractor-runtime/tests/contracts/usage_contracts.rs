@@ -652,6 +652,8 @@ fn agent_flow() -> FlowDefinition {
 fn record(run_id: &str, project_path: &Path) -> RunRecord {
     let mut record = RunRecord::new(run_id, project_path.to_string_lossy());
     record.flow_name = "usage-contract".to_string();
+    record.provider = "codex".to_string();
+    record.llm_provider = "codex".to_string();
     record.model = "compat-model".to_string();
     record.started_at = "2026-07-09T10:00:00Z".to_string();
     record

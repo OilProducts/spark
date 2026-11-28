@@ -1,5 +1,6 @@
 import { isModelSelectionValid } from '@/lib/llmSuggestions'
 import { ModelChooser } from '@/components/model-chooser/ModelChooser'
+import { EMPTY_MODEL_SETTINGS } from '@/components/model-chooser/modelSelection'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { ProviderSettingsEditor } from "./ProviderSettingsEditor"
 import { HarnessSettings } from "./HarnessSettings"
@@ -188,8 +189,8 @@ export function SettingsPanel() {
                         <p className="text-sm text-muted-foreground">Used by projects and chats that don’t choose their own model. Changes apply from their next message.</p>
                         <fieldset disabled={!models.saved || models.pending} className="space-y-3">
                         {models.pending ? <p role="status">Updating…</p> : !models.saved && !models.error ? <p role="status">Loading settings…</p> : null}
-                        {/* The workspace has no parent: its default is the stored Codex group, whose effort can still be set. */}
-                        <ModelChooser disabled={!models.saved || models.pending} inherited={{ provider: 'codex', llm_profile: null, model: null, reasoning_effort: null }} value={models.draft ?? { provider: null, llm_profile: null, model: null, reasoning_effort: null }} onChange={next => models.setDraft(next.provider || next.llm_profile ? next : { ...next, provider: 'codex' })} projectPath={null} inheritLabel="Provider default" invalidModel={!!invalidModel} />
+                        {/* The workspace has no parent and no built-in default model until the user chooses one. */}
+                        <ModelChooser disabled={!models.saved || models.pending} value={models.draft ?? EMPTY_MODEL_SETTINGS} onChange={next => models.setDraft(next.provider || next.llm_profile ? next : null)} projectPath={null} inheritLabel="No default model" invalidModel={!!invalidModel} />
                         </fieldset>
                         <div className="flex flex-wrap gap-2">
                             <Button aria-label="Save workspace model defaults" size="sm" disabled={!models.dirty || models.pending || !!invalidModel} onClick={() => void models.save()}>Save</Button>

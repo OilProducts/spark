@@ -151,7 +151,7 @@ fn capture_configuration(payload: &mut Value) -> Result<(), Value> {
         let (models, _) = defaults.ok_or_else(|| {
             error_payload(
                 "invalid_configuration",
-                "Provider codex requires an explicit model.",
+                spark_common::settings::NO_MODEL_SELECTED_ERROR,
                 false,
             )
         })?;

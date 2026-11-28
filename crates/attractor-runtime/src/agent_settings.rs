@@ -312,8 +312,13 @@ fn check_models(
     let mut acp_cache: BTreeMap<String, Result<AcpModelDiscovery, String>> = BTreeMap::new();
     let mut probe_errors: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
+    let mut no_selection = false;
 
     let mut check = |label: String, settings: &mut AgentSettings| {
+        if settings.provider.is_empty() && settings.llm_profile.is_none() {
+            no_selection = true;
+            return;
+        }
         let is_marker = settings
             .model
             .as_deref()
@@ -364,6 +369,9 @@ fn check_models(
     }
 
     let mut errors = probe_errors;
+    if no_selection {
+        errors.push(spark_common::settings::NO_MODEL_SELECTED_ERROR.to_string());
+    }
     if !missing.is_empty() {
         errors.push(format!(
             "No model resolved for {}: select a model for each harness that offers a choice.",

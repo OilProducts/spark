@@ -909,6 +909,8 @@ fn orphan_processes_life() {
     let orphan_record = || {
         let mut record =
             attractor_core::RunRecord::new(ORPHAN_RUN, root.join("project").to_string_lossy());
+        record.provider = "codex".to_string();
+        record.llm_provider = "codex".to_string();
         record.model = "test-model".to_string();
         record
     };

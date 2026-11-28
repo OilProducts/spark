@@ -260,6 +260,7 @@ fn start_pipeline_reports_validation_errors_without_creating_duplicate_or_invali
         run_id: Some("run-duplicate".to_string()),
         flow_name: Some(crate::install_flow(&settings, simple_flow())),
         working_directory: project_path.to_string_lossy().to_string(),
+        llm_provider: Some("codex".to_string()),
         model: Some("test-model".to_string()),
         ..PipelineStartRequest::default()
     });
@@ -400,6 +401,7 @@ fn an_invalid_project_copy_rejects_launch_with_its_path_instead_of_running_the_b
             flow_name: Some("shared".to_string()),
             working_directory: project_path.clone(),
             project_path: Some(project_path.clone()),
+            llm_provider: Some("codex".to_string()),
             model: Some("test-model".to_string()),
             ..PipelineStartRequest::default()
         })
@@ -494,6 +496,7 @@ fn mounted_start_route_accepts_current_json_payload() {
         "run_id": "run-mounted-start",
         "flow_name": crate::install_flow(&settings, simple_flow()),
         "working_directory": project_path,
+        "llm_provider": "codex",
         "model": "compat-model",
         "launch_context": {
             "context.spark_owner": {"conversation_id": "someone-else"},
@@ -603,6 +606,7 @@ fn detached_start_returns_immediately_with_a_running_record() {
         run_id: Some("run-detached".to_string()),
         flow_name: Some(crate::install_flow(&settings, simple_flow())),
         working_directory: project_path.to_string_lossy().to_string(),
+        llm_provider: Some("codex".to_string()),
         model: Some("compat-model".to_string()),
         ..PipelineStartRequest::default()
     });
@@ -1628,6 +1632,7 @@ fn start_pipeline_validates_required_flow_inputs_and_respects_defaults() {
         run_id: Some("run-valid-inputs".to_string()),
         flow_name: Some(flow_name),
         working_directory: project_path.to_string_lossy().to_string(),
+        llm_provider: Some("codex".to_string()),
         model: Some("test-model".to_string()),
         launch_context: Some(
             [

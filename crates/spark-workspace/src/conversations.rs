@@ -905,6 +905,7 @@ impl WorkspaceConversationService {
                 inherited
                     .as_ref()
                     .ok()
+                    .and_then(|resolved| resolved.as_ref())
                     .and_then(|(group, _)| group.provider.as_deref())
                     != Some(value)
             }) {
@@ -920,7 +921,13 @@ impl WorkspaceConversationService {
             }
             next
         } else {
-            inherited?.0
+            inherited?
+                .ok_or_else(|| {
+                    WorkspaceError::Validation(
+                        spark_common::settings::NO_MODEL_SELECTED_ERROR.into(),
+                    )
+                })?
+                .0
         };
         if let Some(value) = model {
             group.model = non_empty_string(value);
@@ -1030,7 +1037,16 @@ impl WorkspaceConversationService {
             self.role_model_settings(snapshot).as_ref(),
             group.as_ref(),
         ) {
-            Ok(resolved) => resolved,
+            Ok(Some(resolved)) => resolved,
+            Ok(None) => {
+                snapshot["settings"] = json!({"models":{"scope":"conversation", "revision":settings_revision(snapshot).to_string(),
+                    "stored":group, "effective":null, "source":"workspace", "restart_fields":[], "validation_errors":[]}});
+                snapshot["provider"] = Value::Null;
+                snapshot["llm_profile"] = Value::Null;
+                snapshot["model"] = Value::Null;
+                snapshot["reasoning_effort"] = Value::Null;
+                return Ok(());
+            }
             Err(error) => {
                 let source = if group.is_some() {
                     json!("conversation")
@@ -1242,7 +1258,8 @@ impl WorkspaceConversationService {
         let provider = request
             .provider
             .as_deref()
-            .map(validate_provider)
+            .and_then(non_empty_string)
+            .map(|value| validate_provider(&value))
             .transpose()?;
         let normalized_model = request.model.as_deref().and_then(non_empty_string);
         let normalized_profile = request.llm_profile.as_deref().and_then(non_empty_string);
@@ -1293,6 +1310,7 @@ impl WorkspaceConversationService {
                     "Send a model_settings group or individual selectors, not both.".into(),
                 ));
             }
+            let group = group.filter(|value| !value.is_empty());
             if let Some(value) = group.as_ref() {
                 crate::settings::validate_model_settings_in_work_area(
                     &self.settings,
@@ -1317,8 +1335,8 @@ impl WorkspaceConversationService {
             chat_mode,
             ..Default::default()
         };
-        if request.provider.is_some() {
-            patch.provider = Some(provider.unwrap_or_else(|| "codex".to_string()));
+        if let Some(provider) = provider {
+            patch.provider = Some(provider);
         }
         if request.model.is_some() {
             patch.model = Some(normalized_model);
@@ -1574,7 +1592,8 @@ impl WorkspaceConversationService {
         let provider = request
             .provider
             .as_deref()
-            .map(validate_provider)
+            .and_then(non_empty_string)
+            .map(|value| validate_provider(&value))
             .transpose()?;
         let normalized_profile = request.llm_profile.as_deref().and_then(non_empty_string);
 
@@ -1654,7 +1673,10 @@ impl WorkspaceConversationService {
             &project_path,
             self.role_model_settings(&snapshot).as_ref(),
             group.as_ref(),
-        )?;
+        )?
+        .ok_or_else(|| {
+            WorkspaceError::Validation(spark_common::settings::NO_MODEL_SELECTED_ERROR.into())
+        })?;
         let (mut execution_settings, profile_contents) =
             capture_execution_settings(&self.settings, &effective)?;
         let effective_provider = effective
@@ -1665,7 +1687,9 @@ impl WorkspaceConversationService {
                     .as_ref()
                     .map(|profile| profile.provider.clone())
             })
-            .unwrap_or_else(|| "codex".into());
+            .ok_or_else(|| {
+                WorkspaceError::Validation(spark_common::settings::NO_MODEL_SELECTED_ERROR.into())
+            })?;
         let effective_model = effective.model.clone().or_else(|| {
             profile_contents
                 .as_ref()
@@ -2740,9 +2764,12 @@ impl WorkspaceConversationService {
         let effective_provider = selection
             .get("provider")
             .and_then(Value::as_str)
-            .map(validate_provider)
+            .and_then(non_empty_string)
+            .map(|value| validate_provider(&value))
             .transpose()?
-            .unwrap_or_else(|| "codex".to_string());
+            .ok_or_else(|| {
+                WorkspaceError::Validation(spark_common::settings::NO_MODEL_SELECTED_ERROR.into())
+            })?;
         let effective_model = selection
             .get("model")
             .and_then(Value::as_str)
@@ -4363,7 +4390,7 @@ fn shell_snapshot(conversation_id: &str, project_path: &str) -> Value {
         "conversation_handle": "",
         "project_path": project_path,
         "chat_mode": "chat",
-        "provider": "codex",
+        "provider": Value::Null,
         "model": Value::Null,
         "llm_profile": Value::Null,
         "reasoning_effort": Value::Null,
@@ -4414,9 +4441,7 @@ fn prepare_snapshot_core_defaults(snapshot: &mut Value, conversation_id: &str, p
     object
         .entry("chat_mode".to_string())
         .or_insert_with(|| json!("chat"));
-    object
-        .entry("provider".to_string())
-        .or_insert_with(|| json!("codex"));
+    object.entry("provider".to_string()).or_insert(Value::Null);
     object.entry("model".to_string()).or_insert(Value::Null);
     object
         .entry("llm_profile".to_string())

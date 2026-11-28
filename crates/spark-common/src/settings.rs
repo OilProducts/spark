@@ -340,8 +340,11 @@ impl RuntimeSettings {
     }
 }
 
+/// Refusal message when work requires a model and none is selected at any scope.
+pub const NO_MODEL_SELECTED_ERROR: &str = "No model is selected. Choose a model in Settings.";
+
 /// A scope overrides the whole selection, including provider-default omissions.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelSettings {
     pub provider: Option<String>,
@@ -357,22 +360,6 @@ pub struct ModelSettings {
     /// config ID, for the `acp:<id>` provider they were chosen from.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub session_config: BTreeMap<String, String>,
-}
-
-impl Default for ModelSettings {
-    fn default() -> Self {
-        Self {
-            provider: Some("codex".into()),
-            llm_profile: None,
-            model: None,
-            reasoning_effort: None,
-            thinking: None,
-            thinking_budget_tokens: None,
-            reasoning_mode: None,
-            reasoning_summary: None,
-            session_config: BTreeMap::new(),
-        }
-    }
 }
 
 /// Use with `serde(default, deserialize_with)` on nullable patch fields.
@@ -446,7 +433,22 @@ pub fn validate_reasoning_controls(
 }
 
 impl ModelSettings {
+    pub fn is_empty(&self) -> bool {
+        self.provider.is_none()
+            && self.llm_profile.is_none()
+            && self.model.is_none()
+            && self.reasoning_effort.is_none()
+            && self.thinking.is_none()
+            && self.thinking_budget_tokens.is_none()
+            && self.reasoning_mode.is_none()
+            && self.reasoning_summary.is_none()
+            && self.session_config.is_empty()
+    }
+
     pub fn validate(&self) -> Result<()> {
+        if self.is_empty() {
+            return Ok(());
+        }
         validate_reasoning_controls(
             self.thinking.as_deref(),
             self.thinking_budget_tokens,
