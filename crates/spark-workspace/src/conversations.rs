@@ -899,7 +899,8 @@ impl WorkspaceConversationService {
             project_path,
             self.role_model_settings(snapshot).as_ref(),
             current.as_ref(),
-        );
+        )
+        .map_err(|(_, error)| error);
         let mut group = if profile.is_some()
             || provider.is_some_and(|value| {
                 inherited
@@ -921,15 +922,14 @@ impl WorkspaceConversationService {
             }
             next
         } else {
-            let has_fields = model.and_then(non_empty_string).is_some()
-                || effort.and_then(non_empty_string).is_some();
+            let requested = ModelSettings {
+                model: model.and_then(non_empty_string),
+                reasoning_effort: effort.and_then(non_empty_string),
+                ..ModelSettings::default()
+            };
             inherited?
                 .ok_or_else(|| {
-                    WorkspaceError::Validation(if has_fields {
-                        spark_common::settings::NO_HARNESS_SELECTED_ERROR.into()
-                    } else {
-                        spark_common::settings::NO_MODEL_SELECTED_ERROR.into()
-                    })
+                    WorkspaceError::Validation(requested.missing_harness_or_model_error().into())
                 })?
                 .0
         };
@@ -1035,10 +1035,11 @@ impl WorkspaceConversationService {
     fn attach_model_settings(&self, snapshot: &mut Value) -> WorkspaceResult<()> {
         let project_path = snapshot_project_path(snapshot).unwrap_or_default();
         let group = snapshot_model_group(snapshot)?;
+        let role = self.role_model_settings(snapshot);
         let (effective, source) = match crate::settings::conversation_model_settings(
             &self.settings,
             &project_path,
-            self.role_model_settings(snapshot).as_ref(),
+            role.as_ref(),
             group.as_ref(),
         ) {
             Ok(Some(resolved)) => resolved,
@@ -1051,15 +1052,7 @@ impl WorkspaceConversationService {
                 snapshot["reasoning_effort"] = Value::Null;
                 return Ok(());
             }
-            Err(error) => {
-                let source = if group.is_some() {
-                    json!("conversation")
-                } else {
-                    crate::settings::project_model_settings_view(&self.settings, &project_path)
-                        .ok()
-                        .map(|view| view["models"]["source"].clone())
-                        .unwrap_or(json!("workspace"))
-                };
+            Err((source, error)) => {
                 snapshot["settings"] = json!({"models":{"scope":"conversation", "revision":settings_revision(snapshot).to_string(),
                     "stored":group, "effective":null, "source":source, "restart_fields":[], "validation_errors":[error.to_string()]}});
                 return Ok(());
@@ -1676,7 +1669,8 @@ impl WorkspaceConversationService {
             &project_path,
             self.role_model_settings(&snapshot).as_ref(),
             group.as_ref(),
-        )?
+        )
+        .map_err(|(_, error)| error)?
         .ok_or_else(|| {
             WorkspaceError::Validation(spark_common::settings::NO_MODEL_SELECTED_ERROR.into())
         })?;
