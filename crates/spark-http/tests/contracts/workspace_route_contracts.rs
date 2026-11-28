@@ -3494,6 +3494,16 @@ async fn missing_harness_refusal_wording_for_launch_and_standing_role_chat() {
     )
     .unwrap();
     fs::write(
+        roles_dir.join("thinking-only.md"),
+        "---\ntype: Role\nstanding: true\nexecution:\n  thinking: adaptive\n---\n\nThink adaptively.\n",
+    )
+    .unwrap();
+    fs::write(
+        roles_dir.join("summary-only.md"),
+        "---\ntype: Role\nstanding: true\nexecution:\n  reasoning_summary: concise\n---\n\nSummarize reasoning.\n",
+    )
+    .unwrap();
+    fs::write(
         roles_dir.join("plain-role.md"),
         "---\ntype: Role\nstanding: true\nexecution: {}\n---\n\nJust help.\n",
     )
@@ -3543,56 +3553,74 @@ async fn missing_harness_refusal_wording_for_launch_and_standing_role_chat() {
     assert!(!launch_err.contains("No model is selected."));
     assert!(!launch_err.contains("Select exactly one provider or LLM profile."));
 
-    // 2. Standing role whose file sets only reasoning_effort refuses chat with no-harness wording.
-    let (start_status, start_body, _) = request_json(
-        app.clone(),
-        "POST",
-        &format!(
-            "/workspace/api/roles/effort-only/start?project_path={}",
-            crate::encode_query(&project_path)
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(start_status, StatusCode::OK, "{start_body}");
-    let effort_conv_id = start_body["conversation_id"].as_str().unwrap().to_string();
-    assert_eq!(
-        effort_conv_id,
-        spark_workspace::roles::conversation_id(&project_paths.project_id, "effort-only")
-    );
+    // 2. Standing roles whose file sets only reasoning_effort, thinking, or reasoning_summary refuse chat with no-harness wording.
+    for role_name in ["effort-only", "thinking-only", "summary-only"] {
+        let (start_status, start_body, _) = request_json(
+            app.clone(),
+            "POST",
+            &format!(
+                "/workspace/api/roles/{role_name}/start?project_path={}",
+                crate::encode_query(&project_path)
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(start_status, StatusCode::OK, "{role_name}: {start_body}");
+        let role_conv_id = start_body["conversation_id"].as_str().unwrap().to_string();
+        assert_eq!(
+            role_conv_id,
+            spark_workspace::roles::conversation_id(&project_paths.project_id, role_name)
+        );
 
-    let (effort_view_status, effort_view, _) = request_json(
-        app.clone(),
-        "GET",
-        &format!(
-            "/workspace/api/settings?project_path={}&conversation_id={}",
-            crate::encode_query(&project_path),
-            crate::encode_query(&effort_conv_id),
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(effort_view_status, StatusCode::OK, "{effort_view}");
-    assert_eq!(
-        effort_view["models"]["validation_errors"],
-        json!([NO_HARNESS_SELECTED_ERROR])
-    );
+        let (role_view_status, role_view, _) = request_json(
+            app.clone(),
+            "GET",
+            &format!(
+                "/workspace/api/settings?project_path={}&conversation_id={}",
+                crate::encode_query(&project_path),
+                crate::encode_query(&role_conv_id),
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(role_view_status, StatusCode::OK, "{role_name}: {role_view}");
+        assert_eq!(
+            role_view["models"]["source"], "role",
+            "{role_name}: {role_view}"
+        );
+        assert!(
+            role_view["models"]["effective"].is_null(),
+            "{role_name}: {role_view}"
+        );
+        assert_eq!(
+            role_view["models"]["validation_errors"],
+            json!([NO_HARNESS_SELECTED_ERROR]),
+            "{role_name}: {role_view}"
+        );
 
-    let (turn_status, turn_body, _) = request_json(
-        app.clone(),
-        "POST",
-        &format!("/workspace/api/conversations/{effort_conv_id}/turns"),
-        Some(json!({
-            "project_path": project_path,
-            "message": "Status?"
-        })),
-    )
-    .await;
-    assert_eq!(turn_status, StatusCode::BAD_REQUEST, "{turn_body}");
-    let turn_err = turn_body["detail"].as_str().unwrap();
-    assert_eq!(turn_err, NO_HARNESS_SELECTED_ERROR);
-    assert!(!turn_err.contains("No model is selected."));
-    assert!(!turn_err.contains("Select exactly one provider or LLM profile."));
+        let (turn_status, turn_body, _) = request_json(
+            app.clone(),
+            "POST",
+            &format!("/workspace/api/conversations/{role_conv_id}/turns"),
+            Some(json!({
+                "project_path": project_path,
+                "message": "Status?"
+            })),
+        )
+        .await;
+        assert_eq!(
+            turn_status,
+            StatusCode::BAD_REQUEST,
+            "{role_name}: {turn_body}"
+        );
+        let turn_err = turn_body["detail"].as_str().unwrap();
+        assert_eq!(
+            turn_err, NO_HARNESS_SELECTED_ERROR,
+            "{role_name}: {turn_err}"
+        );
+        assert!(!turn_err.contains("No model is selected."));
+        assert!(!turn_err.contains("Select exactly one provider or LLM profile."));
+    }
 
     // 3. Standing role whose file sets no model fields contributes nothing and is never the reported source.
     let (plain_start_status, plain_start_body, _) = request_json(

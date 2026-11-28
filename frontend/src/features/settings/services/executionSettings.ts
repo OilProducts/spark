@@ -16,7 +16,7 @@ export type ProviderSettings = Partial<Record<Provider, ProviderConnection>>
 export interface ProviderSettingsView {
     revision: string
     stored: ProviderSettings | null
-    repair_defaults?: ProviderSettings
+    repair_defaults?: ProviderSettings | null
     effective: ProviderSettings | null
     sources?: Record<string, string>
     validation_errors?: string[]
@@ -116,7 +116,7 @@ export interface AcpHarnessRegistration {
 /** A stored registration as written, which may be incomplete when `error` says why it cannot be used. */
 export interface AcpHarnessEntry { registration: Partial<AcpHarnessRegistration>; error: string | null }
 export interface DetectedAcpHarness { id: string; name: string; executable: string; args: string[] }
-export interface AgentSettingsView { revision: string; stored: AgentSettings | null; repair_defaults?: AgentSettings; effective: AgentSettings | null; active_startup?: NativeAgentSettings; sources?: Record<string, string>; validation_errors?: string[]; acp_harnesses?: Record<string, AcpHarnessEntry>; detected_acp_harnesses?: DetectedAcpHarness[] }
+export interface AgentSettingsView { revision: string; stored: AgentSettings | null; repair_defaults?: AgentSettings | null; effective: AgentSettings | null; active_startup?: NativeAgentSettings; sources?: Record<string, string>; validation_errors?: string[]; acp_harnesses?: Record<string, AcpHarnessEntry>; detected_acp_harnesses?: DetectedAcpHarness[] }
 function parseAgents(payload: unknown, endpoint: string): AgentSettingsView {
     const view = expectObjectRecord(expectObjectRecord(payload, endpoint).agents, endpoint)
     const parse = (value: unknown): AgentSettings => {

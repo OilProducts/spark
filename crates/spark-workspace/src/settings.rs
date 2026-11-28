@@ -1013,23 +1013,26 @@ pub fn project_model_settings_view(
 
 /// A conversation's own settings win, then its standing role's file
 /// (`role`, unset fields `None`), then project/workspace defaults. Returns
-/// `None` when no model is chosen at any level.
+/// `None` when no model is chosen at any level. On error, returns the level
+/// whose settings failed alongside the error.
 pub fn conversation_model_settings(
     settings: &SparkSettings,
     project_path: &str,
     role: Option<&ModelSettings>,
     conversation: Option<&ModelSettings>,
-) -> WorkspaceResult<Option<(ModelSettings, ModelSettingsSource)>> {
+) -> std::result::Result<
+    Option<(ModelSettings, ModelSettingsSource)>,
+    (ModelSettingsSource, WorkspaceError),
+> {
     let work_area = Some(std::path::Path::new(project_path));
     if let Some(conversation) = conversation {
-        validate_model_settings_in_work_area(settings, work_area, conversation)?;
+        validate_model_settings_in_work_area(settings, work_area, conversation)
+            .map_err(|error| (ModelSettingsSource::Conversation, error))?;
         return Ok(Some((
             conversation.clone(),
             ModelSettingsSource::Conversation,
         )));
     }
-    let defaults = spark_agent_adapter::config::read_project_model_defaults(settings, project_path)
-        .map_err(WorkspaceError::Validation)?;
     // A role naming its provider or profile starts from it, not from the project's model.
     if let Some(role) = role {
         let mut group = if role.provider.is_some() || role.llm_profile.is_some() {
@@ -1039,8 +1042,14 @@ pub fn conversation_model_settings(
                 ..ModelSettings::default()
             }
         } else {
+            let defaults =
+                spark_agent_adapter::config::read_project_model_defaults(settings, project_path)
+                    .map_err(|(source, error)| (source, WorkspaceError::Validation(error)))?;
             defaults.map(|(group, _)| group).ok_or_else(|| {
-                WorkspaceError::Validation(spark_common::settings::NO_HARNESS_SELECTED_ERROR.into())
+                (
+                    ModelSettingsSource::Role,
+                    WorkspaceError::Validation(role.missing_harness_or_model_error().into()),
+                )
             })?
         };
         group.model = role.model.clone().or(group.model);
@@ -1049,10 +1058,12 @@ pub fn conversation_model_settings(
         group.thinking_budget_tokens = role.thinking_budget_tokens.or(group.thinking_budget_tokens);
         group.reasoning_mode = role.reasoning_mode.clone().or(group.reasoning_mode);
         group.reasoning_summary = role.reasoning_summary.clone().or(group.reasoning_summary);
-        validate_model_settings_in_work_area(settings, work_area, &group)?;
+        validate_model_settings_in_work_area(settings, work_area, &group)
+            .map_err(|error| (ModelSettingsSource::Role, error))?;
         return Ok(Some((group, ModelSettingsSource::Role)));
     }
-    Ok(defaults)
+    spark_agent_adapter::config::read_project_model_defaults(settings, project_path)
+        .map_err(|(source, error)| (source, WorkspaceError::Validation(error)))
 }
 
 pub fn validate_model_settings(

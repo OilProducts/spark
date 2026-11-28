@@ -434,18 +434,27 @@ pub fn validate_core_version(path: &Path, values: &toml::Table) -> Result<()> {
 
 /// Resolve authored defaults at launch time, including edits made since startup.
 /// Returns `None` when neither workspace nor project model settings are stored.
+/// On error, returns the level whose settings failed alongside the error.
 /// Domain callers validate provider/profile compatibility before starting work.
 pub fn read_project_model_defaults(
     settings: &spark_common::settings::SparkSettings,
     project_path: &str,
-) -> Result<
+) -> std::result::Result<
     Option<(
         spark_common::settings::ModelSettings,
         spark_common::settings::ModelSettingsSource,
     )>,
+    (
+        spark_common::settings::ModelSettingsSource,
+        crate::StorageError,
+    ),
 > {
-    let core = read_settings_document(&settings.config_dir.join("spark.toml"))?;
-    let project = crate::ProjectRegistry::new(&settings.data_dir).project_settings(project_path)?;
+    use spark_common::settings::ModelSettingsSource;
+    let core = read_settings_document(&settings.config_dir.join("spark.toml"))
+        .map_err(|error| (ModelSettingsSource::Workspace, error))?;
+    let project = crate::ProjectRegistry::new(&settings.data_dir)
+        .project_settings(project_path)
+        .map_err(|error| (ModelSettingsSource::Project, error))?;
     project_model_defaults(settings, &core, &project)
 }
 
@@ -455,26 +464,35 @@ pub fn project_model_defaults(
     settings: &spark_common::settings::SparkSettings,
     core: &SettingsDocument,
     project: &crate::ProjectSettings,
-) -> Result<
+) -> std::result::Result<
     Option<(
         spark_common::settings::ModelSettings,
         spark_common::settings::ModelSettingsSource,
     )>,
+    (
+        spark_common::settings::ModelSettingsSource,
+        crate::StorageError,
+    ),
 > {
     use spark_common::settings::{ModelSettings, ModelSettingsSource};
     let path = settings.config_dir.join("spark.toml");
-    let workspace: Option<ModelSettings> = core.section(&path, "models")?;
+    let workspace: Option<ModelSettings> = core
+        .section(&path, "models")
+        .map_err(|error| (ModelSettingsSource::Workspace, error))?;
     let project: Option<ModelSettings> = project
         .model_settings
         .clone()
         .map(serde_json::from_value)
         .transpose()
         .map_err(|_| {
-            invalid(
-                &settings
-                    .data_dir
-                    .join(crate::conversation::STATE_DATABASE_FILE_NAME),
-                "Invalid project model_settings; check field names and types.",
+            (
+                ModelSettingsSource::Project,
+                invalid(
+                    &settings
+                        .data_dir
+                        .join(crate::conversation::STATE_DATABASE_FILE_NAME),
+                    "Invalid project model_settings; check field names and types.",
+                ),
             )
         })?;
     let selected = match (project, workspace) {
@@ -483,9 +501,12 @@ pub fn project_model_defaults(
         (None, None) => return Ok(None),
     };
     selected.0.validate().map_err(|_| {
-        invalid(
-            &path,
-            "Invalid model defaults; select exactly one provider or profile and nonempty optional fields.",
+        (
+            selected.1,
+            invalid(
+                &path,
+                "Invalid model defaults; select exactly one provider or profile and nonempty optional fields.",
+            ),
         )
     })?;
     Ok(Some(selected))
