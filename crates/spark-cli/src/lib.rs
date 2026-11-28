@@ -479,12 +479,19 @@ fn run_command() -> Command {
                 ),
                 value("option", "VALUE", "Value of the option to choose"),
                 text_value("text", "TEXT", "Free-text answer"),
+                form_arg(),
                 text_value("note", "TEXT", "Note recorded with the answer"),
             ])
             .group(
                 ArgGroup::new("answer")
-                    .args(["option", "text"])
+                    .args(["option", "text", "form"])
                     .required(true),
+            )
+            .after_help(
+                "Examples:\n  \
+                 spark run answer <RUN_ID> --option approve\n  \
+                 spark run answer <RUN_ID> --question <QUESTION_ID> --text \"Use the existing retry policy.\"\n  \
+                 spark run answer <RUN_ID> --form '{\"action\":\"accept\",\"content\":{\"branch\":\"main\"}}'",
             ),
     ])
 }
@@ -911,11 +918,7 @@ fn delegation_command() -> Command {
                     "JSON",
                     "Answers keyed by question id: inline JSON, a file path, or - for stdin",
                 ),
-                value(
-                    "form",
-                    "JSON",
-                    "A form question's reply, such as {\"action\":\"accept\",\"content\":{...}} or {\"action\":\"decline\"}: inline JSON, a file path, or - for stdin",
-                ),
+                form_arg(),
             ])
             .group(
                 ArgGroup::new("answer")
@@ -993,6 +996,14 @@ fn context_arg() -> Arg {
         "context",
         "JSON",
         "Launch context: inline JSON, a file path, or - for stdin",
+    )
+}
+
+fn form_arg() -> Arg {
+    value(
+        "form",
+        "JSON",
+        "A form question's reply, such as {\"action\":\"accept\",\"content\":{...}} or {\"action\":\"decline\"}: inline JSON, a file path, or - for stdin",
     )
 }
 
@@ -1364,11 +1375,15 @@ fn route(
         ["run", "questions"] => request(Get, format!("/attractor/pipelines/{enc_id}/questions")),
         ["run", "answer"] => {
             let mut answer = Map::new();
-            put(
-                &mut answer,
-                "selected_value",
-                value_of(m, "option").or_else(|| value_of(m, "text")),
-            );
+            if let Some(form) = json_input(m, "form", stdin)? {
+                answer.insert("form".to_string(), Value::Object(form));
+            } else {
+                put(
+                    &mut answer,
+                    "selected_value",
+                    value_of(m, "option").or_else(|| value_of(m, "text")),
+                );
+            }
             put(&mut answer, "note", value_of(m, "note"));
             match value_of(m, "question") {
                 Some(question) => ApiRequestPlan {
