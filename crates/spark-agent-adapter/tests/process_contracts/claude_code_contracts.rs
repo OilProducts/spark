@@ -2538,7 +2538,6 @@ fn claude_code_session_nodes_resume_the_stored_session_with_its_usage() {
 
 #[test]
 fn claude_code_resumed_prompt_waits_past_results_of_commands_queued_ahead_of_it() {
-    use std::io::Write as _;
     let _lock = ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2577,37 +2576,31 @@ fn claude_code_resumed_prompt_waits_past_results_of_commands_queued_ahead_of_it(
 
     // An empty and a nonempty unrelated result, a nonempty one where only the
     // prompt's result marks it processed, and a control without one.
+    let _home_guard = EnvVarGuard::set("SPARK_HOME", temp.path());
+    let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
+    let _log_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_LOG", log_path.as_os_str());
     for mode in [
         "resumed-stale-empty",
         "resumed-stale-answer",
         "resumed-unstarted",
         "resumed-current",
     ] {
-        for (operation, payload) in [
-            ("agent-turn", serde_json::to_value(&agent_turn).unwrap()),
-            ("codergen", serde_json::to_value(&codergen).unwrap()),
-        ] {
+        let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", mode);
+        for operation in ["agent-turn", "codergen"] {
             let case = format!("{mode} {operation}");
             let _ = std::fs::remove_file(&log_path);
-            let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_spark-agent-boundary"))
-                .arg(operation)
-                .env("SPARK_HOME", temp.path())
-                .env("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin())
-                .env("SPARK_FAKE_CLAUDE_CODE_MODE", mode)
-                .env("SPARK_FAKE_CLAUDE_CODE_LOG", &log_path)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-                .expect("boundary");
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(payload.to_string().as_bytes())
-                .unwrap();
-            let response: serde_json::Value =
-                serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
-            let output = &response["output"];
+            let response = if operation == "agent-turn" {
+                let output = RustLlmAgentTurnBackend::new(Client::new())
+                    .run_turn(agent_turn.clone())
+                    .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+                serde_json::to_value(output).unwrap()
+            } else {
+                let output = RustLlmCodergenBackend::new(Client::new())
+                    .run(codergen.clone())
+                    .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+                serde_json::to_value(output).unwrap()
+            };
+            let output = &response;
 
             let (answer, final_usage, events) = if operation == "agent-turn" {
                 (

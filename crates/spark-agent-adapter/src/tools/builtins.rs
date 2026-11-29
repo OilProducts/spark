@@ -16,9 +16,6 @@ pub const OPENAI_SHELL_TIMEOUT_MS: u64 = 10_000;
 pub const ANTHROPIC_SHELL_TIMEOUT_MS: u64 = 120_000;
 pub const GEMINI_SHELL_TIMEOUT_MS: u64 = 10_000;
 pub const ANTHROPIC_GREP_HEAD_LIMIT: u64 = 250;
-pub const GEMINI_WEB_SEARCH_RESULTS: u64 = 5;
-pub const GEMINI_WEB_FETCH_BYTES: u64 = 20_000;
-pub const GEMINI_WEB_FETCH_TIMEOUT_MS: u64 = 10_000;
 
 pub fn build_openai_tool_registry() -> ToolRegistry {
     build_openai_tool_registry_with_capabilities(BTreeMap::new())
@@ -77,20 +74,14 @@ pub(crate) fn build_anthropic_tool_registry_with_capabilities(
     )
 }
 
-pub fn build_gemini_tool_registry(enable_web_search: bool, enable_web_fetch: bool) -> ToolRegistry {
-    build_gemini_tool_registry_with_capabilities(
-        enable_web_search,
-        enable_web_fetch,
-        BTreeMap::new(),
-    )
+pub fn build_gemini_tool_registry() -> ToolRegistry {
+    build_gemini_tool_registry_with_capabilities(BTreeMap::new())
 }
 
 pub(crate) fn build_gemini_tool_registry_with_capabilities(
-    enable_web_search: bool,
-    enable_web_fetch: bool,
     capabilities: BTreeMap<String, bool>,
 ) -> ToolRegistry {
-    let mut tools = vec![
+    let tools = vec![
         registered_read_file_tool(
             read_file_tool(
                 "file_path",
@@ -106,14 +97,7 @@ pub(crate) fn build_gemini_tool_registry_with_capabilities(
         registered_glob_tool(glob_tool()),
         registered_list_dir_tool(list_dir_tool()),
     ];
-    if enable_web_search {
-        tools.push(RegisteredTool::from(web_search_tool()));
-    }
-    if enable_web_fetch {
-        tools.push(RegisteredTool::from(web_fetch_tool()));
-    }
-    tools.extend(registered_subagent_tools());
-    registry_from_tools(tools)
+    registry_from_tools(tools.into_iter().chain(registered_subagent_tools()))
 }
 
 pub fn build_openai_compatible_tool_registry() -> ToolRegistry {
@@ -973,48 +957,6 @@ fn list_dir_tool() -> Tool {
             "depth": {"type": "integer", "minimum": 0, "default": 0}
         }),
         &["path"],
-    )
-}
-
-fn web_search_tool() -> Tool {
-    object_tool(
-        "web_search",
-        "Search the web for up-to-date information.",
-        json!({
-            "query": {"type": "string", "minLength": 1},
-            "max_results": {
-                "type": "integer",
-                "minimum": 1,
-                "default": GEMINI_WEB_SEARCH_RESULTS
-            },
-            "timeout_ms": {
-                "type": "integer",
-                "minimum": 1,
-                "default": GEMINI_WEB_FETCH_TIMEOUT_MS
-            }
-        }),
-        &["query"],
-    )
-}
-
-fn web_fetch_tool() -> Tool {
-    object_tool(
-        "web_fetch",
-        "Fetch and extract content from a URL.",
-        json!({
-            "url": {"type": "string", "minLength": 1},
-            "max_bytes": {
-                "type": "integer",
-                "minimum": 1,
-                "default": GEMINI_WEB_FETCH_BYTES
-            },
-            "timeout_ms": {
-                "type": "integer",
-                "minimum": 1,
-                "default": GEMINI_WEB_FETCH_TIMEOUT_MS
-            }
-        }),
-        &["url"],
     )
 }
 

@@ -1643,7 +1643,7 @@ pub(crate) fn claude_command(native: Option<&NativeAgentSettings>) -> (PathBuf, 
     // Its own process group, so a forced stop also ends the agent's tools.
     crate::local_environment::configure_process_group(&mut command);
     // The agent's shell runs the spark CLI against this Spark, as Codex sessions do.
-    command.envs(crate::codex_app_server::spark_agent_environment(
+    command.envs(crate::process_env::spark_agent_environment(
         env::var("PATH").ok().as_deref(),
     ));
     command.env("CLAUDE_CONFIG_DIR", claude_config_dir(native));
@@ -1662,9 +1662,9 @@ pub(crate) fn claude_config_dir(native: Option<&NativeAgentSettings>) -> PathBuf
             .and_then(|value| non_empty(&value).map(str::to_string)),
     };
     configured.map(PathBuf::from).unwrap_or_else(|| {
-        let mut env_map = crate::codex_app_server::process_environment();
-        env_map.extend(crate::codex_app_server::spark_agent_environment(None));
-        let dir = crate::codex_app_server::spark_runtime_dir(&env_map, "claude");
+        let mut env_map = crate::process_env::process_environment();
+        env_map.extend(crate::process_env::spark_agent_environment(None));
+        let dir = crate::process_env::spark_runtime_dir(&env_map, "claude");
         let _ = std::fs::create_dir_all(&dir);
         // Seed settings once: no AI attribution trailers on commits or PRs.
         // create_new leaves an existing file, and the user's edits, alone.
