@@ -2778,19 +2778,14 @@ fn validate_flow_dir(
     text: bool,
     env: &impl Environment,
 ) -> CommandOutput {
+    // The absolute path, so `--dir .` finds its project too, with `.` and
+    // `..` folded away so `flows/../../../loose` is not inside the
+    // definitions it climbed out of. Lexically, so symlinks stay as given:
+    // an aliased flow keeps its name for subflows. Every use below reads
+    // this one path, so `link/..` cannot load one flow and name another.
     let flow_path = expand_user_path(dir, env);
-    if !flow_path.is_dir() {
-        return json_error(
-            format!("Flow directory not found: {dir}"),
-            EXIT_GENERAL_FAILURE,
-        );
-    }
-    // Ancestors of the absolute path, so `--dir .` finds its project too,
-    // with `.` and `..` folded away so `flows/../../../loose` is not inside
-    // the definitions it climbed out of. Lexically, so symlinks stay as
-    // given: an aliased flow keeps its name for subflows.
-    let located = std::path::absolute(&flow_path)
-        .unwrap_or(flow_path.clone())
+    let flow_path = std::path::absolute(&flow_path)
+        .unwrap_or(flow_path)
         .components()
         .fold(PathBuf::new(), |mut path, component| {
             match component {
@@ -2802,10 +2797,16 @@ fn validate_flow_dir(
             }
             path
         });
+    if !flow_path.is_dir() {
+        return json_error(
+            format!("Flow directory not found: {dir}"),
+            EXIT_GENERAL_FAILURE,
+        );
+    }
     let project = project
         .map(|project| expand_user_path(project, env))
         .or_else(|| {
-            located.ancestors().find_map(|dir| {
+            flow_path.ancestors().find_map(|dir| {
                 let spark = dir.parent()?;
                 (dir.file_name()? == "definitions" && spark.file_name()? == ".spark")
                     .then(|| spark.parent())
@@ -2826,9 +2827,9 @@ fn validate_flow_dir(
             .map_err(flow_source_validation_error)
     });
     // Subflows validate against their effective children, as at launch.
-    let flow_name = located.ancestors().find_map(|dir| {
+    let flow_name = flow_path.ancestors().find_map(|dir| {
         (dir.file_name()? == "flows")
-            .then(|| located.strip_prefix(dir).ok())
+            .then(|| flow_path.strip_prefix(dir).ok())
             .flatten()
             .map(|name| name.to_string_lossy().replace('\\', "/"))
     });
