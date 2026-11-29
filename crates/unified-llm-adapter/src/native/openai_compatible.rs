@@ -1,22 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::client::ProviderAdapter;
 use crate::env::ProviderConfig;
-use crate::errors::{
-    error_from_status_code, extract_error_details_from_raw, retry_after_from_headers, AdapterError,
-    AdapterErrorKind,
-};
+use crate::errors::{AdapterError, AdapterErrorKind};
 use crate::events::{
     merge_stream_usage, StreamAccumulator, StreamEvent, StreamEventType, StreamEvents,
 };
 use crate::native::{
-    NativeCompleteRequest, NativeCompleteResponse, NativeCompleteTransport, NativeStreamBody,
-    NativeStreamChunkResponse, NativeStreamResponse,
+    NativeCompleteRequest, NativeCompleteTransport, NativeStreamBody, NativeStreamChunkResponse,
 };
 use crate::provider_utils::{ProviderStreamRecord, SseParser};
 use crate::request::{
@@ -27,8 +22,17 @@ use crate::timeouts::AdapterTimeout;
 use crate::tools::{Tool, ToolChoice, ToolChoiceKind};
 use crate::usage::Usage;
 
+use super::common::{
+    append_array_field, append_path_segment, apply_bearer_auth, configuration_error, deep_merge,
+    encode_base64, invalid_request_error, invalid_response_error, invalid_tool_call_error,
+    json_compact, native_stream_chunk_error_response, non_empty, non_empty_str, normalize_provider,
+    normalize_rate_limit_headers, provider_options_object, provider_payload_error,
+    provider_status_error, remove_header_case_insensitive, role_wire_value, select_json_fields,
+    string_field, token_at, trim_url_path_suffix, value_string,
+};
+
 const DEFAULT_COMPATIBLE_BASE_URL: &str = "https://api.openai.com";
-const OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
+pub(crate) const OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
 const CHAT_COMPLETIONS_BODY_OPTION_KEYS: &[&str] = &[
     "frequency_penalty",
     "logit_bias",
@@ -165,23 +169,6 @@ impl OpenAICompatibleAdapter {
         })
     }
 
-    pub fn without_transport(
-        provider: impl AsRef<str>,
-        config: impl Into<OpenAICompatibleRequestConfig>,
-    ) -> Result<Self, AdapterError> {
-        let provider = normalize_provider(provider.as_ref());
-        validate_compatible_provider(&provider)?;
-        let config = config.into();
-        validate_config(&provider, &config)?;
-        Ok(Self {
-            transport: Arc::new(MissingCompatibleTransport {
-                provider: provider.clone(),
-            }),
-            provider,
-            config,
-        })
-    }
-
     pub fn openai_compatible(
         config: impl Into<OpenAICompatibleRequestConfig>,
         transport: Arc<dyn NativeCompleteTransport>,
@@ -261,23 +248,6 @@ impl OpenRouterAdapter {
             inner: OpenAICompatibleAdapter::new("openrouter", config, transport)?,
         })
     }
-
-    pub fn without_transport(
-        config: impl Into<OpenAICompatibleRequestConfig>,
-    ) -> Result<Self, AdapterError> {
-        let mut config = config.into();
-        let explicitly_allows_missing_key =
-            !config.require_api_key && non_empty(config.base_url.as_deref()).is_some();
-        if config.base_url.is_none() {
-            config.base_url = Some(OPENROUTER_BASE_URL.to_string());
-        }
-        if !explicitly_allows_missing_key {
-            config.require_api_key = true;
-        }
-        Ok(Self {
-            inner: OpenAICompatibleAdapter::without_transport("openrouter", config)?,
-        })
-    }
 }
 
 impl ProviderAdapter for OpenRouterAdapter {
@@ -320,14 +290,6 @@ impl LiteLLMAdapter {
             inner: OpenAICompatibleAdapter::new("litellm", config, transport)?,
         })
     }
-
-    pub fn without_transport(
-        config: impl Into<OpenAICompatibleRequestConfig>,
-    ) -> Result<Self, AdapterError> {
-        Ok(Self {
-            inner: OpenAICompatibleAdapter::without_transport("litellm", config)?,
-        })
-    }
 }
 
 impl ProviderAdapter for LiteLLMAdapter {
@@ -353,27 +315,6 @@ impl ProviderAdapter for LiteLLMAdapter {
 
     fn supports_tool_choice(&self, mode: &str) -> bool {
         self.inner.supports_tool_choice(mode)
-    }
-}
-
-#[derive(Debug, Clone)]
-struct MissingCompatibleTransport {
-    provider: String,
-}
-
-impl NativeCompleteTransport for MissingCompatibleTransport {
-    fn complete(
-        &self,
-        _request: NativeCompleteRequest,
-    ) -> Result<NativeCompleteResponse, AdapterError> {
-        Err(AdapterError::provider(
-            AdapterErrorKind::Configuration,
-            format!(
-                "Provider '{}' has a Rust Chat Completions compatibility adapter, but no HTTP transport is configured",
-                self.provider
-            ),
-            Some(self.provider.clone()),
-        ))
     }
 }
 
@@ -1812,10 +1753,7 @@ fn image_url(provider: &str, image: &ImageData) -> Result<String, AdapterError> 
                 .unwrap_or("image/png")
                 .trim()
                 .to_string();
-            Ok(format!(
-                "data:{media_type};base64,{}",
-                base64::engine::general_purpose::STANDARD.encode(data)
-            ))
+            Ok(format!("data:{media_type};base64,{}", encode_base64(data)))
         }
         _ => Err(invalid_request_error(
             provider,
@@ -1880,7 +1818,7 @@ fn chat_completions_url(base_url: Option<&str>) -> String {
     )
 }
 
-fn normalize_compatible_base_url(base_url: Option<&str>) -> String {
+pub(crate) fn normalize_compatible_base_url(base_url: Option<&str>) -> String {
     let base = non_empty(base_url).unwrap_or(DEFAULT_COMPATIBLE_BASE_URL);
     let normalized = trim_url_path_suffix(base, &["/chat/completions", "/responses"]);
     if normalized.ends_with("/v1") {
@@ -1888,244 +1826,6 @@ fn normalize_compatible_base_url(base_url: Option<&str>) -> String {
     } else {
         append_path_segment(&normalized, "v1", &[])
     }
-}
-
-fn trim_url_path_suffix(value: &str, suffixes: &[&str]) -> String {
-    let (mut base, suffix) = split_url_suffix(value.trim());
-    base = base.trim_end_matches('/').to_string();
-    for suffix_to_strip in suffixes {
-        if base.ends_with(suffix_to_strip) {
-            base.truncate(base.len() - suffix_to_strip.len());
-            base = base.trim_end_matches('/').to_string();
-            break;
-        }
-    }
-    format!("{base}{suffix}")
-}
-
-fn append_path_segment(value: &str, segment: &str, terminal_suffixes: &[&str]) -> String {
-    let (base, suffix) = split_url_suffix(value);
-    let base = base.trim_end_matches('/');
-    if terminal_suffixes
-        .iter()
-        .any(|terminal_suffix| base.ends_with(terminal_suffix))
-    {
-        return format!("{base}{suffix}");
-    }
-    format!("{base}/{segment}{suffix}")
-}
-
-fn split_url_suffix(value: &str) -> (String, String) {
-    let query = value.find('?');
-    let fragment = value.find('#');
-    let split_at = match (query, fragment) {
-        (Some(query), Some(fragment)) => query.min(fragment),
-        (Some(query), None) => query,
-        (None, Some(fragment)) => fragment,
-        (None, None) => return (value.to_string(), String::new()),
-    };
-    (value[..split_at].to_string(), value[split_at..].to_string())
-}
-
-fn normalize_rate_limit_headers(headers: &BTreeMap<String, String>) -> Option<RateLimitInfo> {
-    let rate_limit = RateLimitInfo {
-        requests_remaining: header_u64(headers, &["x-ratelimit-remaining-requests"]),
-        requests_limit: header_u64(headers, &["x-ratelimit-limit-requests"]),
-        tokens_remaining: header_u64(headers, &["x-ratelimit-remaining-tokens"]),
-        tokens_limit: header_u64(headers, &["x-ratelimit-limit-tokens"]),
-        reset_at: header_string(
-            headers,
-            &[
-                "x-ratelimit-reset",
-                "x-ratelimit-reset-requests",
-                "x-ratelimit-reset-tokens",
-                "ratelimit-reset",
-            ],
-        ),
-    };
-    if rate_limit.requests_remaining.is_none()
-        && rate_limit.requests_limit.is_none()
-        && rate_limit.tokens_remaining.is_none()
-        && rate_limit.tokens_limit.is_none()
-        && rate_limit.reset_at.is_none()
-    {
-        None
-    } else {
-        Some(rate_limit)
-    }
-}
-
-fn header_u64(headers: &BTreeMap<String, String>, names: &[&str]) -> Option<u64> {
-    let text = header_value(headers, names)?;
-    text.parse::<u64>().ok().or_else(|| {
-        text.parse::<f64>().ok().and_then(|value| {
-            if value.is_finite() && value >= 0.0 && value.fract() == 0.0 {
-                Some(value as u64)
-            } else {
-                None
-            }
-        })
-    })
-}
-
-fn header_string(headers: &BTreeMap<String, String>, names: &[&str]) -> Option<String> {
-    header_value(headers, names).map(str::to_string)
-}
-
-fn header_value<'a>(headers: &'a BTreeMap<String, String>, names: &[&str]) -> Option<&'a str> {
-    for name in names {
-        for (key, value) in headers {
-            if key.eq_ignore_ascii_case(name) {
-                return non_empty(Some(value));
-            }
-        }
-    }
-    None
-}
-
-fn token_at(value: &Value, path: &[&str]) -> Option<u64> {
-    let mut current = value;
-    for key in path {
-        current = current.get(*key)?;
-    }
-    match current {
-        Value::Number(number) => number
-            .as_u64()
-            .or_else(|| number.as_i64().and_then(|value| u64::try_from(value).ok())),
-        Value::String(text) => text.parse::<u64>().ok(),
-        _ => None,
-    }
-}
-
-fn provider_options_object<'a>(
-    request: &'a Request,
-    provider: &str,
-) -> Result<Option<&'a Map<String, Value>>, AdapterError> {
-    let Some(value) = request.provider_options.get(provider) else {
-        return Ok(None);
-    };
-    value.as_object().map(Some).ok_or_else(|| {
-        invalid_request_error(
-            provider,
-            format!("provider_options.{provider} must be a JSON object"),
-        )
-    })
-}
-
-fn select_json_fields(options: &Map<String, Value>, allowed_keys: &[&str]) -> Map<String, Value> {
-    let mut selected = Map::new();
-    for key in allowed_keys {
-        if let Some(value) = options.get(*key) {
-            selected.insert((*key).to_string(), value.clone());
-        }
-    }
-    selected
-}
-
-fn append_array_field(body: &mut Value, key: &str, items: Vec<Value>) {
-    if items.is_empty() {
-        return;
-    }
-    let Some(object) = body.as_object_mut() else {
-        return;
-    };
-    match object.get_mut(key) {
-        Some(Value::Array(existing)) => existing.extend(items),
-        Some(_) | None => {
-            object.insert(key.to_string(), Value::Array(items));
-        }
-    }
-}
-
-fn deep_merge(base: Value, overlay: Value) -> Value {
-    match (base, overlay) {
-        (Value::Object(mut base), Value::Object(overlay)) => {
-            for (key, value) in overlay {
-                let merged = if let Some(existing) = base.remove(&key) {
-                    deep_merge(existing, value)
-                } else {
-                    value
-                };
-                base.insert(key, merged);
-            }
-            Value::Object(base)
-        }
-        (_, overlay) => overlay,
-    }
-}
-
-fn apply_bearer_auth(headers: &mut BTreeMap<String, String>, api_key: Option<&str>) {
-    remove_header_case_insensitive(headers, "authorization");
-    if let Some(api_key) = non_empty(api_key) {
-        headers.insert("Authorization".to_string(), format!("Bearer {api_key}"));
-    }
-}
-
-fn remove_header_case_insensitive(headers: &mut BTreeMap<String, String>, header: &str) {
-    let matching_keys = headers
-        .keys()
-        .filter(|key| key.eq_ignore_ascii_case(header))
-        .cloned()
-        .collect::<Vec<_>>();
-    for key in matching_keys {
-        headers.remove(&key);
-    }
-}
-
-fn provider_status_error(provider: &str, response: NativeCompleteResponse) -> AdapterError {
-    let (message, error_code) = provider_error_details(&response.body);
-    error_from_status_code(
-        Some(response.status),
-        message,
-        Some(provider),
-        error_code.as_deref(),
-        retry_after_from_headers(&response.headers),
-        Some(response.body),
-    )
-}
-
-fn native_stream_error_response(response: NativeStreamResponse) -> NativeCompleteResponse {
-    let body = response
-        .body
-        .into_iter()
-        .find_map(Result::ok)
-        .unwrap_or_else(|| json!({}));
-    NativeCompleteResponse {
-        status: response.status,
-        headers: response.headers,
-        body,
-    }
-}
-
-fn native_stream_chunk_error_response(
-    response: NativeStreamChunkResponse,
-) -> NativeCompleteResponse {
-    native_stream_error_response(response.into_buffered())
-}
-
-fn provider_error_details(body: &Value) -> (String, Option<String>) {
-    let (message, error_code) = extract_error_details_from_raw(body);
-    (message.unwrap_or_else(|| json_compact(body)), error_code)
-}
-
-fn provider_payload_error(provider: &str, payload: &Value) -> AdapterError {
-    let error = payload.get("error").unwrap_or(payload);
-    let message = error
-        .get("message")
-        .and_then(Value::as_str)
-        .or_else(|| payload.get("message").and_then(Value::as_str))
-        .unwrap_or("provider stream error");
-    let mut error = AdapterError::provider(
-        AdapterErrorKind::Stream,
-        message.to_string(),
-        Some(provider.to_string()),
-    );
-    error.raw = Some(payload.clone());
-    error
-}
-
-fn value_string(value: &Value, key: &str) -> Option<String> {
-    value.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
 fn value_identifier_map(object: &Map<String, Value>, key: &str) -> Option<String> {
@@ -2136,68 +1836,6 @@ fn value_identifier_map(object: &Map<String, Value>, key: &str) -> Option<String
             .or_else(|| value.as_u64().map(|value| value.to_string()))
             .or_else(|| value.as_i64().map(|value| value.to_string()))
     })
-}
-
-fn string_field(object: &Map<String, Value>, key: &str) -> Option<String> {
-    object.get(key).and_then(Value::as_str).map(str::to_string)
-}
-
-fn role_wire_value(role: MessageRole) -> &'static str {
-    match role {
-        MessageRole::System => "system",
-        MessageRole::User => "user",
-        MessageRole::Assistant => "assistant",
-        MessageRole::Tool => "tool",
-        MessageRole::Developer => "developer",
-    }
-}
-
-fn json_compact(value: &Value) -> String {
-    serde_json::to_string(value).unwrap_or_else(|_| "null".to_string())
-}
-
-fn invalid_request_error(provider: &str, message: impl Into<String>) -> AdapterError {
-    AdapterError::provider(
-        AdapterErrorKind::InvalidRequest,
-        message,
-        Some(provider.to_string()),
-    )
-}
-
-fn invalid_response_error(provider: &str, message: impl Into<String>) -> AdapterError {
-    AdapterError::provider(
-        AdapterErrorKind::Provider,
-        message,
-        Some(provider.to_string()),
-    )
-}
-
-fn invalid_tool_call_error(provider: &str, message: impl Into<String>) -> AdapterError {
-    AdapterError::provider(
-        AdapterErrorKind::InvalidToolCall,
-        message,
-        Some(provider.to_string()),
-    )
-}
-
-fn configuration_error(provider: &str, message: impl Into<String>) -> AdapterError {
-    AdapterError::provider(
-        AdapterErrorKind::Configuration,
-        message,
-        Some(provider.to_string()),
-    )
-}
-
-fn non_empty(value: Option<&str>) -> Option<&str> {
-    value.map(str::trim).filter(|value| !value.is_empty())
-}
-
-fn non_empty_str(value: &str) -> Option<&str> {
-    non_empty(Some(value))
-}
-
-fn normalize_provider(provider: &str) -> String {
-    provider.trim().to_ascii_lowercase()
 }
 
 fn validate_compatible_provider(provider: &str) -> Result<(), AdapterError> {

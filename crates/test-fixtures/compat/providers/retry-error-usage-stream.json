@@ -54,11 +54,6 @@
         "reasoning_tokens": null,
         "total_tokens": 15
       }
-    },
-    "usage_cost": {
-      "input_cost": 1.75e-05,
-      "output_cost": 7e-05,
-      "total_cost": 8.749999999999999e-05
     }
   },
   "provenance": {

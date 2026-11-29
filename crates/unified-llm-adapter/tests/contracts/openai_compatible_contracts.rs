@@ -622,11 +622,13 @@ fn compatible_stream_surfaces_provider_error_payloads_as_error_events() {
 
 #[test]
 fn openrouter_and_litellm_wrappers_enforce_configuration_and_headers() {
-    let missing_openrouter_key =
-        match OpenRouterAdapter::without_transport(OpenAICompatibleRequestConfig::default()) {
-            Ok(_) => panic!("OpenRouter without an API key should fail by default"),
-            Err(error) => error,
-        };
+    let missing_openrouter_key = match OpenRouterAdapter::new(
+        OpenAICompatibleRequestConfig::default(),
+        Arc::new(RecordingTransport::new([])),
+    ) {
+        Ok(_) => panic!("OpenRouter without an API key should fail by default"),
+        Err(error) => error,
+    };
     assert_eq!(missing_openrouter_key.kind, AdapterErrorKind::Configuration);
     assert_eq!(
         missing_openrouter_key.provider.as_deref(),
@@ -636,11 +638,13 @@ fn openrouter_and_litellm_wrappers_enforce_configuration_and_headers() {
         .message
         .contains("OPENROUTER_API_KEY"));
 
-    let missing_litellm_base =
-        match LiteLLMAdapter::without_transport(OpenAICompatibleRequestConfig::default()) {
-            Ok(_) => panic!("LiteLLM without a base URL should fail"),
-            Err(error) => error,
-        };
+    let missing_litellm_base = match LiteLLMAdapter::new(
+        OpenAICompatibleRequestConfig::default(),
+        Arc::new(RecordingTransport::new([])),
+    ) {
+        Ok(_) => panic!("LiteLLM without a base URL should fail"),
+        Err(error) => error,
+    };
     assert_eq!(missing_litellm_base.kind, AdapterErrorKind::Configuration);
     assert_eq!(missing_litellm_base.provider.as_deref(), Some("litellm"));
     assert!(missing_litellm_base.message.contains("LITELLM_BASE_URL"));

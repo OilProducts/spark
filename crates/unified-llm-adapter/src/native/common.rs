@@ -130,7 +130,7 @@ pub(super) fn merge_stream_tool_arguments(
     }
 }
 
-pub(super) fn provider_payload_error(provider: &'static str, payload: &Value) -> AdapterError {
+pub(super) fn provider_payload_error(provider: &str, payload: &Value) -> AdapterError {
     let error = payload.get("error").unwrap_or(payload);
     let message = error
         .get("message")
@@ -620,7 +620,7 @@ pub(super) fn text_only_message(
 
 pub(super) fn provider_options_object<'a>(
     request: &'a Request,
-    provider: &'static str,
+    provider: &str,
 ) -> Result<Option<&'a Map<String, Value>>, AdapterError> {
     let Some(value) = request.provider_options.get(provider) else {
         return Ok(None);
@@ -940,10 +940,7 @@ pub(super) fn provider_error_details(body: &Value) -> (String, Option<String>) {
     (message.unwrap_or_else(|| json_compact(body)), error_code)
 }
 
-pub(super) fn invalid_request_error(
-    provider: &'static str,
-    message: impl Into<String>,
-) -> AdapterError {
+pub(super) fn invalid_request_error(provider: &str, message: impl Into<String>) -> AdapterError {
     AdapterError::provider(
         AdapterErrorKind::InvalidRequest,
         message,
@@ -951,10 +948,7 @@ pub(super) fn invalid_request_error(
     )
 }
 
-pub(super) fn invalid_response_error(
-    provider: &'static str,
-    message: impl Into<String>,
-) -> AdapterError {
+pub(super) fn invalid_response_error(provider: &str, message: impl Into<String>) -> AdapterError {
     AdapterError::provider(
         AdapterErrorKind::Provider,
         message,
@@ -962,10 +956,7 @@ pub(super) fn invalid_response_error(
     )
 }
 
-pub(super) fn invalid_tool_call_error(
-    provider: &'static str,
-    message: impl Into<String>,
-) -> AdapterError {
+pub(super) fn invalid_tool_call_error(provider: &str, message: impl Into<String>) -> AdapterError {
     AdapterError::provider(
         AdapterErrorKind::InvalidToolCall,
         message,
