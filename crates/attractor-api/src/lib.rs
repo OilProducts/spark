@@ -2242,6 +2242,13 @@ impl AttractorApiService {
             Err(detail) => return RuntimeRouteResponse::json(400, json!({"detail": detail})),
         };
         let store = RunStore::for_settings(&self.settings);
+        let Some(after_sequence) = after_sequence else {
+            return match store.read_run_meta(pipeline_id) {
+                Ok(Some(_)) => RuntimeRouteResponse::event_stream(200, ""),
+                Ok(None) => RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"})),
+                Err(error) => RuntimeRouteResponse::json(500, json!({"detail": error.to_string()})),
+            };
+        };
         let bundle = match store.read_run_bundle(pipeline_id) {
             Ok(Some(bundle)) => bundle,
             Ok(None) => {
@@ -2250,9 +2257,6 @@ impl AttractorApiService {
             Err(error) => {
                 return RuntimeRouteResponse::json(500, json!({"detail": error.to_string()}))
             }
-        };
-        let Some(after_sequence) = after_sequence else {
-            return RuntimeRouteResponse::event_stream(200, "");
         };
         let mut entries = bundle
             .journal

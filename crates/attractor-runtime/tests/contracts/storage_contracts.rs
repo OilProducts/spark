@@ -594,6 +594,7 @@ fn artifact_listing_is_relative_viewable_and_excludes_internal_state() {
         ("1-0", Some("codex_turn_input")),
         ("2-0", Some("assembled_messages")),
         ("3-0", None),
+        ("5-0", Some("claude_code_turn_input")),
     ] {
         let root = paths.logs_dir().join("work/executions").join(execution);
         std::fs::create_dir_all(&root).expect("execution dir");
@@ -609,6 +610,16 @@ fn artifact_listing_is_relative_viewable_and_excludes_internal_state() {
                 .expect("capture event");
         }
     }
+    // 6-0 ends mid-UTF-8 character from an interrupted append: listing still succeeds with no label.
+    let truncated = paths.logs_dir().join("work/executions/6-0");
+    std::fs::create_dir_all(&truncated).expect("truncated execution dir");
+    std::fs::write(truncated.join("initial-context.txt"), "captured request")
+        .expect("initial context");
+    std::fs::write(
+        truncated.join("events.jsonl"),
+        b"{\"event_type\":\"note\"}\n{\"payload\":\"partial \xE2\x82",
+    )
+    .expect("truncated activity");
     std::fs::write(paths.logs_dir().join("work/notes.yaml"), "a: 1\n").expect("yaml artifact");
     // 4-0's activity links outside the run root: never read, so it labels nothing.
     let outside = tempfile::tempdir().expect("outside dir");
@@ -641,6 +652,8 @@ fn artifact_listing_is_relative_viewable_and_excludes_internal_state() {
         ("2-0", Some("assembled_messages")),
         ("3-0", None),
         ("4-0", None),
+        ("5-0", Some("claude_code_turn_input")),
+        ("6-0", None),
     ] {
         let path = format!("logs/work/executions/{execution}/initial-context.txt");
         let artifact = artifacts
