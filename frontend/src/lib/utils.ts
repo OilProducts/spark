@@ -9,3 +9,8 @@ export function cn(...inputs: ClassValue[]) {
 export function randomHexId() {
     return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
+
+/** `value` as a plain object's fields; `null` for anything else, arrays included. */
+export function asUnknownRecord(value: unknown): Record<string, unknown> | null {
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+}

@@ -1,4 +1,5 @@
 import type { Edge, Node } from '@xyflow/react'
+import { asUnknownRecord } from '@/lib/utils'
 
 import type { FlowDefinitionMetadata } from '@/store'
 import { EDGE_RENDER_ROUTE_KEY } from './flowLayoutConstants.js'
@@ -151,6 +152,7 @@ const DEPRECATED_DOT_METADATA_KEYS = new Set([
     'ui_default_llm_provider',
     'ui_default_llm_profile',
     'ui_default_reasoning_effort',
+    'ui_default_session_config',
     'model_stylesheet',
     'stack.child_yamlfile',
     'stack.child_workdir',
@@ -188,18 +190,11 @@ function isCanonicalAttrValue(value: unknown): value is CanonicalAttrValue {
     return false
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-    if (!value || typeof value !== 'object') {
-        return null
-    }
-    return value as Record<string, unknown>
-}
-
 function cloneCanonicalAttrMap(
     attrs: unknown,
     excludedKeys?: Set<string>,
 ): CanonicalAttrMap {
-    const record = asRecord(attrs)
+    const record = asUnknownRecord(attrs)
     if (!record) {
         return {}
     }
@@ -240,11 +235,11 @@ function canonicalizeFlowMetadata(attrs: CanonicalAttrMap): CanonicalAttrMap {
 }
 
 function typedFlowNode(flow: CanonicalFlowDefinition | null, nodeId: string): Record<string, unknown> | null {
-    return asRecord(asRecord(flow?.nodes)?.[nodeId])
+    return asUnknownRecord(asUnknownRecord(flow?.nodes)?.[nodeId])
 }
 
 function typedNodeConfig(node: Record<string, unknown> | null): Record<string, unknown> | null {
-    return asRecord(node?.config)
+    return asUnknownRecord(node?.config)
 }
 
 // Canvas edges are a view of each node's `routes` map plus each fork's
@@ -254,11 +249,11 @@ function typedNodeConfig(node: Record<string, unknown> | null): Record<string, u
 function flowEdgesFromDefinition(flow: CanonicalFlowDefinition, previewEdges: Array<Record<string, unknown>>): CanonicalFlowEdge[] {
     const authored = new Map(previewEdges.map((edge, index) => [`${edge.from ?? edge.source}\n${edge.decision}`, index]))
     const rank = (source: string, decision: string) => authored.get(`${source}\n${decision}`) ?? previewEdges.length
-    return Object.entries(asRecord(flow.nodes) ?? {}).flatMap(([source, nodeValue]) => {
-        const node = asRecord(nodeValue)
-        const routes = Object.entries(asRecord(node?.routes) ?? {}).sort(([left], [right]) => rank(source, left) - rank(source, right))
+    return Object.entries(asUnknownRecord(flow.nodes) ?? {}).flatMap(([source, nodeValue]) => {
+        const node = asUnknownRecord(nodeValue)
+        const routes = Object.entries(asUnknownRecord(node?.routes) ?? {}).sort(([left], [right]) => rank(source, left) - rank(source, right))
         const routeEdges: CanonicalFlowEdge[] = routes.flatMap(([decision, routeValue]) => {
-            const route = asRecord(routeValue)
+            const route = asUnknownRecord(routeValue)
             if (typeof route?.to !== 'string') return []
             return [{
                 source,
@@ -272,7 +267,7 @@ function flowEdgesFromDefinition(flow: CanonicalFlowDefinition, previewEdges: Ar
                 },
             }]
         })
-        const config = asRecord(node?.config)
+        const config = asUnknownRecord(node?.config)
         if (node?.kind !== 'parallel' || !config) return routeEdges
         const branches = Array.isArray(config.branches)
             ? config.branches.filter((branch): branch is string => typeof branch === 'string')
@@ -309,7 +304,7 @@ function enrichNodeAttrsFromTypedPayload(
         PREVIEW_NODE_EXCLUDED_ATTR_KEYS,
     )
     const kind = nodeKindFromPayload(nodePayload, fallbackNode) || 'agent_task'
-    const config = asRecord(attrs.config) ?? typedNodeConfig(fallbackNode)
+    const config = asUnknownRecord(attrs.config) ?? typedNodeConfig(fallbackNode)
 
     attrs.kind = kind
 
@@ -327,10 +322,10 @@ function enrichNodeAttrsFromTypedPayload(
             if (typeof config.flow_ref === 'string') {
                 attrs.flow_ref = config.flow_ref
             }
-            if (asRecord(config.input_map)) {
+            if (asUnknownRecord(config.input_map)) {
                 attrs.input_map = cloneCanonicalAttrMap(config.input_map)
             }
-            if (asRecord(config.output_map)) {
+            if (asUnknownRecord(config.output_map)) {
                 attrs.output_map = cloneCanonicalAttrMap(config.output_map)
             }
         }
@@ -339,16 +334,16 @@ function enrichNodeAttrsFromTypedPayload(
         }
     }
 
-    const execution = asRecord(attrs.execution)
+    const execution = asUnknownRecord(attrs.execution)
     if (execution) {
         ;(['llm_model', 'llm_provider', 'llm_profile', 'reasoning_effort', 'thinking', 'thinking_budget_tokens', 'reasoning_mode', 'reasoning_summary'] as const).forEach((key) => {
             if (typeof execution[key] === 'string' || typeof execution[key] === 'number') {
                 attrs[key] = execution[key]
             }
         })
-        if (asRecord(execution.session_config)) attrs.session_config = sessionConfigText(execution.session_config as Record<string, string>)
+        if (asUnknownRecord(execution.session_config)) attrs.session_config = sessionConfigText(execution.session_config as Record<string, string>)
     }
-    const retry = asRecord(attrs.retry)
+    const retry = asUnknownRecord(attrs.retry)
     if (retry) {
         if (typeof retry.max_retries === 'number' || typeof retry.max_retries === 'string') {
             attrs.max_retries = retry.max_retries
@@ -357,7 +352,7 @@ function enrichNodeAttrsFromTypedPayload(
             attrs.retry_policy = retry.policy
         }
     }
-    const runtime = asRecord(attrs.runtime)
+    const runtime = asUnknownRecord(attrs.runtime)
     if (runtime) {
         ;(['session', 'class', 'timeout'] as const).forEach((key) => {
             if (typeof runtime[key] === 'string') {
@@ -365,7 +360,7 @@ function enrichNodeAttrsFromTypedPayload(
             }
         })
     }
-    const contracts = asRecord(attrs.contracts)
+    const contracts = asUnknownRecord(attrs.contracts)
     if (contracts) {
         if (Array.isArray(contracts.reads_context)) {
             attrs['spark.reads_context'] = JSON.stringify(contracts.reads_context)
@@ -374,7 +369,7 @@ function enrichNodeAttrsFromTypedPayload(
             attrs['spark.writes_context'] = JSON.stringify(contracts.writes_context)
         }
     }
-    const manager = asRecord(attrs.manager)
+    const manager = asUnknownRecord(attrs.manager)
     if (manager) {
         const managerKeys = {
             poll_interval: 'manager.poll_interval',
@@ -398,13 +393,13 @@ function enrichNodeAttrsFromTypedPayload(
 }
 
 function flowMetadataFromFlow(flow: CanonicalFlowDefinition | null, graphMetadata: unknown): CanonicalAttrMap {
-    const metadata = cloneCanonicalAttrMap(asRecord(flow?.metadata) ?? graphMetadata)
-    const defaults = asRecord(flow?.defaults)
+    const metadata = cloneCanonicalAttrMap(asUnknownRecord(flow?.metadata) ?? graphMetadata)
+    const defaults = asUnknownRecord(flow?.defaults)
     if (typeof flow?.schema_version === 'string') metadata.schema_version = flow.schema_version
     if (typeof flow?.id === 'string') metadata.id = flow.id
     if (typeof flow?.title === 'string') metadata.title = flow.title
     if (typeof flow?.description === 'string') metadata.description = flow.description
-    const executionLock = asRecord(flow?.execution_lock)
+    const executionLock = asUnknownRecord(flow?.execution_lock)
     if (typeof executionLock?.key === 'string') metadata.execution_lock = executionLock.key
     if (typeof flow?.goal === 'string') metadata.goal = flow.goal
     if (Array.isArray(flow?.inputs)) metadata.inputs = JSON.stringify(flow.inputs)
@@ -418,7 +413,7 @@ function flowMetadataFromFlow(flow: CanonicalFlowDefinition | null, graphMetadat
         if (defaults.thinking_budget_tokens != null) metadata.thinking_budget_tokens = String(defaults.thinking_budget_tokens)
         if (defaults.reasoning_mode != null) metadata.reasoning_mode = String(defaults.reasoning_mode)
         if (defaults.reasoning_summary != null) metadata.reasoning_summary = String(defaults.reasoning_summary)
-        if (asRecord(defaults.session_config)) metadata.session_config = sessionConfigText(defaults.session_config as Record<string, string>)
+        if (asUnknownRecord(defaults.session_config)) metadata.session_config = sessionConfigText(defaults.session_config as Record<string, string>)
 
     }
     DEPRECATED_DOT_METADATA_KEYS.forEach((key) => {
@@ -445,7 +440,7 @@ export function buildCanonicalFlowModelFromPreviewGraph(
         }]
     })
 
-    const edges: CanonicalFlowEdge[] = baseFlow && asRecord(baseFlow.nodes) ? flowEdgesFromDefinition(baseFlow, graph.edges) : graph.edges.flatMap((edgePayload) => {
+    const edges: CanonicalFlowEdge[] = baseFlow && asUnknownRecord(baseFlow.nodes) ? flowEdgesFromDefinition(baseFlow, graph.edges) : graph.edges.flatMap((edgePayload) => {
         const source = typeof edgePayload.from === 'string'
             ? edgePayload.from
             : typeof edgePayload.source === 'string'
@@ -482,7 +477,7 @@ export function buildCanonicalFlowModelFromEditorState(
     const nodes: CanonicalFlowNode[] = input.nodes.map((node) => {
         return {
             id: node.id,
-            attrs: cloneCanonicalAttrMap(asRecord(node.data), EDITOR_NODE_EXCLUDED_ATTR_KEYS),
+            attrs: cloneCanonicalAttrMap(asUnknownRecord(node.data), EDITOR_NODE_EXCLUDED_ATTR_KEYS),
         }
     })
 
@@ -490,7 +485,7 @@ export function buildCanonicalFlowModelFromEditorState(
         return {
             source: edge.source,
             target: edge.target,
-            attrs: cloneCanonicalAttrMap(asRecord(edge.data), EPHEMERAL_EDGE_ATTR_KEYS),
+            attrs: cloneCanonicalAttrMap(asUnknownRecord(edge.data), EPHEMERAL_EDGE_ATTR_KEYS),
         }
     })
 
@@ -561,7 +556,7 @@ function nodeKindFromAttrs(attrs: CanonicalAttrMap, baseNode?: Record<string, un
     if (VALID_NODE_KINDS.has(configKind)) return configKind
     const baseKind = typeof baseNode?.kind === 'string' ? baseNode.kind : ''
     if (VALID_NODE_KINDS.has(baseKind)) return baseKind
-    const baseConfigKind = readStringAttr(cloneCanonicalAttrMap(asRecord(baseNode?.config)), 'kind')
+    const baseConfigKind = readStringAttr(cloneCanonicalAttrMap(asUnknownRecord(baseNode?.config)), 'kind')
     if (VALID_NODE_KINDS.has(baseConfigKind)) return baseConfigKind
     return 'agent_task'
 }
@@ -603,7 +598,7 @@ function nodeConfigFromAttrs(
     baseConfig: Record<string, unknown> | null | undefined,
     fork: { branches: string[]; join: string | undefined },
 ): Record<string, unknown> {
-    const base = { ...(asRecord(attrs.config) ?? baseConfig ?? {}) }
+    const base = { ...(asUnknownRecord(attrs.config) ?? baseConfig ?? {}) }
     if (kind === 'agent_task' || kind === 'human_gate') {
         return compactObject({ ...base, kind, prompt: readStringAttr(attrs, 'prompt') })
     }
@@ -613,11 +608,11 @@ function nodeConfigFromAttrs(
             ...compactObject({
                 ...base,
                 kind,
-                input_map: asRecord(attrs.input_map) ?? asRecord(base.input_map) ?? undefined,
-                output_map: asRecord(attrs.output_map) ?? asRecord(base.output_map) ?? undefined,
+                input_map: asUnknownRecord(attrs.input_map) ?? asUnknownRecord(base.input_map) ?? undefined,
+                output_map: asUnknownRecord(attrs.output_map) ?? asUnknownRecord(base.output_map) ?? undefined,
             }),
             flow_ref: readStringAttr(attrs, 'flow_ref') || String(base.flow_ref ?? 'child'),
-            results: asRecord(base.results) ?? {},
+            results: asUnknownRecord(base.results) ?? {},
         }
     }
     if (kind === 'parallel') {
@@ -636,12 +631,12 @@ function nodeConfigFromAttrs(
             ...base,
             kind,
             on: typeof base.on === 'string' ? base.on : '',
-            cases: asRecord(base.cases) ?? {},
+            cases: asUnknownRecord(base.cases) ?? {},
             otherwise: typeof base.otherwise === 'string' ? base.otherwise : '',
         }
     }
     if (kind === 'exit') {
-        return { ...compactObject({ ...base, kind }), result: asRecord(base.result) ?? { ...DEFAULT_EXIT_RESULT } }
+        return { ...compactObject({ ...base, kind }), result: asUnknownRecord(base.result) ?? { ...DEFAULT_EXIT_RESULT } }
     }
     return compactObject({ ...base, kind })
 }
@@ -654,9 +649,9 @@ function duplicateDecisionKey(decision: string, count: number): string {
 
 /** Decision IDs a flow declares more than once on one node, as "node.decision". */
 export function duplicateDecisionsInFlow(flow: unknown): string[] {
-    const nodes = asRecord(asRecord(flow)?.nodes) ?? {}
+    const nodes = asUnknownRecord(asUnknownRecord(flow)?.nodes) ?? {}
     return Object.entries(nodes).flatMap(([nodeId, node]) => (
-        Object.keys(asRecord(asRecord(node)?.routes) ?? {})
+        Object.keys(asUnknownRecord(asUnknownRecord(node)?.routes) ?? {})
             .filter((key) => key.includes(DUPLICATE_DECISION_MARKER))
             .map((key) => `${nodeId}.${key.slice(0, key.indexOf(DUPLICATE_DECISION_MARKER))}`)
     ))
@@ -724,7 +719,7 @@ function extensionAttrs(attrs: CanonicalAttrMap, coreKeys: Set<string>): Canonic
 }
 
 function flowInputsFromAttrs(attrs: CanonicalAttrMap): unknown[] {
-    const rawInputs = readStringAttr(attrs, 'inputs') || readStringAttr(attrs, 'spark.launch_inputs')
+    const rawInputs = readStringAttr(attrs, 'inputs')
     if (!rawInputs) return []
     try {
         const parsed = JSON.parse(rawInputs)
@@ -838,14 +833,14 @@ function nodeFromCanonicalAttrs(
         label: readStringAttr(attrs, 'label') || String(baseNode?.label ?? nodeId),
         description: editedText(attrs, 'description', baseNode?.description),
         role: editedText(attrs, 'role', baseNode?.role),
-        config: nodeConfigFromAttrs(kind, attrs, asRecord(baseNode?.config), fork),
-        contracts: contractsFromAttrs(attrs, kind, asRecord(baseNode?.contracts)),
-        runtime: runtimeFromAttrs(attrs, asRecord(baseNode?.runtime)),
-        manager: managerFromAttrs(attrs, asRecord(baseNode?.manager)),
-        retry: retryFromAttrs(attrs, asRecord(baseNode?.retry)),
-        execution: executionFromAttrs(attrs, asRecord(baseNode?.execution)),
-        ui: asRecord(attrs.ui) ?? asRecord(baseNode?.ui) ?? undefined,
-        extensions: mergeExtensions(asRecord(baseNode?.extensions), attrs, NODE_EXTENSION_CORE_KEYS),
+        config: nodeConfigFromAttrs(kind, attrs, asUnknownRecord(baseNode?.config), fork),
+        contracts: contractsFromAttrs(attrs, kind, asUnknownRecord(baseNode?.contracts)),
+        runtime: runtimeFromAttrs(attrs, asUnknownRecord(baseNode?.runtime)),
+        manager: managerFromAttrs(attrs, asUnknownRecord(baseNode?.manager)),
+        retry: retryFromAttrs(attrs, asUnknownRecord(baseNode?.retry)),
+        execution: executionFromAttrs(attrs, asUnknownRecord(baseNode?.execution)),
+        ui: asUnknownRecord(attrs.ui) ?? asUnknownRecord(baseNode?.ui) ?? undefined,
+        extensions: mergeExtensions(asUnknownRecord(baseNode?.extensions), attrs, NODE_EXTENSION_CORE_KEYS),
         routes,
     })
     return nextNode
@@ -861,11 +856,11 @@ function executionLockFromAttrs(attrs: CanonicalAttrMap, baseLock: unknown): unk
 export function buildFlowDefinitionFromCanonicalFlowModel(flowName: string, model: CanonicalFlowModel): CanonicalFlowDefinition {
     const flowMetadata = model.flowMetadata
     const baseFlow = cloneFlowDefinition(model.flow) ?? {}
-    const baseNodes = asRecord(baseFlow.nodes)
+    const baseNodes = asUnknownRecord(baseFlow.nodes)
     delete baseFlow.edges
     const nodes = Object.fromEntries(model.nodes.map((node) => {
         const outgoingEdges = model.edges.filter((edge) => edge.source === node.id)
-        return [node.id, nodeFromCanonicalAttrs(node.id, node.attrs, asRecord(baseNodes?.[node.id]), outgoingEdges)]
+        return [node.id, nodeFromCanonicalAttrs(node.id, node.attrs, asUnknownRecord(baseNodes?.[node.id]), outgoingEdges)]
     }))
     const inputs = flowInputsFromAttrs(flowMetadata)
     return {
@@ -878,7 +873,7 @@ export function buildFlowDefinitionFromCanonicalFlowModel(flowName: string, mode
         goal: 'goal' in flowMetadata ? readStringAttr(flowMetadata, 'goal').trim() : String(baseFlow.goal ?? ''),
         execution_lock: executionLockFromAttrs(flowMetadata, baseFlow.execution_lock),
         inputs: 'inputs' in flowMetadata ? inputs : (Array.isArray(baseFlow.inputs) ? baseFlow.inputs : []),
-        defaults: flowDefaultsFromAttrs(flowMetadata, asRecord(baseFlow.defaults)),
+        defaults: flowDefaultsFromAttrs(flowMetadata, asUnknownRecord(baseFlow.defaults)),
         nodes,
         // The editor holds every metadata key, so one it no longer holds was removed.
         metadata: compactObject(extensionAttrs(flowMetadata, FLOW_METADATA_CORE_KEYS)),

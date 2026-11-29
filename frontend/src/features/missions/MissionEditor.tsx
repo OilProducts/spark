@@ -7,8 +7,7 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { workspaceUrl } from '@/lib/api/apiClient'
-import type { Mission, Fields, Playbook } from './MissionsPanel'
+import { fetchPlaybooks, type Mission, type Fields, type Playbook } from './model/missionApi'
 
 type Props = {
     editing: Mission | null; draft: Fields; latest?: Mission
@@ -32,11 +31,13 @@ export function MissionEditor({ editing, draft, latest, busy, conflict, error, u
     useEffect(() => { title.current?.focus({ preventScroll: true }) }, [focusRequest])
     const changed = latest && latest.revision > (editing?.revision ?? 0)
     const [playbooks, setPlaybooks] = useState<Playbook[]>([])
+    const [playbooksError, setPlaybooksError] = useState('')
     const started = Boolean(editing?.started_at)
     useEffect(() => {
         if (started) return
         let disposed = false
-        void fetch(workspaceUrl(`/playbooks?project_path=${encodeURIComponent(project)}`)).then(response => response.ok ? response.json() : []).then(value => { if (!disposed && Array.isArray(value)) setPlaybooks(value) }).catch(() => {})
+        setPlaybooksError('')
+        fetchPlaybooks(project).then(value => { if (!disposed) setPlaybooks(value) }, (e: Error) => { if (!disposed) setPlaybooksError(e.message) })
         return () => { disposed = true }
     }, [started, project])
     return <section aria-label="Mission details" className="flex min-h-0 min-w-0 flex-1 flex-col" onKeyDown={e => {
@@ -64,6 +65,7 @@ export function MissionEditor({ editing, draft, latest, busy, conflict, error, u
                     {draft.playbook && !playbooks.some(p => p.name === draft.playbook) && <NativeSelectOption value={draft.playbook}>{draft.playbook}</NativeSelectOption>}
                     {playbooks.map(p => <NativeSelectOption key={p.name} value={p.name} title={p.description}>{p.title || p.name}</NativeSelectOption>)}
                 </NativeSelect></Label>}
+                {!started && playbooksError && <InlineError>{playbooksError}</InlineError>}
             </fieldset>
             {editing && <div className="border-t border-border pt-4"><Button type="button" size="sm" variant="outline" disabled={busy || Boolean(changed) || conflict} onClick={() => void archive()}>{editing.fields.archived ? 'Restore mission' : 'Archive mission'}</Button></div>}
             {editing && <details className="border-t border-border pt-4"><summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Activity</summary><ol className="mt-2 space-y-3">{(latest ?? editing).activity.map(a => <li key={a.revision} className="border-b border-border pb-3">

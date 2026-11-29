@@ -6,7 +6,7 @@ import { useStore } from '@/store'
 import { buildRemoveProjectTransition } from '@/state/projectScopeTransitions'
 import { requestNavigation } from '@/state/workspaceSlice'
 
-import { lastUsedProjectPath, projectLabel } from '../model/projectChoices'
+import { projectLabel } from '../model/projectChoices'
 import { extractApiErrorMessage } from '../model/projectsHomeState'
 
 /** Removes a project from Spark after confirming; the server refuses Home. */
@@ -36,9 +36,8 @@ export function useRemoveProject(projectPath: string) {
         setRemoving(true)
         try {
             await deleteProjectValidated(projectPath)
-            const rest = Object.fromEntries(Object.entries(useStore.getState().projectRegistry).filter(([path]) => path !== projectPath))
             // Leaving was already allowed, so the removal is not asked about again.
-            useStore.setState((state) => buildRemoveProjectTransition(state, projectPath, lastUsedProjectPath(rest)) ?? {})
+            useStore.setState((state) => buildRemoveProjectTransition(state, projectPath) ?? {})
         } catch (error) {
             setRemoveError(extractApiErrorMessage(error, 'Unable to remove the project.'))
         } finally {

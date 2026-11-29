@@ -58,15 +58,6 @@ export function shouldShowWorkingDirectoryDifference(run: RunRecord, activeProje
     return Boolean(workingDirectory && compactProjectPath && workingDirectory !== compactProjectPath)
 }
 
-export function formatGitRef(run: RunRecord): string | null {
-    const branch = run.git_branch?.trim()
-    const commit = run.git_commit?.trim()
-    if (branch && commit) {
-        return `${branch} @ ${commit.slice(0, 7)}`
-    }
-    return branch || (commit ? commit.slice(0, 7) : null)
-}
-
 export function formatLineage(run: RunRecord): string | null {
     const lineageParts: string[] = []
     if (run.continued_from_run_id) {
@@ -87,14 +78,6 @@ export function formatLineage(run: RunRecord): string | null {
 /** How the run reached its exit; the status label beside it already names the result. */
 export function formatOutcomeReason(run: RunRecord): string | null {
     return run.outcome_reason_message?.trim() || run.outcome_reason_code?.trim() || run.last_error?.trim() || null
-}
-
-export function hasExecutionMetadata(run: RunRecord): boolean {
-    return Boolean(
-        run.execution_profile_id
-        || run.execution_mode
-        || run.execution_container_image,
-    )
 }
 
 export function hasExecutionLockMetadata(run: RunRecord): boolean {

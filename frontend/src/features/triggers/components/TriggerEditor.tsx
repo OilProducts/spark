@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { request, type Board, type Mission } from '@/features/missions/MissionsPanel'
+import { request, type Board, type Mission } from '@/features/missions/model/missionApi'
 import { orderProjects, projectLabel } from '@/features/projects/model/projectChoices'
 import { useStore } from '@/store'
 import { useActiveEnvironment } from '@/lib/activeEnvironment'

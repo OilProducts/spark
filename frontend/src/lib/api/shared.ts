@@ -1,7 +1,8 @@
 import type { DiagnosticEntry } from '@/state/store-types'
 import { fetchSpark, UNREACHABLE_MESSAGE } from '../fetchSpark'
+import { asUnknownRecord } from '../utils'
 
-export { fetchSpark }
+export { asUnknownRecord, fetchSpark }
 
 type UnknownRecord = Record<string, unknown>
 
@@ -64,19 +65,6 @@ export function asOptionalNullableString(value: unknown): string | null | undefi
     return asOptionalString(value)
 }
 
-export function asStringRecord(value: unknown): Record<string, string> | undefined {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        return undefined
-    }
-    const nextRecord: Record<string, string> = {}
-    Object.entries(value as UnknownRecord).forEach(([key, entryValue]) => {
-        if (typeof entryValue === 'string') {
-            nextRecord[key] = entryValue
-        }
-    })
-    return nextRecord
-}
-
 export function asOptionalStringArray(value: unknown): string[] | undefined {
     if (!Array.isArray(value)) {
         return undefined
@@ -85,13 +73,6 @@ export function asOptionalStringArray(value: unknown): string[] | undefined {
         return undefined
     }
     return [...value]
-}
-
-export function asUnknownRecord(value: unknown): Record<string, unknown> | null {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        return null
-    }
-    return value as Record<string, unknown>
 }
 
 export function parseDiagnosticEntry(value: unknown, endpoint: string): DiagnosticEntry | null {

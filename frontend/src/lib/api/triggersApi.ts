@@ -158,15 +158,6 @@ export async function fetchTriggerIssuesValidated(): Promise<TriggerIssueRespons
     return fetchWorkspaceJsonValidated('/trigger-issues', undefined, '/workspace/api/trigger-issues', parseTriggerIssuesResponse)
 }
 
-export async function fetchTriggerValidated(projectPath: string, triggerId: string): Promise<TriggerResponse> {
-    return fetchWorkspaceJsonValidated(
-        triggerPath(projectPath, triggerId),
-        undefined,
-        '/workspace/api/triggers/{id}',
-        parseTriggerResponse,
-    )
-}
-
 export async function createTriggerValidated(payload: {
     project_path: string
     name: string

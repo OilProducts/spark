@@ -63,7 +63,6 @@ const installDomMatrixReadOnlyStub = () => {
         selectedEdgeId: null,
         diagnostics: [],
         edgeDiagnostics: {},
-        graphAttrs: {},
         nodeDiagnostics: {},
         editorNodeInspectorSessionsByNodeId: {},
     })

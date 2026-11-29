@@ -22,7 +22,7 @@ const OverviewPanel = lazy(() => import("@/features/overview/OverviewPanel").the
 function WorkspaceShell() {
   const viewMode = useStore((state) => state.viewMode)
   const isNarrowViewport = useNarrowViewport()
-  const isHomeMode = viewMode === 'home' || viewMode === 'projects'
+  const isHomeMode = viewMode === 'home'
   const isCanvasMode = viewMode === 'editor'
   const isRunsMode = viewMode === 'runs'
   const isTriggersMode = viewMode === 'triggers'

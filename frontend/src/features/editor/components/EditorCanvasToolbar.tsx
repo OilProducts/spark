@@ -17,6 +17,8 @@ type EditorCanvasToolbarProps = {
     /** A view switch is saving the view it leaves. */
     switchingMode?: boolean
     childFlowsExpanded: boolean
+    /** The canvas waits for the graph of the child-flow view chosen, so nothing on it edits yet. */
+    awaitingGraph?: boolean
     /** Whether the flow has child-flow steps; without them the Child flows views are the same. */
     hasChildFlows?: boolean
     runDisabledReason: string | null | undefined
@@ -57,6 +59,7 @@ export function EditorCanvasToolbar({
     modeDisabled,
     switchingMode = false,
     childFlowsExpanded,
+    awaitingGraph = false,
     hasChildFlows = true,
     runDisabledReason,
     onSelectStructured,
@@ -72,7 +75,7 @@ export function EditorCanvasToolbar({
     flowSettings,
 }: EditorCanvasToolbarProps) {
     const isStructured = mode === 'structured'
-    const canEditLayout = isStructured && !childFlowsExpanded
+    const canEditLayout = isStructured && !childFlowsExpanded && !awaitingGraph
 
     return (
         // One row, even on a phone (the zoom buttons drop there); should it still overflow, the actions wrap rather than scroll out of sight.

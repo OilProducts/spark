@@ -1,5 +1,6 @@
 import { workspaceUrl } from '@/lib/api/apiClient'
 import { fetchSpark } from '@/lib/fetchSpark'
+import { runHasEnded } from '@/features/runs/model/shared'
 export type DefinitionLayer = 'bundled' | 'project' | 'project_copy'
 export type DefinitionKind = 'flow' | 'role'
 export type InboxEvent = { seq: number; id: string; at: string; kind: string; source: string; payload?: unknown }
@@ -34,8 +35,6 @@ export type DefinitionList = { items: DefinitionItem[] }
 export type DefinitionFile = { name: string; content: string }
 export type RoleFileDetail = DefinitionItem & { files: DefinitionFile[]; bundled_diff: string | null }
 
-// The inbox's terminal run statuses (TERMINAL_RUN_STATUSES in spark-workspace).
-const TERMINAL = new Set(['completed', 'failed', 'validation_error', 'canceled'])
 
 async function workspaceRequest<T>(route: string, project: string, params: Record<string, string> = {}, init?: RequestInit): Promise<T> {
     const query = new URLSearchParams({ project_path: project, ...params })
@@ -113,6 +112,6 @@ export function usageSummary(usage: RoleUse[]): string {
 
 /** "2/4 concurrent": current usage against the role's limit. */
 export function budgetLine(role: LiveRole): string {
-    const running = role.runs.filter((run) => !TERMINAL.has(run.status)).length
+    const running = role.runs.filter((run) => !runHasEnded(run.status)).length
     return `${running}/${role.budget.concurrent_runs} concurrent`
 }

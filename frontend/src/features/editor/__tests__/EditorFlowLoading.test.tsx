@@ -9,6 +9,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { EditorPreviewResponse } from '@/features/editor/services/editorPreview'
+import { loadSavedFlowLayout } from '@/lib/flowLayoutPersistence'
 import { closeFlowOpening, primeFlowSaveBaseline, refusedFlowSaves, resetFlowSaveBaselines, retryLastSaveContent, saveFlowContent } from '@/lib/flowPersistence'
 import { HistoryRoutingController, RefusedFlowSaveNotices } from '@/app/AppSessionControllers'
 import { useSettingsNavigationProtection } from '@/features/settings/hooks/useSettingsNavigationProtection'
@@ -26,6 +27,11 @@ vi.mock('@/features/editor/services/editorPreview', () => ({
   loadEditorFlowPayload: vi.fn(),
   loadEditorPreview: vi.fn(),
 }))
+
+vi.mock('@/lib/flowLayoutPersistence', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/flowLayoutPersistence')>()
+  return { ...actual, loadSavedFlowLayout: vi.fn(actual.loadSavedFlowLayout) }
+})
 
 vi.mock('@/features/editor/components/ValidationPanel', () => ({
   ValidationPanel: () => null,
@@ -120,8 +126,6 @@ const resetEditorState = (activeFlow: string | null) => {
     activeFlow,
     flowLoadFailure: null,
     executionFlow: null,
-    suppressPreview: true,
-    graphAttrs: {},
     editorExpandChildFlowsByFlow: {},
     diagnostics: [],
     nodeDiagnostics: {},
@@ -157,6 +161,7 @@ describe('Editor flow loading behavior', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.mocked(loadSavedFlowLayout).mockReset()
   })
 
   it('opens the preferred files mode after hydration without persisting flow resets', async () => {
@@ -341,6 +346,174 @@ describe('Editor flow loading behavior', () => {
     await screen.findByText('Read-only preview. Switch to Parent to edit.')
     expect(screen.queryByRole('button', { name: 'Add step' })).not.toBeInTheDocument()
   })
+  it('shows the expansion selected last when it changes back and forth while a flow loads', async () => {
+    useStore.setState({ editorExpandChildFlowsByFlow: { 'flow-a.dot': true } })
+    vi.mocked(loadEditorPreview).mockClear()
+    const firstPreview = createDeferred<EditorPreviewResponse>()
+    vi.mocked(loadEditorPreview)
+      .mockReturnValueOnce(firstPreview.promise)
+      .mockImplementation(async (_flow, _init, options) => buildManagerPreview({ expanded: options?.expandChildren === true }))
+    const savedLayout = createDeferred<null>()
+    vi.mocked(loadSavedFlowLayout).mockReturnValueOnce(savedLayout.promise)
+
+    renderEditor()
+    await waitFor(() => expect(loadEditorPreview).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(loadEditorPreview).mock.calls[0][2]?.expandChildren).toBe(true)
+    // Parent while the preview is pending; Expanded again while the canvas is laid out.
+    act(() => useStore.getState().setEditorExpandChildFlows('flow-a.dot', false))
+    await act(async () => {
+      firstPreview.resolve(buildManagerPreview({ expanded: true }))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    act(() => useStore.getState().setEditorExpandChildFlows('flow-a.dot', true))
+    await act(async () => savedLayout.resolve(null))
+
+    expect(await screen.findAllByText('Child Start')).not.toHaveLength(0)
+  })
+
+  it('re-previews a flow loaded expanded when Parent is chosen while it loads', async () => {
+    useStore.setState({ editorExpandChildFlowsByFlow: { 'flow-a.dot': true } })
+    vi.mocked(loadEditorPreview).mockClear()
+    const firstPreview = createDeferred<EditorPreviewResponse>()
+    vi.mocked(loadEditorPreview)
+      .mockReturnValueOnce(firstPreview.promise)
+      .mockImplementation(async (_flow, _init, options) => buildManagerPreview({ expanded: options?.expandChildren === true }))
+
+    renderEditor()
+    await waitFor(() => expect(loadEditorPreview).toHaveBeenCalledTimes(1))
+    act(() => useStore.getState().setEditorExpandChildFlows('flow-a.dot', false))
+    await act(async () => firstPreview.resolve(buildManagerPreview({ expanded: true })))
+
+    await waitFor(() => expect(vi.mocked(loadEditorPreview).mock.calls.at(-1)?.[2]?.expandChildren).toBe(false))
+    await waitFor(() => expect(screen.queryByText('Child Start')).not.toBeInTheDocument())
+  })
+
+  // A Parent preview that builds no graph: the flow is invalid as it stands.
+  const invalidParentPreview = (): EditorPreviewResponse => ({
+    status: 'error',
+    diagnostics: [{ rule_id: 'start_node', severity: 'error', message: 'flow has no start node' }],
+    errors: [],
+  })
+  const expectTransportFailure = async () => {
+    expect(await screen.findByTestId('editor-flow-load-failed')).toHaveTextContent('Spark couldn’t load “flow-a.dot”')
+    expect(screen.queryByTestId('editor-flow-edit-files')).not.toBeInTheDocument()
+    expect(screen.queryByText('Child Start')).not.toBeInTheDocument()
+  }
+  const expectInvalidFailureWithFiles = async (user: ReturnType<typeof userEvent.setup>) => {
+    const failed = await screen.findByTestId('editor-flow-load-failed')
+    expect(failed).toHaveTextContent('“flow-a.dot” isn’t a valid flow: it has a problem')
+    expect(failed).toHaveTextContent('Flow has no start step.')
+    expect(screen.queryByText('Child Start')).not.toBeInTheDocument()
+    await user.click(screen.getByTestId('editor-flow-edit-files'))
+    expect(await screen.findByTestId('flow-file-editor')).toHaveAccessibleName('flow.md')
+  }
+
+  // Parent is clicked while the expanded preview a flow loads with is pending; that preview then
+  // answers (or fails, with `firstFails`), and the preview Parent needs ends as given.
+  const clickParentWhileLoading = async (parentPreview: () => Promise<EditorPreviewResponse>, options?: { firstFails?: boolean }) => {
+    useStore.setState({ editorExpandChildFlowsByFlow: { 'flow-a.dot': true } })
+    vi.mocked(loadEditorPreview).mockClear()
+    const firstPreview = createDeferred<EditorPreviewResponse>()
+    const parentPreviewResult = createDeferred<EditorPreviewResponse>()
+    vi.mocked(loadEditorPreview).mockReturnValueOnce(firstPreview.promise).mockReturnValueOnce(parentPreviewResult.promise)
+
+    const user = userEvent.setup()
+    renderEditor()
+    await waitFor(() => expect(loadEditorPreview).toHaveBeenCalledTimes(1))
+    await user.click(screen.getByRole('button', { name: 'Parent' }))
+    await act(async () => {
+      if (options?.firstFails) firstPreview.reject(new TypeError('Failed to fetch'))
+      else firstPreview.resolve(buildManagerPreview({ expanded: true }))
+    })
+    await waitFor(() => expect(loadEditorPreview).toHaveBeenCalledTimes(2))
+    expect(vi.mocked(loadEditorPreview).mock.calls[1][2]?.expandChildren).toBe(false)
+    // While Parent's preview is pending: none of the expanded graph, nothing to edit it with, no failure.
+    expect(screen.queryByText('Child Start')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add step' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('editor-flow-load-failed')).not.toBeInTheDocument()
+    await act(async () => {
+      await parentPreview().then(parentPreviewResult.resolve, parentPreviewResult.reject)
+    })
+    return user
+  }
+
+  it('never shows the expanded preview when Parent is clicked while a flow loads, and reports a failed Parent preview as a load failure', async () => {
+    await clickParentWhileLoading(async () => { throw new TypeError('Failed to fetch') })
+    await expectTransportFailure()
+  })
+
+  it('reports an invalid flow, with its files to fix, when Parent is clicked while a flow loads and Parent builds no graph', async () => {
+    const user = await clickParentWhileLoading(async () => invalidParentPreview())
+    await expectInvalidFailureWithFiles(user)
+  })
+
+  it('opens Parent when the expanded preview it superseded while the flow loaded fails', async () => {
+    await clickParentWhileLoading(async () => buildManagerPreview(), { firstFails: true })
+    expect(await screen.findAllByText('Manager')).not.toHaveLength(0)
+    expect(screen.getByRole('button', { name: 'Add step' })).toBeInTheDocument()
+    expect(screen.queryByTestId('editor-flow-load-failed')).not.toBeInTheDocument()
+  })
+
+  // The editor is left showing the expanded graph; on its return Parent is clicked while the expanded refresh is pending.
+  const clickParentOnReturn = async (parentPreview: () => Promise<EditorPreviewResponse>) => {
+    useStore.setState({ editorExpandChildFlowsByFlow: { 'flow-a.dot': true } })
+    vi.mocked(loadEditorPreview).mockImplementation(async () => buildManagerPreview({ expanded: true }))
+    const editor = (isActive: boolean) => <ReactFlowProvider><Editor isActive={isActive} /></ReactFlowProvider>
+    const user = userEvent.setup()
+    const { rerender } = render(editor(true))
+    expect(await screen.findAllByText('Child Start')).not.toHaveLength(0)
+
+    rerender(editor(false))
+    vi.mocked(loadEditorPreview).mockClear()
+    const parentPreviewResult = createDeferred<EditorPreviewResponse>()
+    vi.mocked(loadEditorPreview)
+      .mockReturnValueOnce(createDeferred<EditorPreviewResponse>().promise)
+      .mockReturnValueOnce(parentPreviewResult.promise)
+    rerender(editor(true))
+    await waitFor(() => expect(loadEditorPreview).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(loadEditorPreview).mock.calls[0][2]?.expandChildren).toBe(true)
+
+    await user.click(screen.getByRole('button', { name: 'Parent' }))
+    // At once, before the parent graph lands: none of the expanded graph, and nothing to edit it with.
+    expect(screen.queryByText('Child Start')).not.toBeInTheDocument()
+    expect(screen.queryByText('Manager')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add step' })).not.toBeInTheDocument()
+    await waitFor(() => expect(loadEditorPreview).toHaveBeenCalledTimes(2))
+    expect(vi.mocked(loadEditorPreview).mock.calls[1][2]?.expandChildren).toBe(false)
+    await act(async () => {
+      await parentPreview().then(parentPreviewResult.resolve, parentPreviewResult.reject)
+    })
+    return { user, rerender, editor }
+  }
+
+  it('keeps the cached expanded graph off the Parent canvas on a return to the editor, and reports a failed Parent preview', async () => {
+    await clickParentOnReturn(async () => { throw new TypeError('Failed to fetch') })
+    await expectTransportFailure()
+  })
+
+  it('reports an invalid flow, with its files to fix, when Parent builds no graph on a return to the editor', async () => {
+    const { user } = await clickParentOnReturn(async () => invalidParentPreview())
+    await expectInvalidFailureWithFiles(user)
+  })
+
+  it('shows the parent graph, editable, once Parent previews on a return to the editor', async () => {
+    await clickParentOnReturn(async () => buildManagerPreview())
+    expect(await screen.findAllByText('Manager')).not.toHaveLength(0)
+    expect(screen.getByRole('button', { name: 'Add step' })).toBeInTheDocument()
+    expect(screen.queryByText('Child Start')).not.toBeInTheDocument()
+  })
+
+  it('opens the parent graph on a later return once a failed Parent refresh succeeds', async () => {
+    const { rerender, editor } = await clickParentOnReturn(async () => { throw new TypeError('Failed to fetch') })
+    await expectTransportFailure()
+
+    rerender(editor(false))
+    vi.mocked(loadEditorPreview).mockImplementation(async () => buildManagerPreview())
+    rerender(editor(true))
+    expect(await screen.findAllByText('Manager')).not.toHaveLength(0)
+    expect(screen.queryByTestId('editor-flow-load-failed')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add step' })).toBeInTheDocument()
+  })
 })
 
 describe('Editor structured metadata', () => {
@@ -369,7 +542,6 @@ describe('Editor structured metadata', () => {
       editorMode: 'structured',
       clientPreferencesLoaded: true,
       activeProjectPath: '/tmp/project',
-      suppressPreview: false,
     })
     // The bundled fallback: the project holds no copy of this flow.
     vi.mocked(loadEditorFlowPayload).mockReset()
