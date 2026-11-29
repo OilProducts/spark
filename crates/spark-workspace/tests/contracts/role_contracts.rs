@@ -376,6 +376,29 @@ fn a_valid_project_override_starts_a_turn_despite_a_malformed_workspace_default(
         .unwrap();
     let request = harness.user_turn("chat-1");
     assert_eq!(request.model.as_deref(), Some("project-model"));
+
+    // Only [models] is left to the selection; any other malformed section still stops the turn.
+    for section in ["connections", "utility_models", "desktop"] {
+        std::fs::write(
+            harness.settings.config_dir.join("spark.toml"),
+            format!("schema_version = 1\n{section} = 5\n\n[models]\nprovider = 5\n"),
+        )
+        .unwrap();
+        let error = harness
+            .conversations()
+            .send_turn(
+                "chat-1",
+                ConversationTurnRequest {
+                    project_path: harness.project.clone(),
+                    message: "Hello".into(),
+                    ..Default::default()
+                },
+            )
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(section), "{section}: {error}");
+    }
 }
 
 #[test]
