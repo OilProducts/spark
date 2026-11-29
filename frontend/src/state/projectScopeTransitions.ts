@@ -2,7 +2,6 @@ import { isAbsoluteProjectPath, normalizeProjectPath } from '@/lib/projectPaths'
 import { lastUsedProjectPath } from '@/features/projects/model/projectChoices'
 import {
     DEFAULT_WORKING_DIRECTORY,
-    pushRecentProjectPath,
     resolveProjectSessionState,
 } from './store-helpers'
 import type {
@@ -16,7 +15,6 @@ type ProjectScopeTransitionState = Pick<
     AppState,
     | 'projectRegistry'
     | 'projectSessionsByPath'
-    | 'recentProjectPaths'
     | 'activeProjectPath'
     | 'workingDir'
     | 'activeFlow'
@@ -201,9 +199,6 @@ export const buildHydrateProjectRegistryTransition = (
         workingDir: nextActiveProjectPath
             ? nextActiveProjectScope?.workingDir || DEFAULT_WORKING_DIRECTORY
             : DEFAULT_WORKING_DIRECTORY,
-        recentProjectPaths: nextActiveProjectPath
-            ? pushRecentProjectPath(state.recentProjectPaths, nextActiveProjectPath)
-            : state.recentProjectPaths,
         runsListSession: state.runsListSession,
         runDetailSessionsByRunId: state.runDetailSessionsByRunId,
     }
@@ -259,9 +254,8 @@ export const buildRemoveProjectTransition = (
     const derivedFallbackPath =
         normalizedFallbackPath && nextProjectRegistry[normalizedFallbackPath]
             ? normalizedFallbackPath
-            : state.recentProjectPaths.find((path) => path !== normalizedPath && Boolean(nextProjectRegistry[path]))
-                || Object.keys(nextProjectRegistry)[0]
-                || null
+            // Every activation stamps lastAccessedAt, so this is the project used most recently.
+            : lastUsedProjectPath(nextProjectRegistry)
     const nextResolvedActiveProjectPath =
         state.activeProjectPath === normalizedPath ? derivedFallbackPath : state.activeProjectPath
     const nextActiveProjectScope = nextResolvedActiveProjectPath
@@ -275,7 +269,6 @@ export const buildRemoveProjectTransition = (
         ...preserveEditorSession(state, nextResolvedActiveProjectPath),
         projectRegistry: nextProjectRegistry,
         projectSessionsByPath: nextProjectSessionStates,
-        recentProjectPaths: state.recentProjectPaths.filter((path) => path !== normalizedPath),
         activeProjectPath: nextResolvedActiveProjectPath,
         projectPagePath: state.projectPagePath === normalizedPath ? null : state.projectPagePath,
         selectedMission: normalizeProjectPath(state.selectedMission?.projectPath ?? '') === normalizedPath ? null : state.selectedMission,
@@ -329,7 +322,6 @@ export const buildSetActiveProjectTransition = (
         ...preserveEditorSession(state, nextProjectPath),
         projectRegistry: nextProjectRegistry,
         projectSessionsByPath: nextProjectSessionStates,
-        recentProjectPaths: pushRecentProjectPath(state.recentProjectPaths, nextProjectPath),
         activeProjectPath: nextProjectPath,
         workingDir: nextProjectPath && nextProjectScope ? nextProjectScope.workingDir : DEFAULT_WORKING_DIRECTORY,
         runsListSession: state.runsListSession,
@@ -365,9 +357,6 @@ export const buildRegisterProjectTransition = (
 
     return {
         projectRegistry: nextProjectRegistry,
-        recentProjectPaths: shouldActivateNewProject
-            ? pushRecentProjectPath(state.recentProjectPaths, normalizedPath)
-            : state.recentProjectPaths,
         projectRegistrationError: null,
         activeProjectPath: nextActiveProjectPath,
         projectSessionsByPath: nextProjectSessionStates,

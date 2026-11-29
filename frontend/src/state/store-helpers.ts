@@ -21,7 +21,6 @@ export const ROUTE_STATE_STORAGE_KEY = 'spark.ui_route_state'
 export const VIEW_MODE_SESSION_KEY = 'spark.ui_view_mode'
 const VIEW_MODES: ViewMode[] = ['overview', 'home', 'missions', 'editor', 'triggers', 'settings', 'runs', 'roles']
 export const DEFAULT_WORKING_DIRECTORY = './test-app'
-export const RECENT_PROJECT_LIMIT = 5
 
 export const DEFAULT_PROJECT_SESSION_STATE: ProjectSessionState = {
     workingDir: DEFAULT_WORKING_DIRECTORY,
@@ -48,14 +47,6 @@ const STRING_GRAPH_ATTR_KEYS: (keyof FlowDefinitionMetadata)[] = [
 ]
 
 const MAX_RETRIES_KEY: keyof FlowDefinitionMetadata = 'max_retries'
-
-export const pushRecentProjectPath = (recentProjectPaths: string[], projectPath: string | null) => {
-    if (!projectPath) {
-        return recentProjectPaths
-    }
-    const deduped = [projectPath, ...recentProjectPaths.filter((path) => path !== projectPath)]
-    return deduped.slice(0, RECENT_PROJECT_LIMIT)
-}
 
 export const buildDiagnosticMaps = (diagnostics: DiagnosticEntry[]) => {
     const nodeDiagnostics: Record<string, DiagnosticEntry[]> = {}

@@ -57,7 +57,6 @@ projectSessionsByPath: {
       },
     },
 projectRegistrationError: null,
-recentProjectPaths: ['/tmp/project-graph-settings'],
 flowMetadata: {},
 flowMetadataErrors: {},
 flowMetadataUserEditVersion: 0,

@@ -85,7 +85,6 @@ selectedEdgeId: null,
 projectRegistry: {},
 projectSessionsByPath: {},
 projectRegistrationError: null,
-recentProjectPaths: [],
 homeConversationCache: {
       conversationsById: {},
       summariesByProjectPath: {},

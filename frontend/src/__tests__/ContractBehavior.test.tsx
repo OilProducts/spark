@@ -165,7 +165,6 @@ projectSessionsByPath: {
       },
     },
 projectRegistrationError: null,
-recentProjectPaths: ['/tmp/project-contract-behavior'],
 diagnostics: [],
 nodeDiagnostics: {},
 edgeDiagnostics: {},
@@ -1690,7 +1689,6 @@ useStore.getState().setRunsSelectedRunId(runId);
         activeProjectPath: null,
         projectRegistry: {},
         projectSessionsByPath: {},
-        recentProjectPaths: [],
       }))
       useStore.getState().registerProject('/tmp/project-alpha')
       useStore.getState().registerProject('/tmp/project-beta')
@@ -1830,7 +1828,6 @@ useStore.getState().setRunsSelectedRunId(runId);
             lastAccessedAt: null,
           },
         },
-        recentProjectPaths: ['/tmp/non-git-existing', ...state.recentProjectPaths],
       }))
     })
 

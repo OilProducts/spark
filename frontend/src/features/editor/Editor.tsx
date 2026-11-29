@@ -384,7 +384,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
     const edgeSideIntentRef = useRef<Record<string, { sourceSide?: RouteSide; targetSide?: RouteSide }>>({});
     const routeRevisionRef = useRef(0);
     const expandChildFlowsRef = useRef(expandChildFlows);
-    // Whether the canvas's graph came from a preview with child flows expanded.
+    // How child flows were expanded in the preview the canvas shows; null once the editor is left, as it may be stale.
     const hydratedExpandChildFlowsRef = useRef<boolean | null>(null);
     const canonicalFlowRef = useRef<NonNullable<ReturnType<typeof buildHydratedFlowGraph>>['flow']>(null);
     const canvasGraphRef = useRef({
@@ -1718,12 +1718,14 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
     ]);
 
     useEffect(() => {
+        // Child flows may change while the editor is away, so a return re-previews the canvas.
+        if (!isActive) hydratedExpandChildFlowsRef.current = null
         if (
             !isActive
             || !flowName
             || !isHydrated
             || editorMode !== 'structured'
-            // The flow's load already previewed it this way.
+            // The canvas was just previewed this way, by the flow's load or this effect.
             || hydratedExpandChildFlowsRef.current === expandChildFlows
         ) {
             return
