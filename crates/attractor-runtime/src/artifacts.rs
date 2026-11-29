@@ -203,8 +203,8 @@ pub fn list_artifacts(paths: &RunRootPaths) -> Result<Vec<ArtifactInfo>> {
                 .and_then(|node_id| capture_kinds.get(node_id).cloned()),
             path: relative_path,
             size_bytes: metadata.len(),
-            viewable: artifact_is_viewable(&media_type, &absolute_path),
-            media_type,
+            viewable: artifact_is_viewable(media_type),
+            media_type: media_type.to_string(),
         });
     }
     Ok(entries)
@@ -309,7 +309,9 @@ fn is_internal_file(relative_path: &str) -> bool {
     matches!(relative_path, "run.json" | "events.jsonl")
 }
 
-fn artifact_media_type(path: &Path) -> String {
+/// An artifact's media type, by file extension. The listing and the API's
+/// file routes share this table.
+pub fn artifact_media_type(path: &Path) -> &'static str {
     match path
         .extension()
         .and_then(|value| value.to_str())
@@ -319,32 +321,20 @@ fn artifact_media_type(path: &Path) -> String {
     {
         "md" => "text/markdown",
         "json" => "application/json",
-        "txt" | "yaml" | "yml" => "text/plain",
-        "html" => "text/html",
+        "txt" | "log" | "dot" | "yaml" | "yml" => "text/plain",
+        "html" | "htm" => "text/html",
+        "xhtml" => "application/xhtml+xml",
         "svg" => "image/svg+xml",
         "xml" => "application/xml",
         "csv" => "text/csv",
         _ => "application/octet-stream",
     }
-    .to_string()
 }
 
-fn artifact_is_viewable(media_type: &str, path: &Path) -> bool {
-    if media_type.starts_with("text/") {
-        return true;
-    }
-    if matches!(
-        media_type,
-        "application/json" | "application/xml" | "image/svg+xml"
-    ) {
-        return true;
-    }
-    matches!(
-        path.extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str(),
-        "json" | "txt" | "md" | "log" | "dot" | "yaml" | "yml" | "csv"
-    )
+fn artifact_is_viewable(media_type: &str) -> bool {
+    media_type.starts_with("text/")
+        || matches!(
+            media_type,
+            "application/json" | "application/xml" | "image/svg+xml"
+        )
 }

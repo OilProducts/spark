@@ -379,11 +379,18 @@ pub fn graph_attrs_for_handler(flow: &FlowDefinition) -> BTreeMap<String, DotAtt
     attrs
 }
 
+/// The flow's metadata (or extension) `key` as trimmed, non-empty scalar text.
 pub fn flow_attr_text(flow: &FlowDefinition, key: &str) -> Option<String> {
-    flow.metadata
+    match flow
+        .metadata
         .get(key)
-        .or_else(|| flow.extensions.get(key))
-        .and_then(value_to_non_empty_text)
+        .or_else(|| flow.extensions.get(key))?
+    {
+        Value::String(value) => Some(value.trim().to_string()),
+        value @ (Value::Number(_) | Value::Bool(_)) => Some(value.to_string()),
+        _ => None,
+    }
+    .filter(|value| !value.is_empty())
 }
 
 fn is_core_node_attr_key(key: &str) -> bool {
@@ -402,17 +409,6 @@ fn shape_for_node_kind(kind: &NodeKind) -> &'static str {
         NodeKind::Tool => "parallelogram",
         NodeKind::Subflow => "house",
     }
-}
-
-fn value_to_non_empty_text(value: &Value) -> Option<String> {
-    let text = match value {
-        Value::Null => String::new(),
-        Value::String(value) => value.trim().to_string(),
-        Value::Bool(value) => value.to_string(),
-        Value::Number(value) => value.to_string(),
-        Value::Array(_) | Value::Object(_) => value.to_string(),
-    };
-    (!text.is_empty()).then_some(text)
 }
 
 fn insert_string_attr(attrs: &mut BTreeMap<String, DotAttribute>, key: &str, value: &str) {
