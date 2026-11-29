@@ -1137,6 +1137,24 @@ fn content_type_for_asset(path: &str) -> &'static str {
     }
 }
 
+/// Matches the retired `/attractor/pipelines/{id}/events` SSE endpoint and
+/// repeated-prefix/slash aliases that `attractor_api` would collapse onto it.
+fn is_retired_attractor_events_path(path: &str) -> bool {
+    let mut segments = path
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .peekable();
+    while segments.next_if_eq(&"attractor").is_some() {}
+    let mut saw_pipelines = false;
+    while segments.next_if_eq(&"pipelines").is_some() {
+        saw_pipelines = true;
+    }
+    saw_pipelines
+        && segments.next().is_some()
+        && segments.next() == Some("events")
+        && segments.next().is_none()
+}
+
 async fn attractor_dispatch(
     State(state): State<HttpAppState>,
     method: Method,
@@ -1144,9 +1162,7 @@ async fn attractor_dispatch(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    // The runtime collapses repeated segments (`/pipelines//pipelines/x`),
-    // which would reach routes Spark retired by aliasing their canonical URL.
-    if uri.path().contains("//") {
+    if is_retired_attractor_events_path(uri.path()) {
         return product_fallback().await.into_response();
     }
     let settings = state.settings.clone();

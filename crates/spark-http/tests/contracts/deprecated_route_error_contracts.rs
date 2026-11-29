@@ -40,10 +40,29 @@ async fn pipeline_events_route_is_not_found_and_boundaries_stay_json() {
         working_directory: temp.path().join("Project").to_string_lossy().to_string(),
         ..PipelineStartRequest::default()
     });
-    let app = build_app(settings).expect("app");
+    let app = build_app(settings.clone()).expect("app");
+    let run_root = attractor_runtime::RunStore::for_settings(&settings)
+        .find_run_root("run-http-events")
+        .expect("find run root")
+        .expect("run root");
+    let artifact = run_root.artifacts_dir().join("node/report.txt");
+    std::fs::create_dir_all(artifact.parent().expect("artifact parent")).expect("mkdir");
+    std::fs::write(&artifact, "artifact-body").expect("write artifact");
 
     let run = request(app.clone(), "GET", "/attractor/pipelines/run-http-events").await;
     assert_eq!(run.status, StatusCode::OK);
+    for path in [
+        "/attractor/pipelines/run-http-events/artifacts/artifacts/node/report.txt",
+        "/attractor/pipelines/run-http-events/artifacts/artifacts//node/report.txt",
+    ] {
+        let response = request(app.clone(), "GET", path).await;
+        assert_eq!(response.status, StatusCode::OK, "{path}");
+        assert_eq!(
+            String::from_utf8(response.body).expect("utf8"),
+            "artifact-body",
+            "{path}"
+        );
+    }
     for (method, path) in [
         ("GET", "/attractor/pipelines/run-http-events/events"),
         (
