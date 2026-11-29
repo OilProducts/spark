@@ -1,18 +1,19 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use unified_llm_adapter::{
     classify_grpc_code, classify_http_status_code, classify_provider_error_message,
     error_from_grpc_code, error_from_status_code, managed_stream, retry_after_from_headers,
-    retry_stream_before_first_event_with_hooks, retry_with_hooks, stream_events, AbortController,
-    AdapterError, AdapterErrorKind, AdapterTimeout, AudioData, Client, ContentKind, ContentPart,
-    DocumentData, FinishReason, FinishReasonKind, ImageData, Message, NativeRequestConfig,
-    OpenAICompatibleRequestConfig, ProviderAdapter, Request, Response, ResponseFormat, RetryPolicy,
-    Role, SDKError, SDKErrorKind, SseParser, StreamAccumulator, StreamEvent, StreamEventType,
-    StreamEvents, ThinkingData, Tool, ToolCall, ToolCallData, ToolChoice, ToolInvocation, Usage,
-    DEFAULT_CONNECT_TIMEOUT_SECONDS, DEFAULT_REQUEST_TIMEOUT_SECONDS,
-    DEFAULT_STREAM_READ_TIMEOUT_SECONDS,
+    retry_stream_before_first_event_with_hooks, retry_with_hooks, stream_events,
+    structured_response_text, AbortController, AdapterError, AdapterErrorKind, AdapterTimeout,
+    AudioData, Client, ContentKind, ContentPart, DocumentData, FinishReason, FinishReasonKind,
+    ImageData, Message, NativeRequestConfig, OpenAICompatibleRequestConfig, ProviderAdapter,
+    Request, Response, ResponseFormat, RetryPolicy, Role, SDKError, SDKErrorKind, SseParser,
+    StreamAccumulator, StreamEvent, StreamEventType, StreamEvents, ThinkingData, Tool, ToolCall,
+    ToolCallData, ToolChoice, ToolInvocation, Usage, DEFAULT_CONNECT_TIMEOUT_SECONDS,
+    DEFAULT_REQUEST_TIMEOUT_SECONDS, DEFAULT_STREAM_READ_TIMEOUT_SECONDS,
 };
 
 #[test]
@@ -1554,6 +1555,116 @@ impl ProviderAdapter for EchoAdapter {
     fn supports_tool_choice(&self, mode: &str) -> bool {
         mode == "auto"
     }
+}
+
+#[test]
+fn structured_response_text_prefers_structured_output_tool_over_mixed_text() {
+    let mut response = Response {
+        message: Message {
+            role: Role::Assistant,
+            content: vec![
+                ContentPart::text("I found a valid object."),
+                ContentPart::ToolCall {
+                    tool_call: ToolCall::from_raw_arguments(
+                        "call_structured",
+                        unified_llm_adapter::STRUCTURED_OUTPUT_TOOL_NAME,
+                        "{\"answer\":\"yes\"}",
+                    ),
+                },
+            ],
+            ..Message::default()
+        },
+        finish_reason: FinishReason::ToolCalls,
+        ..Response::default()
+    };
+    assert_eq!(structured_response_text(&response), "{\"answer\":\"yes\"}");
+
+    response.message.content.pop();
+    assert_eq!(
+        structured_response_text(&response),
+        "I found a valid object."
+    );
+}
+
+#[test]
+fn client_complete_and_stream_overlap() {
+    const GATE_TIMEOUT: Duration = Duration::from_secs(10);
+
+    /// Holds `complete` open until the test releases it.
+    struct GatedComplete {
+        inner: RecordingAdapter,
+        entered: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl ProviderAdapter for GatedComplete {
+        fn name(&self) -> &str {
+            self.inner.name()
+        }
+
+        fn initialize(&self) -> Result<(), AdapterError> {
+            self.inner.initialize()
+        }
+
+        fn complete(&self, request: Request) -> Result<Response, AdapterError> {
+            self.entered.send(()).expect("notify test");
+            self.release
+                .lock()
+                .unwrap()
+                .recv_timeout(GATE_TIMEOUT)
+                .expect("stream finishes while complete is in flight");
+            self.inner.complete(request)
+        }
+
+        fn stream(&self, request: Request) -> Result<StreamEvents, AdapterError> {
+            self.inner.stream(request)
+        }
+    }
+
+    let (entered, complete_entered) = mpsc::channel();
+    let (stream_finished, release) = mpsc::channel();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let default: Arc<dyn ProviderAdapter> = Arc::new(GatedComplete {
+        inner: RecordingAdapter::new("default", Arc::clone(&calls)),
+        entered,
+        release: Mutex::new(release),
+    });
+    let explicit: Arc<dyn ProviderAdapter> =
+        Arc::new(RecordingAdapter::new("explicit", Arc::clone(&calls)));
+    let client = Client::from_adapters([default, explicit], Some("default")).unwrap();
+
+    std::thread::scope(|scope| {
+        let complete = scope.spawn(|| {
+            client.complete(Request::new("complete-model", vec![Message::user("hello")]))
+        });
+        complete_entered
+            .recv_timeout(GATE_TIMEOUT)
+            .expect("complete reaches the adapter");
+        let stream = client
+            .stream(Request {
+                provider: Some("EXPLICIT".to_string()),
+                ..Request::new("stream-model", vec![Message::user("hello")])
+            })
+            .and_then(|events| events.collect::<Result<Vec<_>, _>>());
+        stream_finished.send(()).expect("release complete");
+
+        let response = complete.join().unwrap().unwrap();
+        assert_eq!(response.provider, "default");
+        assert_eq!(response.model, "complete-model");
+        assert_eq!(
+            stream.unwrap(),
+            [StreamEvent::text_delta("explicit stream")]
+        );
+    });
+    assert_eq!(
+        call_log(&calls),
+        [
+            "initialize:default",
+            "initialize:explicit",
+            "stream:explicit:stream-model",
+            "complete:default:complete-model",
+        ]
+    );
 }
 
 struct RecordingAdapter {
