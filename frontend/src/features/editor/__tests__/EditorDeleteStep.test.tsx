@@ -131,6 +131,28 @@ describe('Editor step deletion', () => {
     await waitFor(() => expect(expandedPreviews()).toHaveLength(1))
   })
 
+  it('re-previews expanded child flows on a return to the editor, showing what changed meanwhile', async () => {
+    useStore.setState({ editorExpandChildFlowsByFlow: { 'flow-a': true } })
+    vi.mocked(loadEditorPreview).mockClear()
+    const editor = (isActive: boolean) => <ReactFlowProvider><Editor isActive={isActive} /></ReactFlowProvider>
+    const { rerender } = render(editor(true))
+    await waitFor(() => expect(canvasNode('held')).not.toBeNull())
+    const expandedPreviews = () => vi.mocked(loadEditorPreview).mock.calls.filter(([, , options]) => options?.expandChildren)
+    expect(expandedPreviews()).toHaveLength(1)
+
+    rerender(editor(false))
+    // The child flow changes while the editor is away; returning shows it without another toggle.
+    vi.mocked(loadEditorPreview).mockImplementation(async () => ({
+      status: 'ok',
+      graph: { ...graphs['/project-a'], nodes: [...graphs['/project-a'].nodes, node('child_step', 'Child step')], graph_attrs: {} },
+      diagnostics: [],
+      errors: [],
+    }))
+    rerender(editor(true))
+    await waitFor(() => expect(canvasNode('child_step')).not.toBeNull())
+    expect(expandedPreviews()).toHaveLength(2)
+  })
+
   it('saves a deleted step without its routes, and Cmd+Z puts both back', async () => {
     const user = userEvent.setup()
     render(<ReactFlowProvider><Editor /></ReactFlowProvider>)

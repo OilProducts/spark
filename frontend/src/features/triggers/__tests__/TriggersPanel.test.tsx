@@ -34,7 +34,6 @@ const resetTriggerState = () => {
     activeProjectPath: null,
     projectRegistry: {},
     projectSessionsByPath: {},
-    recentProjectPaths: [],
     triggersSession: {
       status: 'idle',
       error: null,

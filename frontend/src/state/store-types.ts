@@ -188,7 +188,6 @@ export interface WorkspaceSlice {
     hydrateProjectRegistry: (projects: HydratedProjectRecord[]) => void
     upsertProjectRegistryEntry: (project: HydratedProjectRecord) => void
     removeProject: (directoryPath: string, nextActiveProjectPath?: string | null) => void
-    recentProjectPaths: string[]
     projectSessionsByPath: Record<string, ProjectSessionState>
     projectRegistrationError: string | null
     registerProject: (directoryPath: string) => ProjectRegistrationResult

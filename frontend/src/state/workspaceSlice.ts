@@ -12,7 +12,6 @@ import {
     DEFAULT_ROUTE_STATE,
     loadRouteState,
     loadSessionViewMode,
-    pushRecentProjectPath,
     resolveProjectSessionState,
 } from './store-helpers'
 import type {
@@ -38,7 +37,6 @@ export const initialWorkspaceState = (route: RouteState = DEFAULT_ROUTE_STATE) =
     missionBoardLoaded: false,
     activeProjectPath: route.activeProjectPath,
     projectRegistry: {},
-    recentProjectPaths: route.activeProjectPath ? [route.activeProjectPath] : [],
     projectSessionsByPath: route.activeProjectPath
         ? { [route.activeProjectPath]: resolveProjectSessionState({}, route.activeProjectPath) }
         : {},
@@ -110,7 +108,6 @@ export const createWorkspaceSlice: StateCreator<AppState, [], [], WorkspaceSlice
             return {
                 projectRegistry: nextProjectRegistry,
                 projectSessionsByPath: nextProjectSessionStates,
-                recentProjectPaths: pushRecentProjectPath(state.recentProjectPaths, normalizedPath),
             }
         }),
     removeProject: (directoryPath, nextActiveProjectPath = null) =>

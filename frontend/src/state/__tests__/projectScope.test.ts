@@ -17,7 +17,6 @@ workingDir: DEFAULT_WORKING_DIRECTORY,
 projectRegistry: {},
 projectSessionsByPath: {},
 projectRegistrationError: null,
-recentProjectPaths: [],
 flowMetadata: {},
 flowMetadataErrors: {},
 flowMetadataUserEditVersion: 0,
@@ -273,6 +272,24 @@ describe('project scope store behavior', () => {
     expect(selectSelectedRunId(next)).toBe('run-b')
     expect(next.runDetailSessionsByRunId['run-a']).toBeUndefined()
     expect(next.runDetailSessionsByRunId['run-b']?.record?.run_id).toBe('run-b')
+  })
+
+  it('rolls a failed registration back onto the remaining project used most recently', () => {
+    const project = (directoryPath: string, lastAccessedAt: string | null) => ({ directoryPath, isFavorite: false, lastAccessedAt })
+    useStore.setState({
+      projectRegistry: {
+        '/tmp/never-opened': project('/tmp/never-opened', null),
+        '/tmp/older': project('/tmp/older', '2026-01-01T00:00:00.000Z'),
+        '/tmp/newer': project('/tmp/newer', '2026-02-01T00:00:00.000Z'),
+      },
+    })
+    // As useAddProject does: register optimistically, which activates the project, then remove it when the server refuses.
+    expect(useStore.getState().registerProject('/tmp/refused').ok).toBe(true)
+    expect(useStore.getState().activeProjectPath).toBe('/tmp/refused')
+    useStore.getState().removeProject('/tmp/refused')
+
+    expect(useStore.getState().projectRegistry['/tmp/refused']).toBeUndefined()
+    expect(useStore.getState().activeProjectPath).toBe('/tmp/newer')
   })
 
   it('keeps the runs and run selection of a project registered inside a removed one', () => {

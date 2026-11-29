@@ -272,7 +272,6 @@ workingDir: DEFAULT_WORKING_DIRECTORY,
 projectRegistry: {},
 projectSessionsByPath: {},
 projectRegistrationError: null,
-recentProjectPaths: [],
 homeConversationCache: {
       conversationsById: {},
       summariesByProjectPath: {},
