@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fetchLlmProfiles } from '@/lib/api/llmProfilesApi'
 import { ApiSchemaError } from '@/lib/api/shared'
 import { UNREACHABLE_MESSAGE } from '@/lib/fetchSpark'
+import { resetLlmProfilesCache, useLlmProfiles } from '@/lib/useLlmProfiles'
+import { act, renderHook, waitFor } from '@testing-library/react'
 
 describe('llm suggestions', () => {
   it('offers select options beyond model and thought level as session controls, by exact ID', () => {
@@ -62,5 +64,26 @@ describe('fetchLlmProfiles', () => {
     await expect(fetchLlmProfiles()).rejects.toBeInstanceOf(ApiSchemaError)
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch') }))
     await expect(fetchLlmProfiles()).rejects.toThrow(UNREACHABLE_MESSAGE)
+  })
+})
+
+describe('useLlmProfiles', () => {
+  afterEach(() => {
+    resetLlmProfilesCache()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('reports a failed refresh and withdraws the catalog it can no longer vouch for', async () => {
+    const team = { id: 'team', provider: 'openai', models: ['gpt-5.4'], configured: true }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ profiles: [team] }), { status: 200 })))
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { result } = renderHook(() => useLlmProfiles())
+    await waitFor(() => expect(result.current.map((profile) => profile.id)).toEqual(['team']))
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ detail: 'bad profile config' }), { status: 400 })))
+    act(() => { window.dispatchEvent(new Event('spark:settings-live-event')) })
+    await waitFor(() => expect(result.current).toEqual([]))
+    expect(error).toHaveBeenCalledWith(expect.objectContaining({ name: 'ApiHttpError', status: 400 }))
   })
 })

@@ -1033,11 +1033,12 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                 });
                 setFlowFiles(data.files);
 
+                // The canvas is built as previewed; a selection changed meanwhile re-previews once hydrated.
                 const hydrated = await hydrateFromPreview(preview, {
                     loadId,
                     source: 'flow-load',
                 }, {
-                    expandChildren: expandChildFlowsRef.current,
+                    expandChildren: previewedExpandChildFlows,
                 });
                 if (!isCurrentLoad() || !hydrated) {
                     return;
@@ -1052,7 +1053,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                 setEdges(withStoreSelection(hydrated.edges, 'edge'));
                 frameNewGraph(hydrated.nodes);
                 hydratedExpandChildFlowsRef.current = previewedExpandChildFlows;
-                if (!expandChildFlowsRef.current) {
+                if (!previewedExpandChildFlows) {
                     persistLayoutState(hydrated.layout, false);
                 }
                 primeFlowSaveBaseline(flowName, {
@@ -1780,7 +1781,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                 setEdges(withStoreSelection(hydrated.edges, 'edge'))
                 frameNewGraph(hydrated.nodes)
                 hydratedExpandChildFlowsRef.current = expandChildFlows
-                if (!expandChildFlowsRef.current) {
+                if (!expandChildFlows) {
                     persistLayoutState(hydrated.layout, false)
                 }
             })
