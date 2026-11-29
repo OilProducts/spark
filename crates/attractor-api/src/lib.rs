@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use attractor_core::{
-    ContextMap, ExecutionConfig, FlowDefinition, FlowDiagnostic, LaunchContext, NodeConfig,
-    NodeKind, RawRuntimeEvent, RecoveryPolicy, RunExecutionLock, RunRecord,
+    ContextMap, ExecutionConfig, FlowDefinition, LaunchContext, NodeConfig, NodeKind,
+    RawRuntimeEvent, RecoveryPolicy, RunExecutionLock, RunRecord,
 };
 pub use attractor_dsl::NamedFlowSource;
 use attractor_dsl::{
@@ -1735,7 +1735,7 @@ impl AttractorApiService {
             Ok(settings) => settings,
             Err(error) => return validation_error_response(error),
         };
-        let diagnostic_payloads = flow_diagnostics_payload(&flow.diagnostics());
+        let diagnostic_payloads = attractor_dsl::flow_diagnostics_payload(&flow.diagnostics());
         let error_payloads = diagnostic_payloads.clone();
         let execution_selection = match attractor_execution::resolve_execution_profile(
             &core.values,
@@ -2308,7 +2308,7 @@ impl AttractorApiService {
             .map(|record| record.flow_name.as_str());
         RuntimeRouteResponse::json(
             200,
-            flow_preview_payload(
+            attractor_dsl::flow_preview_payload(
                 &flow,
                 child_preview_map(
                     &flow,
@@ -3098,7 +3098,7 @@ pub fn preview_with_config(
     match flow {
         Ok(flow) => PreviewRouteResponse::json(
             200,
-            flow_preview_payload(
+            attractor_dsl::flow_preview_payload(
                 &flow,
                 child_preview_map(
                     &flow,
@@ -3108,7 +3108,9 @@ pub fn preview_with_config(
                 ),
             ),
         ),
-        Err(error) => PreviewRouteResponse::json(200, flow_definition_validation_payload(&error)),
+        Err(error) => {
+            PreviewRouteResponse::json(200, attractor_dsl::flow_validation_error_payload(&error))
+        }
     }
 }
 
@@ -3149,7 +3151,7 @@ fn flow_roots_context(roots: &FlowRoots, context: &mut ContextMap) {
 
 /// A preview response reporting a flow that failed to load.
 pub fn flow_source_error_preview(error: &FlowSourceError) -> PreviewRouteResponse {
-    PreviewRouteResponse::json(200, flow_definition_validation_payload(error))
+    PreviewRouteResponse::json(200, attractor_dsl::flow_validation_error_payload(error))
 }
 
 pub fn handle_preview_request(
@@ -3537,7 +3539,7 @@ fn flow_definition_error_response(error: FlowSourceError) -> RuntimeRouteRespons
     RuntimeRouteResponse::json(
         422,
         json!({
-            "detail": flow_definition_validation_payload(&error)
+            "detail": attractor_dsl::flow_validation_error_payload(&error)
         }),
     )
 }
@@ -3645,30 +3647,7 @@ fn validation_error_response(error: impl Into<String>) -> RuntimeRouteResponse {
 }
 
 fn flow_definition_validation_response(error: FlowSourceError) -> RuntimeRouteResponse {
-    RuntimeRouteResponse::json(200, flow_definition_validation_payload(&error))
-}
-
-fn flow_definition_validation_payload(error: &FlowSourceError) -> Value {
-    let diagnostics = if error.diagnostics().is_empty() {
-        vec![json!({
-            "rule": "flow_definition",
-            "rule_id": "flow_definition",
-            "severity": "error",
-            "message": error.detail(),
-            "line": 0,
-            "node": null,
-            "node_id": null,
-            "file": error.file(),
-        })]
-    } else {
-        flow_diagnostics_payload(error.diagnostics())
-    };
-    json!({
-        "status": "validation_error",
-        "error": error.detail(),
-        "diagnostics": diagnostics,
-        "errors": diagnostics,
-    })
+    RuntimeRouteResponse::json(200, attractor_dsl::flow_validation_error_payload(&error))
 }
 
 fn trimmed_option(value: Option<&str>) -> Option<String> {
@@ -3765,67 +3744,6 @@ fn option_str_json(value: Option<&str>) -> Value {
         .unwrap_or(Value::Null)
 }
 
-fn flow_preview_payload(flow: &FlowDefinition, child_previews: Value) -> Value {
-    let diagnostics = flow.diagnostics();
-    let diagnostic_payloads = flow_diagnostics_payload(&diagnostics);
-    let nodes = flow
-        .nodes
-        .iter()
-        .map(|(node_id, node)| {
-            json!({
-                "id": node_id,
-                "label": node.label,
-                "kind": node.kind,
-                "description": node.description,
-                "config": node.config,
-                "retry": node.retry,
-                "execution": node.execution,
-                "ui": node.ui,
-                "extensions": node.extensions,
-            })
-        })
-        .collect::<Vec<_>>();
-    let edges = preview_edges(flow);
-    json!({
-        "status": if diagnostics.is_empty() { "ok" } else { "validation_error" },
-        "flow": flow.to_canonical_json_value(),
-        "graph": {
-            "id": flow.id,
-            "title": flow.title,
-            "description": flow.description,
-            "goal": flow.goal,
-            "nodes": nodes,
-            "edges": edges,
-            "metadata": flow.metadata,
-            "child_previews": child_previews,
-        },
-        "nodes": nodes,
-        "edges": edges,
-        "diagnostics": diagnostic_payloads,
-        "errors": diagnostic_payloads,
-        "child_previews": child_previews,
-    })
-}
-
-/// Graph-view edges derived from the route maps and fork structure.
-fn preview_edges(flow: &FlowDefinition) -> Vec<Value> {
-    flow.edges()
-        .into_iter()
-        .map(|edge| {
-            json!({
-                "source": edge.from,
-                "target": edge.to,
-                "from": edge.from,
-                "to": edge.to,
-                "kind": edge.kind,
-                "decision": edge.decision,
-                "description": edge.description,
-                "label": edge.label,
-            })
-        })
-        .collect()
-}
-
 fn child_preview_map(
     flow: &FlowDefinition,
     parent_flow_name: Option<&str>,
@@ -3858,64 +3776,11 @@ fn child_preview_map(
                 "flow_label": if source.flow.title.is_empty() { source.name.clone() } else { source.flow.title.clone() },
                 "read_only": true,
                 "provenance": "derived_child_preview",
-                "graph": flow_preview_graph_payload(&source.flow),
+                "graph": attractor_dsl::flow_preview_graph(&source.flow, json!({})),
             }),
         );
     }
     Value::Object(previews)
-}
-
-fn flow_preview_graph_payload(flow: &FlowDefinition) -> Value {
-    let nodes = flow
-        .nodes
-        .iter()
-        .map(|(node_id, node)| {
-            json!({
-                "id": node_id,
-                "label": node.label,
-                "kind": node.kind,
-                "description": node.description,
-                "config": node.config,
-                "retry": node.retry,
-                "execution": node.execution,
-                "ui": node.ui,
-                "extensions": node.extensions,
-            })
-        })
-        .collect::<Vec<_>>();
-    let edges = preview_edges(flow);
-    json!({
-        "id": flow.id,
-        "title": flow.title,
-        "description": flow.description,
-        "goal": flow.goal,
-        "nodes": nodes,
-        "edges": edges,
-        "metadata": flow.metadata,
-        "child_previews": {},
-    })
-}
-
-fn flow_diagnostics_payload(diagnostics: &[FlowDiagnostic]) -> Vec<Value> {
-    diagnostics
-        .iter()
-        .map(|diagnostic| {
-            json!({
-                "rule": diagnostic.rule_id,
-                "rule_id": diagnostic.rule_id,
-                "severity": "error",
-                "message": diagnostic.message,
-                "line": 0,
-                "node": diagnostic.node_id,
-                "node_id": diagnostic.node_id,
-                "node_label": diagnostic.node_label,
-                "edge": diagnostic.edge,
-                "decision": diagnostic.decision,
-                // A node's problems are in its file.
-                "file": diagnostic.node_id.as_ref().map(|node_id| format!("{node_id}.md")),
-            })
-        })
-        .collect()
 }
 
 fn graph_artifact_paths(paths: &attractor_runtime::RunRootPaths) -> Value {

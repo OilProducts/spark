@@ -17,9 +17,10 @@ pub use flow_files::{
     write_flow_files, FlowFileText, LoadedFlow, Role, RoleBudget, FLOW_FILE, RESERVED_FILES,
 };
 pub use flow_sources::{
-    flow_ref_name, normalize_flow_name, validate_flow_children, validate_flow_definition,
-    validated_flow, FlowManifest, FlowRoots, FlowSourceError, NamedFlowSource, ResolvedFlowDir,
-    BUNDLED_LAYER, ORG_LAYER,
+    flow_diagnostics_payload, flow_preview_graph, flow_preview_payload, flow_ref_name,
+    flow_validation_error_payload, normalize_flow_name, validate_flow_children,
+    validate_flow_definition, validated_flow, FlowManifest, FlowRoots, FlowSourceError,
+    NamedFlowSource, ResolvedFlowDir, BUNDLED_LAYER, ORG_LAYER,
 };
 pub use transforms::{
     apply_graph_transforms, build_transform_pipeline, GoalVariableTransform, GraphTransform,

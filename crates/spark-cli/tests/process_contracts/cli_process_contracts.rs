@@ -45,6 +45,10 @@ fn process_flow_validate_dir_exit_code_follows_the_report() {
     assert_eq!(payload["name"], "invalid");
     assert_eq!(payload["status"], "validation_error");
     assert_eq!(payload["diagnostics"][0]["severity"], "error");
+    // The API's diagnostic shape: every field present, null when unset.
+    for key in ["node_label", "edge", "decision", "file"] {
+        assert!(payload["diagnostics"][0].get(key).is_some(), "{payload}");
+    }
 
     let output = validate(&invalid_dir, &["--text"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -68,6 +72,14 @@ fn process_flow_validate_dir_exit_code_follows_the_report() {
     assert_eq!(payload["status"], "ok");
     assert_eq!(payload["diagnostics"], Value::Array(Vec::new()));
     assert_eq!(payload["errors"], Value::Array(Vec::new()));
+    assert_eq!(payload["graph"]["child_previews"], serde_json::json!({}));
+    let task = payload["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|node| node["id"] == "task")
+        .expect("task node");
+    assert_eq!(task["contracts"]["response"], "decision_envelope");
 
     let output = validate(&valid_dir, &["--text"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");

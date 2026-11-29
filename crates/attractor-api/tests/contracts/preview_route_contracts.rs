@@ -233,6 +233,14 @@ fn preview_route_accepts_a_json_flow_definition() {
         .expect("nodes")
         .iter()
         .any(|node| node["id"] == "start"));
+    let task = response.body["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|node| node["id"] == "task")
+        .expect("task node");
+    assert_eq!(task["contracts"]["response"], json!("decision_envelope"));
+    assert_eq!(response.body["graph"]["child_previews"], json!({}));
     assert_eq!(
         response.body["flow"]["nodes"]["task"]["config"]["prompt"],
         json!("Preview task")

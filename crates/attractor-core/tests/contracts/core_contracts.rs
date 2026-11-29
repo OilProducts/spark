@@ -494,6 +494,45 @@ fn dot_projection_carries_each_route_decision_description_and_label() {
     );
 }
 
+/// The runtime projection is the handler's: typed settings win over a
+/// node's extensions, its own execution settings are marked authored, and
+/// contract, runtime and node-id attributes are present.
+#[test]
+fn runtime_dot_graph_projects_handler_node_attrs() {
+    let flow: attractor_core::FlowDefinition = serde_json::from_value(json!({
+        "schema_version": "2", "id": "dot",
+        "nodes": {
+            "task": {
+                "kind": "agent_task",
+                "config": {"kind": "agent_task", "prompt": "Work"},
+                "runtime": {"class": "heavy"},
+                "contracts": {"reads_context": ["context.a"]},
+                "execution": {"thinking": "high"},
+                "extensions": {"thinking": "off", "layout.x": 3}
+            }
+        }
+    }))
+    .expect("flow");
+    let graph = flow.to_runtime_dot_graph();
+    let attrs = &graph.nodes["task"].attrs;
+    let text = |key| attractor_core::attr_string(attrs, key);
+
+    assert_eq!(text("thinking"), "high");
+    assert!(
+        attrs["thinking"].line > 0,
+        "a node's own setting is authored"
+    );
+    assert_eq!(attrs["layout.x"].value, DotValue::Integer(3));
+    assert_eq!(text("spark.reads_context"), r#"["context.a"]"#);
+    assert_eq!(text("class"), "heavy");
+    assert_eq!(text("node_id"), "task");
+    assert_eq!(text("type"), "codergen");
+    assert_eq!(
+        attrs,
+        &attractor_core::node_attrs_for_handler("task", &flow.nodes["task"])
+    );
+}
+
 #[test]
 fn run_record_serializes_api_observed_nulls_and_provider_aliases() {
     let mut record = RunRecord::new("run-1", "/tmp/project");

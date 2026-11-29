@@ -2083,6 +2083,7 @@ fn envelope_node_request(
         .unwrap()
         .to_runtime_dot_graph();
     let node = graph.nodes.get_mut("review").unwrap();
+    node.attrs.remove("codergen.response_contract");
     let mut attrs = vec![("spark.writes_context", r#"["context.review.notes"]"#)];
     attrs.extend(response_contract.map(|value| ("codergen.response_contract", value)));
     for (key, value) in attrs {
