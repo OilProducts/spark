@@ -3,6 +3,7 @@ import { selectSelectedRunId } from '@/state/runsSessionSelectors'
 import { HomeSessionController } from '@/app/AppSessionControllers'
 import { ProjectsPanel } from '@/features/projects/ProjectsPanel'
 import { useStore } from '@/store'
+import { resetLlmProfilesCache } from '@/lib/useLlmProfiles'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useEffect } from 'react'
@@ -6768,8 +6769,10 @@ describe('ProjectsPanel', () => {
       view?: Record<string, unknown>
       standingRole?: boolean
       inherited?: () => Response
+      profiles?: unknown[]
       answer: (stored: Group | null, revision: number) => Record<string, unknown>
     }) => {
+      resetLlmProfilesCache()
       const state = { view: options.view, revision: 1, exists: !options.fresh }
       const saves: Array<() => void> = []
       const snapshot = () => conversationFixture({
@@ -6782,6 +6785,7 @@ describe('ProjectsPanel', () => {
       vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = resolveRequestUrl(input)
         if (url.includes('/projects/chat-models')) return availableCodexModelsResponse()
+        if (url.includes('/llm-profiles')) return json({ profiles: options.profiles ?? [] })
         if (url.includes('/workspace/api/settings')) return options.inherited?.() ?? json({ models: projectDefaultView })
         if (url.includes('/projects/conversations')) return json(summarySnapshot(state.exists ? [snapshot()] : [], { project_path: projectPathParam(url) }))
         const conversationId = conversationIdOf(url)
@@ -7033,6 +7037,58 @@ describe('ProjectsPanel', () => {
       await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent(/claude-opus-4-6/i))
       await openPicker(user)
       expect(screen.getByRole('button', { name: /^Use default/ })).toHaveTextContent('Use default · No default model')
+    })
+
+    it('treats a profile sharing a native provider\'s id as another harness', async () => {
+      const user = userEvent.setup()
+      const claude = settingsGroup('claude-code', 'claude-opus-4-6')
+      const { saves } = mountChat({
+        id: 'same-id', view: conversationView(1, claude, claude),
+        profiles: [{ id: 'claude-code', label: 'Team Claude', provider: 'openai_compatible', models: ['team-model'], default_model: 'team-model', configured: true }],
+        answer: (stored, revision) => conversationView(revision, stored, stored),
+      })
+      const input = await screen.findByTestId('project-ai-conversation-input')
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent(/claude-opus-4-6/i))
+      await user.type(input, '/model team-model{Enter}')
+      await waitFor(() => expect(saves).toHaveLength(1))
+      await user.type(input, 'Hello')
+      expect(sendButton()).toBeDisabled()
+      await release(saves, 0)
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+    })
+
+    it('keeps Send disabled once a live default change turns a pending reset into a harness switch', async () => {
+      const user = userEvent.setup()
+      let projectDefault: Group = codexDefault
+      const liveDefaultChange = async (next: Group) => {
+        projectDefault = next
+        await act(async () => {
+          window.dispatchEvent(new CustomEvent('spark:settings-live-event', { detail: { payload: { section: 'project_models' } } }))
+        })
+      }
+      const { saves } = mountChat({
+        id: 'live-reset', view: conversationView(1, codexDefault, codexDefault),
+        inherited: () => json({ models: { ...projectDefaultView, stored: projectDefault, effective: projectDefault } }),
+        answer: (stored, revision) => stored ? conversationView(revision, stored, stored) : conversationView(revision, null, projectDefault, 'project'),
+      })
+      await user.type(await screen.findByTestId('project-ai-conversation-input'), 'Hello')
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+
+      // Resetting to the Codex project default keeps the harness, so Send stays usable and queues behind the save.
+      await openPicker(user)
+      await user.click(screen.getByRole('button', { name: /^Use default/ }))
+      await waitFor(() => expect(saves).toHaveLength(1))
+      expect(sendButton()).toBeEnabled()
+
+      await liveDefaultChange(settingsGroup('claude-code', 'claude-opus-4-6'))
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent(/claude-opus-4-6/i))
+      expect(sendButton()).toBeDisabled()
+      // Changing back before the save answers does not end the switch already seen.
+      await liveDefaultChange(codexDefault)
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent(/GPT-5\.4/))
+      expect(sendButton()).toBeDisabled()
+      await release(saves, 0)
+      await waitFor(() => expect(sendButton()).toBeEnabled())
     })
   })
 })
