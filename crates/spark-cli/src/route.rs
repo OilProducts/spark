@@ -1,0 +1,728 @@
+//! From a command's matches to the request it sends.
+
+use std::time::Duration;
+
+use clap::ArgMatches;
+use serde_json::{json, Map, Value};
+use spark_common::paths::Environment;
+
+use crate::input::{
+    env_conversation_handle, env_mission_id, env_project_path, env_run_id, json_input, launch_body,
+    model_fields, put, switch_of, value_of, RuntimeStdin,
+};
+use crate::output::{usage_error, CommandOutput};
+use crate::plan::{encode, encode_path_segments, query};
+use crate::{ApiRequestPlan, Hint, HttpMethod, View};
+
+pub(crate) enum Route {
+    Api(ApiRequestPlan),
+    ValidateDir {
+        dir: String,
+        project: Option<String>,
+        text: bool,
+    },
+}
+
+fn request(method: HttpMethod, path: String) -> ApiRequestPlan {
+    ApiRequestPlan {
+        method,
+        base_url: String::new(),
+        target_source: "",
+        path,
+        body: None,
+        view: View::Json,
+        hint: None,
+    }
+}
+
+/// Everything that needs no server, JSON inputs included, before a target
+/// is resolved.
+pub(crate) fn route(
+    names: &[&str],
+    m: &ArgMatches,
+    env: &impl Environment,
+    stdin: &mut RuntimeStdin,
+) -> Result<Route, CommandOutput> {
+    use HttpMethod::{Delete, Get, Patch, Post};
+    let id = value_of(m, "id").unwrap_or_default();
+    let enc_id = encode(&id);
+    let explicit_project = value_of(m, "project");
+    let defaulted_project = explicit_project.clone().or_else(|| env_project_path(env));
+    let listed_project = if switch_of(m, "all-projects") {
+        None
+    } else {
+        defaulted_project.clone()
+    };
+    let in_defaulted_project = query(&[("project_path", defaulted_project.clone())]);
+    let in_listed_project = query(&[("project_path", listed_project.clone())]);
+    let text = switch_of(m, "text");
+    let flow_hint = |name: String, project: Option<String>, conversation: Option<String>| {
+        Some(Hint::Flow {
+            name,
+            project,
+            conversation,
+        })
+    };
+    let require_project = |command: &str| {
+        defaulted_project.clone().ok_or_else(|| {
+            usage_error(format!(
+                "{command} requires --project <PATH> (or {}).",
+                spark_common::project::PROJECT_PATH_ENV
+            ))
+        })
+    };
+    let body = |body: Map<String, Value>| Some(Value::Object(body));
+    let plan = match names {
+        ["flow", "list"] => {
+            let path = match value_of(m, "environment") {
+                Some(environment) => format!(
+                    "/workspace/api/environments/links/{}/flows{}",
+                    encode(&environment),
+                    query(&[("project_path", explicit_project.clone())])
+                ),
+                None => format!("/workspace/api/flows{in_defaulted_project}"),
+            };
+            ApiRequestPlan {
+                view: if text { View::FlowListText } else { View::Json },
+                ..request(Get, path)
+            }
+        }
+        ["flow", "get"] => {
+            let environment = value_of(m, "environment");
+            let path = match environment.as_deref() {
+                Some(environment) => format!(
+                    "/workspace/api/environments/links/{}/flows/{enc_id}/files{}",
+                    encode(environment),
+                    query(&[("project_path", explicit_project.clone())])
+                ),
+                None => format!("/workspace/api/flows/{enc_id}/files{in_defaulted_project}"),
+            };
+            ApiRequestPlan {
+                view: if switch_of(m, "inputs") {
+                    View::FlowInputs
+                } else if text {
+                    View::FlowFilesText
+                } else {
+                    View::Json
+                },
+                hint: environment
+                    .is_none()
+                    .then(|| flow_hint(id.clone(), defaulted_project.clone(), None))
+                    .flatten(),
+                ..request(Get, path)
+            }
+        }
+        ["flow", "validate"] => match value_of(m, "dir") {
+            Some(dir) => {
+                return Ok(Route::ValidateDir {
+                    dir,
+                    project: explicit_project,
+                    text,
+                })
+            }
+            None => ApiRequestPlan {
+                view: View::Validation { text },
+                hint: flow_hint(id.clone(), defaulted_project.clone(), None),
+                ..request(
+                    Get,
+                    format!("/workspace/api/flows/{enc_id}/validate{in_defaulted_project}"),
+                )
+            },
+        },
+        ["run", "start"] => {
+            let explicit_conversation = value_of(m, "conversation");
+            let detached = switch_of(m, "detached");
+            if explicit_conversation.is_some() && explicit_project.is_some() {
+                return Err(usage_error(
+                    "spark run start takes --conversation or --project, not both: a run started from a conversation runs in that conversation's project, under its mission or role budget. Drop --project.",
+                ));
+            }
+            let conversation = explicit_conversation.or_else(|| {
+                (!detached && explicit_project.is_none())
+                    .then(|| env_conversation_handle(env))
+                    .flatten()
+            });
+            let launch_project = if conversation.is_some() {
+                None
+            } else {
+                defaulted_project.clone()
+            };
+            if conversation.is_none() && launch_project.is_none() {
+                return Err(usage_error(if detached {
+                    "spark run start --detached requires --project <PATH> (or SPARK_PROJECT_PATH)."
+                } else {
+                    "spark run start requires --conversation <HANDLE> (or SPARK_CONVERSATION_HANDLE) or --project <PATH> (or SPARK_PROJECT_PATH)."
+                }));
+            }
+            let mut launch = launch_body(m, stdin)?;
+            let path = match &conversation {
+                Some(handle) => format!(
+                    "/workspace/api/conversations/by-handle/{}/flow-run-requests",
+                    encode(handle)
+                ),
+                None => {
+                    put(&mut launch, "project_path", launch_project.clone());
+                    "/workspace/api/runs/launch".to_string()
+                }
+            };
+            ApiRequestPlan {
+                body: body(launch),
+                hint: flow_hint(
+                    value_of(m, "flow").unwrap_or_default(),
+                    launch_project,
+                    conversation,
+                ),
+                ..request(Post, path)
+            }
+        }
+        ["run", "list"] => request(Get, format!("/attractor/runs{in_listed_project}")),
+        ["run", "get"] => request(Get, format!("/attractor/pipelines/{enc_id}")),
+        ["run", "cancel"] => request(Post, format!("/attractor/pipelines/{enc_id}/cancel")),
+        ["run", "retry"] => {
+            let mut retry = Map::new();
+            put(
+                &mut retry,
+                "conversation_handle",
+                value_of(m, "conversation").or_else(|| env_conversation_handle(env)),
+            );
+            ApiRequestPlan {
+                body: body(retry),
+                hint: Some(Hint::Retry { run_id: id.clone() }),
+                ..request(Post, format!("/workspace/api/runs/{enc_id}/retry"))
+            }
+        }
+        ["run", "continue"] => {
+            let flow = value_of(m, "flow");
+            let mode = if flow.is_some() {
+                "flow_name"
+            } else {
+                "snapshot"
+            };
+            let detached = switch_of(m, "detached");
+            let conversation = value_of(m, "conversation").or_else(|| {
+                (!detached && explicit_project.is_none())
+                    .then(|| env_conversation_handle(env))
+                    .flatten()
+            });
+            let mut resume = Map::new();
+            put(&mut resume, "start_node", value_of(m, "from"));
+            put(&mut resume, "flow_source_mode", Some(mode.to_string()));
+            put(&mut resume, "flow_name", flow.clone());
+            put(&mut resume, "project_path", explicit_project.clone());
+            put(&mut resume, "conversation_handle", conversation.clone());
+            model_fields(&mut resume, m);
+            ApiRequestPlan {
+                body: body(resume),
+                hint: flow.and_then(|name| flow_hint(name, explicit_project.clone(), conversation)),
+                ..request(Post, format!("/workspace/api/runs/{enc_id}/continue"))
+            }
+        }
+        ["run", "events"] => {
+            let after = m.try_get_one::<u64>("after").ok().flatten().copied();
+            let cursor = after
+                .map(|after| format!("&run_sequence={after}"))
+                .unwrap_or_default();
+            ApiRequestPlan {
+                view: View::Events {
+                    run_id: id.clone(),
+                    after,
+                    text,
+                    until_done: switch_of(m, "until-done"),
+                },
+                ..request(
+                    Get,
+                    format!("/workspace/api/live/events?run_id={enc_id}{cursor}"),
+                )
+            }
+        }
+        ["run", "journal"] => {
+            let q = query(&[
+                (
+                    "limit",
+                    m.try_get_one::<u64>("limit")
+                        .ok()
+                        .flatten()
+                        .map(|limit| limit.to_string()),
+                ),
+                (
+                    "before_sequence",
+                    m.try_get_one::<u64>("before")
+                        .ok()
+                        .flatten()
+                        .map(|before| before.to_string()),
+                ),
+            ]);
+            request(Get, format!("/attractor/pipelines/{enc_id}/journal{q}"))
+        }
+        ["run", "context"] => request(Get, format!("/attractor/pipelines/{enc_id}/context")),
+        ["run", "artifacts"] => match value_of(m, "path") {
+            Some(path) => ApiRequestPlan {
+                view: View::RawText,
+                ..request(
+                    Get,
+                    format!(
+                        "/attractor/pipelines/{enc_id}/artifacts/{}",
+                        encode_path_segments(&path)
+                    ),
+                )
+            },
+            None => request(Get, format!("/attractor/pipelines/{enc_id}/artifacts")),
+        },
+        ["run", "questions"] => request(Get, format!("/attractor/pipelines/{enc_id}/questions")),
+        ["run", "answer"] => {
+            let mut answer = Map::new();
+            if let Some(form) = json_input(m, "form", stdin)? {
+                answer.insert("form".to_string(), Value::Object(form));
+            } else {
+                put(
+                    &mut answer,
+                    "selected_value",
+                    value_of(m, "option").or_else(|| value_of(m, "text")),
+                );
+            }
+            put(&mut answer, "note", value_of(m, "note"));
+            match value_of(m, "question") {
+                Some(question) => ApiRequestPlan {
+                    body: body(answer),
+                    view: View::AnswerOnce {
+                        check_command: format!("spark run questions {id}"),
+                    },
+                    ..request(
+                        Post,
+                        format!(
+                            "/attractor/pipelines/{enc_id}/questions/{}/answer",
+                            encode(&question)
+                        ),
+                    )
+                },
+                None => ApiRequestPlan {
+                    body: body(answer),
+                    view: View::AnswerOpenRunQuestion { run_id: id.clone() },
+                    ..request(Post, format!("/attractor/pipelines/{enc_id}/questions"))
+                },
+            }
+        }
+        ["conversation", "list"] => ApiRequestPlan {
+            view: if text {
+                View::ConversationListText
+            } else {
+                View::Json
+            },
+            ..request(
+                Get,
+                format!("/workspace/api/projects/conversations{in_listed_project}"),
+            )
+        },
+        ["conversation", "read"] => {
+            let q = query(&[
+                (
+                    "limit",
+                    m.try_get_one::<u64>("last")
+                        .ok()
+                        .flatten()
+                        .map(|last| last.to_string()),
+                ),
+                ("before", value_of(m, "before")),
+            ]);
+            ApiRequestPlan {
+                view: if text {
+                    View::ConversationReadText
+                } else {
+                    View::Json
+                },
+                ..request(
+                    Get,
+                    format!("/workspace/api/conversations/by-handle/{enc_id}{q}"),
+                )
+            }
+        }
+        ["models"] => {
+            let q = query(&[
+                ("project_path", defaulted_project.clone()),
+                (
+                    "refresh",
+                    switch_of(m, "refresh").then(|| "true".to_string()),
+                ),
+            ]);
+            ApiRequestPlan {
+                view: if text { View::ModelsText } else { View::Json },
+                ..request(Get, format!("/workspace/api/projects/chat-models{q}"))
+            }
+        }
+        ["project", "list"] => ApiRequestPlan {
+            view: if text {
+                View::ProjectListText
+            } else {
+                View::Json
+            },
+            ..request(Get, "/workspace/api/projects".to_string())
+        },
+        ["send"] => {
+            let from = value_of(m, "from").or_else(|| env_conversation_handle(env));
+            let Some(from) = from else {
+                return Err(usage_error(
+                    "spark send requires --from <HANDLE> (or SPARK_CONVERSATION_HANDLE).",
+                ));
+            };
+            ApiRequestPlan {
+                body: Some(json!({
+                    "conversation_handle": from,
+                    "message": value_of(m, "message"),
+                })),
+                ..request(
+                    Post,
+                    format!(
+                        "/workspace/api/conversations/by-handle/{}/messages",
+                        encode(&value_of(m, "to").unwrap_or_default())
+                    ),
+                )
+            }
+        }
+        ["mission", leaf] => {
+            let mut path = "/workspace/api/missions".to_string();
+            if !matches!(*leaf, "list" | "create") {
+                let Some(mission_id) = value_of(m, "id").or_else(|| env_mission_id(env)) else {
+                    return Err(usage_error(format!(
+                        "spark mission {leaf} requires <MISSION_ID> (or {}).",
+                        spark_common::project::MISSION_ID_ENV
+                    )));
+                };
+                path = format!("{path}/{}", encode(&mission_id));
+            }
+            if matches!(*leaf, "start" | "wait" | "close") {
+                path = format!("{path}/{leaf}");
+            }
+            let (conversation, mission_project) = match *leaf {
+                "list" => (None, listed_project.clone()),
+                "create" => {
+                    let explicit_conversation = value_of(m, "conversation");
+                    match (explicit_conversation, explicit_project.clone()) {
+                        (Some(conversation), None) => (Some(conversation), None),
+                        (None, Some(project)) => (None, Some(project)),
+                        (None, None) => match env_conversation_handle(env) {
+                            Some(conversation) => (Some(conversation), None),
+                            None => match env_project_path(env) {
+                                Some(project) => (None, Some(project)),
+                                None => {
+                                    return Err(usage_error(
+                                        "spark mission create requires --conversation <HANDLE> (or SPARK_CONVERSATION_HANDLE) or --project <PATH> (or SPARK_PROJECT_PATH).",
+                                    ));
+                                }
+                            },
+                        },
+                        // `--project` and `--conversation` share an exclusive ArgGroup.
+                        (Some(conversation), Some(project)) => (Some(conversation), Some(project)),
+                    }
+                }
+                _ => (
+                    None,
+                    Some(require_project(&format!("spark mission {leaf}"))?),
+                ),
+            };
+            path.push_str(&query(&[
+                ("conversation_handle", conversation),
+                ("project_path", mission_project),
+            ]));
+            let mission = match *leaf {
+                "create" => {
+                    if let Some(mut payload) = json_input(m, "json", stdin)? {
+                        payload.entry("actor").or_insert(json!("assistant"));
+                        body(payload)
+                    } else {
+                        let mut fields = Map::new();
+                        put(&mut fields, "title", value_of(m, "title"));
+                        let description = match value_of(m, "description") {
+                            Some(description) if description == "-" => {
+                                Some(stdin.read("description")?.trim().to_string())
+                            }
+                            description => description,
+                        };
+                        put(
+                            &mut fields,
+                            "description",
+                            description.filter(|d| !d.is_empty()),
+                        );
+                        put(&mut fields, "playbook", value_of(m, "playbook"));
+                        Some(json!({
+                            "fields": Value::Object(fields),
+                            "actor": "assistant",
+                        }))
+                    }
+                }
+                "update" => {
+                    let mut fields = json_input(m, "json", stdin)?.unwrap_or_default();
+                    fields.entry("actor").or_insert(json!("assistant"));
+                    body(fields)
+                }
+                "start" => Some(json!({})),
+                "wait" => Some(json!({"reason": value_of(m, "reason"), "actor": "assistant"})),
+                "close" => Some(json!({
+                    "status": value_of(m, "status"),
+                    "reason": value_of(m, "reason"),
+                    "actor": "assistant",
+                })),
+                _ => None,
+            };
+            let method = match *leaf {
+                "list" | "get" => Get,
+                "update" => Patch,
+                _ => Post,
+            };
+            let view = if *leaf == "create" && switch_of(m, "start") {
+                View::MissionCreateAndStart
+            } else {
+                View::Json
+            };
+            ApiRequestPlan {
+                body: mission,
+                view,
+                ..request(method, path)
+            }
+        }
+        ["role", "list"] => {
+            let role_project = require_project("spark role list")?;
+            request(
+                Get,
+                format!(
+                    "/workspace/api/roles{}",
+                    query(&[("project_path", Some(role_project))])
+                ),
+            )
+        }
+        ["role", verb] => {
+            let role_project = require_project(&format!("spark role {verb}"))?;
+            ApiRequestPlan {
+                body: Some(json!({})),
+                ..request(
+                    Post,
+                    format!(
+                        "/workspace/api/roles/{enc_id}/{verb}{}",
+                        query(&[("project_path", Some(role_project))])
+                    ),
+                )
+            }
+        }
+        ["playbook", "list"] => request(
+            Get,
+            format!("/workspace/api/playbooks{in_defaulted_project}"),
+        ),
+        ["playbook", "get"] => request(
+            Get,
+            format!("/workspace/api/playbooks/{enc_id}{in_defaulted_project}"),
+        ),
+        ["trigger", "list"] => ApiRequestPlan {
+            view: if text {
+                View::TriggerListText
+            } else {
+                View::Json
+            },
+            ..request(Get, format!("/workspace/api/triggers{in_listed_project}"))
+        },
+        ["trigger", "get"] => {
+            let trigger_project = require_project("spark trigger get")?;
+            ApiRequestPlan {
+                view: if text { View::TriggerText } else { View::Json },
+                ..request(
+                    Get,
+                    format!(
+                        "/workspace/api/triggers/{enc_id}{}",
+                        query(&[("project_path", Some(trigger_project))])
+                    ),
+                )
+            }
+        }
+        ["trigger", "create"] => {
+            let trigger_project = require_project("spark trigger create")?;
+            let mut fields = json_input(m, "json", stdin)?.unwrap_or_default();
+            put(&mut fields, "project_path", Some(trigger_project));
+            ApiRequestPlan {
+                body: body(fields),
+                ..request(Post, "/workspace/api/triggers".to_string())
+            }
+        }
+        ["trigger", "update"] => {
+            let trigger_project = require_project("spark trigger update")?;
+            let fields = json_input(m, "json", stdin)?.unwrap_or_default();
+            ApiRequestPlan {
+                body: body(fields),
+                ..request(
+                    Patch,
+                    format!(
+                        "/workspace/api/triggers/{enc_id}{}",
+                        query(&[("project_path", Some(trigger_project))])
+                    ),
+                )
+            }
+        }
+        ["trigger", "delete"] => {
+            let trigger_project = require_project("spark trigger delete")?;
+            let query = query(&[
+                ("project_path", Some(trigger_project)),
+                ("expected_revision", value_of(m, "expected-revision")),
+            ]);
+            request(Delete, format!("/workspace/api/triggers/{enc_id}{query}"))
+        }
+        ["settings", "get"] => {
+            let conversation_handle = value_of(m, "conversation");
+            let client_id = value_of(m, "client");
+            let settings_project = if switch_of(m, "workspace")
+                || conversation_handle.is_some()
+                || client_id.is_some()
+            {
+                explicit_project.clone()
+            } else {
+                defaulted_project.clone()
+            };
+            let query = query(&[
+                ("project_path", settings_project),
+                ("conversation_handle", conversation_handle),
+                ("conversation_id", value_of(m, "conversation-id")),
+                ("client_id", client_id),
+            ]);
+            request(Get, format!("/workspace/api/settings{query}"))
+        }
+        ["settings", leaf] => {
+            let settings = body(json_input(m, "json", stdin)?.unwrap_or_default());
+            ApiRequestPlan {
+                body: settings,
+                ..match *leaf {
+                    "set" => request(Patch, "/workspace/api/settings".to_string()),
+                    _ => request(Post, "/workspace/api/settings/validate".to_string()),
+                }
+            }
+        }
+        ["environment", "show"] => request(Get, "/environment".to_string()),
+        ["environment", "pair-code"] => {
+            let mut code = Map::new();
+            put(&mut code, "label", value_of(m, "label"));
+            ApiRequestPlan {
+                body: body(code),
+                ..request(Post, "/workspace/api/environment/pairing-codes".to_string())
+            }
+        }
+        ["environment", "tokens", "list"] => {
+            request(Get, "/workspace/api/environment/tokens".to_string())
+        }
+        ["environment", "tokens", "revoke"] => request(
+            Post,
+            format!("/workspace/api/environment/tokens/{enc_id}/revoke"),
+        ),
+        ["environment", "link", "add"] => {
+            let mut link = Map::new();
+            for (flag, key) in [
+                ("origin", "origin"),
+                ("expected-id", "expected_id"),
+                ("code", "code"),
+                ("label", "label"),
+            ] {
+                put(&mut link, key, value_of(m, flag));
+            }
+            ApiRequestPlan {
+                body: body(link),
+                ..request(Post, "/workspace/api/environments/links".to_string())
+            }
+        }
+        ["environment", "link", "list"] => {
+            request(Get, "/workspace/api/environments/links".to_string())
+        }
+        ["environment", "link", "projects"] => request(
+            Get,
+            format!("/workspace/api/environments/links/{enc_id}/projects"),
+        ),
+        ["environment", "link", "remove"] => request(
+            Delete,
+            format!("/workspace/api/environments/links/{enc_id}"),
+        ),
+        ["delegation", "list"] => {
+            let q = query(&[
+                ("environment_id", value_of(m, "environment")),
+                ("phase", value_of(m, "phase")),
+                ("open", switch_of(m, "open").then(|| "true".to_string())),
+                ("paused", switch_of(m, "paused").then(|| "true".to_string())),
+            ]);
+            request(Get, format!("/workspace/api/delegations{q}"))
+        }
+        ["delegation", "start"] => {
+            let mut task = match value_of(m, "kind").as_deref() {
+                Some("flow") => launch_body(m, stdin)?,
+                _ => Map::new(),
+            };
+            for (flag, key) in [
+                ("message", "message"),
+                ("kind", "kind"),
+                ("environment", "environment_id"),
+                ("target-project", "project_path"),
+                ("request-key", "request_key"),
+            ] {
+                put(&mut task, key, value_of(m, flag));
+            }
+            let explicit_conversation = value_of(m, "conversation");
+            let explicit_run = value_of(m, "run");
+            let (conversation, run_id) = match (explicit_conversation, explicit_run) {
+                (Some(conversation), None) => (Some(conversation), None),
+                (None, Some(run_id)) => (None, Some(run_id)),
+                (None, None) => match env_conversation_handle(env) {
+                    Some(conversation) => (Some(conversation), None),
+                    None => (None, env_run_id(env)),
+                },
+                // `--run` conflicts_with `conversation` in clap.
+                (Some(conversation), Some(run_id)) => (Some(conversation), Some(run_id)),
+            };
+            put(&mut task, "run_id", run_id);
+            put(&mut task, "conversation_handle", conversation);
+            ApiRequestPlan {
+                body: body(task),
+                ..request(Post, "/workspace/api/delegations".to_string())
+            }
+        }
+        ["delegation", leaf] => {
+            let path = format!("/workspace/api/delegations/{enc_id}");
+            match *leaf {
+                "get" => request(Get, path),
+                "cancel" => request(Post, format!("{path}/cancel")),
+                "wait" => ApiRequestPlan {
+                    view: View::DelegationWait {
+                        timeout: m.try_get_one::<Duration>("timeout").ok().flatten().copied(),
+                    },
+                    ..request(Get, path)
+                },
+                _ => {
+                    let answer = match (
+                        json_input(m, "answers", stdin)?,
+                        json_input(m, "form", stdin)?,
+                    ) {
+                        (Some(answers), _) => json!({ "answers": answers }),
+                        (None, Some(form)) => json!({ "form": form }),
+                        (None, None) => json!({
+                            "selected_value": value_of(m, "option").or_else(|| value_of(m, "text")),
+                        }),
+                    };
+                    match value_of(m, "question") {
+                        Some(question) => ApiRequestPlan {
+                            body: Some(answer),
+                            view: View::AnswerOnce {
+                                check_command: "spark delegation get".to_string(),
+                            },
+                            ..request(
+                                Post,
+                                format!("{path}/questions/{}/answer", encode(&question)),
+                            )
+                        },
+                        None => ApiRequestPlan {
+                            body: Some(answer),
+                            view: View::AnswerOpenQuestion,
+                            ..request(Post, path)
+                        },
+                    }
+                }
+            }
+        }
+        _ => {
+            return Err(usage_error(format!(
+                "Unknown command: spark {}",
+                names.join(" ")
+            )))
+        }
+    };
+    Ok(Route::Api(plan))
+}
