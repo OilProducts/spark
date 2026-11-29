@@ -4,16 +4,6 @@ use serde_json::{Map, Value};
 /// Segment `order` sentinel meaning "allocate at the commit boundary".
 pub const ORDER_UNASSIGNED: i64 = -1;
 
-pub const SEGMENT_KIND_ASSISTANT_MESSAGE: &str = "assistant_message";
-pub const SEGMENT_KIND_REASONING: &str = "reasoning";
-pub const SEGMENT_KIND_PLAN: &str = "plan";
-pub const SEGMENT_KIND_TOOL_CALL: &str = "tool_call";
-pub const SEGMENT_KIND_MODEL_TOOL_CALL: &str = "model_tool_call";
-pub const SEGMENT_KIND_REQUEST_USER_INPUT: &str = "request_user_input";
-pub const SEGMENT_KIND_CONTEXT_COMPACTION: &str = "context_compaction";
-pub const SEGMENT_KIND_AGENT_EVENT: &str = "agent_event";
-pub const SEGMENT_KIND_BOUNDARY: &str = "boundary";
-
 /// Stable conversation metadata. Mirrors the core key whitelist persisted in
 /// `state.json`; transcript arrays and artifact records are separate
 /// authorities.
@@ -210,14 +200,6 @@ pub struct Transcript {
 }
 
 impl Transcript {
-    pub fn find_turn(&self, turn_id: &str) -> Option<&TranscriptTurn> {
-        self.turns.iter().find(|turn| turn.id == turn_id)
-    }
-
-    pub fn find_turn_mut(&mut self, turn_id: &str) -> Option<&mut TranscriptTurn> {
-        self.turns.iter_mut().find(|turn| turn.id == turn_id)
-    }
-
     pub fn find_segment(&self, segment_id: &str) -> Option<&TranscriptSegment> {
         self.segments
             .iter()
@@ -239,14 +221,6 @@ impl Transcript {
             Some(index) => self.turns[index] = turn,
             None => self.turns.push(turn),
         }
-    }
-
-    /// Remove one projected segment (tombstone application). Returns whether
-    /// the segment existed.
-    pub fn remove_segment(&mut self, segment_id: &str) -> bool {
-        let before = self.segments.len();
-        self.segments.retain(|segment| segment.id != segment_id);
-        self.segments.len() != before
     }
 
     pub fn upsert_segment(&mut self, segment: TranscriptSegment) {
@@ -298,15 +272,6 @@ impl ConversationArtifacts {
             ArtifactCollection::FlowLaunches => &self.flow_launches,
             ArtifactCollection::RunRecoveries => &self.run_recoveries,
             ArtifactCollection::ProposedPlans => &self.proposed_plans,
-        }
-    }
-
-    pub fn collection_mut(&mut self, collection: ArtifactCollection) -> &mut Vec<Value> {
-        match collection {
-            ArtifactCollection::FlowRunRequests => &mut self.flow_run_requests,
-            ArtifactCollection::FlowLaunches => &mut self.flow_launches,
-            ArtifactCollection::RunRecoveries => &mut self.run_recoveries,
-            ArtifactCollection::ProposedPlans => &mut self.proposed_plans,
         }
     }
 }

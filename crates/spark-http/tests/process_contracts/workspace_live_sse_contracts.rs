@@ -2603,7 +2603,6 @@ async fn dropping_app_cancels_trigger_source_loop() {
     let created = service
         .create_trigger(TriggerCreateRequest {
             project_path: project_path.to_string_lossy().into_owned(),
-            message: None,
             name: "Dropped app schedule".to_string(),
             enabled: true,
             source_type: "schedule".to_string(),

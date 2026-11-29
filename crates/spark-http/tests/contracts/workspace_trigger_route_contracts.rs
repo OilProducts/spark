@@ -32,7 +32,6 @@ async fn trigger_crud_routes_persist_definition_and_state_contracts() {
         "/workspace/api/triggers",
         Some(json!({
             "project_path": project,
-            "message": "Watch the CI webhook",
             "name": "Compat webhook",
             "source_type": "webhook",
             "action": {
@@ -483,7 +482,7 @@ async fn trigger_routes_return_json_errors_for_missing_protected_json_and_unknow
         .definitions(&project)
         .unwrap();
     definitions
-        .put(&protected_definition("trigger-protected"), None)
+        .put(&protected_definition("trigger-protected"))
         .expect("protected");
     let app = build_app(settings.clone()).expect("app");
 
@@ -604,7 +603,7 @@ async fn protected_trigger_delete_rejection_preserves_runtime_state_files() {
     repositories
         .definitions(&project)
         .unwrap()
-        .put(&protected_definition("trigger-protected"), None)
+        .put(&protected_definition("trigger-protected"))
         .expect("protected");
     let original_state = TriggerState {
         last_error: Some("previous failure".to_string()),
@@ -802,9 +801,9 @@ async fn poll_trigger_headers_stay_private_on_create_and_update_contract() {
     assert_eq!(created.1["enabled"], true);
     let headers = json!({
         "Authorization": "Bearer create-token",
-        "x-bool": "True",
-        "x-false": "False",
-        "x-null": "None",
+        "x-bool": "true",
+        "x-false": "false",
+        "x-null": "null",
         "x-number": "5",
         "x-text": "ok"
     });

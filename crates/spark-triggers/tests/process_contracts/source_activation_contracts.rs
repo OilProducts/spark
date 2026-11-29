@@ -28,7 +28,6 @@ async fn schedule_sources_update_runtime_state_and_due_decisions() {
     let once = service
         .create_trigger(TriggerCreateRequest {
             project_path: project.clone(),
-            message: None,
             name: "Due once".to_string(),
             enabled: true,
             source_type: "schedule".to_string(),
@@ -61,7 +60,6 @@ async fn schedule_sources_update_runtime_state_and_due_decisions() {
     let interval = service
         .create_trigger(TriggerCreateRequest {
             project_path: project.clone(),
-            message: None,
             name: "Due interval".to_string(),
             enabled: true,
             source_type: "schedule".to_string(),
@@ -102,7 +100,6 @@ async fn schedule_sources_update_runtime_state_and_due_decisions() {
     let weekly = service
         .create_trigger(TriggerCreateRequest {
             project_path: project.clone(),
-            message: None,
             name: "Due weekly".to_string(),
             enabled: true,
             source_type: "schedule".to_string(),
@@ -130,7 +127,6 @@ async fn schedule_sources_update_runtime_state_and_due_decisions() {
     let disabled = service
         .create_trigger(TriggerCreateRequest {
             project_path: project.clone(),
-            message: None,
             name: "Disabled once".to_string(),
             enabled: false,
             source_type: "schedule".to_string(),
@@ -158,7 +154,6 @@ async fn poll_sources_fetch_items_honor_headers_and_do_not_dedupe_ids() {
     let created = TriggerService::new(settings.clone())
         .create_trigger(TriggerCreateRequest {
             project_path: project.clone(),
-            message: None,
             name: "Poll".to_string(),
             enabled: true,
             source_type: "poll".to_string(),
@@ -215,7 +210,6 @@ async fn poll_sources_record_failure_when_items_path_is_not_an_array() {
     let created = TriggerService::new(settings.clone())
         .create_trigger(TriggerCreateRequest {
             project_path: project.clone(),
-            message: None,
             name: "Poll failure".to_string(),
             enabled: true,
             source_type: "poll".to_string(),
@@ -259,7 +253,6 @@ fn flow_event_sources_match_terminal_statuses_and_fire_once_per_run() {
     let created = TriggerService::new(settings.clone())
         .create_trigger(TriggerCreateRequest {
             project_path: project.clone(),
-            message: None,
             name: "Flow event".to_string(),
             enabled: true,
             source_type: "flow_event".to_string(),
@@ -334,7 +327,6 @@ fn webhook_sources_authenticate_dispatch_and_record_duplicate_launches() {
     let created = TriggerService::new(settings.clone())
         .create_trigger(TriggerCreateRequest {
             project_path: project.clone(),
-            message: None,
             name: "Webhook".to_string(),
             enabled: true,
             source_type: "webhook".to_string(),
@@ -412,7 +404,6 @@ fn webhook_sources_record_launch_failures_after_authentication() {
     let created = TriggerService::new(settings.clone())
         .create_trigger(TriggerCreateRequest {
             project_path: project.clone(),
-            message: None,
             name: "Webhook".to_string(),
             enabled: true,
             source_type: "webhook".to_string(),
@@ -570,7 +561,6 @@ async fn stalled_poll_times_out_without_blocking_due_schedules() {
         service
             .create_trigger(TriggerCreateRequest {
                 project_path: project.clone(),
-                message: None,
                 name: name.to_string(),
                 enabled: true,
                 source_type: source_type.to_string(),
@@ -614,7 +604,6 @@ fn activation_recording_keeps_a_switch_off_and_secret_rotation_made_during_it() 
     let created = service
         .create_trigger(TriggerCreateRequest {
             project_path: project.clone(),
-            message: None,
             name: "Webhook".to_string(),
             enabled: true,
             source_type: "webhook".to_string(),

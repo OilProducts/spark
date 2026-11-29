@@ -17,14 +17,3 @@ pub fn init_spark_logging(level: Level) -> Result<()> {
     });
     Ok(())
 }
-
-pub fn spark_target(name: &str) -> String {
-    let normalized = name.trim();
-    if normalized.is_empty() {
-        "spark".to_string()
-    } else if normalized.starts_with("spark.") {
-        normalized.to_string()
-    } else {
-        format!("spark.{normalized}")
-    }
-}

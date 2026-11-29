@@ -27,9 +27,6 @@ pub struct TriggerCreateRequest {
     pub source_type: String,
     pub action: Map<String, Value>,
     pub source: Map<String, Value>,
-    /// Describes the change; nothing records it.
-    #[serde(default)]
-    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -46,9 +43,6 @@ pub struct TriggerUpdateRequest {
     pub source: Option<Map<String, Value>>,
     #[serde(default)]
     pub regenerate_webhook_secret: bool,
-    /// Describes the change; nothing records it.
-    #[serde(default)]
-    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

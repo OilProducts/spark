@@ -30,29 +30,29 @@ fn trigger_updates_and_deletes_require_the_loaded_revision() {
     let root = tempfile::tempdir().unwrap();
     let repository = repository(root.path());
     let original = definition();
-    let revision = repository.put(&original, None).unwrap();
+    let revision = repository.put(&original).unwrap();
     assert!(matches!(
-        repository.put(&original, None),
+        repository.put(&original),
         Err(StorageError::SettingsConflict { .. })
     ));
     let mut draft = repository.get(&original.id).unwrap().unwrap();
     assert_eq!(draft.revision, revision);
     draft.name = "Saved".into();
-    let saved_revision = repository.put(&draft, None).unwrap();
+    let saved_revision = repository.put(&draft).unwrap();
     assert_ne!(revision, saved_revision);
     assert!(matches!(
-        repository.put(&draft, None),
+        repository.put(&draft),
         Err(StorageError::SettingsConflict { .. })
     ));
     assert!(matches!(
-        repository.delete(&original.id, &revision, None),
+        repository.delete(&original.id, &revision),
         Err(StorageError::SettingsConflict { .. })
     ));
     let path = repository.definition_path(&original.id).unwrap();
     let before = fs::read(&path).unwrap();
     draft.revision = saved_revision.clone();
     draft.source.insert("interval_seconds".into(), json!(-1));
-    assert!(repository.put(&draft, None).is_err());
+    assert!(repository.put(&draft).is_err());
     assert_eq!(fs::read(&path).unwrap(), before);
     // External edits, including fields unknown to this binary, invalidate a loaded draft.
     fs::write(
@@ -61,13 +61,11 @@ fn trigger_updates_and_deletes_require_the_loaded_revision() {
     )
     .unwrap();
     assert!(matches!(
-        repository.delete(&original.id, &saved_revision, None),
+        repository.delete(&original.id, &saved_revision),
         Err(StorageError::SettingsConflict { .. })
     ));
     let current = repository.get(&original.id).unwrap().unwrap();
-    repository
-        .delete(&original.id, &current.revision, None)
-        .unwrap();
+    repository.delete(&original.id, &current.revision).unwrap();
     assert!(repository.get(&original.id).unwrap().is_none());
 }
 
@@ -89,7 +87,7 @@ fn trigger_process_writer() {
     let mut draft = repository.get("revision-test").unwrap().unwrap();
     draft.revision = std::env::var("SPARK_TEST_TRIGGER_REVISION").unwrap();
     draft.name = std::process::id().to_string();
-    match repository.put(&draft, None) {
+    match repository.put(&draft) {
         Ok(_) => {}
         Err(StorageError::SettingsConflict { .. }) => std::process::exit(23),
         Err(error) => panic!("{error}"),
@@ -100,7 +98,7 @@ fn trigger_process_writer() {
 fn separate_processes_cannot_overwrite_the_same_trigger_revision() {
     let root = tempfile::tempdir().unwrap();
     let repository = repository(root.path());
-    let revision = repository.put(&definition(), None).unwrap();
+    let revision = repository.put(&definition()).unwrap();
     let spawn = || {
         Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "trigger_process_writer"])

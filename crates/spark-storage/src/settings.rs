@@ -254,10 +254,6 @@ pub fn load_or_create_client_identity(path: &Path) -> Result<String> {
 /// Every bootstrap reads core settings through this boundary before loading
 /// persisted runtime choices. A fresh install creates the current document.
 pub fn load_core_settings(core: &Path) -> Result<SettingsDocument> {
-    let legacy = core.with_file_name("ui-defaults.json");
-    if legacy.exists() {
-        return Err(invalid(&legacy, "The legacy defaults import was removed; delete this file or move its values into spark.toml."));
-    }
     let _lock = lock_document(core)?;
     let document = read_settings_document(core)?;
     if document.revision == "absent" {

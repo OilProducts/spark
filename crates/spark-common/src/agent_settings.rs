@@ -54,24 +54,6 @@ impl Default for SessionConfig {
     }
 }
 
-impl SessionConfig {
-    pub fn tool_output_char_limits(&self) -> &BTreeMap<String, u64> {
-        &self.tool_output_limits
-    }
-
-    pub fn set_tool_output_char_limits(&mut self, value: BTreeMap<String, u64>) {
-        self.tool_output_limits = value;
-    }
-
-    pub fn tool_line_limits(&self) -> &BTreeMap<String, u64> {
-        &self.line_limits
-    }
-
-    pub fn set_tool_line_limits(&mut self, value: BTreeMap<String, u64>) {
-        self.line_limits = value;
-    }
-}
-
 fn default_command_timeout_ms() -> u64 {
     10_000
 }

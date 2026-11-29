@@ -267,9 +267,8 @@ impl TriggerDefinitionRepository {
         Ok(Some(definition))
     }
 
-    /// Writes the definition and returns its new revision. `_message`
-    /// describes the change; nothing records it.
-    pub fn put(&self, definition: &TriggerDefinition, _message: Option<&str>) -> Result<String> {
+    /// Writes the definition and returns its new revision.
+    pub fn put(&self, definition: &TriggerDefinition) -> Result<String> {
         // Profile references are checked on activation and dispatch; a
         // definition naming a missing profile is still saved, inactive.
         let _references = crate::settings::lock_profile_references(&self.config_dir)?;
@@ -296,14 +295,8 @@ impl TriggerDefinitionRepository {
         Ok(format!("{:x}", Sha1::digest(text.as_bytes())))
     }
 
-    /// Deletes the definition. `_message` describes the change; nothing
-    /// records it.
-    pub fn delete(
-        &self,
-        trigger_id: &str,
-        expected_revision: &str,
-        _message: Option<&str>,
-    ) -> Result<()> {
+    /// Deletes the definition.
+    pub fn delete(&self, trigger_id: &str, expected_revision: &str) -> Result<()> {
         let path = self.definition_path(trigger_id)?;
         let _lock = self.lock(trigger_id)?;
         let current = crate::settings::read_settings_document(&path)?;
@@ -932,11 +925,7 @@ fn normalize_schedule_source(
                 .unwrap_or_default();
             let mut weekdays = raw_weekdays
                 .iter()
-                .map(|value| {
-                    json_value_to_python_string(value)
-                        .trim()
-                        .to_ascii_lowercase()
-                })
+                .map(|value| json_value_text(value).trim().to_ascii_lowercase())
                 .collect::<Vec<_>>();
             if weekdays.is_empty()
                 || weekdays
@@ -987,7 +976,7 @@ fn normalize_schedule_source(
                         path,
                         format!(
                             "Unknown time zone: {}. Use a name such as America/New_York.",
-                            json_value_to_python_string(other)
+                            json_value_text(other)
                         ),
                     ))
                 }
@@ -1037,12 +1026,7 @@ fn normalize_poll_source(payload: &Map<String, Value>, path: &Path) -> Result<Ma
         .map(|object| {
             object
                 .iter()
-                .map(|(key, value)| {
-                    (
-                        key.clone(),
-                        Value::String(json_value_to_python_string(value)),
-                    )
-                })
+                .map(|(key, value)| (key.clone(), Value::String(json_value_text(value))))
                 .collect()
         })
         .unwrap_or_else(Map::new);
@@ -1075,11 +1059,7 @@ fn normalize_flow_event_source(
         .cloned()
         .unwrap_or_default()
         .into_iter()
-        .map(|value| {
-            json_value_to_python_string(&value)
-                .trim()
-                .to_ascii_lowercase()
-        })
+        .map(|value| json_value_text(&value).trim().to_ascii_lowercase())
         .collect::<Vec<_>>();
     let normalized_statuses = statuses
         .iter()
@@ -1167,9 +1147,7 @@ fn trigger_definition_toml(definition: &TriggerDefinition) -> String {
     if !definition.action.static_context.is_empty() {
         lines.push(format!(
             "static_context_json = {}",
-            toml_string(&json_string_python_style(&Value::Object(
-                definition.action.static_context.clone()
-            )))
+            toml_string(&Value::Object(definition.action.static_context.clone()).to_string())
         ));
     }
     if let Some(execution_profile_id) = definition.action.execution_profile_id.as_deref() {
@@ -1203,14 +1181,11 @@ fn toml_source_line(key: &str, value: &Value) -> Vec<String> {
             "{key} = [{}]",
             values
                 .iter()
-                .map(|value| toml_string(&json_value_to_python_string(value)))
+                .map(|value| toml_string(&json_value_text(value)))
                 .collect::<Vec<_>>()
                 .join(", ")
         )],
-        Value::Object(_) => vec![format!(
-            "{key}_json = {}",
-            toml_string(&json_string_python_style(value))
-        )],
+        Value::Object(_) => vec![format!("{key}_json = {}", toml_string(&value.to_string()))],
         Value::String(value) => vec![format!("{key} = {}", toml_string(value))],
         Value::Null => Vec::new(),
     }
@@ -1244,46 +1219,11 @@ fn toml_scalar_to_string(value: Option<&TomlValue>) -> String {
     }
 }
 
-fn json_value_to_python_string(value: &Value) -> String {
+/// A string as itself; any other value as its JSON text.
+fn json_value_text(value: &Value) -> String {
     match value {
         Value::String(value) => value.clone(),
-        Value::Number(value) => value.to_string(),
-        Value::Bool(true) => "True".to_string(),
-        Value::Bool(false) => "False".to_string(),
-        Value::Null => "None".to_string(),
-        Value::Array(_) | Value::Object(_) => value.to_string(),
-    }
-}
-
-fn json_string_python_style(value: &Value) -> String {
-    match value {
-        Value::Object(object) => {
-            let mut keys = object.keys().collect::<Vec<_>>();
-            keys.sort();
-            let parts = keys
-                .into_iter()
-                .map(|key| {
-                    format!(
-                        "{}: {}",
-                        serde_json::to_string(key).expect("json key"),
-                        json_string_python_style(&object[key])
-                    )
-                })
-                .collect::<Vec<_>>();
-            format!("{{{}}}", parts.join(", "))
-        }
-        Value::Array(values) => format!(
-            "[{}]",
-            values
-                .iter()
-                .map(json_string_python_style)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        Value::String(value) => serde_json::to_string(value).expect("json string"),
-        Value::Number(value) => value.to_string(),
-        Value::Bool(value) => value.to_string(),
-        Value::Null => "null".to_string(),
+        value => value.to_string(),
     }
 }
 

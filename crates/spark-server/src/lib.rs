@@ -16,8 +16,8 @@ use spark_common::settings::{
     SettingsOverrides, SparkSettings,
 };
 use spark_common::source_checkout::{
-    installed_package_root_from_executable, require_explicit_dev_home_with_env,
-    source_checkout_root_from_manifest,
+    installed_package_root_from_executable, require_explicit_dev_home_with_env, source_guard_root,
+    strip_program_name,
 };
 use spark_common::SparkCommonError;
 use tracing::Level;
@@ -1064,39 +1064,6 @@ spark-server: error: {}\n",
             message.as_ref()
         ),
     )
-}
-
-fn strip_program_name<I, S>(args: I, binary_name: &str) -> Vec<String>
-where
-    I: IntoIterator<Item = S>,
-    S: Into<OsString>,
-{
-    let mut values = args
-        .into_iter()
-        .map(|arg| arg.into().to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-    if values
-        .first()
-        .and_then(|value| Path::new(value).file_name())
-        .and_then(|value| value.to_str())
-        .map(|value| value == binary_name)
-        .unwrap_or(false)
-    {
-        values.remove(0);
-    }
-    values
-}
-
-fn source_guard_root(binary_name: &str) -> PathBuf {
-    let Ok(executable_path) = std::env::current_exe() else {
-        return source_checkout_root_from_manifest();
-    };
-    if let Some(package_root) =
-        installed_package_root_from_executable(&executable_path, binary_name)
-    {
-        return package_root;
-    }
-    source_checkout_root_from_manifest()
 }
 
 fn is_help_arg(value: &str) -> bool {

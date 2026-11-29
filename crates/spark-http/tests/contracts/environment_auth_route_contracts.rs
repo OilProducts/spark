@@ -69,7 +69,7 @@ const UNTRUSTED: &[(Option<&str>, &[(&str, &str)])] = &[
 const PROTECTED: &[(&str, &str, Option<&str>)] = &[
     ("GET", "/workspace/api/projects", None),
     ("GET", "/workspace/api/settings", None),
-    // Refused before the body is read: a local caller gets a 422 for this.
+    // Refused before the body is read: a local caller gets a 400 for this.
     ("POST", "/workspace/api/runs/launch", Some("{")),
     (
         "GET",
@@ -220,7 +220,7 @@ async fn direct_loopback_and_same_origin_requests_are_trusted() {
             Some("{"),
         )
         .await;
-        assert_eq!(launch.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(launch.status(), StatusCode::BAD_REQUEST);
         let upload = send(
             &app,
             "POST",

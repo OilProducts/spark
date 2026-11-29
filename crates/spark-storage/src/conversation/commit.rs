@@ -8,13 +8,13 @@
 //! revision. The commit notice is published before the database is released,
 //! so notices follow commit order. Nothing is kept between transactions.
 
+use spark_common::iso_now;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 use spark_common::segments::SegmentStore;
-use time::OffsetDateTime;
 
 use crate::error::{Result, StorageError};
 use crate::ConversationRepository;
@@ -1069,18 +1069,5 @@ pub(crate) fn missing(conversation_id: &str) -> StorageError {
     commit_rejected(
         conversation_id,
         "conversation does not exist or was deleted",
-    )
-}
-
-pub(crate) fn iso_now() -> String {
-    let now = OffsetDateTime::now_utc();
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-        now.year(),
-        u8::from(now.month()),
-        now.day(),
-        now.hour(),
-        now.minute(),
-        now.second()
     )
 }

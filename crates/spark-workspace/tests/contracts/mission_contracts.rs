@@ -853,7 +853,6 @@ fn a_closed_mission_is_saved_before_its_triggers_are_announced_and_stays_stopped
     crate::triggers(h.settings.clone())
         .create_trigger(TriggerCreateRequest {
             project_path: h.project.clone(),
-            message: None,
             name: "watcher".into(),
             enabled: true,
             source_type: "webhook".into(),
@@ -1746,7 +1745,6 @@ async fn triggers_deliver_to_missions_wait_batch_and_close() {
         triggers
             .create_trigger(TriggerCreateRequest {
                 project_path: h.project.clone(),
-                message: None,
                 name: format!("{kind} watcher"),
                 enabled: true,
                 source_type: kind.into(),
@@ -1764,7 +1762,6 @@ async fn triggers_deliver_to_missions_wait_batch_and_close() {
         let created = triggers
             .create_trigger(TriggerCreateRequest {
                 project_path: h.project.clone(),
-                message: None,
                 name: "invalid".into(),
                 enabled: true,
                 source_type: "webhook".into(),
@@ -1775,7 +1772,7 @@ async fn triggers_deliver_to_missions_wait_batch_and_close() {
         assert!(!created.enabled, "{bad}");
         assert!(created.state.activation_error.is_some(), "{bad}");
         triggers
-            .delete_trigger(&h.project, &created.id, &created.revision, None)
+            .delete_trigger(&h.project, &created.id, &created.revision)
             .unwrap();
     }
     // The mission is looked up in the trigger's own, registered project.
@@ -1783,7 +1780,6 @@ async fn triggers_deliver_to_missions_wait_batch_and_close() {
     assert!(triggers
         .create_trigger(TriggerCreateRequest {
             project_path: other.to_string_lossy().into_owned(),
-            message: None,
             name: "invalid".into(),
             enabled: true,
             source_type: "webhook".into(),
@@ -1963,7 +1959,6 @@ async fn triggers_deliver_to_missions_wait_batch_and_close() {
     let closed_target = triggers
         .create_trigger(TriggerCreateRequest {
             project_path: h.project.clone(),
-            message: None,
             name: "closed".into(),
             enabled: true,
             source_type: "webhook".into(),
@@ -2011,7 +2006,6 @@ fn closing_missions_publishes_disabled_triggers_with_saved_revisions() {
             triggers
                 .create_trigger(TriggerCreateRequest {
                     project_path: h.project.clone(),
-                    message: None,
                     name: name.into(),
                     enabled,
                     source_type: "schedule".into(),
@@ -2105,7 +2099,6 @@ fn a_retried_webhook_delivery_reaches_the_mission_once() {
     let webhook = triggers
         .create_trigger(TriggerCreateRequest {
             project_path: h.project.clone(),
-            message: None,
             name: "webhook watcher".into(),
             enabled: true,
             source_type: "webhook".into(),

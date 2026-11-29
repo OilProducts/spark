@@ -7,17 +7,12 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use spark_common::debug::CODEX_JSONRPC_TRACE_FILE_NAME;
-use time::OffsetDateTime;
 
 use crate::conversation::{ConversationRecord, ConversationStore, EntityRow};
 use crate::error::{Result, StorageError};
-use crate::{append_jsonl_record, ProjectPaths};
+use crate::ProjectPaths;
 
 pub const CONVERSATION_STATE_SCHEMA_VERSION: i64 = 5;
-pub const UNSUPPORTED_CONVERSATION_STATE_SCHEMA: &str =
-    "Unsupported conversation state schema. Delete the local conversation and recreate it.";
-pub const UNSUPPORTED_CONVERSATION_STATE_SEGMENTS: &str =
-    "Unsupported conversation state payload: missing canonical segments. Delete the local conversation and recreate it.";
 
 const HANDLE_ADJECTIVES: &[&str] = &[
     "amber", "ancient", "autumn", "bold", "brisk", "calm", "cedar", "clear", "cloudy", "cobalt",
@@ -382,15 +377,6 @@ impl ConversationRepository {
             .map(|paths| paths.project_path))
     }
 
-    /// `read_snapshot` for a known project.
-    pub fn read_existing_snapshot(
-        &self,
-        conversation_id: &str,
-        project_path: &str,
-    ) -> Result<Option<Value>> {
-        self.read_snapshot(conversation_id, Some(project_path))
-    }
-
     /// Read one segment's externalized tool output. Returns `None` when the
     /// segment's output is stored inline or the conversation is unknown. A
     /// segment that holds only a preview whose full output is missing is an
@@ -437,27 +423,6 @@ impl ConversationRepository {
             Ok(output) => Ok(Some(output)),
             Err(source) => Err(StorageError::io("read segment tool output", &path, source)),
         }
-    }
-
-    pub fn append_codex_jsonrpc_trace(
-        &self,
-        conversation_id: &str,
-        project_path: &str,
-        direction: &str,
-        line: &str,
-    ) -> Result<()> {
-        let path = self
-            .store
-            .conversation_root(project_path, conversation_id)?
-            .join(CODEX_JSONRPC_TRACE_FILE_NAME);
-        append_jsonl_record(
-            path,
-            &RawConversationLogLine {
-                timestamp: iso_now(),
-                direction: direction.to_string(),
-                line: line.to_string(),
-            },
-        )
     }
 
     pub fn read_codex_jsonrpc_trace(
@@ -833,17 +798,4 @@ fn generate_conversation_handle() -> String {
 fn non_empty_str(value: &str) -> Option<&str> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then_some(trimmed)
-}
-
-fn iso_now() -> String {
-    let now = OffsetDateTime::now_utc();
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-        now.year(),
-        u8::from(now.month()),
-        now.day(),
-        now.hour(),
-        now.minute(),
-        now.second()
-    )
 }
