@@ -76,7 +76,6 @@ fn seed(store: &RunStore) {
     store.write_node_artifacts(&paths, "task", 1, 1, &NodeArtifacts {
         response: Some("old failure".into()),
         status: Some(json!({"status":"error", "decision":"", "context_updates":{}, "notes":"", "failure_reason":"old failure", "failure_kind":"runtime"})),
-        under_logs: true,
         ..Default::default()
     }).unwrap();
 }
@@ -165,7 +164,7 @@ fn prepared_attempt_survives_restart_and_reuses_only_its_durable_response() {
     store.write_node_artifacts(&paths, "task", 1, 2, &NodeArtifacts {
         response: Some("new durable success".into()),
         status: Some(json!({"status":"completed", "decision":"done", "context_updates":{}, "notes":""})),
-        under_logs: true, ..Default::default()
+        ..Default::default()
     }).unwrap();
     resume(&store, |request| {
         assert_ne!(
@@ -377,7 +376,6 @@ fn looping_retry_resumes_the_prepared_visit_and_reuses_its_durable_response() {
             store.write_node_artifacts(&failed.paths, "task", 3, 1, &NodeArtifacts {
                 response: Some("retried success".into()),
                 status: Some(json!({"status":"completed", "decision":"done", "context_updates":{}, "notes":""})),
-                under_logs: true,
                 ..Default::default()
             }).unwrap();
         }

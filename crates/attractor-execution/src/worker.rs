@@ -1,7 +1,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::{Arc, Mutex};
 
-use attractor_core::{ContextMap, FailureKind, Outcome, OutcomeStatus};
+use attractor_core::{FailureKind, Outcome, OutcomeStatus};
 use attractor_runtime::{
     outgoing_routing_edges, NodeExecutionRequest, NodeExecutor, RuntimeHandlerRunner,
 };
@@ -56,14 +56,14 @@ where
     runner.set_external_event_sink(move |event| write_event(&event_writer, event));
     let Some(node) = request.flow.nodes.get(&request.node_id).cloned() else {
         let outcome = runtime_failure(format!("Unknown runtime node: {}", request.node_id));
-        let _ = write_result(&writer, &outcome, request.context);
+        let _ = write_result(&writer, &outcome);
         return 0;
     };
     let outgoing_edges = match outgoing_routing_edges(&request.flow, &request.node_id) {
         Ok(edges) => edges,
         Err(error) => {
             let outcome = runtime_failure(error.to_string());
-            let _ = write_result(&writer, &outcome, request.context);
+            let _ = write_result(&writer, &outcome);
             return 0;
         }
     };
@@ -102,15 +102,7 @@ where
         Ok(outcome) => outcome,
         Err(error) => runtime_failure(error.message),
     };
-    let mut context = request.context;
-    for (key, value) in &outcome.context_updates {
-        if value.is_null() {
-            context.remove(key);
-        } else {
-            context.insert(key.clone(), value.clone());
-        }
-    }
-    let _ = write_result(&writer, &outcome, context);
+    let _ = write_result(&writer, &outcome);
     0
 }
 
@@ -139,21 +131,16 @@ fn write_event<W: Write>(
 
 fn write_process_error<W: Write>(writer: &Arc<Mutex<W>>, message: impl AsRef<str>) -> i32 {
     let outcome = runtime_failure(message.as_ref().to_string());
-    let _ = write_result(writer, &outcome, ContextMap::new());
+    let _ = write_result(writer, &outcome);
     1
 }
 
-fn write_result<W: Write>(
-    writer: &Arc<Mutex<W>>,
-    outcome: &Outcome,
-    context: ContextMap,
-) -> std::io::Result<()> {
+fn write_result<W: Write>(writer: &Arc<Mutex<W>>, outcome: &Outcome) -> std::io::Result<()> {
     let mut writer = writer
         .lock()
         .map_err(|_| std::io::Error::other("worker stdout lock poisoned"))?;
     let frame = WorkerFrame::Result(ResultFrame {
         outcome: outcome_to_payload(outcome),
-        context,
     });
     serde_json::to_writer(&mut *writer, &frame)?;
     writer.write_all(b"\n")?;
@@ -216,7 +203,7 @@ mod tests {
         for thread in threads {
             thread.join().unwrap();
         }
-        write_result(&writer, &Outcome::completed("done"), ContextMap::new()).unwrap();
+        write_result(&writer, &Outcome::completed("done")).unwrap();
 
         let text = String::from_utf8(bytes.lock().unwrap().clone()).unwrap();
         let frames = text

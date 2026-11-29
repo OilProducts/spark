@@ -1,9 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use attractor_core::{
-    dot_value_to_json, AttractorContext, ContextMap, DotAttribute, DotGraph, DotNode,
-    DotScopeDefaults, DotValue, DotValueType, FlowDefinition, FlowNode, NodeConfig, NodeId,
-    NodeKind, RoutingEdge,
+    dot_value_to_json, ContextMap, DotAttribute, DotGraph, DotNode, DotScopeDefaults, DotValue,
+    DotValueType, FlowDefinition, FlowNode, NodeConfig, NodeId, NodeKind, RoutingEdge,
 };
 use serde_json::{json, Value};
 
@@ -381,10 +380,6 @@ pub fn graph_attrs_for_handler(flow: &FlowDefinition) -> BTreeMap<String, DotAtt
     attrs
 }
 
-pub fn node_explicit_attr_keys(attrs: &BTreeMap<String, DotAttribute>) -> BTreeSet<String> {
-    attrs.keys().cloned().collect()
-}
-
 pub fn flow_attr_text(flow: &FlowDefinition, key: &str) -> Option<String> {
     flow.metadata
         .get(key)
@@ -394,16 +389,6 @@ pub fn flow_attr_text(flow: &FlowDefinition, key: &str) -> Option<String> {
 
 fn is_core_node_attr_key(key: &str) -> bool {
     CORE_NODE_EXTENSION_KEYS.contains(&key)
-}
-
-pub fn apply_runtime_context_fields(
-    context: &mut AttractorContext,
-    flow: &FlowDefinition,
-) -> Result<()> {
-    for (key, value) in flow_context_seed(flow) {
-        context.set(&key, value)?;
-    }
-    Ok(())
 }
 
 fn shape_for_node_kind(kind: &NodeKind) -> &'static str {

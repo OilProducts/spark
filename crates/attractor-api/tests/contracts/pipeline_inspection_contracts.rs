@@ -303,13 +303,6 @@ fn inspection_routes_read_durable_pipeline_state_and_artifacts() {
         json!({"detail": "Artifact not found"})
     );
 
-    let graph = service.get_pipeline_graph("run-inspect");
-    assert_eq!(graph.status_code, 404);
-    assert_eq!(
-        graph.body,
-        json!({"detail": "Graph visualization unavailable"})
-    );
-
     let preview = service.get_pipeline_graph_preview("run-inspect", false);
     assert_eq!(preview.status_code, 200);
     assert_eq!(preview.body["status"], json!("ok"));
@@ -663,13 +656,6 @@ fn journal_events_questions_and_mounted_dispatch_preserve_route_shapes() {
     assert_eq!(
         wrong_run_answer.body,
         json!({"detail": "Unknown question for pipeline"})
-    );
-
-    let missing_graph = service.get_pipeline_graph("run-journal");
-    assert_eq!(missing_graph.status_code, 404);
-    assert_eq!(
-        missing_graph.body,
-        json!({"detail": "Graph visualization unavailable"})
     );
 
     let missing_pipeline = service.get_pipeline("missing");

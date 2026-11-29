@@ -469,23 +469,6 @@ impl Interviewer for QueueInterviewer {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct AutoApproveInterviewer;
-
-impl Interviewer for AutoApproveInterviewer {
-    fn ask(&mut self, question: HumanQuestion) -> HumanAnswer {
-        question
-            .options
-            .first()
-            .map(|option| HumanAnswer {
-                value: option.value.clone(),
-                selected_option: Some(option.clone()),
-                ..HumanAnswer::default()
-            })
-            .unwrap_or_else(HumanAnswer::skipped)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChildRunRequest {
     pub child_run_id: String,
@@ -689,7 +672,7 @@ impl RuntimeHandlerRunner {
 
     /// Human gates without a queued answer publish a pending question and
     /// block the (detached) executor thread until the answer route journals
-    /// one, honoring persisted cancel/pause requests. Off by default so test
+    /// one, honoring persisted cancel requests. Off by default so test
     /// runners keep skip semantics.
     pub fn with_blocking_human_gates(mut self) -> Self {
         self.human_gate_blocking = true;
@@ -1828,7 +1811,7 @@ impl RuntimeHandlerRunner {
 
     /// Publishes the pending question, marks the run `waiting`, and polls the
     /// journal until the answer route records an InterviewCompleted for this
-    /// question — or a persisted cancel/pause request interrupts the wait.
+    /// question — or a persisted cancel request interrupts the wait.
     fn wait_for_human_gate_answer(
         &self,
         runtime: &HandlerRuntime,
@@ -1912,25 +1895,15 @@ impl RuntimeHandlerRunner {
                 .flatten()
                 .map(|record| crate::records::normalize_run_status(&record.status))
                 .unwrap_or_default();
-            match status.as_str() {
-                "cancel_requested" | "canceled" => {
-                    // Fail non-retryably; the executor's post-stage control
-                    // poll then finalizes the run as canceled.
-                    runtime.interrupted.store(true, Ordering::SeqCst);
-                    return Ok(HumanGateWaitResult::Interrupted(Outcome::error(
-                        FailureKind::Runtime,
-                        "Run cancel requested while waiting for human input",
-                        Some(false),
-                    )));
-                }
-                "pause_requested" | "paused" => {
-                    return Ok(HumanGateWaitResult::Interrupted(Outcome::error(
-                        FailureKind::Runtime,
-                        "Run paused while waiting for human input",
-                        Some(false),
-                    )));
-                }
-                _ => {}
+            if matches!(status.as_str(), "cancel_requested" | "canceled") {
+                // Fail non-retryably; the executor's post-stage control
+                // poll then finalizes the run as canceled.
+                runtime.interrupted.store(true, Ordering::SeqCst);
+                return Ok(HumanGateWaitResult::Interrupted(Outcome::error(
+                    FailureKind::Runtime,
+                    "Run cancel requested while waiting for human input",
+                    Some(false),
+                )));
             }
             std::thread::sleep(std::time::Duration::from_millis(
                 HUMAN_GATE_POLL_INTERVAL_MS,
@@ -1956,7 +1929,7 @@ impl RuntimeHandlerRunner {
         let current = crate::records::normalize_run_status(&record.status);
         if matches!(
             current.as_str(),
-            "cancel_requested" | "canceled" | "pause_requested" | "paused" | "completed" | "failed"
+            "cancel_requested" | "canceled" | "completed" | "failed"
         ) {
             return Ok(());
         }

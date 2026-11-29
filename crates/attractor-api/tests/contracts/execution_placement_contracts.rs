@@ -72,7 +72,7 @@ fn missing_config_synthesizes_native_default_for_public_settings_route() {
             "mode": "native",
             "enabled": true,
             "image": null,
-            "capabilities": {},
+            "capabilities": [],
             "metadata": {},
         }])
     );

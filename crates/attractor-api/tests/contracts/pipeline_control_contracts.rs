@@ -324,37 +324,21 @@ fn cancel_terminal_run_is_ignored_and_steer_records_rejected_intervention() {
 }
 
 #[test]
-fn reset_clears_only_runs_directory() {
+fn reset_and_graph_routes_are_not_served() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let flow_dir = settings.bundled_dir().join("flows").clone();
-    attractor_dsl::write_flow_dir(
-        &flow_dir.join("kept"),
-        &serde_json::from_value(simple_flow()).expect("flow definition JSON"),
-    )
-    .expect("write flow");
-    let project_path = temp.path().join("Project Reset");
-    let service = AttractorApiService::new(settings.clone());
-    service.start_pipeline(PipelineStartRequest {
-        wait: Some(true),
-        run_id: Some("run-reset".to_string()),
-        flow_name: Some(crate::install_flow(&settings, simple_flow())),
-        working_directory: project_path.to_string_lossy().to_string(),
-        ..PipelineStartRequest::default()
-    });
-    assert!(RunStore::for_settings(&settings)
-        .read_run_bundle("run-reset")
-        .expect("read")
-        .is_some());
-
-    let reset = service.reset();
-
-    assert_eq!(reset.body, json!({"status": "reset"}));
-    assert!(RunStore::for_settings(&settings)
-        .read_run_bundle("run-reset")
-        .expect("read")
-        .is_none());
-    assert!(flow_dir.join("kept/flow.md").is_file());
+    let service = AttractorApiService::new(settings(temp.path()));
+    for (method, path) in [
+        ("POST", "/attractor/reset"),
+        ("GET", "/attractor/pipelines/run-1/graph"),
+    ] {
+        let response = service.dispatch(method, path, "{}");
+        assert_eq!(response.status_code, 404, "{method} {path}");
+        assert_eq!(
+            response.body,
+            json!({"detail": "Not Found"}),
+            "{method} {path}"
+        );
+    }
 }
 
 fn failed_record(run_id: &str, project_path: &Path) -> RunRecord {
