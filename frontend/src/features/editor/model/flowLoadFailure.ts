@@ -1,4 +1,5 @@
 import { ApiHttpError } from '@/lib/attractorClient'
+import type { DiagnosticEntry } from '@/state/store-types'
 import { nameNodes, problemSentence as sentence } from '@/lib/problemText'
 
 /** Whether a flow failed to load because its project has no flow by that name. */
@@ -9,7 +10,7 @@ export const flowLoadFailed = (
     failure: { flow: string; project: string | null } | null,
     flow: string | null,
     project: string | null,
-): failure is { flow: string; project: string | null; missing: boolean; problems?: FlowProblem[] | null } => Boolean(failure && flow && failure.flow === flow && failure.project === project);
+): failure is { flow: string; project: string | null; missing: boolean; invalid: boolean; problems?: FlowProblem[] | null } => Boolean(failure && flow && failure.flow === flow && failure.project === project);
 
 /** Whether a flow loaded as files but not as a valid flow, so fixing its files can open it. */
 export const isInvalidFlowError = (error: unknown) => error instanceof ApiHttpError && error.status === 422
@@ -57,3 +58,17 @@ export function flowLoadProblems(error: unknown): FlowProblem[] | null {
     return flowProblemsFromDetail(payload?.detail)
         ?? (error.detail ? flowProblems(error.message).map((message) => ({ message, file: null })) : null)
 }
+
+/** Why a flow failed to load, from the error its load or preview threw. */
+export const flowLoadFailureReason = (error: unknown) => ({
+    missing: isMissingFlowError(error),
+    invalid: isInvalidFlowError(error),
+    problems: flowLoadProblems(error),
+})
+
+/** Why a flow failed to load when its preview built no graph: it isn't valid, for the errors the preview lists. */
+export const graphlessPreviewFailureReason = (diagnostics: DiagnosticEntry[] | undefined) => ({
+    missing: false,
+    invalid: true,
+    problems: flowProblemsFromDetail({ diagnostics: diagnostics?.filter((diagnostic) => diagnostic.severity === 'error') }),
+})

@@ -198,7 +198,8 @@ export interface WorkspaceSlice {
     setActiveFlow: (flow: string | null) => void
     /** The open flow that couldn't load, in its project, whether that project has no such flow, and the
      *  server's reason when it gave one (an invalid flow's validation errors). */
-    flowLoadFailure: { flow: string; project: string | null; missing: boolean; problems?: FlowProblem[] | null } | null
+    /** `invalid`: the flow's files read but don't make a valid flow, so fixing them can open it. */
+    flowLoadFailure: { flow: string; project: string | null; missing: boolean; invalid: boolean; problems?: FlowProblem[] | null } | null
     setFlowLoadFailure: (failure: WorkspaceSlice['flowLoadFailure']) => void
     updateProjectSessionState: (projectPath: string, patch: ProjectSessionStatePatch) => void
 }

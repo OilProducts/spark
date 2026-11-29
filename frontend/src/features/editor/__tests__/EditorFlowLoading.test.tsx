@@ -388,26 +388,100 @@ describe('Editor flow loading behavior', () => {
     await waitFor(() => expect(screen.queryByText('Child Start')).not.toBeInTheDocument())
   })
 
-  it('never shows the expanded preview on the Parent canvas when Parent is clicked while it loads and its re-preview fails', async () => {
+  // A Parent preview that builds no graph: the flow is invalid as it stands.
+  const invalidParentPreview = (): EditorPreviewResponse => ({
+    status: 'error',
+    diagnostics: [{ rule_id: 'start_node', severity: 'error', message: 'flow has no start node' }],
+    errors: [],
+  })
+  const expectTransportFailure = async () => {
+    expect(await screen.findByTestId('editor-flow-load-failed')).toHaveTextContent('Spark couldn’t load “flow-a.dot”')
+    expect(screen.queryByTestId('editor-flow-edit-files')).not.toBeInTheDocument()
+    expect(screen.queryByText('Child Start')).not.toBeInTheDocument()
+  }
+  const expectInvalidFailureWithFiles = async (user: ReturnType<typeof userEvent.setup>) => {
+    const failed = await screen.findByTestId('editor-flow-load-failed')
+    expect(failed).toHaveTextContent('“flow-a.dot” isn’t a valid flow: it has a problem')
+    expect(failed).toHaveTextContent('Flow has no start step.')
+    expect(screen.queryByText('Child Start')).not.toBeInTheDocument()
+    await user.click(screen.getByTestId('editor-flow-edit-files'))
+    expect(await screen.findByTestId('flow-file-editor')).toHaveAccessibleName('flow.md')
+  }
+
+  // Parent is clicked while the expanded preview a flow loads with is pending; the preview Parent needs ends as given.
+  const clickParentWhileLoading = async (parentPreview: () => Promise<EditorPreviewResponse>) => {
     useStore.setState({ editorExpandChildFlowsByFlow: { 'flow-a.dot': true } })
     vi.mocked(loadEditorPreview).mockClear()
-    vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const firstPreview = createDeferred<EditorPreviewResponse>()
-    vi.mocked(loadEditorPreview)
-      .mockReturnValueOnce(firstPreview.promise)
-      .mockRejectedValue(new Error('preview failed'))
+    vi.mocked(loadEditorPreview).mockReturnValueOnce(firstPreview.promise).mockImplementation(parentPreview)
 
     const user = userEvent.setup()
     renderEditor()
     await waitFor(() => expect(loadEditorPreview).toHaveBeenCalledTimes(1))
     await user.click(screen.getByRole('button', { name: 'Parent' }))
     await act(async () => firstPreview.resolve(buildManagerPreview({ expanded: true })))
-
     await waitFor(() => expect(loadEditorPreview).toHaveBeenCalledTimes(2))
     expect(vi.mocked(loadEditorPreview).mock.calls[1][2]?.expandChildren).toBe(false)
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+    return user
+  }
+
+  it('never shows the expanded preview when Parent is clicked while a flow loads, and reports a failed Parent preview as a load failure', async () => {
+    await clickParentWhileLoading(async () => { throw new TypeError('Failed to fetch') })
+    await expectTransportFailure()
+  })
+
+  it('reports an invalid flow, with its files to fix, when Parent is clicked while a flow loads and Parent builds no graph', async () => {
+    const user = await clickParentWhileLoading(async () => invalidParentPreview())
+    await expectInvalidFailureWithFiles(user)
+  })
+
+  // The editor is left showing the expanded graph; on its return Parent is clicked while the expanded refresh is pending.
+  const clickParentOnReturn = async (parentPreview: () => Promise<EditorPreviewResponse>) => {
+    useStore.setState({ editorExpandChildFlowsByFlow: { 'flow-a.dot': true } })
+    vi.mocked(loadEditorPreview).mockImplementation(async () => buildManagerPreview({ expanded: true }))
+    const editor = (isActive: boolean) => <ReactFlowProvider><Editor isActive={isActive} /></ReactFlowProvider>
+    const user = userEvent.setup()
+    const { rerender } = render(editor(true))
+    expect(await screen.findAllByText('Child Start')).not.toHaveLength(0)
+
+    rerender(editor(false))
+    vi.mocked(loadEditorPreview).mockClear()
+    const parentPreviewResult = createDeferred<EditorPreviewResponse>()
+    vi.mocked(loadEditorPreview)
+      .mockReturnValueOnce(createDeferred<EditorPreviewResponse>().promise)
+      .mockReturnValueOnce(parentPreviewResult.promise)
+    rerender(editor(true))
+    await waitFor(() => expect(loadEditorPreview).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(loadEditorPreview).mock.calls[0][2]?.expandChildren).toBe(true)
+
+    await user.click(screen.getByRole('button', { name: 'Parent' }))
+    // At once, before the parent graph lands: none of the expanded graph, and nothing to edit it with.
     expect(screen.queryByText('Child Start')).not.toBeInTheDocument()
+    expect(screen.queryByText('Manager')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Add step' })).not.toBeInTheDocument()
+    await waitFor(() => expect(loadEditorPreview).toHaveBeenCalledTimes(2))
+    expect(vi.mocked(loadEditorPreview).mock.calls[1][2]?.expandChildren).toBe(false)
+    await act(async () => {
+      await parentPreview().then(parentPreviewResult.resolve, parentPreviewResult.reject)
+    })
+    return user
+  }
+
+  it('keeps the cached expanded graph off the Parent canvas on a return to the editor, and reports a failed Parent preview', async () => {
+    await clickParentOnReturn(async () => { throw new TypeError('Failed to fetch') })
+    await expectTransportFailure()
+  })
+
+  it('reports an invalid flow, with its files to fix, when Parent builds no graph on a return to the editor', async () => {
+    const user = await clickParentOnReturn(async () => invalidParentPreview())
+    await expectInvalidFailureWithFiles(user)
+  })
+
+  it('shows the parent graph, editable, once Parent previews on a return to the editor', async () => {
+    await clickParentOnReturn(async () => buildManagerPreview())
+    expect(await screen.findAllByText('Manager')).not.toHaveLength(0)
+    expect(screen.getByRole('button', { name: 'Add step' })).toBeInTheDocument()
+    expect(screen.queryByText('Child Start')).not.toBeInTheDocument()
   })
 })
 
