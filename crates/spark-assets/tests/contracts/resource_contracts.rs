@@ -1023,6 +1023,13 @@ fn mission_retrospective_reads_missions_through_the_cli_not_the_state_db() {
         let prompt = config["prompt"].as_str().expect("agent prompt");
         assert!(prompt.contains("spark mission get"), "{node_id}");
         assert!(prompt.contains("spark conversation read"), "{node_id}");
+        // Older turns and other projects' missions are reachable, not skipped.
+        assert!(prompt.contains("--before"), "{node_id}");
+        assert!(prompt.contains("older_cursor"), "{node_id}");
+        assert!(
+            prompt.contains("spark mission list --all-projects"),
+            "{node_id}"
+        );
         assert!(prompt.contains("internal.runs_dir"), "{node_id}");
         assert!(!prompt.contains("state_db"), "{node_id}");
     }

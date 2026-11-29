@@ -334,6 +334,30 @@ fn main_window_leaves_file_drops_to_the_web_ui() {
 }
 
 #[test]
+fn tauri_frontend_hooks_and_dist_name_the_repository_frontend() {
+    // The Tauri CLI otherwise runs hooks from the first ancestor without a
+    // package.json; an explicit cwd makes them relative to this directory,
+    // like frontendDist.
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let frontend = manifest.join("../../frontend").canonicalize().unwrap();
+    let config: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    let build = &config["build"];
+    for (hook, script) in [("beforeBuildCommand", "build"), ("beforeDevCommand", "dev")] {
+        assert_eq!(build[hook]["cwd"], ".", "{hook}");
+        let command = build[hook]["script"].as_str().unwrap();
+        let prefix = command
+            .strip_prefix("npm --prefix ")
+            .and_then(|rest| rest.strip_suffix(&format!(" run {script}")))
+            .unwrap_or_else(|| panic!("{hook}: {command}"));
+        assert_eq!(manifest.join(prefix).canonicalize().unwrap(), frontend);
+    }
+    let dist = manifest.join(build["frontendDist"].as_str().unwrap());
+    assert_eq!(dist.parent().unwrap().canonicalize().unwrap(), frontend);
+    assert_eq!(dist.file_name().unwrap(), "dist");
+}
+
+#[test]
 fn desktop_permissions_are_restricted_to_expected_commands_and_origins() {
     let capability: serde_json::Value =
         serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();

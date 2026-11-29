@@ -4,8 +4,14 @@
   "version": "0.1.0",
   "identifier": "dev.spark.desktop",
   "build": {
-    "beforeBuildCommand": "npm --prefix ../../frontend run build",
-    "beforeDevCommand": "npm --prefix ../../frontend run dev",
+    "beforeBuildCommand": {
+      "script": "npm --prefix ../../frontend run build",
+      "cwd": "."
+    },
+    "beforeDevCommand": {
+      "script": "npm --prefix ../../frontend run dev",
+      "cwd": "."
+    },
     "frontendDist": "../../frontend/dist",
     "devUrl": "http://localhost:5173"
   },
