@@ -408,20 +408,32 @@ describe('Editor flow loading behavior', () => {
     expect(await screen.findByTestId('flow-file-editor')).toHaveAccessibleName('flow.md')
   }
 
-  // Parent is clicked while the expanded preview a flow loads with is pending; the preview Parent needs ends as given.
-  const clickParentWhileLoading = async (parentPreview: () => Promise<EditorPreviewResponse>) => {
+  // Parent is clicked while the expanded preview a flow loads with is pending; that preview then
+  // answers (or fails, with `firstFails`), and the preview Parent needs ends as given.
+  const clickParentWhileLoading = async (parentPreview: () => Promise<EditorPreviewResponse>, options?: { firstFails?: boolean }) => {
     useStore.setState({ editorExpandChildFlowsByFlow: { 'flow-a.dot': true } })
     vi.mocked(loadEditorPreview).mockClear()
     const firstPreview = createDeferred<EditorPreviewResponse>()
-    vi.mocked(loadEditorPreview).mockReturnValueOnce(firstPreview.promise).mockImplementation(parentPreview)
+    const parentPreviewResult = createDeferred<EditorPreviewResponse>()
+    vi.mocked(loadEditorPreview).mockReturnValueOnce(firstPreview.promise).mockReturnValueOnce(parentPreviewResult.promise)
 
     const user = userEvent.setup()
     renderEditor()
     await waitFor(() => expect(loadEditorPreview).toHaveBeenCalledTimes(1))
     await user.click(screen.getByRole('button', { name: 'Parent' }))
-    await act(async () => firstPreview.resolve(buildManagerPreview({ expanded: true })))
+    await act(async () => {
+      if (options?.firstFails) firstPreview.reject(new TypeError('Failed to fetch'))
+      else firstPreview.resolve(buildManagerPreview({ expanded: true }))
+    })
     await waitFor(() => expect(loadEditorPreview).toHaveBeenCalledTimes(2))
     expect(vi.mocked(loadEditorPreview).mock.calls[1][2]?.expandChildren).toBe(false)
+    // While Parent's preview is pending: none of the expanded graph, nothing to edit it with, no failure.
+    expect(screen.queryByText('Child Start')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add step' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('editor-flow-load-failed')).not.toBeInTheDocument()
+    await act(async () => {
+      await parentPreview().then(parentPreviewResult.resolve, parentPreviewResult.reject)
+    })
     return user
   }
 
@@ -433,6 +445,13 @@ describe('Editor flow loading behavior', () => {
   it('reports an invalid flow, with its files to fix, when Parent is clicked while a flow loads and Parent builds no graph', async () => {
     const user = await clickParentWhileLoading(async () => invalidParentPreview())
     await expectInvalidFailureWithFiles(user)
+  })
+
+  it('opens Parent when the expanded preview it superseded while the flow loaded fails', async () => {
+    await clickParentWhileLoading(async () => buildManagerPreview(), { firstFails: true })
+    expect(await screen.findAllByText('Manager')).not.toHaveLength(0)
+    expect(screen.getByRole('button', { name: 'Add step' })).toBeInTheDocument()
+    expect(screen.queryByTestId('editor-flow-load-failed')).not.toBeInTheDocument()
   })
 
   // The editor is left showing the expanded graph; on its return Parent is clicked while the expanded refresh is pending.
@@ -464,7 +483,7 @@ describe('Editor flow loading behavior', () => {
     await act(async () => {
       await parentPreview().then(parentPreviewResult.resolve, parentPreviewResult.reject)
     })
-    return user
+    return { user, rerender, editor }
   }
 
   it('keeps the cached expanded graph off the Parent canvas on a return to the editor, and reports a failed Parent preview', async () => {
@@ -473,7 +492,7 @@ describe('Editor flow loading behavior', () => {
   })
 
   it('reports an invalid flow, with its files to fix, when Parent builds no graph on a return to the editor', async () => {
-    const user = await clickParentOnReturn(async () => invalidParentPreview())
+    const { user } = await clickParentOnReturn(async () => invalidParentPreview())
     await expectInvalidFailureWithFiles(user)
   })
 
@@ -482,6 +501,18 @@ describe('Editor flow loading behavior', () => {
     expect(await screen.findAllByText('Manager')).not.toHaveLength(0)
     expect(screen.getByRole('button', { name: 'Add step' })).toBeInTheDocument()
     expect(screen.queryByText('Child Start')).not.toBeInTheDocument()
+  })
+
+  it('opens the parent graph on a later return once a failed Parent refresh succeeds', async () => {
+    const { rerender, editor } = await clickParentOnReturn(async () => { throw new TypeError('Failed to fetch') })
+    await expectTransportFailure()
+
+    rerender(editor(false))
+    vi.mocked(loadEditorPreview).mockImplementation(async () => buildManagerPreview())
+    rerender(editor(true))
+    expect(await screen.findAllByText('Manager')).not.toHaveLength(0)
+    expect(screen.queryByTestId('editor-flow-load-failed')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add step' })).toBeInTheDocument()
   })
 })
 
