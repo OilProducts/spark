@@ -253,6 +253,31 @@ fn inspection_routes_read_durable_pipeline_state_and_artifacts() {
     );
     assert_eq!(missing_download.status_code, 404);
     assert_eq!(missing_download.download, None);
+    // Documents that run script are downloads even as previews.
+    for (name, content_type) in [
+        ("page.html", "text/html; charset=utf-8"),
+        ("page.HTM", "text/html; charset=utf-8"),
+        ("page.xhtml", "application/xhtml+xml"),
+        ("icon.svg", "image/svg+xml"),
+    ] {
+        fs::write(bundle.paths.artifacts_dir().join(name), "<script></script>").unwrap();
+        let preview = handle_attractor_request(
+            "GET",
+            &format!("/attractor/pipelines/run-inspect/artifacts/artifacts/{name}"),
+            "",
+            settings.clone(),
+        );
+        assert_eq!(preview.status_code, 200, "{name}");
+        assert_eq!(preview.content_type, content_type, "{name}");
+        assert_eq!(
+            preview.download,
+            Some((
+                format!("attachment; filename=\"{name}\""),
+                b"<script></script>".to_vec()
+            )),
+            "{name}"
+        );
+    }
 
     let traversal = service.get_pipeline_artifact_file("run-inspect", "../run.json");
     assert_eq!(traversal.status_code, 400);
