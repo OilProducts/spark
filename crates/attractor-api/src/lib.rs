@@ -2277,7 +2277,7 @@ impl AttractorApiService {
         expand_children: bool,
     ) -> RuntimeRouteResponse {
         let store = RunStore::for_settings(&self.settings);
-        let bundle = match store.read_run_bundle(pipeline_id) {
+        let bundle = match store.read_run_meta(pipeline_id) {
             Ok(Some(bundle)) => bundle,
             Ok(None) => {
                 return RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"}))
@@ -2322,7 +2322,7 @@ impl AttractorApiService {
         mut request: ContinuePipelineRequest,
     ) -> RuntimeRouteResponse {
         let store = RunStore::for_settings(&self.settings);
-        let source = match store.read_run_bundle(pipeline_id) {
+        let source = match store.read_run_meta(pipeline_id) {
             Ok(Some(bundle)) => bundle,
             Ok(None) => {
                 return RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"}))
@@ -3120,7 +3120,7 @@ pub fn flow_roots(settings: &SparkSettings, project_path: Option<&str>) -> FlowR
 /// The project a run's flows resolve through. `record.project_path` is always
 /// set (it keys the run's storage), so only a run that started with an org
 /// root resolves through it; others stay bundled only.
-fn run_flow_project(bundle: &RunBundle) -> Option<String> {
+fn run_flow_project(bundle: &attractor_runtime::RunMeta) -> Option<String> {
     let record = bundle.record.as_ref()?;
     match &bundle.checkpoint {
         Some(checkpoint) if !checkpoint.context.contains_key("internal.org_root") => None,
@@ -4122,7 +4122,7 @@ fn event_payload_string(event: &RawRuntimeEvent, key: &str) -> Option<String> {
 fn is_terminal_status(status: &str) -> bool {
     matches!(
         status,
-        "completed" | "failed" | "validation_error" | "canceled"
+        "completed" | "failed" | "validation_error" | "paused" | "canceled"
     )
 }
 

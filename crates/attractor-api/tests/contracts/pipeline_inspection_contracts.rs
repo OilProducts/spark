@@ -307,6 +307,43 @@ fn inspection_routes_read_durable_pipeline_state_and_artifacts() {
     let preview = service.get_pipeline_graph_preview("run-inspect", false);
     assert_eq!(preview.status_code, 200);
     assert_eq!(preview.body["status"], json!("ok"));
+
+    // Graph preview and Continue read the flow snapshot and run metadata, never
+    // the event log, so a malformed event breaks neither.
+    let paths = RunStore::for_settings(&settings)
+        .find_run_root("run-inspect")
+        .expect("find run")
+        .expect("run root");
+    let mut events = fs::read_to_string(paths.events_jsonl()).expect("events");
+    events.push_str("{not json\n");
+    fs::write(paths.events_jsonl(), events).expect("corrupt events");
+    let preview = service.get_pipeline_graph_preview("run-inspect", false);
+    assert_eq!(preview.status_code, 200, "{:?}", preview.body);
+    assert_eq!(preview.body["status"], json!("ok"));
+    let continued = service.continue_pipeline_route(
+        "run-inspect",
+        attractor_api::ContinuePipelineRequest {
+            start_node: "task".to_string(),
+            flow_source_mode: "snapshot".to_string(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(continued.status_code, 200, "{:?}", continued.body);
+    assert_eq!(
+        continued.body["status"],
+        json!("started"),
+        "{:?}",
+        continued.body
+    );
+    let run_id = continued.body["run_id"].as_str().expect("continued run id");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while service.get_pipeline(run_id).body["status"] != json!("completed") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "continued run did not complete"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -359,6 +396,38 @@ fn result_route_assembles_prose_from_markdown_and_reports_missing_markdown() {
             .is_some_and(|detail| detail.contains("result.md")),
         "{:?}",
         missing.body
+    );
+}
+
+/// A run stopped at its `max_steps` bound is paused: settled, so a result still
+/// pending reads as unavailable.
+#[test]
+fn result_route_reports_a_paused_run_with_a_pending_result_as_unavailable() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project = temp.path().join("Project Paused");
+    fs::create_dir_all(&project).expect("project");
+    let store = RunStore::for_settings(&settings);
+    let mut record = attractor_core::RunRecord::new("run-paused", project.to_string_lossy());
+    record.status = "paused".to_string();
+    let paths = store
+        .create_run(CreateRunRequest {
+            record,
+            ..Default::default()
+        })
+        .expect("run");
+    store
+        .write_result(
+            &paths,
+            &attractor_core::RunResult::pending("run-paused", "running"),
+        )
+        .expect("write result");
+
+    let result = AttractorApiService::new(settings).get_pipeline_result("run-paused");
+    assert_eq!(result.status_code, 200, "{:?}", result.body);
+    assert_eq!(
+        (&result.body["status"], &result.body["state"]),
+        (&json!("paused"), &json!("unavailable"))
     );
 }
 
