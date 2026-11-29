@@ -1,0 +1,923 @@
+//! The in-process live transport behind `/workspace/api/live/events`.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use serde_json::json;
+use spark_common::settings::SparkSettings;
+use spark_workspace::live::{
+    execution_transcript_envelopes, ExecutionTranscriptCursor, LiveEnvelope,
+};
+
+/// Notifications a subscriber's queue holds before it overflows.
+const SUBSCRIBER_QUEUE_ENVELOPES: usize = 256;
+/// Serialized bytes a subscriber's queue holds before it overflows.
+const SUBSCRIBER_QUEUE_BYTES: usize = 2 * 1024 * 1024;
+
+/// The app's live transport: one bounded, filtered queue per subscriber, so a
+/// slow subscriber overflows alone. It carries the app's conversation store so
+/// run-event publication can hand terminal runs to their owning
+/// conversations without opening another.
+pub(crate) struct WorkspaceLiveHub {
+    subscribers: Mutex<Vec<std::sync::Weak<LiveSubscriber>>>,
+    execution_cursors: Mutex<HashMap<String, ExecutionTranscriptCursor>>,
+    /// Thinking in progress and when it began, for clients that subscribe
+    /// meanwhile. In memory only, keyed by resource kind and id.
+    active_thinking: Mutex<HashMap<(String, String), (std::time::Instant, LiveEnvelope)>>,
+    /// The latest whole-text frame of each open segment, keyed by
+    /// conversation, owning turn and segment, for clients that subscribe or
+    /// lag meanwhile. Display-only and in memory; commit notices retire the
+    /// frames of segments that closed and executions that settled.
+    segment_frames: Mutex<HashMap<(String, String, String), LiveEnvelope>>,
+    /// Not owned: background tasks and installed runtimes hold the hub, and
+    /// must not keep the home locked after the app is dropped.
+    conversation_store: std::sync::Weak<spark_storage::ConversationStore>,
+}
+
+/// What a subscriber reads next.
+#[derive(Debug)]
+pub(crate) enum Received {
+    Envelope(LiveEnvelope),
+    /// The queue overflowed and these many queued notifications were dropped;
+    /// the subscriber resynchronizes from durable state.
+    Lagged(#[cfg_attr(not(test), allow(dead_code))] u64),
+    /// Committed conversation rows changed in its scopes: a wakeup to read
+    /// them, not the rows themselves.
+    Changed,
+}
+
+/// One subscriber's queue. Publication never blocks: a full queue drops a
+/// transient token frame first, and otherwise drains itself and raises the
+/// out-of-band overflow count, which no queued item can displace.
+pub(crate) struct LiveSubscriber {
+    /// `None` receives every envelope.
+    query: Option<spark_workspace::live::LiveQuery>,
+    queue: Mutex<(std::collections::VecDeque<(LiveEnvelope, usize)>, usize)>,
+    lagged: std::sync::atomic::AtomicU64,
+    changed: std::sync::atomic::AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl LiveSubscriber {
+    fn push(&self, envelope: LiveEnvelope) {
+        let is_transient = |event_type: &str| {
+            event_type == "conversation.stream_delta"
+                || event_type == spark_workspace::live::NODE_THINKING_EVENT_TYPE
+        };
+        let transient = is_transient(&envelope.event_type);
+        let bytes = serde_json::to_vec(&envelope).map_or(0, |bytes| bytes.len());
+        {
+            let mut queue = self
+                .queue
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let full = |queue: &(std::collections::VecDeque<(LiveEnvelope, usize)>, usize)| {
+                queue.0.len() >= SUBSCRIBER_QUEUE_ENVELOPES
+                    || queue.1 + bytes > SUBSCRIBER_QUEUE_BYTES
+            };
+            while full(&queue) {
+                if transient {
+                    return;
+                }
+                let Some(index) = queue
+                    .0
+                    .iter()
+                    .position(|(queued, _)| is_transient(&queued.event_type))
+                else {
+                    let dropped = queue.0.len() as u64 + 1;
+                    queue.0.clear();
+                    queue.1 = 0;
+                    self.lagged
+                        .fetch_add(dropped, std::sync::atomic::Ordering::SeqCst);
+                    drop(queue);
+                    self.notify.notify_one();
+                    return;
+                };
+                if let Some((_, dropped)) = queue.0.remove(index) {
+                    queue.1 -= dropped;
+                }
+            }
+            queue.0.push_back((envelope, bytes));
+            queue.1 += bytes;
+        }
+        self.notify.notify_one();
+    }
+
+    fn wake_changed(&self) {
+        self.changed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.notify.notify_one();
+    }
+
+    pub(crate) fn try_recv(&self) -> Option<Received> {
+        let lagged = self.lagged.swap(0, std::sync::atomic::Ordering::SeqCst);
+        if lagged > 0 {
+            return Some(Received::Lagged(lagged));
+        }
+        let next = {
+            let mut queue = self
+                .queue
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let next = queue.0.pop_front();
+            if let Some((_, bytes)) = &next {
+                queue.1 -= bytes;
+            }
+            next
+        };
+        if let Some((envelope, _)) = next {
+            return Some(Received::Envelope(envelope));
+        }
+        self.changed
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+            .then_some(Received::Changed)
+    }
+
+    pub(crate) async fn recv(&self) -> Received {
+        loop {
+            let notified = self.notify.notified();
+            if let Some(received) = self.try_recv() {
+                return received;
+            }
+            notified.await;
+        }
+    }
+}
+
+impl WorkspaceLiveHub {
+    pub(crate) fn new(conversation_store: &Arc<spark_storage::ConversationStore>) -> Self {
+        Self {
+            subscribers: Mutex::new(Vec::new()),
+            execution_cursors: Mutex::new(HashMap::new()),
+            active_thinking: Mutex::new(HashMap::new()),
+            segment_frames: Mutex::new(HashMap::new()),
+            conversation_store: Arc::downgrade(conversation_store),
+        }
+    }
+
+    pub(crate) fn conversation_store(&self) -> Option<Arc<spark_storage::ConversationStore>> {
+        self.conversation_store.upgrade()
+    }
+
+    /// A queue receiving every envelope.
+    #[cfg(test)]
+    pub(crate) fn subscribe(&self) -> Arc<LiveSubscriber> {
+        self.subscribe_with(None)
+    }
+
+    /// A queue receiving the envelopes and conversation wakeups `query` follows.
+    pub(crate) fn subscribe_with(
+        &self,
+        query: Option<spark_workspace::live::LiveQuery>,
+    ) -> Arc<LiveSubscriber> {
+        let subscriber = Arc::new(LiveSubscriber {
+            query,
+            queue: Mutex::new((std::collections::VecDeque::new(), 0)),
+            lagged: Default::default(),
+            changed: Default::default(),
+            notify: tokio::sync::Notify::new(),
+        });
+        let mut subscribers = self
+            .subscribers
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        subscribers.retain(|subscriber| subscriber.strong_count() > 0);
+        subscribers.push(Arc::downgrade(&subscriber));
+        subscriber
+    }
+
+    fn live_subscribers(&self) -> Vec<Arc<LiveSubscriber>> {
+        self.subscribers
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .collect()
+    }
+
+    /// Wake the subscribers whose conversation scopes a committed write
+    /// touched. They read the changed rows from the database themselves.
+    pub(crate) fn notify_commit(&self, notice: &spark_storage::conversation::CommitNotice) {
+        if !notice.closed_segments.is_empty() || !notice.settled_executions.is_empty() {
+            // Retired before the wakeup, so a catch-up that reads the closed
+            // row never replays its frame.
+            self.segment_frames
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .retain(|(conversation, turn, segment), _| {
+                    !notice
+                        .closed_segments
+                        .iter()
+                        .any(|(closed, _, id)| closed == conversation && id == segment)
+                        && !notice
+                            .settled_executions
+                            .iter()
+                            .any(|(settled, owner)| settled == conversation && owner == turn)
+                });
+        }
+        for subscriber in self.live_subscribers() {
+            let Some(query) = subscriber.query.as_ref() else {
+                continue;
+            };
+            let relevant = notice.conversations.iter().any(|(id, project_path)| {
+                query.conversation_id.as_deref() == Some(id.as_str())
+                    || (query.include_conversations
+                        && query
+                            .conversations_project_path
+                            .as_deref()
+                            .is_none_or(|filter| filter == project_path))
+            });
+            if relevant {
+                subscriber.wake_changed();
+            }
+        }
+    }
+
+    pub(crate) fn publish_settings_change(
+        &self,
+        scope: &str,
+        section: &str,
+        project_path: Option<String>,
+        revision: serde_json::Value,
+    ) {
+        if scope == "workspace" {
+            spark_workspace::models::invalidate_model_discovery(section);
+        }
+        self.publish(LiveEnvelope {
+            event_type: "settings.changed".into(),
+            project_path,
+            resource: spark_workspace::LiveResource {
+                kind: "settings".into(),
+                id: Some(scope.into()),
+            },
+            cursor: None,
+            reason: None,
+            payload: serde_json::json!({"scope": scope, "section": section, "revision": revision}),
+        });
+    }
+
+    pub(crate) fn publish(&self, envelope: LiveEnvelope) {
+        self.track_thinking(&envelope);
+        self.track_segment_frame(&envelope);
+        for subscriber in self.live_subscribers() {
+            let matches = subscriber.query.as_ref().is_none_or(|query| {
+                spark_workspace::live::envelope_matches_query(&envelope, query)
+            });
+            if matches {
+                subscriber.push(envelope.clone());
+            }
+        }
+    }
+
+    fn track_thinking(&self, envelope: &LiveEnvelope) {
+        if envelope.event_type != spark_workspace::live::NODE_THINKING_EVENT_TYPE
+            && envelope.payload["delta_kind"] != "thinking"
+        {
+            return;
+        }
+        let Some(id) = envelope.resource.id.clone() else {
+            return;
+        };
+        let key = (envelope.resource.kind.clone(), id);
+        let mut active = self
+            .active_thinking
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if envelope.payload["active"] == true {
+            let started = active
+                .get(&key)
+                .map_or_else(std::time::Instant::now, |(started, _)| *started);
+            active.insert(key, (started, envelope.clone()));
+        } else {
+            active.remove(&key);
+        }
+    }
+
+    fn track_segment_frame(&self, envelope: &LiveEnvelope) {
+        let payload = &envelope.payload;
+        if envelope.event_type != "conversation.stream_delta"
+            || payload["delta_kind"] != "segment_text"
+        {
+            return;
+        }
+        let (Some(conversation), Some(turn), Some(segment)) = (
+            envelope.resource.id.clone(),
+            payload["turn_id"].as_str(),
+            payload["segment_id"].as_str(),
+        ) else {
+            return;
+        };
+        let sequence = |envelope: &LiveEnvelope| envelope.payload["stream_sequence"].as_u64();
+        let mut frames = self
+            .segment_frames
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let key = (conversation, turn.to_string(), segment.to_string());
+        if frames
+            .get(&key)
+            .is_none_or(|kept| sequence(kept) < sequence(envelope))
+        {
+            frames.insert(key, envelope.clone());
+        }
+    }
+
+    /// The latest frames of the open segments `query` covers, in sequence
+    /// order. Sent after a committed baseline, whose closed rows fence any
+    /// that closed meanwhile.
+    pub(crate) fn segment_frame_envelopes(
+        &self,
+        query: &spark_workspace::live::LiveQuery,
+    ) -> Vec<LiveEnvelope> {
+        let mut frames: Vec<LiveEnvelope> = self
+            .segment_frames
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .values()
+            .filter(|envelope| spark_workspace::live::envelope_matches_query(envelope, query))
+            .cloned()
+            .collect();
+        frames.sort_by_key(|envelope| envelope.payload["stream_sequence"].as_u64());
+        frames
+    }
+
+    /// The thinking in progress that `query` covers, with how long it has run,
+    /// so a client that just subscribed shows what it missed the start of.
+    /// Thinking that already ended is simply absent.
+    pub(crate) fn active_thinking_envelopes(
+        &self,
+        query: &spark_workspace::live::LiveQuery,
+    ) -> Vec<LiveEnvelope> {
+        self.active_thinking
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .values()
+            .filter(|(_, envelope)| spark_workspace::live::envelope_matches_query(envelope, query))
+            .map(|(started, envelope)| {
+                let mut envelope = envelope.clone();
+                envelope.payload["elapsed_ms"] = json!(started.elapsed().as_millis() as u64);
+                envelope
+            })
+            .collect()
+    }
+
+    /// A finished run's agents have stopped, whatever they last reported.
+    pub(crate) fn forget_run_thinking(&self, run_id: &str) {
+        self.active_thinking
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .retain(|_, (_, envelope)| {
+                envelope.event_type != spark_workspace::live::NODE_THINKING_EVENT_TYPE
+                    || envelope.payload["run_id"] != run_id
+            });
+    }
+
+    pub(crate) fn publish_execution_transcripts(&self, settings: &SparkSettings, run_id: &str) {
+        let mut cursors = self
+            .execution_cursors
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Ok(envelopes) = execution_transcript_envelopes(settings, run_id, &mut cursors) {
+            for envelope in envelopes {
+                self.publish(envelope);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod live_queue_tests {
+    use super::*;
+    use axum::extract::State;
+    use axum::http::header;
+    use serde_json::Value;
+    use tokio::time::Duration;
+
+    use crate::app::build_app_with_live_hub;
+    use crate::{workspace, ListenerAddr};
+
+    fn envelope(event_type: &str) -> LiveEnvelope {
+        LiveEnvelope {
+            event_type: event_type.to_string(),
+            project_path: None,
+            resource: spark_workspace::LiveResource {
+                kind: "conversation".to_string(),
+                id: Some("chat".to_string()),
+            },
+            cursor: None,
+            payload: json!({}),
+            reason: None,
+        }
+    }
+
+    fn hub() -> (tempfile::TempDir, WorkspaceLiveHub) {
+        let temp = tempfile::tempdir().unwrap();
+        let store = spark_storage::ConversationStore::open(temp.path()).unwrap();
+        let hub = WorkspaceLiveHub::new(&store);
+        (temp, hub)
+    }
+
+    fn query(raw: spark_workspace::live::RawLiveQuery) -> spark_workspace::live::LiveQuery {
+        spark_workspace::live::validate_live_query(raw).unwrap()
+    }
+
+    fn chat_thinking(conversation: &str, active: bool) -> LiveEnvelope {
+        spark_workspace::live::conversation_event_envelope(
+            conversation,
+            "/p",
+            json!({"delta_kind": "thinking", "turn_id": "t", "active": active}),
+        )
+    }
+
+    fn node_thinking(run: &str, active: bool) -> LiveEnvelope {
+        let mut envelope = envelope(spark_workspace::live::NODE_THINKING_EVENT_TYPE);
+        envelope.resource.kind = "node_execution".to_string();
+        envelope.resource.id = Some(format!("{run}:task:1:1"));
+        envelope.payload = json!({"run_id": run, "active": active});
+        envelope
+    }
+
+    /// A chat reopened mid-thought gets its thinking back, however silent, with
+    /// its true start; thinking that ended while it was away does not return.
+    #[test]
+    fn subscribing_restores_only_the_thinking_still_in_progress() {
+        let (_temp, hub) = hub();
+        let chat = query(spark_workspace::live::RawLiveQuery {
+            conversation_id: Some("chat".to_string()),
+            conversation_project_path: Some("/p".to_string()),
+            ..Default::default()
+        });
+        hub.publish(chat_thinking("chat", true));
+        hub.publish(chat_thinking("other", true));
+        std::thread::sleep(Duration::from_millis(5));
+        hub.publish(chat_thinking("chat", true));
+
+        let restored = hub.active_thinking_envelopes(&chat);
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].resource.id.as_deref(), Some("chat"));
+        assert_eq!(restored[0].event_type, "conversation.stream_delta");
+        assert!(restored[0].payload["elapsed_ms"].as_u64().unwrap() >= 5);
+
+        hub.publish(chat_thinking("chat", false));
+        assert!(hub.active_thinking_envelopes(&chat).is_empty());
+    }
+
+    /// The stream's opening frames carry the restored thinking, and no more than that.
+    #[tokio::test]
+    async fn the_live_stream_opens_with_the_thinking_still_in_progress() {
+        use futures_util::StreamExt;
+        let temp = tempfile::tempdir().unwrap();
+        let settings = Arc::new(live_lag_settings(temp.path()));
+        let store = spark_storage::ConversationStore::open(temp.path()).unwrap();
+        let hub = Arc::new(WorkspaceLiveHub::new(&store));
+        let opening = |store: Arc<spark_storage::ConversationStore>| {
+            let (settings, hub) = (settings.clone(), hub.clone());
+            async move {
+                let response = workspace::workspace_live_events(
+                    State(settings),
+                    State(store),
+                    State(hub),
+                    Ok(axum::extract::Query(spark_workspace::live::RawLiveQuery {
+                        conversation_id: Some("chat".to_string()),
+                        conversation_project_path: Some("/p".to_string()),
+                        ..Default::default()
+                    })),
+                )
+                .await
+                .map_err(|_| "live events failed")
+                .unwrap();
+                let mut body = response.into_body().into_data_stream();
+                let mut frames = String::new();
+                while let Ok(Some(Ok(frame))) =
+                    tokio::time::timeout(Duration::from_millis(300), body.next()).await
+                {
+                    frames.push_str(&String::from_utf8_lossy(&frame));
+                }
+                frames
+            }
+        };
+
+        hub.publish(chat_thinking("chat", true));
+        let frames = opening(store.clone()).await;
+        assert!(frames.contains("\"delta_kind\":\"thinking\""), "{frames}");
+        assert!(frames.contains("elapsed_ms"), "{frames}");
+
+        hub.publish(chat_thinking("chat", false));
+        let frames = opening(store.clone()).await;
+        assert!(!frames.contains("\"delta_kind\":\"thinking\""), "{frames}");
+    }
+
+    fn segment_frame(
+        conversation: &str,
+        project_path: &str,
+        (turn, segment): (&str, &str),
+        sequence: u64,
+        text: &str,
+    ) -> LiveEnvelope {
+        spark_workspace::live::conversation_event_envelope(
+            conversation,
+            project_path,
+            json!({"type": "stream_delta", "delta_kind": "segment_text",
+                "conversation_id": conversation, "turn_id": turn, "segment_id": segment,
+                "stream_sequence": sequence, "base_revision": 1, "text": text}),
+        )
+    }
+
+    fn notice(
+        closed: &[(&str, &str, &str)],
+        settled: &[(&str, &str)],
+    ) -> spark_storage::conversation::CommitNotice {
+        spark_storage::conversation::CommitNotice {
+            revision: 1,
+            conversations: Vec::new(),
+            closed_segments: closed
+                .iter()
+                .map(|(c, t, s)| (c.to_string(), t.to_string(), s.to_string()))
+                .collect(),
+            settled_executions: settled
+                .iter()
+                .map(|(c, t)| (c.to_string(), t.to_string()))
+                .collect(),
+        }
+    }
+
+    /// The hub keeps each open segment's latest frame for its query, in
+    /// sequence order, until a commit ends the segment or settles or removes
+    /// its execution. Other commits, a question-only return among them, keep it.
+    #[test]
+    fn open_segment_frames_replay_until_their_segment_ends_or_execution_settles() {
+        let (_temp, hub) = hub();
+        let chat = query(spark_workspace::live::RawLiveQuery {
+            conversation_id: Some("chat".to_string()),
+            conversation_project_path: Some("/p".to_string()),
+            ..Default::default()
+        });
+        let texts = |hub: &WorkspaceLiveHub| -> Vec<String> {
+            hub.segment_frame_envelopes(&chat)
+                .iter()
+                .map(|envelope| envelope.payload["text"].as_str().unwrap().to_string())
+                .collect()
+        };
+        hub.publish(segment_frame("chat", "/p", ("t", "a"), 1, "He"));
+        hub.publish(segment_frame("chat", "/p", ("t", "b"), 2, "Th"));
+        hub.publish(segment_frame("chat", "/p", ("t", "a"), 3, "Hello"));
+        hub.publish(segment_frame("chat", "/p", ("t", "a"), 1, "He"));
+        hub.publish(segment_frame("other", "/p", ("t", "a"), 4, "Elsewhere"));
+        assert_eq!(texts(&hub), ["Th", "Hello"]);
+
+        hub.notify_commit(&notice(&[], &[]));
+        hub.notify_commit(&notice(&[("other", "t", "b")], &[("other", "t")]));
+        assert_eq!(texts(&hub), ["Th", "Hello"]);
+        hub.notify_commit(&notice(&[("chat", "t", "a")], &[]));
+        assert_eq!(texts(&hub), ["Th"]);
+        hub.notify_commit(&notice(&[], &[("chat", "t")]));
+        assert!(texts(&hub).is_empty());
+    }
+
+    /// A quiet open segment's text reaches a new stream right after its
+    /// committed rows, and a stream that lagged again after its catch-up,
+    /// with no further provider delta.
+    #[tokio::test]
+    async fn new_and_lagged_streams_replay_quiet_open_text_after_their_rows() {
+        use futures_util::StreamExt;
+        let temp = tempfile::tempdir().unwrap();
+        let settings = Arc::new(live_lag_settings(temp.path()));
+        let project = spark_storage::ProjectRegistry::new(temp.path())
+            .ensure_project_paths(&temp.path().join("project").to_string_lossy())
+            .unwrap()
+            .project_path;
+        let store = spark_storage::ConversationStore::open(temp.path()).unwrap();
+        let hub = Arc::new(WorkspaceLiveHub::new(&store));
+        let repository = spark_storage::ConversationRepository::new(store.clone());
+        let (_, accepted) = repository
+            .accept_message(
+                "chat",
+                &project,
+                spark_storage::conversation::MessageInput {
+                    admission: spark_storage::conversation::Admission::Start,
+                    user_turn_id: "turn-user".to_string(),
+                    content: "Hello".to_string(),
+                    attachments: None,
+                    client_request_sha256: None,
+                    expected_settings_revision: 0,
+                    settings: Default::default(),
+                    held: false,
+                    assistant_turn_id: "turn-assistant".to_string(),
+                    execution_settings: json!({}),
+                },
+            )
+            .unwrap();
+        assert!(matches!(
+            accepted,
+            spark_storage::conversation::Accepted::Started { .. }
+        ));
+        let (segment, _) = repository
+            .record_provider_event(
+                "chat",
+                &project,
+                "turn-assistant",
+                &serde_json::from_value(json!({"kind": "content_delta",
+                    "channel": "assistant", "content_delta": "Quiet",
+                    "source": {"item_id": "item-1"}}))
+                .unwrap(),
+                &Default::default(),
+            )
+            .unwrap()
+            .opened
+            .unwrap();
+        hub.publish(segment_frame(
+            "chat",
+            &project,
+            ("turn-assistant", &segment),
+            1,
+            "Quiet text",
+        ));
+
+        let response = workspace::workspace_live_events(
+            State(settings),
+            State(store),
+            State(hub.clone()),
+            Ok(axum::extract::Query(spark_workspace::live::RawLiveQuery {
+                conversation_id: Some("chat".to_string()),
+                conversation_project_path: Some(project.clone()),
+                include_settings: Some("true".to_string()),
+                ..Default::default()
+            })),
+        )
+        .await
+        .map_err(|_| "live events failed")
+        .unwrap();
+        let mut stream = response.into_body().into_data_stream();
+        let mut frames = Vec::<Value>::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        let mut until = async |frames: &mut Vec<Value>, done: &dyn Fn(&Value) -> bool| loop {
+            let frame = tokio::time::timeout_at(deadline, stream.next())
+                .await
+                .unwrap_or_else(|_| panic!("no such frame in {frames:?}"))
+                .unwrap()
+                .unwrap();
+            let frame = String::from_utf8(frame.to_vec()).unwrap();
+            let Some(data) = frame.strip_prefix("data: ") else {
+                continue;
+            };
+            let frame: Value = serde_json::from_str(data.trim()).unwrap();
+            frames.push(frame.clone());
+            if done(&frame) {
+                return frames.len() - 1;
+            }
+        };
+        let replayed = |frame: &Value| frame["payload"]["text"] == "Quiet text";
+
+        let replay = until(&mut frames, &replayed).await;
+        let rows = frames
+            .iter()
+            .position(|frame| frame["resource"]["kind"] == "conversation")
+            .unwrap();
+        assert!(rows < replay, "{frames:?}");
+        // The committed rows hold the open segment, not its text.
+        assert!(
+            !frames[rows].to_string().contains("Quiet"),
+            "{}",
+            frames[rows]
+        );
+
+        for _ in 0..=SUBSCRIBER_QUEUE_ENVELOPES {
+            hub.publish_settings_change("workspace", "agents", None, json!("1"));
+        }
+        let resync = until(&mut frames, &|frame| frame["type"] == "resync_required").await;
+        let replay = until(&mut frames, &replayed).await;
+        assert!(resync < replay);
+        assert_eq!(frames[replay]["payload"]["segment_id"], segment.as_str());
+    }
+
+    #[test]
+    fn a_run_reconnect_restores_its_thinking_until_it_ends_or_the_run_finishes() {
+        let (_temp, hub) = hub();
+        let run = query(spark_workspace::live::RawLiveQuery {
+            run_id: Some("run".to_string()),
+            ..Default::default()
+        });
+        hub.publish(node_thinking("run", true));
+        hub.publish(node_thinking("other", true));
+        assert_eq!(hub.active_thinking_envelopes(&run).len(), 1);
+        hub.publish(node_thinking("run", false));
+        assert!(hub.active_thinking_envelopes(&run).is_empty());
+
+        hub.publish(node_thinking("run", true));
+        hub.forget_run_thinking("run");
+        assert!(hub.active_thinking_envelopes(&run).is_empty());
+    }
+
+    /// One slow tab overflows alone: its queue drains and it is told to
+    /// resynchronize, while a tab that keeps up loses nothing.
+    #[test]
+    fn a_slow_subscriber_overflows_alone() {
+        let (_temp, hub) = hub();
+        let slow = hub.subscribe();
+        let fast = hub.subscribe();
+        let total = SUBSCRIBER_QUEUE_ENVELOPES + 10;
+        let mut fast_received = 0;
+        for _ in 0..total {
+            hub.publish(envelope("run.journal_entry"));
+            while let Some(Received::Envelope(_)) = fast.try_recv() {
+                fast_received += 1;
+            }
+        }
+        assert_eq!(fast_received, total);
+        let mut lagged = 0;
+        let mut received = 0;
+        while let Some(item) = slow.try_recv() {
+            match item {
+                Received::Lagged(count) => lagged += count,
+                Received::Envelope(_) => received += 1,
+                Received::Changed => {}
+            }
+        }
+        assert!(lagged > 0);
+        // The overflow signal comes first and no frame is both dropped and kept.
+        assert_eq!(lagged as usize + received, total);
+    }
+
+    /// End to end through the live route: a stream whose queue overflowed
+    /// loses no summary change. With commit notices silenced, only the lag
+    /// itself can make it catch up, and it does so straight after its resync.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lagged_stream_catches_up_on_every_summary_change() {
+        use futures_util::StreamExt;
+        use tower::ServiceExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        // The Home project is HOME; nothing else in this binary reads it.
+        std::env::set_var("HOME", temp.path());
+        let settings = live_lag_settings(temp.path());
+        let project = temp.path().join("project").to_string_lossy().into_owned();
+        let backend =
+            spark_workspace::WorkspaceConversationService::default_agent_turn_backend(&settings);
+        let (app, hub) = build_app_with_live_hub(
+            settings,
+            attractor_api::default_runtime_handler_runner_factory(),
+            backend,
+        )
+        .unwrap();
+        let store = hub.conversation_store().unwrap();
+        let repository = spark_storage::ConversationRepository::new(store.clone());
+        let commit = |id: &str| repository.touch_conversation(id, &project).unwrap();
+        commit("chat-before");
+        store.set_commit_listener(Arc::new(|_| {}));
+
+        let uri = format!(
+            "/workspace/api/live/events?include_settings=true&include_conversations=true&conversations_project_path={}",
+            project.replace('/', "%2F")
+        );
+        // A direct loopback client of the listener, as a served app sees it.
+        let listener = std::net::SocketAddr::from(([127, 0, 0, 1], 8000));
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(uri)
+                    .header(header::HOST, listener.to_string())
+                    .extension(ListenerAddr(listener))
+                    .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                        [127, 0, 0, 1],
+                        40000,
+                    ))))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        // Unread: its initial state is taken, and its heartbeat has not started.
+        let mut stream = response.into_body().into_data_stream();
+        commit("chat-during-the-lag");
+        for _ in 0..=SUBSCRIBER_QUEUE_ENVELOPES {
+            hub.publish_settings_change("workspace", "agents", None, json!("1"));
+        }
+
+        let mut next_frame = async || -> Value {
+            let frame = tokio::time::timeout(Duration::from_secs(120), stream.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let frame = String::from_utf8(frame.to_vec()).unwrap();
+            let data = frame
+                .strip_prefix("data: ")
+                .unwrap_or_else(|| panic!("not an event: {frame}"));
+            serde_json::from_str(data.trim()).unwrap()
+        };
+        let snapshot = next_frame().await;
+        assert_eq!(snapshot["type"], "conversations.snapshot", "{snapshot}");
+        let ids = |envelope: &Value| -> Vec<String> {
+            envelope["payload"]["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert!(
+            ids(&snapshot).contains(&"chat-before".to_string()),
+            "{snapshot}"
+        );
+        assert!(
+            !ids(&snapshot).contains(&"chat-during-the-lag".to_string()),
+            "{snapshot}"
+        );
+        let resync = next_frame().await;
+        assert_eq!(resync["type"], "resync_required", "{resync}");
+        let changes = next_frame().await;
+        assert_eq!(changes["type"], "conversations.changes", "{changes}");
+        assert_eq!(ids(&changes), ["chat-during-the-lag"]);
+    }
+
+    fn live_lag_settings(root: &std::path::Path) -> SparkSettings {
+        let data = root.join("data");
+        std::fs::create_dir_all(root.join("project")).unwrap();
+        SparkSettings {
+            startup_sources: Default::default(),
+            connections: Default::default(),
+            providers: Default::default(),
+            agents: Default::default(),
+            project_root: root.to_path_buf(),
+            data_dir: data.clone(),
+            config_dir: data.join("config"),
+            runtime_dir: data.join("runtime"),
+            runs_dir: None,
+            ui_dir: None,
+            project_roots: vec![root.to_path_buf()],
+        }
+    }
+
+    /// A full queue drops transient token frames before durable ones, and
+    /// drops an incoming token frame rather than overflowing.
+    #[test]
+    fn transient_frames_are_dropped_first() {
+        for transient in ["conversation.stream_delta", "run.thinking"] {
+            let (_temp, hub) = hub();
+            let subscriber = hub.subscribe();
+            for _ in 0..SUBSCRIBER_QUEUE_ENVELOPES {
+                hub.publish(envelope(transient));
+            }
+            hub.publish(envelope(transient));
+            hub.publish(envelope("run.upsert"));
+            let mut types = Vec::new();
+            while let Some(item) = subscriber.try_recv() {
+                match item {
+                    Received::Envelope(envelope) => types.push(envelope.event_type),
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+            assert_eq!(types.len(), SUBSCRIBER_QUEUE_ENVELOPES);
+            assert_eq!(types.last().map(String::as_str), Some("run.upsert"));
+        }
+    }
+
+    /// Commit wakeups are out of band: they coalesce, survive a full queue,
+    /// and reach only subscribers whose scopes the commit touched.
+    #[test]
+    fn commit_wakeups_coalesce_and_follow_scopes() {
+        let (_temp, hub) = hub();
+        let query = |raw: spark_workspace::live::RawLiveQuery| {
+            Some(spark_workspace::live::validate_live_query(raw).unwrap())
+        };
+        let chat = hub.subscribe_with(query(spark_workspace::live::RawLiveQuery {
+            conversation_id: Some("chat".into()),
+            conversation_project_path: Some("/p".into()),
+            include_runs_overview: Some("true".into()),
+            ..Default::default()
+        }));
+        let other_project = hub.subscribe_with(query(spark_workspace::live::RawLiveQuery {
+            include_conversations: Some("true".into()),
+            conversations_project_path: Some("/q".into()),
+            ..Default::default()
+        }));
+        for _ in 0..SUBSCRIBER_QUEUE_ENVELOPES + 5 {
+            hub.publish(LiveEnvelope {
+                resource: spark_workspace::LiveResource {
+                    kind: "runs_overview".into(),
+                    id: None,
+                },
+                ..envelope("run.upsert")
+            });
+        }
+        for revision in 1..=3 {
+            hub.notify_commit(&spark_storage::conversation::CommitNotice {
+                revision,
+                conversations: vec![("chat".into(), "/p".into())],
+                ..Default::default()
+            });
+        }
+        let mut changed = 0;
+        let mut lagged = false;
+        while let Some(item) = chat.try_recv() {
+            match item {
+                Received::Changed => changed += 1,
+                Received::Lagged(_) => lagged = true,
+                Received::Envelope(_) => {}
+            }
+        }
+        assert!(lagged);
+        assert_eq!(changed, 1);
+        assert!(other_project.try_recv().is_none());
+    }
+}
