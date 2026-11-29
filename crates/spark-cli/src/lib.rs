@@ -91,8 +91,11 @@ pub enum View {
     DelegationWait {
         timeout: Option<Duration>,
     },
-    /// Sends the answer once; a lost response is reported, never resent.
-    AnswerOnce,
+    /// Sends the answer once; a lost response is reported, never resent,
+    /// naming `check_command` to see whether the question closed.
+    AnswerOnce {
+        check_command: String,
+    },
     /// Reads the delegation at `path`, then answers its only open question once.
     AnswerOpenQuestion,
     /// Reads open questions for `run_id`, then answers its only open question once.
@@ -338,7 +341,7 @@ fn flow_command() -> Command {
                 .value_parser(non_blank),
             value("dir", "DIR", "Flow directory to validate locally instead"),
             project(
-                "Resolve flows and roles through this project's definitions; defaults to SPARK_PROJECT_PATH",
+                "Resolve flows and roles through this project's definitions; defaults to SPARK_PROJECT_PATH (with --dir, to the project whose .spark/definitions holds DIR first)",
             ),
             switch("text", "Print a readable report instead of JSON"),
         ])
@@ -729,7 +732,12 @@ fn settings_command() -> Command {
     };
     domain("settings", "Read, validate and save workspace settings.").subcommands([
         leaf("get", "Print the effective settings.").args([
-            project("Include this project's settings; defaults to SPARK_PROJECT_PATH"),
+            project("Include this project's settings; defaults to SPARK_PROJECT_PATH unless --workspace is set"),
+            switch(
+                "workspace",
+                "Print workspace settings only, ignoring SPARK_PROJECT_PATH",
+            )
+            .conflicts_with_all(["project", "conversation", "conversation-id", "client"]),
             value(
                 "conversation",
                 "HANDLE",
@@ -1220,7 +1228,7 @@ fn route(
             Some(dir) => {
                 return Ok(Route::ValidateDir {
                     dir,
-                    project: defaulted_project,
+                    project: explicit_project,
                     text,
                 })
             }
@@ -1388,6 +1396,9 @@ fn route(
             match value_of(m, "question") {
                 Some(question) => ApiRequestPlan {
                     body: body(answer),
+                    view: View::AnswerOnce {
+                        check_command: format!("spark run questions {id}"),
+                    },
                     ..request(
                         Post,
                         format!(
@@ -1669,7 +1680,10 @@ fn route(
         ["settings", "get"] => {
             let conversation_handle = value_of(m, "conversation");
             let client_id = value_of(m, "client");
-            let settings_project = if conversation_handle.is_some() || client_id.is_some() {
+            let settings_project = if switch_of(m, "workspace")
+                || conversation_handle.is_some()
+                || client_id.is_some()
+            {
                 explicit_project.clone()
             } else {
                 defaulted_project.clone()
@@ -1801,7 +1815,9 @@ fn route(
                     match value_of(m, "question") {
                         Some(question) => ApiRequestPlan {
                             body: Some(answer),
-                            view: View::AnswerOnce,
+                            view: View::AnswerOnce {
+                                check_command: "spark delegation get".to_string(),
+                            },
                             ..request(
                                 Post,
                                 format!("{path}/questions/{}/answer", encode(&question)),
@@ -2122,7 +2138,10 @@ fn execute(plan: &ApiRequestPlan, env: &impl Environment, out: &mut dyn Write) -
             until_done,
         } => return stream_events(plan, run_id, *after, *text, *until_done, token, out),
         View::DelegationWait { timeout } => return wait_for_delegation(plan, *timeout, token),
-        View::AnswerOnce | View::AnswerOpenQuestion => return answer_once(plan, token),
+        View::AnswerOnce { check_command } => {
+            return submit_answer_once(plan, token, check_command)
+        }
+        View::AnswerOpenQuestion => return answer_open_delegation_question(plan, token),
         View::AnswerOpenRunQuestion { run_id } => {
             return answer_open_run_question(plan, run_id, token)
         }
@@ -2513,40 +2532,36 @@ fn wait_for_delegation(
     }
 }
 
-/// Sends an answer once. A request whose response is lost is reported as
-/// uncertain and never resent; `spark delegation get` shows whether the
-/// question closed.
-fn answer_once(plan: &ApiRequestPlan, token: &Tokens) -> CommandOutput {
+/// Reads the delegation at `path`, then answers its only open question once.
+fn answer_open_delegation_question(plan: &ApiRequestPlan, token: &Tokens) -> CommandOutput {
     let mut plan = plan.clone();
-    if plan.view == View::AnswerOpenQuestion {
-        let read = ApiRequestPlan {
-            method: HttpMethod::Get,
-            body: None,
-            ..plan.clone()
-        };
-        let record = match request_json(&read, token) {
-            Ok(record) => record,
-            Err(error) => return failure_output(&read, error, token),
-        };
-        // The record keeps the target's latest view in `last_state`.
-        let open = record["last_state"]["questions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|question| question["question_id"].as_str())
-            .collect::<Vec<_>>();
-        let [question] = open.as_slice() else {
-            return json_error(
-                format!(
-                    "The delegation has {} open questions ({}); pass --question with one of them, from spark delegation get.",
-                    open.len(),
-                    open.join(", ")
-                ),
-                EXIT_GENERAL_FAILURE,
-            );
-        };
-        plan.path = format!("{}/questions/{}/answer", plan.path, encode(question));
-    }
+    let read = ApiRequestPlan {
+        method: HttpMethod::Get,
+        body: None,
+        ..plan.clone()
+    };
+    let record = match request_json(&read, token) {
+        Ok(record) => record,
+        Err(error) => return failure_output(&read, error, token),
+    };
+    // The record keeps the target's latest view in `last_state`.
+    let open = record["last_state"]["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|question| question["question_id"].as_str())
+        .collect::<Vec<_>>();
+    let [question] = open.as_slice() else {
+        return json_error(
+            format!(
+                "The delegation has {} open questions ({}); pass --question with one of them, from spark delegation get.",
+                open.len(),
+                open.join(", ")
+            ),
+            EXIT_GENERAL_FAILURE,
+        );
+    };
+    plan.path = format!("{}/questions/{}/answer", plan.path, encode(question));
     submit_answer_once(&plan, token, "spark delegation get")
 }
 
@@ -2734,7 +2749,7 @@ fn flow_inputs_output(payload: &Value) -> CommandOutput {
 
 /// Validates a flow directory as the loader assembles it, resolving roles
 /// through `project` (else the project whose `.spark/definitions` holds the
-/// directory), then the bundled library.
+/// directory, else `SPARK_PROJECT_PATH`), then the bundled library.
 fn validate_flow_dir(
     dir: &str,
     project: Option<&str>,
@@ -2758,7 +2773,8 @@ fn validate_flow_dir(
                     .flatten()
                     .map(Path::to_path_buf)
             })
-        });
+        })
+        .or_else(|| env_project_path(env).map(|project| expand_user_path(&project, env)));
     let roots = match spark_common::settings::resolve_settings_with_env(&Default::default(), env) {
         Ok(settings) => attractor_dsl::FlowRoots::new(settings.bundled_dir(), project.as_deref()),
         Err(error) => return json_error(error.to_string(), EXIT_GENERAL_FAILURE),

@@ -657,40 +657,52 @@ fn process_delegation_wait_polls_until_sealed_or_its_timeout() {
 }
 
 #[test]
-fn process_delegation_answer_with_a_lost_response_is_reported_unknown_and_not_resent() {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
-    let base_url = format!("http://{}", listener.local_addr().expect("local addr"));
-    // Reads the answer, then closes without responding.
-    let server = thread::spawn(move || {
-        let (mut stream, _addr) = listener.accept().expect("accept");
-        let request = read_http_request(&mut stream);
-        drop(stream);
-        (listener, request)
-    });
+fn process_answer_by_question_id_with_a_lost_response_is_reported_unknown_and_not_resent() {
+    let cases: [(&[&str], &str, &str); 2] = [
+        (
+            &["delegation", "answer", "d-1", "--question", "q1"],
+            "/workspace/api/delegations/d-1/questions/q1/answer",
+            "spark delegation get",
+        ),
+        (
+            &["run", "answer", "r-1", "--question", "q1"],
+            "/attractor/pipelines/r-1/questions/q1/answer",
+            "spark run questions r-1",
+        ),
+    ];
+    for (command, path, check_command) in cases {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let base_url = format!("http://{}", listener.local_addr().expect("local addr"));
+        // Reads the answer, then closes without responding.
+        let server = thread::spawn(move || {
+            let (mut stream, _addr) = listener.accept().expect("accept");
+            let request = read_http_request(&mut stream);
+            drop(stream);
+            (listener, request)
+        });
 
-    let output = Command::new(spark_bin())
-        .args(["delegation", "answer", "d-1", "--question", "q1"])
-        .args(["--option", "yes", "--base-url", base_url.as_str()])
-        .env_clear()
-        .output()
-        .expect("run spark");
+        let output = Command::new(spark_bin())
+            .args(command)
+            .args(["--option", "yes", "--base-url", base_url.as_str()])
+            .env_clear()
+            .output()
+            .expect("run spark");
 
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert!(output.stdout.is_empty(), "{output:?}");
-    let stderr = String::from_utf8(output.stderr).expect("stderr utf8");
-    assert!(stderr.contains("outcome is unknown"), "{stderr}");
-    assert!(stderr.contains("it was not resent"), "{stderr}");
-    let (listener, request) = server.join().expect("server");
-    assert_eq!(request.method, "POST");
-    assert_eq!(
-        request.path,
-        "/workspace/api/delegations/d-1/questions/q1/answer"
-    );
-    assert_eq!(
-        serde_json::from_str::<Value>(&request.body).expect("request JSON"),
-        serde_json::json!({"selected_value": "yes"})
-    );
-    assert_no_pending_connection(&listener);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).expect("stderr utf8");
+        assert!(stderr.contains("outcome is unknown"), "{stderr}");
+        assert!(stderr.contains("it was not resent"), "{stderr}");
+        assert!(stderr.contains(check_command), "{stderr}");
+        let (listener, request) = server.join().expect("server");
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.path, path);
+        assert_eq!(
+            serde_json::from_str::<Value>(&request.body).expect("request JSON"),
+            serde_json::json!({"selected_value": "yes"})
+        );
+        assert_no_pending_connection(&listener);
+    }
 }
 
 #[test]
@@ -1228,31 +1240,29 @@ fn process_flow_validate_dir_resolves_roles_through_the_flows_org() {
     let project = temp.path().join("project");
     let org = project.join(".spark/definitions");
     let flow_dir = org.join("flows/team/work");
-    crate::write_flow_json(
-        &flow_dir,
-        serde_json::json!({
-            "schema_version": "2",
-            "id": "work",
-            "nodes": {
-                "start": {
-                    "kind": "start",
-                    "config": {"kind": "start"},
-                    "routes": {"next": {"to": "task", "description": "Enter the first workflow step."}},
-                },
-                "task": {
-                    "kind": "agent_task",
-                    "role": "reviewer",
-                    "config": {"kind": "agent_task", "prompt": "Review."},
-                    "contracts": {"response": "decision_envelope"},
-                    "routes": {"done": {"to": "done", "description": "The review is complete."}},
-                },
-                "done": {
-                    "kind": "exit",
-                    "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}},
-                },
+    let flow = serde_json::json!({
+        "schema_version": "2",
+        "id": "work",
+        "nodes": {
+            "start": {
+                "kind": "start",
+                "config": {"kind": "start"},
+                "routes": {"next": {"to": "task", "description": "Enter the first workflow step."}},
             },
-        }),
-    );
+            "task": {
+                "kind": "agent_task",
+                "role": "reviewer",
+                "config": {"kind": "agent_task", "prompt": "Review."},
+                "contracts": {"response": "decision_envelope"},
+                "routes": {"done": {"to": "done", "description": "The review is complete."}},
+            },
+            "done": {
+                "kind": "exit",
+                "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}},
+            },
+        },
+    });
+    crate::write_flow_json(&flow_dir, flow.clone());
     let spark = |args: &[&str]| {
         Command::new(spark_bin())
             .args(args)
@@ -1281,6 +1291,36 @@ fn process_flow_validate_dir_resolves_roles_through_the_flows_org() {
     let valid = spark(&["flow", "validate", "--dir", &flow_dir]);
     assert_eq!(valid.status.code(), Some(0), "{valid:?}");
     assert_eq!(status(&valid), "ok");
+
+    // Precedence: --project, then the project holding --dir, then SPARK_PROJECT_PATH.
+    let other = temp.path().join("other");
+    fs::create_dir_all(&other).expect("other project");
+    let other = other.to_string_lossy().to_string();
+    let with_ambient = |project: &str, args: &[&str]| {
+        Command::new(spark_bin())
+            .args(args)
+            .env_clear()
+            .env("HOME", temp.path())
+            .env("SPARK_HOME", &home)
+            .env(spark_common::project::PROJECT_PATH_ENV, project)
+            .output()
+            .expect("run spark")
+    };
+    let containing = with_ambient(&other, &["flow", "validate", "--dir", &flow_dir]);
+    assert_eq!(status(&containing), "ok", "{containing:?}");
+    let explicit = with_ambient(
+        &project.to_string_lossy(),
+        &["flow", "validate", "--dir", &flow_dir, "--project", &other],
+    );
+    assert_eq!(status(&explicit), "validation_error", "{explicit:?}");
+    let loose = temp.path().join("loose/work");
+    crate::write_flow_json(&loose, flow);
+    let loose = loose.to_string_lossy().to_string();
+    let ambient = with_ambient(
+        &project.to_string_lossy(),
+        &["flow", "validate", "--dir", &loose],
+    );
+    assert_eq!(status(&ambient), "ok", "{ambient:?}");
 
     for removed in ["accept", "promote"] {
         let output = spark(&["flow", removed, "flows/team/work/flow.md"]);

@@ -52,7 +52,8 @@ Inside an agent session (chat, mission, standing role, or flow run), Spark pre-c
 Override or opt out of ambient defaults explicitly when needed:
 
 - Pass `--all-projects` to `spark run list`, `spark conversation list`, `spark mission list`, or `spark trigger list` to ignore `SPARK_PROJECT_PATH` and list across every registered project.
-- Pass `--detached` to `spark run start` or `spark run continue` to ignore `SPARK_CONVERSATION_HANDLE` and run without a conversation (using `--project` or `SPARK_PROJECT_PATH`).
+- Pass `--detached` to `spark run start` or `spark run continue` to ignore `SPARK_CONVERSATION_HANDLE` and run without a conversation. Detached `run start` uses `--project` or `SPARK_PROJECT_PATH`; `run continue` sends a project only when `--project` is passed and never reads `SPARK_PROJECT_PATH`.
+- Pass `--workspace` to `spark settings get` to ignore `SPARK_PROJECT_PATH` and read workspace settings only.
 - Pass `--project /absolute/path/to/project`, `--conversation <handle>`, `--from <handle>`, or explicit IDs in a human shell or when targeting another project or conversation.
 
 ## Discover And Validate Flows
@@ -91,7 +92,7 @@ a flow's files (`--text` prints each under a `==> <file> <==` header), and
 `--inputs` prints only the inputs its `flow.md` declares. `flow validate --dir`
 checks a directory you are editing, with no server; `--project` names the
 project whose definitions resolve its roles, which otherwise is the project
-whose `.spark/definitions` holds the directory.
+whose `.spark/definitions` holds the directory, then `SPARK_PROJECT_PATH`.
 
 ## Launch Runs
 
@@ -204,6 +205,7 @@ spark models --text
 spark models --refresh
 spark project list --text
 spark settings get
+spark settings get --workspace
 spark settings get --conversation <handle>
 ```
 
@@ -211,7 +213,7 @@ spark settings get --conversation <handle>
 - `spark conversation read <handle>` reads a conversation's turns by handle (`--last <n>` for the most recent `1..=100` turns, `--before <cursor>` with an earlier response's `older_cursor`, `--text` for a readable transcript).
 - `spark models` lists available chat models, providers, and profiles (`--project` defaults to `SPARK_PROJECT_PATH`; `--refresh` re-probes harnesses instead of reusing cached results).
 - `spark project list` lists registered projects.
-- `spark settings get` prints effective workspace and project settings (`--project` defaults to `SPARK_PROJECT_PATH`). Pass `--conversation <handle>` (or `--conversation-id <id>`) explicitly to include a conversation's settings; `settings get` stays at project scope unless a conversation flag is passed. Run `spark settings validate --help` and `spark settings set --help` for JSON payload examples.
+- `spark settings get` prints effective settings at project scope (`--project` defaults to `SPARK_PROJECT_PATH`). Pass `--workspace` for workspace scope: the workspace settings (runtime, providers, agents, `llm_profiles`) and the workspace `expected_revision` that `spark settings validate` and `spark settings set` take. Pass `--conversation <handle>` (or `--conversation-id <id>`) explicitly to include a conversation's settings; `settings get` stays at project scope unless a conversation flag is passed. Run `spark settings validate --help` and `spark settings set --help` for JSON payload examples.
 
 ## Manage Triggers
 
@@ -330,7 +332,7 @@ Updates require the revision from get/list, with only changed fields. Editable f
 {"revision":1,"fields":{"description":"Decide which document types are in scope."},"note":"Recorded the scope question","actor":"assistant"}
 ```
 
-When creating from a chat, a `--project` that names a different project is rejected.
+`spark mission create` takes `--project` or `--conversation`, not both; an explicit `--project` creates the mission in that project with no source conversation, ignoring `SPARK_CONVERSATION_HANDLE`. Over HTTP, a `project_path` that names a different project than the `conversation_handle`'s is rejected.
 
 Archive with `fields.archived: true` and restore with `false`. On a revision conflict, reread and reconcile; never blindly retry stale edits. Listing returns `missions`, ordered by creation time then ID; `spark mission list --all-projects` (or `GET /workspace/api/missions` without `project_path`) lists every project's missions.
 
