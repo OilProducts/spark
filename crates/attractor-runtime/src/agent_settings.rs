@@ -16,7 +16,7 @@ use spark_common::agent_settings::{
 };
 use spark_common::settings::ModelSettings;
 use unified_llm_adapter::{
-    RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROFILE_KEY, RUNTIME_LAUNCH_PROVIDER_KEY,
+    LlmProfile, RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROFILE_KEY, RUNTIME_LAUNCH_PROVIDER_KEY,
     RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
 };
 
@@ -250,20 +250,6 @@ fn resolve_launch_in(
         .map(|layer| selection(layer, &profiles))
         .collect::<Result<Vec<_>, _>>()?;
     let chosen = below.len() - 1;
-    // Every resolution inherits the workspace settings' harness unless the
-    // launch request or the flow's defaults select one, and only then must
-    // they still be valid. Probing an ACP harness is left to check_models,
-    // for the settings that resolve to it.
-    if let Some(group) = group.filter(|_| selections[..chosen].iter().all(Option::is_none)) {
-        let captured = context
-            .get(LLM_PROFILES_SNAPSHOT_KEY)
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|error| format!("Invalid captured LLM profiles: {error}"))?
-            .unwrap_or_default();
-        spark_agent_adapter::config::validate_model_settings_with_profiles(&captured, &group)?;
-    }
     // A launch's chosen effort (its request's, the flow's default) is
     // normalized as a stored setting is: known levels are lowercased for
     // every harness but ACP, and other effort IDs are opaque and kept.
@@ -284,9 +270,8 @@ fn resolve_launch_in(
             _ => Ok(settings),
         }
     };
-    let mut run = resolve(&below)?;
     let none = ExecutionConfig::default();
-    let mut nodes = flow
+    let node_layers = flow
         .nodes
         .iter()
         .filter(|(_, node)| node.kind == NodeKind::AgentTask)
@@ -299,12 +284,36 @@ fn resolve_launch_in(
             .into_iter()
             .chain(below.iter().copied())
             .collect::<Vec<_>>();
-            resolve(&layers)
-                .map(|settings| (id.clone(), settings))
+            (id, layers)
+        })
+        .collect::<Vec<_>>();
+    let mut run = resolve(&below)?;
+    let mut nodes = node_layers
+        .iter()
+        .map(|(id, layers)| {
+            resolve(layers)
+                .map(|settings| ((*id).clone(), settings))
                 .map_err(|error| format!("node '{id}': {error}"))
         })
         .collect::<Result<BTreeMap<_, _>, String>>()?;
-    check_models(&mut run, &mut nodes, context, work_area)?;
+    let captured = captured_llm_profiles(context)?;
+    // The stored workspace or project settings must still be valid when a
+    // resolution takes anything from them (its harness, model or a control),
+    // and bind no launch that takes nothing. Probing an ACP harness is left to
+    // check_models, for the settings that resolve to it.
+    if let Some(group) = group {
+        let mut inherited = false;
+        for (settings, layers) in std::iter::once((&run, &below))
+            .chain(node_layers.iter().map(|(id, layers)| (&nodes[*id], layers)))
+        {
+            let above = &layers[..layers.len() - 1];
+            inherited |= *settings != resolve_agent_settings(above, profiles)?;
+        }
+        if inherited {
+            spark_agent_adapter::config::validate_model_settings_with_profiles(&captured, &group)?;
+        }
+    }
+    check_models(&mut run, &mut nodes, context, &captured, work_area)?;
     check_sessions(flow, &nodes)?;
     Ok((run, nodes))
 }
@@ -326,6 +335,7 @@ fn check_models(
     run: &mut AgentSettings,
     nodes: &mut BTreeMap<String, AgentSettings>,
     context: &ContextMap,
+    profiles: &BTreeMap<String, LlmProfile>,
     work_area: Option<&Path>,
 ) -> Result<(), String> {
     let mut acp_cache: BTreeMap<String, Result<AcpModelDiscovery, String>> = BTreeMap::new();
@@ -348,19 +358,22 @@ fn check_models(
             .model
             .as_deref()
             .is_some_and(is_acp_harness_default_model);
-        if let Some(profile) = settings.llm_profile.as_deref() {
-            if let Some(model) = settings.model.as_deref().filter(|_| !is_marker) {
-                // A profile the launch did not capture runs on the provider
-                // named beside it, which lists no models here.
-                let unlisted = captured_profile_entry(context, profile)
-                    .and_then(|(_, entry)| entry.get("models"))
-                    .and_then(Value::as_array)
-                    .is_some_and(|models| !models.iter().any(|m| m.as_str() == Some(model)));
-                if unlisted {
-                    unsupported.push(format!("{label} (profile '{profile}', model '{model}')"));
+        if let (Some(profile), Some(model)) = (
+            settings.llm_profile.as_deref(),
+            settings.model.as_deref().filter(|_| !is_marker),
+        ) {
+            // A profile the launch did not capture runs on the provider named
+            // beside it, which lists no models here.
+            if let Some(captured) = profiles.get(profile) {
+                if let Err(error) =
+                    spark_agent_adapter::config::validate_profile_model(captured, Some(model))
+                {
+                    unsupported.push(format!(
+                        "{label} (profile '{profile}', model '{model}'): {error}"
+                    ));
                 }
-                return;
             }
+            return;
         }
         if settings.model.is_some() && !is_marker {
             return;
@@ -419,12 +432,7 @@ fn check_models(
             missing.join(", ")
         ));
     }
-    if !unsupported.is_empty() {
-        errors.push(format!(
-            "Select a model supported by the LLM profile for {}.",
-            unsupported.join(", ")
-        ));
-    }
+    errors.extend(unsupported);
     if errors.is_empty() {
         Ok(())
     } else {
@@ -614,6 +622,16 @@ fn set_launch_layer(context: &mut ContextMap, layer: &ExecutionConfig) {
             None => context.remove(key),
         };
     }
+}
+
+/// The LLM profiles a launch captured, by ID.
+fn captured_llm_profiles(context: &ContextMap) -> Result<BTreeMap<String, LlmProfile>, String> {
+    context
+        .get(LLM_PROFILES_SNAPSHOT_KEY)
+        .map(|profiles| serde_json::from_value(profiles.clone()))
+        .transpose()
+        .map(Option::unwrap_or_default)
+        .map_err(|error| format!("Invalid captured LLM profiles: {error}"))
 }
 
 /// The captured LLM profile `selector` names, matched as the adapter matches

@@ -859,6 +859,57 @@ fn unreachable_acp_default_does_not_block_an_explicit_launch() {
     );
 }
 
+/// Stored defaults are validated for what a launch takes from them: a request
+/// naming their provider but no model inherits their invalid model and is
+/// refused, while requests that take nothing from them launch.
+#[test]
+fn stored_defaults_are_validated_when_a_launch_inherits_from_them() {
+    let temp = tempfile::tempdir().unwrap();
+    let h = harness(
+        temp.path(),
+        "[models]\nprovider = \"openai\"\nmodel = \"claude-sonnet-4-5\"\n",
+    );
+    let task = || flow("invalid_default", json!({}), &[("task", json!({}))]);
+    let launch = |run_id: &str, provider: &str, model: Option<&str>| {
+        h.start(
+            run_id,
+            task(),
+            PipelineStartRequest {
+                llm_provider: Some(provider.into()),
+                model: model.map(Into::into),
+                ..Default::default()
+            },
+        )
+    };
+    let inherits_model = launch("run-inherits-model", "openai", None);
+    assert_eq!(
+        inherits_model["status"], "validation_error",
+        "{inherits_model}"
+    );
+    assert!(
+        inherits_model["error"]
+            .as_str()
+            .unwrap()
+            .contains("different provider"),
+        "{inherits_model}"
+    );
+    assert_eq!(h.status("run-inherits-model"), "");
+    for (run_id, provider, model) in [
+        ("run-same-provider-model", "openai", "gpt-explicit"),
+        ("run-other-provider", "codex", "explicit-model"),
+    ] {
+        let body = launch(run_id, provider, Some(model));
+        assert_eq!(body["status"], "started", "{run_id}: {body}");
+    }
+    assert_eq!(
+        h.backend.take(),
+        vec![
+            sent("task", "openai", Some("gpt-explicit")),
+            sent("task", "codex", Some("explicit-model")),
+        ]
+    );
+}
+
 /// The result summary runs with the run-wide settings resolved at launch,
 /// complete, on the first run and on a continuation.
 #[test]
