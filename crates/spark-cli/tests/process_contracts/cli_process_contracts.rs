@@ -716,6 +716,54 @@ fn process_answer_by_question_id_with_a_lost_response_is_reported_unknown_and_no
 }
 
 #[test]
+fn process_answer_by_question_id_does_not_follow_a_redirect() {
+    for (command, check_command) in [
+        (
+            ["delegation", "answer", "d-1", "--question", "q1"],
+            "spark delegation get",
+        ),
+        (
+            ["run", "answer", "r-1", "--question", "q1"],
+            "spark run questions r-1",
+        ),
+    ] {
+        for status in ["307 Temporary Redirect", "308 Permanent Redirect"] {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+            let base_url = format!("http://{}", listener.local_addr().expect("local addr"));
+            // Following would POST the answer again, to this same server.
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nLocation: {base_url}/again\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let server = thread::spawn(move || {
+                let (mut stream, _addr) = listener.accept().expect("accept");
+                let request = read_http_request(&mut stream);
+                stream.write_all(reply.as_bytes()).expect("write reply");
+                drop(stream);
+                (listener, request)
+            });
+
+            let output = Command::new(spark_bin())
+                .args(command)
+                .args(["--option", "yes", "--base-url", base_url.as_str()])
+                .env_clear()
+                .output()
+                .expect("run spark");
+
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            let stderr = String::from_utf8(output.stderr).expect("stderr utf8");
+            assert!(stderr.contains(status), "{stderr}");
+            assert!(stderr.contains("does not follow redirects"), "{stderr}");
+            assert!(stderr.contains("it was not resent"), "{stderr}");
+            assert!(stderr.contains(check_command), "{stderr}");
+            let (listener, request) = server.join().expect("server");
+            assert_eq!(request.method, "POST");
+            assert_no_pending_connection(&listener);
+        }
+    }
+}
+
+#[test]
 fn process_answer_by_question_id_reports_a_complete_rejection_as_usual() {
     for command in [
         ["delegation", "answer", "d-1", "--question", "q1"],
@@ -1353,7 +1401,7 @@ fn process_flow_validate_dir_resolves_roles_through_the_flows_org() {
     );
     assert_eq!(status(&explicit), "validation_error", "{explicit:?}");
     let loose = temp.path().join("loose/work");
-    crate::write_flow_json(&loose, flow);
+    crate::write_flow_json(&loose, flow.clone());
     let loose = loose.to_string_lossy().to_string();
     // A relative --dir resolves before its containing project is found.
     let relative = Command::new(spark_bin())
@@ -1371,6 +1419,28 @@ fn process_flow_validate_dir_resolves_roles_through_the_flows_org() {
         &["flow", "validate", "--dir", &loose],
     );
     assert_eq!(status(&ambient), "ok", "{ambient:?}");
+    // A flow `..` climbs out of the definitions to is outside them: given
+    // relatively or absolutely, it resolves roles through SPARK_PROJECT_PATH.
+    crate::write_flow_json(&project.join("loose/work"), flow);
+    let project_str = project.to_string_lossy().to_string();
+    let outside = org.join("flows/../../../loose/work");
+    for (dir, cwd) in [
+        ("../../../loose/work", org.join("flows")),
+        (outside.to_str().expect("utf8"), temp.path().to_path_buf()),
+    ] {
+        for (ambient, expected) in [(&other, "validation_error"), (&project_str, "ok")] {
+            let output = Command::new(spark_bin())
+                .args(["flow", "validate", "--dir", dir])
+                .current_dir(&cwd)
+                .env_clear()
+                .env("HOME", temp.path())
+                .env("SPARK_HOME", &home)
+                .env(spark_common::project::PROJECT_PATH_ENV, ambient)
+                .output()
+                .expect("run spark");
+            assert_eq!(status(&output), expected, "{dir} {ambient}: {output:?}");
+        }
+    }
 
     // A symlinked parent keeps its own name: its relative child resolves
     // beside the alias, not beside the link target.

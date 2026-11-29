@@ -2210,11 +2210,13 @@ fn transport(error: reqwest::Error) -> Failure {
 /// Sends the automatic bearer only to its pinned origin, else any manual
 /// one. A request carrying the automatic bearer or sent to the loopback
 /// companion goes direct and follows no redirect, so neither a proxy nor a
-/// `Location` can take it elsewhere.
+/// `Location` can take it elsewhere. Without `follow_redirects` a redirect
+/// is an error too, so the request is sent exactly once.
 fn send(
     plan: &ApiRequestPlan,
     token: &Tokens,
     timeout: Option<Duration>,
+    follow_redirects: bool,
 ) -> Result<reqwest::blocking::Response, Failure> {
     let url = format!("{}{}", plan.base_url.trim_end_matches('/'), plan.path);
     let automatic = token.automatic.as_ref().filter(|(_, origin)| {
@@ -2224,11 +2226,13 @@ fn send(
         .map(|(bearer, _)| bearer)
         .or(token.manual.as_ref());
     let managed = automatic.is_some() || plan.target_source == "companion";
+    let follow_redirects = follow_redirects && !managed;
     let mut client = reqwest::blocking::Client::builder().timeout(timeout);
     if managed {
-        client = client
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none());
+        client = client.no_proxy();
+    }
+    if !follow_redirects {
+        client = client.redirect(reqwest::redirect::Policy::none());
     }
     let client = client.build().map_err(transport)?;
     let mut request = match plan.method {
@@ -2245,12 +2249,11 @@ fn send(
     }
     let response = request.send().map_err(transport)?;
     let status = response.status();
-    if managed && status.is_redirection() {
+    if !follow_redirects && status.is_redirection() {
+        let request = if managed { "a Spark-managed" } else { "this" };
         return Err(Failure::Http(
             status.as_u16(),
-            format!(
-                "The server answered {status}; a Spark-managed request does not follow redirects."
-            ),
+            format!("The server answered {status}; {request} request does not follow redirects."),
         ));
     }
     Ok(response)
@@ -2286,11 +2289,11 @@ fn read_payload(response: reqwest::blocking::Response) -> Result<Value, Failure>
 }
 
 fn request_json(plan: &ApiRequestPlan, token: &Tokens) -> Result<Value, Failure> {
-    read_payload(send(plan, token, Some(REQUEST_TIMEOUT))?)
+    read_payload(send(plan, token, Some(REQUEST_TIMEOUT), true)?)
 }
 
 fn request_raw_text(plan: &ApiRequestPlan, token: &Tokens) -> CommandOutput {
-    let response = match send(plan, token, Some(REQUEST_TIMEOUT)).and_then(check_status) {
+    let response = match send(plan, token, Some(REQUEST_TIMEOUT), true).and_then(check_status) {
         Ok(response) => response,
         Err(error) => return failure_output(plan, error, token),
     };
@@ -2409,7 +2412,7 @@ fn stream_events(
         }
     }
     let timeout = (!until_done).then_some(REQUEST_TIMEOUT);
-    let response = match send(plan, token, timeout).and_then(check_status) {
+    let response = match send(plan, token, timeout, true).and_then(check_status) {
         Ok(response) => response,
         Err(error) => return failure_output(plan, error, token),
     };
@@ -2655,9 +2658,9 @@ fn answer_open_run_question(plan: &ApiRequestPlan, run_id: &str, token: &Tokens)
 }
 
 /// Sends an answer once. A complete HTTP rejection is reported as usual; a
-/// lost request or any response it cannot read in full is reported as
-/// uncertain and never resent, naming `check_command` to see whether the
-/// question closed.
+/// lost request, a redirect, or any response it cannot read in full is
+/// reported as uncertain and never resent or followed, naming
+/// `check_command` to see whether the question closed.
 fn submit_answer_once(plan: &ApiRequestPlan, token: &Tokens, check_command: &str) -> CommandOutput {
     let unknown = |error: String| {
         failure(
@@ -2669,7 +2672,7 @@ fn submit_answer_once(plan: &ApiRequestPlan, token: &Tokens, check_command: &str
             Some((&plan.base_url, plan.target_source)),
         )
     };
-    let response = match send(plan, token, Some(REQUEST_TIMEOUT)) {
+    let response = match send(plan, token, Some(REQUEST_TIMEOUT), false) {
         Ok(response) => response,
         Err(Failure::Transport(error) | Failure::Http(_, error)) => return unknown(error),
     };
@@ -2782,9 +2785,23 @@ fn validate_flow_dir(
             EXIT_GENERAL_FAILURE,
         );
     }
-    // Ancestors of the absolute path, so `--dir .` finds its project too.
-    // Symlinks stay as given: an aliased flow keeps its name for subflows.
-    let located = std::path::absolute(&flow_path).unwrap_or(flow_path.clone());
+    // Ancestors of the absolute path, so `--dir .` finds its project too,
+    // with `.` and `..` folded away so `flows/../../../loose` is not inside
+    // the definitions it climbed out of. Lexically, so symlinks stay as
+    // given: an aliased flow keeps its name for subflows.
+    let located = std::path::absolute(&flow_path)
+        .unwrap_or(flow_path.clone())
+        .components()
+        .fold(PathBuf::new(), |mut path, component| {
+            match component {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    path.pop();
+                }
+                component => path.push(component),
+            }
+            path
+        });
     let project = project
         .map(|project| expand_user_path(project, env))
         .or_else(|| {
