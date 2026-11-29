@@ -1,9 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use attractor_core::{
-    dot_value_to_json, AttractorContext, ContextMap, DotAttribute, DotGraph, DotNode,
-    DotScopeDefaults, DotValue, DotValueType, FlowDefinition, FlowNode, NodeConfig, NodeId,
-    NodeKind, RoutingEdge,
+    dot_value_to_json, ContextMap, DotAttribute, DotGraph, DotNode, DotScopeDefaults, DotValue,
+    DotValueType, FlowDefinition, FlowNode, NodeConfig, NodeId, NodeKind, RoutingEdge,
 };
 use serde_json::{json, Value};
 
@@ -320,7 +319,6 @@ pub fn flow_graph_for_handler_compat(flow: &FlowDefinition) -> DotGraph {
         nodes,
         edges,
         defaults: DotScopeDefaults::default(),
-        subgraphs: Vec::new(),
     };
     attractor_dsl::GraphTransform::apply(&attractor_dsl::ReasoningDefaultsTransform, &mut graph);
     graph
@@ -381,29 +379,23 @@ pub fn graph_attrs_for_handler(flow: &FlowDefinition) -> BTreeMap<String, DotAtt
     attrs
 }
 
-pub fn node_explicit_attr_keys(attrs: &BTreeMap<String, DotAttribute>) -> BTreeSet<String> {
-    attrs.keys().cloned().collect()
+/// The flow's metadata (or extension) `key`, as authored.
+pub fn flow_attr<'a>(flow: &'a FlowDefinition, key: &str) -> Option<&'a Value> {
+    flow.metadata.get(key).or_else(|| flow.extensions.get(key))
 }
 
+/// The flow's metadata (or extension) `key` as trimmed, non-empty scalar text.
 pub fn flow_attr_text(flow: &FlowDefinition, key: &str) -> Option<String> {
-    flow.metadata
-        .get(key)
-        .or_else(|| flow.extensions.get(key))
-        .and_then(value_to_non_empty_text)
+    match flow_attr(flow, key)? {
+        Value::String(value) => Some(value.trim().to_string()),
+        value @ (Value::Number(_) | Value::Bool(_)) => Some(value.to_string()),
+        _ => None,
+    }
+    .filter(|value| !value.is_empty())
 }
 
 fn is_core_node_attr_key(key: &str) -> bool {
     CORE_NODE_EXTENSION_KEYS.contains(&key)
-}
-
-pub fn apply_runtime_context_fields(
-    context: &mut AttractorContext,
-    flow: &FlowDefinition,
-) -> Result<()> {
-    for (key, value) in flow_context_seed(flow) {
-        context.set(&key, value)?;
-    }
-    Ok(())
 }
 
 fn shape_for_node_kind(kind: &NodeKind) -> &'static str {
@@ -418,17 +410,6 @@ fn shape_for_node_kind(kind: &NodeKind) -> &'static str {
         NodeKind::Tool => "parallelogram",
         NodeKind::Subflow => "house",
     }
-}
-
-fn value_to_non_empty_text(value: &Value) -> Option<String> {
-    let text = match value {
-        Value::Null => String::new(),
-        Value::String(value) => value.trim().to_string(),
-        Value::Bool(value) => value.to_string(),
-        Value::Number(value) => value.to_string(),
-        Value::Array(_) | Value::Object(_) => value.to_string(),
-    };
-    (!text.is_empty()).then_some(text)
 }
 
 fn insert_string_attr(attrs: &mut BTreeMap<String, DotAttribute>, key: &str, value: &str) {

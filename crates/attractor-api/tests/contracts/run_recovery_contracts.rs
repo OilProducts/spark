@@ -370,7 +370,6 @@ fn startup_recovery_resumes_a_linked_orphaned_child_in_place() {
                     "context_updates": {},
                     "notes": ""
                 })),
-                under_logs: true,
                 ..NodeArtifacts::default()
             },
         )
@@ -480,7 +479,6 @@ fn recovery_pause_with_checkpoint_lag_consumes_the_durable_response() {
                     "context_updates": {},
                     "notes": ""
                 })),
-                under_logs: true,
                 ..NodeArtifacts::default()
             },
         )
@@ -535,7 +533,6 @@ fn recovery_rejects_incomplete_malformed_and_contract_invalid_durable_responses(
             0,
             &NodeArtifacts {
                 status: Some(valid_status.clone()),
-                under_logs: true,
                 ..NodeArtifacts::default()
             },
         )
@@ -557,7 +554,6 @@ fn recovery_rejects_incomplete_malformed_and_contract_invalid_durable_responses(
                 &NodeArtifacts {
                     response: Some("unaccepted\n".to_string()),
                     status: Some(status),
-                    under_logs: true,
                     ..NodeArtifacts::default()
                 },
             )
@@ -1844,7 +1840,7 @@ fn seed_failed_retry_tree(settings: &SparkSettings) -> RunStore {
         store.write_node_artifacts(&paths, node, u64::from(node == "branch"), 0, &NodeArtifacts {
             response: Some("prior failed attempt".into()),
             status: Some(json!({"status":"error", "decision":"", "failure_kind":"runtime", "failure_reason":"prior failure", "context_updates":{}, "notes":"", "retryable":false})),
-            under_logs: true, ..Default::default()
+            ..Default::default()
         }).unwrap();
         if let Some(child) = child {
             let mut event = attractor_runtime::child_run_completed_event(
@@ -2211,7 +2207,7 @@ fn direct_child_retry_recovers_all_crash_windows_with_failed_parent() {
             store.write_node_artifacts(&bundle.paths, "review", 1, 1, &NodeArtifacts {
                 response: Some("durable new answer".into()),
                 status: Some(json!({"status":"completed", "decision":"finish", "context_updates":{}, "notes":""})),
-                under_logs: true, ..Default::default()
+                ..Default::default()
             }).unwrap();
         }
         let service = blocking_gate_service(&settings);

@@ -256,40 +256,16 @@ fn in_flight_session_usage_is_latest_per_node_until_completion() {
     assert_eq!(final_usage.totals.total_tokens, 28);
 }
 
+/// Only `CodergenAdapter` request events carry usage; the removed post-hoc
+/// `LLMTokenUsage` and `LLMRequestCompleted` events count for nothing.
 #[test]
-fn legacy_token_usage_events_only_count_when_no_completed_event_carried_usage() {
-    let legacy_only = vec![
+fn non_adapter_usage_events_are_ignored() {
+    let entries = vec![
         journal_entry(
             1,
             "LLMTokenUsage",
             json!({
                 "node_id": "build",
-                "token_usage": {"input_tokens": 100, "output_tokens": 50},
-            }),
-        ),
-        journal_entry(
-            2,
-            "LLMTokenUsage",
-            json!({
-                "node_id": "verify",
-                "token_usage": {"input_tokens": 30, "output_tokens": 10},
-            }),
-        ),
-    ];
-    let breakdown = project_run_usage(&legacy_only, "compat-model").expect("usage");
-    assert_eq!(breakdown.totals.total_tokens, 190);
-    assert_eq!(
-        breakdown.by_model.keys().collect::<Vec<_>>(),
-        vec!["compat-model"]
-    );
-
-    // With an authoritative completed event present, the duplicated legacy
-    // usage events are ignored.
-    let mixed = vec![
-        journal_entry(
-            1,
-            "LLMTokenUsage",
-            json!({
                 "token_usage": {"input_tokens": 100, "output_tokens": 50},
             }),
         ),
@@ -305,10 +281,7 @@ fn legacy_token_usage_events_only_count_when_no_completed_event_carried_usage() 
             }),
         ),
     ];
-    let breakdown = project_run_usage(&mixed, "compat-model").expect("usage");
-    assert_eq!(breakdown.totals.total_tokens, 150);
-    assert_eq!(breakdown.by_model.keys().collect::<Vec<_>>(), vec!["gpt-5"]);
-
+    assert!(project_run_usage(&entries, "compat-model").is_none());
     assert!(project_run_usage(&[], "compat-model").is_none());
 }
 

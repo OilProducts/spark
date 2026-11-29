@@ -163,7 +163,6 @@ pub struct PipelineExecutionResult {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionControlAction {
-    Pause,
     Cancel,
 }
 
@@ -456,36 +455,21 @@ where
         let mut steps = 0usize;
         loop {
             context.set(CURRENT_NODE_KEY, json!(current_node.clone()))?;
-            if let Some(action) = self.poll_control() {
-                return match action {
-                    ExecutionControlAction::Pause => finalize_paused(
-                        &store,
-                        &paths,
-                        &run_id,
-                        &mut record,
-                        &current_node,
-                        &completed_nodes,
-                        &context,
-                        &retry_counts,
-                        &visit_counts,
-                        &node_outcomes,
-                        &route_trace,
-                    ),
-                    ExecutionControlAction::Cancel => finalize_canceled(
-                        &store,
-                        &paths,
-                        &run_id,
-                        &mut record,
-                        &current_node,
-                        &completed_nodes,
-                        &context,
-                        &retry_counts,
-                        &visit_counts,
-                        &node_outcomes,
-                        &route_trace,
-                        "aborted_by_user",
-                    ),
-                };
+            if let Some(ExecutionControlAction::Cancel) = self.poll_control() {
+                return finalize_canceled(
+                    &store,
+                    &paths,
+                    &run_id,
+                    &mut record,
+                    &current_node,
+                    &completed_nodes,
+                    &context,
+                    &retry_counts,
+                    &visit_counts,
+                    &node_outcomes,
+                    &route_trace,
+                    "aborted_by_user",
+                );
             }
             // Backstop: routing never selects an exhausted node, so this only
             // fires for an entry that skipped the visit-limit check, such as a
@@ -812,7 +796,7 @@ where
             )?;
             refresh_record_usage(&store, &paths, &mut record);
             // Fold usage into the record on disk without clobbering it: the
-            // persisted record doubles as the control channel (cancel/pause
+            // persisted record doubles as the control channel (cancel
             // requests land in its status), so only the usage fields merge.
             store.update_run_record(&run_id, |disk_record| {
                 disk_record.token_usage = record.token_usage;
@@ -820,36 +804,21 @@ where
                 disk_record.estimated_model_cost = record.estimated_model_cost.clone();
             })?;
 
-            if let Some(action) = self.poll_control() {
-                return match action {
-                    ExecutionControlAction::Pause => finalize_paused(
-                        &store,
-                        &paths,
-                        &run_id,
-                        &mut record,
-                        &current_node,
-                        &completed_nodes,
-                        &context,
-                        &retry_counts,
-                        &visit_counts,
-                        &node_outcomes,
-                        &route_trace,
-                    ),
-                    ExecutionControlAction::Cancel => finalize_canceled(
-                        &store,
-                        &paths,
-                        &run_id,
-                        &mut record,
-                        &current_node,
-                        &completed_nodes,
-                        &context,
-                        &retry_counts,
-                        &visit_counts,
-                        &node_outcomes,
-                        &route_trace,
-                        "aborted_by_user",
-                    ),
-                };
+            if let Some(ExecutionControlAction::Cancel) = self.poll_control() {
+                return finalize_canceled(
+                    &store,
+                    &paths,
+                    &run_id,
+                    &mut record,
+                    &current_node,
+                    &completed_nodes,
+                    &context,
+                    &retry_counts,
+                    &visit_counts,
+                    &node_outcomes,
+                    &route_trace,
+                    "aborted_by_user",
+                );
             }
 
             match self.advance(
@@ -1317,7 +1286,6 @@ fn write_stage_artifacts(
             prompt: None,
             response: Some(format!("{}\n", response_text_for_outcome(outcome))),
             status: Some(status),
-            under_logs: true,
         },
     )?;
     Ok(())
@@ -1762,6 +1730,7 @@ fn finalize_failed_unless_canceled<E: NodeExecutor>(
     })
 }
 
+/// Stops a run at its `max_steps` bound, resumable from the saved checkpoint.
 #[allow(clippy::too_many_arguments)]
 fn finalize_paused(
     store: &RunStore,

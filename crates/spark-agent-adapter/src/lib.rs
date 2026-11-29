@@ -23,7 +23,7 @@ mod initial_context;
 mod interaction;
 pub mod llm_backend;
 pub mod local_environment;
-mod process_env;
+pub mod process_env;
 pub mod profiles;
 pub mod project_docs;
 pub mod session;

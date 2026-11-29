@@ -1760,7 +1760,7 @@ fn resume_of_a_completed_switch_visit_takes_its_stored_decision() {
     let mut polls = 0;
     let paused = PipelineExecutor::with_control(runner, move || {
         polls += 1;
-        (polls == 6).then_some(attractor_runtime::ExecutionControlAction::Pause)
+        (polls == 6).then_some(attractor_runtime::ExecutionControlAction::Cancel)
     })
     .execute(execute_request(
         &store,
@@ -1771,7 +1771,7 @@ fn resume_of_a_completed_switch_visit_takes_its_stored_decision() {
         Default::default(),
     ))
     .expect("execute");
-    assert_eq!(paused.status, "paused");
+    assert_eq!(paused.status, "canceled");
     let meta = store.read_run_meta("run-switch-resume").unwrap().unwrap();
     let mut checkpoint = meta.checkpoint.unwrap();
     assert_eq!(checkpoint.current_node, "check");
@@ -2426,7 +2426,7 @@ fn exhausted_decision_beside_another_target_never_reaches_it() {
     }
 }
 
-/// Runs `flow` with `evaluate` answering `evaluate(n)` and pauses right
+/// Runs `flow` with `evaluate` answering `evaluate(n)` and cancels right
 /// after evaluate's third execution completes; returns the resume start.
 fn pause_after_third_evaluate(
     store: &RunStore,
@@ -2451,7 +2451,7 @@ fn pause_after_third_evaluate(
         move || {
             let calls = polled.lock().unwrap();
             (calls.iter().filter(|node| *node == "evaluate").count() == 3)
-                .then_some(attractor_runtime::ExecutionControlAction::Pause)
+                .then_some(attractor_runtime::ExecutionControlAction::Cancel)
         },
     );
     let paused = executor
@@ -2464,7 +2464,7 @@ fn pause_after_third_evaluate(
             Default::default(),
         ))
         .expect("execute");
-    assert_eq!(paused.status, "paused");
+    assert_eq!(paused.status, "canceled");
     let meta = store.read_run_meta(run_id).unwrap().unwrap();
     let checkpoint = meta.checkpoint.unwrap();
     assert_eq!(checkpoint.current_node, "evaluate");
@@ -3264,7 +3264,7 @@ fn labels_and_target_ids_are_not_decisions() {
     }
 }
 
-/// Runs `flow` with `outcome_for` answering each node, pauses right after
+/// Runs `flow` with `outcome_for` answering each node, cancels right after
 /// `evaluate` completes, then resumes; returns the resumed result and the
 /// nodes the resume executed.
 fn pause_after_evaluate_then_resume(
@@ -3287,7 +3287,7 @@ fn pause_after_evaluate_then_resume(
                 .lock()
                 .unwrap()
                 .contains(&"evaluate".to_string())
-                .then_some(attractor_runtime::ExecutionControlAction::Pause)
+                .then_some(attractor_runtime::ExecutionControlAction::Cancel)
         },
     )
     .execute(execute_request(
@@ -3299,7 +3299,7 @@ fn pause_after_evaluate_then_resume(
         Default::default(),
     ))
     .expect("execute");
-    assert_eq!(paused.status, "paused");
+    assert_eq!(paused.status, "canceled");
     let meta = store.read_run_meta(run_id).unwrap().unwrap();
     let checkpoint = meta.checkpoint.unwrap();
     assert_eq!(checkpoint.current_node, "evaluate");

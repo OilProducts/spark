@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use attractor_core::{
     CheckpointState, ExitOutcome, ExitResult, FlowDefinition, FlowNode, FlowRoute, IndexMap,
-    NodeConfig, NodeContracts, NodeKind, RawRuntimeEvent, RunManifest, RunRecord,
+    NodeConfig, NodeContracts, NodeKind, RunManifest, RunRecord,
 };
 use attractor_runtime::{
     checkpoint_saved_event, log_event, stage_completed_event, stage_started_event,
@@ -125,7 +125,7 @@ fn create_run_writes_current_run_root_layout_and_initial_events() {
         "the captured flow-definition.json is the run's graph source"
     );
     assert!(paths.logs_dir().is_dir());
-    assert!(paths.logs_dir().join("artifacts").is_dir());
+    assert!(!paths.logs_dir().join("artifacts").exists());
     assert!(paths.artifacts_dir().is_dir());
     assert!(paths.result_dir().is_dir());
     for duplicate in [
@@ -452,7 +452,6 @@ fn result_materialization_selects_successful_response_artifact_and_overlays_mark
                 prompt: Some("Prompt".to_string()),
                 response: Some("Raw response body\n".to_string()),
                 status: Some(json!({"status": "completed", "decision": "done"})),
-                under_logs: true,
             },
         )
         .expect("write node artifacts");
@@ -494,6 +493,19 @@ fn result_materialization_selects_successful_response_artifact_and_overlays_mark
         .read_result(&paths)
         .expect_err("missing result.md is an error");
     assert!(error.to_string().contains("result.md"), "{error}");
+
+    // An authored selection that names no node leaves the result unavailable
+    // rather than falling back to the inferred `work`.
+    for selection in [json!(["work"]), json!({"node": "work"})] {
+        let mut flow = result_flow(None);
+        flow.extensions
+            .insert("spark.result_node".to_string(), selection.clone());
+        let result = store
+            .materialize_result(&paths, "run-result", "completed", &flow, &checkpoint, None)
+            .expect("materialize result");
+        assert_eq!(result.state, "unavailable", "{selection}");
+        assert_eq!(result.source_node_id, None, "{selection}");
+    }
 }
 
 #[test]
@@ -522,7 +534,6 @@ fn repeated_visits_and_retries_preserve_separate_execution_attempts() {
                     } else {
                         json!({"status": "completed", "decision": "done"})
                     }),
-                    under_logs: true,
                     ..Default::default()
                 },
             )
@@ -575,31 +586,47 @@ fn artifact_listing_is_relative_viewable_and_excludes_internal_state() {
                 prompt: Some("Prompt".to_string()),
                 response: Some("Response".to_string()),
                 status: Some(json!({"status": "completed", "decision": "done"})),
-                under_logs: true,
             },
         )
         .expect("node artifacts");
-    std::fs::write(
-        paths.logs_dir().join("work/initial-context.txt"),
-        "captured request",
-    )
-    .expect("initial context");
+    // Each execution's capture kind comes from its own activity; 3-0 recorded none.
+    for (execution, kind) in [
+        ("1-0", Some("codex_turn_input")),
+        ("2-0", Some("assembled_messages")),
+        ("3-0", None),
+    ] {
+        let root = paths.logs_dir().join("work/executions").join(execution);
+        std::fs::create_dir_all(&root).expect("execution dir");
+        std::fs::write(root.join("initial-context.txt"), "captured request")
+            .expect("initial context");
+        if let Some(kind) = kind {
+            spark_storage::ActivityRepository::new(&root)
+                .append_event(
+                    json!({"event_type": "initial_context_captured",
+                        "payload": {"node_id": "work", "context_capture_kind": kind}}),
+                    "2026-01-01T00:00:00Z".to_string(),
+                )
+                .expect("capture event");
+        }
+    }
     std::fs::write(paths.logs_dir().join("work/notes.yaml"), "a: 1\n").expect("yaml artifact");
-    let mut capture_event = RawRuntimeEvent::new("CodergenAdapter", "run-artifacts");
-    capture_event.payload.extend(BTreeMap::from([
-        ("node_id".to_string(), json!("work")),
-        (
-            "adapter_event_type".to_string(),
-            json!("codex_app_server_request_completed"),
-        ),
-        (
-            "payload".to_string(),
-            json!({"context_capture_kind": "codex_turn_input"}),
-        ),
-    ]));
-    store
-        .append_event(&paths, capture_event)
-        .expect("capture event");
+    // 4-0's activity links outside the run root: never read, so it labels nothing.
+    let outside = tempfile::tempdir().expect("outside dir");
+    let outside_activity = outside.path().join("events.jsonl");
+    spark_storage::ActivityRepository::new(outside.path())
+        .append_event(
+            json!({"event_type": "initial_context_captured",
+                "payload": {"node_id": "work", "context_capture_kind": "codex_turn_input"}}),
+            "2026-01-01T00:00:00Z".to_string(),
+        )
+        .expect("outside capture event");
+    let linked = paths.logs_dir().join("work/executions/4-0");
+    std::fs::create_dir_all(&linked).expect("linked execution dir");
+    std::fs::write(linked.join("initial-context.txt"), "captured request")
+        .expect("initial context");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside_activity, linked.join("events.jsonl"))
+        .expect("activity symlink");
 
     let artifacts = store.list_artifacts(&paths).expect("artifacts");
     let paths_only = artifacts
@@ -608,10 +635,20 @@ fn artifact_listing_is_relative_viewable_and_excludes_internal_state() {
         .collect::<Vec<_>>();
     assert!(paths_only.contains(&"artifacts/flow/flow-definition.json"));
     assert!(paths_only.contains(&"logs/work/executions/1-0/response.md"));
-    assert!(artifacts.iter().any(|artifact| {
-        artifact.path == "logs/work/initial-context.txt"
-            && artifact.context_capture_kind.as_deref() == Some("codex_turn_input")
-    }));
+    assert!(!paths_only.contains(&"logs/work/executions/4-0/events.jsonl"));
+    for (execution, kind) in [
+        ("1-0", Some("codex_turn_input")),
+        ("2-0", Some("assembled_messages")),
+        ("3-0", None),
+        ("4-0", None),
+    ] {
+        let path = format!("logs/work/executions/{execution}/initial-context.txt");
+        let artifact = artifacts
+            .iter()
+            .find(|artifact| artifact.path == path)
+            .expect("initial context listed");
+        assert_eq!(artifact.context_capture_kind.as_deref(), kind, "{path}");
+    }
     assert!(paths_only.contains(&"manifest.json"));
     assert!(paths_only.contains(&"checkpoint.json"));
     assert!(paths_only.contains(&"result/result.json"));
@@ -703,7 +740,7 @@ fn default_and_external_run_roots_resolve_enumerate_and_reset_by_layout() {
         external_root.join(&project_id).join("run-external")
     );
 
-    // Private siblings of `runs` are not runs, and are never reset.
+    // Private siblings of `runs` are not runs.
     std::fs::create_dir_all(storage.join("work/checkout")).unwrap();
     std::fs::create_dir_all(home.join("projects/no-runs/memory")).unwrap();
     let found = default.find_run_root("run-default").unwrap().unwrap();
@@ -718,13 +755,6 @@ fn default_and_external_run_roots_resolve_enumerate_and_reset_by_layout() {
         .collect();
     assert_eq!(ids, vec!["run-default"]);
     assert!(external.read_run_meta("run-external").unwrap().is_some());
-
-    default.delete_all_runs().unwrap();
-    assert!(!storage.join("runs").exists());
-    assert!(storage.join("work/checkout").is_dir());
-    assert!(home.join("projects/no-runs/memory").is_dir());
-    assert!(external_paths.root.is_dir());
-    assert!(default.list_run_records().unwrap().is_empty());
 }
 
 #[test]

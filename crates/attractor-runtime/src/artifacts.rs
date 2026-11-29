@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use attractor_core::ArtifactInfo;
@@ -15,7 +16,6 @@ pub struct NodeArtifacts {
     pub prompt: Option<String>,
     pub response: Option<String>,
     pub status: Option<Value>,
-    pub under_logs: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,12 +28,7 @@ pub struct ToolHookFailureRecord {
 }
 
 pub fn ensure_run_layout(paths: &RunRootPaths) -> Result<()> {
-    for dir in [
-        paths.logs_dir(),
-        paths.logs_dir().join("artifacts"),
-        paths.artifacts_dir(),
-        paths.result_dir(),
-    ] {
+    for dir in [paths.logs_dir(), paths.artifacts_dir(), paths.result_dir()] {
         fs::create_dir_all(&dir)
             .map_err(|source| RuntimeStorageError::io("create directory", dir, source))?;
     }
@@ -48,15 +43,11 @@ pub fn write_node_artifacts(
     artifacts: &NodeArtifacts,
 ) -> Result<PathBuf> {
     let node_path = validate_relative_path(node_id)?;
-    let root = if artifacts.under_logs {
-        paths
-            .logs_dir()
-            .join(node_path)
-            .join("executions")
-            .join(format!("{stage_index}-{attempt}"))
-    } else {
-        paths.root.join(node_path)
-    };
+    let root = paths
+        .logs_dir()
+        .join(node_path)
+        .join("executions")
+        .join(format!("{stage_index}-{attempt}"));
     fs::create_dir_all(&root).map_err(|source| {
         RuntimeStorageError::io("create node artifact directory", &root, source)
     })?;
@@ -192,34 +183,6 @@ pub fn list_artifacts(paths: &RunRootPaths) -> Result<Vec<ArtifactInfo>> {
         &paths.logs_dir(),
     )?;
 
-    for entry in fs::read_dir(&paths.root)
-        .map_err(|source| RuntimeStorageError::io("read run root", &paths.root, source))?
-    {
-        let entry = entry
-            .map_err(|source| RuntimeStorageError::io("read run root", &paths.root, source))?;
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let name = entry.file_name();
-        if matches!(name.to_str(), Some("artifacts" | "logs" | "result")) {
-            continue;
-        }
-        for filename in [
-            "prompt.md",
-            "response.md",
-            "status.json",
-            "initial-context.txt",
-        ] {
-            add_file(
-                &mut files,
-                &paths.root,
-                &canonical_run_root,
-                path.join(filename),
-            )?;
-        }
-    }
-
     add_files_recursive(
         &mut files,
         &paths.root,
@@ -227,59 +190,75 @@ pub fn list_artifacts(paths: &RunRootPaths) -> Result<Vec<ArtifactInfo>> {
         &paths.artifacts_dir(),
     )?;
 
-    let capture_kinds = initial_context_capture_kinds(paths)?;
     let mut entries = Vec::new();
-    for (relative_path, absolute_path) in files {
-        if is_internal_file(&relative_path) {
+    for (relative_path, absolute_path) in &files {
+        if is_internal_file(relative_path) {
             continue;
         }
         let metadata = fs::metadata(&absolute_path)
-            .map_err(|source| RuntimeStorageError::io("stat artifact", &absolute_path, source))?;
-        let media_type = artifact_media_type(&absolute_path);
+            .map_err(|source| RuntimeStorageError::io("stat artifact", absolute_path, source))?;
+        let media_type = artifact_media_type(absolute_path);
         entries.push(ArtifactInfo {
-            context_capture_kind: initial_context_node_id(&relative_path)
-                .and_then(|node_id| capture_kinds.get(node_id).cloned()),
-            path: relative_path,
+            context_capture_kind: initial_context_capture_kind(&files, relative_path)?,
+            path: relative_path.clone(),
             size_bytes: metadata.len(),
-            viewable: artifact_is_viewable(&media_type, &absolute_path),
-            media_type,
+            viewable: artifact_is_viewable(media_type),
+            media_type: media_type.to_string(),
         });
     }
     Ok(entries)
 }
 
-fn initial_context_capture_kinds(paths: &RunRootPaths) -> Result<BTreeMap<String, String>> {
-    let mut kinds = BTreeMap::new();
-    for event in crate::events::read_raw_events(paths)? {
-        let Some(node_id) = event.payload.get("node_id").and_then(Value::as_str) else {
+/// The capture kind of `logs/<node_id>/executions/<id>/initial-context.txt`, read from
+/// that execution's own activity, which records the capture. The activity file comes
+/// from the listed `files`, so it passed the same run-root containment and regular-file
+/// checks. Only lines naming a capture kind are parsed, up to the first one: agents
+/// record it as their turn starts.
+fn initial_context_capture_kind(
+    files: &BTreeMap<String, PathBuf>,
+    relative_path: &str,
+) -> Result<Option<String>> {
+    let Some(execution) = relative_path
+        .strip_suffix("/initial-context.txt")
+        .filter(|_| is_initial_context(relative_path))
+    else {
+        return Ok(None);
+    };
+    let activity_key = format!("{execution}/{}", spark_storage::ACTIVITY_EVENTS_FILE_NAME);
+    let Some(activity) = files.get(&activity_key) else {
+        return Ok(None);
+    };
+    let file = fs::File::open(activity)
+        .map_err(|source| RuntimeStorageError::io("read execution activity", activity, source))?;
+    for line in BufReader::new(file).lines() {
+        let line = line.map_err(|source| {
+            RuntimeStorageError::io("read execution activity", activity, source)
+        })?;
+        if !line.contains("context_capture_kind") {
+            continue;
+        }
+        // An unparseable line (an interrupted append) labels nothing.
+        let Ok(stored) = serde_json::from_str::<spark_storage::ActivityEvent>(&line) else {
             continue;
         };
-        let Some(kind) = event
-            .payload
-            .get("context_capture_kind")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                event
-                    .payload
-                    .get("payload")?
-                    .get("context_capture_kind")?
-                    .as_str()
-            })
-        else {
-            continue;
-        };
-        if matches!(kind, "assembled_messages" | "codex_turn_input") {
-            kinds
-                .entry(node_id.to_string())
-                .or_insert_with(|| kind.to_string());
+        let kind = stored
+            .event
+            .get("payload")
+            .and_then(|payload| payload.get("context_capture_kind"))
+            .and_then(Value::as_str);
+        if let Some(kind @ ("assembled_messages" | "codex_turn_input")) = kind {
+            return Ok(Some(kind.to_string()));
         }
     }
-    Ok(kinds)
+    Ok(None)
 }
 
-fn initial_context_node_id(path: &str) -> Option<&str> {
-    path.strip_prefix("logs/")?
-        .strip_suffix("/initial-context.txt")
+/// Matches `logs/<node_id>/executions/<id>/initial-context.txt`.
+fn is_initial_context(path: &str) -> bool {
+    path.strip_prefix("logs/")
+        .and_then(|path| path.strip_suffix("/initial-context.txt"))
+        .and_then(|execution| execution.rsplit_once("/executions/"))
+        .is_some_and(|(_, execution_id)| !execution_id.contains('/'))
 }
 
 fn add_files_recursive(
@@ -343,7 +322,9 @@ fn is_internal_file(relative_path: &str) -> bool {
     matches!(relative_path, "run.json" | "events.jsonl")
 }
 
-fn artifact_media_type(path: &Path) -> String {
+/// An artifact's media type, by file extension. The listing and the API's
+/// file routes share this table.
+pub fn artifact_media_type(path: &Path) -> &'static str {
     match path
         .extension()
         .and_then(|value| value.to_str())
@@ -353,32 +334,20 @@ fn artifact_media_type(path: &Path) -> String {
     {
         "md" => "text/markdown",
         "json" => "application/json",
-        "txt" | "yaml" | "yml" => "text/plain",
-        "html" => "text/html",
+        "txt" | "log" | "dot" | "yaml" | "yml" => "text/plain",
+        "html" | "htm" => "text/html",
+        "xhtml" => "application/xhtml+xml",
         "svg" => "image/svg+xml",
         "xml" => "application/xml",
         "csv" => "text/csv",
         _ => "application/octet-stream",
     }
-    .to_string()
 }
 
-fn artifact_is_viewable(media_type: &str, path: &Path) -> bool {
-    if media_type.starts_with("text/") {
-        return true;
-    }
-    if matches!(
-        media_type,
-        "application/json" | "application/xml" | "image/svg+xml"
-    ) {
-        return true;
-    }
-    matches!(
-        path.extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str(),
-        "json" | "txt" | "md" | "log" | "dot" | "yaml" | "yml" | "csv"
-    )
+fn artifact_is_viewable(media_type: &str) -> bool {
+    media_type.starts_with("text/")
+        || matches!(
+            media_type,
+            "application/json" | "application/xml" | "image/svg+xml"
+        )
 }

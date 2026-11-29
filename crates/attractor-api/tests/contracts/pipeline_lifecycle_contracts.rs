@@ -679,7 +679,6 @@ fn retry_route_executes_the_prepared_run() {
     store.write_node_artifacts(&paths, "start", 0, 0, &attractor_runtime::NodeArtifacts {
         response: Some("persisted failure".to_string()),
         status: Some(json!({"outcome": "fail", "preferred_label": "", "suggested_next_ids": [], "context_updates": {}, "notes": "", "failure_reason": "old failure", "retryable": false})),
-        under_logs: true,
         ..Default::default()
     }).expect("old failure artifacts");
 

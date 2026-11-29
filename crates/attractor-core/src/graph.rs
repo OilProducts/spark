@@ -75,54 +75,16 @@ macro_rules! string_id {
     };
 }
 
-string_id!(GraphId, "graph");
 string_id!(NodeId, "node");
-string_id!(EdgeId, "edge");
-string_id!(FlowId, "flow");
-string_id!(FlowName, "flow name");
 
 pub type AttributeValue = Value;
 pub type AttributeMap = BTreeMap<String, AttributeValue>;
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct GraphAttribute {
-    pub key: String,
-    pub value: AttributeValue,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct NodeAttribute {
-    pub key: String,
-    pub value: AttributeValue,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EdgeAttribute {
-    pub key: String,
-    pub value: AttributeValue,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct GraphRef {
-    pub id: GraphId,
-    #[serde(default)]
-    pub attributes: AttributeMap,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct NodeRef {
-    pub id: NodeId,
-    #[serde(default)]
-    pub attributes: AttributeMap,
-}
 
 /// One outgoing edge of a node as handlers see it: a declared route's
 /// decision, target and description, or a fork's structural edge (empty
 /// decision).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EdgeRef {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<EdgeId>,
     pub source: NodeId,
     pub target: NodeId,
     #[serde(default)]
@@ -138,7 +100,6 @@ pub struct EdgeRef {
 impl EdgeRef {
     pub fn new(source: NodeId, target: NodeId) -> Self {
         Self {
-            id: None,
             source,
             target,
             decision: String::new(),
@@ -167,14 +128,6 @@ pub enum DotValueType {
     Integer,
     Float,
     Boolean,
-    Duration,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DurationLiteral {
-    pub raw: String,
-    pub value: i64,
-    pub unit: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -185,7 +138,6 @@ pub enum DotValue {
     Integer(i64),
     Float(f64),
     Boolean(bool),
-    Duration(DurationLiteral),
 }
 
 impl std::fmt::Display for DotValue {
@@ -196,7 +148,6 @@ impl std::fmt::Display for DotValue {
             Self::Integer(value) => write!(formatter, "{value}"),
             Self::Float(value) => write!(formatter, "{value}"),
             Self::Boolean(value) => write!(formatter, "{value}"),
-            Self::Duration(value) => formatter.write_str(&value.raw),
         }
     }
 }
@@ -242,20 +193,6 @@ pub struct DotScopeDefaults {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DotSubgraphScope {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    #[serde(default)]
-    pub attrs: BTreeMap<String, DotAttribute>,
-    #[serde(default)]
-    pub node_ids: Vec<String>,
-    #[serde(default)]
-    pub defaults: DotScopeDefaults,
-    #[serde(default)]
-    pub subgraphs: Vec<DotSubgraphScope>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DotGraph {
     pub graph_id: String,
     #[serde(default)]
@@ -266,8 +203,6 @@ pub struct DotGraph {
     pub edges: Vec<DotEdge>,
     #[serde(default)]
     pub defaults: DotScopeDefaults,
-    #[serde(default)]
-    pub subgraphs: Vec<DotSubgraphScope>,
 }
 
 impl DotGraph {
@@ -315,13 +250,8 @@ pub fn attr_i64(attrs: &BTreeMap<String, DotAttribute>, key: &str, default: i64)
         DotValue::Boolean(value) => i64::from(*value),
         DotValue::String(value) => value.trim().parse().unwrap_or(default),
         DotValue::Float(value) => value.to_string().parse().unwrap_or(default),
-        DotValue::Duration(value) => value.raw.trim().parse().unwrap_or(default),
         DotValue::Null => default,
     }
-}
-
-pub fn node_shape(node: &DotNode) -> String {
-    attr_string(&node.attrs, "shape")
 }
 
 pub fn node_has_explicit_attr(node: &DotNode, key: &str) -> bool {
@@ -333,22 +263,6 @@ pub fn node_has_explicit_attr(node: &DotNode, key: &str) -> bool {
         .is_some_and(|attribute| attribute.line > 0)
 }
 
-pub fn routing_edge_from_dot_edge(edge: &DotEdge) -> Result<RoutingEdge> {
-    let mut routing_edge = RoutingEdge::new(
-        NodeId::try_from(edge.source.as_str())?,
-        NodeId::try_from(edge.target.as_str())?,
-    );
-    routing_edge.decision = attr_string(&edge.attrs, "decision");
-    routing_edge.description = attr_string(&edge.attrs, "description");
-    routing_edge.label = attr_string(&edge.attrs, "label");
-    routing_edge.attributes = edge
-        .attrs
-        .iter()
-        .map(|(key, attribute)| (key.clone(), dot_value_to_json(&attribute.value)))
-        .collect();
-    Ok(routing_edge)
-}
-
 pub fn dot_value_to_json(value: &DotValue) -> Value {
     match value {
         DotValue::Null => Value::Null,
@@ -358,7 +272,6 @@ pub fn dot_value_to_json(value: &DotValue) -> Value {
             .map(Value::Number)
             .unwrap_or(Value::Null),
         DotValue::Boolean(value) => Value::Bool(*value),
-        DotValue::Duration(value) => Value::String(value.raw.clone()),
     }
 }
 
@@ -370,6 +283,5 @@ pub fn dot_value_text(value: &DotValue) -> String {
         DotValue::Float(value) => value.to_string(),
         DotValue::Boolean(true) => "true".to_string(),
         DotValue::Boolean(false) => "false".to_string(),
-        DotValue::Duration(value) => value.raw.clone(),
     }
 }
