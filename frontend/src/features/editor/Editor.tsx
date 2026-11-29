@@ -448,9 +448,9 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
         setGraphOverflows(frame(graphNodes, { padding: FRAME_PADDING }) === false);
     }, [frame, flowName]);
     const isExpandedReadOnlyPreview = editorMode === 'structured' && expandChildFlows;
-    // Parent was chosen while the canvas holds the expanded graph: the canvas shows none of it, and
-    // takes no edits, until the parent graph replaces it.
-    const awaitingParentGraph = !expandChildFlows && canvasExpandChildFlows === true;
+    // Parent is chosen but the canvas holds no parent graph yet (none, or the expanded one): it shows
+    // nothing it holds, and takes no edits, until the parent graph lands.
+    const awaitingParentGraph = !expandChildFlows && canvasExpandChildFlows !== false;
     const isCanvasLocked = expandChildFlows || awaitingParentGraph;
     // The file view edits the files; its canvas only selects nodes.
     const isCanvasReadOnly = isExpandedReadOnlyPreview || awaitingParentGraph || editorMode === 'files';
@@ -1014,26 +1014,35 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                     fileCount: data.files.length,
                 });
 
-                // The canvas shows only the expansion selected when it lands: a selection changed while
-                // the flow loads is previewed again here, so its failure fails the load.
-                let previewedExpandChildFlows: boolean;
+                // The canvas shows only the expansion selected when it lands: a preview answered, or failed,
+                // after the selection changed is dropped, and the view now selected is previewed instead.
+                let previewedExpandChildFlows = expandChildFlowsRef.current;
+                const superseded = () => expandChildFlowsRef.current !== previewedExpandChildFlows;
                 let hydrated: PreparedHydratedPreview | null;
-                do {
+                for (;;) {
                     previewedExpandChildFlows = expandChildFlowsRef.current;
-                    const { preview, elapsedMs } = await requestPreview(
-                        data.flow,
-                        {
-                            loadId,
-                            source: 'flow-load',
-                        },
-                        loadAbort.signal,
-                        {
-                            expandChildren: previewedExpandChildFlows,
-                        },
-                    );
+                    let previewed: Awaited<ReturnType<typeof requestPreview>>;
+                    try {
+                        previewed = await requestPreview(
+                            data.flow,
+                            {
+                                loadId,
+                                source: 'flow-load',
+                            },
+                            loadAbort.signal,
+                            {
+                                expandChildren: previewedExpandChildFlows,
+                            },
+                        );
+                    } catch (error) {
+                        if (isCurrentLoad() && superseded()) continue;
+                        throw error;
+                    }
                     if (!isCurrentLoad()) {
                         return;
                     }
+                    if (superseded()) continue;
+                    const { preview, elapsedMs } = previewed;
 
                     setLastPreviewMs(elapsedMs);
                     if (preview.diagnostics) {
@@ -1057,6 +1066,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                     if (!isCurrentLoad()) {
                         return;
                     }
+                    if (superseded()) continue;
                     if (!hydrated) {
                         useStore.getState().setFlowLoadFailure({
                             flow: flowName,
@@ -1065,7 +1075,8 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                         });
                         return;
                     }
-                } while (previewedExpandChildFlows !== expandChildFlowsRef.current);
+                    break;
+                }
 
                 canonicalFlowRef.current = hydrated.flow;
                 replaceFlowMetadata(hydrated.flowMetadata);
@@ -1811,6 +1822,8 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                 setCanvasExpandChildFlows(expandChildFlows)
                 frameNewGraph(hydrated.nodes)
                 hydratedExpandChildFlowsRef.current = expandChildFlows
+                // A failed refresh before it said the flow didn't open; this one opened it.
+                setFlowLoadFailure(null)
                 if (!expandChildFlows) {
                     persistLayoutState(hydrated.layout, false)
                 }
