@@ -3090,14 +3090,6 @@ fn timeout_seconds(attrs: &BTreeMap<String, DotAttribute>) -> Option<f64> {
     attrs
         .get("timeout")
         .and_then(|attribute| match &attribute.value {
-            DotValue::Duration(duration) => match duration.unit.as_str() {
-                "ms" => Some(duration.value as f64 / 1000.0),
-                "s" => Some(duration.value as f64),
-                "m" => Some(duration.value as f64 * 60.0),
-                "h" => Some(duration.value as f64 * 3600.0),
-                "d" => Some(duration.value as f64 * 86400.0),
-                _ => None,
-            },
             DotValue::Integer(value) => Some(*value as f64),
             DotValue::Float(value) => Some(*value),
             DotValue::String(value) => value.trim().parse::<f64>().ok(),

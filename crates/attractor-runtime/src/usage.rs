@@ -115,9 +115,7 @@ pub struct TokenUsageBreakdown {
 pub struct RunUsageAccumulator {
     fallback_model: String,
     completed: TokenUsageBreakdown,
-    legacy: TokenUsageBreakdown,
     in_flight: BTreeMap<String, Vec<(String, TokenUsageBucket)>>,
-    completed_has_usage: bool,
 }
 
 impl RunUsageAccumulator {
@@ -165,11 +163,7 @@ impl RunUsageAccumulator {
     }
 
     pub fn breakdown(&self) -> Option<TokenUsageBreakdown> {
-        let mut breakdown = if self.completed_has_usage {
-            self.completed.clone()
-        } else {
-            self.legacy.clone()
-        };
+        let mut breakdown = self.completed.clone();
         for (model, bucket) in self.in_flight.values().flatten() {
             breakdown.add_for_model(model, bucket);
         }
@@ -177,58 +171,29 @@ impl RunUsageAccumulator {
     }
 
     fn apply_entry(&mut self, entry: &JournalEntry) {
-        if entry.raw_type == "LLMTokenUsage" {
-            if let Some(bucket) = entry
-                .payload
-                .get("token_usage")
-                .and_then(TokenUsageBucket::from_value)
-            {
-                self.legacy.add_for_model(&self.fallback_model, &bucket);
-            }
+        if entry.raw_type != "CodergenAdapter" {
             return;
         }
-        let (payload, node_id, harness) = match entry.raw_type.as_str() {
-            "CodergenAdapter" => {
-                let event_type = entry
-                    .payload
-                    .get("adapter_event_type")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let node_id = entry
-                    .payload
-                    .get("node_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if SESSION_EVENT_TYPES.contains(&event_type) {
-                    let usage =
-                        usage_from_payload(entry.payload.get("payload"), &self.fallback_model);
-                    if !usage.is_empty() {
-                        self.in_flight.insert(node_id.to_string(), usage);
-                    }
-                    return;
-                }
-                if !REQUEST_COMPLETED_EVENT_TYPES.contains(&event_type) {
-                    return;
-                }
-                (
-                    entry.payload.get("payload"),
-                    node_id,
-                    event_type == HARNESS_REQUEST_COMPLETED,
-                )
+        let event_type = entry
+            .payload
+            .get("adapter_event_type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let node_id = entry
+            .payload
+            .get("node_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let payload = entry.payload.get("payload");
+        if SESSION_EVENT_TYPES.contains(&event_type) {
+            let usage = usage_from_payload(payload, &self.fallback_model);
+            if !usage.is_empty() {
+                self.in_flight.insert(node_id.to_string(), usage);
             }
-            "LLMRequestCompleted" => (
-                entry.payload.get("payload"),
-                entry
-                    .payload
-                    .get("node_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                false,
-            ),
-            _ => return,
-        };
-        self.in_flight.remove(node_id);
-        self.add_completed(payload, harness);
+        } else if REQUEST_COMPLETED_EVENT_TYPES.contains(&event_type) {
+            self.in_flight.remove(node_id);
+            self.add_completed(payload, event_type == HARNESS_REQUEST_COMPLETED);
+        }
     }
 
     fn add_completed(&mut self, payload: Option<&Value>, harness: bool) {
@@ -242,7 +207,6 @@ impl RunUsageAccumulator {
         }
         for (model, bucket) in usage {
             self.completed.add_for_model(&model, &bucket);
-            self.completed_has_usage = true;
         }
     }
 }
@@ -460,10 +424,7 @@ const SESSION_EVENT_TYPES: &[&str] = &[
 /// Each backend journals exactly one request-completed event per LLM request
 /// (contract-repair retries are separate requests), carrying the resolved
 /// model and that request's usage — so summing them is exact. Those arrive as
-/// `CodergenAdapter` events on the live-journaling path and as typed
-/// `LLMRequestCompleted` events on the legacy post-hoc path. `LLMTokenUsage`
-/// events duplicate request usage on the legacy path, so they only count when
-/// no completed event carried usage at all.
+/// `CodergenAdapter` events.
 pub fn project_run_usage(
     entries: &[JournalEntry],
     fallback_model: &str,
