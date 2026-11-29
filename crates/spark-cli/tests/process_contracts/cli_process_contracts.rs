@@ -1444,69 +1444,72 @@ fn process_flow_validate_dir_resolves_roles_through_the_flows_org() {
 
     // A symlinked parent keeps its own name: its relative child resolves
     // beside the alias, not beside the link target.
-    let flows = org.join("flows");
-    let start = |to: &str| {
-        serde_json::json!({
-            "kind": "start",
-            "config": {"kind": "start"},
-            "routes": {"next": {"to": to, "description": "Enter the first workflow step."}},
-        })
-    };
-    let done = serde_json::json!({
-        "kind": "exit",
-        "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}},
-    });
-    let parent = serde_json::json!({
-        "schema_version": "2",
-        "id": "parent",
-        "nodes": {
-            "start": start("run"),
-            "run": {
-                "kind": "subflow",
-                "config": {"kind": "subflow", "flow_ref": "child", "results": {"completed": "done"}},
-                "routes": {"done": {"to": "done", "description": "The step is complete."}},
+    #[cfg(unix)]
+    {
+        let flows = org.join("flows");
+        let start = |to: &str| {
+            serde_json::json!({
+                "kind": "start",
+                "config": {"kind": "start"},
+                "routes": {"next": {"to": to, "description": "Enter the first workflow step."}},
+            })
+        };
+        let done = serde_json::json!({
+            "kind": "exit",
+            "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}},
+        });
+        let parent = serde_json::json!({
+            "schema_version": "2",
+            "id": "parent",
+            "nodes": {
+                "start": start("run"),
+                "run": {
+                    "kind": "subflow",
+                    "config": {"kind": "subflow", "flow_ref": "child", "results": {"completed": "done"}},
+                    "routes": {"done": {"to": "done", "description": "The step is complete."}},
+                },
+                "done": done.clone(),
             },
-            "done": done.clone(),
-        },
-    });
-    let child = serde_json::json!({
-        "schema_version": "2",
-        "id": "child",
-        "nodes": {"start": start("done"), "done": done},
-    });
-    crate::write_flow_json(&flows.join("shared/parent"), parent);
-    crate::write_flow_json(&flows.join("team/child"), child.clone());
-    std::os::unix::fs::symlink(flows.join("shared/parent"), flows.join("team/parent"))
-        .expect("symlink parent");
-    let alias = flows.join("team/parent").to_string_lossy().to_string();
-    let aliased = spark(&["flow", "validate", "--dir", &alias]);
-    assert_eq!(status(&aliased), "ok", "{aliased:?}");
+        });
+        let child = serde_json::json!({
+            "schema_version": "2",
+            "id": "child",
+            "nodes": {"start": start("done"), "done": done},
+        });
+        crate::write_flow_json(&flows.join("shared/parent"), parent);
+        crate::write_flow_json(&flows.join("team/child"), child.clone());
+        std::os::unix::fs::symlink(flows.join("shared/parent"), flows.join("team/parent"))
+            .expect("symlink parent");
+        let alias = flows.join("team/parent").to_string_lossy().to_string();
+        let aliased = spark(&["flow", "validate", "--dir", &alias]);
+        assert_eq!(status(&aliased), "ok", "{aliased:?}");
 
-    // `..` after a symlink folds lexically, so every step validates the
-    // lexical target: `shared/hop/../parent` is `shared/parent`, whose
-    // `child` is missing, not the valid flow beside the link's target.
-    crate::write_flow_json(&flows.join("team/deep/parent"), child);
-    fs::create_dir_all(flows.join("team/deep/inner")).expect("link target");
-    std::os::unix::fs::symlink(flows.join("team/deep/inner"), flows.join("shared/hop"))
-        .expect("symlink hop");
-    let lexical = flows.join("shared/parent").to_string_lossy().to_string();
-    let hop = flows
-        .join("shared/hop/../parent")
-        .to_string_lossy()
-        .to_string();
-    for dir in [&lexical, &hop] {
-        let output = spark(&["flow", "validate", "--dir", dir]);
-        assert_eq!(status(&output), "validation_error", "{dir}: {output:?}");
-        let report: Value = serde_json::from_slice(&output.stdout).expect("validation JSON");
-        assert_eq!(report["name"], "parent", "{dir}");
-        assert_eq!(
-            report["path"],
-            spark_common::paths::canonicalize_clean(&lexical)
-                .expect("canonical")
-                .to_string_lossy()
-                .as_ref(),
-            "{dir}"
-        );
+        // `..` after a symlink folds lexically, so every step validates the
+        // lexical target: `shared/hop/../parent` is `shared/parent`, whose
+        // `child` is missing, not the valid flow beside the link's target.
+        crate::write_flow_json(&flows.join("team/deep/parent"), child);
+        fs::create_dir_all(flows.join("team/deep/inner")).expect("link target");
+        std::os::unix::fs::symlink(flows.join("team/deep/inner"), flows.join("shared/hop"))
+            .expect("symlink hop");
+        let lexical = flows.join("shared/parent").to_string_lossy().to_string();
+        let hop = flows
+            .join("shared/hop/../parent")
+            .to_string_lossy()
+            .to_string();
+        for dir in [&lexical, &hop] {
+            let output = spark(&["flow", "validate", "--dir", dir]);
+            assert_eq!(status(&output), "validation_error", "{dir}: {output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).expect("validation JSON");
+            assert_eq!(report["name"], "parent", "{dir}");
+            assert_eq!(
+                report["path"],
+                spark_common::paths::canonicalize_clean(&lexical)
+                    .expect("canonical")
+                    .to_string_lossy()
+                    .as_ref(),
+                "{dir}"
+            );
+        }
     }
 
     for removed in ["accept", "promote"] {
