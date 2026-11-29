@@ -224,19 +224,24 @@ fn enrich(provider: &str, id: &str, live: &Value) -> DiscoveredModel {
         info.supported_reasoning_modes.clear();
         info.supported_reasoning_summaries.clear();
     }
-    if provider == "anthropic" {
-        // Spark notes from the thinking guide. Opus 5 can reject off above high;
-        // leave that model/effort combination to the provider, like other settings.
-        if matches!(
-            id,
-            "claude-opus-5"
-                | "claude-sonnet-5"
-                | "claude-opus-4-8"
-                | "claude-opus-4-7"
-                | "claude-sonnet-4-6"
-        ) {
-            info.supported_thinking.push("off".into());
+    // Notes apply before live capabilities, which win where the provider reports them.
+    // Opus 5 can reject thinking off above high effort; that pairing is left to the provider.
+    if let Some(note) = catalog
+        .discovery_notes
+        .get(provider)
+        .and_then(|notes| notes.get(id))
+    {
+        if let Some(values) = &note.supported_thinking {
+            info.supported_thinking = values.clone();
         }
+        if let Some(values) = &note.supported_reasoning_modes {
+            info.supported_reasoning_modes = values.clone();
+        }
+        if let Some(values) = &note.supported_reasoning_summaries {
+            info.supported_reasoning_summaries = values.clone();
+        }
+    }
+    if provider == "anthropic" {
         if let Some(types) = live.pointer("/capabilities/thinking/types") {
             let off = types
                 .pointer("/disabled/supported")
@@ -263,17 +268,6 @@ fn enrich(provider: &str, id: &str, live: &Value) -> DiscoveredModel {
                 info.supported_thinking.push("budget".into());
             }
         }
-    }
-    // Spark notes: the reasoning guide documents these callable GPT-5.6 IDs.
-    // These notes enrich live entries only; they never add catalog models.
-    if provider == "openai"
-        && matches!(
-            id,
-            "gpt-5.6" | "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-5.6-luna"
-        )
-    {
-        info.supported_reasoning_modes = vec!["standard".into(), "pro".into()];
-        info.supported_reasoning_summaries = vec!["auto".into(), "detailed".into()];
     }
     // Preserve the provider's callable ID even when it matched a catalog alias.
     info.id = id.into();
