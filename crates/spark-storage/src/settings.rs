@@ -276,13 +276,6 @@ pub fn validate_core_sections(path: &Path, values: &toml::Table) -> Result<()> {
         values: values.clone(),
         revision: String::new(),
     };
-    document
-        .section::<spark_common::settings::ConnectionSettings>(path, "connections")?
-        .unwrap_or_default()
-        .validate()
-        .map_err(|error| invalid(path, error.to_string()))?;
-    // Model defaults are validated where they are selected, so a project
-    // override still runs when the workspace default is broken.
     if let Some(models) =
         document.section::<spark_common::settings::ModelSettings>(path, "models")?
     {
@@ -290,23 +283,23 @@ pub fn validate_core_sections(path: &Path, values: &toml::Table) -> Result<()> {
             .validate()
             .map_err(|error| invalid(path, error.to_string()))?;
     }
-    if let Some(utility) =
-        document.section::<spark_common::settings::ModelSettings>(path, "utility_models")?
-    {
-        utility
-            .validate()
-            .map_err(|error| invalid(path, error.to_string()))?;
-    }
-    validate_desktop_section(path, values)
+    Ok(())
 }
 
-/// The sections `execution_configuration` reads: providers, agents and runtime.
+/// Every section except `[models]`. Model defaults are validated where they
+/// are selected, so a valid project override still runs when the workspace
+/// `[models]` section is broken.
 fn validate_execution_sections(path: &Path, values: &toml::Table) -> Result<()> {
     validate_core_version(path, values)?;
     let document = SettingsDocument {
         values: values.clone(),
         revision: String::new(),
     };
+    document
+        .section::<spark_common::settings::ConnectionSettings>(path, "connections")?
+        .unwrap_or_default()
+        .validate()
+        .map_err(|error| invalid(path, error.to_string()))?;
     document
         .section::<spark_common::provider_settings::ProviderConnections>(path, "providers")?
         .unwrap_or_default()
@@ -320,7 +313,15 @@ fn validate_execution_sections(path: &Path, values: &toml::Table) -> Result<()> 
         document.section(path, "runtime")?.unwrap_or_default();
     runtime
         .validate()
-        .map_err(|error| invalid(path, error.to_string()))
+        .map_err(|error| invalid(path, error.to_string()))?;
+    if let Some(utility) =
+        document.section::<spark_common::settings::ModelSettings>(path, "utility_models")?
+    {
+        utility
+            .validate()
+            .map_err(|error| invalid(path, error.to_string()))?;
+    }
+    validate_desktop_section(path, values)
 }
 
 /// ACP registrations that cannot be used, by ID.
