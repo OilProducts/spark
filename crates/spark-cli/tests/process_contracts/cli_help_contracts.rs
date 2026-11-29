@@ -155,7 +155,12 @@ fn domains_list_their_commands_and_help_exits_zero() {
         ),
         (
             &["settings", "get", "--help"][..],
-            &["--conversation", "--conversation-id", "--client"][..],
+            &[
+                "--workspace",
+                "--conversation",
+                "--conversation-id",
+                "--client",
+            ][..],
         ),
         (
             &["mission", "create", "--help"][..],

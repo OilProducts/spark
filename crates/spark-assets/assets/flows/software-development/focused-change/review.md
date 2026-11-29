@@ -34,7 +34,7 @@ routes:
     description: The change is correct, conceptually clean, properly scoped, and ready for the validation gate.
   unfinished:
     to: review
-    description: Required review work remains and can be continued in the same session.
+    description: Required review work remains; the review runs again in a fresh session.
 ---
 
 Review the committed change at HEAD in the isolated worktree at `context.workspace.path` across the cumulative diff from `context.workspace.base_commit` to HEAD. Record the HEAD commit ID in your notes, and verify there are no uncommitted task changes and HEAD is unchanged after your checks.

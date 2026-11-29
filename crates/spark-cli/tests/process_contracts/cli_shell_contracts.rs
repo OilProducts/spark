@@ -2754,6 +2754,37 @@ fn settings_get_accepts_conversation_handle_without_auto_defaulting_from_env() {
 }
 
 #[test]
+fn settings_get_workspace_ignores_ambient_project_and_excludes_other_scopes() {
+    let env = BTreeMap::from([
+        (
+            "SPARK_API_BASE_URL".to_string(),
+            "http://127.0.0.1:9".to_string(),
+        ),
+        (
+            spark_common::project::PROJECT_PATH_ENV.to_string(),
+            "/repo/ambient".to_string(),
+        ),
+    ]);
+    let workspace =
+        request_plan_with_args_env_and_stdin(["spark", "settings", "get", "--workspace"], &env, "")
+            .unwrap();
+    assert_eq!(workspace.path, "/workspace/api/settings");
+
+    for extra in [
+        ["--project", "/repo/other"],
+        ["--conversation", "bright-lynx"],
+        ["--conversation-id", "c-1"],
+        ["--client", "web-1"],
+    ] {
+        let mut args = vec!["spark", "settings", "get", "--workspace"];
+        args.extend(extra);
+        let err = request_plan_with_args_env_and_stdin(args, &env, "")
+            .expect_err("--workspace conflicts with every other scope flag");
+        assert_eq!(err.exit_code, 2, "{extra:?}: {}", err.stderr);
+    }
+}
+
+#[test]
 fn run_inspection_subcommands_and_optional_question_answer_contracts() {
     let env = BTreeMap::from([(
         "SPARK_API_BASE_URL".to_string(),
