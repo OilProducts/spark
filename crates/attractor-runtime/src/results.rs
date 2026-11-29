@@ -199,7 +199,14 @@ fn resolve_run_result(
 }
 
 fn select_source_node_id(flow: &FlowDefinition, checkpoint: &CheckpointState) -> Option<String> {
-    if let Some(explicit) = crate::flow_runtime::flow_attr_text(flow, "spark.result_node") {
+    const RESULT_NODE: &str = "spark.result_node";
+    // An authored array or object selects explicitly, but names no node.
+    if crate::flow_runtime::flow_attr(flow, RESULT_NODE)
+        .is_some_and(|value| value.is_array() || value.is_object())
+    {
+        return None;
+    }
+    if let Some(explicit) = crate::flow_runtime::flow_attr_text(flow, RESULT_NODE) {
         return source_node_is_valid(flow, checkpoint, &explicit).then_some(explicit);
     }
 

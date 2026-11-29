@@ -379,13 +379,14 @@ pub fn graph_attrs_for_handler(flow: &FlowDefinition) -> BTreeMap<String, DotAtt
     attrs
 }
 
+/// The flow's metadata (or extension) `key`, as authored.
+pub fn flow_attr<'a>(flow: &'a FlowDefinition, key: &str) -> Option<&'a Value> {
+    flow.metadata.get(key).or_else(|| flow.extensions.get(key))
+}
+
 /// The flow's metadata (or extension) `key` as trimmed, non-empty scalar text.
 pub fn flow_attr_text(flow: &FlowDefinition, key: &str) -> Option<String> {
-    match flow
-        .metadata
-        .get(key)
-        .or_else(|| flow.extensions.get(key))?
-    {
+    match flow_attr(flow, key)? {
         Value::String(value) => Some(value.trim().to_string()),
         value @ (Value::Number(_) | Value::Bool(_)) => Some(value.to_string()),
         _ => None,

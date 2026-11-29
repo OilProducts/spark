@@ -189,7 +189,6 @@ pub fn list_artifacts(paths: &RunRootPaths) -> Result<Vec<ArtifactInfo>> {
         &paths.artifacts_dir(),
     )?;
 
-    let capture_kinds = initial_context_capture_kinds(paths)?;
     let mut entries = Vec::new();
     for (relative_path, absolute_path) in files {
         if is_internal_file(&relative_path) {
@@ -199,8 +198,7 @@ pub fn list_artifacts(paths: &RunRootPaths) -> Result<Vec<ArtifactInfo>> {
             .map_err(|source| RuntimeStorageError::io("stat artifact", &absolute_path, source))?;
         let media_type = artifact_media_type(&absolute_path);
         entries.push(ArtifactInfo {
-            context_capture_kind: initial_context_node_id(&relative_path)
-                .and_then(|node_id| capture_kinds.get(node_id).cloned()),
+            context_capture_kind: initial_context_capture_kind(paths, &relative_path)?,
             path: relative_path,
             size_bytes: metadata.len(),
             viewable: artifact_is_viewable(media_type),
@@ -210,42 +208,34 @@ pub fn list_artifacts(paths: &RunRootPaths) -> Result<Vec<ArtifactInfo>> {
     Ok(entries)
 }
 
-fn initial_context_capture_kinds(paths: &RunRootPaths) -> Result<BTreeMap<String, String>> {
-    let mut kinds = BTreeMap::new();
-    for event in crate::events::read_raw_events(paths)? {
-        let Some(node_id) = event.payload.get("node_id").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(kind) = event
-            .payload
-            .get("context_capture_kind")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                event
-                    .payload
-                    .get("payload")?
-                    .get("context_capture_kind")?
-                    .as_str()
-            })
-        else {
-            continue;
-        };
-        if matches!(kind, "assembled_messages" | "codex_turn_input") {
-            kinds
-                .entry(node_id.to_string())
-                .or_insert_with(|| kind.to_string());
-        }
+/// The capture kind of `logs/<node_id>/executions/<id>/initial-context.txt`, read from
+/// that execution's own activity, which records the capture.
+fn initial_context_capture_kind(
+    paths: &RunRootPaths,
+    relative_path: &str,
+) -> Result<Option<String>> {
+    if !is_initial_context(relative_path) {
+        return Ok(None);
     }
-    Ok(kinds)
+    let execution_root = paths.root.join(relative_path);
+    let execution_root = execution_root.parent().unwrap_or(&paths.root);
+    let events = spark_storage::ActivityRepository::new(execution_root).read_events()?;
+    Ok(events.iter().find_map(|stored| {
+        let kind = stored
+            .event
+            .get("payload")?
+            .get("context_capture_kind")?
+            .as_str()?;
+        matches!(kind, "assembled_messages" | "codex_turn_input").then(|| kind.to_string())
+    }))
 }
 
-/// Extracts `<node_id>` from `logs/<node_id>/executions/<stage>-<attempt>/initial-context.txt`.
-fn initial_context_node_id(path: &str) -> Option<&str> {
-    let execution = path
-        .strip_prefix("logs/")?
-        .strip_suffix("/initial-context.txt")?;
-    let (node_id, execution_id) = execution.rsplit_once("/executions/")?;
-    (!execution_id.contains('/')).then_some(node_id)
+/// Matches `logs/<node_id>/executions/<id>/initial-context.txt`.
+fn is_initial_context(path: &str) -> bool {
+    path.strip_prefix("logs/")
+        .and_then(|path| path.strip_suffix("/initial-context.txt"))
+        .and_then(|execution| execution.rsplit_once("/executions/"))
+        .is_some_and(|(_, execution_id)| !execution_id.contains('/'))
 }
 
 fn add_files_recursive(

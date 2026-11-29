@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use attractor_core::{
     CheckpointState, ExitOutcome, ExitResult, FlowDefinition, FlowNode, FlowRoute, IndexMap,
-    NodeConfig, NodeContracts, NodeKind, RawRuntimeEvent, RunManifest, RunRecord,
+    NodeConfig, NodeContracts, NodeKind, RunManifest, RunRecord,
 };
 use attractor_runtime::{
     checkpoint_saved_event, log_event, stage_completed_event, stage_started_event,
@@ -493,6 +493,19 @@ fn result_materialization_selects_successful_response_artifact_and_overlays_mark
         .read_result(&paths)
         .expect_err("missing result.md is an error");
     assert!(error.to_string().contains("result.md"), "{error}");
+
+    // An authored selection that names no node leaves the result unavailable
+    // rather than falling back to the inferred `work`.
+    for selection in [json!(["work"]), json!({"node": "work"})] {
+        let mut flow = result_flow(None);
+        flow.extensions
+            .insert("spark.result_node".to_string(), selection.clone());
+        let result = store
+            .materialize_result(&paths, "run-result", "completed", &flow, &checkpoint, None)
+            .expect("materialize result");
+        assert_eq!(result.state, "unavailable", "{selection}");
+        assert_eq!(result.source_node_id, None, "{selection}");
+    }
 }
 
 #[test]
@@ -576,29 +589,27 @@ fn artifact_listing_is_relative_viewable_and_excludes_internal_state() {
             },
         )
         .expect("node artifacts");
-    std::fs::write(
-        paths
-            .logs_dir()
-            .join("work/executions/1-0/initial-context.txt"),
-        "captured request",
-    )
-    .expect("initial context");
+    // Each execution's capture kind comes from its own activity; 3-0 recorded none.
+    for (execution, kind) in [
+        ("1-0", Some("codex_turn_input")),
+        ("2-0", Some("assembled_messages")),
+        ("3-0", None),
+    ] {
+        let root = paths.logs_dir().join("work/executions").join(execution);
+        std::fs::create_dir_all(&root).expect("execution dir");
+        std::fs::write(root.join("initial-context.txt"), "captured request")
+            .expect("initial context");
+        if let Some(kind) = kind {
+            spark_storage::ActivityRepository::new(&root)
+                .append_event(
+                    json!({"event_type": "initial_context_captured",
+                        "payload": {"node_id": "work", "context_capture_kind": kind}}),
+                    "2026-01-01T00:00:00Z".to_string(),
+                )
+                .expect("capture event");
+        }
+    }
     std::fs::write(paths.logs_dir().join("work/notes.yaml"), "a: 1\n").expect("yaml artifact");
-    let mut capture_event = RawRuntimeEvent::new("CodergenAdapter", "run-artifacts");
-    capture_event.payload.extend(BTreeMap::from([
-        ("node_id".to_string(), json!("work")),
-        (
-            "adapter_event_type".to_string(),
-            json!("codex_app_server_request_completed"),
-        ),
-        (
-            "payload".to_string(),
-            json!({"context_capture_kind": "codex_turn_input"}),
-        ),
-    ]));
-    store
-        .append_event(&paths, capture_event)
-        .expect("capture event");
 
     let artifacts = store.list_artifacts(&paths).expect("artifacts");
     let paths_only = artifacts
@@ -607,10 +618,18 @@ fn artifact_listing_is_relative_viewable_and_excludes_internal_state() {
         .collect::<Vec<_>>();
     assert!(paths_only.contains(&"artifacts/flow/flow-definition.json"));
     assert!(paths_only.contains(&"logs/work/executions/1-0/response.md"));
-    assert!(artifacts.iter().any(|artifact| {
-        artifact.path == "logs/work/executions/1-0/initial-context.txt"
-            && artifact.context_capture_kind.as_deref() == Some("codex_turn_input")
-    }));
+    for (execution, kind) in [
+        ("1-0", Some("codex_turn_input")),
+        ("2-0", Some("assembled_messages")),
+        ("3-0", None),
+    ] {
+        let path = format!("logs/work/executions/{execution}/initial-context.txt");
+        let artifact = artifacts
+            .iter()
+            .find(|artifact| artifact.path == path)
+            .expect("initial context listed");
+        assert_eq!(artifact.context_capture_kind.as_deref(), kind, "{path}");
+    }
     assert!(paths_only.contains(&"manifest.json"));
     assert!(paths_only.contains(&"checkpoint.json"));
     assert!(paths_only.contains(&"result/result.json"));
