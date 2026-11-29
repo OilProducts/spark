@@ -127,28 +127,30 @@ fn capture_configuration(payload: &mut Value) -> Result<(), Value> {
     let omitted = |value: &Value| {
         value.is_null() || value.as_str().is_some_and(|value| value.trim().is_empty())
     };
-    let project_path = payload["project_path"].as_str().unwrap_or(".");
-    let defaults = spark_storage::ProjectRegistry::new(&settings.data_dir)
-        .project_settings(project_path)
-        .and_then(|project| {
-            spark_storage::settings::project_model_defaults(&settings, &core, &project)
-                .map_err(|(_, error)| error)
-        })
-        .map_err(|error| error.to_string())
-        .and_then(|defaults| {
-            if let Some((ref group, _)) = defaults {
-                crate::config::validate_model_settings_with_profiles_in_work_area(
-                    &settings,
-                    Some(Path::new(project_path)),
-                    &profiles,
-                    group,
-                )?;
-            }
-            Ok(defaults)
-        })
-        .map_err(|error| error_payload("invalid_configuration", error, false))?;
+    // A turn that selects its own harness neither reads nor probes the
+    // stored defaults.
     let inherits = omitted(&payload["provider"]) && omitted(&payload["llm_profile"]);
     let mut model_settings = if inherits {
+        let project_path = payload["project_path"].as_str().unwrap_or(".");
+        let defaults = spark_storage::ProjectRegistry::new(&settings.data_dir)
+            .project_settings(project_path)
+            .and_then(|project| {
+                spark_storage::settings::project_model_defaults(&settings, &core, &project)
+                    .map_err(|(_, error)| error)
+            })
+            .map_err(|error| error.to_string())
+            .and_then(|defaults| {
+                if let Some((ref group, _)) = defaults {
+                    crate::config::validate_model_settings_with_profiles_in_work_area(
+                        &settings,
+                        Some(Path::new(project_path)),
+                        &profiles,
+                        group,
+                    )?;
+                }
+                Ok(defaults)
+            })
+            .map_err(|error| error_payload("invalid_configuration", error, false))?;
         let requested = spark_common::settings::ModelSettings::from_json_fields(payload);
         let (models, _) = defaults.ok_or_else(|| {
             error_payload(
@@ -260,8 +262,11 @@ mod settings_tests {
             .unwrap();
     }
 
+    /// Invalid or unreachable stored defaults fail the turns that inherit
+    /// them, and never a turn that selects its own harness.
     #[test]
     fn file_edited_defaults_fail_at_agent_boundaries_before_execution() {
+        const OFFLINE_ACP: &str = "provider='acp:offline'\n[agents.acp_harnesses.offline]\nname='Offline'\nexecutable='/nonexistent/acp-agent'";
         for scope in ["workspace", "project"] {
             for group in [
                 "provider='nonexistent-provider'",
@@ -269,7 +274,11 @@ mod settings_tests {
                 "provider='codex'\nthinking='invalid'",
                 "llm_profile='missing'",
                 "provider='openai_compatible'",
+                OFFLINE_ACP,
             ] {
+                if scope == "project" && group == OFFLINE_ACP {
+                    continue;
+                }
                 let home = tempfile::tempdir().unwrap();
                 let config = home.path().join("config");
                 let project = home.path().join("project");
@@ -288,6 +297,14 @@ mod settings_tests {
                         error["kind"], "invalid_configuration",
                         "{scope}: {group}: {error}"
                     );
+                }
+                // A workspace document that fails to read fails every turn.
+                if scope == "project" || group == OFFLINE_ACP {
+                    let mut explicit = json!({"project_path":project, "provider":"codex",
+                        "model":"explicit-model", "metadata":{"spark.config_dir":config}});
+                    capture_configuration(&mut explicit)
+                        .unwrap_or_else(|error| panic!("{scope}: {group}: {error}"));
+                    assert_eq!(explicit["provider"], "codex");
                 }
             }
         }

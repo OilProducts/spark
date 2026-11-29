@@ -2510,4 +2510,36 @@ fn acp_harness_default_marker_runs_on_non_choice_harness_and_refuses_choice_harn
     let (result, _) = run(&mismatched, |_| {});
     let error = result.err().expect("mismatched model must fail");
     assert!(error.contains("offers no model selection"), "{error}");
+
+    // When the shared discovery failed, the turn reports that failure rather
+    // than claiming the harness offers no model selection.
+    let dir = tempfile::tempdir().unwrap();
+    let signed_in = dir.path().join("signed-in");
+    let mut unavailable = request(
+        dir.path(),
+        json!({
+            "models": {"currentModelId": "gemini-2.5-pro"},
+            "new_error": {"code": -32000, "message": "Authentication required: sign in"},
+            "signed_in": signed_in,
+            "updates": [chunk("agent_message_chunk", "Never.")]
+        }),
+        json!({}),
+    );
+    unavailable.model = Some("gemini-2.5-pro".to_string());
+    let harness: spark_common::agent_settings::AcpHarness = serde_json::from_value(
+        unavailable.metadata["spark.execution.settings"]["configuration"]["agents"]
+            ["acp_harnesses"]["fake"]
+            .clone(),
+    )
+    .unwrap();
+    let failed = acp::discover_cached("fake", &harness, Default::default(), dir.path());
+    assert_ne!(failed.setup_status, "ready");
+    // The turn's own session now succeeds; the cached discovery still failed.
+    std::fs::write(&signed_in, "").unwrap();
+    let (result, _) = run(&unavailable, |_| {});
+    let error = result.err().expect("failed discovery must fail the turn");
+    assert!(
+        error.ends_with(&acp::probe_error("fake", &failed)),
+        "{error}"
+    );
 }

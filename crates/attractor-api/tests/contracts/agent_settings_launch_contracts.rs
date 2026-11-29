@@ -691,6 +691,174 @@ fn continuation_into_another_project_uses_its_model_settings() {
     );
 }
 
+fn checkpoint_context(h: &Harness, run_id: &str) -> attractor_core::ContextMap {
+    RunStore::for_settings(&h.settings)
+        .read_run_bundle(run_id)
+        .unwrap()
+        .and_then(|bundle| bundle.checkpoint)
+        .unwrap()
+        .context
+}
+
+/// A continuation captures its project's settings now: cleared model defaults
+/// leave none behind, a newly registered harness is in its execution
+/// configuration, and it reports the model it resolved.
+#[test]
+fn continuation_recaptures_settings_and_reports_its_resolved_model() {
+    let temp = tempfile::tempdir().unwrap();
+    let h = harness(
+        temp.path(),
+        "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n",
+    );
+    let task = flow("recapture", json!({}), &[("task", json!({}))]);
+    let body = h.start("run-recapture", task, PipelineStartRequest::default());
+    assert_eq!(body["status"], "started", "{body}");
+    assert!(checkpoint_context(&h, "run-recapture")
+        .contains_key(attractor_runtime::agent_settings::MODEL_DEFAULTS_SNAPSHOT_KEY));
+    h.backend.take();
+
+    fs::write(
+        h.settings.config_dir.join("spark.toml"),
+        format!(
+            "[llm_profiles.local]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"local-a\", \"local-b\"]\ndefault_model = \"local-b\"\n{}",
+            fake_acp_toml()
+        ),
+    )
+    .unwrap();
+    let continued = h.service.continue_pipeline_route(
+        "run-recapture",
+        ContinuePipelineRequest {
+            start_node: "task".into(),
+            flow_source_mode: "snapshot".into(),
+            llm_profile: Some("local".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(continued.body["status"], "started", "{}", continued.body);
+    assert_eq!(continued.body["model"], "local-b", "{}", continued.body);
+    let run_id = continued.body["run_id"].as_str().unwrap();
+    wait_completed(&h, run_id);
+    let context = checkpoint_context(&h, run_id);
+    assert!(!context.contains_key(attractor_runtime::agent_settings::MODEL_DEFAULTS_SNAPSHOT_KEY));
+    assert!(
+        context["internal.execution_configuration_snapshot"]["agents"]["acp_harnesses"]
+            .get("fake")
+            .is_some(),
+        "{}",
+        context["internal.execution_configuration_snapshot"]
+    );
+}
+
+/// Every layer that selects an LLM profile is held to the models it lists:
+/// the launch request, a node's execution block, and a continuation.
+#[test]
+fn profile_models_are_checked_for_every_resolved_layer() {
+    let temp = tempfile::tempdir().unwrap();
+    let h = harness(
+        temp.path(),
+        "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n[llm_profiles.local]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"local-a\"]\n",
+    );
+    let unlisted_request = h.start(
+        "run-profile-request",
+        flow("profile_request", json!({}), &[("task", json!({}))]),
+        PipelineStartRequest {
+            llm_profile: Some("local".into()),
+            model: Some("unlisted".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(unlisted_request["status"], "validation_error");
+    let error = unlisted_request["error"].as_str().unwrap();
+    assert!(
+        error.contains("Select a model supported by the LLM profile")
+            && error.contains("run settings (profile 'local', model 'unlisted')"),
+        "{error}"
+    );
+
+    let unlisted_node = h.start(
+        "run-profile-node",
+        flow(
+            "profile_node",
+            json!({}),
+            &[(
+                "task",
+                json!({"execution": {"llm_profile": "local", "llm_model": "unlisted"}}),
+            )],
+        ),
+        PipelineStartRequest::default(),
+    );
+    assert_eq!(unlisted_node["status"], "validation_error");
+    let error = unlisted_node["error"].as_str().unwrap();
+    assert!(
+        error.contains("node 'task' (profile 'local', model 'unlisted')"),
+        "{error}"
+    );
+    assert!(h.backend.take().is_empty());
+
+    let body = h.start(
+        "run-profile-listed",
+        flow("profile_listed", json!({}), &[("task", json!({}))]),
+        PipelineStartRequest {
+            llm_profile: Some("local".into()),
+            model: Some("local-a".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(body["status"], "started", "{body}");
+    h.backend.take();
+    let continued = h.service.continue_pipeline_route(
+        "run-profile-listed",
+        ContinuePipelineRequest {
+            start_node: "task".into(),
+            flow_source_mode: "snapshot".into(),
+            model: Some("unlisted".into()),
+            ..Default::default()
+        },
+    );
+    let error = continued.body["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("Select a model supported by the LLM profile"),
+        "{}",
+        continued.body
+    );
+}
+
+/// Stored defaults bind only launches that inherit them: an unreachable ACP
+/// default refuses an inheriting launch and never an explicit one.
+#[test]
+fn unreachable_acp_default_does_not_block_an_explicit_launch() {
+    let temp = tempfile::tempdir().unwrap();
+    let h = harness(
+        temp.path(),
+        "[models]\nprovider = \"acp:offline\"\n[agents.acp_harnesses.offline]\nname = \"Offline\"\nexecutable = \"/nonexistent/acp-agent\"\n",
+    );
+    let task = || flow("offline_default", json!({}), &[("task", json!({}))]);
+    let inherited = h.start(
+        "run-offline-inherits",
+        task(),
+        PipelineStartRequest::default(),
+    );
+    assert_eq!(inherited["status"], "validation_error", "{inherited}");
+    assert!(
+        inherited["error"].as_str().unwrap().contains("acp:offline"),
+        "{inherited}"
+    );
+    let explicit = h.start(
+        "run-offline-explicit",
+        task(),
+        PipelineStartRequest {
+            llm_provider: Some("codex".into()),
+            model: Some("explicit-model".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(explicit["status"], "started", "{explicit}");
+    assert_eq!(
+        h.backend.take(),
+        vec![sent("task", "codex", Some("explicit-model"))]
+    );
+}
+
 /// The result summary runs with the run-wide settings resolved at launch,
 /// complete, on the first run and on a continuation.
 #[test]
@@ -789,8 +957,8 @@ fn result_summary_runs_with_the_launch_resolved_run_settings() {
     assert_eq!(summaries, vec![routed.clone(), routed]);
 }
 
-/// A launch's chosen effort is lowercased for a direct API provider, and an
-/// ACP harness's effort ID is kept exactly.
+/// A launch's chosen effort level is lowercased for a direct API provider,
+/// and an ACP harness's or an unknown effort ID is kept exactly.
 #[test]
 fn launch_effort_is_normalized_for_every_harness_but_acp() {
     let temp = tempfile::tempdir().unwrap();
@@ -798,9 +966,16 @@ fn launch_effort_is_normalized_for_every_harness_but_acp() {
         temp.path(),
         "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n",
     );
-    for (run_id, provider, expected) in [
-        ("run-effort-openai", "openai", "high"),
-        ("run-effort-acp", "acp:fake", "HIGH"),
+    for (run_id, provider, effort, expected) in [
+        ("run-effort-openai", "openai", "HIGH", "high"),
+        ("run-effort-acp", "acp:fake", "HIGH", "HIGH"),
+        // Effort IDs that are not a known level are opaque and kept.
+        (
+            "run-effort-opaque",
+            "openai",
+            "FutureEffort",
+            "FutureEffort",
+        ),
     ] {
         let body = h.start(
             run_id,
@@ -808,7 +983,7 @@ fn launch_effort_is_normalized_for_every_harness_but_acp() {
             PipelineStartRequest {
                 llm_provider: Some(provider.into()),
                 model: Some("m".into()),
-                reasoning_effort: Some("HIGH".into()),
+                reasoning_effort: Some(effort.into()),
                 ..Default::default()
             },
         );
