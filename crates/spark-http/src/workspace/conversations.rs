@@ -1,0 +1,337 @@
+//! Conversation routes: summaries, paged reads and changes, settings,
+//! messages, deletion, tool output and pending attention.
+
+use std::sync::Arc;
+
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::Value;
+use spark_agent_adapter::AgentTurnBackend;
+use spark_common::settings::SparkSettings;
+use spark_storage::ConversationStore;
+use spark_workspace::conversations::{
+    ConversationDeleteResponse, ConversationSettingsUpdate, WorkspaceConversationService,
+};
+use spark_workspace::live::{
+    mutation_ack_wire, read_conversation_changes, read_conversation_page,
+    read_conversation_summaries, ConversationReadOutcome,
+};
+use spark_workspace::WorkspaceError;
+
+use super::extract::{json_payload, optional_query_payload, query_payload, ConversationQuery};
+use super::{conversation_service, ApiResult};
+use crate::live_hub::WorkspaceLiveHub;
+use crate::state::RunEventObserverHandle;
+use crate::{HttpAppState, WorkspaceApiError};
+
+pub(super) fn router() -> Router<HttpAppState> {
+    Router::new()
+        .route("/projects/conversations", get(list_project_conversations))
+        .route("/attention", get(pending_attention))
+        .route(
+            "/conversations/{conversation_id}/tool-output/{segment_id}",
+            get(get_conversation_segment_tool_output),
+        )
+        .route(
+            "/conversations/by-handle/{conversation_handle}",
+            get(get_conversation_by_handle),
+        )
+        .route(
+            "/conversations/by-handle/{conversation_handle}/messages",
+            post(send_conversation_message),
+        )
+        .route(
+            "/conversations/{conversation_id}/settings",
+            put(update_conversation_settings),
+        )
+        .route(
+            "/conversations/{conversation_id}",
+            get(get_conversation).delete(delete_conversation),
+        )
+        .route(
+            "/conversations/{conversation_id}/changes",
+            get(get_conversation_changes),
+        )
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ConversationPageQuery {
+    project_path: Option<String>,
+    limit: Option<String>,
+    before: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ConversationByHandlePageQuery {
+    limit: Option<String>,
+    before: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ConversationChangesQuery {
+    project_path: Option<String>,
+    generation: Option<String>,
+    since: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeleteConversationQuery {
+    project_path: String,
+}
+
+async fn list_project_conversations(
+    State(settings): State<Arc<SparkSettings>>,
+    State(store): State<Arc<ConversationStore>>,
+    payload: Result<Query<ConversationQuery>, QueryRejection>,
+) -> ApiResult<Value> {
+    let query = optional_query_payload(payload)?;
+    tokio::task::spawn_blocking(move || {
+        read_conversation_summaries(&settings, &store, query.project_path.as_deref())
+    })
+    .await
+    .map_err(|error| WorkspaceError::Internal(format!("conversation list task failed: {error}")))?
+    .map(Json)
+    .map_err(Into::into)
+}
+
+/// A conversation read's rows, or the 409 `Reset` that invalidates the
+/// browser's window or cursor.
+fn conversation_read_response(outcome: ConversationReadOutcome) -> Response {
+    match outcome {
+        ConversationReadOutcome::Rows(rows) => Json(rows).into_response(),
+        ConversationReadOutcome::Reset(reset) => {
+            (StatusCode::CONFLICT, Json(reset)).into_response()
+        }
+    }
+}
+
+fn required_project_path(project_path: Option<String>) -> Result<String, WorkspaceError> {
+    project_path
+        .filter(|path| !path.trim().is_empty())
+        .ok_or_else(|| WorkspaceError::Validation("project_path is required.".to_string()))
+}
+
+/// A decimal revision query parameter.
+fn decimal_param(value: Option<&str>, field: &str) -> Result<i64, WorkspaceError> {
+    value
+        .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|value| value.parse::<i64>().ok())
+        .ok_or_else(|| WorkspaceError::Validation(format!("{field} must be a decimal revision.")))
+}
+
+fn parse_conversation_page_limit(limit: Option<&str>) -> Result<usize, WorkspaceError> {
+    match limit {
+        None => Ok(spark_workspace::live::DEFAULT_PAGE_LIMIT),
+        Some(limit) => limit
+            .parse::<usize>()
+            .ok()
+            .filter(|limit| (1..=spark_workspace::live::MAX_PAGE_LIMIT).contains(limit))
+            .ok_or_else(|| {
+                WorkspaceError::Validation(format!(
+                    "limit must be an integer from 1 to {}.",
+                    spark_workspace::live::MAX_PAGE_LIMIT
+                ))
+            }),
+    }
+}
+
+pub(super) fn resolve_conversation_handle(
+    store: &Arc<ConversationStore>,
+    conversation_handle: &str,
+) -> Result<spark_storage::ConversationHandleMatch, WorkspaceError> {
+    spark_storage::ConversationRepository::new(store.clone())
+        .find_conversation_by_handle(conversation_handle)?
+        .ok_or_else(|| {
+            WorkspaceError::NotFound(format!(
+                "Unknown conversation handle: {conversation_handle}"
+            ))
+        })
+}
+
+async fn get_conversation(
+    State(settings): State<Arc<SparkSettings>>,
+    State(store): State<Arc<ConversationStore>>,
+    AxumPath(conversation_id): AxumPath<String>,
+    payload: Result<Query<ConversationPageQuery>, QueryRejection>,
+) -> Result<Response, WorkspaceApiError> {
+    let query = optional_query_payload(payload)?;
+    let project_path = required_project_path(query.project_path)?;
+    let limit = parse_conversation_page_limit(query.limit.as_deref())?;
+    let outcome = tokio::task::spawn_blocking(move || {
+        read_conversation_page(
+            &settings,
+            &store,
+            &conversation_id,
+            &project_path,
+            limit,
+            query.before.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| {
+        WorkspaceError::Internal(format!("conversation read task failed: {error}"))
+    })??;
+    Ok(conversation_read_response(outcome))
+}
+
+async fn get_conversation_by_handle(
+    State(settings): State<Arc<SparkSettings>>,
+    State(store): State<Arc<ConversationStore>>,
+    AxumPath(conversation_handle): AxumPath<String>,
+    payload: Result<Query<ConversationByHandlePageQuery>, QueryRejection>,
+) -> Result<Response, WorkspaceApiError> {
+    let query = optional_query_payload(payload)?;
+    let limit = parse_conversation_page_limit(query.limit.as_deref())?;
+    let outcome = tokio::task::spawn_blocking(move || {
+        let matched = resolve_conversation_handle(&store, &conversation_handle)?;
+        read_conversation_page(
+            &settings,
+            &store,
+            &matched.conversation_id,
+            &matched.project_path,
+            limit,
+            query.before.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| {
+        WorkspaceError::Internal(format!("conversation read task failed: {error}"))
+    })??;
+    Ok(conversation_read_response(outcome))
+}
+
+async fn get_conversation_changes(
+    State(settings): State<Arc<SparkSettings>>,
+    State(store): State<Arc<ConversationStore>>,
+    AxumPath(conversation_id): AxumPath<String>,
+    payload: Result<Query<ConversationChangesQuery>, QueryRejection>,
+) -> Result<Response, WorkspaceApiError> {
+    let query = optional_query_payload(payload)?;
+    let project_path = required_project_path(query.project_path)?;
+    let generation = query
+        .generation
+        .filter(|generation| !generation.is_empty())
+        .ok_or_else(|| WorkspaceError::Validation("generation is required.".to_string()))?;
+    let since = decimal_param(query.since.as_deref(), "since")?;
+    let outcome = tokio::task::spawn_blocking(move || {
+        read_conversation_changes(
+            &settings,
+            &store,
+            &conversation_id,
+            &project_path,
+            &generation,
+            since,
+        )
+    })
+    .await
+    .map_err(|error| {
+        WorkspaceError::Internal(format!("conversation read task failed: {error}"))
+    })??;
+    Ok(conversation_read_response(outcome))
+}
+
+async fn update_conversation_settings(
+    State(settings): State<Arc<SparkSettings>>,
+    State(store): State<Arc<ConversationStore>>,
+    State(live_hub): State<Arc<WorkspaceLiveHub>>,
+    AxumPath(conversation_id): AxumPath<String>,
+    payload: Result<Json<ConversationSettingsUpdate>, JsonRejection>,
+) -> ApiResult<Value> {
+    let request = json_payload(payload)?;
+    let changes_models = request.model_settings.is_some()
+        || request.provider.is_some()
+        || request.llm_profile.is_some()
+        || request.model.is_some()
+        || request.reasoning_effort.is_some();
+    let service = WorkspaceConversationService::new((*settings).clone(), store.clone());
+    let ack = tokio::task::spawn_blocking(move || {
+        let ack = service.update_conversation_settings(&conversation_id, request)?;
+        mutation_ack_wire(&service, ack)
+    })
+    .await
+    .map_err(|error| WorkspaceError::Internal(format!("settings update task failed: {error}")))??;
+    if changes_models {
+        if let Some(conversation) = ack["changes"]["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["kind"] == "conversation" && !row["payload"].is_null())
+        {
+            live_hub.publish_settings_change(
+                "conversation",
+                "models",
+                conversation["payload"]["project_path"]
+                    .as_str()
+                    .map(str::to_string),
+                conversation["payload"]["settings"]["models"]["revision"].clone(),
+            );
+        }
+    }
+    Ok(Json(ack))
+}
+
+/// 202 once the message is stored in the recipient's inbox.
+async fn send_conversation_message(
+    State(settings): State<Arc<SparkSettings>>,
+    State(store): State<Arc<ConversationStore>>,
+    AxumPath(conversation_handle): AxumPath<String>,
+    payload: Result<Json<spark_workspace::inbox::ThreadMessageRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<Value>), WorkspaceApiError> {
+    let request = json_payload(payload)?;
+    let accepted = tokio::task::spawn_blocking(move || {
+        spark_workspace::inbox::send_message(&settings, &store, &conversation_handle, request)
+    })
+    .await
+    .map_err(|error| WorkspaceError::Internal(format!("send task failed: {error}")))??;
+    Ok((StatusCode::ACCEPTED, Json(accepted)))
+}
+
+async fn delete_conversation(
+    State(settings): State<Arc<SparkSettings>>,
+    State(store): State<Arc<ConversationStore>>,
+    AxumPath(conversation_id): AxumPath<String>,
+    payload: Result<Query<DeleteConversationQuery>, QueryRejection>,
+) -> ApiResult<ConversationDeleteResponse> {
+    let query = query_payload(payload)?;
+    WorkspaceConversationService::new((*settings).clone(), store.clone())
+        .delete_conversation(&conversation_id, &query.project_path)
+        .map(Json)
+        .map_err(Into::into)
+}
+
+async fn get_conversation_segment_tool_output(
+    State(settings): State<Arc<SparkSettings>>,
+    State(store): State<Arc<ConversationStore>>,
+    AxumPath((conversation_id, segment_id)): AxumPath<(String, String)>,
+    payload: Result<Query<ConversationQuery>, QueryRejection>,
+) -> ApiResult<Value> {
+    let query = optional_query_payload(payload)?;
+    WorkspaceConversationService::new((*settings).clone(), store.clone())
+        .get_segment_tool_output(&conversation_id, &segment_id, query.project_path.as_deref())
+        .map(Json)
+        .map_err(Into::into)
+}
+
+async fn pending_attention(
+    State(settings): State<Arc<SparkSettings>>,
+    State(store): State<Arc<ConversationStore>>,
+    State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
+    State(agent_turn_backend): State<Arc<dyn AgentTurnBackend>>,
+    State(run_event_observer): State<RunEventObserverHandle>,
+) -> ApiResult<Value> {
+    conversation_service(
+        &settings,
+        &store,
+        &runtime_handler_runner_factory,
+        &agent_turn_backend,
+        &run_event_observer,
+    )
+    .pending_attention()
+    .map(|items| Json(serde_json::json!({ "items": items })))
+    .map_err(Into::into)
+}
