@@ -516,25 +516,11 @@ impl RuntimeControlService {
         }
     }
 
-    pub fn from_controls(controls: RuntimeControls) -> Self {
-        Self { controls }
-    }
-
     pub fn get_checkpoint(&self, pipeline_id: &str) -> RuntimeRouteResponse {
         match self.controls.get_checkpoint(pipeline_id) {
             Ok(checkpoint) => RuntimeRouteResponse::json(
                 200,
                 json!({"pipeline_id": pipeline_id, "checkpoint": checkpoint}),
-            ),
-            Err(error) => runtime_error_response(error, "Checkpoint unavailable"),
-        }
-    }
-
-    pub fn get_context(&self, pipeline_id: &str) -> RuntimeRouteResponse {
-        match self.controls.get_context(pipeline_id) {
-            Ok(context) => RuntimeRouteResponse::json(
-                200,
-                json!({"pipeline_id": pipeline_id, "context": context}),
             ),
             Err(error) => runtime_error_response(error, "Checkpoint unavailable"),
         }
@@ -571,12 +557,6 @@ impl RuntimeControlService {
             Ok(started) => RuntimeRouteResponse::json(200, json!(started)),
             Err(error) => runtime_error_response(error, "Continue failed"),
         }
-    }
-
-    pub fn retry_pipeline(&self, pipeline_id: &str) -> RuntimeRouteResponse {
-        // Serialize acceptance with executor registration across the affected tree.
-        let live = live_run_registry().lock().expect("live run registry");
-        self.retry_pipeline_locked(pipeline_id, &live)
     }
 
     fn retry_pipeline_locked(
@@ -643,135 +623,6 @@ impl RuntimeControlService {
             }
             Err(error) => runtime_error_response(error, "Cancel failed"),
         }
-    }
-
-    pub fn pause_pipeline(&self, pipeline_id: &str) -> RuntimeRouteResponse {
-        match self.controls.request_pause(pipeline_id) {
-            Ok(status) => RuntimeRouteResponse::json(
-                200,
-                json!({
-                    "status": status.status,
-                    "pipeline_id": status.pipeline_id,
-                }),
-            ),
-            Err(error) => runtime_error_response(error, "Pause failed"),
-        }
-    }
-
-    pub fn get_run_detail(&self, pipeline_id: &str) -> RuntimeRouteResponse {
-        let store = self.controls.store();
-        match store.read_run_bundle(pipeline_id) {
-            Ok(Some(bundle)) => {
-                let result_available = bundle.paths.result_json().exists();
-                match store.list_child_run_bundles(pipeline_id) {
-                    Ok(children) => RuntimeRouteResponse::json(
-                        200,
-                        json!({
-                            "pipeline_id": pipeline_id,
-                            "record": bundle.record,
-                            "checkpoint": bundle.checkpoint,
-                            "result_available": result_available,
-                            "raw_events": bundle.raw_events,
-                            "journal": bundle.journal,
-                            "child_runs": child_run_summaries(&children),
-                        }),
-                    ),
-                    Err(error) => {
-                        RuntimeRouteResponse::json(500, json!({"detail": error.to_string()}))
-                    }
-                }
-            }
-            Ok(None) => RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"})),
-            Err(error) => RuntimeRouteResponse::json(500, json!({"detail": error.to_string()})),
-        }
-    }
-
-    pub fn get_run_journal(
-        &self,
-        pipeline_id: &str,
-        include_children: bool,
-    ) -> RuntimeRouteResponse {
-        let store = self.controls.store();
-        match store.read_run_bundle(pipeline_id) {
-            Ok(Some(bundle)) => {
-                let child_journals = if include_children {
-                    match store.list_child_run_bundles(pipeline_id) {
-                        Ok(children) => child_journal_groups(&children),
-                        Err(error) => {
-                            return RuntimeRouteResponse::json(
-                                500,
-                                json!({"detail": error.to_string()}),
-                            );
-                        }
-                    }
-                } else {
-                    Vec::new()
-                };
-                RuntimeRouteResponse::json(
-                    200,
-                    json!({
-                        "pipeline_id": pipeline_id,
-                        "journal": bundle.journal,
-                        "child_journals": child_journals,
-                    }),
-                )
-            }
-            Ok(None) => RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"})),
-            Err(error) => RuntimeRouteResponse::json(500, json!({"detail": error.to_string()})),
-        }
-    }
-
-    pub fn get_run_events(
-        &self,
-        pipeline_id: &str,
-        include_children: bool,
-    ) -> RuntimeRouteResponse {
-        let store = self.controls.store();
-        match store.read_run_bundle(pipeline_id) {
-            Ok(Some(bundle)) => {
-                let child_events = if include_children {
-                    match store.list_child_run_bundles(pipeline_id) {
-                        Ok(children) => child_event_groups(&children),
-                        Err(error) => {
-                            return RuntimeRouteResponse::json(
-                                500,
-                                json!({"detail": error.to_string()}),
-                            );
-                        }
-                    }
-                } else {
-                    Vec::new()
-                };
-                RuntimeRouteResponse::json(
-                    200,
-                    json!({
-                        "pipeline_id": pipeline_id,
-                        "events": bundle.raw_events,
-                        "child_events": child_events,
-                    }),
-                )
-            }
-            Ok(None) => RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"})),
-            Err(error) => RuntimeRouteResponse::json(500, json!({"detail": error.to_string()})),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct ExecutionPlacementService {
-    settings: SparkSettings,
-}
-
-impl ExecutionPlacementService {
-    pub fn new(settings: SparkSettings) -> Self {
-        Self { settings }
-    }
-
-    pub fn get_execution_placement_settings(&self) -> RuntimeRouteResponse {
-        RuntimeRouteResponse::json(
-            200,
-            attractor_execution::public_execution_placement_settings(&self.settings),
-        )
     }
 }
 
@@ -2166,10 +2017,7 @@ impl AttractorApiService {
             .as_ref()
             .map(|record| attractor_runtime::normalize_run_status(&record.status))
             .unwrap_or_else(|| "unknown".to_string());
-        if matches!(
-            status.as_str(),
-            "queued" | "running" | "pause_requested" | "cancel_requested"
-        ) {
+        if matches!(status.as_str(), "queued" | "running" | "cancel_requested") {
             return RuntimeRouteResponse::json(
                 200,
                 json!(attractor_core::RunResult::pending(pipeline_id, status)),
@@ -2415,11 +2263,6 @@ impl AttractorApiService {
             stream.push_str("\n\n");
         }
         RuntimeRouteResponse::event_stream(200, stream)
-    }
-
-    pub fn get_pipeline_graph(&self, pipeline_id: &str) -> RuntimeRouteResponse {
-        let _ = pipeline_id;
-        RuntimeRouteResponse::json(404, json!({"detail": "Graph visualization unavailable"}))
     }
 
     pub fn get_pipeline_graph_preview(
@@ -3114,13 +2957,6 @@ impl AttractorApiService {
         )
     }
 
-    pub fn reset(&self) -> RuntimeRouteResponse {
-        match RunStore::for_settings(&self.settings).delete_all_runs() {
-            Ok(()) => RuntimeRouteResponse::json(200, json!({"status": "reset"})),
-            Err(error) => RuntimeRouteResponse::json(500, json!({"detail": error.to_string()})),
-        }
-    }
-
     /// Dispatches an in-process request, whose body is JSON.
     pub fn dispatch(&self, method: &str, path: &str, body: &str) -> RuntimeRouteResponse {
         dispatch_attractor_route(self, method, path, body, true)
@@ -3365,7 +3201,6 @@ fn dispatch_attractor_route(
                 json!({"detail": format!("Invalid pipeline start request JSON: {error}")}),
             ),
         },
-        ("POST", "/reset") => service.reset(),
         ("POST", "/preview") => match serde_json::from_str::<PreviewRequest>(body) {
             Ok(req) => service.preview(req),
             Err(error) => RuntimeRouteResponse::json(
@@ -3497,7 +3332,6 @@ fn dispatch_pipeline_route(
             Ok(after_sequence) => service.get_pipeline_events(pipeline_id, after_sequence),
             Err(detail) => RuntimeRouteResponse::json(400, json!({"detail": detail})),
         },
-        ("GET", "graph") => service.get_pipeline_graph(pipeline_id),
         ("GET", "graph-preview") => service.get_pipeline_graph_preview(
             pipeline_id,
             query_bool(query, "expand_children").unwrap_or(false),
@@ -4282,7 +4116,7 @@ fn event_payload_string(event: &RawRuntimeEvent, key: &str) -> Option<String> {
 fn is_terminal_status(status: &str) -> bool {
     matches!(
         status,
-        "completed" | "failed" | "validation_error" | "paused" | "canceled"
+        "completed" | "failed" | "validation_error" | "canceled"
     )
 }
 
@@ -4693,34 +4527,6 @@ fn child_run_summaries(children: &[RunBundle]) -> Vec<Value> {
                 "journal_count": child.journal.len(),
                 "event_count": child.raw_events.len(),
                 "executions": executions,
-            })
-        })
-        .collect()
-}
-
-fn child_journal_groups(children: &[RunBundle]) -> Vec<Value> {
-    children
-        .iter()
-        .map(|child| {
-            let record = child.record.as_ref();
-            json!({
-                "run_id": record.map(|record| record.run_id.clone()).unwrap_or_else(|| child.paths.run_id.clone()),
-                "record": child.record,
-                "journal": child.journal,
-            })
-        })
-        .collect()
-}
-
-fn child_event_groups(children: &[RunBundle]) -> Vec<Value> {
-    children
-        .iter()
-        .map(|child| {
-            let record = child.record.as_ref();
-            json!({
-                "run_id": record.map(|record| record.run_id.clone()).unwrap_or_else(|| child.paths.run_id.clone()),
-                "record": child.record,
-                "events": child.raw_events,
             })
         })
         .collect()

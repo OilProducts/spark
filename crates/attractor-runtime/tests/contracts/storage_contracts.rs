@@ -125,7 +125,7 @@ fn create_run_writes_current_run_root_layout_and_initial_events() {
         "the captured flow-definition.json is the run's graph source"
     );
     assert!(paths.logs_dir().is_dir());
-    assert!(paths.logs_dir().join("artifacts").is_dir());
+    assert!(!paths.logs_dir().join("artifacts").exists());
     assert!(paths.artifacts_dir().is_dir());
     assert!(paths.result_dir().is_dir());
     for duplicate in [
@@ -452,7 +452,6 @@ fn result_materialization_selects_successful_response_artifact_and_overlays_mark
                 prompt: Some("Prompt".to_string()),
                 response: Some("Raw response body\n".to_string()),
                 status: Some(json!({"status": "completed", "decision": "done"})),
-                under_logs: true,
             },
         )
         .expect("write node artifacts");
@@ -522,7 +521,6 @@ fn repeated_visits_and_retries_preserve_separate_execution_attempts() {
                     } else {
                         json!({"status": "completed", "decision": "done"})
                     }),
-                    under_logs: true,
                     ..Default::default()
                 },
             )
@@ -575,12 +573,13 @@ fn artifact_listing_is_relative_viewable_and_excludes_internal_state() {
                 prompt: Some("Prompt".to_string()),
                 response: Some("Response".to_string()),
                 status: Some(json!({"status": "completed", "decision": "done"})),
-                under_logs: true,
             },
         )
         .expect("node artifacts");
     std::fs::write(
-        paths.logs_dir().join("work/initial-context.txt"),
+        paths
+            .logs_dir()
+            .join("work/executions/1-0/initial-context.txt"),
         "captured request",
     )
     .expect("initial context");
@@ -609,7 +608,7 @@ fn artifact_listing_is_relative_viewable_and_excludes_internal_state() {
     assert!(paths_only.contains(&"artifacts/flow/flow-definition.json"));
     assert!(paths_only.contains(&"logs/work/executions/1-0/response.md"));
     assert!(artifacts.iter().any(|artifact| {
-        artifact.path == "logs/work/initial-context.txt"
+        artifact.path == "logs/work/executions/1-0/initial-context.txt"
             && artifact.context_capture_kind.as_deref() == Some("codex_turn_input")
     }));
     assert!(paths_only.contains(&"manifest.json"));
@@ -703,7 +702,7 @@ fn default_and_external_run_roots_resolve_enumerate_and_reset_by_layout() {
         external_root.join(&project_id).join("run-external")
     );
 
-    // Private siblings of `runs` are not runs, and are never reset.
+    // Private siblings of `runs` are not runs.
     std::fs::create_dir_all(storage.join("work/checkout")).unwrap();
     std::fs::create_dir_all(home.join("projects/no-runs/memory")).unwrap();
     let found = default.find_run_root("run-default").unwrap().unwrap();
@@ -718,13 +717,6 @@ fn default_and_external_run_roots_resolve_enumerate_and_reset_by_layout() {
         .collect();
     assert_eq!(ids, vec!["run-default"]);
     assert!(external.read_run_meta("run-external").unwrap().is_some());
-
-    default.delete_all_runs().unwrap();
-    assert!(!storage.join("runs").exists());
-    assert!(storage.join("work/checkout").is_dir());
-    assert!(home.join("projects/no-runs/memory").is_dir());
-    assert!(external_paths.root.is_dir());
-    assert!(default.list_run_records().unwrap().is_empty());
 }
 
 #[test]

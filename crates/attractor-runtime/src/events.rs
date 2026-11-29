@@ -465,25 +465,6 @@ pub fn pipeline_started_event(
     )
 }
 
-pub fn pipeline_completed_event(
-    run_id: impl Into<String>,
-    current_node: impl Into<String>,
-    status: impl Into<String>,
-    outcome: Option<String>,
-    artifact_count: usize,
-) -> RawRuntimeEvent {
-    event_with_payload(
-        run_id,
-        "PipelineCompleted",
-        [
-            ("current_node", json!(current_node.into())),
-            ("status", json!(status.into())),
-            ("outcome", option_json(outcome)),
-            ("artifact_count", json!(artifact_count)),
-        ],
-    )
-}
-
 pub fn pipeline_completed_event_with_reasons(
     run_id: impl Into<String>,
     current_node: impl Into<String>,
@@ -539,21 +520,6 @@ pub fn pipeline_retry_started_event(
         [
             ("current_node", json!(current_node.into())),
             ("completed_nodes", json!(completed_nodes)),
-        ],
-    )
-}
-
-pub fn pipeline_retry_completed_event(
-    run_id: impl Into<String>,
-    status: impl Into<String>,
-    last_error: Option<String>,
-) -> RawRuntimeEvent {
-    event_with_payload(
-        run_id,
-        "PipelineRetryCompleted",
-        [
-            ("status", json!(status.into())),
-            ("last_error", option_json(last_error)),
         ],
     )
 }
@@ -707,33 +673,6 @@ pub fn stage_retrying_event(
             ("attempt", json!(attempt)),
             ("delay", json!(delay_ms)),
         ],
-    )
-}
-
-pub fn state_event(
-    run_id: impl Into<String>,
-    node_id: impl Into<String>,
-    status: impl Into<String>,
-) -> RawRuntimeEvent {
-    event_with_payload(
-        run_id,
-        "state",
-        [
-            ("node", json!(node_id.into())),
-            ("status", json!(status.into())),
-        ],
-    )
-}
-
-pub fn llm_request_started_event(
-    run_id: impl Into<String>,
-    node_id: impl Into<String>,
-    payload: Value,
-) -> RawRuntimeEvent {
-    event_with_payload(
-        run_id,
-        "LLMRequestStarted",
-        [("node_id", json!(node_id.into())), ("payload", payload)],
     )
 }
 

@@ -15,7 +15,6 @@ pub struct NodeArtifacts {
     pub prompt: Option<String>,
     pub response: Option<String>,
     pub status: Option<Value>,
-    pub under_logs: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,12 +27,7 @@ pub struct ToolHookFailureRecord {
 }
 
 pub fn ensure_run_layout(paths: &RunRootPaths) -> Result<()> {
-    for dir in [
-        paths.logs_dir(),
-        paths.logs_dir().join("artifacts"),
-        paths.artifacts_dir(),
-        paths.result_dir(),
-    ] {
+    for dir in [paths.logs_dir(), paths.artifacts_dir(), paths.result_dir()] {
         fs::create_dir_all(&dir)
             .map_err(|source| RuntimeStorageError::io("create directory", dir, source))?;
     }
@@ -48,15 +42,11 @@ pub fn write_node_artifacts(
     artifacts: &NodeArtifacts,
 ) -> Result<PathBuf> {
     let node_path = validate_relative_path(node_id)?;
-    let root = if artifacts.under_logs {
-        paths
-            .logs_dir()
-            .join(node_path)
-            .join("executions")
-            .join(format!("{stage_index}-{attempt}"))
-    } else {
-        paths.root.join(node_path)
-    };
+    let root = paths
+        .logs_dir()
+        .join(node_path)
+        .join("executions")
+        .join(format!("{stage_index}-{attempt}"));
     fs::create_dir_all(&root).map_err(|source| {
         RuntimeStorageError::io("create node artifact directory", &root, source)
     })?;
@@ -192,34 +182,6 @@ pub fn list_artifacts(paths: &RunRootPaths) -> Result<Vec<ArtifactInfo>> {
         &paths.logs_dir(),
     )?;
 
-    for entry in fs::read_dir(&paths.root)
-        .map_err(|source| RuntimeStorageError::io("read run root", &paths.root, source))?
-    {
-        let entry = entry
-            .map_err(|source| RuntimeStorageError::io("read run root", &paths.root, source))?;
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let name = entry.file_name();
-        if matches!(name.to_str(), Some("artifacts" | "logs" | "result")) {
-            continue;
-        }
-        for filename in [
-            "prompt.md",
-            "response.md",
-            "status.json",
-            "initial-context.txt",
-        ] {
-            add_file(
-                &mut files,
-                &paths.root,
-                &canonical_run_root,
-                path.join(filename),
-            )?;
-        }
-    }
-
     add_files_recursive(
         &mut files,
         &paths.root,
@@ -277,9 +239,13 @@ fn initial_context_capture_kinds(paths: &RunRootPaths) -> Result<BTreeMap<String
     Ok(kinds)
 }
 
+/// Extracts `<node_id>` from `logs/<node_id>/executions/<stage>-<attempt>/initial-context.txt`.
 fn initial_context_node_id(path: &str) -> Option<&str> {
-    path.strip_prefix("logs/")?
-        .strip_suffix("/initial-context.txt")
+    let execution = path
+        .strip_prefix("logs/")?
+        .strip_suffix("/initial-context.txt")?;
+    let (node_id, execution_id) = execution.rsplit_once("/executions/")?;
+    (!execution_id.contains('/')).then_some(node_id)
 }
 
 fn add_files_recursive(
