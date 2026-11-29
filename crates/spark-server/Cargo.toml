@@ -15,7 +15,6 @@ path = "src/main.rs"
 [dependencies]
 attractor-execution = { path = "../attractor-execution" }
 attractor-runtime = { path = "../attractor-runtime" }
-axum = "0.8"
 spark-assets = { path = "../spark-assets" }
 spark-common = { path = "../spark-common" }
 spark-http = { path = "../spark-http" }

@@ -240,7 +240,6 @@ Trigger operation notes:
 - Webhook triggers use the shared Workspace webhook ingress route and validate their secret before dispatch. Their key and secret hash live only in Spark's runtime state, never in the project's definitions; a webhook definition copied from another project has no key until its secret is regenerated.
 - An action's `mode` is `static` (launch `flow_name` in the trigger's project, the default), `mission` (deliver to `mission_id` in the trigger's project), or `role` (deliver to the standing role `role` in the trigger's project). `flow_event` triggers fire only for runs in their own project.
 - Production trigger runtime state, dispatch provenance, and live trigger events are emitted by the Rust trigger runtime. The browser/operator stream observes trigger changes through `/workspace/api/live/events` with `triggers_project_path`.
-- Trigger-launched repository mutation policy is compatibility behavior, not a new safety policy defined by this guide.
 
 ## Packaged, Service, And Container Operation
 
@@ -251,7 +250,7 @@ spark-server init
 spark-server serve --host 127.0.0.1 --port 8000
 ```
 
-Linux user service (binds `127.0.0.1` by default; Spark does not authenticate requests, so `--host 0.0.0.0` exposes the unauthenticated server to the network):
+Linux user service (binds `127.0.0.1` by default; with `--host 0.0.0.0` any caller other than the local machine must send a token from pairing, see Link Environments):
 
 ```bash
 spark-server service install --host 127.0.0.1 --port 8000
