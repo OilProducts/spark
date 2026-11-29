@@ -1,10 +1,7 @@
 #![forbid(unsafe_code)]
 
-//! Bundled resource discovery for the Rust rewrite.
-//!
-//! Frontend builds, authored flows, guides, model/profile data, icons, service
-//! files, and container resources remain in their existing source locations.
-//! This crate owns resource discovery for those surfaces.
+//! Bundled resource discovery: the frontend build, starter flows, roles,
+//! guides, playbooks and the model catalog.
 
 use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
@@ -16,7 +13,6 @@ static STARTER_FLOWS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/flows")
 static GUIDES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/guides");
 static PLAYBOOKS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/playbooks");
 static ROLES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/roles");
-static ROOT_ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../assets");
 static MODEL_CATALOG_JSON: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/assets/unified_llm/data/models.json"
@@ -334,11 +330,6 @@ pub mod frontend {
             return Some((source_dist, ResourceSource::SourceTree));
         }
 
-        let installed_dist = settings.project_root.join("ui_dist");
-        if has_index(&installed_dist) {
-            return Some((installed_dist, ResourceSource::Packaged));
-        }
-
         None
     }
 }
@@ -364,10 +355,6 @@ pub mod guides {
 
     pub fn flow_definition_authoring_guide() -> Option<ResourceFile> {
         load_guide(FLOW_DEFINITION_AUTHORING_GUIDE_NAME)
-    }
-
-    pub fn dot_authoring_guide() -> Option<ResourceFile> {
-        flow_definition_authoring_guide()
     }
 
     pub fn spark_operations_guide() -> Option<ResourceFile> {
@@ -401,28 +388,6 @@ fn markdown_assets(dir: &'static Dir<'static>) -> Vec<(String, String)> {
     assets
 }
 
-/// Icon resource boundary.
-pub mod icons {
-    use super::{collect_file_names, packaged_file, ResourceFile, FRONTEND_DIST, ROOT_ASSETS};
-
-    pub const FAVICON_NAME: &str = "assets/spark-app-icon.png";
-
-    pub fn favicon() -> Option<ResourceFile> {
-        packaged_file(&FRONTEND_DIST, FAVICON_NAME)
-    }
-
-    pub fn root_image_names() -> Vec<String> {
-        let mut names = Vec::new();
-        collect_file_names(&ROOT_ASSETS, &mut names);
-        names.sort();
-        names
-    }
-
-    pub fn load_root_image(name: &str) -> Option<ResourceFile> {
-        packaged_file(&ROOT_ASSETS, name)
-    }
-}
-
 /// Model and provider resource boundary.
 pub mod models {
     use super::{ResourceFile, MODEL_CATALOG_JSON};
@@ -435,37 +400,5 @@ pub mod models {
 
     pub fn model_catalog_resource() -> ResourceFile {
         ResourceFile::from_packaged_text(MODEL_CATALOG_NAME, MODEL_CATALOG_JSON)
-    }
-}
-
-/// Service and container resource boundary.
-pub mod resources {
-    use super::ResourceFile;
-
-    pub const PROVIDER_ENV_TEMPLATE_NAME: &str = "provider.env.example";
-    const PROVIDER_ENV_TEMPLATE: &str = "\
-# Optional provider configuration for SPARK_HOME/config/provider.env.
-# Leave unset values blank or omit them. Runtime credentials are read from the process environment.
-OPENAI_API_KEY=
-OPENAI_BASE_URL=
-OPENAI_ORG_ID=
-OPENAI_PROJECT_ID=
-ANTHROPIC_API_KEY=
-ANTHROPIC_BASE_URL=
-GEMINI_API_KEY=
-GEMINI_BASE_URL=
-GOOGLE_API_KEY=
-OPENROUTER_API_KEY=
-OPENROUTER_BASE_URL=
-OPENROUTER_HTTP_REFERER=
-OPENROUTER_TITLE=
-LITELLM_BASE_URL=
-LITELLM_API_KEY=
-OPENAI_COMPATIBLE_BASE_URL=
-OPENAI_COMPATIBLE_API_KEY=
-";
-
-    pub fn provider_env_template() -> ResourceFile {
-        ResourceFile::from_packaged_text(PROVIDER_ENV_TEMPLATE_NAME, PROVIDER_ENV_TEMPLATE)
     }
 }

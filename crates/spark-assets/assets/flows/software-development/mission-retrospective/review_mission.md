@@ -9,9 +9,7 @@ contracts:
   reads_context:
   - context.request.mission_id
   - context.request.focus
-  - context.retro.state_db
-  - context.retro.project_id
-  - context.retro.runs_dir
+  - internal.runs_dir
   - context.review.required_changes
   writes_context:
   - context.review.contested
@@ -30,7 +28,7 @@ routes:
     description: Required work for this bounded node invocation remains and can be continued in the same session; no completed judgment is being asserted.
 ---
 
-Review how mission `context.request.mission_id` went without changing any files. Read its mission record, conversation turns, segments, and inbox events read-only from `context.retro.state_db`, and inspect its child runs (run records, `events.jsonl`, per-node logs, review reports, and merge outcomes) under `context.retro.runs_dir`, along with any source reports, playbooks, or merged commits the mission references. Weight `context.request.focus` when present.
+Review how mission `context.request.mission_id` went without changing any files. Read its record with `spark mission get <mission_id>`; when the mission is not in this run's project, find it with `spark mission list --all-projects` and pass that entry's `--project <project_path>`. The record's run roster and inbox cursors are a summary: take delivered events and the chronology from its conversation, read with `spark conversation read <conversation_handle>` and then `--before <older_cursor>` until no older turns remain. Inspect each child run with `spark run get`, `spark run journal` and `spark run artifacts`, and its run record (`events.jsonl`, per-node logs, review reports, and merge outcomes) under `internal.runs_dir`, in `<project_id>/runs/<run-id>/` or, for an external runs root, `<project_id>/<run-id>/`. Also read any source reports, playbooks, or merged commits the mission references. Where an event's details are unavailable through these commands or the run records, record that evidence gap instead of inferring it. Choose `blocked` when the mission does not exist. Weight `context.request.focus` when present.
 
 Assess the mission honestly across four areas:
 1. **Goal and scope coverage:** Did the mission deliver everything its description and source artifacts asked for? Flag any requirement or finding silently dropped, deferred without justification, or merged without independent verification.

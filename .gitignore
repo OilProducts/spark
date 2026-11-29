@@ -14,7 +14,6 @@ dist/
 target/
 frontend/.tmp-*/
 .idea/
-.planflow/
 .codex
 compose.override.yaml
 compose.override.yml
@@ -23,8 +22,3 @@ agent-notes.md
 # Local change records and generated output
 /changes/
 *.log
-/containers/mathlab/spark-server-bin
-
-# Retained audit evidence for the settings overhaul.
-!/reports/CR-2026-0117-evaluation.md
-!/reports/CR-2026-0117-audit/

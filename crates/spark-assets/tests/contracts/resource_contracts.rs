@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::json;
-use spark_assets::{flows, frontend, guides, icons, models, resources, ResourceSource};
+use spark_assets::{flows, frontend, guides, models, ResourceSource};
 use spark_common::settings::SparkSettings;
 
 const STARTER_FLOW_NAMES: &[&str] = &[
@@ -1015,67 +1015,30 @@ fn run_retrospective_locates_default_and_external_run_directories() {
 }
 
 #[test]
-fn mission_retrospective_locates_mission_in_state_db_and_resolves_runs_dir() {
+fn mission_retrospective_reads_missions_through_the_cli_not_the_state_db() {
     let flow = bundled_flow("software-development/mission-retrospective");
-    let config = serde_json::to_value(&flow.nodes["locate_mission"].config).unwrap();
-    let temp = tempfile::tempdir().unwrap();
-    let spark_home = temp.path().join("spark-home");
-    let runs_root = spark_home.join("projects");
-    fs::create_dir_all(runs_root.join("project-default/runs")).unwrap();
-    fs::create_dir_all(runs_root.join("project-external")).unwrap();
-    let db_path = spark_home.join("state.sqlite3");
-    let seed = Command::new("python3")
-        .arg("-c")
-        .arg(
-            "import sqlite3, sys; \
-             c = sqlite3.connect(sys.argv[1]); \
-             c.execute('CREATE TABLE missions (project_id TEXT NOT NULL, mission_id TEXT NOT NULL, payload TEXT NOT NULL)'); \
-             c.execute(\"INSERT INTO missions VALUES ('project-default', 'mission-1', '{}')\"); \
-             c.execute(\"INSERT INTO missions VALUES ('project-external', 'mission-2', '{}')\"); \
-             c.commit(); c.close()",
-        )
-        .arg(&db_path)
-        .output()
-        .unwrap();
-    assert!(seed.status.success(), "{:?}", seed);
-
-    let locate = |mission: &str| {
-        Command::new("sh")
-            .arg("-c")
-            .arg(config["command"].as_str().unwrap())
-            .env("SPARK_HOME", &spark_home)
-            .env("SPARK_RUNS_ROOT", &runs_root)
-            .env("SPARK_TARGET_MISSION_ID", mission)
-            .output()
-            .unwrap()
-    };
-    for (mission, project_id, expected_runs) in [
-        (
-            "mission-1",
-            "project-default",
-            runs_root.join("project-default/runs"),
-        ),
-        (
-            "mission-2",
-            "project-external",
-            runs_root.join("project-external"),
-        ),
-    ] {
-        let output = locate(mission);
+    assert_eq!(route_to(&flow, "start", "next"), "review_mission");
+    for node_id in ["review_mission", "verify_review"] {
+        let config = serde_json::to_value(&flow.nodes[node_id].config).unwrap();
+        let prompt = config["prompt"].as_str().expect("agent prompt");
+        assert!(prompt.contains("spark mission get"), "{node_id}");
+        assert!(prompt.contains("spark conversation read"), "{node_id}");
+        // Older turns and other projects' missions are reachable, not skipped.
+        assert!(prompt.contains("--before"), "{node_id}");
+        assert!(prompt.contains("older_cursor"), "{node_id}");
         assert!(
-            output.status.success(),
-            "{mission}: {}",
-            String::from_utf8_lossy(&output.stderr)
+            prompt.contains("spark mission list --all-projects"),
+            "{node_id}"
         );
-        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(Path::new(result["state_db"].as_str().unwrap()), db_path);
-        assert_eq!(result["project_id"].as_str().unwrap(), project_id);
-        assert_eq!(
-            Path::new(result["runs_dir"].as_str().unwrap()),
-            expected_runs
-        );
+        assert!(prompt.contains("internal.runs_dir"), "{node_id}");
+        assert!(!prompt.contains("state_db"), "{node_id}");
     }
-    assert!(!locate("mission-missing").status.success());
+    for (file, text) in
+        flows::starter_flow_files("software-development/mission-retrospective").expect("files")
+    {
+        assert!(!text.contains("state.sqlite3"), "{file}");
+        assert!(!text.contains("python3"), "{file}");
+    }
 }
 
 #[test]
@@ -1506,50 +1469,6 @@ fn guide_model_icon_and_provider_template_resources_are_available() {
     assert!(catalog_entries
         .iter()
         .any(|entry| entry["provider"] == "gemini" && entry["id"] == "gemini-3.1-pro-preview"));
-
-    assert!(icons::favicon().expect("favicon").bytes().len() > 1000);
-    assert_eq!(
-        icons::root_image_names(),
-        vec![
-            "spark-app-icon-dark.png".to_string(),
-            "spark-symbol-light.png".to_string(),
-            "spark-wordmark-dark-orange-symbol.png".to_string(),
-            "spark-wordmark-light-mono-symbol.png".to_string(),
-            "spark-wordmark-light-orange-symbol.png".to_string(),
-        ]
-    );
-    assert!(
-        icons::load_root_image("spark-wordmark-light-orange-symbol.png")
-            .expect("root image")
-            .bytes()
-            .len()
-            > 1000
-    );
-
-    let template = resources::provider_env_template();
-    let text = template.text().expect("provider template utf-8");
-    for key in [
-        "OPENAI_API_KEY",
-        "OPENAI_BASE_URL",
-        "OPENAI_ORG_ID",
-        "OPENAI_PROJECT_ID",
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_BASE_URL",
-        "GEMINI_API_KEY",
-        "GEMINI_BASE_URL",
-        "GOOGLE_API_KEY",
-        "OPENROUTER_API_KEY",
-        "OPENROUTER_BASE_URL",
-        "OPENROUTER_HTTP_REFERER",
-        "OPENROUTER_TITLE",
-        "LITELLM_BASE_URL",
-        "LITELLM_API_KEY",
-        "OPENAI_COMPATIBLE_BASE_URL",
-        "OPENAI_COMPATIBLE_API_KEY",
-    ] {
-        assert!(text.contains(key), "{key}");
-    }
-    assert!(!text.contains("your_key_here"));
 }
 
 fn settings(root: &Path) -> SparkSettings {

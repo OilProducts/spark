@@ -5,8 +5,7 @@ role: adversarial-reviewer
 contracts:
   reads_context:
   - context.request.mission_id
-  - context.retro.state_db
-  - context.retro.runs_dir
+  - internal.runs_dir
   - context.retro.assessment
   - context.retro.evidence
   - context.review.contested
@@ -29,6 +28,6 @@ routes:
     description: The completed verification supports the diagnosis, plan or active-item state under this node’s stated checks; write its required evidence and clear stale findings as instructed.
 ---
 
-Under review: a mission retrospective for `context.request.mission_id`. Try to refute `context.retro.assessment` and `context.retro.evidence` against the mission record and conversation in `context.retro.state_db` (read-only), the child runs under `context.retro.runs_dir`, and the repository without changing any files. Re-check cited run counts, statuses, and commit hashes; verify that claimed root causes actually precede downstream casualties; test whether any item claimed as covered was silently missed or weakened; and look for major failures, churn, or playbook/flow defects the review overlooked.
+Under review: a mission retrospective for `context.request.mission_id`. Try to refute `context.retro.assessment` and `context.retro.evidence` against the mission record (`spark mission get`, with `--project` from `spark mission list --all-projects` when the mission is in another project), its full conversation (`spark conversation read`, following `older_cursor` with `--before` until no older turns remain), its child runs (`spark run get`, `spark run journal`, `spark run artifacts`, and their run records under `internal.runs_dir`), and the repository without changing any files. Treat the mission record's run roster and inbox cursors as summary data and check delivered events against conversation turns; a claim resting on event details neither the CLI nor the run records expose is a gap unless the assessment records it as one. Re-check cited run counts, statuses, and commit hashes; verify that claimed root causes actually precede downstream casualties; test whether any item claimed as covered was silently missed or weakened; and look for major failures, churn, or playbook/flow defects the review overlooked.
 
 If `context.review.contested` is present, it lists earlier findings the author contests, each with its evidence; re-check each one. Apply a materiality bar when deciding between `verified` and `gaps`: choose `gaps` only for material factual errors, unsupported or contradicted conclusions, misattributed root causes, or major omitted failures or scope gaps that would change the takeaway or recommendations. Do not bounce for minor timing subdivisions, secondary wording polish, or low-impact caveats once the core chronology, counts, and findings hold up — record minor nuances in `notes` and choose `verified`, clearing `context.review.required_changes` and `context.review.contested` to null so no stale gap list survives. When choosing `gaps`, set `context.review.required_changes` describing precisely each material gap and what evidence resolves it. Choose `blocked` only when you cannot perform the verification at all. Respond with ONLY a JSON decision envelope.

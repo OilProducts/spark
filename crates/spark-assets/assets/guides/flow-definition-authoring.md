@@ -64,10 +64,9 @@ into the project's `.spark/` and no ignore file. A Git worktree there still
 belongs to its source repository: it stays usable only while that repository
 does, and moving it breaks it.
 
-The Rust `FlowDefinition` type is the assembled form of a flow, and
-`assets/schemas/flow-definition.schema.json` describes its JSON form. The
-editor's structured mode loads and saves that form as JSON, and the server
-writes it into the directory, rewriting only the files that changed. The
+Spark assembles a flow's directory into one `FlowDefinition`. The editor's
+structured mode loads and saves that form as JSON, and the server writes it
+into the directory, rewriting only the files that changed. The
 editor's file view shows and saves the flow's files with their exact text.
 
 ## Minimal Flow
@@ -834,7 +833,7 @@ re-review.
 Validate a flow directory before launching:
 
 ```bash
-spark flow validate --dir crates/spark-assets/assets/flows/examples/simple-linear --text
+spark flow validate --dir <project>/.spark/definitions/flows/examples/my-flow --text
 ```
 
 Validation assembles the directory into a `FlowDefinition`, applies semantic

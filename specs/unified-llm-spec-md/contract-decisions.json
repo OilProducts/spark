@@ -1,8 +1,0 @@
-[
-  {
-    "id": "unified-llm-cargo-cutover",
-    "summary": "Unified LLM runtime behavior is implemented and validated in Rust.",
-    "implementation_contract": "Provider DTOs, catalog loading, request generation, streaming, retry behavior, tools, and structured output are Rust-owned.",
-    "validation_expectations": "Run cargo test --workspace --all-features as part of the full Cargo/frontend gate."
-  }
-]

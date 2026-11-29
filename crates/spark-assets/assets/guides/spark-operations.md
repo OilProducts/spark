@@ -240,7 +240,6 @@ Trigger operation notes:
 - Webhook triggers use the shared Workspace webhook ingress route and validate their secret before dispatch. Their key and secret hash live only in Spark's runtime state, never in the project's definitions; a webhook definition copied from another project has no key until its secret is regenerated.
 - An action's `mode` is `static` (launch `flow_name` in the trigger's project, the default), `mission` (deliver to `mission_id` in the trigger's project), or `role` (deliver to the standing role `role` in the trigger's project). `flow_event` triggers fire only for runs in their own project.
 - Production trigger runtime state, dispatch provenance, and live trigger events are emitted by the Rust trigger runtime. The browser/operator stream observes trigger changes through `/workspace/api/live/events` with `triggers_project_path`.
-- Trigger-launched repository mutation policy is compatibility behavior, not a new safety policy defined by this guide.
 
 ## Packaged, Service, And Container Operation
 
@@ -251,7 +250,7 @@ spark-server init
 spark-server serve --host 127.0.0.1 --port 8000
 ```
 
-Linux user service (binds `127.0.0.1` by default; Spark does not authenticate requests, so `--host 0.0.0.0` exposes the unauthenticated server to the network):
+Linux user service (binds `127.0.0.1` by default; read the network-exposure rule below before passing `--host 0.0.0.0`):
 
 ```bash
 spark-server service install --host 127.0.0.1 --port 8000
@@ -263,6 +262,7 @@ Operational rules:
 
 - Every Spark process, desktop, server and CLI alike, uses one data directory: `$SPARK_HOME` when it is set, else `~/.spark`. `spark-server --data-dir` overrides it for that server. Agents receive the server's data directory as `SPARK_HOME`, and their homes are `$SPARK_HOME/runtime/<agent>`.
 - The service loads provider secrets from `$SPARK_HOME/config/provider.env` when that file exists.
+- Network exposure: a caller needs a token from pairing (see Link Environments) unless it connects directly over loopback to a loopback or wildcard (`0.0.0.0`) listener. That requirement covers every route except these public ones, which anyone who can reach the listener may call: the page and its assets (`/`, `/favicon.ico`, `/assets/...`), the environment descriptor (`GET /environment`), pairing (`POST /environment/pair`), and webhook ingress (`POST /workspace/api/webhooks`), which checks each trigger's own key and secret instead.
 - Source checkouts should use `SPARK_HOME=~/.spark-dev cargo run -p spark-server --bin spark-server -- init` and `SPARK_HOME=~/.spark-dev cargo run -p spark-server --bin spark-server -- serve --port 8010` instead of mutating a stable packaged runtime.
 ## Storage, Removal And Reset
 
