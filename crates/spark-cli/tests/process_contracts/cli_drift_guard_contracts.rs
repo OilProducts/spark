@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use spark_cli::{request_plan_with_args_env_and_stdin, EXIT_USAGE_ERROR};
 
 /// The Rust sources whose prompt strings teach `spark` commands.
-const PROMPT_SOURCES: [&str; 5] = [
-    "crates/spark-workspace/src/conversations.rs",
+const PROMPT_SOURCES: [&str; 6] = [
+    "crates/spark-workspace/src/conversations/frame.rs",
+    "crates/spark-workspace/src/conversations/launch.rs",
     "crates/spark-workspace/src/missions.rs",
     "crates/spark-workspace/src/roles.rs",
     "crates/spark-workspace/src/delegations.rs",
