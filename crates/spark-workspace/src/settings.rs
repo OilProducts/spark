@@ -959,10 +959,20 @@ pub fn project_model_settings_view(
     };
     let mut models = json!({"scope":"project", "project_path":project_path, "revision":stored.revision,
         "stored":stored.model_settings, "effective":null, "source":source, "restart_fields":[], "validation_errors":[]});
-    // The same resolution turn start and launch use: the project override first, in its work area.
-    let resolved = spark_agent_adapter::config::read_project_model_defaults(settings, project_path)
-        .map(|defaults| json!(defaults.map(|(group, _)| group)))
-        .map_err(|(_, error)| error);
+    // Resolved from the row shown above, by the rules turn start and launch use
+    // (`read_project_model_defaults`): the project override first, validated in its work area.
+    let resolved = spark_storage::settings::stored_project_model_defaults(settings, &stored)
+        .map_err(|(_, error)| error.to_string())
+        .and_then(|defaults| {
+            if let Some((group, _)) = &defaults {
+                spark_agent_adapter::config::validate_model_settings_in_work_area(
+                    settings,
+                    Some(std::path::Path::new(project_path)),
+                    group,
+                )?;
+            }
+            Ok(json!(defaults.map(|(group, _)| group)))
+        });
     match resolved {
         Ok(effective) => models["effective"] = effective,
         Err(error) => {

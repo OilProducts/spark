@@ -513,59 +513,77 @@ fn failing_inherited_model_settings_report_the_level_that_failed() {
         "{inherited_workspace}"
     );
 
-    // A valid project override wins without reading a malformed workspace [models] section.
-    std::fs::write(
-        harness.settings.config_dir.join("spark.toml"),
+    let project_models = || {
+        spark_workspace::settings::project_model_settings_view(&harness.settings, &harness.project)
+            .unwrap()["models"]
+            .clone()
+    };
+    // A wrongly typed [models] section, and TOML that does not parse at all.
+    for malformed in [
         "schema_version = 1\n\n[models]\nprovider = 5\n",
-    )
-    .unwrap();
+        "schema_version = 1\n\n[models]\nprovider = \"anthropic\n",
+    ] {
+        std::fs::write(harness.settings.config_dir.join("spark.toml"), malformed).unwrap();
+
+        // A valid project override wins without reading the malformed workspace file.
+        set_project_models(Some(
+            json!({"provider": "anthropic", "model": "claude-sonnet-4-6"}),
+        ));
+        let project_view = project_models();
+        assert_eq!(
+            project_view["validation_errors"],
+            json!([]),
+            "{project_view}"
+        );
+        assert_eq!(project_view["source"], "project", "{project_view}");
+        assert_eq!(
+            project_view["effective"]["model"], "claude-sonnet-4-6",
+            "{project_view}"
+        );
+        assert_eq!(models("chat-1")["effective"]["model"], "claude-sonnet-4-6");
+
+        // An invalid project override is reported against the state database, not spark.toml.
+        set_project_models(Some(json!({"provider": "anthropic", "llm_profile": "p"})));
+        let (source, error) = spark_storage::settings::read_project_model_defaults(
+            &harness.settings,
+            &harness.project,
+        )
+        .unwrap_err();
+        assert_eq!(source, spark_common::settings::ModelSettingsSource::Project);
+        let error = error.to_string();
+        assert!(
+            error.contains(spark_storage::conversation::STATE_DATABASE_FILE_NAME)
+                && !error.contains("spark.toml"),
+            "{error}"
+        );
+
+        // Without an override, the malformed workspace file fails as the workspace's.
+        set_project_models(None);
+        let project_view = project_models();
+        assert_eq!(project_view["source"], "workspace", "{project_view}");
+        assert!(project_view["effective"].is_null(), "{project_view}");
+        assert!(
+            project_view["validation_errors"][0]
+                .as_str()
+                .unwrap_or_default()
+                .contains("spark.toml"),
+            "{project_view}"
+        );
+    }
+
+    // A project row resolves to its own selection even after a later save,
+    // so a view built from one row never mixes in another revision's model.
     set_project_models(Some(
         json!({"provider": "anthropic", "model": "claude-sonnet-4-6"}),
     ));
-    let project_view =
-        spark_workspace::settings::project_model_settings_view(&harness.settings, &harness.project)
-            .unwrap()["models"]
-            .clone();
-    assert_eq!(
-        project_view["validation_errors"],
-        json!([]),
-        "{project_view}"
-    );
-    assert_eq!(project_view["source"], "project", "{project_view}");
-    assert_eq!(
-        project_view["effective"]["model"], "claude-sonnet-4-6",
-        "{project_view}"
-    );
-    assert_eq!(models("chat-1")["effective"]["model"], "claude-sonnet-4-6");
-
-    // An invalid project override is reported against the state database, not spark.toml.
-    set_project_models(Some(json!({"provider": "anthropic", "llm_profile": "p"})));
-    let (source, error) =
-        spark_storage::settings::read_project_model_defaults(&harness.settings, &harness.project)
-            .unwrap_err();
-    assert_eq!(source, spark_common::settings::ModelSettingsSource::Project);
-    let error = error.to_string();
-    assert!(
-        error.contains(spark_storage::conversation::STATE_DATABASE_FILE_NAME)
-            && !error.contains("spark.toml"),
-        "{error}"
-    );
-
-    // Without an override, the malformed workspace section fails as the workspace's.
+    let captured = registry.project_settings(&harness.project).unwrap();
     set_project_models(None);
-    let project_view =
-        spark_workspace::settings::project_model_settings_view(&harness.settings, &harness.project)
-            .unwrap()["models"]
-            .clone();
-    assert_eq!(project_view["source"], "workspace", "{project_view}");
-    assert!(project_view["effective"].is_null(), "{project_view}");
-    assert!(
-        project_view["validation_errors"][0]
-            .as_str()
-            .unwrap_or_default()
-            .contains("spark.toml"),
-        "{project_view}"
-    );
+    let (group, source) =
+        spark_storage::settings::stored_project_model_defaults(&harness.settings, &captured)
+            .unwrap()
+            .unwrap();
+    assert_eq!(source, spark_common::settings::ModelSettingsSource::Project);
+    assert_eq!(group.model.as_deref(), Some("claude-sonnet-4-6"));
 }
 
 #[test]
