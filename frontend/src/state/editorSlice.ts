@@ -58,11 +58,6 @@ const deriveNextFlowMetadataState = (
         flowMetadataUserEditVersion: markDirty
             ? state.flowMetadataUserEditVersion + 1
             : state.flowMetadataUserEditVersion,
-        graphAttrs: normalizedMetadata,
-        graphAttrErrors: nextFlowMetadataErrors,
-        graphAttrsUserEditVersion: markDirty
-            ? state.flowMetadataUserEditVersion + 1
-            : state.flowMetadataUserEditVersion,
     }
 }
 
@@ -92,16 +87,12 @@ export const initialEditorSessionState = (route: RouteState = DEFAULT_ROUTE_STAT
     editorGraphSettingsPanelOpenByFlow: {},
     editorExpandChildFlowsByFlow: {},
     editorShowAdvancedFlowMetadataByFlow: {},
-    editorShowAdvancedGraphAttrsByFlow: {},
     editorLaunchInputDraftsByFlow: {},
     editorLaunchInputDraftErrorByFlow: {},
     editorNodeInspectorSessionsByNodeId: {},
     flowMetadata: {},
     flowMetadataErrors: {},
     flowMetadataUserEditVersion: 0,
-    graphAttrs: {},
-    graphAttrErrors: {},
-    graphAttrsUserEditVersion: 0,
     diagnostics: [],
     nodeDiagnostics: {},
     edgeDiagnostics: {},
@@ -191,20 +182,6 @@ export const createEditorSlice: StateCreator<AppState, [], [], EditorSlice> = (s
             },
         }))
     },
-    setEditorShowAdvancedGraphAttrs: (flowName, showAdvanced) => {
-        completePreferenceInteraction({ show_advanced_controls: showAdvanced })
-        set((state) => ({
-            preferredAdvancedControls: showAdvanced,
-            editorShowAdvancedGraphAttrsByFlow: {
-                ...state.editorShowAdvancedGraphAttrsByFlow,
-                [flowName]: showAdvanced,
-            },
-            editorShowAdvancedFlowMetadataByFlow: {
-                ...state.editorShowAdvancedFlowMetadataByFlow,
-                [flowName]: showAdvanced,
-            },
-        }))
-    },
     setEditorLaunchInputDraftState: (flowName, drafts, error) =>
         set((state) => ({
             editorLaunchInputDraftsByFlow: {
@@ -257,31 +234,6 @@ export const createEditorSlice: StateCreator<AppState, [], [], EditorSlice> = (s
                 true,
             )
         }),
-    setGraphAttrs: (attrs) =>
-        set((state) => deriveNextFlowMetadataState(state, attrs, true)),
-    replaceGraphAttrs: (attrs) =>
-        set((state) => deriveNextFlowMetadataState(state, attrs, false)),
-    updateGraphAttr: (key, value) =>
-        set((state) => {
-            const normalizedValue = normalizeGraphAttrValue(key, value)
-            const currentValue = state.flowMetadata[key]
-            const currentNormalizedValue = currentValue === undefined || currentValue === null
-                ? ''
-                : normalizeGraphAttrValue(key, String(currentValue))
-            const currentError = state.flowMetadataErrors[key] ?? null
-            const nextError = validateGraphAttrValue(key, normalizedValue)
-            if (currentNormalizedValue === normalizedValue && currentError === nextError) {
-                return state
-            }
-            return deriveNextFlowMetadataState(
-                state,
-                {
-                    ...state.flowMetadata,
-                    [key]: normalizedValue,
-                },
-                true,
-            )
-        }),
     setDiagnostics: (diagnostics) =>
         set(() => {
             const { nodeDiagnostics, edgeDiagnostics } = buildDiagnosticMaps(diagnostics)
@@ -299,8 +251,6 @@ export const createEditorSlice: StateCreator<AppState, [], [], EditorSlice> = (s
             edgeDiagnostics: {},
             hasValidationErrors: false,
         })),
-    suppressPreview: false,
-    setSuppressPreview: (value) => set({ suppressPreview: value }),
     setUiDefaults: (values) =>
         set((state) => {
             const next = { ...state.uiDefaults, ...values }

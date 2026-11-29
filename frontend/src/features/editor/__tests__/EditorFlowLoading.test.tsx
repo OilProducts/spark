@@ -120,8 +120,6 @@ const resetEditorState = (activeFlow: string | null) => {
     activeFlow,
     flowLoadFailure: null,
     executionFlow: null,
-    suppressPreview: true,
-    graphAttrs: {},
     editorExpandChildFlowsByFlow: {},
     diagnostics: [],
     nodeDiagnostics: {},
@@ -369,7 +367,6 @@ describe('Editor structured metadata', () => {
       editorMode: 'structured',
       clientPreferencesLoaded: true,
       activeProjectPath: '/tmp/project',
-      suppressPreview: false,
     })
     // The bundled fallback: the project holds no copy of this flow.
     vi.mocked(loadEditorFlowPayload).mockReset()

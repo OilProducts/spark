@@ -1,3 +1,5 @@
+import { asUnknownRecord } from '@/lib/utils'
+
 export type LaunchInputType = 'string' | 'string[]' | 'boolean' | 'number' | 'json'
 
 export interface LaunchInputDefinition {
@@ -29,13 +31,6 @@ export interface LaunchContextBuildResult {
 export type LaunchInputFormValues = Record<string, string>
 
 const LAUNCH_INPUT_TYPES: LaunchInputType[] = ['string', 'string[]', 'boolean', 'number', 'json']
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        return null
-    }
-    return value as Record<string, unknown>
-}
 
 function isLaunchInputType(value: unknown): value is LaunchInputType {
     return typeof value === 'string' && LAUNCH_INPUT_TYPES.includes(value as LaunchInputType)
@@ -137,7 +132,7 @@ export function parseLaunchInputDefinitions(raw: unknown): ParsedLaunchInputDefi
         }
         const entries: LaunchInputDefinition[] = []
         for (const item of parsed) {
-            const record = asRecord(item)
+            const record = asUnknownRecord(item)
             if (!record) {
                 return { entries: [], error: 'Each launch input must be an object.' }
             }
@@ -358,7 +353,7 @@ export function launchContextToFormValues(
 // as editable text: one `key = decision` per line. Keys are kept as written,
 // so switch case keys keep their JSON scalar type (`0` vs `"0"`).
 export function formatDecisionMap(map: unknown): string {
-    return Object.entries(asRecord(map) ?? {})
+    return Object.entries(asUnknownRecord(map) ?? {})
         .map(([key, decision]) => `${key} = ${String(decision)}`)
         .join('\n')
 }

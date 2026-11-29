@@ -9,7 +9,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "shadcn:verify": "node ./scripts/shadcn-verify.mjs",
-    "test:unit": "vitest run --config=vitest.config.ts",
+    "test:unit": "vitest run --config=vitest.config.ts && node --test scripts/vite-proxy.test.mjs",
     "test:unit:watch": "vitest --config=vitest.config.ts",
     "ui:smoke": "playwright test --config=playwright.config.ts"
   },

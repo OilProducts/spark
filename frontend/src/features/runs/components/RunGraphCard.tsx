@@ -217,7 +217,7 @@ function RunGraphCanvasInner({
                 }
 
                 updateRunDetailSession(run.run_id, {
-                    graphAttrs: normalizeGraphAttrs(hydratedGraph.graphAttrs),
+                    graphAttrs: normalizeGraphAttrs(hydratedGraph.flowMetadata),
                     diagnostics: preview.diagnostics ?? [],
                     ...buildDiagnosticMaps(preview.diagnostics ?? []),
                     graphExpanded: runDetailSession?.expandChildFlows ?? false,

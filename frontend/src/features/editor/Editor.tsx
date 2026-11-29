@@ -347,7 +347,6 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
     const replaceFlowMetadata = useStore((state) => state.replaceFlowMetadata);
     const setDiagnostics = useStore((state) => state.setDiagnostics);
     const clearDiagnostics = useStore((state) => state.clearDiagnostics);
-    const suppressPreview = useStore((state) => state.suppressPreview);
     const expandChildFlows = useStore((state) => (
         state.activeFlow ? (state.editorExpandChildFlowsByFlow[state.activeFlow] ?? state.preferredExpandChildFlows) : false
     ));
@@ -385,6 +384,8 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
     const edgeSideIntentRef = useRef<Record<string, { sourceSide?: RouteSide; targetSide?: RouteSide }>>({});
     const routeRevisionRef = useRef(0);
     const expandChildFlowsRef = useRef(expandChildFlows);
+    // Whether the canvas's graph came from a preview with child flows expanded.
+    const hydratedExpandChildFlowsRef = useRef<boolean | null>(null);
     const canonicalFlowRef = useRef<NonNullable<ReturnType<typeof buildHydratedFlowGraph>>['flow']>(null);
     const canvasGraphRef = useRef({
         nodes: [] as Node[],
@@ -1003,6 +1004,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                     fileCount: data.files.length,
                 });
 
+                const previewedExpandChildFlows = expandChildFlowsRef.current;
                 const { preview, elapsedMs } = await requestPreview(
                     data.flow,
                     {
@@ -1011,7 +1013,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                     },
                     loadAbort.signal,
                     {
-                        expandChildren: expandChildFlowsRef.current,
+                        expandChildren: previewedExpandChildFlows,
                     },
                 );
                 if (!isCurrentLoad()) {
@@ -1049,6 +1051,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                 setNodes(withStoreSelection(hydrated.nodes, 'node'));
                 setEdges(withStoreSelection(hydrated.edges, 'edge'));
                 frameNewGraph(hydrated.nodes);
+                hydratedExpandChildFlowsRef.current = previewedExpandChildFlows;
                 if (!expandChildFlowsRef.current) {
                     persistLayoutState(hydrated.layout, false);
                 }
@@ -1123,7 +1126,6 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
         if (
             !flowName
             || !isHydrated
-            || suppressPreview
             || isDragging
             || editorMode !== 'structured'
         ) return;
@@ -1179,7 +1181,6 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
         flowMetadata,
         requestPreview,
         setDiagnostics,
-        suppressPreview,
         isDragging,
         isHydrated,
         editorMode,
@@ -1722,7 +1723,8 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
             || !flowName
             || !isHydrated
             || editorMode !== 'structured'
-            || (suppressPreview && !expandChildFlows)
+            // The flow's load already previewed it this way.
+            || hydratedExpandChildFlowsRef.current === expandChildFlows
         ) {
             return
         }
@@ -1775,6 +1777,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                 setNodes(withStoreSelection(hydrated.nodes, 'node'))
                 setEdges(withStoreSelection(hydrated.edges, 'edge'))
                 frameNewGraph(hydrated.nodes)
+                hydratedExpandChildFlowsRef.current = expandChildFlows
                 if (!expandChildFlowsRef.current) {
                     persistLayoutState(hydrated.layout, false)
                 }
@@ -1799,7 +1802,6 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
         persistLayoutState,
         replaceFlowMetadata,
         requestPreview,
-        suppressPreview,
         setEdges,
         setNodes,
     ]);

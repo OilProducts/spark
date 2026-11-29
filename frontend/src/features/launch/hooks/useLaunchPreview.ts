@@ -129,7 +129,7 @@ export function useLaunchPreview(
         () => diagnostics.some((diagnostic) => diagnostic.severity === 'error'),
         [diagnostics],
     )
-    const graphAttrs = hydratedGraph?.graphAttrs ?? {}
+    const graphAttrs = hydratedGraph?.flowMetadata ?? {}
 
     return {
         isLoadingPreview,

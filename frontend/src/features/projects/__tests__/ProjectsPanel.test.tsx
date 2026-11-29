@@ -265,7 +265,7 @@ const selectActiveConversation = (conversationId: string | null) => {
 const resetProjectScopeState = () => {
   {
 useStore.setState({...useStore.getState(),
-viewMode: 'projects',
+viewMode: 'home',
 activeProjectPath: null,
 activeFlow: null,
 workingDir: DEFAULT_WORKING_DIRECTORY,

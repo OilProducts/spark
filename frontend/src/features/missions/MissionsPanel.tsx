@@ -1,9 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useStore } from '@/store'
-import { fetchSpark } from '@/lib/fetchSpark'
 import { normalizeProjectPath } from '@/lib/projectPaths'
-import { workspaceUrl } from '@/lib/api/apiClient'
-import { extractHttpError } from '@/lib/api/shared'
 import { Button } from '@/components/ui/button'
 import { InlineError } from '@/components/app/inline-error'
 import { ListGroupLabel, SidePanelRow } from '@/components/app/side-panel-row'
@@ -13,48 +10,19 @@ import { MissionDetail } from './MissionDetail'
 import { useNarrowViewport } from '@/lib/useNarrowViewport'
 import { MissionEditor } from './MissionEditor'
 import { missionTone, shortLine } from './model/missionModel'
+import { MissionConflict, request, type Board, type Fields, type Mission, type Status } from './model/missionApi'
 import { SheetEmpty, ViewLayout } from '@/components/app/view-layout'
 import { ProjectPicker } from '@/features/projects/components/ProjectPicker'
 import { defaultProjectChoice, projectLabel } from '@/features/projects/model/projectChoices'
 import { markProjectUsed } from '@/features/projects/hooks/usePersistProjectState'
 import { selectMission } from '@/app/useAttention'
 
-export type Budget = { concurrent_runs: number; total_runs: number }
-export type Fields = { title: string; description: string; archived: boolean; budget?: Budget; playbook?: string | null }
-export type Playbook = { name: string; title: string; description: string; text?: string }
-export type Status = 'draft' | 'running' | 'needs_you' | 'closed'
-export type RosterEntry = { run_id: string; flow_name: string; summary: string; launched_at: string; status: string }
-export type Mission = {
-    id: string; project_path: string; source_conversation_id?: string | null; revision: number; created_at?: string; updated_at?: string; fields: Fields; activity: { revision: number; actor: string; at: string; note: string; before?: Fields; after?: Fields }[]
-    wait_reason?: string | null; waiting?: boolean
-    status?: Status; conversation_id?: string | null; runs?: RosterEntry[]; cursor?: number; event_seq?: number
-    closed?: { status: 'done' | 'failed' | 'canceled'; reason: string; at: string; actor?: string } | null; started_at?: string | null
-    /** The playbook as it was on Start. */
-    playbook?: Playbook | null
-    /** The run question a Needs you mission waits on, as the run asked it. */
-    question?: unknown
-}
 type Draft = { editing: Mission | null; fields: Fields; conflict: boolean }
-export type Board = { missions: Mission[] }
 const empty: Fields = { title: '', description: '', archived: false }
 // Missions carry native paths (C:\repo); a selection restored from storage holds the normalized one (C:/repo).
 const sameProjectPath = (left: string, right: string) => normalizeProjectPath(left) === normalizeProjectPath(right)
 export const groups: [Status, string][] = [['needs_you', 'Needs you'], ['running', 'Running'], ['draft', 'Drafts'], ['closed', 'Closed']]
 export const statusLabels: Record<Status, string> = { needs_you: 'Needs you', running: 'Running', draft: 'Draft', closed: 'Closed' }
-export class MissionConflict extends Error {}
-/** Reads with no body; posts to `action` routes; creates without an id; otherwise patches. An empty project reads every project's missions. */
-export async function request<T>(project: string, id = '', body?: unknown, action = ''): Promise<T> {
-    const method = body === undefined ? undefined : action || !id ? 'POST' : 'PATCH'
-    const query = project ? `${action.includes('?') ? '&' : '?'}project_path=${encodeURIComponent(project)}` : ''
-    const response = await fetchSpark(workspaceUrl(`/missions${id ? `/${encodeURIComponent(id)}` : ''}${action}${query}`), method ? { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined)
-    if (response.status === 409) {
-        const value = await response.json().catch(() => null) as { detail?: string } | null
-        throw new MissionConflict((action && value?.detail) || 'This mission changed on the server. Your edits are preserved. Refresh and reconcile the latest revision before saving.')
-    }
-    // Spark's reason when it gives one; a proxy's plain-text error page reads as Spark being unreachable.
-    if (!response.ok) throw await extractHttpError(response, '/workspace/api/missions')
-    return await response.json() as T
-}
 /** Every project's missions in the panel, grouped by state; the selected one in the main area. */
 export function MissionsPanel({ active }: { active: boolean }) {
     const registry = useStore(s => s.projectRegistry)

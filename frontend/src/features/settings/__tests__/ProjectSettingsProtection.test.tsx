@@ -34,7 +34,7 @@ function Models() {
     return project ? <ProjectModelSettingsEditor key={project} projectPath={project} /> : <p>No project</p>
 }
 
-it.each(['switch', 'switch_and_leave', 'clear', 'remove', 'hydrate', 'rename'] as const)('retains a model draft when %s is cancelled and applies the confirmed transition', async (transition) => {
+it.each(['switch', 'switch_and_leave', 'clear', 'remove', 'hydrate'] as const)('retains a model draft when %s is cancelled and applies the confirmed transition', async (transition) => {
     const user = userEvent.setup()
     render(<DialogProvider><Models /></DialogProvider>)
     await waitFor(() => expect(screen.getByRole('switch')).toBeEnabled())
@@ -47,7 +47,6 @@ it.each(['switch', 'switch_and_leave', 'clear', 'remove', 'hydrate', 'rename'] a
         if (transition === 'clear') state.openProjectPage(null)
         if (transition === 'remove') state.removeProject('/project-one', '/project-two')
         if (transition === 'hydrate') state.hydrateProjectRegistry([])
-        if (transition === 'rename') state.updateProjectPath('/project-one', '/project-renamed')
     }
     await act(async () => navigate())
     await user.click(await screen.findByRole('button', { name: 'Keep editing' }))

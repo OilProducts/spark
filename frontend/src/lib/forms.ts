@@ -2,6 +2,8 @@
 // schema, the person's draft, and the reply. The checks mirror the backend's, which stays the
 // authority: a reply the backend refuses leaves the question pending.
 
+import { asUnknownRecord } from '@/lib/utils'
+
 /** A form as asked: its Spark request ID, who asks, why, and the original restricted schema. */
 export interface FormQuestion {
     requestId: string
@@ -48,15 +50,12 @@ export interface FormField {
  */
 export type FormDraft = Record<string, string | string[] | null>
 
-const asRecord = (value: unknown): Record<string, unknown> | null => (
-    value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
-)
 const text = (value: unknown) => (typeof value === 'string' ? value : '')
 const numberOrNull = (value: unknown) => (typeof value === 'number' ? value : null)
 
 export function parseFormQuestion(value: unknown): FormQuestion | null {
-    const record = asRecord(value)
-    const schema = asRecord(record?.schema)
+    const record = asUnknownRecord(value)
+    const schema = asUnknownRecord(record?.schema)
     if (!record || !schema) return null
     return {
         requestId: text(record.request_id),
@@ -68,7 +67,7 @@ export function parseFormQuestion(value: unknown): FormQuestion | null {
 }
 
 const titledChoices = (options: unknown) => (Array.isArray(options) ? options : [])
-    .map(asRecord)
+    .map(asUnknownRecord)
     .filter((option): option is Record<string, unknown> => typeof option?.const === 'string')
     .map((option) => ({
         value: option.const as string,
@@ -82,9 +81,9 @@ const plainChoices = (values: unknown) => (Array.isArray(values) ? values : [])
 
 export function formFields(schema: Record<string, unknown>): FormField[] {
     const required = Array.isArray(schema.required) ? schema.required : []
-    return Object.entries(asRecord(schema.properties) ?? {}).map(([name, raw]) => {
-        const property = asRecord(raw) ?? {}
-        const items = asRecord(property.items) ?? {}
+    return Object.entries(asUnknownRecord(schema.properties) ?? {}).map(([name, raw]) => {
+        const property = asUnknownRecord(raw) ?? {}
+        const items = asUnknownRecord(property.items) ?? {}
         const type = text(property.type)
         const choices = type === 'array'
             ? (items.anyOf ? titledChoices(items.anyOf) : plainChoices(items.enum))
@@ -257,10 +256,10 @@ export function draftReply(fields: FormField[], draft: FormDraft): { reply: Form
 }
 
 export function parseFormReply(value: unknown): FormReply | null {
-    const record = asRecord(value)
+    const record = asUnknownRecord(value)
     if (record?.action === 'decline' || record?.action === 'cancel') return { action: record.action }
     if (record?.action !== 'accept') return null
-    return { action: 'accept', content: (asRecord(record.content) ?? {}) as Record<string, FormValue> }
+    return { action: 'accept', content: (asUnknownRecord(record.content) ?? {}) as Record<string, FormValue> }
 }
 
 /** A reply as its labelled values, in the form's order. */
