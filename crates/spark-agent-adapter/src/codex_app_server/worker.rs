@@ -24,7 +24,7 @@ use super::user_input::{
     register_request_user_input_response, request_user_input_response_payload,
     PendingRequestUserInputResponse,
 };
-use super::CODEX_APP_SERVER_BACKEND;
+use super::{CODEX_APP_SERVER_BACKEND, LOG_TARGET};
 use crate::stdio_transport::{
     sleep_until, Blocking, Budget, End, Endpoints, Held, Outgoing, Refused, Status, Stop, LIMITS,
     PENDING_LIMIT,
@@ -501,7 +501,7 @@ impl Worker {
             .and_then(id_key)
             .and_then(|key| key.parse::<u64>().ok());
         let Some(pending) = id.and_then(|id| self.pending.remove(&id)) else {
-            tracing::debug!(id = ?message.get("id"), "codex app-server sent an unexpected response");
+            tracing::debug!(target: LOG_TARGET, id = ?message.get("id"), "codex app-server sent an unexpected response");
             return;
         };
         match pending.call {
@@ -534,7 +534,7 @@ impl Worker {
                 let accepted = message.get("error").is_none();
                 if !accepted {
                     let error = rpc_error("codex app-server turn/steer failed", &message);
-                    tracing::warn!(error = %error.message, "codex app-server turn/steer failed");
+                    tracing::warn!(target: LOG_TARGET, error = %error.message, "codex app-server turn/steer failed");
                 }
                 if let Some(turn) = self.turn.as_mut() {
                     turn.steering = false;
@@ -548,7 +548,7 @@ impl Worker {
             }
             Call::Interrupt => {
                 if message.get("error").is_some() {
-                    tracing::warn!(%message, "codex app-server turn/interrupt failed");
+                    tracing::warn!(target: LOG_TARGET, %message, "codex app-server turn/interrupt failed");
                 }
             }
         }
@@ -639,7 +639,7 @@ impl Worker {
                 // recall: the app-server is stopped, and the sender hears
                 // false only once it has exited and can read nothing more.
                 Call::Steer(steer) => {
-                    tracing::warn!(error = %error.message, "codex app-server turn/steer failed");
+                    tracing::warn!(target: LOG_TARGET, error = %error.message, "codex app-server turn/steer failed");
                     self.stalled.push(steer);
                     self.end(io, Ended::Failed(error)).await;
                 }
@@ -985,7 +985,7 @@ impl Worker {
                 }
             }
             Call::Steer(steer) => {
-                tracing::warn!(error = %error.message, "codex app-server turn/steer failed");
+                tracing::warn!(target: LOG_TARGET, error = %error.message, "codex app-server turn/steer failed");
                 if let Some(turn) = self.turn.as_mut() {
                     turn.steering = false;
                 }

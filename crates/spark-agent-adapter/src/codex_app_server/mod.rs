@@ -32,3 +32,6 @@ pub use models::{
 pub use crate::process_env::spark_agent_environment;
 
 pub const CODEX_APP_SERVER_BACKEND: &str = "codex_app_server";
+
+/// Logs keep the target they had before this module was split.
+const LOG_TARGET: &str = module_path!();
