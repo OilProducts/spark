@@ -1877,12 +1877,73 @@ pub fn flow_definition_schema_value() -> Value {
     serde_json::to_value(schema_for!(FlowDefinition)).unwrap_or_else(|_| json!({}))
 }
 
+/// Node attributes that only typed fields may set; a node's `extensions`
+/// cannot override them.
+const CORE_NODE_EXTENSION_KEYS: &[&str] = &[
+    "class",
+    "codergen.contract_repair_attempts",
+    "codergen.execution_mode",
+    "codergen.response_contract",
+    "codergen.runtime_mode",
+    "kind",
+    "label",
+    "llm_model",
+    "llm_profile",
+    "llm_provider",
+    "manager.actions",
+    "manager.max_cycles",
+    "manager.poll_interval",
+    "manager.steer_cooldown",
+    "manager.stop_condition",
+    "max_retries",
+    "max_parallel",
+    "options",
+    "prompt",
+    "reasoning_effort",
+    "thinking",
+    "thinking_budget_tokens",
+    "reasoning_mode",
+    "reasoning_summary",
+    "retry_policy",
+    "session_config",
+    "shape",
+    "spark.reads_context",
+    "spark.writes_context",
+    "stack.child_autostart",
+    "stack.child_flow_ref",
+    "timeout",
+    "tool.artifacts.paths",
+    "tool.artifacts.stderr",
+    "tool.artifacts.stdout",
+    "tool.command",
+    "tool.env_map",
+    "tool.hooks.post",
+    "tool.hooks.pre",
+    "tool.output_map",
+    "type",
+];
+
 fn runtime_dot_node(node_id: &str, node: &FlowNode) -> DotNode {
+    let attrs = node_attrs_for_handler(node_id, node);
+    let explicit_attr_keys = attrs.keys().cloned().collect();
+    DotNode {
+        node_id: node_id.to_string(),
+        attrs,
+        line: 0,
+        declaration_order: 0,
+        explicit_attr_keys,
+    }
+}
+
+/// A node's handler attributes. A node's own execution settings carry
+/// `line: 1`, which marks them authored rather than inherited from the
+/// flow's defaults (see `node_has_explicit_attr`).
+pub fn node_attrs_for_handler(node_id: &str, node: &FlowNode) -> BTreeMap<String, DotAttribute> {
     let mut attrs = BTreeMap::new();
     insert_string_attr(&mut attrs, "label", &node.label);
     insert_string_attr(&mut attrs, "description", &node.description);
-    insert_string_attr(&mut attrs, "shape", runtime_shape(&node.kind));
     insert_string_attr(&mut attrs, "type", runtime_handler_type(&node.kind));
+    insert_string_attr(&mut attrs, "shape", runtime_shape(&node.kind));
     if let Some(prompt) = node_prompt(node) {
         insert_string_attr(&mut attrs, "prompt", &prompt);
     }
@@ -1897,6 +1958,77 @@ fn runtime_dot_node(node_id: &str, node: &FlowNode) -> DotNode {
         insert_tool_map_attr(&mut attrs, "tool.env_map", env_map);
         insert_tool_map_attr(&mut attrs, "tool.output_map", output_map);
     }
+    if let Some(NodeConfig::Subflow { flow_ref, .. }) = node.config.as_ref() {
+        insert_string_attr(&mut attrs, "stack.child_flow_ref", flow_ref);
+    }
+    if let Some(NodeConfig::Parallel {
+        max_parallel: Some(value),
+        ..
+    }) = node.config.as_ref()
+    {
+        insert_i64_attr(&mut attrs, "max_parallel", *value as i64);
+    }
+    if let Some(runtime) = node.runtime.as_ref() {
+        if let Some(value) = runtime.class.as_deref() {
+            insert_string_attr(&mut attrs, "class", value);
+        }
+        if let Some(value) = runtime.max_visits {
+            insert_i64_attr(&mut attrs, "max_visits", value as i64);
+        }
+        if let Ok(Some(seconds)) = runtime.timeout_seconds() {
+            insert_attr(&mut attrs, "timeout", DotValue::Float(seconds), 0);
+        }
+    }
+    if let Some(contracts) = node.contracts.as_ref() {
+        if !contracts.reads_context.is_empty() {
+            insert_json_string_attr(&mut attrs, "spark.reads_context", &contracts.reads_context);
+        }
+        if !contracts.writes_context.is_empty() {
+            insert_json_string_attr(
+                &mut attrs,
+                "spark.writes_context",
+                &contracts.writes_context,
+            );
+        }
+        if let Some(value) = contracts.response.as_deref() {
+            insert_string_attr(&mut attrs, "codergen.response_contract", value);
+        }
+        if let Some(value) = contracts.repair_attempts {
+            insert_i64_attr(
+                &mut attrs,
+                "codergen.contract_repair_attempts",
+                value as i64,
+            );
+        }
+        if let Some(value) = contracts.runtime_mode.as_deref() {
+            insert_string_attr(&mut attrs, "codergen.runtime_mode", value);
+        }
+    }
+    if let Some(manager) = node.manager.as_ref() {
+        if let Some(value) = manager.poll_interval.as_deref() {
+            insert_string_attr(&mut attrs, "manager.poll_interval", value);
+        }
+        if let Some(value) = manager.max_cycles {
+            insert_i64_attr(&mut attrs, "manager.max_cycles", value as i64);
+        }
+        if let Some(value) = manager.stop_condition.as_deref() {
+            insert_string_attr(&mut attrs, "manager.stop_condition", value);
+        }
+        if !manager.actions.is_empty() {
+            insert_string_attr(&mut attrs, "manager.actions", &manager.actions.join(","));
+        }
+        if let Some(value) = manager.steer_cooldown.as_deref() {
+            insert_string_attr(&mut attrs, "manager.steer_cooldown", value);
+        }
+        if let Some(value) = manager.child_autostart {
+            insert_attr(
+                &mut attrs,
+                "stack.child_autostart",
+                DotValue::Boolean(value),
+                0,
+            );
+        }
+    }
     if let Some(retry) = node.retry.as_ref() {
         if let Some(policy) = retry.policy.as_deref() {
             insert_string_attr(&mut attrs, "retry_policy", policy);
@@ -1906,55 +2038,36 @@ fn runtime_dot_node(node_id: &str, node: &FlowNode) -> DotNode {
         }
     }
     if let Some(execution) = node.execution.as_ref() {
-        if let Some(value) = execution.llm_provider.as_deref() {
-            insert_string_attr(&mut attrs, "llm_provider", value);
-        }
-        if let Some(value) = execution.llm_profile.as_deref() {
-            insert_string_attr(&mut attrs, "llm_profile", value);
-        }
-        if let Some(value) = execution.llm_model.as_deref() {
-            insert_string_attr(&mut attrs, "llm_model", value);
-        }
-        if let Some(value) = execution.reasoning_effort.as_deref() {
-            insert_string_attr(&mut attrs, "reasoning_effort", value);
-        }
-        if let Some(value) = execution.thinking.as_deref() {
-            insert_string_attr(&mut attrs, "thinking", value);
-        }
-        if let Some(value) = execution.thinking_budget_tokens {
-            insert_string_attr(&mut attrs, "thinking_budget_tokens", &value.to_string());
-        }
-        if let Some(value) = execution.reasoning_mode.as_deref() {
-            insert_string_attr(&mut attrs, "reasoning_mode", value);
-        }
-        if let Some(value) = execution.reasoning_summary.as_deref() {
-            insert_string_attr(&mut attrs, "reasoning_summary", value);
-        }
-        if !execution.session_config.is_empty() {
-            insert_string_attr(
-                &mut attrs,
-                "session_config",
-                &json!(execution.session_config).to_string(),
-            );
+        let session_config = (!execution.session_config.is_empty())
+            .then(|| json!(execution.session_config).to_string());
+        let budget = execution.thinking_budget_tokens.map(|v| v.to_string());
+        for (key, value) in [
+            ("llm_provider", execution.llm_provider.as_deref()),
+            ("llm_profile", execution.llm_profile.as_deref()),
+            ("llm_model", execution.llm_model.as_deref()),
+            ("reasoning_effort", execution.reasoning_effort.as_deref()),
+            ("thinking", execution.thinking.as_deref()),
+            ("thinking_budget_tokens", budget.as_deref()),
+            ("reasoning_mode", execution.reasoning_mode.as_deref()),
+            ("reasoning_summary", execution.reasoning_summary.as_deref()),
+            ("session_config", session_config.as_deref()),
+        ] {
+            if let Some(value) = value.filter(|value| !value.trim().is_empty()) {
+                insert_attr(&mut attrs, key, DotValue::String(value.to_string()), 1);
+            }
         }
     }
-    if let Some(NodeConfig::Subflow { flow_ref, .. }) = node.config.as_ref() {
-        insert_string_attr(&mut attrs, "stack.child_flow_ref", flow_ref);
-    }
-    if let Some(NodeConfig::Parallel { max_parallel, .. }) = node.config.as_ref() {
-        if let Some(value) = max_parallel {
-            insert_i64_attr(&mut attrs, "max_parallel", *value as i64);
+    for (key, value) in &node.extensions {
+        if !CORE_NODE_EXTENSION_KEYS.contains(&key.as_str()) {
+            attrs
+                .entry(key.clone())
+                .or_insert_with(|| json_attr(key, value.clone()));
         }
     }
-    merge_value_attrs(&mut attrs, &node.extensions);
-    let explicit_attr_keys = attrs.keys().cloned().collect();
-    DotNode {
-        node_id: node_id.to_string(),
-        attrs,
-        line: 0,
-        declaration_order: 0,
-        explicit_attr_keys,
-    }
+    attrs
+        .entry("node_id".to_string())
+        .or_insert_with(|| json_attr("node_id", Value::String(node_id.to_string())));
+    attrs
 }
 
 /// A derived edge as a DOT edge: `decision` and `description` attributes
@@ -2045,29 +2158,45 @@ fn insert_tool_map_attr(
     }
 }
 
-fn insert_string_attr(attrs: &mut BTreeMap<String, DotAttribute>, key: &str, value: &str) {
-    if value.trim().is_empty() {
-        return;
+fn insert_json_string_attr<T: Serialize>(
+    attrs: &mut BTreeMap<String, DotAttribute>,
+    key: &str,
+    value: &T,
+) {
+    if let Ok(value) = serde_json::to_string(value) {
+        insert_string_attr(attrs, key, &value);
     }
-    attrs.insert(
-        key.to_string(),
-        DotAttribute {
-            key: key.to_string(),
-            value: DotValue::String(value.to_string()),
-            value_type: DotValueType::String,
-            line: 0,
-        },
-    );
+}
+
+fn insert_string_attr(attrs: &mut BTreeMap<String, DotAttribute>, key: &str, value: &str) {
+    if !value.trim().is_empty() {
+        insert_attr(attrs, key, DotValue::String(value.to_string()), 0);
+    }
 }
 
 fn insert_i64_attr(attrs: &mut BTreeMap<String, DotAttribute>, key: &str, value: i64) {
+    insert_attr(attrs, key, DotValue::Integer(value), 0);
+}
+
+fn insert_attr(
+    attrs: &mut BTreeMap<String, DotAttribute>,
+    key: &str,
+    value: DotValue,
+    line: usize,
+) {
+    let value_type = match value {
+        DotValue::Integer(_) => DotValueType::Integer,
+        DotValue::Float(_) => DotValueType::Float,
+        DotValue::Boolean(_) => DotValueType::Boolean,
+        DotValue::String(_) | DotValue::Null => DotValueType::String,
+    };
     attrs.insert(
         key.to_string(),
         DotAttribute {
             key: key.to_string(),
-            value: DotValue::Integer(value),
-            value_type: DotValueType::Integer,
-            line: 0,
+            value,
+            value_type,
+            line,
         },
     );
 }

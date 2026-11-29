@@ -1149,10 +1149,6 @@ fn seed_execution_record_context(context: &mut AttractorContext, record: &RunRec
         .clone()
         .unwrap_or_else(|| json!([]));
     for (key, value) in [
-        ("execution_mode", json!(execution_mode)),
-        ("execution_profile_id", json!(profile_id.clone())),
-        ("execution_container_image", json!(container_image.clone())),
-        ("execution_profile_capabilities", capabilities.clone()),
         ("_attractor.runtime.execution_mode", json!(execution_mode)),
         ("_attractor.runtime.execution_profile_id", json!(profile_id)),
         (
