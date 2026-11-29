@@ -49,6 +49,9 @@ it('starts a switched-to environment from fresh state, its preferences included,
     store.setRunsSelectedRunId('run-1')
     store.updateTriggersSession({ selectedTriggerId: 'trigger-1' })
     store.markSaveFailure('Local failure', 'http')
+    store.setUiDefaults({ llm_model: 'local-default' })
+    store.setUiDefaults({ llm_provider: 'local-provider' })
+    expect(useStore.getState().uiDefaults).toMatchObject({ llm_model: 'local-default', llm_provider: 'local-provider' })
 
     await switchEnvironment('env-r')
     resetStoreForEnvironmentSwitch(false)
