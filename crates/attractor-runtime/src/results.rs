@@ -199,7 +199,7 @@ fn resolve_run_result(
 }
 
 fn select_source_node_id(flow: &FlowDefinition, checkpoint: &CheckpointState) -> Option<String> {
-    if let Some(explicit) = flow_attr_text(flow, "spark.result_node") {
+    if let Some(explicit) = crate::flow_runtime::flow_attr_text(flow, "spark.result_node") {
         return source_node_is_valid(flow, checkpoint, &explicit).then_some(explicit);
     }
 
@@ -279,8 +279,4 @@ fn source_artifact_path(paths: &RunRootPaths, node_id: &str) -> Option<PathBuf> 
         let path = paths.root.join(candidate);
         path.exists() && path.is_file()
     })
-}
-
-fn flow_attr_text(flow: &FlowDefinition, key: &str) -> Option<String> {
-    crate::flow_runtime::flow_attr_text(flow, key)
 }

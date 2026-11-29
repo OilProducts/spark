@@ -27,9 +27,9 @@ pub mod terminal;
 pub mod usage;
 
 pub use artifacts::{
-    append_tool_hook_failure, copy_tool_artifact_matches, ensure_run_layout, list_artifacts,
-    write_node_artifacts, write_tool_output_log, write_tool_text_artifact, NodeArtifacts,
-    ToolHookFailureRecord,
+    append_tool_hook_failure, artifact_media_type, copy_tool_artifact_matches, ensure_run_layout,
+    list_artifacts, write_node_artifacts, write_tool_output_log, write_tool_text_artifact,
+    NodeArtifacts, ToolHookFailureRecord,
 };
 pub use checkpoints::{normalize_checkpoint_for_write, read_checkpoint, save_checkpoint};
 pub use codergen::{codergen_outcome, RuntimeCodergen};

@@ -2913,24 +2913,8 @@ fn tool_cwd(runtime: &HandlerRuntime) -> PathBuf {
 
 fn resolve_hook_command(runtime: &HandlerRuntime, key: &str) -> Option<String> {
     attr_text(&runtime.node_attrs, key)
-        .or_else(|| flow_metadata_text(&runtime.flow, key))
+        .or_else(|| crate::flow_runtime::flow_attr_text(&runtime.flow, key))
         .filter(|value| !value.trim().is_empty())
-}
-
-fn flow_metadata_text(flow: &FlowDefinition, key: &str) -> Option<String> {
-    flow.metadata
-        .get(key)
-        .or_else(|| flow.extensions.get(key))
-        .and_then(value_text)
-}
-
-fn value_text(value: &Value) -> Option<String> {
-    match value {
-        Value::String(value) => Some(value.trim().to_string()),
-        Value::Number(_) | Value::Bool(_) => Some(value.to_string()),
-        _ => None,
-    }
-    .filter(|value| !value.is_empty())
 }
 
 fn run_hook(
@@ -3341,11 +3325,9 @@ fn run_shell_command(
         .current_dir(cwd)
         // The `spark` CLI in a tool or hook reaches this Spark, as in an agent's
         // shell; the node's own bindings come after and win.
-        .envs(
-            spark_agent_adapter::codex_app_server::spark_agent_environment(
-                std::env::var("PATH").ok().as_deref(),
-            ),
-        )
+        .envs(spark_agent_adapter::process_env::spark_agent_environment(
+            std::env::var("PATH").ok().as_deref(),
+        ))
         .envs(env)
         .stdin(stdin)
         .stdout(out_writer)
@@ -3545,7 +3527,8 @@ impl ToolOwner {
             {
                 return Err(std::io::Error::other("mkfifo failed"));
             }
-            write_atomically(&marker, started_at.as_bytes())?;
+            spark_storage::write_text_atomic(&marker, &started_at)
+                .map_err(std::io::Error::other)?;
             Ok(started_at)
         })();
         let started_at = match recorded {
@@ -3999,29 +3982,24 @@ fn read_branch_progress(path: &Path) -> Option<BranchProgress> {
     serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
 }
 
-/// Writes through a rename: a crash leaves the old file or the whole new one.
-fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let temp = path.with_extension("json.tmp");
-    fs::write(&temp, bytes)?;
-    fs::rename(&temp, path)
-}
-
 fn write_branch_progress(
     path: &Path,
     progress: &BranchProgress,
 ) -> std::result::Result<(), String> {
-    write_atomically(path, &serde_json::to_vec(progress).unwrap_or_default())
+    spark_storage::write_json_atomic(path, progress, spark_storage::JsonWriteOptions::default())
         .map_err(|error| format!("could not save branch progress: {error}"))
 }
 
+/// Publishes through a rename from a fixed temp path: a crash leaves no record
+/// or the whole one.
+// ponytail: not `spark_storage::write_json_atomic`, whose temp name is random; the
+// crash-recovery contracts hold publication at the boundary with a FIFO here.
 fn write_branch_record(dir: &Path, index: usize, record: &Value) -> std::io::Result<()> {
-    write_atomically(
-        &dir.join(format!("{index}.json")),
-        &serde_json::to_vec_pretty(record).unwrap_or_default(),
-    )
+    fs::create_dir_all(dir)?;
+    let path = dir.join(format!("{index}.json"));
+    let temp = path.with_extension("json.tmp");
+    fs::write(&temp, serde_json::to_vec_pretty(record).unwrap_or_default())?;
+    fs::rename(&temp, path)
 }
 
 /// Settles the branches of a run with no executor left: each branch that had

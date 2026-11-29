@@ -259,6 +259,7 @@ fn inspection_routes_read_durable_pipeline_state_and_artifacts() {
         ("page.HTM", "text/html; charset=utf-8"),
         ("page.xhtml", "application/xhtml+xml"),
         ("icon.svg", "image/svg+xml"),
+        ("feed.xml", "application/xml"),
     ] {
         fs::write(bundle.paths.artifacts_dir().join(name), "<script></script>").unwrap();
         let preview = handle_attractor_request(

@@ -180,7 +180,7 @@ fn acquire_execution_lock(identity: &str, run_id: &str, store: &RunStore) -> boo
             .expect("execution lock registry");
         queues = guard;
         let canceled = store
-            .read_run_bundle(run_id)
+            .read_run_meta(run_id)
             .ok()
             .flatten()
             .and_then(|bundle| bundle.record)
@@ -1073,7 +1073,7 @@ impl AttractorApiService {
         live: Option<LiveRunGuard>,
     ) -> std::result::Result<(), String> {
         let bundle = store
-            .read_run_bundle(run_id)
+            .read_run_meta(run_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Unknown pipeline: {run_id}"))?;
         let checkpoint = bundle
@@ -1171,7 +1171,7 @@ impl AttractorApiService {
 
     fn fail_recovery(&self, store: &RunStore, run_id: &str, code: &str, message: &str) {
         if store
-            .read_run_bundle(run_id)
+            .read_run_meta(run_id)
             .ok()
             .flatten()
             .and_then(|bundle| bundle.record)
@@ -1207,7 +1207,7 @@ impl AttractorApiService {
     ) -> std::result::Result<(), String> {
         let store = self.observed_store();
         let bundle = store
-            .read_run_bundle(run_id)
+            .read_run_meta(run_id)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("Unknown pipeline: {run_id}"))?;
         let record = bundle
@@ -1285,7 +1285,7 @@ impl AttractorApiService {
     }
 
     fn finish_launch_failure(store: &RunStore, run_id: &str, error: &str) {
-        let Ok(Some(bundle)) = store.read_run_bundle(run_id) else {
+        let Ok(Some(bundle)) = store.read_run_meta(run_id) else {
             return;
         };
         let current_node = bundle
@@ -1946,7 +1946,7 @@ impl AttractorApiService {
         let execution_metadata_value =
             serde_json::to_value(&execution_metadata).unwrap_or_else(|_| json!({}));
         let execution_lock_value = store
-            .read_run_bundle(&run_id)
+            .read_run_meta(&run_id)
             .ok()
             .flatten()
             .and_then(|bundle| bundle.record)
@@ -2004,7 +2004,7 @@ impl AttractorApiService {
 
     pub fn get_pipeline_result(&self, pipeline_id: &str) -> RuntimeRouteResponse {
         let store = RunStore::for_settings(&self.settings);
-        let bundle = match store.read_run_bundle(pipeline_id) {
+        let bundle = match store.read_run_meta(pipeline_id) {
             Ok(Some(bundle)) => bundle,
             Ok(None) => {
                 return RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"}))
@@ -2043,7 +2043,7 @@ impl AttractorApiService {
 
     pub fn list_pipeline_artifacts(&self, pipeline_id: &str) -> RuntimeRouteResponse {
         let store = RunStore::for_settings(&self.settings);
-        let bundle = match store.read_run_bundle(pipeline_id) {
+        let bundle = match store.read_run_meta(pipeline_id) {
             Ok(Some(bundle)) => bundle,
             Ok(None) => {
                 return RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"}))
@@ -2069,7 +2069,7 @@ impl AttractorApiService {
         serve: impl FnOnce(attractor_runtime::RunArtifactFile) -> RuntimeRouteResponse,
     ) -> RuntimeRouteResponse {
         let store = RunStore::for_settings(&self.settings);
-        let bundle = match store.read_run_bundle(pipeline_id) {
+        let bundle = match store.read_run_meta(pipeline_id) {
             Ok(Some(bundle)) => bundle,
             Ok(None) => {
                 return RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"}))
@@ -2094,13 +2094,18 @@ impl AttractorApiService {
         artifact_path: &str,
     ) -> RuntimeRouteResponse {
         self.with_pipeline_artifact(pipeline_id, artifact_path, |file| {
-            let content_type = artifact_media_type(&file.absolute_path);
-            // HTML, XHTML and SVG run script when a browser opens them as
-            // documents on Spark's origin, so they are only ever served as
+            let content_type = artifact_content_type(&file.absolute_path);
+            // HTML, XHTML, SVG and XML run script when a browser opens them
+            // as documents on Spark's origin, so they are only ever served as
             // downloads.
-            if ["text/html", "application/xhtml+xml", "image/svg+xml"]
-                .iter()
-                .any(|scripted| content_type.starts_with(scripted))
+            if [
+                "text/html",
+                "application/xhtml+xml",
+                "image/svg+xml",
+                "application/xml",
+            ]
+            .iter()
+            .any(|scripted| content_type.starts_with(scripted))
             {
                 return artifact_attachment(file);
             }
@@ -2181,7 +2186,7 @@ impl AttractorApiService {
         attempt: u64,
     ) -> RuntimeRouteResponse {
         let store = RunStore::for_settings(&self.settings);
-        let bundle = match store.read_run_bundle(pipeline_id) {
+        let bundle = match store.read_run_meta(pipeline_id) {
             Ok(Some(bundle)) => bundle,
             Ok(None) => {
                 return RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"}))
@@ -2208,7 +2213,7 @@ impl AttractorApiService {
         attempt: u64,
     ) -> RuntimeRouteResponse {
         let store = RunStore::for_settings(&self.settings);
-        let bundle = match store.read_run_bundle(pipeline_id) {
+        let bundle = match store.read_run_meta(pipeline_id) {
             Ok(Some(bundle)) => bundle,
             Ok(None) => {
                 return RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"}))
@@ -2538,7 +2543,7 @@ impl AttractorApiService {
             // Retry re-executes the same run from its adjusted checkpoint; the
             // flow comes from the run's stored source snapshot.
             let flow = store
-                .read_run_bundle(pipeline_id)
+                .read_run_meta(pipeline_id)
                 .ok()
                 .flatten()
                 .and_then(|bundle| store.read_graph_source(&bundle.paths).ok().flatten());
@@ -2575,7 +2580,7 @@ impl AttractorApiService {
             return validation_error_response("message is required.");
         }
         let store = RunStore::for_settings(&self.settings);
-        let bundle = match store.read_run_bundle(pipeline_id) {
+        let bundle = match store.read_run_meta(pipeline_id) {
             Ok(Some(bundle)) => bundle,
             Ok(None) => {
                 return RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"}))
@@ -2698,7 +2703,7 @@ impl AttractorApiService {
                 // ponytail: a container node's session lives in its worker, which
                 // has no channel for live messages yet.
                 None if store
-                    .read_run_bundle(run_id)
+                    .read_run_meta(run_id)
                     .ok()
                     .flatten()
                     .and_then(|bundle| bundle.record)
@@ -2756,7 +2761,7 @@ impl AttractorApiService {
                 return RuntimeRouteResponse::json(500, json!({"detail": error.to_string()}))
             }
         };
-        if let Ok(Some(bundle)) = store.read_run_bundle(pipeline_id) {
+        if let Ok(Some(bundle)) = store.read_run_meta(pipeline_id) {
             let _ = store.append_event(
                 &bundle.paths,
                 attractor_runtime::run_metadata_event_with_graph_paths(&updated, &bundle.paths),
@@ -4133,7 +4138,7 @@ fn artifact_attachment(file: attractor_runtime::RunArtifactFile) -> RuntimeRoute
     );
     RuntimeRouteResponse {
         status_code: 200,
-        content_type: artifact_media_type(&file.absolute_path),
+        content_type: artifact_content_type(&file.absolute_path),
         body: Value::Null,
         download: Some((format!("attachment; filename=\"{name}\""), file.content)),
     }
@@ -4153,24 +4158,15 @@ fn attachment_file_name(name: &str) -> String {
         .collect()
 }
 
-fn artifact_media_type(path: &Path) -> String {
-    match path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "svg" => "image/svg+xml",
-        "json" => "application/json",
-        "md" => "text/markdown; charset=utf-8",
-        "txt" | "log" | "dot" | "yaml" | "yml" => "text/plain; charset=utf-8",
-        "html" | "htm" => "text/html; charset=utf-8",
-        "xhtml" => "application/xhtml+xml",
-        "csv" => "text/csv; charset=utf-8",
-        _ => "application/octet-stream",
+/// The artifact's `Content-Type`: its shared media type, with a UTF-8
+/// charset on text.
+fn artifact_content_type(path: &Path) -> String {
+    let media_type = attractor_runtime::artifact_media_type(path);
+    if media_type.starts_with("text/") {
+        format!("{media_type}; charset=utf-8")
+    } else {
+        media_type.to_string()
     }
-    .to_string()
 }
 
 fn normalize_journal_limit(limit: Option<i64>) -> Result<usize, String> {
