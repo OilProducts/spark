@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use attractor_core::ArtifactInfo;
@@ -190,16 +191,16 @@ pub fn list_artifacts(paths: &RunRootPaths) -> Result<Vec<ArtifactInfo>> {
     )?;
 
     let mut entries = Vec::new();
-    for (relative_path, absolute_path) in files {
-        if is_internal_file(&relative_path) {
+    for (relative_path, absolute_path) in &files {
+        if is_internal_file(relative_path) {
             continue;
         }
         let metadata = fs::metadata(&absolute_path)
-            .map_err(|source| RuntimeStorageError::io("stat artifact", &absolute_path, source))?;
-        let media_type = artifact_media_type(&absolute_path);
+            .map_err(|source| RuntimeStorageError::io("stat artifact", absolute_path, source))?;
+        let media_type = artifact_media_type(absolute_path);
         entries.push(ArtifactInfo {
-            context_capture_kind: initial_context_capture_kind(paths, &relative_path)?,
-            path: relative_path,
+            context_capture_kind: initial_context_capture_kind(&files, relative_path)?,
+            path: relative_path.clone(),
             size_bytes: metadata.len(),
             viewable: artifact_is_viewable(media_type),
             media_type: media_type.to_string(),
@@ -209,25 +210,47 @@ pub fn list_artifacts(paths: &RunRootPaths) -> Result<Vec<ArtifactInfo>> {
 }
 
 /// The capture kind of `logs/<node_id>/executions/<id>/initial-context.txt`, read from
-/// that execution's own activity, which records the capture.
+/// that execution's own activity, which records the capture. The activity file comes
+/// from the listed `files`, so it passed the same run-root containment and regular-file
+/// checks. Only lines naming a capture kind are parsed, up to the first one: agents
+/// record it as their turn starts.
 fn initial_context_capture_kind(
-    paths: &RunRootPaths,
+    files: &BTreeMap<String, PathBuf>,
     relative_path: &str,
 ) -> Result<Option<String>> {
-    if !is_initial_context(relative_path) {
+    let Some(execution) = relative_path
+        .strip_suffix("/initial-context.txt")
+        .filter(|_| is_initial_context(relative_path))
+    else {
         return Ok(None);
-    }
-    let execution_root = paths.root.join(relative_path);
-    let execution_root = execution_root.parent().unwrap_or(&paths.root);
-    let events = spark_storage::ActivityRepository::new(execution_root).read_events()?;
-    Ok(events.iter().find_map(|stored| {
+    };
+    let activity_key = format!("{execution}/{}", spark_storage::ACTIVITY_EVENTS_FILE_NAME);
+    let Some(activity) = files.get(&activity_key) else {
+        return Ok(None);
+    };
+    let file = fs::File::open(activity)
+        .map_err(|source| RuntimeStorageError::io("read execution activity", activity, source))?;
+    for line in BufReader::new(file).lines() {
+        let line = line.map_err(|source| {
+            RuntimeStorageError::io("read execution activity", activity, source)
+        })?;
+        if !line.contains("context_capture_kind") {
+            continue;
+        }
+        // An unparseable line (an interrupted append) labels nothing.
+        let Ok(stored) = serde_json::from_str::<spark_storage::ActivityEvent>(&line) else {
+            continue;
+        };
         let kind = stored
             .event
-            .get("payload")?
-            .get("context_capture_kind")?
-            .as_str()?;
-        matches!(kind, "assembled_messages" | "codex_turn_input").then(|| kind.to_string())
-    }))
+            .get("payload")
+            .and_then(|payload| payload.get("context_capture_kind"))
+            .and_then(Value::as_str);
+        if let Some(kind @ ("assembled_messages" | "codex_turn_input")) = kind {
+            return Ok(Some(kind.to_string()));
+        }
+    }
+    Ok(None)
 }
 
 /// Matches `logs/<node_id>/executions/<id>/initial-context.txt`.

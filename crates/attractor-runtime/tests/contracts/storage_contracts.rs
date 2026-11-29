@@ -610,6 +610,23 @@ fn artifact_listing_is_relative_viewable_and_excludes_internal_state() {
         }
     }
     std::fs::write(paths.logs_dir().join("work/notes.yaml"), "a: 1\n").expect("yaml artifact");
+    // 4-0's activity links outside the run root: never read, so it labels nothing.
+    let outside = tempfile::tempdir().expect("outside dir");
+    let outside_activity = outside.path().join("events.jsonl");
+    spark_storage::ActivityRepository::new(outside.path())
+        .append_event(
+            json!({"event_type": "initial_context_captured",
+                "payload": {"node_id": "work", "context_capture_kind": "codex_turn_input"}}),
+            "2026-01-01T00:00:00Z".to_string(),
+        )
+        .expect("outside capture event");
+    let linked = paths.logs_dir().join("work/executions/4-0");
+    std::fs::create_dir_all(&linked).expect("linked execution dir");
+    std::fs::write(linked.join("initial-context.txt"), "captured request")
+        .expect("initial context");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside_activity, linked.join("events.jsonl"))
+        .expect("activity symlink");
 
     let artifacts = store.list_artifacts(&paths).expect("artifacts");
     let paths_only = artifacts
@@ -618,10 +635,12 @@ fn artifact_listing_is_relative_viewable_and_excludes_internal_state() {
         .collect::<Vec<_>>();
     assert!(paths_only.contains(&"artifacts/flow/flow-definition.json"));
     assert!(paths_only.contains(&"logs/work/executions/1-0/response.md"));
+    assert!(!paths_only.contains(&"logs/work/executions/4-0/events.jsonl"));
     for (execution, kind) in [
         ("1-0", Some("codex_turn_input")),
         ("2-0", Some("assembled_messages")),
         ("3-0", None),
+        ("4-0", None),
     ] {
         let path = format!("logs/work/executions/{execution}/initial-context.txt");
         let artifact = artifacts
