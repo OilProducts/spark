@@ -354,6 +354,31 @@ fn a_role_files_session_controls_reach_its_conversation_settings() {
 }
 
 #[test]
+fn a_valid_project_override_starts_a_turn_despite_a_malformed_workspace_default() {
+    let harness = Harness::new();
+    let registry = spark_storage::ProjectRegistry::new(&harness.settings.data_dir);
+    registry.ensure_project_paths(&harness.project).unwrap();
+    std::fs::write(
+        harness.settings.config_dir.join("spark.toml"),
+        "schema_version = 1\n\n[models]\nprovider = 5\n",
+    )
+    .unwrap();
+    let revision = registry
+        .project_settings(&harness.project)
+        .unwrap()
+        .revision;
+    registry
+        .update_project_model_settings(
+            &harness.project,
+            &revision,
+            Some(&json!({"provider": "codex", "model": "project-model"})),
+        )
+        .unwrap();
+    let request = harness.user_turn("chat-1");
+    assert_eq!(request.model.as_deref(), Some("project-model"));
+}
+
+#[test]
 fn failing_inherited_model_settings_report_the_level_that_failed() {
     let harness = Harness::new();
     let registry = spark_storage::ProjectRegistry::new(&harness.settings.data_dir);

@@ -488,21 +488,57 @@ fn project_view_probes_an_inherited_workspace_acp_default_in_the_project_work_ar
         }),
     );
     save("models", json!({"provider": "acp:plain"}));
-
-    let view = spark_workspace::settings::project_model_settings_view(&settings, &project_path)
-        .unwrap()["models"]
-        .clone();
-    assert_eq!(view["source"], "workspace", "{view}");
-    assert_eq!(view["validation_errors"], json!([]), "{view}");
-    assert_eq!(view["effective"]["provider"], "acp:plain", "{view}");
-    // The inherited default is probed where the project's turns run.
-    let project = project.canonicalize().unwrap();
-    let probed = fs::read_to_string(&log).unwrap();
-    assert!(
-        probed
+    let view = |path: &str| {
+        spark_workspace::settings::project_model_settings_view(&settings, path).unwrap()["models"]
+            .clone()
+    };
+    let probed_in = || {
+        fs::read_to_string(&log)
+            .unwrap()
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .any(|entry| entry["cwd"].as_str().map(std::path::Path::new) == Some(&project)),
-        "{probed}"
+            .filter_map(|entry| entry["cwd"].as_str().map(std::path::PathBuf::from))
+            .collect::<Vec<_>>()
+    };
+    let project = project.canonicalize().unwrap();
+
+    // The inherited default is probed where the project's turns run, for
+    // every spelling of the project path the registry accepts.
+    for spelling in [project_path.clone(), format!("{project_path} ")] {
+        let models = view(&spelling);
+        assert_eq!(models["source"], "workspace", "{models}");
+        assert_eq!(models["validation_errors"], json!([]), "{models}");
+        assert_eq!(models["effective"]["provider"], "acp:plain", "{models}");
+    }
+    let probed = probed_in();
+    assert!(probed.contains(&project), "{probed:?}");
+    let parent = temp.path().canonicalize().unwrap();
+    assert!(!probed.contains(&parent), "{probed:?}");
+
+    // A model-less ACP project override resolves while the workspace
+    // default it replaces is malformed, and no error is charged to the project.
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        text.matches("provider = \"acp:plain\"").count(),
+        1,
+        "{text}"
     );
+    fs::write(
+        &path,
+        text.replace("provider = \"acp:plain\"", "provider = 5"),
+    )
+    .unwrap();
+    let registry = spark_storage::ProjectRegistry::new(&settings.data_dir);
+    let revision = registry.project_settings(&project_path).unwrap().revision;
+    registry
+        .update_project_model_settings(
+            &project_path,
+            &revision,
+            Some(&json!({"provider": "acp:plain"})),
+        )
+        .unwrap();
+    let models = view(&project_path);
+    assert_eq!(models["source"], "project", "{models}");
+    assert_eq!(models["validation_errors"], json!([]), "{models}");
+    assert_eq!(models["effective"]["provider"], "acp:plain", "{models}");
 }

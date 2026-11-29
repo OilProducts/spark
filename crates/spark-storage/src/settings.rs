@@ -271,7 +271,7 @@ pub fn load_core_settings(core: &Path) -> Result<SettingsDocument> {
 }
 
 pub fn validate_core_sections(path: &Path, values: &toml::Table) -> Result<()> {
-    validate_core_version(path, values)?;
+    validate_execution_sections(path, values)?;
     let document = SettingsDocument {
         values: values.clone(),
         revision: String::new(),
@@ -281,20 +281,8 @@ pub fn validate_core_sections(path: &Path, values: &toml::Table) -> Result<()> {
         .unwrap_or_default()
         .validate()
         .map_err(|error| invalid(path, error.to_string()))?;
-    document
-        .section::<spark_common::provider_settings::ProviderConnections>(path, "providers")?
-        .unwrap_or_default()
-        .validate()
-        .map_err(|error| invalid(path, error.to_string()))?;
-    agents_section(path, &document)?
-        .0
-        .validate()
-        .map_err(|error| invalid(path, error.to_string()))?;
-    let runtime: spark_common::settings::RuntimeSettings =
-        document.section(path, "runtime")?.unwrap_or_default();
-    runtime
-        .validate()
-        .map_err(|error| invalid(path, error.to_string()))?;
+    // Model defaults are validated where they are selected, so a project
+    // override still runs when the workspace default is broken.
     if let Some(models) =
         document.section::<spark_common::settings::ModelSettings>(path, "models")?
     {
@@ -310,6 +298,29 @@ pub fn validate_core_sections(path: &Path, values: &toml::Table) -> Result<()> {
             .map_err(|error| invalid(path, error.to_string()))?;
     }
     validate_desktop_section(path, values)
+}
+
+/// The sections `execution_configuration` reads: providers, agents and runtime.
+fn validate_execution_sections(path: &Path, values: &toml::Table) -> Result<()> {
+    validate_core_version(path, values)?;
+    let document = SettingsDocument {
+        values: values.clone(),
+        revision: String::new(),
+    };
+    document
+        .section::<spark_common::provider_settings::ProviderConnections>(path, "providers")?
+        .unwrap_or_default()
+        .validate()
+        .map_err(|error| invalid(path, error.to_string()))?;
+    agents_section(path, &document)?
+        .0
+        .validate()
+        .map_err(|error| invalid(path, error.to_string()))?;
+    let runtime: spark_common::settings::RuntimeSettings =
+        document.section(path, "runtime")?.unwrap_or_default();
+    runtime
+        .validate()
+        .map_err(|error| invalid(path, error.to_string()))
 }
 
 /// ACP registrations that cannot be used, by ID.
@@ -562,7 +573,7 @@ pub fn execution_configuration(
     env: &impl spark_common::paths::Environment,
 ) -> Result<ExecutionConfiguration> {
     let path = config_dir.join("spark.toml");
-    validate_core_sections(&path, &document.values)?;
+    validate_execution_sections(&path, &document.values)?;
     let providers: spark_common::provider_settings::ProviderConnections =
         document.section(&path, "providers")?.unwrap_or_default();
     let (mut agents, misconfigured_acp_harnesses) = agents_section(&path, document)?;
