@@ -155,7 +155,14 @@ fn domains_list_their_commands_and_help_exits_zero() {
         ),
         (
             &["settings", "get", "--help"][..],
-            &["--conversation", "--conversation-id", "--client"][..],
+            &[
+                "--workspace",
+                "--conversation",
+                "--conversation-id",
+                "--client",
+                "runtime.revision",
+                "expected_revision",
+            ][..],
         ),
         (
             &["mission", "create", "--help"][..],
@@ -279,6 +286,7 @@ fn help_examples_build_valid_request_plans() {
         &["mission", "update", "--help"],
         &["trigger", "create", "--help"],
         &["trigger", "update", "--help"],
+        &["settings", "get", "--help"],
         &["settings", "validate", "--help"],
         &["settings", "set", "--help"],
         &["run", "start", "--help"],
