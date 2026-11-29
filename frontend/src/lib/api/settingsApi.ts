@@ -212,7 +212,15 @@ export function parseModelSettingsView(payload: unknown, endpoint: string, secti
     const source = record.source
     if (scope !== 'workspace' && scope !== 'project' && scope !== 'conversation') throw new ApiSchemaError(endpoint, 'Invalid settings scope.')
     if (source !== 'workspace' && source !== 'project' && source !== 'role' && source !== 'conversation') throw new ApiSchemaError(endpoint, 'Invalid settings source.')
-    return { scope, source, revision: expectString(record.revision, endpoint, 'revision'), ...parseRepairableStored(record, group), effective: record.effective == null ? null : group(record.effective), ...parseSettingsFeedback(record, endpoint) }
+    // A hand-edited empty section reads as all-unset, so nothing would differ from a draft; when the server
+    // flags it and offers a repair, take the repair path like a malformed section.
+    const storedGroup = (value: unknown) => {
+        const parsed = group(value)
+        const repairable = record.repair_defaults !== undefined && Array.isArray(record.validation_errors) && record.validation_errors.length > 0
+        if (repairable && modelSettingsForApi(parsed) === null) throw new ApiSchemaError(endpoint, 'Empty model settings section.')
+        return parsed
+    }
+    return { scope, source, revision: expectString(record.revision, endpoint, 'revision'), ...parseRepairableStored(record, storedGroup), effective: record.effective == null ? null : group(record.effective), ...parseSettingsFeedback(record, endpoint) }
 }
 
 export function fetchModelSettings(projectPath?: string, section: ModelSettingsSection = 'models'): Promise<ModelSettingsView> {

@@ -1,5 +1,6 @@
 import { useInheritedModelSettingsView } from '@/components/model-chooser/useInheritedModelSettings'
 import { useModelOptions } from '@/components/model-chooser/useModelOptions'
+import { effectiveModelSettings as withInheritedModelSettings } from '@/components/model-chooser/modelSelection'
 import { useLlmProfiles } from '@/lib/useLlmProfiles'
 import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -39,6 +40,7 @@ import {
 
 const INHERITED_MODEL_SETTINGS: ModelSettings = { provider: null, llm_profile: null, model: null, reasoning_effort: null }
 const NO_MODEL_SELECTED_MESSAGE = 'No model is selected. Choose a model in Settings.'
+const INHERITED_LOAD_FAILED_MESSAGE = 'Unable to load the default model settings.'
 
 const getConversationRecord = (conversationId: string) => useStore.getState().homeConversationCache.conversationsById[conversationId]
 
@@ -165,11 +167,18 @@ export function useProjectsHomeController() {
             ? (liveInheritedView ?? recordModelView)
             : (recordModelView ?? liveInheritedView)
     const effectiveModelSettings = activeModelView ? activeModelView.effective : undefined
-    const activeProjectChatProvider = pendingChatSettings
-        ? pendingChatSettings.llm_profile || pendingChatSettings.provider || ''
-        : activeModelView
-            ? (effectiveModelSettings?.llm_profile || effectiveModelSettings?.provider || '')
-            : storedChatProvider
+    // A pending "Use default" resolves against the inherited view, as the backend will once it saves.
+    const inheritedStatusView = inheritsRole ? recordModelView : liveInheritedView
+    const pendingInherits = Boolean(pendingChatSettings && !pendingChatSettings.provider && !pendingChatSettings.llm_profile)
+    const pendingEffectiveSettings = pendingChatSettings
+        ? withInheritedModelSettings(pendingChatSettings, inheritedStatusView?.effective ?? undefined)
+        : null
+    const acknowledgedChatProvider = activeModelView
+        ? (effectiveModelSettings?.llm_profile || effectiveModelSettings?.provider || '')
+        : storedChatProvider
+    const activeProjectChatProvider = pendingEffectiveSettings
+        ? pendingEffectiveSettings.llm_profile || pendingEffectiveSettings.provider || ''
+        : acknowledgedChatProvider
     const currentModelSettings = useMemo<ModelSettings>(() => pendingChatSettings ?? (
         activeModelView
             ? (effectiveModelSettings ?? INHERITED_MODEL_SETTINGS)
@@ -197,32 +206,37 @@ export function useProjectsHomeController() {
             : null
     const isCodexProvider = activeProjectChatProvider === 'codex'
     const codexModels = activeProjectChatModels.filter((model) => model.provider === 'codex')
-    const activeProjectChatModel = pendingChatSettings
-        ? pendingChatSettings.model || ''
+    const activeProjectChatModel = pendingEffectiveSettings
+        ? pendingEffectiveSettings.model || ''
         : activeModelView
             ? (effectiveModelSettings?.model || '')
             : storedChatModel
+    // An explicit pending choice has no backend view until it saves; the acknowledged view's errors are stale for it.
     const statusModelView = pendingChatSettings
-        ? ((!pendingChatSettings.provider && !pendingChatSettings.llm_profile)
-            ? (inheritsRole ? recordModelView : liveInheritedView)
-            : undefined)
+        ? (pendingInherits ? inheritedStatusView : undefined)
         : activeModelView
+    // Fresh chats and "Use default" are checked against the inherited view, so nothing is ready until it loads.
+    const awaitsInheritedView = !statusModelView && (pendingInherits || (!pendingChatSettings && !activeConversationRecord))
+    // A send during a harness switch would go out under the harness it replaces; same-harness edits queue the send instead.
+    const isHarnessSwitchSaving = Boolean(pendingEffectiveSettings) && activeProjectChatProvider !== acknowledgedChatProvider
     const backendModelError = statusModelView?.validation_errors?.filter(Boolean).join(' ') || null
     const backendModelAvailabilityMessage = backendModelError
         ?? (statusModelView && statusModelView.effective === null ? NO_MODEL_SELECTED_MESSAGE : null)
-    const isCodexModelSelectable = Boolean(activeProjectChatModel) && codexModels.some((model) => model.id === activeProjectChatModel)
+        ?? (awaitsInheritedView && inheritedModelView.status === 'failed' ? INHERITED_LOAD_FAILED_MESSAGE : null)
+    const isCodexModelSelectable = codexModels.some((model) => model.id === activeProjectChatModel)
     const codexAvailabilityMessage = isCodexProvider
         ? activeProjectChatModelsResponse?.providers.codex.status === 'unavailable'
             ? activeProjectChatModelsResponse.providers.codex.error || 'Codex model discovery failed.'
             : activeProjectChatModelsResponse?.providers.codex.status === 'available' && codexModels.length === 0
                 ? 'No Codex models are available.'
-                : activeProjectChatModelsResponse && !isCodexModelSelectable
+                : activeProjectChatModelsResponse && activeProjectChatModel && !isCodexModelSelectable
                     ? 'The saved Codex model is no longer available. Select another model.'
                     : null
         : null
     const chatModelAvailabilityMessage = backendModelAvailabilityMessage ?? codexAvailabilityMessage
-    const isChatModelReady = !backendModelAvailabilityMessage
-        && (!isCodexProvider || (Boolean(activeProjectChatModelsResponse) && isCodexModelSelectable))
+    // Whether a harness needs a model is the backend's rule: an empty Codex model is left to its validation.
+    const isChatModelReady = !chatModelAvailabilityMessage && !awaitsInheritedView && !isHarnessSwitchSaving
+        && (!isCodexProvider || Boolean(activeProjectChatModelsResponse))
     const isChatSubmissionDisabled = isConversationTurnStarting || !isChatModelReady
     const follow = useScrollFollow(activeConversationId, hasRenderableConversationHistory)
 
