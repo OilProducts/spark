@@ -1294,6 +1294,11 @@ fn agent_turn_preserves_plan_mode_and_resolves_default_model() {
         "ATTRACTOR_CODEX_RUNTIME_ROOT",
         temp.path().join("codex-runtime"),
     );
+    // Codex config, data and seed stay inside the fixture, whatever the runner inherits.
+    let _xdg_config_guard = EnvVarGuard::remove("XDG_CONFIG_HOME");
+    let _xdg_data_guard = EnvVarGuard::remove("XDG_DATA_HOME");
+    let _seed_guard =
+        EnvVarGuard::set("ATTRACTOR_CODEX_SEED_DIR", temp.path().join("missing-seed"));
     let mut request = turn_request(temp.path(), "plan-mode");
     request.prompt = "Plan this".to_string();
     request.chat_mode = Some("plan".to_string());
@@ -1361,6 +1366,11 @@ fn turn_with_its_own_harness_ignores_an_unreachable_acp_default() {
         "ATTRACTOR_CODEX_RUNTIME_ROOT",
         temp.path().join("codex-runtime"),
     );
+    // Codex config, data and seed stay inside the fixture, whatever the runner inherits.
+    let _xdg_config_guard = EnvVarGuard::remove("XDG_CONFIG_HOME");
+    let _xdg_data_guard = EnvVarGuard::remove("XDG_DATA_HOME");
+    let _seed_guard =
+        EnvVarGuard::set("ATTRACTOR_CODEX_SEED_DIR", temp.path().join("missing-seed"));
     // Spark resolves an inheriting turn's settings before backend dispatch.
     let settings =
         spark_common::settings::resolve_settings(&spark_common::settings::SettingsOverrides {
