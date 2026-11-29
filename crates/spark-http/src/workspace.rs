@@ -19,9 +19,8 @@ use spark_storage::{DeletedProjectRecord, ProjectRecord};
 use spark_workspace::conversations::{
     ConversationDeleteResponse, ConversationRequestUserInputAnswerRequest,
     ConversationSettingsUpdate, ConversationTurnRequest, FlowRunRequestCreateByHandleRequest,
-    FlowRunRequestReviewRequest, PreparedConversationTurn, ProposedPlanReviewRequest,
-    RunContinueRequest, RunLaunchRequest, RunRetryRequest, TurnAcceptance,
-    WorkspaceConversationService,
+    FlowRunRequestReviewRequest, PreparedConversationTurn, RunContinueRequest, RunLaunchRequest,
+    RunRetryRequest, TurnAcceptance, WorkspaceConversationService,
 };
 use spark_workspace::live::{
     acceptance_wire, conversation_changes_envelope, conversation_event_envelope,
@@ -163,10 +162,6 @@ pub fn router() -> Router<HttpAppState> {
         .route(
             "/conversations/{conversation_id}/flow-run-requests/{request_id}/review",
             post(review_flow_run_request),
-        )
-        .route(
-            "/conversations/{conversation_id}/proposed-plans/{plan_id}/review",
-            post(review_proposed_plan),
         )
         .route("/runs/launch", post(launch_workspace_run))
         .route("/runs/{run_id}/retry", post(retry_workspace_run))
@@ -800,30 +795,6 @@ async fn review_flow_run_request(
     let ack = service.review_flow_run_request(&conversation_id, &request_id, request)?;
     let ack = mutation_ack_wire(&service, ack)?;
     // Runs the review launched follow from its changed artifact rows.
-    publish_run_ids_from_value(&settings, &live_hub, &ack["changes"]);
-    Ok(Json(ack))
-}
-
-async fn review_proposed_plan(
-    State(settings): State<Arc<SparkSettings>>,
-    State(store): State<Arc<ConversationStore>>,
-    State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
-    State(agent_turn_backend): State<Arc<dyn AgentTurnBackend>>,
-    State(run_event_observer): State<RunEventObserverHandle>,
-    State(live_hub): State<Arc<WorkspaceLiveHub>>,
-    AxumPath((conversation_id, plan_id)): AxumPath<(String, String)>,
-    payload: Result<Json<ProposedPlanReviewRequest>, JsonRejection>,
-) -> ApiResult<Value> {
-    let request = json_payload(payload)?;
-    let service = conversation_service(
-        &settings,
-        &store,
-        &runtime_handler_runner_factory,
-        &agent_turn_backend,
-        &run_event_observer,
-    );
-    let ack = service.review_proposed_plan(&conversation_id, &plan_id, request)?;
-    let ack = mutation_ack_wire(&service, ack)?;
     publish_run_ids_from_value(&settings, &live_hub, &ack["changes"]);
     Ok(Json(ack))
 }

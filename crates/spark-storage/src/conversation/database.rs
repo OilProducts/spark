@@ -375,7 +375,7 @@ const PINNED_TURNS_SQL: &str = "SELECT 'turn', conversation_id, turn_id, NULL, N
 /// Artifacts awaiting review, which a window pins even outside its page.
 const PINNED_ARTIFACTS_SQL: &str = "SELECT 'artifact', conversation_id, artifact_id, collection, \
      turn_id, position, NULL, revision, deleted, payload FROM artifacts INDEXED BY artifacts_pending \
-     WHERE conversation_id = ?1 AND status IN ('pending', 'pending_review') AND deleted = 0";
+     WHERE conversation_id = ?1 AND status = 'pending' AND deleted = 0";
 /// Named read statements whose query plans contract checks inspect.
 const READ_STATEMENTS: &[(&str, &str)] = &[
     ("summaries_for_project", SUMMARIES_FOR_PROJECT_SQL),

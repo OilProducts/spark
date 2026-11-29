@@ -17,7 +17,7 @@ import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 import { cachedAppearance, applyTheme } from '@/lib/theme'
 import { requestNavigation } from '@/state/workspaceSlice'
 import { ATTENTION_CHANGED_EVENT } from '@/lib/api/attentionApi'
-import { reviewProposedPlanValidated } from '@/lib/api/conversationsApi'
+import { reviewFlowRunRequestValidated } from '@/lib/api/conversationsApi'
 import { closeFlowOpening, primeFlowSaveBaseline, refusedFlowSaves, refusedFlowSaveStatus, resetFlowSaveBaselines, retryLastSaveContent, saveFlowContent, sendPendingFlowSaves, setInvalidDraft, waitForFlowSaves } from '@/lib/flowPersistence'
 import { useFlowSaveScheduler } from '@/lib/useFlowSaveScheduler'
 import { resetStoreForEnvironmentSwitch, useStore } from '@/store'
@@ -1010,24 +1010,24 @@ it('leaves this environment\'s chats and selection as they are when a chat delet
     expect(useStore.getState().homeConversationCache).toBe(local.homeConversationCache)
 })
 
-it('refreshes the Inbox only in the environment a plan approval was made in', async () => {
+it('refreshes the Inbox only in the environment a flow run request review was made in', async () => {
     const thread = { conversation_id: 'conversation-1', project_path: PROJECT, title: 'Thread', created_at: '2026-09-01T00:00:00Z',
-        updated_at: '2026-09-01T00:00:00Z', revision: 3, chat_mode: 'plan', turns: [], segments: [] }
+        updated_at: '2026-09-01T00:00:00Z', revision: 3, turns: [], segments: [] }
     const approved = deferred<unknown>()
     answer = () => approved.promise
     const refreshed = vi.fn()
     window.addEventListener(ATTENTION_CHANGED_EVENT, refreshed)
     try {
         await switchEnvironment('env-r')
-        const approval = { project_path: PROJECT, disposition: 'approved' as const }
-        const remote = reviewProposedPlanValidated('conversation-1', 'plan-1', approval)
+        const approval = { project_path: PROJECT, disposition: 'approved' as const, message: 'Approved for launch.' }
+        const remote = reviewFlowRunRequestValidated('conversation-1', 'request-1', approval)
         await switchEnvironment(null)
         approved.resolve(conversationMutationAck(thread))
         await remote
-        expect(sent).toEqual([`POST ${REMOTE}/workspace/api/conversations/conversation-1/proposed-plans/plan-1/review`])
+        expect(sent).toEqual([`POST ${REMOTE}/workspace/api/conversations/conversation-1/flow-run-requests/request-1/review`])
         expect(refreshed).not.toHaveBeenCalled()
 
-        await reviewProposedPlanValidated('conversation-1', 'plan-1', approval)
+        await reviewFlowRunRequestValidated('conversation-1', 'request-1', approval)
         expect(refreshed).toHaveBeenCalledTimes(1)
     } finally { window.removeEventListener(ATTENTION_CHANGED_EVENT, refreshed) }
 })

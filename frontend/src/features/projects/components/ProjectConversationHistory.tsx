@@ -1,10 +1,9 @@
 import { conversationThinkingKey, LiveThinkingIndicator } from '@/components/app/transcript/liveThinking'
-import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
+import { memo, useMemo, type ReactNode } from 'react'
 import type {
     ConversationTimelineEntry,
     ProjectFlowLaunch,
     ProjectFlowRunRequest,
-    ProjectProposedPlan,
     ProjectRunRecovery,
 } from '../model/types'
 import {
@@ -16,7 +15,6 @@ import { ProjectConversationRequestUserInputCard } from './ProjectConversationRe
 import {
     getFlowLaunchStatusPresentation,
     getFlowRunRequestStatusPresentation,
-    getProposedPlanStatusPresentation,
 } from '../model/presentation'
 import { Transcript, type TranscriptExpansionState } from '@/components/app/transcript/Transcript'
 import { SheetEmpty } from '@/components/app/view-layout'
@@ -27,7 +25,6 @@ import { describeFailure, flowTitle, isCancelReason, runStatusKind } from '@/fea
 import { STATUS_LABELS } from '@/features/runs/model/shared'
 import { statusTextClassName } from '@/components/app/status'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import type { FormReply } from '@/lib/forms'
 import { ProjectConversationMarkdown } from './ProjectConversationMarkdown'
 import { formatRunDate } from '@/features/runs/model/runOverviewModel'
@@ -105,7 +102,6 @@ interface ProjectConversationHistoryProps {
     activeConversationHistory: ConversationTimelineEntry[]
     activeFlowRunRequestsById: Map<string, ProjectFlowRunRequest>
     activeFlowLaunchesById: Map<string, ProjectFlowLaunch>
-    activeProposedPlansById: Map<string, ProjectProposedPlan>
     activeRunRecoveriesById: Map<string, ProjectRunRecovery>
     latestFlowRunRequestId: string | null
     latestFlowLaunchId: string | null
@@ -114,7 +110,6 @@ interface ProjectConversationHistoryProps {
     /** Owned by the sheet header's "Show thinking" toggle. */
     showThinking: boolean
     pendingFlowRunRequestId: string | null
-    pendingProposedPlanId: string | null
     requestUserInputActionError: string | null
     submittingRequestUserInputIds: Record<string, boolean>
     formatConversationTimestamp: (value: string) => string
@@ -124,11 +119,6 @@ interface ProjectConversationHistoryProps {
     onReviewFlowRunRequest: (
         flowRunRequest: ProjectFlowRunRequest,
         disposition: 'approved' | 'rejected',
-    ) => void | Promise<void>
-    onReviewProposedPlan: (
-        proposedPlan: ProjectProposedPlan,
-        disposition: 'approved' | 'rejected',
-        reviewNote?: string | null,
     ) => void | Promise<void>
     onOpenFlowRun: (request: { run_id?: string | null; flow_name: string }) => void
     /** Resends a failed turn's message. */
@@ -251,36 +241,13 @@ const RunRecoveryRow = memo(function RunRecoveryRow({
 const PlanRow = memo(function PlanRow({
     entry,
     formatConversationTimestamp,
-    onOpenFlowRun,
-    onPlanReviewNoteChange,
-    onReviewProposedPlan,
-    pendingProposedPlanId,
-    planLaunch,
-    proposedPlan,
-    reviewNoteValue,
 }: {
     entry: PlanEntry
     formatConversationTimestamp: (value: string) => string
-    onOpenFlowRun: (request: { run_id?: string | null; flow_name: string }) => void
-    onPlanReviewNoteChange: (proposedPlanId: string, value: string) => void
-    onReviewProposedPlan: (
-        proposedPlan: ProjectProposedPlan,
-        disposition: 'approved' | 'rejected',
-        reviewNote?: string | null,
-    ) => void | Promise<void>
-    pendingProposedPlanId: string | null
-    planLaunch: ProjectFlowLaunch | null
-    proposedPlan: ProjectProposedPlan | null
-    reviewNoteValue: string
 }) {
     const content = entry.status === 'failed' && !entry.content.trim()
         ? (entry.error || 'Plan generation failed.')
         : entry.content
-    const statusPresentation = proposedPlan
-        ? getProposedPlanStatusPresentation(proposedPlan.status)
-        : null
-    const launchRunId = proposedPlan?.run_id ?? planLaunch?.run_id ?? null
-    const launchFlowName = planLaunch?.flow_name || 'software-development/implement-change'
 
     return (
         <li className="flex min-w-0 justify-start">
@@ -288,14 +255,7 @@ const PlanRow = memo(function PlanRow({
                 data-testid={`project-plan-card-${entry.id}`}
                 className="min-w-0 max-w-[72ch] rounded-xl border border-border px-4 py-3 text-foreground"
             >
-                <div className="flex flex-wrap items-center gap-2">
-                    <p className="text-sm font-semibold text-foreground">Proposed plan</p>
-                    {statusPresentation ? (
-                        <span className={`text-xs font-medium ${statusTextClassName(statusPresentation.tone)}`}>
-                            {statusPresentation.label}
-                        </span>
-                    ) : null}
-                </div>
+                <p className="text-sm font-semibold text-foreground">Plan</p>
                 <div className="mt-2">
                     {entry.status === 'failed' ? (
                         <p className="whitespace-pre-wrap break-words text-sm leading-6 [overflow-wrap:anywhere]">{content}</p>
@@ -303,78 +263,6 @@ const PlanRow = memo(function PlanRow({
                         <ProjectConversationMarkdown content={content} enableCodeCopy />
                     )}
                 </div>
-                {proposedPlan ? (
-                    <div className="mt-2 space-y-2 text-xs text-muted-foreground">
-                        {proposedPlan.review_note ? (
-                            <p>
-                                Review note: <span className="text-foreground">{proposedPlan.review_note}</span>
-                            </p>
-                        ) : null}
-                        {proposedPlan.written_change_request_path ? (
-                            <p className="break-all font-mono text-xs text-muted-foreground">
-                                {proposedPlan.written_change_request_path}
-                            </p>
-                        ) : null}
-                        {proposedPlan.launch_error ? (
-                            <p className="text-destructive">
-                                Launch error: {proposedPlan.launch_error}
-                            </p>
-                        ) : null}
-                        {launchRunId ? (
-                            <div className="flex flex-wrap items-center gap-2">
-                                <span>
-                                    Run: <span className="font-mono text-foreground">{launchRunId}</span>
-                                </span>
-                                <Button
-                                    type="button"
-                                    data-testid={`project-proposed-plan-open-run-button-${proposedPlan.id}`}
-                                    onClick={() => onOpenFlowRun({ run_id: launchRunId, flow_name: launchFlowName })}
-                                    variant="ghost"
-                                    size="xs"
-                                >
-                                    Open run
-                                </Button>
-                            </div>
-                        ) : null}
-                        {proposedPlan.status === 'pending_review' ? (
-                            <div className="space-y-2">
-                                <Input
-                                    data-testid={`project-proposed-plan-review-note-${proposedPlan.id}`}
-                                    value={reviewNoteValue}
-                                    onChange={(event) => onPlanReviewNoteChange(proposedPlan.id, event.target.value)}
-                                    placeholder="Optional review note"
-                                    className="h-8 bg-background text-sm"
-                                />
-                                <div className="flex flex-wrap items-center gap-2">
-                                    <Button
-                                        type="button"
-                                        data-testid={`project-proposed-plan-approve-button-${proposedPlan.id}`}
-                                        onClick={() => {
-                                            void onReviewProposedPlan(proposedPlan, 'approved', reviewNoteValue)
-                                        }}
-                                        disabled={pendingProposedPlanId === proposedPlan.id}
-                                        variant="outline"
-                                        size="xs"
-                                    >
-                                        Approve
-                                    </Button>
-                                    <Button
-                                        type="button"
-                                        data-testid={`project-proposed-plan-reject-button-${proposedPlan.id}`}
-                                        onClick={() => {
-                                            void onReviewProposedPlan(proposedPlan, 'rejected', reviewNoteValue)
-                                        }}
-                                        disabled={pendingProposedPlanId === proposedPlan.id}
-                                        variant="ghost"
-                                        size="xs"
-                                    >
-                                        Disapprove
-                                    </Button>
-                                </div>
-                            </div>
-                        ) : null}
-                    </div>
-                ) : null}
                 <p className="mt-1 text-xs text-muted-foreground">
                     {formatConversationTimestamp(entry.timestamp)}
                 </p>
@@ -392,7 +280,6 @@ export function ProjectConversationHistory({
     activeConversationHistory,
     activeFlowRunRequestsById,
     activeFlowLaunchesById,
-    activeProposedPlansById,
     activeRunRecoveriesById,
     latestFlowRunRequestId,
     latestFlowLaunchId,
@@ -400,7 +287,6 @@ export function ProjectConversationHistory({
     expandedThinkingEntries,
     showThinking,
     pendingFlowRunRequestId,
-    pendingProposedPlanId,
     requestUserInputActionError,
     submittingRequestUserInputIds,
     formatConversationTimestamp,
@@ -408,7 +294,6 @@ export function ProjectConversationHistory({
     onToggleToolCallExpanded,
     onToggleThinkingEntryExpanded,
     onReviewFlowRunRequest,
-    onReviewProposedPlan,
     onOpenFlowRun,
     onRetryTurn,
     isConversationUnavailable = false,
@@ -417,13 +302,6 @@ export function ProjectConversationHistory({
     olderMessagesError = null,
     onLoadOlderMessages,
 }: ProjectConversationHistoryProps) {
-    const [planReviewNotes, setPlanReviewNotes] = useState<Record<string, string>>({})
-    const onPlanReviewNoteChange = useCallback((proposedPlanId: string, value: string) => {
-        setPlanReviewNotes((current) => ({
-            ...current,
-            [proposedPlanId]: value,
-        }))
-    }, [])
     const expansion = useMemo<TranscriptExpansionState>(() => ({
         expandedToolCalls,
         expandedThinking: expandedThinkingEntries,
@@ -434,7 +312,7 @@ export function ProjectConversationHistory({
         activeConversationId && activeProjectPath ? { id: activeConversationId, projectPath: activeProjectPath } : undefined
     ), [activeConversationId, activeProjectPath])
 
-    // The rows only the chat acts on: plan review, flow requests, launches and run recoveries, and questions.
+    // The rows only the chat acts on: plans, flow requests, launches and run recoveries, and questions.
     // Their times read as the messages' do: "3:52 PM" today, a date before.
     const renderEntry = (entry: ConversationTimelineEntry): ReactNode | undefined => {
         switch (entry.kind) {
@@ -484,30 +362,8 @@ export function ProjectConversationHistory({
                     onOpenFlowRun={onOpenFlowRun}
                 />
             )
-        case 'plan': {
-            const proposedPlan = entry.artifactId
-                ? (activeProposedPlansById.get(entry.artifactId) || null)
-                : null
-            const planLaunch = proposedPlan?.flow_launch_id
-                ? (activeFlowLaunchesById.get(proposedPlan.flow_launch_id) || null)
-                : null
-            const reviewNoteValue = proposedPlan
-                ? (planReviewNotes[proposedPlan.id] ?? proposedPlan.review_note ?? '')
-                : ''
-            return (
-                <PlanRow
-                    entry={entry}
-                    formatConversationTimestamp={formatCardTime}
-                    onOpenFlowRun={onOpenFlowRun}
-                    onPlanReviewNoteChange={onPlanReviewNoteChange}
-                    onReviewProposedPlan={onReviewProposedPlan}
-                    pendingProposedPlanId={pendingProposedPlanId}
-                    planLaunch={planLaunch}
-                    proposedPlan={proposedPlan}
-                    reviewNoteValue={reviewNoteValue}
-                />
-            )
-        }
+        case 'plan':
+            return <PlanRow entry={entry} formatConversationTimestamp={formatCardTime} />
         default:
             return undefined
         }

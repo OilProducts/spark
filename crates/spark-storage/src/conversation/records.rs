@@ -261,8 +261,6 @@ pub struct ConversationArtifacts {
     pub flow_launches: Vec<Value>,
     #[serde(default)]
     pub run_recoveries: Vec<Value>,
-    #[serde(default)]
-    pub proposed_plans: Vec<Value>,
 }
 
 impl ConversationArtifacts {
@@ -271,7 +269,6 @@ impl ConversationArtifacts {
             ArtifactCollection::FlowRunRequests => &self.flow_run_requests,
             ArtifactCollection::FlowLaunches => &self.flow_launches,
             ArtifactCollection::RunRecoveries => &self.run_recoveries,
-            ArtifactCollection::ProposedPlans => &self.proposed_plans,
         }
     }
 }
@@ -282,7 +279,6 @@ pub enum ArtifactCollection {
     FlowRunRequests,
     FlowLaunches,
     RunRecoveries,
-    ProposedPlans,
 }
 
 impl ArtifactCollection {
@@ -291,7 +287,6 @@ impl ArtifactCollection {
             Self::FlowRunRequests => "flow_run_requests",
             Self::FlowLaunches => "flow_launches",
             Self::RunRecoveries => "run_recoveries",
-            Self::ProposedPlans => "proposed_plans",
         }
     }
 }

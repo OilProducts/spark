@@ -22,8 +22,8 @@ pub use conversations::{
     ConversationDeleteResponse, ConversationRequestUserInputAnswerRequest,
     ConversationSettingsUpdate, ConversationSummary, ConversationTurnRequest,
     FlowRunRequestCreateByHandleRequest, FlowRunRequestReviewRequest, PreparedConversationTurn,
-    ProposedPlanReviewRequest, RunContinueRequest, RunLaunchRequest, RunRetryRequest,
-    StandingRoleSummary, WorkspaceConversationService,
+    RunContinueRequest, RunLaunchRequest, RunRetryRequest, StandingRoleSummary,
+    WorkspaceConversationService,
 };
 pub use errors::{WorkspaceError, WorkspaceResult};
 pub use flows::{

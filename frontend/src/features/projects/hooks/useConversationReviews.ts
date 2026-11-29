@@ -1,10 +1,8 @@
 import { useCallback, useState } from 'react'
 import {
     reviewFlowRunRequestValidated,
-    reviewProposedPlanValidated,
     type ConversationBatch,
     type FlowRunRequestResponse,
-    type ProposedPlanArtifactResponse,
 } from '@/lib/workspaceClient'
 import { useDialogController } from '@/components/app/dialog-controller'
 import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
@@ -33,7 +31,6 @@ export function useConversationReviews({
 }: UseConversationReviewsArgs) {
     const { prompt } = useDialogController()
     const [pendingFlowRunRequestId, setPendingFlowRunRequestId] = useState<string | null>(null)
-    const [pendingProposedPlanId, setPendingProposedPlanId] = useState<string | null>(null)
 
     const onReviewFlowRunRequest = useCallback(async (
         flowRunRequest: FlowRunRequestResponse,
@@ -87,41 +84,8 @@ export function useConversationReviews({
         setPanelError,
     ])
 
-    const onReviewProposedPlan = useCallback(async (
-        proposedPlan: ProposedPlanArtifactResponse,
-        disposition: 'approved' | 'rejected',
-        reviewNote?: string | null,
-    ) => {
-        if (!activeProjectPath || !activeConversationId) {
-            return
-        }
-        setPendingProposedPlanId(proposedPlan.id)
-        setPanelError(null)
-        try {
-            const ack = await reviewProposedPlanValidated(activeConversationId, proposedPlan.id, {
-                project_path: activeProjectPath,
-                disposition,
-                review_note: reviewNote?.trim() || null,
-            })
-            applyConversationBatch(activeProjectPath, activeConversationId, ack.changes, 'mutation', 'proposed-plan-review')
-        } catch (error) {
-            const message = formatErrorMessage(error, 'Unable to review the proposed plan.')
-            setPanelError(message)
-        } finally {
-            setPendingProposedPlanId(null)
-        }
-    }, [
-        activeConversationId,
-        activeProjectPath,
-            applyConversationBatch,
-        formatErrorMessage,
-        setPanelError,
-    ])
-
     return {
         onReviewFlowRunRequest,
-        onReviewProposedPlan,
         pendingFlowRunRequestId,
-        pendingProposedPlanId,
     }
 }

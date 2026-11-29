@@ -1446,42 +1446,6 @@ pub fn request_user_input_answer_summary(request: &Map<String, Value>) -> String
     }
 }
 
-/// A proposed plan's title: its first top-level heading, as plain text.
-pub fn proposed_plan_title(content: &str) -> String {
-    content
-        .lines()
-        .find_map(|line| {
-            let trimmed = line.trim_start();
-            let title = trimmed.strip_prefix("# ")?;
-            let title = strip_markdown_heading(title);
-            (!title.is_empty()).then_some(title)
-        })
-        .unwrap_or_else(|| "Proposed Plan".to_string())
-}
-
-/// Markdown heading text without emphasis, code or link markup.
-pub fn strip_markdown_heading(value: &str) -> String {
-    let mut output = String::new();
-    let mut in_link_label = false;
-    let mut skip_link_target = false;
-    for ch in value.chars() {
-        if skip_link_target {
-            if ch == ')' {
-                skip_link_target = false;
-            }
-            continue;
-        }
-        match ch {
-            '[' => in_link_label = true,
-            ']' if in_link_label => in_link_label = false,
-            '(' if !in_link_label => skip_link_target = true,
-            '*' | '_' | '~' | '`' | '#' | '>' | '!' => {}
-            other => output.push(other),
-        }
-    }
-    output.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

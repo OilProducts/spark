@@ -445,7 +445,7 @@ fn native_plan_mode_proposes_a_plan_with_write_tools_unavailable() {
     assert_eq!(plan.message.as_deref(), Some("1. Edit a.rs\n2. Test"));
     assert_eq!(*streamed.lock().unwrap(), output.events);
 
-    // The event becomes the turn's plan segment, the proposed plan's source.
+    // The event becomes the turn's plan segment.
     let mut snapshot = json!({"segments": []});
     let segment = spark_common::segments::materialize_segment_for_event(
         &mut snapshot,

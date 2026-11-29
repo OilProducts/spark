@@ -10,7 +10,6 @@ use spark_common::settings::SparkSettings;
 use spark_storage::ProjectRegistry;
 use spark_workspace::{
     ConversationTurnRequest, FlowRunRequestCreateByHandleRequest, FlowRunRequestReviewRequest,
-    ProposedPlanReviewRequest,
 };
 
 #[test]
@@ -350,215 +349,54 @@ fn pending_request(
 }
 
 #[test]
-fn completed_plan_segments_create_proposed_plan_artifacts() {
+fn completed_plan_segments_stay_transcript_segments_without_artifacts() {
     let temp = tempfile::tempdir().expect("tempdir");
     let service = crate::conversations(settings(temp.path()));
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).expect("project dir");
+    let project = project_path.to_str().expect("utf-8");
     let (prepared, _) = service
         .start_turn(
             "conversation-plan",
             ConversationTurnRequest {
-                project_path: project_path.to_string_lossy().into_owned(),
+                project_path: project.to_string(),
                 message: "Draft a plan.".to_string(),
                 chat_mode: Some("plan".to_string()),
                 ..ConversationTurnRequest::default()
             },
         )
         .expect("start turn");
+    let plan = "# Plan\n\n1. Add the artifact.\n2. Wire the route.";
 
     let snapshot = service
         .ingest_agent_turn_output(
             "conversation-plan",
-            project_path.to_str().expect("utf-8"),
+            project,
             &prepared.assistant_turn_id,
             "plan",
             AgentTurnOutput {
-                events: vec![plan_completed(
-                    "# Reviewable Proposed Plan\n\n1. Add the artifact.\n2. Wire the route.",
-                )],
+                events: vec![plan_completed(plan)],
                 final_assistant_text: None,
                 ..AgentTurnOutput::default()
             },
         )
         .expect("ingest plan");
 
-    assert_eq!(snapshot["proposed_plans"][0]["status"], "pending_review");
-    assert_eq!(
-        snapshot["proposed_plans"][0]["title"],
-        "Reviewable Proposed Plan"
-    );
-    assert_eq!(
-        snapshot["segments"][0]["artifact_id"],
-        snapshot["proposed_plans"][0]["id"]
-    );
-}
-
-#[test]
-fn rejected_plan_note_reaches_the_next_plan_mode_turn_only() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let service = crate::conversations(settings(temp.path()));
-    let project_path = temp.path().join("project");
-    fs::create_dir_all(&project_path).expect("project dir");
-    let project = project_path.to_str().expect("utf-8");
-    let send = |chat_mode: &str, event: TurnStreamEvent| {
-        let (prepared, _) = service
-            .start_turn(
-                "conversation-plan",
-                ConversationTurnRequest {
-                    project_path: project.to_string(),
-                    message: "Revise it.".to_string(),
-                    chat_mode: Some(chat_mode.to_string()),
-                    ..ConversationTurnRequest::default()
-                },
-            )
-            .expect("start turn");
-        let prompt = service
-            .prepare_agent_turn_request(&prepared)
-            .expect("agent turn request")
-            .prompt;
-        let snapshot = service
-            .ingest_agent_turn_output(
-                "conversation-plan",
-                project,
-                &prepared.assistant_turn_id,
-                chat_mode,
-                AgentTurnOutput {
-                    events: vec![event],
-                    ..AgentTurnOutput::default()
-                },
-            )
-            .expect("ingest");
-        (prompt, snapshot)
-    };
-    let reject = |plan_id: &str, note: &str| {
-        service
-            .review_proposed_plan(
-                "conversation-plan",
-                plan_id,
-                ProposedPlanReviewRequest {
-                    project_path: project.to_string(),
-                    disposition: "rejected".to_string(),
-                    review_note: Some(note.to_string()),
-                },
-            )
-            .expect("rejected");
-    };
-
-    // Two pending plans; the older one is rejected while the newer still exists,
-    // in the same second the plan turns started.
-    send("plan", plan_completed("# Older Plan\n\n1. Step."));
-    let mut newer = plan_completed("# Newer Plan\n\n1. Step.");
-    newer.source.item_id = Some("plan-item-newer".to_string());
-    let (_, snapshot) = send("plan", newer);
-    let plans = snapshot["proposed_plans"].as_array().expect("plans");
-    assert_eq!(plans.len(), 2);
-    reject(
-        plans[0]["id"].as_str().expect("id"),
-        "Needs acceptance criteria.",
-    );
-
-    assert_eq!(send("chat", assistant_completed("Noted.")).0, "Revise it.");
-    assert_eq!(
-        send("plan", assistant_completed("Noted.")).0,
-        "The user rejected your previous plan with this note:\nNeeds acceptance criteria.\n\nRevise it."
-    );
-    assert_eq!(send("plan", assistant_completed("Noted.")).0, "Revise it.");
-
-    // A plan turn that started earlier does not count as having received a later rejection.
-    reject(plans[1]["id"].as_str().expect("id"), "Split it up.");
-    assert_eq!(
-        send("plan", assistant_completed("Noted.")).0,
-        "The user rejected your previous plan with this note:\nSplit it up.\n\nRevise it."
-    );
-    assert_eq!(send("plan", assistant_completed("Noted.")).0, "Revise it.");
-}
-
-#[test]
-fn proposed_plan_review_writes_change_request_and_launch_artifact() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let project_path = temp.path().join("project");
-    fs::create_dir_all(&project_path).expect("project dir");
-    crate::install_named_flow(
-        &settings,
-        "software-development/implement-change",
-        simple_flow(),
-    );
-    seed_proposed_plan(
-        &settings,
-        project_path.to_str().expect("utf-8"),
-        "conversation-plan",
-    );
-    let service = crate::conversations(settings);
-
-    service
-        .review_proposed_plan(
-            "conversation-plan",
-            "proposed-plan-inline",
-            ProposedPlanReviewRequest {
-                project_path: project_path.to_string_lossy().into_owned(),
-                disposition: "rejected".to_string(),
-                review_note: Some("Needs acceptance criteria.".to_string()),
-            },
-        )
-        .expect("rejected");
-    let rejected = service
-        .get_snapshot(
-            "conversation-plan",
-            Some(project_path.to_str().expect("utf-8")),
-        )
-        .expect("snapshot");
-    assert_eq!(rejected["proposed_plans"][0]["status"], "rejected");
-    assert_eq!(
-        rejected["proposed_plans"][0]["review_note"],
-        "Needs acceptance criteria."
-    );
-
-    seed_proposed_plan(
-        &settings_for_project(&project_path, temp.path()),
-        project_path.to_str().expect("utf-8"),
-        "conversation-plan-approved",
-    );
-    let service = crate::conversations(settings_for_project(&project_path, temp.path()));
-    service
-        .review_proposed_plan(
-            "conversation-plan-approved",
-            "proposed-plan-inline",
-            ProposedPlanReviewRequest {
-                project_path: project_path.to_string_lossy().into_owned(),
-                disposition: "approved".to_string(),
-                review_note: Some("Ready.".to_string()),
-            },
-        )
-        .expect("approved");
-    let approved = service
-        .get_snapshot(
-            "conversation-plan-approved",
-            Some(project_path.to_str().expect("utf-8")),
-        )
-        .expect("snapshot");
-    let plan = &approved["proposed_plans"][0];
-    assert_eq!(plan["status"], "approved");
-    assert_eq!(plan["review_note"], "Ready.");
-    assert!(plan["written_change_request_path"]
-        .as_str()
-        .expect("path")
-        .ends_with("/request.md"));
-    let request_path = PathBuf::from(plan["written_change_request_path"].as_str().expect("path"));
-    assert_eq!(
-        fs::read_to_string(request_path).expect("request"),
-        "# Reviewable Proposed Plan\n\n1. Add the artifact.\n"
-    );
-    let launch = &approved["flow_launches"][0];
-    assert_eq!(launch["flow_name"], "software-development/implement-change");
-    assert_eq!(launch["status"], "launched");
-    assert_eq!(launch["run_id"], plan["run_id"]);
-    crate::assert_owned(
-        &settings_for_project(&project_path, temp.path()),
-        plan["run_id"].as_str().expect("run id"),
-        "conversation-plan-approved",
-    );
+    assert_eq!(snapshot["chat_mode"], "plan");
+    let segment = &snapshot["segments"][0];
+    assert_eq!(segment["kind"], "plan");
+    assert_eq!(segment["content"], plan);
+    assert!(segment.get("artifact_id").is_none(), "{segment}");
+    let assistant = snapshot["turns"]
+        .as_array()
+        .expect("turns")
+        .iter()
+        .find(|turn| turn["id"] == prepared.assistant_turn_id.as_str())
+        .expect("assistant turn");
+    assert_eq!(assistant["status"], "complete");
+    assert_eq!(assistant["content"], plan);
+    assert!(snapshot.get("proposed_plans").is_none());
+    assert!(service.pending_attention().expect("attention").is_empty());
 }
 
 pub(super) fn seed_conversation(
@@ -635,82 +473,7 @@ fn seed_conversation_with_requests(
             "event_log": [],
             "flow_run_requests": flow_run_requests,
             "flow_launches": [],
-            "run_recoveries": [],
-            "proposed_plans": []
-        }),
-    );
-}
-
-fn seed_proposed_plan(settings: &SparkSettings, project_path: &str, conversation_id: &str) {
-    write_legacy_conversation_files(
-        &settings.data_dir,
-        &json!({
-            "schema_version": 5,
-            "settings_schema_version": 1,
-            "revision": 0,
-            "conversation_id": conversation_id,
-            "conversation_handle": "",
-            "project_path": project_path,
-            "chat_mode": "plan",
-            "provider": "codex",
-            "model": null,
-            "llm_profile": null,
-            "reasoning_effort": null,
-            "title": "Plan review",
-            "created_at": "2026-01-01T00:00:00Z",
-            "updated_at": "2026-01-01T00:00:01Z",
-            "turns": [
-                {
-                    "id": "turn-user-plan",
-                    "role": "user",
-                    "content": "Draft the implementation plan.",
-                    "timestamp": "2026-01-01T00:00:00Z",
-                    "status": "complete",
-                    "kind": "message"
-                },
-                {
-                    "id": "turn-assistant-plan",
-                    "role": "assistant",
-                    "content": "Here is the proposed plan.",
-                    "timestamp": "2026-01-01T00:00:01Z",
-                    "status": "complete",
-                    "kind": "message"
-                }
-            ],
-            "segments": [
-                {
-                    "id": "segment-plan-inline",
-                    "turn_id": "turn-assistant-plan",
-                    "order": 1,
-                    "kind": "plan",
-                    "role": "assistant",
-                    "status": "complete",
-                    "timestamp": "2026-01-01T00:00:01Z",
-                    "updated_at": "2026-01-01T00:00:01Z",
-                    "completed_at": "2026-01-01T00:00:01Z",
-                    "content": "# Reviewable Proposed Plan\n\n1. Add the artifact.",
-                    "artifact_id": "proposed-plan-inline",
-                    "source": {}
-                }
-            ],
-            "event_log": [],
-            "flow_run_requests": [],
-            "flow_launches": [],
-            "run_recoveries": [],
-            "proposed_plans": [
-                {
-                    "id": "proposed-plan-inline",
-                    "created_at": "2026-01-01T00:00:01Z",
-                    "updated_at": "2026-01-01T00:00:01Z",
-                    "title": "Reviewable Proposed Plan",
-                    "content": "# Reviewable Proposed Plan\n\n1. Add the artifact.",
-                    "project_path": project_path,
-                    "conversation_id": conversation_id,
-                    "source_turn_id": "turn-assistant-plan",
-                    "status": "pending_review",
-                    "source_segment_id": "segment-plan-inline"
-                }
-            ]
+            "run_recoveries": []
         }),
     );
 }
@@ -920,12 +683,8 @@ fn settings_for_project(project_root: &Path, root: &Path) -> SparkSettings {
     settings
 }
 
-fn write_legacy_conversation_files(data_dir: &Path, snapshot: &serde_json::Value) {
-    crate::write_conversation_snapshot(data_dir, snapshot);
-}
-
 #[test]
-fn pending_attention_aggregates_gates_requests_and_plan_reviews() {
+fn pending_attention_aggregates_gates_and_requests() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let project_path = temp.path().join("project");
@@ -945,11 +704,6 @@ fn pending_attention_aggregates_gates_requests_and_plan_reviews() {
         )]),
     );
     let service = crate::conversations(settings.clone());
-    seed_proposed_plan(
-        &settings,
-        project_path.to_str().expect("utf-8"),
-        "conversation-attention-plan",
-    );
 
     let store = attractor_runtime::RunStore::for_settings(&settings);
     let mut waiting =
@@ -973,10 +727,9 @@ fn pending_attention_aggregates_gates_requests_and_plan_reviews() {
         .iter()
         .map(|item| item["kind"].as_str().unwrap_or("").to_string())
         .collect::<Vec<_>>();
-    assert_eq!(items.len(), 3, "{items:?}");
+    assert_eq!(items.len(), 2, "{items:?}");
     assert!(kinds.contains(&"run_gate".to_string()), "{kinds:?}");
     assert!(kinds.contains(&"flow_run_request".to_string()), "{kinds:?}");
-    assert!(kinds.contains(&"proposed_plan".to_string()), "{kinds:?}");
     let gate = items
         .iter()
         .find(|item| item["kind"] == "run_gate")

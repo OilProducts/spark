@@ -21,7 +21,6 @@ import {
   type ConversationTurnResponse,
   type FlowLaunchResponse,
   type FlowRunRequestResponse,
-  type ProposedPlanArtifactResponse,
 } from '@/lib/workspaceClient'
 import {
   artifactRow,
@@ -108,25 +107,6 @@ const buildFlowLaunch = (overrides: Partial<FlowLaunchResponse> = {}): FlowLaunc
   ...overrides,
 })
 
-const buildProposedPlan = (overrides: Partial<ProposedPlanArtifactResponse> = {}): ProposedPlanArtifactResponse => ({
-  id: 'plan-1',
-  created_at: '2026-03-06T15:00:30Z',
-  updated_at: '2026-03-06T15:00:30Z',
-  title: 'Implementation plan',
-  content: 'Do the work incrementally.',
-  project_path: '/tmp/project-contract-behavior',
-  conversation_id: 'conversation-1',
-  source_turn_id: 'turn-assistant',
-  source_segment_id: 'segment-plan-1',
-  status: 'pending_review',
-  review_note: null,
-  written_change_request_path: null,
-  flow_launch_id: null,
-  run_id: null,
-  launch_error: null,
-  ...overrides,
-})
-
 type Snapshot = Record<string, unknown> & {
   revision: number
   conversation_id: string
@@ -136,7 +116,6 @@ type Snapshot = Record<string, unknown> & {
   segments: ConversationSegmentResponse[]
   flow_run_requests: FlowRunRequestResponse[]
   flow_launches: FlowLaunchResponse[]
-  proposed_plans: ProposedPlanArtifactResponse[]
 }
 
 const buildSnapshot = (overrides: Partial<Snapshot> = {}): Snapshot => ({
@@ -165,7 +144,6 @@ const buildSnapshot = (overrides: Partial<Snapshot> = {}): Snapshot => ({
   ],
   flow_run_requests: [],
   flow_launches: [],
-  proposed_plans: [],
   ...overrides,
 })
 
@@ -236,11 +214,9 @@ describe('applyConversationPageToCache', () => {
           order: 3,
           kind: 'plan',
           content: 'Do the work incrementally.',
-          artifact_id: 'plan-1',
         }),
       ],
       flow_run_requests: [buildFlowRunRequest()],
-      proposed_plans: [buildProposedPlan()],
     }))
     const record = recordOf(cache)
 
@@ -254,8 +230,6 @@ describe('applyConversationPageToCache', () => {
     ])
     expect(record.flowRunRequestIds).toEqual(['request-1'])
     expect(record.flowRunRequestsById['request-1']?.status).toBe('pending')
-    expect(record.proposedPlanIds).toEqual(['plan-1'])
-    expect(record.proposedPlansById['plan-1']?.title).toBe('Implementation plan')
     expect(record.timelineEntryIds).toEqual([
       'turn-user',
       'segment-assistant',
@@ -268,19 +242,9 @@ describe('applyConversationPageToCache', () => {
     })
     expect(record.timelineEntriesById['segment-plan-1']).toMatchObject({
       kind: 'plan',
-      artifactId: 'plan-1',
+      content: 'Do the work incrementally.',
     })
     expect(getConversationTimelineEntries(record).map((entry) => entry.id)).toEqual(record.timelineEntryIds)
-  })
-
-  it('links a plan segment to the proposed plan that names it as its source', () => {
-    const record = recordOf(open(buildSnapshot({
-      segments: [buildSegment({ id: 'segment-plan-1', kind: 'plan', content: 'Do the work incrementally.', artifact_id: null })],
-      proposed_plans: [buildProposedPlan()],
-    })))
-
-    expect(record.segmentsById['segment-plan-1']?.artifact_id).toBe('plan-1')
-    expect(record.timelineEntriesById['segment-plan-1']).toMatchObject({ kind: 'plan', artifactId: 'plan-1' })
   })
 
   it('orders turns by position and segments by order, both compared as integers beyond float precision', () => {
@@ -456,20 +420,18 @@ describe('the row reducer', () => {
 
   it('applies artifacts that arrive in the same batch as their segment', () => {
     const cache = live(open(buildSnapshot({ turns: [buildSnapshot().turns[0], buildTurn({ content: '' })], segments: [] })), [
-      segment(buildSegment({ id: 'segment-plan-1', kind: 'plan', content: 'Do the work incrementally.', artifact_id: 'plan-1' }), 1),
-      artifactRow(ID, 'proposed_plans', buildProposedPlan(), '1', 1),
+      segment(buildSegment({ id: 'segment-plan-1', kind: 'plan', content: 'Do the work incrementally.' }), 1),
       artifactRow(ID, 'flow_run_requests', buildFlowRunRequest(), '1', 1),
       artifactRow(ID, 'flow_launches', buildFlowLaunch(), '1', 1),
     ])
     const record = recordOf(cache)
 
-    expect(record.proposedPlansById['plan-1']?.title).toBe('Implementation plan')
     expect(record.flowRunRequestsById['request-1']?.summary).toBe('Launch the implementation flow.')
     expect(record.flowLaunchesById['launch-1']?.status).toBe('pending')
     expect(getConversationTimelineEntries(record)).toContainEqual(expect.objectContaining({
       id: 'segment-plan-1',
       kind: 'plan',
-      artifactId: 'plan-1',
+      content: 'Do the work incrementally.',
     }))
   })
 

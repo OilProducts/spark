@@ -62,7 +62,7 @@ fn segment(conversation_id: &str, id: &str, turn_id: &str, order: i64) -> Segmen
 fn artifact(conversation_id: &str, id: &str, turn_id: Option<&str>) -> ArtifactRow {
     ArtifactRow {
         conversation_id: conversation_id.to_string(),
-        collection: "proposed_plans".to_string(),
+        collection: "flow_run_requests".to_string(),
         id: id.to_string(),
         turn_id: turn_id.map(str::to_string),
         status: "pending".to_string(),
@@ -532,7 +532,7 @@ fn pages_use_keyset_order_and_reset_only_when_existing_turns_move() {
     assert_eq!(ids, ["t3", "t4", "s3a", "s3b", "s4a", "s4b", "a4", "a0"]);
     assert_eq!(
         newest.pinned_artifact_ids,
-        [("proposed_plans".to_string(), "a0".to_string())]
+        [("flow_run_requests".to_string(), "a0".to_string())]
     );
     assert!(newest.pinned_turn_ids.is_empty());
     let cursor = newest.older_cursor.clone().expect("older cursor");
