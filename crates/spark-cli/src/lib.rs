@@ -690,10 +690,6 @@ fn trigger_command() -> Command {
                 project(),
                 value("json", "JSON", "Trigger fields: inline JSON, a file path, or - for stdin")
                     .required(true),
-                // ponytail: accepted and dropped only because the bundled
-                // spark-operations guide still teaches `trigger create --message`;
-                // delete this flag when the guide stops teaching it.
-                text_value("message", "TEXT", "Ignored; nothing records it").hide(true),
             ])
             .after_help(
                 "Examples:\n  \
