@@ -5,7 +5,6 @@ import {
     DEFAULT_ROUTE_STATE,
     DEFAULT_WORKING_DIRECTORY,
     deriveGraphAttrErrors,
-    DEFAULT_UI_DEFAULTS,
     loadRouteState,
     normalizeGraphAttrs,
     normalizeGraphAttrValue,
@@ -92,7 +91,6 @@ export const initialEditorSessionState = (route: RouteState = DEFAULT_ROUTE_STAT
     nodeDiagnostics: {},
     edgeDiagnostics: {},
     hasValidationErrors: false,
-    uiDefaults: { ...DEFAULT_UI_DEFAULTS },
     saveState: 'idle',
     saveStateVersion: 0,
     saveErrorMessage: null,
@@ -237,11 +235,6 @@ export const createEditorSlice: StateCreator<AppState, [], [], EditorSlice> = (s
             edgeDiagnostics: {},
             hasValidationErrors: false,
         })),
-    setUiDefaults: (values) =>
-        set((state) => {
-            const next = { ...state.uiDefaults, ...values }
-            return { uiDefaults: next }
-        }),
     markSaveInFlight: () =>
         set((state) => ({
             saveState: 'saving',

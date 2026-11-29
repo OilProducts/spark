@@ -214,6 +214,9 @@ export interface PreferencesSlice {
     preferredShowThinking: boolean
     setPreferredShowThinking: (show: boolean) => void
     preferredHomeSidebarPrimarySplitRatio: number | null
+    /** The workspace's model defaults, which chats, launches and the editor fall back to. */
+    uiDefaults: UiDefaults
+    setUiDefaults: (values: Partial<UiDefaults>) => void
 }
 
 export interface EditorNodeInspectorSessionState {
@@ -254,8 +257,6 @@ export interface EditorSlice {
     nodeDiagnostics: Record<string, DiagnosticEntry[]>
     edgeDiagnostics: Record<string, DiagnosticEntry[]>
     hasValidationErrors: boolean
-    uiDefaults: UiDefaults
-    setUiDefaults: (values: Partial<UiDefaults>) => void
     saveState: SaveState
     saveStateVersion: number
     saveErrorMessage: string | null
