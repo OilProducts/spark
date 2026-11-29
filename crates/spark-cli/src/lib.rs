@@ -747,14 +747,19 @@ fn settings_command() -> Command {
             value(
                 "conversation-id",
                 "ID",
-                "Include this conversation's settings, by conversation id",
+                "Include this conversation's settings, by conversation id; its project comes from --project or SPARK_PROJECT_PATH",
             ),
             value("client", "ID", "Include this client's settings"),
         ])
         .after_help(
-            "With no project, conversation or client selected, prints workspace settings \
-             (runtime, providers, agents, llm_profiles). Each section's revision, such as \
-             runtime.revision, is the expected_revision for spark settings validate and set.\n\n\
+            "Scopes: --workspace, or no project, prints workspace settings (runtime, providers, \
+             agents, llm_profiles). --project, defaulting to SPARK_PROJECT_PATH, prints that \
+             project's settings. --conversation or --client prints that conversation's or \
+             client's settings and ignores SPARK_PROJECT_PATH. --conversation-id needs the \
+             conversation's project from --project or SPARK_PROJECT_PATH.\n\n\
+             To update a setting, pass as expected_revision the revision of its section read \
+             at the same scope: runtime.revision from --workspace for runtime, or \
+             models.revision from --project for project_models.\n\n\
              Examples:\n  \
              spark settings get --workspace\n  \
              spark settings get --project /path/to/repo",
@@ -2649,9 +2654,10 @@ fn answer_open_run_question(plan: &ApiRequestPlan, run_id: &str, token: &Tokens)
     submit_answer_once(&post, token, &format!("spark run questions {run_id}"))
 }
 
-/// Sends an answer once. An HTTP rejection is reported as usual; a lost
-/// request or an unreadable success response is reported as uncertain and
-/// never resent, naming `check_command` to see whether the question closed.
+/// Sends an answer once. A complete HTTP rejection is reported as usual; a
+/// lost request or any response it cannot read in full is reported as
+/// uncertain and never resent, naming `check_command` to see whether the
+/// question closed.
 fn submit_answer_once(plan: &ApiRequestPlan, token: &Tokens, check_command: &str) -> CommandOutput {
     let unknown = |error: String| {
         failure(
@@ -2667,13 +2673,10 @@ fn submit_answer_once(plan: &ApiRequestPlan, token: &Tokens, check_command: &str
         Ok(response) => response,
         Err(Failure::Transport(error) | Failure::Http(_, error)) => return unknown(error),
     };
-    let response = match check_status(response) {
-        Ok(response) => response,
-        Err(error) => return failure_output(plan, error, token),
-    };
     match read_payload(response) {
         Ok(payload) => success_json(&payload),
-        Err(Failure::Transport(error) | Failure::Http(_, error)) => unknown(error),
+        Err(error @ Failure::Http(..)) => failure_output(plan, error, token),
+        Err(Failure::Transport(error)) => unknown(error),
     }
 }
 
@@ -2779,8 +2782,9 @@ fn validate_flow_dir(
             EXIT_GENERAL_FAILURE,
         );
     }
-    // Ancestors of the resolved path, so `--dir .` finds its project too.
-    let located = spark_common::paths::canonicalize_clean(&flow_path).unwrap_or(flow_path.clone());
+    // Ancestors of the absolute path, so `--dir .` finds its project too.
+    // Symlinks stay as given: an aliased flow keeps its name for subflows.
+    let located = std::path::absolute(&flow_path).unwrap_or(flow_path.clone());
     let project = project
         .map(|project| expand_user_path(project, env))
         .or_else(|| {
