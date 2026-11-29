@@ -219,7 +219,7 @@ export interface ConversationSummaryResponse {
     standing_role?: StandingRoleSummary | null
     /** An assistant turn is pending or streaming. */
     running?: boolean
-    /** Something in the chat waits on you: a question, a flow run request or a plan to review. */
+    /** Something in the chat waits on you: a question or a flow run request. */
     needs_attention?: boolean
 }
 

@@ -265,7 +265,7 @@ fn a_v7_store_with_retired_proposed_plans_is_refused() {
 }
 
 #[test]
-fn a_v7_store_without_proposed_plans_opens_as_v8_with_its_rows() {
+fn a_v7_store_without_proposed_plans_is_refused_without_mutation() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("spark-home");
     let database = ConversationDatabase::open(&home).expect("open");
@@ -284,13 +284,26 @@ fn a_v7_store_without_proposed_plans_opens_as_v8_with_its_rows() {
     raw.execute("UPDATE store_meta SET schema_version = 7", [])
         .unwrap();
 
-    let database = ConversationDatabase::open(&home).expect("a clean v7 store opens");
+    let error = ConversationDatabase::open(&home)
+        .err()
+        .expect("any v7 store must fail closed");
+    assert!(
+        matches!(
+            error,
+            StorageError::UnsupportedConversationDatabase {
+                found: 7,
+                expected: STATE_DATABASE_SCHEMA_VERSION,
+                ..
+            }
+        ),
+        "{error}"
+    );
     let version: i64 = raw
         .query_row("SELECT schema_version FROM store_meta", [], |row| {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(version, STATE_DATABASE_SCHEMA_VERSION);
+    assert_eq!(version, 7, "a refused store is left as it was");
     let (conversations, artifacts, attention): (i64, i64, bool) = raw
         .query_row(
             "SELECT (SELECT count(*) FROM conversations), (SELECT count(*) FROM artifacts), \
@@ -300,8 +313,6 @@ fn a_v7_store_without_proposed_plans_opens_as_v8_with_its_rows() {
         )
         .unwrap();
     assert_eq!((conversations, artifacts, attention), (1, 1, true));
-    drop(database);
-    ConversationDatabase::open(&home).expect("reopens as v8");
 }
 
 #[test]
