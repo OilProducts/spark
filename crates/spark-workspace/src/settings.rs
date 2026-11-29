@@ -950,6 +950,8 @@ pub fn project_model_settings_view(
     settings: &SparkSettings,
     project_path: &str,
 ) -> WorkspaceResult<Value> {
+    // The spelling the registry resolves, so the ACP probe runs in that folder.
+    let project_path = &crate::projects::normalize_project_path_or_400(project_path)?;
     let stored =
         spark_storage::ProjectRegistry::new(&settings.data_dir).project_settings(project_path)?;
     let source = if stored.model_settings.is_some() {
