@@ -51,6 +51,13 @@ type SettingsSave = {
     switchesHarness: boolean
 }
 
+// A harness keeps its kind: a profile and a native provider with the same id are different harnesses.
+const harnessOf = (settings: ModelSettings | null | undefined) => settings?.llm_profile
+    ? `profile:${settings.llm_profile}`
+    : settings?.provider ? `provider:${settings.provider}` : null
+// An unknown harness on either side counts as a switch.
+const isHarnessSwitch = (baseline: string | null, target: string | null) => !baseline || !target || target !== baseline
+
 const getConversationRecord = (conversationId: string) => useStore.getState().homeConversationCache.conversationsById[conversationId]
 
 export function useProjectsHomeController() {
@@ -122,7 +129,7 @@ export function useProjectsHomeController() {
     // flight keeps the selects consistent (no stale model from the previous
     // provider shown under a freshly picked provider).
     // A draft remembers whether any edit its save carries changes the harness, until that save settles.
-    const [chatSettingsDrafts, setChatSettingsDrafts] = useState<Record<string, { values: ModelSettings; switchesHarness: boolean }>>({})
+    const [chatSettingsDrafts, setChatSettingsDrafts] = useState<Record<string, { values: ModelSettings; baseline: string | null; switchesHarness: boolean }>>({})
     const pendingChatDraft = activeConversationId ? chatSettingsDrafts[activeConversationId] ?? null : null
     const pendingChatSettings = pendingChatDraft?.values ?? null
     const chatSettingsSaves = useRef(new Map<string, SettingsSave>())
@@ -232,7 +239,9 @@ export function useProjectsHomeController() {
     // Fresh chats and "Use default" are checked against the inherited view, so nothing is ready until it loads.
     const awaitsInheritedView = !statusModelView && (pendingInherits || (!pendingChatSettings && !activeConversationRecord))
     // A send during a harness switch would go out under the harness it replaces; same-harness edits queue the send instead.
-    const isHarnessSwitchSaving = Boolean(pendingChatDraft?.switchesHarness)
+    // A pending reset follows live default changes, so its harness is checked on every render as well as on each edit.
+    const pendingSwitchesHarness = Boolean(pendingChatDraft) && isHarnessSwitch(pendingChatDraft!.baseline, harnessOf(pendingEffectiveSettings))
+    const isHarnessSwitchSaving = Boolean(pendingChatDraft?.switchesHarness) || pendingSwitchesHarness
     const backendModelError = statusModelView?.validation_errors?.filter(Boolean).join(' ') || null
     const backendModelAvailabilityMessage = backendModelError
         ?? (statusModelView && statusModelView.effective === null ? NO_MODEL_SELECTED_MESSAGE : null)
@@ -361,17 +370,16 @@ export function useProjectsHomeController() {
         // Compared with the harness acknowledged when the save started, so neither a later edit back to it nor a
         // live update showing the new one ends the switch before its save settles. Unknown harnesses count as a switch.
         const resolved = withInheritedModelSettings(values ?? INHERITED_MODEL_SETTINGS, resetDestinationView?.effective ?? undefined)
-        const target = resolved.llm_profile || resolved.provider || null
         const running = chatSettingsSaves.current.get(conversationId)
         const save: SettingsSave = running ?? {
             values,
             promise: Promise.resolve(true),
-            baseline: (activeModelView && acknowledgedChatProvider) || null,
+            baseline: activeModelView ? harnessOf(effectiveModelSettings) : null,
             switchesHarness: false,
         }
         save.values = values
-        save.switchesHarness ||= !save.baseline || !target || target !== save.baseline
-        const draft = { values: values ?? currentModelSettings, switchesHarness: save.switchesHarness }
+        save.switchesHarness ||= isHarnessSwitch(save.baseline, harnessOf(resolved))
+        const draft = { values: values ?? currentModelSettings, baseline: save.baseline, switchesHarness: save.switchesHarness }
         setChatSettingsDrafts((drafts) => ({ ...drafts, [conversationId]: draft }))
         if (running) return running.promise
         // Coalesced saves go to the environment the first started in; after a switch, their answers show nowhere.
@@ -413,7 +421,17 @@ export function useProjectsHomeController() {
         save.promise = run
         chatSettingsSaves.current.set(conversationId, save)
         return run
-    }, [activeProjectPath, applyConversationBatch, ensureConversationId, setPanelError, currentModelSettings, resetDestinationView, activeModelView, acknowledgedChatProvider])
+    }, [activeProjectPath, applyConversationBatch, ensureConversationId, setPanelError, currentModelSettings, resetDestinationView, activeModelView, effectiveModelSettings])
+
+    // A switch first seen on render (a live default change under a pending reset) stays one until its save settles.
+    useEffect(() => {
+        if (!activeConversationId || !pendingSwitchesHarness || pendingChatDraft?.switchesHarness) return
+        const running = chatSettingsSaves.current.get(activeConversationId)
+        if (running) running.switchesHarness = true
+        setChatSettingsDrafts((drafts) => drafts[activeConversationId]
+            ? { ...drafts, [activeConversationId]: { ...drafts[activeConversationId]!, switchesHarness: true } }
+            : drafts)
+    }, [activeConversationId, pendingSwitchesHarness, pendingChatDraft?.switchesHarness])
 
     // A request waiting on these saves gets the settings revision they acknowledged, as it can't read
     // it from the chat's record once a switch reset it.
