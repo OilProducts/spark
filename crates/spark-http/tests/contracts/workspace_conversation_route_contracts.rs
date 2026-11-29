@@ -971,6 +971,7 @@ async fn conversation_by_handle_read_and_settings_handle_scope_contracts() {
     for bad_combo in [
         "/workspace/api/settings?conversation_handle=bright-lynx&conversation_id=conversation-by-handle",
         "/workspace/api/settings?conversation_handle=bright-lynx&client_id=client-1",
+        "/workspace/api/settings?conversation_handle=bright-lynx&project_path=/projects/handle-read",
     ] {
         let rejected = request_json(app.clone(), "GET", bad_combo, None).await;
         assert_eq!(rejected.0, StatusCode::BAD_REQUEST, "{bad_combo}: {}", rejected.1);

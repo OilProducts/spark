@@ -271,6 +271,25 @@ pub fn load_core_settings(core: &Path) -> Result<SettingsDocument> {
 }
 
 pub fn validate_core_sections(path: &Path, values: &toml::Table) -> Result<()> {
+    validate_execution_sections(path, values)?;
+    let document = SettingsDocument {
+        values: values.clone(),
+        revision: String::new(),
+    };
+    if let Some(models) =
+        document.section::<spark_common::settings::ModelSettings>(path, "models")?
+    {
+        models
+            .validate()
+            .map_err(|error| invalid(path, error.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Every section except `[models]`. Model defaults are validated where they
+/// are selected, so a valid project override still runs when the workspace
+/// `[models]` section is broken.
+fn validate_execution_sections(path: &Path, values: &toml::Table) -> Result<()> {
     validate_core_version(path, values)?;
     let document = SettingsDocument {
         values: values.clone(),
@@ -295,13 +314,6 @@ pub fn validate_core_sections(path: &Path, values: &toml::Table) -> Result<()> {
     runtime
         .validate()
         .map_err(|error| invalid(path, error.to_string()))?;
-    if let Some(models) =
-        document.section::<spark_common::settings::ModelSettings>(path, "models")?
-    {
-        models
-            .validate()
-            .map_err(|error| invalid(path, error.to_string()))?;
-    }
     if let Some(utility) =
         document.section::<spark_common::settings::ModelSettings>(path, "utility_models")?
     {
@@ -449,13 +461,30 @@ pub fn read_project_model_defaults(
         crate::StorageError,
     ),
 > {
-    use spark_common::settings::ModelSettingsSource;
-    let core = read_settings_document(&settings.config_dir.join("spark.toml"))
-        .map_err(|error| (ModelSettingsSource::Workspace, error))?;
     let project = crate::ProjectRegistry::new(&settings.data_dir)
         .project_settings(project_path)
-        .map_err(|error| (ModelSettingsSource::Project, error))?;
-    project_model_defaults(settings, &core, &project)
+        .map_err(|error| (spark_common::settings::ModelSettingsSource::Project, error))?;
+    stored_project_model_defaults(settings, &project)
+}
+
+/// `read_project_model_defaults` for an already-read project row, so a view
+/// resolves the same row it shows. Reads `spark.toml` only without a project override.
+pub fn stored_project_model_defaults(
+    settings: &spark_common::settings::SparkSettings,
+    project: &crate::ProjectSettings,
+) -> std::result::Result<
+    Option<(
+        spark_common::settings::ModelSettings,
+        spark_common::settings::ModelSettingsSource,
+    )>,
+    (
+        spark_common::settings::ModelSettingsSource,
+        crate::StorageError,
+    ),
+> {
+    select_model_defaults(settings, project, |path| {
+        read_settings_document(path)?.section(path, "models")
+    })
 }
 
 /// `read_project_model_defaults` over an already-read installation document
@@ -474,42 +503,58 @@ pub fn project_model_defaults(
         crate::StorageError,
     ),
 > {
+    select_model_defaults(settings, project, |path| core.section(path, "models"))
+}
+
+/// A project override wins outright; `workspace` reads the `[models]`
+/// section only when there is none.
+fn select_model_defaults(
+    settings: &spark_common::settings::SparkSettings,
+    project: &crate::ProjectSettings,
+    workspace: impl FnOnce(&Path) -> Result<Option<spark_common::settings::ModelSettings>>,
+) -> std::result::Result<
+    Option<(
+        spark_common::settings::ModelSettings,
+        spark_common::settings::ModelSettingsSource,
+    )>,
+    (
+        spark_common::settings::ModelSettingsSource,
+        crate::StorageError,
+    ),
+> {
     use spark_common::settings::{ModelSettings, ModelSettingsSource};
-    let path = settings.config_dir.join("spark.toml");
-    let workspace: Option<ModelSettings> = core
-        .section(&path, "models")
-        .map_err(|error| (ModelSettingsSource::Workspace, error))?;
-    let project: Option<ModelSettings> = project
-        .model_settings
-        .clone()
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|_| {
+    let selected = if let Some(value) = project.model_settings.clone() {
+        let database = settings
+            .data_dir
+            .join(crate::conversation::STATE_DATABASE_FILE_NAME);
+        let project: ModelSettings = serde_json::from_value(value).map_err(|_| {
             (
                 ModelSettingsSource::Project,
                 invalid(
-                    &settings
-                        .data_dir
-                        .join(crate::conversation::STATE_DATABASE_FILE_NAME),
+                    &database,
                     "Invalid project model_settings; check field names and types.",
                 ),
             )
         })?;
-    let selected = match (project, workspace) {
-        (Some(project), _) => (project, ModelSettingsSource::Project),
-        (None, Some(workspace)) => (workspace, ModelSettingsSource::Workspace),
-        (None, None) => return Ok(None),
+        (project, ModelSettingsSource::Project, database)
+    } else {
+        let path = settings.config_dir.join("spark.toml");
+        match workspace(&path).map_err(|error| (ModelSettingsSource::Workspace, error))? {
+            Some(workspace) => (workspace, ModelSettingsSource::Workspace, path),
+            None => return Ok(None),
+        }
     };
-    selected.0.validate().map_err(|_| {
+    let (group, source, path) = selected;
+    group.validate().map_err(|_| {
         (
-            selected.1,
+            source,
             invalid(
                 &path,
                 "Invalid model defaults; select exactly one provider or profile and nonempty optional fields.",
             ),
         )
     })?;
-    Ok(Some(selected))
+    Ok(Some((group, source)))
 }
 
 pub use spark_common::settings::ExecutionConfiguration;
@@ -529,7 +574,7 @@ pub fn execution_configuration(
     env: &impl spark_common::paths::Environment,
 ) -> Result<ExecutionConfiguration> {
     let path = config_dir.join("spark.toml");
-    validate_core_sections(&path, &document.values)?;
+    validate_execution_sections(&path, &document.values)?;
     let providers: spark_common::provider_settings::ProviderConnections =
         document.section(&path, "providers")?.unwrap_or_default();
     let (mut agents, misconfigured_acp_harnesses) = agents_section(&path, document)?;

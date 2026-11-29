@@ -1046,15 +1046,14 @@ impl WorkspaceConversationService {
             Ok(None) => {
                 snapshot["settings"] = json!({"models":{"scope":"conversation", "revision":settings_revision(snapshot).to_string(),
                     "stored":group, "effective":null, "source":"workspace", "restart_fields":[], "validation_errors":[]}});
-                snapshot["provider"] = Value::Null;
-                snapshot["llm_profile"] = Value::Null;
-                snapshot["model"] = Value::Null;
-                snapshot["reasoning_effort"] = Value::Null;
+                project_selectors(snapshot, &ModelSettings::default());
                 return Ok(());
             }
             Err((source, error)) => {
                 snapshot["settings"] = json!({"models":{"scope":"conversation", "revision":settings_revision(snapshot).to_string(),
                     "stored":group, "effective":null, "source":source, "restart_fields":[], "validation_errors":[error.to_string()]}});
+                // Unresolved: show only the conversation's own stored selection, never a prior turn's.
+                project_selectors(snapshot, &group.unwrap_or_default());
                 return Ok(());
             }
         };
@@ -2816,7 +2815,7 @@ impl WorkspaceConversationService {
             &mut answer_metadata,
             &project_path,
             conversation_id,
-            snapshot["handle"].as_str().unwrap_or_default(),
+            snapshot["conversation_handle"].as_str().unwrap_or_default(),
         );
         let answer_request = AgentRequestUserInputAnswerRequest {
             conversation_id: conversation_id.to_string(),
@@ -5732,6 +5731,14 @@ fn iso_now() -> String {
         now.minute(),
         now.second()
     )
+}
+
+/// A snapshot's top-level selectors from `group`, null where it sets none.
+fn project_selectors(snapshot: &mut Value, group: &ModelSettings) {
+    snapshot["provider"] = json!(group.provider);
+    snapshot["llm_profile"] = json!(group.llm_profile);
+    snapshot["model"] = json!(group.model);
+    snapshot["reasoning_effort"] = json!(group.reasoning_effort);
 }
 
 fn snapshot_model_group(snapshot: &Value) -> WorkspaceResult<Option<ModelSettings>> {

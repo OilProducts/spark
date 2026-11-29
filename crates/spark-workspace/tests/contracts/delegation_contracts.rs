@@ -959,6 +959,11 @@ fn b_shows_a_delegated_form_and_takes_only_its_one_typed_reply() {
         reply,
         "the agent gets the typed reply"
     );
+    assert_eq!(
+        reached[0].metadata[spark_agent_adapter::CONVERSATION_HANDLE_METADATA_KEY],
+        "amber-form",
+        "the resumed turn knows its conversation handle"
+    );
     let snapshot = home
         .repository()
         .read_snapshot("chat-form", None)
