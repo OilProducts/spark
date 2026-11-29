@@ -7,13 +7,9 @@ use serde_json::{json, Value};
 
 use crate::context::INTERNAL_PIPELINE_RETRY_RUN_ID_KEY;
 use crate::error::RuntimeStorageError;
-use crate::events::{
-    cancel_requested_event, pipeline_paused_event, pipeline_retry_started_event,
-    runtime_status_event,
-};
+use crate::events::{cancel_requested_event, pipeline_retry_started_event, runtime_status_event};
 use crate::records::{
-    mark_record_cancel_requested, mark_record_canceled, mark_record_paused,
-    mark_record_retry_started,
+    mark_record_cancel_requested, mark_record_canceled, mark_record_retry_started,
 };
 use crate::store::{CreateRunRequest, RunStore};
 
@@ -701,7 +697,7 @@ impl RuntimeControls {
             .ok_or(RuntimeControlError::UnknownPipeline)?;
         if !matches!(
             crate::records::normalize_run_status(&record.status).as_str(),
-            "queued" | "running" | "waiting" | "pause_requested" | "cancel_requested"
+            "queued" | "running" | "waiting" | "cancel_requested"
         ) {
             return Ok(RuntimeControlStatus {
                 status: "ignored".to_string(),
@@ -726,36 +722,6 @@ impl RuntimeControls {
         )?;
         Ok(RuntimeControlStatus {
             status: "cancel_requested".to_string(),
-            pipeline_id: run_id.to_string(),
-            run_id: run_id.to_string(),
-        })
-    }
-
-    pub fn request_pause(&self, run_id: &str) -> ControlResult<RuntimeControlStatus> {
-        let bundle = self
-            .store
-            .read_run_meta(run_id)?
-            .ok_or(RuntimeControlError::UnknownPipeline)?;
-        let _lock = crate::records::lock_run_record(&bundle.paths)?;
-        let mut record = self
-            .store
-            .read_run_record(&bundle.paths)?
-            .ok_or(RuntimeControlError::UnknownPipeline)?;
-        let current_node = bundle
-            .checkpoint
-            .as_ref()
-            .map(|checkpoint| checkpoint.current_node.clone())
-            .unwrap_or_default();
-        mark_record_paused(&mut record);
-        self.store.write_run_record(&bundle.paths, &record)?;
-        self.store
-            .append_event(&bundle.paths, pipeline_paused_event(run_id, current_node))?;
-        self.store.append_event(
-            &bundle.paths,
-            runtime_status_event(run_id, "paused", None, None, None, None),
-        )?;
-        Ok(RuntimeControlStatus {
-            status: "paused".to_string(),
             pipeline_id: run_id.to_string(),
             run_id: run_id.to_string(),
         })
@@ -880,18 +846,15 @@ impl From<RuntimeControlError> for RuntimeStorageError {
     }
 }
 
-/// Builds an execution control closure that observes persisted cancel and
-/// pause requests, so a running executor (typically on a background thread)
-/// honors POST cancel/pause routes mid-run.
+/// Builds an execution control closure that observes persisted cancel
+/// requests, so a running executor (typically on a background thread)
+/// honors the POST cancel route mid-run.
 pub fn disk_execution_control(
     paths: crate::paths::RunRootPaths,
 ) -> impl FnMut() -> Option<crate::executor::ExecutionControlAction> + Send {
     move || {
         let record = crate::records::read_run_record(&paths).ok().flatten()?;
-        match crate::records::normalize_run_status(&record.status).as_str() {
-            "cancel_requested" => Some(crate::executor::ExecutionControlAction::Cancel),
-            "pause_requested" | "paused" => Some(crate::executor::ExecutionControlAction::Pause),
-            _ => None,
-        }
+        (crate::records::normalize_run_status(&record.status) == "cancel_requested")
+            .then_some(crate::executor::ExecutionControlAction::Cancel)
     }
 }

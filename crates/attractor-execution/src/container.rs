@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -258,12 +258,8 @@ impl ContainerizedNodeExecutor {
             attempt: request.attempt,
             prompt: request.prompt.clone(),
             context,
-            context_logs: Vec::new(),
-            logs_root: request.run_paths.as_ref().map(|paths| paths.logs_dir()),
             working_dir: request.run_workdir.clone(),
-            backend_name: Some("provider-router".to_string()),
             agent_settings: request.agent_settings.clone(),
-            config_dir: std::env::var_os("SPARK_CONFIG_DIR").map(PathBuf::from),
             run_root: request.run_paths.as_ref().map(|paths| RunRootMetadata {
                 runs_root: paths.runs_root.clone(),
                 project_id: paths.project_id.clone(),
@@ -332,7 +328,6 @@ impl ContainerizedNodeExecutor {
                         saw_result = true;
                         outcome = Some(outcome_from_payload(&frame.outcome));
                     }
-                    _ => protocol_error = Some("unexpected worker protocol frame".to_string()),
                 }
             })
             .map_err(|error| {
@@ -827,7 +822,7 @@ mod settings_tests {
 
     #[cfg(unix)]
     struct TargetShell {
-        home: PathBuf,
+        home: std::path::PathBuf,
         calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     }
     #[cfg(unix)]

@@ -23,7 +23,7 @@ pub fn public_execution_placement_settings(settings: &impl ExecutionProfileSetti
                 let profiles = graph
                     .profiles
                     .values()
-                    .map(|profile| serialize_profile(profile, graph.synthesized_native_default))
+                    .map(serialize_profile)
                     .collect::<Vec<_>>();
                 (
                     true,
@@ -61,22 +61,14 @@ pub fn public_execution_placement_settings(settings: &impl ExecutionProfileSetti
     })
 }
 
-fn serialize_profile(profile: &ExecutionProfile, synthesized_native_default: bool) -> Value {
-    let capabilities = if synthesized_native_default
-        && profile.id == crate::profile::IMPLEMENTATION_NATIVE_PROFILE_ID
-        && profile.capabilities.is_empty()
-    {
-        json!({})
-    } else {
-        json!(profile.capabilities)
-    };
+fn serialize_profile(profile: &ExecutionProfile) -> Value {
     json!({
         "id": profile.id,
         "label": profile.label,
         "mode": profile.mode.as_str(),
         "enabled": profile.enabled,
         "image": profile.image,
-        "capabilities": capabilities,
+        "capabilities": profile.capabilities,
         "metadata": profile.metadata,
     })
 }

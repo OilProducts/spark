@@ -95,7 +95,6 @@ fn result() -> String {
             "context_updates": {}, "failure_reason": "", "notes": "",
             "retryable": false, "raw_response_text": "ok"
         }),
-        context: Default::default(),
     }))
     .unwrap()
 }
@@ -393,17 +392,8 @@ fn rejects_every_invalid_stream_shape_with_diagnostics() {
         ),
         (vec![], "without a result payload"),
         (
-            vec![serde_json::to_string(&WorkerFrame::HumanGateRequest(
-                attractor_execution::HumanGateRequestFrame {
-                    question: attractor_runtime::HumanQuestion {
-                        text: "?".into(),
-                        stage: "task".into(),
-                        options: vec![],
-                    },
-                },
-            ))
-            .unwrap()],
-            "unexpected worker protocol frame",
+            vec![json!({"type": "human_gate_request", "question": {}}).to_string()],
+            "invalid worker protocol frame",
         ),
     ];
     for (frames, expected) in cases {
@@ -494,12 +484,8 @@ fn worker_protocol_preserves_repeated_visit_and_retry_execution_identity() {
             attempt,
             prompt: String::new(),
             context: Default::default(),
-            context_logs: Vec::new(),
-            logs_root: Some(paths.logs_dir()),
             working_dir: temp.path().into(),
-            backend_name: None,
             agent_settings: [("task".to_string(), Default::default())].into(),
-            config_dir: None,
             run_root: Some(RunRootMetadata {
                 runs_root: paths.runs_root.clone(),
                 project_id: paths.project_id.clone(),
@@ -787,12 +773,8 @@ fn worker_clarification(
         attempt: 0,
         prompt: "Pick an audience".into(),
         context: Default::default(),
-        context_logs: Vec::new(),
-        logs_root: Some(paths.logs_dir()),
         working_dir: temp.path().into(),
-        backend_name: None,
         agent_settings: [("task".to_string(), Default::default())].into(),
-        config_dir: None,
         run_root: Some(RunRootMetadata {
             runs_root: paths.runs_root.clone(),
             project_id: paths.project_id.clone(),

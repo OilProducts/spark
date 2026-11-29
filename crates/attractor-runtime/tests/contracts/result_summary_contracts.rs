@@ -412,7 +412,12 @@ fn execution_finalizes_before_return_on_every_exit_without_replacing_outcome() {
         }
     }
     for mode in [
-        "success", "failure", "runtime", "cancel", "pause", "invalid",
+        "success",
+        "failure",
+        "runtime",
+        "cancel",
+        "step_limit",
+        "invalid",
     ] {
         let temp = tempfile::tempdir().unwrap();
         let store = RunStore::for_runs_dir(temp.path().join("runs"));
@@ -425,15 +430,7 @@ fn execution_finalizes_before_return_on_every_exit_without_replacing_outcome() {
             },
             move || {
                 polls += 1;
-                if polls == 2 {
-                    match mode {
-                        "cancel" => Some(ExecutionControlAction::Cancel),
-                        "pause" => Some(ExecutionControlAction::Pause),
-                        _ => None,
-                    }
-                } else {
-                    None
-                }
+                (polls == 2 && mode == "cancel").then_some(ExecutionControlAction::Cancel)
             },
         );
         let mut flow = flow_with_exit("true", summary_exit(false, None));
@@ -451,7 +448,7 @@ fn execution_finalizes_before_return_on_every_exit_without_replacing_outcome() {
             flow_definition_json: None,
             launch_context: LaunchContext::empty(),
             runtime_context: Default::default(),
-            max_steps: None,
+            max_steps: (mode == "step_limit").then_some(1),
             start: ExecutionStart::Fresh,
         });
         assert_eq!(*finalized.lock().unwrap(), 1, "{mode}");
@@ -463,7 +460,7 @@ fn execution_finalizes_before_return_on_every_exit_without_replacing_outcome() {
         let expected = match mode {
             "success" => "completed",
             "cancel" => "canceled",
-            "pause" => "paused",
+            "step_limit" => "paused",
             _ => "failed",
         };
         assert_eq!(result.status, expected, "{mode}");

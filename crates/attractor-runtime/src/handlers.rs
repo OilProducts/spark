@@ -469,23 +469,6 @@ impl Interviewer for QueueInterviewer {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct AutoApproveInterviewer;
-
-impl Interviewer for AutoApproveInterviewer {
-    fn ask(&mut self, question: HumanQuestion) -> HumanAnswer {
-        question
-            .options
-            .first()
-            .map(|option| HumanAnswer {
-                value: option.value.clone(),
-                selected_option: Some(option.clone()),
-                ..HumanAnswer::default()
-            })
-            .unwrap_or_else(HumanAnswer::skipped)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChildRunRequest {
     pub child_run_id: String,
@@ -689,7 +672,7 @@ impl RuntimeHandlerRunner {
 
     /// Human gates without a queued answer publish a pending question and
     /// block the (detached) executor thread until the answer route journals
-    /// one, honoring persisted cancel/pause requests. Off by default so test
+    /// one, honoring persisted cancel requests. Off by default so test
     /// runners keep skip semantics.
     pub fn with_blocking_human_gates(mut self) -> Self {
         self.human_gate_blocking = true;
@@ -1828,7 +1811,7 @@ impl RuntimeHandlerRunner {
 
     /// Publishes the pending question, marks the run `waiting`, and polls the
     /// journal until the answer route records an InterviewCompleted for this
-    /// question — or a persisted cancel/pause request interrupts the wait.
+    /// question — or a persisted cancel request interrupts the wait.
     fn wait_for_human_gate_answer(
         &self,
         runtime: &HandlerRuntime,
@@ -1912,25 +1895,15 @@ impl RuntimeHandlerRunner {
                 .flatten()
                 .map(|record| crate::records::normalize_run_status(&record.status))
                 .unwrap_or_default();
-            match status.as_str() {
-                "cancel_requested" | "canceled" => {
-                    // Fail non-retryably; the executor's post-stage control
-                    // poll then finalizes the run as canceled.
-                    runtime.interrupted.store(true, Ordering::SeqCst);
-                    return Ok(HumanGateWaitResult::Interrupted(Outcome::error(
-                        FailureKind::Runtime,
-                        "Run cancel requested while waiting for human input",
-                        Some(false),
-                    )));
-                }
-                "pause_requested" | "paused" => {
-                    return Ok(HumanGateWaitResult::Interrupted(Outcome::error(
-                        FailureKind::Runtime,
-                        "Run paused while waiting for human input",
-                        Some(false),
-                    )));
-                }
-                _ => {}
+            if matches!(status.as_str(), "cancel_requested" | "canceled") {
+                // Fail non-retryably; the executor's post-stage control
+                // poll then finalizes the run as canceled.
+                runtime.interrupted.store(true, Ordering::SeqCst);
+                return Ok(HumanGateWaitResult::Interrupted(Outcome::error(
+                    FailureKind::Runtime,
+                    "Run cancel requested while waiting for human input",
+                    Some(false),
+                )));
             }
             std::thread::sleep(std::time::Duration::from_millis(
                 HUMAN_GATE_POLL_INTERVAL_MS,
@@ -1956,7 +1929,7 @@ impl RuntimeHandlerRunner {
         let current = crate::records::normalize_run_status(&record.status);
         if matches!(
             current.as_str(),
-            "cancel_requested" | "canceled" | "pause_requested" | "paused" | "completed" | "failed"
+            "cancel_requested" | "canceled" | "completed" | "failed"
         ) {
             return Ok(());
         }
@@ -2940,24 +2913,8 @@ fn tool_cwd(runtime: &HandlerRuntime) -> PathBuf {
 
 fn resolve_hook_command(runtime: &HandlerRuntime, key: &str) -> Option<String> {
     attr_text(&runtime.node_attrs, key)
-        .or_else(|| flow_metadata_text(&runtime.flow, key))
+        .or_else(|| crate::flow_runtime::flow_attr_text(&runtime.flow, key))
         .filter(|value| !value.trim().is_empty())
-}
-
-fn flow_metadata_text(flow: &FlowDefinition, key: &str) -> Option<String> {
-    flow.metadata
-        .get(key)
-        .or_else(|| flow.extensions.get(key))
-        .and_then(value_text)
-}
-
-fn value_text(value: &Value) -> Option<String> {
-    match value {
-        Value::String(value) => Some(value.trim().to_string()),
-        Value::Number(_) | Value::Bool(_) => Some(value.to_string()),
-        _ => None,
-    }
-    .filter(|value| !value.is_empty())
 }
 
 fn run_hook(
@@ -3117,14 +3074,6 @@ fn timeout_seconds(attrs: &BTreeMap<String, DotAttribute>) -> Option<f64> {
     attrs
         .get("timeout")
         .and_then(|attribute| match &attribute.value {
-            DotValue::Duration(duration) => match duration.unit.as_str() {
-                "ms" => Some(duration.value as f64 / 1000.0),
-                "s" => Some(duration.value as f64),
-                "m" => Some(duration.value as f64 * 60.0),
-                "h" => Some(duration.value as f64 * 3600.0),
-                "d" => Some(duration.value as f64 * 86400.0),
-                _ => None,
-            },
             DotValue::Integer(value) => Some(*value as f64),
             DotValue::Float(value) => Some(*value),
             DotValue::String(value) => value.trim().parse::<f64>().ok(),
@@ -3376,11 +3325,9 @@ fn run_shell_command(
         .current_dir(cwd)
         // The `spark` CLI in a tool or hook reaches this Spark, as in an agent's
         // shell; the node's own bindings come after and win.
-        .envs(
-            spark_agent_adapter::codex_app_server::spark_agent_environment(
-                std::env::var("PATH").ok().as_deref(),
-            ),
-        )
+        .envs(spark_agent_adapter::process_env::spark_agent_environment(
+            std::env::var("PATH").ok().as_deref(),
+        ))
         .envs(env)
         .stdin(stdin)
         .stdout(out_writer)
@@ -3580,7 +3527,8 @@ impl ToolOwner {
             {
                 return Err(std::io::Error::other("mkfifo failed"));
             }
-            write_atomically(&marker, started_at.as_bytes())?;
+            spark_storage::write_text_atomic(&marker, &started_at)
+                .map_err(std::io::Error::other)?;
             Ok(started_at)
         })();
         let started_at = match recorded {
@@ -4034,29 +3982,24 @@ fn read_branch_progress(path: &Path) -> Option<BranchProgress> {
     serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
 }
 
-/// Writes through a rename: a crash leaves the old file or the whole new one.
-fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let temp = path.with_extension("json.tmp");
-    fs::write(&temp, bytes)?;
-    fs::rename(&temp, path)
-}
-
 fn write_branch_progress(
     path: &Path,
     progress: &BranchProgress,
 ) -> std::result::Result<(), String> {
-    write_atomically(path, &serde_json::to_vec(progress).unwrap_or_default())
+    spark_storage::write_json_atomic(path, progress, spark_storage::JsonWriteOptions::default())
         .map_err(|error| format!("could not save branch progress: {error}"))
 }
 
+/// Publishes through a rename from a fixed temp path: a crash leaves no record
+/// or the whole one.
+// ponytail: not `spark_storage::write_json_atomic`, whose temp name is random; the
+// crash-recovery contracts hold publication at the boundary with a FIFO here.
 fn write_branch_record(dir: &Path, index: usize, record: &Value) -> std::io::Result<()> {
-    write_atomically(
-        &dir.join(format!("{index}.json")),
-        &serde_json::to_vec_pretty(record).unwrap_or_default(),
-    )
+    fs::create_dir_all(dir)?;
+    let path = dir.join(format!("{index}.json"));
+    let temp = path.with_extension("json.tmp");
+    fs::write(&temp, serde_json::to_vec_pretty(record).unwrap_or_default())?;
+    fs::rename(&temp, path)
 }
 
 /// Settles the branches of a run with no executor left: each branch that had

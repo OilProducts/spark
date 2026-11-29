@@ -4,10 +4,9 @@ use attractor_core::{
     apply_launch_context, attr_bool, attr_i64, attr_text, condition_keys, evaluate_condition,
     node_has_explicit_attr, normalize_condition_literal, parse_context_read_contract,
     parse_context_write_contract, resolve_context_read_contract, resolve_context_write_contract,
-    routing_edge_from_dot_edge, validate_context_updates_against_contract, AttractorContext,
-    AttractorCoreError, ContextMap, DotAttribute, DotEdge, DotValue, DotValueType, EdgeId,
-    FailureKind, FlowName, GraphId, LaunchContext, NodeId, Outcome, OutcomeStatus, RawRuntimeEvent,
-    RunId, RunRecord,
+    validate_context_updates_against_contract, AttractorContext, AttractorCoreError, ContextMap,
+    DotAttribute, DotValue, DotValueType, FailureKind, LaunchContext, NodeId, Outcome,
+    OutcomeStatus, RawRuntimeEvent, RoutingEdge, RunRecord,
 };
 use serde_json::json;
 
@@ -315,24 +314,13 @@ fn outcomes_separate_completed_decisions_from_classified_errors() {
 
 #[test]
 fn identifier_newtypes_reject_empty_text_and_serialize_as_strings() {
-    assert!(GraphId::try_from("").is_err());
+    assert!(NodeId::try_from("").is_err());
     assert!(NodeId::try_from("  ").is_err());
     assert_eq!(
         serde_json::to_value(NodeId::try_from("plan").expect("node")).expect("node json"),
         json!("plan")
     );
-    assert_eq!(
-        serde_json::to_value(RunId::try_from("run-1").expect("run")).expect("run json"),
-        json!("run-1")
-    );
-    assert_eq!(
-        FlowName::try_from("starter").expect("flow").as_str(),
-        "starter"
-    );
-    assert_eq!(
-        EdgeId::try_from(" edge-1 ").expect("edge").as_str(),
-        "edge-1"
-    );
+    assert_eq!(NodeId::try_from(" plan ").expect("node").as_str(), "plan");
 }
 
 #[test]
@@ -451,24 +439,13 @@ fn conditions_look_keys_up_exactly() {
 
 #[test]
 fn dot_projection_carries_each_route_decision_description_and_label() {
-    let dot_edge = DotEdge {
-        source: "source".to_string(),
-        target: "target".to_string(),
-        attrs: BTreeMap::from([
-            ("label".to_string(), dot_string_attr("label", "Ship")),
-            ("decision".to_string(), dot_string_attr("decision", "ship")),
-            (
-                "description".to_string(),
-                dot_string_attr("description", "Ready to ship."),
-            ),
-        ]),
-        line: 1,
-    };
-    let routing_edge = routing_edge_from_dot_edge(&dot_edge).expect("routing edge");
-    assert_eq!(routing_edge.source.as_str(), "source");
-    assert_eq!(routing_edge.target.as_str(), "target");
-    assert_eq!(routing_edge.decision, "ship");
-    assert_eq!(routing_edge.description, "Ready to ship.");
+    let mut routing_edge = RoutingEdge::new(
+        NodeId::try_from("source").expect("source"),
+        NodeId::try_from("target").expect("target"),
+    );
+    routing_edge.decision = "ship".to_string();
+    assert_eq!(routing_edge.display_label(), "ship");
+    routing_edge.label = "Ship".to_string();
     assert_eq!(routing_edge.display_label(), "Ship");
 
     let flow: attractor_core::FlowDefinition = serde_json::from_value(json!({
@@ -488,26 +465,31 @@ fn dot_projection_carries_each_route_decision_description_and_label() {
         .edges
         .iter()
         .map(|edge| {
-            let edge = routing_edge_from_dot_edge(edge).expect("edge");
+            let attr = |key| attractor_core::attr_string(&edge.attrs, key);
             (
-                edge.source.to_string(),
-                edge.decision.clone(),
-                edge.target.to_string(),
-                edge.display_label().to_string(),
+                edge.source.clone(),
+                attr("decision"),
+                edge.target.clone(),
+                attr("label"),
+                attr("description"),
             )
         })
         .collect::<Vec<_>>();
+    let edge = |source: &str, decision: &str, target: &str, label: &str, description: &str| {
+        (
+            source.to_string(),
+            decision.to_string(),
+            target.to_string(),
+            label.to_string(),
+            description.to_string(),
+        )
+    };
     assert_eq!(
         edges,
         vec![
-            (
-                "gate".into(),
-                "approve".into(),
-                "done".into(),
-                "Approve".into()
-            ),
-            ("gate".into(), "stop".into(), "done".into(), "stop".into()),
-            ("start".into(), "next".into(), "gate".into(), "next".into()),
+            edge("gate", "approve", "done", "Approve", "Approved."),
+            edge("gate", "stop", "done", "stop", "Stopped."),
+            edge("start", "next", "gate", "next", "Enter."),
         ]
     );
 }

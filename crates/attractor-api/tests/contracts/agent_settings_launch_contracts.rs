@@ -1548,12 +1548,8 @@ fn normalized_provider_alias_routes_to_profile_with_inherited_model() {
         attempt: 0,
         prompt: "Do the step.".into(),
         context: bundle.checkpoint.expect("checkpoint").context,
-        context_logs: Vec::new(),
-        logs_root: None,
         working_dir: settings.project_root.clone(),
-        backend_name: Some("provider-router".into()),
         agent_settings: record.agent_settings.clone(),
-        config_dir: Some(settings.config_dir.clone()),
         run_root: None,
     };
     #[derive(Clone, Default)]

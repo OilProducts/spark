@@ -341,24 +341,6 @@ fn journal_summary(
                     node_id.unwrap_or("unknown")
                 )
             }),
-        "LLMRequestStarted" => {
-            format!(
-                "{source_prefix}LLM request started for {}",
-                node_id.unwrap_or("unknown")
-            )
-        }
-        "LLMRequestCompleted" => {
-            format!(
-                "{source_prefix}LLM request completed for {}",
-                node_id.unwrap_or("unknown")
-            )
-        }
-        "LLMTokenUsage" => {
-            format!(
-                "{source_prefix}LLM token usage updated for {}",
-                node_id.unwrap_or("unknown")
-            )
-        }
         "CodergenAdapter" => string_payload(event, "adapter_event_type")
             .map(|event_type| {
                 format!(

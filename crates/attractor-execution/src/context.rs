@@ -1,8 +1,6 @@
 use attractor_core::ContextMap;
 use serde_json::{json, Value};
 
-use crate::profile::ExecutionProfile;
-
 pub const EXECUTION_MODE_CONTEXT_KEY: &str = "_attractor.runtime.execution_mode";
 pub const EXECUTION_CONTAINER_IMAGE_CONTEXT_KEY: &str =
     "_attractor.runtime.execution_container_image";
@@ -11,22 +9,6 @@ pub const EXECUTION_PROFILE_SELECTION_SOURCE_CONTEXT_KEY: &str =
     "_attractor.runtime.execution_profile_selection_source";
 pub const EXECUTION_PROFILE_CAPABILITIES_CONTEXT_KEY: &str =
     "_attractor.runtime.execution_profile_capabilities";
-
-pub fn seed_execution_profile_context(
-    context: &mut ContextMap,
-    profile: &ExecutionProfile,
-    selection_source: Option<&str>,
-) {
-    let capabilities = json!(profile.capabilities);
-    insert_execution_context(
-        context,
-        profile.mode.as_str(),
-        Some(profile.id.as_str()),
-        profile.image.as_deref(),
-        Some(capabilities),
-        selection_source,
-    );
-}
 
 pub(crate) fn insert_execution_context(
     context: &mut ContextMap,

@@ -17,9 +17,9 @@ pub use container::{
     SystemCommandRunner,
 };
 pub use context::{
-    seed_execution_profile_context, EXECUTION_CONTAINER_IMAGE_CONTEXT_KEY,
-    EXECUTION_MODE_CONTEXT_KEY, EXECUTION_PROFILE_CAPABILITIES_CONTEXT_KEY,
-    EXECUTION_PROFILE_ID_CONTEXT_KEY, EXECUTION_PROFILE_SELECTION_SOURCE_CONTEXT_KEY,
+    EXECUTION_CONTAINER_IMAGE_CONTEXT_KEY, EXECUTION_MODE_CONTEXT_KEY,
+    EXECUTION_PROFILE_CAPABILITIES_CONTEXT_KEY, EXECUTION_PROFILE_ID_CONTEXT_KEY,
+    EXECUTION_PROFILE_SELECTION_SOURCE_CONTEXT_KEY,
 };
 pub use errors::{
     ExecutionLaunchError, ExecutionProfileConfigError, ExecutionProfileFieldError,
@@ -38,10 +38,8 @@ pub use profile::{
     ExecutionProfileSettings, EXECUTION_PROFILES_FILENAME, IMPLEMENTATION_NATIVE_PROFILE_ID,
 };
 pub use protocol::{
-    outcome_from_payload, outcome_to_payload, ChildInterventionRequestFrame,
-    ChildInterventionResultFrame, ChildRunRequestFrame, ChildRunResultFrame,
-    ChildStatusRequestFrame, ChildStatusResultFrame, EventFrame, HumanGateAnswerFrame,
-    HumanGateRequestFrame, ResultFrame, RunRootMetadata, WorkerFrame, WorkerNodeRequest,
+    outcome_from_payload, outcome_to_payload, EventFrame, ResultFrame, RunRootMetadata,
+    WorkerFrame, WorkerNodeRequest,
 };
 pub use settings_view::public_execution_placement_settings;
 pub use worker::{run_worker_node_from_reader_writer, run_worker_node_stdio};

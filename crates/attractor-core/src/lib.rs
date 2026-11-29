@@ -1,10 +1,9 @@
 #![forbid(unsafe_code)]
 
-//! Core Attractor contracts for the Rust rewrite.
-//!
-//! This crate reserves graph, context, routing, outcome, and runtime identifier
-//! boundaries. DOT parsing, validation, handlers, runtime scheduling, and HTTP
-//! APIs remain owned by later milestones.
+//! Core Attractor contracts: the flow definition and its runtime graph
+//! projection, context and its read/write contracts, conditions, outcomes,
+//! and the persisted run records. Flow files, the runtime and the HTTP API
+//! live in `attractor-dsl`, `attractor-runtime` and `attractor-api`.
 
 /// Context namespace and launch context boundary.
 pub mod context;
@@ -22,13 +21,13 @@ pub mod error;
 /// per-node markdown directories by `attractor-dsl`).
 pub mod flow_definition;
 
-/// Graph model and identifier boundary.
+/// Runtime graph projection and node identifiers.
 pub mod graph;
 
 /// Terminal outcome boundary.
 pub mod outcomes;
 
-/// Runtime identifier boundary.
+/// Persisted run records, checkpoints, events and results.
 pub mod runtime;
 
 pub use conditions::{
@@ -58,16 +57,13 @@ pub use flow_definition::{
 };
 pub use graph::{
     attr_bool, attr_i64, attr_string, attr_text, dot_value_text, dot_value_to_json,
-    node_has_explicit_attr, node_shape, routing_edge_from_dot_edge, AttributeMap, AttributeValue,
-    DotAttribute, DotEdge, DotGraph, DotNode, DotScopeDefaults, DotSubgraphScope, DotValue,
-    DotValueType, DurationLiteral, EdgeAttribute, EdgeId, EdgeRef, FlowId, FlowName,
-    GraphAttribute, GraphId, GraphRef, NodeAttribute, NodeId, NodeRef, RoutingEdge,
+    node_has_explicit_attr, AttributeMap, AttributeValue, DotAttribute, DotEdge, DotGraph, DotNode,
+    DotScopeDefaults, DotValue, DotValueType, EdgeRef, NodeId, RoutingEdge,
 };
 /// Route maps keep their authored order; dependents name the type through this re-export.
 pub use indexmap::IndexMap;
 pub use outcomes::{BranchTerminal, FailureKind, Outcome, OutcomeStatus};
 pub use runtime::{
-    AgentSettings, ArtifactInfo, CheckpointId, CheckpointState, JournalEntry, JournalSequence,
-    RawRuntimeEvent, RunExecutionLock, RunId, RunManifest, RunRecord, RunResult, RunStatus,
-    RuntimeNodeState, StageId, RUN_STATUS_UNREADABLE,
+    AgentSettings, ArtifactInfo, CheckpointState, JournalEntry, RawRuntimeEvent, RunExecutionLock,
+    RunManifest, RunRecord, RunResult, RUN_STATUS_UNREADABLE,
 };

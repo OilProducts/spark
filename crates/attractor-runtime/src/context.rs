@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
 use attractor_core::{
-    apply_launch_context, attr_i64, dot_value_to_json, readable_spark_keys,
-    resolve_context_write_contract, validate_context_updates_against_contract_with_exemptions,
-    AttractorContext, CheckpointState, ContextMap, DotGraph, FailureKind, FlowDefinition, FlowNode,
-    LaunchContext, NodeKind, Outcome, FLOW_CONTEXT_PREFIX,
+    apply_launch_context, readable_spark_keys, resolve_context_write_contract,
+    validate_context_updates_against_contract_with_exemptions, AttractorContext, CheckpointState,
+    ContextMap, FailureKind, FlowDefinition, FlowNode, LaunchContext, NodeKind, Outcome,
+    FLOW_CONTEXT_PREFIX,
 };
 use serde_json::{json, Value};
 
@@ -27,21 +27,6 @@ pub const INTERNAL_PIPELINE_RETRY_RUN_ID_KEY: &str = "internal.pipeline_retry_ru
 /// tools and agent processes see it as [`PROJECT_WORK_DIR_ENV`].
 pub const PROJECT_WORK_DIR_KEY: &str = "internal.project_work_dir";
 pub use spark_common::project::PROJECT_WORK_DIR_ENV;
-pub fn graph_attr_context_seed(graph: &DotGraph) -> ContextMap {
-    let mut seeded = ContextMap::new();
-    for (key, attr) in &graph.graph_attrs {
-        seeded.insert(format!("graph.{key}"), dot_value_to_json(&attr.value));
-    }
-    seeded
-        .entry("graph.goal".to_string())
-        .or_insert_with(|| Value::String(String::new()));
-    seeded.insert(
-        format!("graph.{DEFAULT_MAX_RETRIES_KEY}"),
-        json!(attr_i64(&graph.graph_attrs, DEFAULT_MAX_RETRIES_KEY, 0)),
-    );
-    seeded
-}
-
 /// The entry `key` of a sessions section: `named` (handles by session name)
 /// or `subflows` (the sessions of each subflow node's child runs).
 pub(crate) fn session_entry(context: &ContextMap, section: &str, key: &str) -> Option<Value> {

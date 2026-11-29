@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use attractor_core::{
     evaluate_condition, readable_spark_keys, AttractorContext, CheckpointState, ContextMap,
-    FailureKind, FlowDefinition, LaunchContext, ManagerLoopConfig, NodeConfig, Outcome, RunRecord,
+    FailureKind, LaunchContext, ManagerLoopConfig, NodeConfig, Outcome, RunRecord,
     RUNTIME_SESSIONS_KEY,
 };
 use serde_json::{json, Value};
@@ -348,7 +348,8 @@ fn autostart_child_pipeline(
     clear_child_snapshot(context);
     let authored_child_workdir = manager_config(runtime)
         .and_then(|manager| manager.child_workdir.clone())
-        .unwrap_or_else(|| flow_metadata_text(&runtime.flow, "stack.child_workdir"));
+        .or_else(|| crate::flow_runtime::flow_attr_text(&runtime.flow, "stack.child_workdir"))
+        .unwrap_or_default();
     let child_workdir_from = manager_config(runtime)
         .and_then(|manager| manager.child_workdir_from.clone())
         .map(|key| key.trim().to_string())
@@ -1583,23 +1584,6 @@ fn apply_child_input_map(
             set_context(child_context, child_key, value.clone());
         }
     }
-}
-
-fn flow_metadata_text(flow: &FlowDefinition, key: &str) -> String {
-    flow.metadata
-        .get(key)
-        .or_else(|| flow.extensions.get(key))
-        .and_then(value_text)
-        .unwrap_or_default()
-}
-
-fn value_text(value: &Value) -> Option<String> {
-    match value {
-        Value::String(value) => Some(value.trim().to_string()),
-        Value::Number(_) | Value::Bool(_) => Some(value.to_string()),
-        _ => None,
-    }
-    .filter(|value| !value.is_empty())
 }
 
 fn resolve_child_workdir_path(

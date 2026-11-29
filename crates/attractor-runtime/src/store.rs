@@ -695,17 +695,6 @@ impl RunStore {
         Ok(roots)
     }
 
-    /// Removes every project's runs directory, and nothing else of its
-    /// private storage.
-    pub fn delete_all_runs(&self) -> Result<()> {
-        for (_, runs) in self.project_runs_dirs()? {
-            fs::remove_dir_all(&runs).map_err(|source| {
-                RuntimeStorageError::io("delete runs directory", &runs, source)
-            })?;
-        }
-        Ok(())
-    }
-
     fn read_bundle_for_paths(&self, paths: RunRootPaths) -> Result<RunBundle> {
         let record = self.read_run_record(&paths)?;
         let checkpoint = self.read_checkpoint(&paths)?;
