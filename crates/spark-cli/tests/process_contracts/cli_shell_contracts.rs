@@ -991,8 +991,6 @@ fn trigger_create_update_delete_use_payloads_and_percent_encoded_ids() {
             "/repo",
             "--json",
             payload_path.to_str().expect("payload path"),
-            "--message",
-            "Nightly digest",
             "--base-url",
             create_base_url.as_str(),
         ],
