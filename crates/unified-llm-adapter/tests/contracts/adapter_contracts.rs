@@ -11,9 +11,16 @@ use unified_llm_adapter::{
 
 #[test]
 fn retry_error_usage_stream_observation_matches_committed_fixture() {
-    assert_fixture_observation(
+    let mut expected = fixture("retry-error-usage-stream")["observation"].clone();
+    // The shared fixture also records a cost estimate this crate no longer computes.
+    expected
+        .as_object_mut()
+        .expect("retry-error-usage-stream fixture must include observation")
+        .remove("usage_cost");
+    assert_json_matches_fixture(
+        &retry_error_usage_stream_observation(),
+        &expected,
         "retry-error-usage-stream",
-        retry_error_usage_stream_observation(),
     );
 }
 

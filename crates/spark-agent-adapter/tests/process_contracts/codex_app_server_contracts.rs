@@ -1335,8 +1335,8 @@ fn agent_turn_preserves_plan_mode_and_resolves_default_model() {
     );
 }
 
-/// A turn that selects its own harness neither reads nor probes the stored
-/// defaults, so an unreachable stored ACP default cannot fail it.
+/// An unreachable stored ACP default fails the settings resolution of turns
+/// that inherit it, and never a turn that selects its own harness.
 #[test]
 fn turn_with_its_own_harness_ignores_an_unreachable_acp_default() {
     let _lock = ENV_LOCK
@@ -1361,6 +1361,20 @@ fn turn_with_its_own_harness_ignores_an_unreachable_acp_default() {
         "ATTRACTOR_CODEX_RUNTIME_ROOT",
         temp.path().join("codex-runtime"),
     );
+    // Spark resolves an inheriting turn's settings before backend dispatch.
+    let settings =
+        spark_common::settings::resolve_settings(&spark_common::settings::SettingsOverrides {
+            data_dir: Some(temp.path().join("spark-home")),
+            ..Default::default()
+        })
+        .expect("settings");
+    let (_, error) = spark_agent_adapter::config::read_project_model_defaults(
+        &settings,
+        &temp.path().to_string_lossy(),
+    )
+    .expect_err("the inherited ACP default is unreachable");
+    assert!(error.contains("acp:offline"), "{error}");
+
     let mut request = turn_request(temp.path(), "explicit-codex");
     request.prompt = "Hello".to_string();
     request.model = Some("gpt-codex-test".to_string());
