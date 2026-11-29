@@ -6,8 +6,7 @@ use spark_triggers::{
     SerializedTrigger, TriggerActivationOutcome, TriggerActivationRequest, TriggerActivationSink,
     TriggerActivationSinkOutcome, TriggerCreateRequest, TriggerDefinition, TriggerDeleteResponse,
     TriggerError, TriggerService, TriggerSourceRuntime, TriggerUpdateRequest,
-    WebhookDispatchOutcome, WebhookHandleRequest, WebhookHandleResponse,
-    TERMINAL_PIPELINE_STATUSES,
+    WebhookDispatchOutcome, WebhookHandleRequest, TERMINAL_PIPELINE_STATUSES,
 };
 use std::sync::Arc;
 use time::OffsetDateTime;
@@ -135,19 +134,10 @@ impl WorkspaceTriggerService {
         project_path: &str,
         trigger_id: &str,
         expected_revision: &str,
-        message: Option<&str>,
     ) -> WorkspaceResult<TriggerDeleteResponse> {
         TriggerService::new(self.settings.clone())
-            .delete_trigger(project_path, trigger_id, expected_revision, message)
+            .delete_trigger(project_path, trigger_id, expected_revision)
             .map_err(Into::into)
-    }
-
-    pub fn handle_webhook(
-        &self,
-        request: WebhookHandleRequest,
-    ) -> WorkspaceResult<WebhookHandleResponse> {
-        self.dispatch_webhook(request)
-            .map(|outcome| outcome.response)
     }
 
     pub fn dispatch_webhook(
@@ -156,12 +146,6 @@ impl WorkspaceTriggerService {
     ) -> WorkspaceResult<WebhookDispatchOutcome> {
         self.source_runtime()
             .process_webhook(request)
-            .map_err(Into::into)
-    }
-
-    pub fn refresh_trigger_runtime_state(&self) -> WorkspaceResult<Vec<SerializedTrigger>> {
-        self.source_runtime()
-            .reload_refresh_state()
             .map_err(Into::into)
     }
 
@@ -221,11 +205,10 @@ impl WorkspaceTriggerService {
         if !TERMINAL_PIPELINE_STATUSES.contains(&status.as_str()) {
             return Ok(Vec::new());
         }
-        let project_path = record
-            .project_path
-            .trim()
-            .to_string()
-            .if_empty_then(record.working_directory.trim().to_string());
+        let project_path = match record.project_path.trim() {
+            "" => record.working_directory.trim().to_string(),
+            project_path => project_path.to_string(),
+        };
         self.emit_flow_event(Map::from_iter([
             ("run_id".to_string(), Value::String(record.run_id)),
             ("flow_name".to_string(), Value::String(record.flow_name)),
@@ -357,19 +340,5 @@ impl TriggerActivationSink for WorkspaceTriggerActivationSink {
             message: Some("Trigger fired successfully.".to_string()),
             no_op: false,
         })
-    }
-}
-
-trait EmptyStringFallback {
-    fn if_empty_then(self, fallback: String) -> String;
-}
-
-impl EmptyStringFallback for String {
-    fn if_empty_then(self, fallback: String) -> String {
-        if self.trim().is_empty() {
-            fallback
-        } else {
-            self
-        }
     }
 }

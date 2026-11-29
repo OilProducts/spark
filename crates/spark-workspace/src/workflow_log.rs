@@ -1,9 +1,9 @@
 use attractor_runtime::RunStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use spark_common::iso_now;
 use spark_common::settings::SparkSettings;
 use spark_storage::workspace_records::WorkflowMilestones;
-use time::OffsetDateTime;
 
 use crate::live::{LiveCursor, LiveEnvelope, LiveResource};
 use crate::{WorkspaceError, WorkspaceResult};
@@ -38,19 +38,6 @@ struct WorkflowLogRunState {
     status: String,
     #[serde(default)]
     logged_gate_ids: Vec<String>,
-}
-
-fn iso_now() -> String {
-    let now = OffsetDateTime::now_utc();
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-        now.year(),
-        u8::from(now.month()),
-        now.day(),
-        now.hour(),
-        now.minute(),
-        now.second(),
-    )
 }
 
 fn one_line(value: &str) -> String {

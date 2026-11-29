@@ -55,11 +55,11 @@ fn webhook_definitions_keep_credentials_out_of_the_definition_file() {
     let repository = repositories.definitions(&project).expect("repository");
     let definition = webhook_definition("trigger-storage");
 
-    repository.put(&definition, None).expect("write definition");
+    repository.put(&definition).expect("write definition");
     let path = repository.definition_path(&definition.id).expect("path");
     let text = std::fs::read_to_string(&path).expect("definition toml");
     assert!(text.contains("[action]"));
-    assert!(text.contains(r#"static_context_json = "{\"origin\": \"compat\"}""#));
+    assert!(text.contains(r#"static_context_json = "{\"origin\":\"compat\"}""#));
     for absent in ["webhook_key", "secret_hash", "enabled", "project_path"] {
         assert!(
             !text.contains(absent),
@@ -121,7 +121,7 @@ fn schedule_poll_and_flow_event_sources_round_trip_source_shapes() {
             ]),
         ),
     ] {
-        definition.revision = repository.put(&definition, None).expect("write definition");
+        definition.revision = repository.put(&definition).expect("write definition");
         definition.project_path = repository.project_path().to_string();
         // Poll headers may be credentials: the shared file never holds them.
         definition.source.remove("headers");
@@ -151,26 +151,24 @@ fn definitions_are_plain_files_and_writes_leave_the_project_history_unchanged() 
     assert!(git(Path::new(&project), &["init", "-q"]).0);
 
     let mut first = webhook_definition("trigger-a");
-    first.revision = repository.put(&first, None).expect("create");
+    first.revision = repository.put(&first).expect("create");
     first.name = "Renamed".into();
-    first.revision = repository
-        .put(&first, Some("Rename for the nightly report"))
-        .expect("edit");
+    first.revision = repository.put(&first).expect("edit");
     first.name = "Again".into();
-    first.revision = repository.put(&first, Some("  ")).expect("edit");
+    first.revision = repository.put(&first).expect("edit");
     assert_eq!(repository.get("trigger-a").unwrap().unwrap().name, "Again");
 
     // No lock or temp files among the definitions: only the definition.
     assert_eq!(file_names(&org.join("triggers")), vec!["trigger-a.toml"]);
 
     repository
-        .delete("trigger-a", &first.revision, None)
+        .delete("trigger-a", &first.revision)
         .expect("delete");
     assert!(repository.get("trigger-a").expect("missing").is_none());
     let mut second = webhook_definition("trigger-b");
-    second.revision = repository.put(&second, None).expect("create");
+    second.revision = repository.put(&second).expect("create");
     repository
-        .delete("trigger-b", &second.revision, Some("No longer needed"))
+        .delete("trigger-b", &second.revision)
         .expect("delete");
     assert!(file_names(&org.join("triggers")).is_empty());
 
@@ -196,7 +194,7 @@ fn a_failed_staging_write_leaves_the_definition_as_it_was_and_a_retry_succeeds()
     let (repositories, project) = fixture(temp.path());
     let repository = repositories.definitions(&project).expect("repository");
     let mut saved = webhook_definition("trigger-a");
-    saved.revision = repository.put(&saved, None).expect("create");
+    saved.revision = repository.put(&saved).expect("create");
     let path = repository.definition_path("trigger-a").unwrap();
     let original = std::fs::read(&path).unwrap();
     // A read-only definitions directory makes every staged write fail.
@@ -205,15 +203,13 @@ fn a_failed_staging_write_leaves_the_definition_as_it_was_and_a_retry_succeeds()
     std::fs::set_permissions(&triggers, std::fs::Permissions::from_mode(0o555)).unwrap();
 
     // A failed create leaves no definition behind.
-    assert!(repository
-        .put(&webhook_definition("trigger-b"), None)
-        .is_err());
+    assert!(repository.put(&webhook_definition("trigger-b")).is_err());
     assert!(repository.get("trigger-b").unwrap().is_none());
 
     // A failed edit leaves the old definition bytes and revision.
     let mut edited = saved.clone();
     edited.name = "Edited".into();
-    assert!(repository.put(&edited, None).is_err());
+    assert!(repository.put(&edited).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), original);
     let current = repository.get("trigger-a").unwrap().unwrap();
     assert_eq!(
@@ -224,7 +220,7 @@ fn a_failed_staging_write_leaves_the_definition_as_it_was_and_a_retry_succeeds()
 
     // Once staging works again, retrying with the original revision succeeds.
     std::fs::set_permissions(&triggers, std::fs::Permissions::from_mode(0o755)).unwrap();
-    repository.put(&edited, None).expect("retry edit");
+    repository.put(&edited).expect("retry edit");
     assert_eq!(repository.get("trigger-a").unwrap().unwrap().name, "Edited");
 }
 
@@ -261,7 +257,7 @@ fn oversized_trigger_write_child() {
     if mode == "edit" {
         definition.revision = repository.get("trigger-a").unwrap().unwrap().revision;
     }
-    std::process::exit(if repository.put(&definition, None).is_err() {
+    std::process::exit(if repository.put(&definition).is_err() {
         0
     } else {
         1
@@ -275,7 +271,7 @@ fn a_failed_or_partial_write_leaves_the_original_definition_and_nothing_malforme
     let (repositories, project) = fixture(temp.path());
     let repository = repositories.definitions(&project).expect("repository");
     let saved = repository
-        .put(&webhook_definition("trigger-a"), None)
+        .put(&webhook_definition("trigger-a"))
         .expect("create");
     let path = repository.definition_path("trigger-a").unwrap();
     let original = std::fs::read(&path).unwrap();
@@ -388,7 +384,7 @@ fn reads_create_nothing_and_the_first_write_creates_the_definition_file() {
 
     // The first write creates the definition file and nothing else.
     repository
-        .put(&webhook_definition("trigger-a"), None)
+        .put(&webhook_definition("trigger-a"))
         .expect("create");
     assert!(project
         .join(".spark/definitions/triggers/trigger-a.toml")
@@ -413,7 +409,7 @@ fn hand_edited_definitions_are_read_as_they_are() {
     let (repositories, project) = fixture(temp.path());
     let repository = repositories.definitions(&project).expect("repository");
     let revision = repository
-        .put(&webhook_definition("trigger-a"), None)
+        .put(&webhook_definition("trigger-a"))
         .expect("create");
     let path = repository.definition_path("trigger-a").expect("path");
     let text = std::fs::read_to_string(&path).expect("text");
@@ -444,12 +440,12 @@ fn the_same_id_in_two_projects_is_two_independent_triggers() {
     repositories
         .definitions(&first)
         .unwrap()
-        .put(&one, None)
+        .put(&one)
         .expect("first");
     repositories
         .definitions(&second)
         .unwrap()
-        .put(&two, None)
+        .put(&two)
         .expect("second");
     repositories
         .runtime_state(&first)
@@ -499,12 +495,12 @@ fn persisted_trigger_definitions_are_validated_and_malformed_files_are_skipped_b
     let (repositories, project) = fixture(temp.path());
     let repository = repositories.definitions(&project).expect("repository");
     repository
-        .put(&webhook_definition("trigger-valid"), None)
+        .put(&webhook_definition("trigger-valid"))
         .expect("write valid");
 
     let mut draft = webhook_definition("trigger-new-workspace-draft");
     draft.action.mode = "workspace_draft".to_string();
-    match repository.put(&draft, None) {
+    match repository.put(&draft) {
         Err(StorageError::InvalidRepositoryPath { reason, .. }) => {
             assert_eq!(
                 reason,
@@ -526,7 +522,7 @@ fn persisted_trigger_definitions_are_validated_and_malformed_files_are_skipped_b
             ("run_at".to_string(), json!("2030-01-01T10:00:00")),
         ]),
     );
-    match repository.put(&offsetless, None) {
+    match repository.put(&offsetless) {
         Err(StorageError::InvalidRepositoryPath { reason, .. }) => assert_eq!(
             reason,
             "One-shot schedule run_at must be an RFC 3339 timestamp with an offset or Z, such as 2030-01-01T10:00:00Z."
@@ -544,7 +540,7 @@ fn persisted_trigger_definitions_are_validated_and_malformed_files_are_skipped_b
             ("timezone".to_string(), json!("Mars/Olympus_Mons")),
         ]),
     );
-    match repository.put(&unknown_zone, None) {
+    match repository.put(&unknown_zone) {
         Err(StorageError::InvalidRepositoryPath { reason, .. }) => assert_eq!(
             reason,
             "Unknown time zone: Mars/Olympus_Mons. Use a name such as America/New_York."

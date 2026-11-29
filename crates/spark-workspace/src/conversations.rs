@@ -1,3 +1,4 @@
+use spark_common::iso_now;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -5718,19 +5719,6 @@ fn set_string(snapshot: &mut Value, key: &str, value: &str) {
     if let Some(object) = snapshot.as_object_mut() {
         object.insert(key.to_string(), json!(value));
     }
-}
-
-fn iso_now() -> String {
-    let now = OffsetDateTime::now_utc();
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-        now.year(),
-        u8::from(now.month()),
-        now.day(),
-        now.hour(),
-        now.minute(),
-        now.second()
-    )
 }
 
 /// A snapshot's top-level selectors from `group`, null where it sets none.

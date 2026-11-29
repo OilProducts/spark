@@ -4,8 +4,8 @@ use serde_json::{json, Map, Value};
 use spark_common::settings::SparkSettings;
 use spark_storage::{TriggerAction, TriggerDefinition, TriggerRepositories, TriggerState};
 use spark_triggers::{
-    state, TriggerCreateRequest, TriggerError, TriggerService, TriggerUpdateRequest,
-    WebhookHandleRequest,
+    state, TriggerCreateRequest, TriggerError, TriggerService, TriggerSourceRuntime,
+    TriggerUpdateRequest, WebhookDispatchOutcome, WebhookHandleRequest,
 };
 
 #[test]
@@ -78,7 +78,6 @@ fn schedule_create_computes_next_run_at() {
     let created = TriggerService::new(settings)
         .create_trigger(TriggerCreateRequest {
             project_path: project,
-            message: None,
             name: "Schedule".to_string(),
             enabled: true,
             source_type: "schedule".to_string(),
@@ -112,7 +111,6 @@ fn service_crud_writes_definitions_and_keeps_enabled_in_state() {
     let created = service
         .create_trigger(TriggerCreateRequest {
             project_path: project.clone(),
-            message: Some("Nightly digest for the team".into()),
             name: "Schedule".to_string(),
             enabled: false,
             source_type: "schedule".to_string(),
@@ -174,7 +172,7 @@ fn service_crud_writes_definitions_and_keeps_enabled_in_state() {
         .ends_with('Z'));
 
     service
-        .delete_trigger(&project, &created.id, &renamed.revision, None)
+        .delete_trigger(&project, &created.id, &renamed.revision)
         .expect("delete trigger");
     assert!(definitions.get(&created.id).unwrap().is_none());
     assert_eq!(states.get(&created.id).unwrap(), None);
@@ -196,7 +194,7 @@ fn a_delete_whose_file_removal_fails_still_clears_the_activation() {
     let key = created.source["webhook_key"].as_str().unwrap().to_string();
     let triggers = spark_common::project::definitions_dir(Path::new(&project)).join("triggers");
     std::fs::set_permissions(&triggers, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let deleted = service.delete_trigger(&project, &created.id, &created.revision, None);
+    let deleted = service.delete_trigger(&project, &created.id, &created.revision);
     std::fs::set_permissions(&triggers, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(deleted.is_err());
     // The definition left on disk is inactive, its credentials gone.
@@ -204,11 +202,10 @@ fn a_delete_whose_file_removal_fails_still_clears_the_activation() {
     assert!(!left.enabled);
     assert!(left.source.get("webhook_key").is_none());
     assert!(matches!(
-        service.handle_webhook(webhook_request(
-            &key,
-            created.webhook_secret.as_deref().unwrap(),
-            json!({})
-        )),
+        webhook(
+            &settings,
+            webhook_request(&key, created.webhook_secret.as_deref().unwrap(), json!({}))
+        ),
         Err(TriggerError::UnknownWebhookKey)
     ));
 }
@@ -323,7 +320,7 @@ fn the_same_id_in_two_projects_gives_two_independent_triggers() {
         repositories
             .definitions(project)
             .unwrap()
-            .put(&protected_definition("trigger-shared"), None)
+            .put(&protected_definition("trigger-shared"))
             .expect("write");
     }
     let service = TriggerService::new(settings.clone());
@@ -477,9 +474,9 @@ fn a_webhook_definition_without_state_credentials_has_no_key_until_regenerated()
     TriggerRepositories::from_settings(&settings)
         .definitions(&project)
         .unwrap()
-        .put(&definition, None)
+        .put(&definition)
         .unwrap();
-    let service = TriggerService::new(settings);
+    let service = TriggerService::new(settings.clone());
     let copied = service
         .get_trigger(&project, "trigger-copied")
         .unwrap()
@@ -502,7 +499,7 @@ fn a_webhook_definition_without_state_credentials_has_no_key_until_regenerated()
     let secret = regenerated.webhook_secret.as_deref().unwrap();
     // A copied definition stays inactive until it is activated here.
     assert_validation(
-        service.handle_webhook(webhook_request(key, secret, json!({}))),
+        webhook(&settings, webhook_request(key, secret, json!({}))),
         "Webhook trigger is disabled.",
     );
     let activated = service
@@ -510,53 +507,8 @@ fn a_webhook_definition_without_state_credentials_has_no_key_until_regenerated()
         .expect("activate");
     assert!(activated.enabled);
     assert_eq!(activated.webhook_secret, None, "credentials are kept");
-    let response = service
-        .handle_webhook(webhook_request(key, secret, json!({})))
-        .expect("webhook");
-    assert_eq!(response.trigger_id, "trigger-copied");
-}
-
-#[test]
-fn webhook_handler_authenticates_by_stored_key_and_secret() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    let project = project(&settings, "project");
-    let service = TriggerService::new(settings.clone());
-    let created = service
-        .create_trigger(webhook_create_request(&project))
-        .expect("create webhook");
-    let webhook_key = created.source["webhook_key"]
-        .as_str()
-        .expect("webhook key")
-        .to_string();
-    let webhook_secret = created.webhook_secret.expect("webhook secret");
-
-    assert!(matches!(
-        service.handle_webhook(webhook_request(
-            "missing-key",
-            &webhook_secret,
-            json!({"payload": "compat"})
-        )),
-        Err(TriggerError::UnknownWebhookKey)
-    ));
-    assert!(matches!(
-        service.handle_webhook(webhook_request(
-            &webhook_key,
-            "not-the-secret",
-            json!({"payload": "compat"})
-        )),
-        Err(TriggerError::InvalidWebhookSecret)
-    ));
-
-    let response = service
-        .handle_webhook(webhook_request(
-            &webhook_key,
-            &webhook_secret,
-            json!({"payload": "compat"}),
-        ))
-        .expect("accepted webhook");
-    assert!(response.ok);
-    assert_eq!(response.trigger_id, created.id);
+    let dispatched = webhook(&settings, webhook_request(key, secret, json!({}))).expect("webhook");
+    assert_eq!(dispatched.response.trigger_id, "trigger-copied");
 }
 
 #[test]
@@ -572,7 +524,7 @@ fn protected_triggers_reject_forbidden_edits_and_delete_but_allow_flow_name() {
         ..TriggerState::default()
     };
     definitions
-        .put(&protected_definition("trigger-protected"), None)
+        .put(&protected_definition("trigger-protected"))
         .expect("write protected");
     let original_definition = definitions.get("trigger-protected").unwrap().unwrap();
     states
@@ -640,7 +592,6 @@ fn protected_triggers_reject_forbidden_edits_and_delete_but_allow_flow_name() {
                 .unwrap()
                 .unwrap()
                 .revision,
-            None,
         ),
         Err(TriggerError::ProtectedDelete)
     ));
@@ -737,7 +688,7 @@ run_at = "2026-06-23T10:00:00Z""#,
         "Unsupported trigger source type: unknown",
     );
     assert_validation(
-        service.delete_trigger(&project, "trigger-bad-statuses", "invalid-document", None),
+        service.delete_trigger(&project, "trigger-bad-statuses", "invalid-document"),
         "Flow-event triggers require terminal statuses when statuses are provided.",
     );
     assert_validation(
@@ -835,6 +786,14 @@ fn webhook_request(key: &str, secret: &str, payload: Value) -> WebhookHandleRequ
     }
 }
 
+/// Webhook delivery through the production source runtime.
+fn webhook(
+    settings: &SparkSettings,
+    request: WebhookHandleRequest,
+) -> Result<WebhookDispatchOutcome, TriggerError> {
+    TriggerSourceRuntime::new(TriggerRepositories::from_settings(settings)).process_webhook(request)
+}
+
 fn assert_validation<T>(result: Result<T, TriggerError>, expected: &str) {
     match result {
         Err(TriggerError::Validation(message)) => assert_eq!(message, expected),
@@ -846,7 +805,6 @@ fn assert_validation<T>(result: Result<T, TriggerError>, expected: &str) {
 fn webhook_create_request(project: &str) -> TriggerCreateRequest {
     TriggerCreateRequest {
         project_path: project.to_string(),
-        message: None,
         name: "Webhook".to_string(),
         enabled: true,
         source_type: "webhook".to_string(),

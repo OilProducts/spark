@@ -28,9 +28,6 @@ pub enum SparkCommonError {
     #[error("Unable to resolve current directory: {0}")]
     CurrentDirectory(#[source] std::io::Error),
 
-    #[error("Unable to join process line reader thread.")]
-    ProcessReaderJoin,
-
     #[error("Invalid turn stream event: {0}")]
     EventValidation(String),
 }

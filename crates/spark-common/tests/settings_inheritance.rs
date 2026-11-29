@@ -1,8 +1,7 @@
 #[path = "../../test-fixtures/isolated_spark_env.rs"]
 mod isolated_spark_env;
 use spark_common::settings::{
-    resolve_model_settings, resolve_settings_with_persisted, ModelSettings, ModelSettingsSource,
-    RuntimeSettings, SettingsOverrides,
+    resolve_settings_with_persisted, ModelSettings, RuntimeSettings, SettingsOverrides,
 };
 use std::collections::BTreeMap;
 
@@ -17,25 +16,13 @@ fn selection(provider: &str, model: Option<&str>) -> ModelSettings {
 }
 
 #[test]
-fn model_groups_inherit_without_filling_omitted_override_fields() {
-    let workspace = selection("openai", Some("workspace-model"));
-    let project = selection("anthropic", None);
-    let conversation = selection("openai", Some("conversation-model"));
-    assert_eq!(
-        resolve_model_settings(&workspace, Some(&project), Some(&conversation)).unwrap(),
-        (&conversation, ModelSettingsSource::Conversation)
-    );
-    assert_eq!(
-        resolve_model_settings(&workspace, Some(&project), None).unwrap(),
-        (&project, ModelSettingsSource::Project)
-    );
-    assert_eq!(
-        resolve_model_settings(&workspace, None, None).unwrap(),
-        (&workspace, ModelSettingsSource::Workspace)
-    );
-    let mut invalid = project.clone();
+fn model_settings_validate_profile_and_model_fields() {
+    assert!(selection("openai", Some("workspace-model"))
+        .validate()
+        .is_ok());
+    let mut invalid = selection("anthropic", None);
     invalid.llm_profile = Some("profile".into());
-    assert!(resolve_model_settings(&workspace, Some(&invalid), None).is_err());
+    assert!(invalid.validate().is_err());
     invalid.provider = None;
     assert!(invalid.validate().is_ok());
     invalid.model = Some(" ".into());

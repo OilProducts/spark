@@ -209,9 +209,6 @@ pub fn detect_project_root() -> PathBuf {
         if ancestor.join(".git").exists() {
             return ancestor.to_path_buf();
         }
-        if ancestor.join("Cargo.toml").is_file() && ancestor.join("crates").is_dir() {
-            return ancestor.to_path_buf();
-        }
     }
     manifest_dir
 }

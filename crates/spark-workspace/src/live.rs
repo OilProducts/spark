@@ -1,5 +1,5 @@
 use attractor_core::JournalEntry;
-pub use attractor_runtime::usage::RunUsageAccumulator;
+use attractor_runtime::usage::RunUsageAccumulator;
 use attractor_runtime::RunStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -216,32 +216,17 @@ pub fn initial_live_envelopes(
     Ok(envelopes)
 }
 
-pub fn run_envelopes_after(
-    settings: &SparkSettings,
-    run_id: &str,
-    run_sequence: u64,
-) -> WorkspaceResult<Vec<LiveEnvelope>> {
-    run_envelopes(settings, run_id, Some(run_sequence))
-}
-
-/// Evicts the run's incremental journal cache once it reaches a terminal
-/// status, so finished runs stop holding ring and projection memory.
-pub fn evict_run_live_cache_if_terminal(settings: &SparkSettings, run_id: &str) -> bool {
-    let store = RunStore::for_settings(settings);
-    let Ok(Some(meta)) = store.read_run_meta(run_id) else {
+/// Whether the run's record has reached a terminal status.
+pub fn run_is_terminal(settings: &SparkSettings, run_id: &str) -> bool {
+    let Ok(Some(meta)) = RunStore::for_settings(settings).read_run_meta(run_id) else {
         return false;
     };
-    let Some(record) = meta.record else {
-        return false;
-    };
-    let status = attractor_runtime::normalize_run_status(&record.status);
-    if matches!(
-        status.as_str(),
-        "completed" | "failed" | "canceled" | "cancelled" | "aborted"
-    ) {
-        return true;
-    }
-    false
+    meta.record.is_some_and(|record| {
+        matches!(
+            attractor_runtime::normalize_run_status(&record.status).as_str(),
+            "completed" | "failed" | "canceled" | "cancelled" | "aborted"
+        )
+    })
 }
 
 pub fn latest_run_sequence(settings: &SparkSettings, run_id: &str) -> WorkspaceResult<Option<u64>> {
@@ -346,9 +331,6 @@ pub fn execution_transcript_envelopes(
                 spark_storage::TranscriptRecord::TurnUpsert { .. } => "conversation.turn_upsert",
                 spark_storage::TranscriptRecord::SegmentUpsert { .. } => {
                     "conversation.segment_upsert"
-                }
-                spark_storage::TranscriptRecord::SegmentTombstone { .. } => {
-                    "conversation.segment_tombstone"
                 }
             };
             envelopes.push(LiveEnvelope {
@@ -545,39 +527,22 @@ fn run_envelopes(
     run_id: &str,
     run_sequence: Option<u64>,
 ) -> WorkspaceResult<Vec<LiveEnvelope>> {
-    let store = RunStore::for_settings(settings);
-    let after = run_sequence.unwrap_or(0);
-    let Some(entries) = run_journal_entries(&store, run_id)? else {
-        return Err(WorkspaceError::NotFound("Unknown pipeline".to_string()));
-    };
-    Ok(run_envelopes_from_entries(run_id, &entries, after))
+    run_live_publication(settings, run_id, run_sequence)?
+        .map(|publication| publication.envelopes)
+        .ok_or_else(|| WorkspaceError::NotFound("Unknown pipeline".to_string()))
 }
 
-fn run_envelopes_from_entries(
+/// Journal envelopes strictly after the cursor, from entries sorted by
+/// sequence. A gap ends the replay with a resync envelope.
+fn journal_replay(
     run_id: &str,
-    entries: &[JournalEntry],
+    entries: Vec<JournalEntry>,
     after_sequence: u64,
 ) -> Vec<LiveEnvelope> {
-    let (envelopes, _) = journal_envelopes_from_entries(run_id, entries, after_sequence);
-    envelopes
-}
-
-/// Journal envelopes strictly after the cursor. Returns false when the
-/// replay hit a gap and was terminated with a resync envelope.
-fn journal_envelopes_from_entries(
-    run_id: &str,
-    entries: &[JournalEntry],
-    after_sequence: u64,
-) -> (Vec<LiveEnvelope>, bool) {
-    let max_sequence = entries
-        .iter()
-        .map(|entry| entry.sequence)
-        .max()
-        .unwrap_or(0);
     let mut expected_sequence = after_sequence.saturating_add(1);
     let mut envelopes = Vec::new();
     for entry in entries
-        .iter()
+        .into_iter()
         .filter(|entry| entry.sequence > after_sequence)
     {
         if entry.sequence != expected_sequence {
@@ -587,30 +552,18 @@ fn journal_envelopes_from_entries(
                 None,
                 "run journal no longer contains a contiguous replay from the requested cursor",
             ));
-            return (envelopes, false);
+            break;
         }
-        envelopes.push(run_journal_envelope(run_id, entry.clone()));
+        envelopes.push(run_journal_envelope(run_id, entry));
         expected_sequence = expected_sequence.saturating_add(1);
     }
-    if envelopes.is_empty() && max_sequence > after_sequence {
-        envelopes.push(resync_required(
-            "run",
-            Some(run_id.to_string()),
-            None,
-            "run journal no longer contains a contiguous replay from the requested cursor",
-        ));
-        return (envelopes, false);
-    }
-    (envelopes, true)
+    envelopes
 }
 
 /// One publish cycle over the run's source-local orchestration journal.
 pub struct RunLivePublication {
     pub envelopes: Vec<LiveEnvelope>,
     pub latest_sequence: Option<u64>,
-    pub newly_read_entries: Vec<JournalEntry>,
-    pub starts_at_sequence_zero: bool,
-    pub fallback_model: String,
 }
 
 pub fn run_live_publication(
@@ -619,48 +572,35 @@ pub fn run_live_publication(
     after_sequence: Option<u64>,
 ) -> WorkspaceResult<Option<RunLivePublication>> {
     let store = RunStore::for_settings(settings);
-    let fallback_model = store
-        .read_run_meta(run_id)
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
-        .and_then(|meta| meta.record)
-        .map(|record| record.model)
-        .unwrap_or_default();
     let after = after_sequence.unwrap_or(0);
     let Some(entries) = run_journal_entries(&store, run_id)? else {
         return Ok(None);
     };
-    let latest_sequence = entries.iter().map(|entry| entry.sequence).max();
-    let newly_read_entries = entries
-        .into_iter()
-        .filter(|entry| entry.sequence > after)
-        .collect::<Vec<_>>();
-    let (envelopes, _) = journal_envelopes_from_replay(run_id, newly_read_entries.clone(), after);
+    let latest_sequence = entries.last().map(|entry| entry.sequence);
+    let envelopes = journal_replay(run_id, entries, after);
     Ok(Some(RunLivePublication {
         envelopes,
         latest_sequence,
-        newly_read_entries,
-        starts_at_sequence_zero: after == 0,
-        fallback_model,
     }))
 }
 
+/// The run's token usage, projected from every node execution's activity.
 pub fn full_run_usage_accumulator(
     settings: &SparkSettings,
     run_id: &str,
 ) -> WorkspaceResult<RunUsageAccumulator> {
     let store = RunStore::for_settings(settings);
-    let fallback_model = store
-        .read_run_meta(run_id)
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
-        .and_then(|meta| meta.record)
-        .map(|record| record.model)
-        .unwrap_or_default();
     let Some(meta) = store
         .read_run_meta(run_id)
         .map_err(|error| WorkspaceError::Internal(error.to_string()))?
     else {
-        return Ok(RunUsageAccumulator::new(fallback_model));
+        return Ok(RunUsageAccumulator::new(""));
     };
+    let fallback_model = meta
+        .record
+        .as_ref()
+        .map(|record| record.model.as_str())
+        .unwrap_or_default();
     let mut usage = RunUsageAccumulator::new(fallback_model);
     for execution in store
         .list_node_executions(&meta.paths)
@@ -679,32 +619,6 @@ pub fn full_run_usage_accumulator(
         }
     }
     Ok(usage)
-}
-
-/// Journal envelopes from an already-windowed replay (entries strictly after
-/// the cursor). Same contiguity contract as `journal_envelopes_from_entries`
-/// without re-filtering the full journal.
-fn journal_envelopes_from_replay(
-    run_id: &str,
-    entries_after: Vec<JournalEntry>,
-    after_sequence: u64,
-) -> (Vec<LiveEnvelope>, bool) {
-    let mut expected_sequence = after_sequence.saturating_add(1);
-    let mut envelopes = Vec::new();
-    for entry in entries_after {
-        if entry.sequence != expected_sequence {
-            envelopes.push(resync_required(
-                "run",
-                Some(run_id.to_string()),
-                None,
-                "run journal no longer contains a contiguous replay from the requested cursor",
-            ));
-            return (envelopes, false);
-        }
-        envelopes.push(run_journal_envelope(run_id, entry));
-        expected_sequence = expected_sequence.saturating_add(1);
-    }
-    (envelopes, true)
 }
 
 fn run_journal_entries(
@@ -986,11 +900,10 @@ fn public_run_record(record: attractor_core::RunRecord) -> Value {
 }
 
 fn run_sort_key(record: &attractor_core::RunRecord) -> String {
-    record
-        .started_at
-        .trim()
-        .to_string()
-        .if_empty_then(record.ended_at.clone().unwrap_or_default())
+    match record.started_at.trim() {
+        "" => record.ended_at.clone().unwrap_or_default(),
+        started_at => started_at.to_string(),
+    }
 }
 
 fn trigger_project_path(trigger: &Value) -> Option<String> {
@@ -1040,20 +953,6 @@ fn trimmed(value: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
-}
-
-trait EmptyStringFallback {
-    fn if_empty_then(self, fallback: String) -> String;
-}
-
-impl EmptyStringFallback for String {
-    fn if_empty_then(self, fallback: String) -> String {
-        if self.trim().is_empty() {
-            fallback
-        } else {
-            self
-        }
-    }
 }
 
 // Conversation rows on the wire: revisions, positions and orders are

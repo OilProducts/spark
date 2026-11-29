@@ -829,3 +829,86 @@ fn the_runs_overview_reports_an_unreadable_run_under_its_project() {
     assert!(reported(&project));
     assert!(!reported(&other));
 }
+
+/// An initial run subscription and a live publication replay the journal the
+/// same way: entries after the cursor, ending with a resync at a gap.
+#[test]
+fn run_journal_replay_stops_at_a_gap_for_subscriptions_and_publications() {
+    let (temp, settings) = fixture();
+    let project = temp.path().join("project").to_string_lossy().into_owned();
+    let paths = attractor_runtime::RunStore::for_settings(&settings)
+        .create_run(attractor_runtime::CreateRunRequest {
+            record: attractor_core::RunRecord::new("run-gap", project.as_str()),
+            ..Default::default()
+        })
+        .unwrap();
+    // Sequence 3 is missing from the journal.
+    let lines = [1, 2, 4, 5]
+        .map(|sequence| {
+            json!({
+                "sequence": sequence,
+                "type": "StageStarted",
+                "run_id": "run-gap",
+                "emitted_at": "2026-07-08T12:00:00Z",
+                "name": "task"
+            })
+            .to_string()
+        })
+        .join("\n");
+    fs::write(paths.events_jsonl(), format!("{lines}\n")).unwrap();
+    let conversations = spark_storage::ConversationStore::open(&settings.data_dir).unwrap();
+    let replay = |run_id: &str, after: u64| {
+        let publication =
+            spark_workspace::live::run_live_publication(&settings, run_id, Some(after)).unwrap();
+        let query = validate_live_query(RawLiveQuery {
+            run_id: Some(run_id.to_string()),
+            run_sequence: Some(after.to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+        let initial =
+            spark_workspace::live::initial_live_envelopes(&settings, &conversations, &query);
+        (publication, initial)
+    };
+    let shape = |envelopes: &[LiveEnvelope]| {
+        envelopes
+            .iter()
+            .map(|envelope| {
+                (
+                    envelope.event_type.clone(),
+                    envelope.cursor.as_ref().map(|c| c.value),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+
+    for (after, expected) in [
+        (
+            0,
+            vec![
+                ("run.journal_entry".to_string(), Some(1)),
+                ("run.journal_entry".to_string(), Some(2)),
+                ("resync_required".to_string(), None),
+            ],
+        ),
+        (2, vec![("resync_required".to_string(), None)]),
+        (
+            3,
+            vec![
+                ("run.journal_entry".to_string(), Some(4)),
+                ("run.journal_entry".to_string(), Some(5)),
+            ],
+        ),
+        (5, vec![]),
+    ] {
+        let (publication, initial) = replay("run-gap", after);
+        let publication = publication.expect("known run");
+        assert_eq!(publication.latest_sequence, Some(5), "after {after}");
+        assert_eq!(shape(&publication.envelopes), expected, "after {after}");
+        assert_eq!(shape(&initial.unwrap()), expected, "after {after}");
+    }
+
+    let (publication, initial) = replay("run-missing", 0);
+    assert!(publication.is_none());
+    assert!(matches!(initial, Err(WorkspaceError::NotFound(_))));
+}

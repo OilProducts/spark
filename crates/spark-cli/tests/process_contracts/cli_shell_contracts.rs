@@ -1009,7 +1009,6 @@ fn trigger_create_update_delete_use_payloads_and_percent_encoded_ids() {
         serde_json::from_str::<Value>(&create_request.body).expect("create body"),
         serde_json::json!({
             "project_path": "/repo",
-            "message": "Nightly digest",
             "name": "Nightly",
             "source_type": "webhook",
             "action": {"flow_name": "ops/run"},
@@ -1070,21 +1069,39 @@ fn trigger_create_update_delete_use_payloads_and_percent_encoded_ids() {
             "/repo",
             "--expected-revision",
             "revision-1",
-            "--message",
-            "Retire it",
             "--base-url",
             delete_base_url.as_str(),
         ],
         &env,
     );
     assert_eq!(delete_output.exit_code, 0);
+    // A delete no longer takes a change message.
+    assert_eq!(
+        run_with_args_and_env(
+            [
+                "spark",
+                "trigger",
+                "delete",
+                "trigger/custom",
+                "--project",
+                "/repo",
+                "--expected-revision",
+                "revision-1",
+                "--message",
+                "Retire it",
+            ],
+            &env,
+        )
+        .exit_code,
+        spark_cli::EXIT_USAGE_ERROR
+    );
     let delete_request = delete_requests
         .recv_timeout(Duration::from_secs(2))
         .expect("delete request");
     assert_eq!(delete_request.method, "DELETE");
     assert_eq!(
         delete_request.path,
-        "/workspace/api/triggers/trigger%2Fcustom?project_path=%2Frepo&expected_revision=revision-1&message=Retire%20it"
+        "/workspace/api/triggers/trigger%2Fcustom?project_path=%2Frepo&expected_revision=revision-1"
     );
 
     let _ = fs::remove_dir_all(temp_dir);
