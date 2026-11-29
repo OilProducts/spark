@@ -662,7 +662,7 @@ pub(crate) fn read_record(
         artifact_rows(
             "SELECT collection, artifact_id, position, payload FROM artifacts \
              INDEXED BY artifacts_pending WHERE conversation_id = ?1 \
-             AND status IN ('pending', 'pending_review') AND deleted = 0",
+             AND status = 'pending' AND deleted = 0",
             &[&conversation_id],
         )?;
         artifacts.sort_by(|a, b| (&a.0, a.2).cmp(&(&b.0, b.2)));
@@ -724,7 +724,6 @@ pub(crate) fn read_record(
             "flow_run_requests" => &mut record.artifacts.flow_run_requests,
             "flow_launches" => &mut record.artifacts.flow_launches,
             "run_recoveries" => &mut record.artifacts.run_recoveries,
-            "proposed_plans" => &mut record.artifacts.proposed_plans,
             _ => continue,
         };
         target.push(payload);

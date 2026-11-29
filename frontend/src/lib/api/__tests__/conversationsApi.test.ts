@@ -38,7 +38,6 @@ function parseConversationSnapshotResponse(fixture: Record<string, unknown>) {
             const { id: _id, ...rest } = event as Record<string, unknown>
             return rest
         }),
-        proposed_plans: artifacts('proposed_plans'),
     }
 }
 
@@ -269,47 +268,6 @@ describe('conversationsApi parsing', () => {
                     },
                 },
             },
-        ])
-    })
-
-    it('parses proposed plan artifacts from snapshots', () => {
-        const snapshot = parseConversationSnapshotResponse({
-            schema_version: 5,
-            revision: 0,
-            conversation_id: 'conversation-plan',
-            conversation_handle: 'steady-harbor',
-            project_path: '/tmp/project-plan',
-            chat_mode: 'plan',
-            title: 'Planning thread',
-            created_at: '2026-04-16T18:00:00Z',
-            updated_at: '2026-04-16T18:00:10Z',
-            turns: [],
-            segments: [],
-            event_log: [],
-            flow_run_requests: [],
-            flow_launches: [],
-            proposed_plans: [
-                {
-                    id: 'proposed-plan-1',
-                    created_at: '2026-04-16T18:00:08Z',
-                    updated_at: '2026-04-16T18:00:09Z',
-                    title: 'Reviewable proposed plans',
-                    content: '# Reviewable proposed plans',
-                    project_path: '/tmp/project-plan',
-                    conversation_id: 'conversation-plan',
-                    source_turn_id: 'turn-assistant-1',
-                    source_segment_id: 'segment-plan-1',
-                    status: 'pending_review',
-                },
-            ],
-        })
-
-        expect(snapshot.proposed_plans).toEqual([
-            expect.objectContaining({
-                id: 'proposed-plan-1',
-                status: 'pending_review',
-                source_segment_id: 'segment-plan-1',
-            }),
         ])
     })
 
@@ -546,17 +504,14 @@ describe('conversationsApi parsing', () => {
                 timestamp: '2026-04-16T18:00:08Z',
                 updated_at: '2026-04-16T18:00:08Z',
                 content: 'Plan content.',
-                artifact_id: 'plan-1',
             }, '1'),
-            artifactRow(conversationId, 'proposed_plans', { ...base, id: 'plan-1', title: 'Plan', content: 'Plan content.', source_segment_id: 'segment-plan-1', status: 'pending_review' }, '1', 1),
             artifactRow(conversationId, 'flow_run_requests', { ...base, id: 'request-1', flow_name: 'implementation.dot', summary: 'Run implementation.', source_segment_id: 'segment-request-1', status: 'pending' }, '1', 1),
             artifactRow(conversationId, 'flow_launches', { ...base, id: 'launch-1', flow_name: 'implementation.dot', summary: 'Launch implementation.', source_segment_id: 'segment-launch-1', status: 'pending' }, '1', 1),
         ])
 
         const artifacts = batch.rows.flatMap((row) => row.kind === 'artifact' ? [[row.collection, (row.payload as { id: string }).id]] : [])
-        expect(artifacts).toEqual([['proposed_plans', 'plan-1'], ['flow_run_requests', 'request-1'], ['flow_launches', 'launch-1']])
+        expect(artifacts).toEqual([['flow_run_requests', 'request-1'], ['flow_launches', 'launch-1']])
         expect(() => batchOf([artifactRow(conversationId, 'unknown_collection', { id: 'x' }, '1', 1)])).toThrow()
-        expect(() => batchOf([artifactRow(conversationId, 'proposed_plans', { id: 'plan-2' }, '1', 1)])).toThrow()
     })
 
     it('parses a run recovery segment and its artifact', () => {

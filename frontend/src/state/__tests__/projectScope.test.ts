@@ -99,7 +99,6 @@ const buildConversationSnapshot = (
   segments: [],
   flow_run_requests: [],
   flow_launches: [],
-  proposed_plans: [],
 })
 
 describe('project scope store behavior', () => {

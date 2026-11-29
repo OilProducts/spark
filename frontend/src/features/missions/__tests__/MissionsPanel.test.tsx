@@ -51,7 +51,7 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
 function conversation(turns: unknown[], revision = turns.length) {
-    return { schema_version: 5, revision, conversation_id: 'task-1', project_path: '/project', turns, segments: [], event_log: [], flow_run_requests: [], flow_launches: [], proposed_plans: [] }
+    return { schema_version: 5, revision, conversation_id: 'task-1', project_path: '/project', turns, segments: [], event_log: [], flow_run_requests: [], flow_launches: [] }
 }
 /** Turns share a timestamp, so each carries its transcript position. */
 const positioned = (fixture: Record<string, unknown>) => ({ ...fixture, turns: (fixture.turns as Record<string, unknown>[]).map((entry, index) => ({ ...entry, position: entry.position ?? index + 1 })) })

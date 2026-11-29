@@ -181,8 +181,7 @@ impl Home {
                 "event_log": [],
                 "flow_run_requests": [],
                 "flow_launches": [],
-                "run_recoveries": [],
-                "proposed_plans": []
+                "run_recoveries": []
             }),
         );
     }
@@ -652,7 +651,7 @@ fn b_seals_a_canceled_conversation_that_waits_for_answers() {
 }
 
 #[test]
-fn b_seals_a_canceled_conversation_that_waits_for_plan_review() {
+fn b_reports_a_delegated_plan_turn_as_its_result() {
     let home = Home::new();
     let service = home.service();
     let admitted = home
@@ -673,7 +672,7 @@ fn b_seals_a_canceled_conversation_that_waits_for_plan_review() {
             .iter()
             .any(|turn| turn["role"] == "assistant" && turn["status"] == "complete")
     });
-    // B's owner then plans in the same chat, and the plan awaits review.
+    // B's owner then plans in the same chat; the plan is the chat's result.
     let (prepared, _) = service
         .start_turn(
             &target,
@@ -697,25 +696,11 @@ fn b_seals_a_canceled_conversation_that_waits_for_plan_review() {
             },
         )
         .unwrap();
-    assert_eq!(home.state(&id(1))["status"], "waiting");
-
-    // The cancel rejects the plan and seals what the chat reached.
-    let cancel =
-        || delegations::cancel_incoming(&service, &id(1), IncomingCancel::default()).unwrap();
-    let sealed = cancel();
-    assert_eq!(sealed["phase"], "sealed");
-    assert_eq!(sealed["result"]["status"], "complete");
-    let snapshot = home
-        .repository()
-        .read_snapshot(&target, None)
-        .unwrap()
-        .unwrap();
-    let plan = &snapshot["proposed_plans"][0];
-    assert_eq!(
-        (&plan["status"], &plan["review_note"]),
-        (&json!("rejected"), &json!("The delegation was canceled."))
-    );
-    assert_eq!(cancel(), sealed);
+    // Nothing waits on a review, so the delegation seals with the plan.
+    let state = home.state(&id(1));
+    assert_eq!(state["phase"], "sealed", "{state}");
+    assert_eq!(state["result"]["status"], "complete");
+    assert_eq!(state["result"]["text"], "# Next Step\n\n1. Do it.");
 }
 
 #[test]

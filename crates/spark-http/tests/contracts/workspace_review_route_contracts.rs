@@ -162,48 +162,32 @@ async fn run_request_executes_codergen_through_injected_rust_llm_client() {
 }
 
 #[tokio::test]
-async fn proposed_plan_review_route_records_rejection() {
+async fn proposed_plan_review_route_is_retired() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).expect("project dir");
-    seed_proposed_plan(
+    seed_conversation(
         &settings,
         project_path.to_str().expect("utf-8"),
         "conversation-plan-http",
     );
     let app = crate::store_app_default(settings);
 
-    let response = request_json(
+    let body = json!({
+        "project_path": project_path.to_string_lossy(),
+        "disposition": "approved"
+    });
+    let response = request_text(
         app,
         "POST",
-        "/workspace/api/conversations/conversation-plan-http/proposed-plans/proposed-plan-inline/review",
-        Some(json!({
-            "project_path": project_path.to_string_lossy(),
-            "disposition": "rejected",
-            "review_note": "Needs work."
-        })),
+        "/workspace/api/conversations/conversation-plan-http/proposed-plans/plan-1/review",
+        &body.to_string(),
+        Some("application/json"),
     )
     .await;
 
-    assert_eq!(response.0, StatusCode::OK);
-    // A MutationAck: the reviewed plan row among the rows the review changed.
-    let plan = response.1["changes"]["rows"]
-        .as_array()
-        .expect("rows")
-        .iter()
-        .find(|row| row["collection"] == "proposed_plans" && row["id"] == "proposed-plan-inline")
-        .expect("plan row");
-    assert_eq!(plan["payload"]["status"], "rejected");
-    assert_eq!(plan["payload"]["review_note"], "Needs work.");
-    assert!(
-        plan["revision"].as_str().unwrap().parse::<u64>().unwrap()
-            <= response.1["changes"]["watermark"]
-                .as_str()
-                .unwrap()
-                .parse()
-                .unwrap()
-    );
+    assert_eq!(response.0, StatusCode::NOT_FOUND, "{}", response.1);
 }
 
 async fn request_json(
@@ -279,66 +263,6 @@ fn seed_conversation(settings: &SparkSettings, project_path: &str, conversation_
                 {"id": "turn-assistant", "role": "assistant", "content": "I can request that.", "timestamp": "2026-01-01T00:00:01Z", "status": "complete", "kind": "message"}
             ],
             "segments": []
-        }),
-    );
-}
-
-fn seed_proposed_plan(settings: &SparkSettings, project_path: &str, conversation_id: &str) {
-    write_legacy_conversation_files(
-        &settings.data_dir,
-        &json!({
-            "schema_version": 5,
-            "settings_schema_version": 1,
-            "revision": 0,
-            "conversation_id": conversation_id,
-            "conversation_handle": "",
-            "project_path": project_path,
-            "chat_mode": "plan",
-            "provider": "codex",
-            "model": null,
-            "llm_profile": null,
-            "reasoning_effort": null,
-            "title": "Plan review",
-            "created_at": "2026-01-01T00:00:00Z",
-            "updated_at": "2026-01-01T00:00:01Z",
-            "turns": [
-                {"id": "turn-user-plan", "role": "user", "content": "Draft plan.", "timestamp": "2026-01-01T00:00:00Z", "status": "complete", "kind": "message"},
-                {"id": "turn-assistant-plan", "role": "assistant", "content": "Plan.", "timestamp": "2026-01-01T00:00:01Z", "status": "complete", "kind": "message"}
-            ],
-            "segments": [
-                {
-                    "id": "segment-plan-inline",
-                    "turn_id": "turn-assistant-plan",
-                    "order": 1,
-                    "kind": "plan",
-                    "role": "assistant",
-                    "status": "complete",
-                    "timestamp": "2026-01-01T00:00:01Z",
-                    "updated_at": "2026-01-01T00:00:01Z",
-                    "completed_at": "2026-01-01T00:00:01Z",
-                    "content": "# Proposed Plan\n\nDo the work.",
-                    "artifact_id": "proposed-plan-inline",
-                    "source": {}
-                }
-            ],
-            "event_log": [],
-            "flow_run_requests": [],
-            "flow_launches": [],
-            "run_recoveries": [],
-            "proposed_plans": [
-                {
-                    "id": "proposed-plan-inline",
-                    "created_at": "2026-01-01T00:00:01Z",
-                    "updated_at": "2026-01-01T00:00:01Z",
-                    "title": "Proposed Plan",
-                    "content": "# Proposed Plan\n\nDo the work.",
-                    "project_path": project_path,
-                    "conversation_id": conversation_id,
-                    "source_turn_id": "turn-assistant-plan",
-                    "status": "pending_review",
-                    "source_segment_id": "segment-plan-inline"
-                }
-            ]
         }),
     );
 }
@@ -458,10 +382,6 @@ impl ProviderAdapter for RecordingAdapter {
     fn stream(&self, _request: LlmRequest) -> Result<StreamEvents, AdapterError> {
         unimplemented!("workspace review route codergen uses complete")
     }
-}
-
-fn write_legacy_conversation_files(data_dir: &Path, snapshot: &serde_json::Value) {
-    crate::write_conversation_snapshot(data_dir, snapshot);
 }
 
 fn wait_for_codergen_calls<T>(calls: &std::sync::Arc<std::sync::Mutex<Vec<T>>>, expected: usize) {

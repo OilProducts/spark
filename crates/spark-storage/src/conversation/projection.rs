@@ -31,7 +31,6 @@ pub fn record_from_snapshot(snapshot: &Value) -> Result<ConversationRecord> {
         flow_run_requests: value_array(object, "flow_run_requests"),
         flow_launches: value_array(object, "flow_launches"),
         run_recoveries: value_array(object, "run_recoveries"),
-        proposed_plans: value_array(object, "proposed_plans"),
     };
     Ok(ConversationRecord {
         meta,
@@ -99,10 +98,6 @@ pub fn snapshot_from_record(record: &ConversationRecord) -> Value {
     object.insert(
         "run_recoveries".to_string(),
         Value::Array(record.artifacts.run_recoveries.clone()),
-    );
-    object.insert(
-        "proposed_plans".to_string(),
-        Value::Array(record.artifacts.proposed_plans.clone()),
     );
     Value::Object(object)
 }

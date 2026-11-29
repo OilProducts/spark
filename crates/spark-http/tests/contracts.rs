@@ -295,7 +295,6 @@ async fn conversation_view(
         "flow_run_requests",
         "flow_launches",
         "run_recoveries",
-        "proposed_plans",
         "event_log",
     ] {
         let mut artifacts: Vec<&serde_json::Value> = page["rows"]

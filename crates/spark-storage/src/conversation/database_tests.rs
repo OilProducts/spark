@@ -62,7 +62,7 @@ fn segment(conversation_id: &str, id: &str, turn_id: &str, order: i64) -> Segmen
 fn artifact(conversation_id: &str, id: &str, turn_id: Option<&str>) -> ArtifactRow {
     ArtifactRow {
         conversation_id: conversation_id.to_string(),
-        collection: "proposed_plans".to_string(),
+        collection: "flow_run_requests".to_string(),
         id: id.to_string(),
         turn_id: turn_id.map(str::to_string),
         status: "pending".to_string(),
@@ -163,7 +163,10 @@ fn unsupported_schema_version_fails_open_without_wiping_rows() {
     );
     let message = error.to_string();
     assert!(
-        message.contains("stop every Spark server") && message.contains("remove exactly"),
+        message.contains("stop every Spark server")
+            && message.contains("remove exactly")
+            && message.contains("registered projects and their model settings")
+            && message.contains("config/spark.toml, project files and run records are kept"),
         "{message}"
     );
     let rows: i64 = raw
@@ -195,12 +198,10 @@ fn inbox_tables_arrive_with_a_new_schema_version_and_older_databases_fail_closed
         ["inbox_events", "inbox_events_pending", "inbox_runs"]
     );
 
-    // A database of the previous version is rejected, never wiped or migrated.
-    raw.execute(
-        "UPDATE store_meta SET schema_version = ?1",
-        [STATE_DATABASE_SCHEMA_VERSION - 1],
-    )
-    .unwrap();
+    // A database from before the inbox tables (v6) is rejected, never wiped
+    // or migrated.
+    raw.execute("UPDATE store_meta SET schema_version = 6", [])
+        .unwrap();
     let error = ConversationDatabase::open(&home)
         .err()
         .expect("an older schema must fail");
@@ -208,7 +209,7 @@ fn inbox_tables_arrive_with_a_new_schema_version_and_older_databases_fail_closed
         matches!(
             error,
             StorageError::UnsupportedConversationDatabase { found, .. }
-                if found == STATE_DATABASE_SCHEMA_VERSION - 1
+                if found == 6
         ),
         "{error}"
     );
@@ -216,6 +217,91 @@ fn inbox_tables_arrive_with_a_new_schema_version_and_older_databases_fail_closed
         .query_row("SELECT count(*) FROM conversations", [], |row| row.get(0))
         .unwrap();
     assert_eq!(rows, 1);
+}
+
+#[test]
+fn a_v7_store_with_retired_proposed_plans_is_refused() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("spark-home");
+    let database = ConversationDatabase::open(&home).expect("open");
+    // What a v7 server wrote for a plan awaiting review: the retired
+    // collection's row and the attention flag it set.
+    database
+        .write(|write| {
+            write.put_conversation(&ConversationRow {
+                needs_attention: true,
+                ..conversation("c1", "/p", "t1")
+            })?;
+            write.put_turn(&turn("c1", "t1", 0))?;
+            write.put_artifact(&ArtifactRow {
+                collection: "proposed_plans".to_string(),
+                status: "pending_review".to_string(),
+                ..artifact("c1", "plan-1", Some("t1"))
+            })
+        })
+        .expect("write");
+    drop(database);
+    let raw = rusqlite::Connection::open(home.join(STATE_DATABASE_FILE_NAME)).unwrap();
+    raw.execute("UPDATE store_meta SET schema_version = 7", [])
+        .unwrap();
+
+    // Refused before any page, window, catch-up or attention summary reads it.
+    let error = ConversationDatabase::open(&home)
+        .err()
+        .expect("a v7 store must fail");
+    assert!(
+        matches!(
+            error,
+            StorageError::UnsupportedConversationDatabase { found: 7, .. }
+        ),
+        "{error}"
+    );
+    let version: i64 = raw
+        .query_row("SELECT schema_version FROM store_meta", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(version, 7, "a refused store is left as it was");
+}
+
+#[test]
+fn a_v7_store_without_proposed_plans_opens_as_v8_with_its_rows() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("spark-home");
+    let database = ConversationDatabase::open(&home).expect("open");
+    database
+        .write(|write| {
+            write.put_conversation(&ConversationRow {
+                needs_attention: true,
+                ..conversation("c1", "/p", "t1")
+            })?;
+            write.put_turn(&turn("c1", "t1", 0))?;
+            write.put_artifact(&artifact("c1", "request-1", Some("t1")))
+        })
+        .expect("write");
+    drop(database);
+    let raw = rusqlite::Connection::open(home.join(STATE_DATABASE_FILE_NAME)).unwrap();
+    raw.execute("UPDATE store_meta SET schema_version = 7", [])
+        .unwrap();
+
+    let database = ConversationDatabase::open(&home).expect("a clean v7 store opens");
+    let version: i64 = raw
+        .query_row("SELECT schema_version FROM store_meta", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(version, STATE_DATABASE_SCHEMA_VERSION);
+    let (conversations, artifacts, attention): (i64, i64, bool) = raw
+        .query_row(
+            "SELECT (SELECT count(*) FROM conversations), (SELECT count(*) FROM artifacts), \
+             (SELECT needs_attention FROM conversations WHERE id = 'c1')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((conversations, artifacts, attention), (1, 1, true));
+    drop(database);
+    ConversationDatabase::open(&home).expect("reopens as v8");
 }
 
 #[test]
@@ -532,7 +618,7 @@ fn pages_use_keyset_order_and_reset_only_when_existing_turns_move() {
     assert_eq!(ids, ["t3", "t4", "s3a", "s3b", "s4a", "s4b", "a4", "a0"]);
     assert_eq!(
         newest.pinned_artifact_ids,
-        [("proposed_plans".to_string(), "a0".to_string())]
+        [("flow_run_requests".to_string(), "a0".to_string())]
     );
     assert!(newest.pinned_turn_ids.is_empty());
     let cursor = newest.older_cursor.clone().expect("older cursor");

@@ -75,7 +75,6 @@ const baseSnapshot = {
   ],
   flow_run_requests: [],
   flow_launches: [],
-  proposed_plans: [],
 }
 
 type Snapshot = typeof baseSnapshot
@@ -285,7 +284,6 @@ describe('conversation timeline normalization', () => {
     expect(timeline).toContainEqual(expect.objectContaining({
       kind: 'plan',
       content: '1. Capture the real session path.',
-      artifactId: null,
     }))
   })
 

@@ -12,7 +12,7 @@ const descriptor = {
     environment_id: 'env-local-1',
     display_name: 'mac-studio',
     protocol_version: 1,
-    ui_api_version: 2,
+    ui_api_version: 3,
     spark_version: '0.1.0',
 }
 type Link = { environment_id: string; origin: string; label: string; created_at: string }

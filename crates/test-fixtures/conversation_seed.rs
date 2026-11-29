@@ -14,11 +14,10 @@ use serde_json::{json, Value};
 use spark_storage::conversation::{record_from_snapshot, ArtifactCollection, ORDER_UNASSIGNED};
 use spark_storage::{ConversationRepository, ConversationStore, ProjectRegistry};
 
-const COLLECTIONS: [ArtifactCollection; 4] = [
+const COLLECTIONS: [ArtifactCollection; 3] = [
     ArtifactCollection::FlowRunRequests,
     ArtifactCollection::FlowLaunches,
     ArtifactCollection::RunRecoveries,
-    ArtifactCollection::ProposedPlans,
 ];
 
 pub fn seed_conversation_snapshot(store: &Arc<ConversationStore>, snapshot: &Value) {
@@ -67,9 +66,6 @@ pub fn seed_conversation_snapshot(store: &Arc<ConversationStore>, snapshot: &Val
         .flow_run_requests
         .iter()
         .any(|artifact| artifact["status"].as_str().unwrap_or("pending") == "pending")
-        || artifacts.proposed_plans.iter().any(|artifact| {
-            artifact["status"].as_str().unwrap_or("pending_review") == "pending_review"
-        })
         || record
             .transcript
             .segments

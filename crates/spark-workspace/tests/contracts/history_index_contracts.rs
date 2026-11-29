@@ -73,8 +73,7 @@ fn history_reads_each_turns_own_segments() {
             "event_log": [],
             "flow_run_requests": [],
             "flow_launches": [],
-            "run_recoveries": [],
-            "proposed_plans": []
+            "run_recoveries": []
         }),
     );
     let service = crate::conversations(settings);

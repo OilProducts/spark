@@ -22,11 +22,10 @@ use super::database::{ConversationDatabase, ProjectDeletionMarker};
 pub const SERVER_LOCK_FILE_NAME: &str = "server.lock";
 /// Workflow events, stored as artifacts with no owner.
 pub(crate) const EVENT_LOG_COLLECTION: &str = "event_log";
-pub(crate) const ALL_COLLECTIONS: [super::ArtifactCollection; 4] = [
+pub(crate) const ALL_COLLECTIONS: [super::ArtifactCollection; 3] = [
     super::ArtifactCollection::FlowRunRequests,
     super::ArtifactCollection::FlowLaunches,
     super::ArtifactCollection::RunRecoveries,
-    super::ArtifactCollection::ProposedPlans,
 ];
 /// How often a passive checkpoint runs when writes occurred.
 const PASSIVE_CHECKPOINT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);

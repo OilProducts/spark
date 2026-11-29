@@ -6,7 +6,6 @@ import type {
     ConversationTurnResponse,
     FlowLaunchResponse,
     FlowRunRequestResponse,
-    ProposedPlanArtifactResponse,
     RunRecoveryResponse,
 } from '@/lib/workspaceClient'
 import type { TranscriptToolCall } from '@/components/app/transcript/SegmentRows'
@@ -25,7 +24,6 @@ export interface ComposerAttachment {
 export type ProjectConversationSummary = ConversationSummaryResponse
 export type ProjectFlowLaunch = FlowLaunchResponse
 export type ProjectFlowRunRequest = FlowRunRequestResponse
-export type ProjectProposedPlan = ProposedPlanArtifactResponse
 export type ProjectRunRecovery = RunRecoveryResponse
 export type ConversationTurnStatus = ConversationTurnResponse['status']
 export type ConversationSegmentStatus = ConversationSegmentResponse['status']
@@ -79,7 +77,6 @@ export type ConversationTimelineEntry =
         content: string
         timestamp: string
         status: ConversationTurnStatus
-        artifactId?: string | null
         error?: string | null
     }
     | {

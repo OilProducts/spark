@@ -28,7 +28,7 @@ const snapshot = (segmentKind: 'reasoning' | 'plan'): ConversationSnapshotRespon
         id: 'only-segment', turn_id: 'turn-failed', order: 1, kind: segmentKind, role: 'assistant', status: 'failed', timestamp: at,
         updated_at: at, completed_at: at, content: 'Partial work.', artifact_id: null, error: null, source: null, tool_call: null,
     }],
-    event_log: [], flow_run_requests: [], flow_launches: [], proposed_plans: [],
+    event_log: [], flow_run_requests: [], flow_launches: [],
 })
 // Turns share a timestamp, so each carries its transcript position.
 const positioned = (fixture: ConversationSnapshotResponse) => ({ ...fixture, turns: fixture.turns.map((turn, index) => ({ ...turn, position: index + 1 })) })

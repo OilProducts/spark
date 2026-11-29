@@ -18,7 +18,6 @@ import {
     type ConversationTurnResponse,
     type FlowLaunchResponse,
     type FlowRunRequestResponse,
-    type ProposedPlanArtifactResponse,
     type RunRecoveryResponse,
 } from '@/lib/workspaceClient'
 import type { ProjectGitMetadata } from './presentation'
@@ -96,8 +95,6 @@ export type NormalizedConversationRecord = ConversationWindowState & {
     flowLaunchIds: string[]
     flowLaunchesById: Record<string, FlowLaunchResponse>
     runRecoveriesById: Record<string, RunRecoveryResponse>
-    proposedPlanIds: string[]
-    proposedPlansById: Record<string, ProposedPlanArtifactResponse>
     timelineEntryIds: string[]
     timelineEntriesById: Record<string, ConversationTimelineEntry>
     timelineEntryIdsByTurnId: Record<string, string[]>
@@ -320,7 +317,7 @@ function sameTurnSegments(previous: NormalizedConversationRecord, turnId: string
 
 /**
  * The visible transcript from normalized rows: turns by position, segments by turn then order,
- * artifacts by collection then position, and each proposed plan linked to its source segment.
+ * and artifacts by collection then position.
  * A turn whose turn and segments are unchanged reuses `previous`'s timeline entries.
  */
 function deriveConversationRecord(
@@ -347,7 +344,6 @@ function deriveConversationRecord(
     const flowRunRequests = artifacts<FlowRunRequestResponse>('flow_run_requests')
     const flowLaunches = artifacts<FlowLaunchResponse>('flow_launches')
     const runRecoveries = artifacts<RunRecoveryResponse>('run_recoveries')
-    const proposedPlans = artifacts<ProposedPlanArtifactResponse>('proposed_plans')
 
     // Turns before the oldest loaded page stay hidden until that page loads; pinned ones show.
     const pinned = new Set(state.pinnedTurnIds)
@@ -364,7 +360,6 @@ function deriveConversationRecord(
             return row.id
         })
 
-    const planIdBySegmentId = new Map(proposedPlans.flatMap((plan) => plan.source_segment_id ? [[plan.source_segment_id, plan.id]] : []))
     const ordered = segmentRows
         .map((row) => ({ segment: withStreamText(row.payload!, state.streamTextBySegmentId[row.id]), order: row.order ?? '0' }))
     ordered.sort((left, right) => compareRevisions(left.order, right.order)
@@ -373,10 +368,8 @@ function deriveConversationRecord(
     const segmentsById: Record<string, ConversationSegmentResponse> = {}
     const orderedSegmentIdsByTurnId: Record<string, string[]> = {}
     const segmentsByTurnId: Record<string, ConversationSegmentResponse[]> = {}
-    ordered.forEach(({ segment: committed }) => {
-        if (!turnsById[committed.turn_id]) return
-        const linkedPlanId = committed.artifact_id ? undefined : planIdBySegmentId.get(committed.id)
-        const segment = linkedPlanId ? { ...committed, artifact_id: linkedPlanId } : committed
+    ordered.forEach(({ segment }) => {
+        if (!turnsById[segment.turn_id]) return
         segmentsById[segment.id] = segment
         ;(orderedSegmentIdsByTurnId[segment.turn_id] ??= []).push(segment.id)
         ;(segmentsByTurnId[segment.turn_id] ??= []).push(segment)
@@ -426,8 +419,6 @@ function deriveConversationRecord(
         flowLaunchIds: flowLaunches.map((launch) => launch.id),
         flowLaunchesById: Object.fromEntries(flowLaunches.map((launch) => [launch.id, launch])),
         runRecoveriesById: Object.fromEntries(runRecoveries.map((recovery) => [recovery.id, recovery])),
-        proposedPlanIds: proposedPlans.map((plan) => plan.id),
-        proposedPlansById: Object.fromEntries(proposedPlans.map((plan) => [plan.id, plan])),
         timelineEntryIds,
         timelineEntriesById,
         timelineEntryIdsByTurnId,
@@ -757,10 +748,6 @@ export function getConversationFlowRunRequests(record: NormalizedConversationRec
 
 export function getConversationFlowLaunches(record: NormalizedConversationRecord | null): FlowLaunchResponse[] {
     return record ? record.flowLaunchIds.map((id) => record.flowLaunchesById[id]).filter(Boolean) : []
-}
-
-export function getConversationProposedPlans(record: NormalizedConversationRecord | null): ProposedPlanArtifactResponse[] {
-    return record ? record.proposedPlanIds.map((id) => record.proposedPlansById[id]).filter(Boolean) : []
 }
 
 export type ApplyTransientConversationEventResult =

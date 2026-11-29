@@ -20,7 +20,7 @@ use spark_common::forms::FormReply;
 use spark_common::segments::{
     assistant_segment_id, continued_segment_id, event_text, finalize_segment,
     materialize_segment_for_event, non_empty_string, normalize_assistant_text, plan_segment_id,
-    proposed_plan_title, reasoning_segment_id, request_user_input_answer_summary, tool_segment_id,
+    reasoning_segment_id, request_user_input_answer_summary, tool_segment_id,
 };
 
 use crate::error::{Result, StorageError};
@@ -223,22 +223,9 @@ pub enum ArtifactChange {
         message: String,
         approval: FlowRequestApproval,
     },
-    /// Reject a proposed plan awaiting review.
-    RejectPlan {
-        plan_id: String,
-        note: Option<String>,
-    },
-    /// Approve a proposed plan awaiting review: note its written change
-    /// request and create `flow_launch` on the plan's source turn.
-    ApprovePlan {
-        plan_id: String,
-        note: Option<String>,
-        change_request_path: String,
-        flow_launch: Value,
-    },
     /// A launch's run id or error, recorded only while its target still
-    /// waits for it: an approved flow run request, a pending flow launch,
-    /// or an approved plan with its pending flow launch. A newer decision
+    /// waits for it: an approved flow run request or a pending flow launch.
+    /// A newer decision
     /// keeps its state, except that a run started before a request's
     /// rejection is recorded on it.
     LaunchResult {
@@ -552,46 +539,23 @@ impl ConversationRepository {
         }
     }
 
-    /// Record what a started execution's request was built from: its
-    /// instructions fingerprint and, in plan mode, the plan rejection notes
-    /// it delivers, which it returns.
+    /// Record the instructions fingerprint a started execution's request was
+    /// built from.
     pub fn record_request_inputs(
         &self,
         conversation_id: &str,
         project_path: &str,
         assistant_turn_id: &str,
         instructions_sha256: &str,
-        plan_mode: bool,
-    ) -> Result<Vec<String>> {
-        Ok(self
-            .operate(conversation_id, Some(project_path), Open::Existing, |op| {
-                let mut notes = Vec::new();
-                if plan_mode {
-                    for mut plan in op.artifacts(ArtifactCollection::ProposedPlans.key())? {
-                        if plan["status"] != "rejected"
-                            || !plan["review_note_delivered_turn_id"].is_null()
-                        {
-                            continue;
-                        }
-                        let Some(note) = text(&plan, "review_note") else {
-                            continue;
-                        };
-                        notes.push(note);
-                        set(
-                            &mut plan,
-                            "review_note_delivered_turn_id",
-                            assistant_turn_id,
-                        );
-                        op.put_artifact(ArtifactCollection::ProposedPlans.key(), plan)?;
-                    }
-                }
-                if let Some(mut turn) = op.turn(assistant_turn_id)? {
-                    set(&mut turn, "instructions_sha256", instructions_sha256);
-                    op.put_turn(turn)?;
-                }
-                Ok(notes)
-            })?
-            .1)
+    ) -> Result<()> {
+        self.operate(conversation_id, Some(project_path), Open::Existing, |op| {
+            if let Some(mut turn) = op.turn(assistant_turn_id)? {
+                set(&mut turn, "instructions_sha256", instructions_sha256);
+                op.put_turn(turn)?;
+            }
+            Ok(())
+        })?;
+        Ok(())
     }
 
     /// Reduce one provider event of the execution `turn_id` owns. `held` is
@@ -1546,57 +1510,6 @@ impl Op<'_> {
         self.update_turn(turn_id, fail)
     }
 
-    /// Store a completed plan as the turn's proposed plan artifact.
-    fn persist_plan(&mut self, turn_id: &str, plan: &Value) -> Result<()> {
-        let (Some(content), Some(segment_id)) = (text(plan, "content"), text(plan, "id")) else {
-            return Ok(());
-        };
-        let title = proposed_plan_title(&content);
-        let linked = text(plan, "artifact_id");
-        let existing = self
-            .artifacts(ArtifactCollection::ProposedPlans.key())?
-            .into_iter()
-            .find(|artifact| {
-                linked.is_some() && text(artifact, "id") == linked
-                    || artifact["source_segment_id"].as_str() == Some(segment_id.as_str())
-            });
-        let artifact_id = match existing {
-            Some(mut artifact) => {
-                set(&mut artifact, "title", title);
-                set(&mut artifact, "content", content);
-                set(&mut artifact, "updated_at", self.now.clone());
-                self.put_artifact(ArtifactCollection::ProposedPlans.key(), artifact)?
-            }
-            None => {
-                let artifact_id = format!("proposed-plan-{}", uuid::Uuid::new_v4().simple());
-                self.put_artifact(
-                    ArtifactCollection::ProposedPlans.key(),
-                    json!({
-                        "id": artifact_id,
-                        "created_at": self.now.clone(),
-                        "updated_at": self.now.clone(),
-                        "title": title,
-                        "content": content,
-                        "project_path": self.meta.project_path.clone(),
-                        "conversation_id": self.conversation_id.clone(),
-                        "source_turn_id": turn_id,
-                        "status": "pending_review",
-                        "source_segment_id": segment_id,
-                    }),
-                )?;
-                self.append_event(json!({
-                    "message": format!("Created proposed plan artifact {artifact_id}."),
-                    "timestamp": self.now.clone(),
-                }))?;
-                artifact_id
-            }
-        };
-        let mut plan = plan.clone();
-        set(&mut plan, "artifact_id", artifact_id);
-        self.put_segment(plan)?;
-        Ok(())
-    }
-
     /// Whether a turn without output waits for a question's answer: its
     /// latest question is pending, or answered with no output after it, its
     /// continuation still to come. A call continuing that answer does not
@@ -1736,9 +1649,6 @@ impl Op<'_> {
             return Ok(true);
         }
         let (answer, plan) = self.results(turn_id)?;
-        if let Some(plan) = plan.as_ref() {
-            self.persist_plan(turn_id, plan)?;
-        }
         if answer.is_none() && plan.is_none() {
             if final_text.is_none()
                 && !terminal
@@ -1985,7 +1895,7 @@ impl Op<'_> {
     }
 
     fn change_artifact(&mut self, change: ArtifactChange) -> Result<ArtifactOutcome> {
-        use ArtifactCollection::{FlowLaunches, FlowRunRequests, ProposedPlans, RunRecoveries};
+        use ArtifactCollection::{FlowLaunches, FlowRunRequests, RunRecoveries};
         const REVIEWABLE_REQUEST: [&str; 3] = ["pending", "approved", "launch_failed"];
         match change {
             ArtifactChange::Create {
@@ -2032,41 +1942,6 @@ impl Op<'_> {
                     }
                 },
             ),
-            ArtifactChange::RejectPlan { plan_id, note } => {
-                self.transition(ProposedPlans, &plan_id, &["pending_review"], |plan| {
-                    set(plan, "status", "rejected");
-                    put_text(plan, "review_note", note);
-                })
-            }
-            ArtifactChange::ApprovePlan {
-                plan_id,
-                note,
-                change_request_path,
-                flow_launch,
-            } => {
-                let launch_id = text(&flow_launch, "id").unwrap_or_default();
-                let approved =
-                    self.transition(ProposedPlans, &plan_id, &["pending_review"], |plan| {
-                        set(plan, "status", "approved");
-                        put_text(plan, "review_note", note);
-                        set(plan, "written_change_request_path", change_request_path);
-                        set(plan, "flow_launch_id", launch_id);
-                        unset(plan, "run_id");
-                        unset(plan, "launch_error");
-                    })?;
-                let ArtifactOutcome::Changed(mut changed) = approved else {
-                    return Ok(approved);
-                };
-                // The launch belongs to the turn that proposed the plan.
-                let Some(owner) = text(&changed[0], "source_turn_id") else {
-                    return Ok(ArtifactOutcome::NoOwner);
-                };
-                match self.create_artifact(FlowLaunches, flow_launch, Some(owner), "flow_launch")? {
-                    ArtifactOutcome::Changed(launch) => changed.extend(launch),
-                    refused => return Ok(refused),
-                }
-                Ok(ArtifactOutcome::Changed(changed))
-            }
             ArtifactChange::LaunchResult {
                 collection,
                 artifact_id,
@@ -2088,30 +1963,6 @@ impl Op<'_> {
                 FlowLaunches => self.transition(collection, &artifact_id, &["pending"], |launch| {
                     launch_result(launch, &result)
                 }),
-                ProposedPlans => {
-                    let Some(plan) = self.artifact(ProposedPlans.key(), &artifact_id)? else {
-                        return Ok(ArtifactOutcome::Unknown { artifact_id });
-                    };
-                    let launch_id = text(&plan, "flow_launch_id").unwrap_or_default();
-                    let plan =
-                        self.transition(ProposedPlans, &artifact_id, &["approved"], |plan| {
-                            launch_result(plan, &result);
-                            // A launched plan stays approved.
-                            if result.is_ok() {
-                                set(plan, "status", "approved");
-                            }
-                        })?;
-                    let ArtifactOutcome::Changed(mut changed) = plan else {
-                        return Ok(plan);
-                    };
-                    match self.transition(FlowLaunches, &launch_id, &["pending"], |launch| {
-                        launch_result(launch, &result)
-                    })? {
-                        ArtifactOutcome::Changed(launch) => changed.extend(launch),
-                        refused => return Ok(refused),
-                    }
-                    Ok(ArtifactOutcome::Changed(changed))
-                }
                 _ => Err(commit_rejected(
                     &self.conversation_id,
                     &format!("{} artifacts have no launch result.", collection.key()),
@@ -2146,7 +1997,6 @@ impl Op<'_> {
         let status = text(&artifact, "status").unwrap_or_else(|| {
             match collection {
                 ArtifactCollection::FlowRunRequests => "pending",
-                ArtifactCollection::ProposedPlans => "pending_review",
                 _ => "",
             }
             .to_string()

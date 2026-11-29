@@ -17,7 +17,6 @@ import type {
     ConversationTimelineEntry,
     ProjectFlowLaunch,
     ProjectFlowRunRequest,
-    ProjectProposedPlan,
     ProjectRunRecovery,
 } from '@/features/projects/model/types'
 
@@ -67,16 +66,13 @@ const makeHistoryElement = (
     overrides: {
         activeFlowRunRequestsById?: Map<string, ProjectFlowRunRequest>
         activeFlowLaunchesById?: Map<string, ProjectFlowLaunch>
-        activeProposedPlansById?: Map<string, ProjectProposedPlan>
         activeRunRecoveriesById?: Map<string, ProjectRunRecovery>
         latestFlowRunRequestId?: string | null
         latestFlowLaunchId?: string | null
         onOpenFlowRun?: (request: { run_id?: string | null; flow_name: string }) => void
         onReviewFlowRunRequest?: (flowRunRequest: ProjectFlowRunRequest, disposition: 'approved' | 'rejected') => void | Promise<void>
         onSubmitRequestUserInput?: (requestId: string, answers: Record<string, string>, form?: FormReply) => void | Promise<void>
-        onReviewProposedPlan?: (proposedPlan: ProjectProposedPlan, disposition: 'approved' | 'rejected', reviewNote?: string | null) => void | Promise<void>
         pendingFlowRunRequestId?: string | null
-        pendingProposedPlanId?: string | null
         requestUserInputActionError?: string | null
         submittingRequestUserInputIds?: Record<string, boolean>
         onRetryTurn?: (turnId: string) => void
@@ -95,7 +91,6 @@ const makeHistoryElement = (
         activeConversationHistory={activeConversationHistory}
         activeFlowRunRequestsById={overrides.activeFlowRunRequestsById ?? new Map()}
         activeFlowLaunchesById={overrides.activeFlowLaunchesById ?? new Map()}
-        activeProposedPlansById={overrides.activeProposedPlansById ?? new Map()}
         activeRunRecoveriesById={overrides.activeRunRecoveriesById ?? new Map()}
         latestFlowRunRequestId={overrides.latestFlowRunRequestId ?? null}
         latestFlowLaunchId={overrides.latestFlowLaunchId ?? null}
@@ -103,7 +98,6 @@ const makeHistoryElement = (
         expandedThinkingEntries={{}}
         showThinking={false}
         pendingFlowRunRequestId={overrides.pendingFlowRunRequestId ?? null}
-        pendingProposedPlanId={overrides.pendingProposedPlanId ?? null}
         requestUserInputActionError={overrides.requestUserInputActionError ?? null}
         submittingRequestUserInputIds={overrides.submittingRequestUserInputIds ?? {}}
         formatConversationTimestamp={formatConversationTimestamp}
@@ -111,7 +105,6 @@ const makeHistoryElement = (
         onToggleToolCallExpanded={vi.fn()}
         onToggleThinkingEntryExpanded={vi.fn()}
         onReviewFlowRunRequest={overrides.onReviewFlowRunRequest ?? vi.fn()}
-        onReviewProposedPlan={overrides.onReviewProposedPlan ?? vi.fn()}
         onOpenFlowRun={overrides.onOpenFlowRun ?? vi.fn()}
         onRetryTurn={overrides.onRetryTurn}
         isConversationUnavailable={overrides.isConversationUnavailable}
@@ -153,14 +146,12 @@ const InteractiveHistory = ({
             activeConversationHistory={activeConversationHistory}
             activeFlowRunRequestsById={new Map()}
             activeFlowLaunchesById={new Map()}
-            activeProposedPlansById={new Map()}
             latestFlowRunRequestId={null}
             latestFlowLaunchId={null}
             expandedToolCalls={expandedToolCalls}
             expandedThinkingEntries={expandedThinkingEntries}
             showThinking={showThinking}
             pendingFlowRunRequestId={null}
-            pendingProposedPlanId={null}
             requestUserInputActionError={null}
             submittingRequestUserInputIds={{}}
             formatConversationTimestamp={formatConversationTimestamp}
@@ -178,7 +169,6 @@ const InteractiveHistory = ({
                 }))
             }
             onReviewFlowRunRequest={vi.fn()}
-            onReviewProposedPlan={vi.fn()}
             onOpenFlowRun={vi.fn()}
         />
         </>
@@ -292,7 +282,6 @@ const makePlanEntry = (
     content: overrides.content ?? '1. Ship the regression test.\n2. Validate the real session path.',
     timestamp: overrides.timestamp ?? '2026-04-16T15:27:47Z',
     status: overrides.status ?? 'complete',
-    artifactId: overrides.artifactId ?? null,
     error: overrides.error ?? null,
 })
 
@@ -357,26 +346,6 @@ const makeFlowLaunch = (
     model: overrides.model ?? null,
     llm_provider: overrides.llm_provider ?? null,
     reasoning_effort: overrides.reasoning_effort ?? null,
-    run_id: overrides.run_id ?? null,
-    launch_error: overrides.launch_error ?? null,
-})
-
-const makeProposedPlan = (
-    overrides: Partial<ProjectProposedPlan> = {},
-): ProjectProposedPlan => ({
-    id: overrides.id ?? 'proposed-plan-1',
-    created_at: overrides.created_at ?? '2026-04-16T15:27:47Z',
-    updated_at: overrides.updated_at ?? '2026-04-16T15:28:00Z',
-    title: overrides.title ?? 'Ship the regression',
-    content: overrides.content ?? '1. Ship the regression test.\n2. Validate the real session path.',
-    project_path: overrides.project_path ?? '/tmp/project',
-    conversation_id: overrides.conversation_id ?? 'conversation-1',
-    source_turn_id: overrides.source_turn_id ?? 'turn-assistant-1',
-    source_segment_id: overrides.source_segment_id ?? 'plan-1',
-    status: overrides.status ?? 'pending_review',
-    review_note: overrides.review_note ?? null,
-    written_change_request_path: overrides.written_change_request_path ?? null,
-    flow_launch_id: overrides.flow_launch_id ?? null,
     run_id: overrides.run_id ?? null,
     launch_error: overrides.launch_error ?? null,
 })
@@ -470,7 +439,7 @@ describe('ProjectConversationHistory', () => {
                 id: 'only-segment', turn_id: 'turn-failed', order: 1, kind, role: 'assistant', status: 'failed', timestamp: at,
                 updated_at: at, completed_at: at, content: 'Partial work.', artifact_id: null, error: null, source: null, tool_call: null,
             }],
-            flow_run_requests: [], flow_launches: [], proposed_plans: [],
+            flow_run_requests: [], flow_launches: [],
         })), 'window') ?? null)
         const onRetryTurn = vi.fn()
         renderHistory(entries, { onRetryTurn })
@@ -497,7 +466,7 @@ describe('ProjectConversationHistory', () => {
                 { id: 'turn-failed', role: 'assistant', content: 'Ack', timestamp: at, kind: 'message', status: 'failed', artifact_id: null, error: 'codex app-server completed the turn without a final answer item.', position: 2 },
             ],
             segments,
-            flow_run_requests: [], flow_launches: [], proposed_plans: [],
+            flow_run_requests: [], flow_launches: [],
         })), 'window') ?? null)
         const onRetryTurn = vi.fn()
         renderHistory(entries, { onRetryTurn })
@@ -643,7 +612,6 @@ describe('ProjectConversationHistory', () => {
     it('does not rerender unchanged plan or artifact rows when sibling streaming markdown changes', () => {
         const planEntry = makePlanEntry({
             id: 'plan-stable',
-            artifactId: 'proposed-plan-1',
             content: '## Stable plan\n\nKeep **this plan** parsed once.',
             timestamp: '2026-04-16T15:27:47Z',
         })
@@ -661,16 +629,11 @@ describe('ProjectConversationHistory', () => {
         const activeFlowRunRequestsById = new Map([
             ['flow-run-request-1', makeFlowRunRequest()],
         ])
-        const activeProposedPlansById = new Map([
-            ['proposed-plan-1', makeProposedPlan()],
-        ])
         const stableOverrides = {
             activeFlowRunRequestsById,
-            activeProposedPlansById,
             latestFlowRunRequestId: 'flow-run-request-1',
             onOpenFlowRun: vi.fn(),
             onReviewFlowRunRequest: vi.fn(),
-            onReviewProposedPlan: vi.fn(),
         }
 
         const { rerender } = renderHistory([
@@ -843,137 +806,11 @@ describe('ProjectConversationHistory', () => {
         ])
 
         const planCard = screen.getByTestId('project-plan-card-plan-1')
-        expect(within(planCard).getByText('Proposed plan')).toBeVisible()
+        expect(within(planCard).getByText('Plan')).toBeVisible()
         expect(within(planCard).getByRole('heading', { level: 2, name: 'Proposed steps' })).toBeVisible()
         expect(within(planCard).getByText('Add the transport regression.')).toBeVisible()
-    })
-
-    it('renders pending proposed plan review controls and submits the inline note', async () => {
-        const user = userEvent.setup()
-        const onReviewProposedPlan = vi.fn()
-
-        renderHistory([
-            makePlanEntry({
-                artifactId: 'proposed-plan-1',
-            }),
-        ], {
-            activeProposedPlansById: new Map([
-                ['proposed-plan-1', {
-                    id: 'proposed-plan-1',
-                    created_at: '2026-04-16T15:27:47Z',
-                    updated_at: '2026-04-16T15:27:47Z',
-                    title: 'Ship the regression',
-                    content: '1. Ship the regression test.\n2. Validate the real session path.',
-                    project_path: '/tmp/project',
-                    conversation_id: 'conversation-1',
-                    source_turn_id: 'turn-assistant-1',
-                    source_segment_id: 'plan-1',
-                    status: 'pending_review',
-                    review_note: null,
-                    written_change_request_path: null,
-                    flow_launch_id: null,
-                    run_id: null,
-                    launch_error: null,
-                }],
-            ]),
-            onReviewProposedPlan,
-        })
-
-        expect(screen.getByText('Pending review')).toBeVisible()
-        await user.type(screen.getByTestId('project-proposed-plan-review-note-proposed-plan-1'), 'Ship it.')
-        await user.click(screen.getByTestId('project-proposed-plan-approve-button-proposed-plan-1'))
-
-        expect(onReviewProposedPlan).toHaveBeenCalledWith(
-            expect.objectContaining({ id: 'proposed-plan-1' }),
-            'approved',
-            'Ship it.',
-        )
-    })
-
-    it('renders approved proposed plans with written path and run metadata', () => {
-        renderHistory([
-            makePlanEntry({
-                artifactId: 'proposed-plan-1',
-            }),
-        ], {
-            activeFlowLaunchesById: new Map([
-                ['flow-launch-1', {
-                    id: 'flow-launch-1',
-                    created_at: '2026-04-16T15:27:47Z',
-                    updated_at: '2026-04-16T15:28:10Z',
-                    flow_name: 'software-development/implement-change-request.dot',
-                    summary: 'Implement approved change request',
-                    project_path: '/tmp/project',
-                    conversation_id: 'conversation-1',
-                    source_turn_id: 'turn-assistant-1',
-                    source_segment_id: 'segment-artifact-flow-launch-1',
-                    status: 'launched',
-                    goal: null,
-                    launch_context: null,
-                    model: null,
-                    run_id: 'run-123',
-                    launch_error: null,
-                }],
-            ]),
-            activeProposedPlansById: new Map([
-                ['proposed-plan-1', {
-                    id: 'proposed-plan-1',
-                    created_at: '2026-04-16T15:27:47Z',
-                    updated_at: '2026-04-16T15:28:10Z',
-                    title: 'Ship the regression',
-                    content: '1. Ship the regression test.\n2. Validate the real session path.',
-                    project_path: '/tmp/project',
-                    conversation_id: 'conversation-1',
-                    source_turn_id: 'turn-assistant-1',
-                    source_segment_id: 'plan-1',
-                    status: 'approved',
-                    review_note: 'Approved for implementation.',
-                    written_change_request_path: '/tmp/project/changes/CR-2026-0007-ship-the-regression/request.md',
-                    flow_launch_id: 'flow-launch-1',
-                    run_id: 'run-123',
-                    launch_error: null,
-                }],
-            ]),
-        })
-
-        const planCard = screen.getByTestId('project-plan-card-plan-1')
-        expect(within(planCard).getByText('Approved')).toBeVisible()
-        expect(within(planCard).getByText('/tmp/project/changes/CR-2026-0007-ship-the-regression/request.md')).toBeVisible()
-        expect(within(planCard).getByText('run-123')).toBeVisible()
-        expect(within(planCard).queryByTestId('project-proposed-plan-approve-button-proposed-plan-1')).not.toBeInTheDocument()
-    })
-
-    it('renders rejected proposed plans as locked audit history with the review note', () => {
-        renderHistory([
-            makePlanEntry({
-                artifactId: 'proposed-plan-1',
-            }),
-        ], {
-            activeProposedPlansById: new Map([
-                ['proposed-plan-1', {
-                    id: 'proposed-plan-1',
-                    created_at: '2026-04-16T15:27:47Z',
-                    updated_at: '2026-04-16T15:28:10Z',
-                    title: 'Ship the regression',
-                    content: '1. Ship the regression test.\n2. Validate the real session path.',
-                    project_path: '/tmp/project',
-                    conversation_id: 'conversation-1',
-                    source_turn_id: 'turn-assistant-1',
-                    source_segment_id: 'plan-1',
-                    status: 'rejected',
-                    review_note: 'Needs a rollback plan first.',
-                    written_change_request_path: null,
-                    flow_launch_id: null,
-                    run_id: null,
-                    launch_error: null,
-                }],
-            ]),
-        })
-
-        const planCard = screen.getByTestId('project-plan-card-plan-1')
-        expect(within(planCard).getByText('Rejected')).toBeVisible()
-        expect(within(planCard).getByText('Needs a rollback plan first.')).toBeVisible()
-        expect(within(planCard).queryByTestId('project-proposed-plan-reject-button-proposed-plan-1')).not.toBeInTheDocument()
+        expect(within(planCard).queryByRole('button')).not.toBeInTheDocument()
+        expect(within(planCard).queryByRole('textbox')).not.toBeInTheDocument()
     })
 
     it('renders unanswered request_user_input segments inline and submits answers through the real callback', async () => {
@@ -1114,7 +951,7 @@ describe('ProjectConversationHistory', () => {
                 updated_at: at, content: 'How should I publish?', artifact_id: null, error: null, source: null, tool_call: null,
                 request_user_input: { request_id: 'acp-form-1', questions: [], answers: {}, submitted_at: null, form, ...requestUserInput },
             }],
-            flow_run_requests: [], flow_launches: [], proposed_plans: [],
+            flow_run_requests: [], flow_launches: [],
         })), 'window') ?? null)
         const onSubmitRequestUserInput = vi.fn()
         const { rerender } = renderHistory(entriesWith({ status: 'pending' }), { onSubmitRequestUserInput })
