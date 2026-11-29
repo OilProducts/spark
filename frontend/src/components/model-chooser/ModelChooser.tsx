@@ -37,6 +37,8 @@ interface ModelChooserProps {
     onChange: (value: ModelSettings) => void
     projectPath: string | null
     inheritLabel: string
+    /** What the "Use default" row calls a default that names no model; `inheritLabel` when unset. */
+    defaultLabel?: string
     layout?: 'fields' | 'compact'
     disabled?: boolean
     invalidModel?: boolean
@@ -64,6 +66,7 @@ export function ModelChooser({
     onChange,
     projectPath,
     inheritLabel,
+    defaultLabel = inheritLabel,
     layout = 'fields',
     disabled = false,
     invalidModel = false,
@@ -260,7 +263,7 @@ export function ModelChooser({
     const showEffortTrigger = supported.length > 0 || Boolean(savedEffort) || Boolean(resolved.effort) || controlsLocked
 
     const describeDefault = (entry: ResolvedModelInfo) => {
-        if (!entry.model) return inheritLabel
+        if (!entry.model) return defaultLabel
         if (!entry.effort) return entry.model
         const defaultNames = effortNames(statuses?.[entry.provider ?? ''])
         const formattedEffort = defaultNames[entry.effort] ?? effortLabel(entry.effort)
