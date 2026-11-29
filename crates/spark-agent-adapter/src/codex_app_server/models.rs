@@ -6,6 +6,7 @@ use serde_json::Value;
 use super::client::CodexAppServerClient;
 use super::error::CodexAppServerError;
 use super::json::non_empty;
+use super::LOG_TARGET;
 
 /// A model the local codex install can actually serve, per `model/list`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -44,6 +45,7 @@ pub fn list_available_codex_models_with_settings(
 
 fn log_model_discovery_error(error: CodexAppServerError) -> CodexAppServerError {
     tracing::warn!(
+        target: LOG_TARGET,
         error = %error,
         details = ?error.details,
         "Codex model discovery failed"
