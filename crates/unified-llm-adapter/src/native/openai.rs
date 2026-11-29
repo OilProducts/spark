@@ -931,7 +931,7 @@ fn openai_responses_url(base_url: Option<&str>) -> String {
         &["/responses"],
     )
 }
-fn normalize_openai_base_url(base_url: Option<&str>) -> String {
+pub(crate) fn normalize_openai_base_url(base_url: Option<&str>) -> String {
     let base = non_empty(base_url).unwrap_or(OPENAI_DEFAULT_BASE_URL);
     let normalized = trim_url_path_suffix(base, &[]);
     if normalized.ends_with("/v1") || normalized.ends_with("/responses") {

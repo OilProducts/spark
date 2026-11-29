@@ -1280,41 +1280,34 @@ fn app_server_runs_with_the_turns_project_work_dir() {
 }
 
 #[test]
-fn boundary_agent_turn_preserves_plan_mode_and_resolves_default_model() {
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
-
+fn agent_turn_preserves_plan_mode_and_resolves_default_model() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let temp = tempfile::tempdir().expect("tempdir");
     let log_path = temp.path().join("codex-rpc.jsonl");
-    let mut boundary = Command::new(env!("CARGO_BIN_EXE_spark-agent-boundary"))
-        .arg("agent-turn")
-        .env_clear()
-        .current_dir(temp.path())
-        .env("HOME", temp.path())
-        .env("SPARK_HOME", temp.path().join("spark-home"))
-        .env("SPARK_CODEX_APP_SERVER_BIN", fake_codex_app_server_bin())
-        .env("SPARK_FAKE_CODEX_APP_SERVER_LOG", &log_path)
-        .env(
-            "ATTRACTOR_CODEX_RUNTIME_ROOT",
-            temp.path().join("codex-runtime"),
-        )
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("agent boundary");
-    let request = json!({
-        "conversation_id": "plan-mode",
-        "project_path": temp.path(),
-        "prompt": "Plan this",
-        "provider": "codex",
-        "chat_mode": "plan",
-        "reasoning_effort": "high"
-    });
-    write!(boundary.stdin.take().expect("boundary stdin"), "{request}").expect("write request");
-    let output = boundary.wait_with_output().expect("boundary result");
-    assert!(output.status.success(), "{output:?}");
-    let result: Value = serde_json::from_slice(&output.stdout).expect("boundary JSON");
-    assert_eq!(result["output"]["final_assistant_text"], "Ack", "{result}");
+    let _home_guard = EnvVarGuard::set("SPARK_HOME", temp.path().join("spark-home"));
+    let _bin_guard = EnvVarGuard::set("SPARK_CODEX_APP_SERVER_BIN", fake_codex_app_server_bin());
+    let _mode_guard = EnvVarGuard::remove("SPARK_FAKE_CODEX_APP_SERVER_MODE");
+    let _log_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_LOG", log_path.as_os_str());
+    let _runtime_guard = EnvVarGuard::set(
+        "ATTRACTOR_CODEX_RUNTIME_ROOT",
+        temp.path().join("codex-runtime"),
+    );
+    // Codex config, data and seed stay inside the fixture, whatever the runner inherits.
+    let _xdg_config_guard = EnvVarGuard::remove("XDG_CONFIG_HOME");
+    let _xdg_data_guard = EnvVarGuard::remove("XDG_DATA_HOME");
+    let _seed_guard =
+        EnvVarGuard::set("ATTRACTOR_CODEX_SEED_DIR", temp.path().join("missing-seed"));
+    let mut request = turn_request(temp.path(), "plan-mode");
+    request.prompt = "Plan this".to_string();
+    request.chat_mode = Some("plan".to_string());
+    request.reasoning_effort = Some("high".to_string());
+
+    let output = RustLlmAgentTurnBackend::new(unified_llm_adapter::Client::new())
+        .run_turn(request)
+        .expect("turn completes");
+    assert_eq!(output.final_assistant_text.as_deref(), Some("Ack"));
 
     let messages = read_jsonrpc_log(&log_path);
     let methods = messages
@@ -1347,13 +1340,13 @@ fn boundary_agent_turn_preserves_plan_mode_and_resolves_default_model() {
     );
 }
 
-/// An unreachable stored ACP default fails the boundary turns that inherit
-/// it, and never a turn that selects its own harness.
+/// An unreachable stored ACP default fails the settings resolution of turns
+/// that inherit it, and never a turn that selects its own harness.
 #[test]
-fn boundary_turn_with_its_own_harness_ignores_an_unreachable_acp_default() {
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
-
+fn turn_with_its_own_harness_ignores_an_unreachable_acp_default() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let temp = tempfile::tempdir().expect("tempdir");
     let config = temp.path().join("spark-home/config");
     fs::create_dir_all(&config).expect("config dir");
@@ -1362,57 +1355,48 @@ fn boundary_turn_with_its_own_harness_ignores_an_unreachable_acp_default() {
         "[models]\nprovider = \"acp:offline\"\n[agents.acp_harnesses.offline]\nname = \"Offline\"\nexecutable = \"/nonexistent/acp-agent\"\n",
     )
     .expect("spark.toml");
-    let turn = |request: Value| -> Value {
-        let mut boundary = Command::new(env!("CARGO_BIN_EXE_spark-agent-boundary"))
-            .arg("agent-turn")
-            .env_clear()
-            .current_dir(temp.path())
-            .env("HOME", temp.path())
-            .env("SPARK_HOME", temp.path().join("spark-home"))
-            .env("SPARK_CODEX_APP_SERVER_BIN", fake_codex_app_server_bin())
-            .env(
-                "SPARK_FAKE_CODEX_APP_SERVER_LOG",
-                temp.path().join("codex-rpc.jsonl"),
-            )
-            .env(
-                "ATTRACTOR_CODEX_RUNTIME_ROOT",
-                temp.path().join("codex-runtime"),
-            )
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("agent boundary");
-        write!(boundary.stdin.take().expect("boundary stdin"), "{request}").expect("write request");
-        let output = boundary.wait_with_output().expect("boundary result");
-        assert!(output.status.success(), "{output:?}");
-        serde_json::from_slice(&output.stdout).expect("boundary JSON")
-    };
+    let _home_guard = EnvVarGuard::set("SPARK_HOME", temp.path().join("spark-home"));
+    let _bin_guard = EnvVarGuard::set("SPARK_CODEX_APP_SERVER_BIN", fake_codex_app_server_bin());
+    let _mode_guard = EnvVarGuard::remove("SPARK_FAKE_CODEX_APP_SERVER_MODE");
+    let _log_guard = EnvVarGuard::set(
+        "SPARK_FAKE_CODEX_APP_SERVER_LOG",
+        temp.path().join("codex-rpc.jsonl"),
+    );
+    let _runtime_guard = EnvVarGuard::set(
+        "ATTRACTOR_CODEX_RUNTIME_ROOT",
+        temp.path().join("codex-runtime"),
+    );
+    // Codex config, data and seed stay inside the fixture, whatever the runner inherits.
+    let _xdg_config_guard = EnvVarGuard::remove("XDG_CONFIG_HOME");
+    let _xdg_data_guard = EnvVarGuard::remove("XDG_DATA_HOME");
+    let _seed_guard =
+        EnvVarGuard::set("ATTRACTOR_CODEX_SEED_DIR", temp.path().join("missing-seed"));
+    // Spark resolves an inheriting turn's settings before backend dispatch.
+    let settings =
+        spark_common::settings::resolve_settings(&spark_common::settings::SettingsOverrides {
+            data_dir: Some(temp.path().join("spark-home")),
+            ..Default::default()
+        })
+        .expect("settings");
+    let (_, error) = spark_agent_adapter::config::read_project_model_defaults(
+        &settings,
+        &temp.path().to_string_lossy(),
+    )
+    .expect_err("the inherited ACP default is unreachable");
+    assert!(error.contains("acp:offline"), "{error}");
 
-    let inherited = turn(json!({
-        "conversation_id": "inherits-offline",
-        "project_path": temp.path(),
-        "prompt": "Hello"
-    }));
-    let error = &inherited["error"];
-    assert_eq!(error["kind"], "invalid_configuration", "{inherited}");
-    assert!(
-        error["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("acp:offline")),
-        "{inherited}"
+    let mut request = turn_request(temp.path(), "explicit-codex");
+    request.prompt = "Hello".to_string();
+    request.model = Some("gpt-codex-test".to_string());
+    request.metadata.insert(
+        "spark.config_dir".to_string(),
+        json!(config.to_string_lossy()),
     );
 
-    let explicit = turn(json!({
-        "conversation_id": "explicit-codex",
-        "project_path": temp.path(),
-        "prompt": "Hello",
-        "provider": "codex",
-        "model": "gpt-codex-test"
-    }));
-    assert_eq!(
-        explicit["output"]["final_assistant_text"], "Ack",
-        "{explicit}"
-    );
+    let output = RustLlmAgentTurnBackend::new(unified_llm_adapter::Client::new())
+        .run_turn(request)
+        .expect("turn completes");
+    assert_eq!(output.final_assistant_text.as_deref(), Some("Ack"));
 }
 
 #[test]

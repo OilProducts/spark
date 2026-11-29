@@ -887,7 +887,7 @@ fn gemini_stream_generate_content_url(base_url: Option<&str>, model: &str) -> St
         &[],
     )
 }
-fn normalize_gemini_base_url(base_url: Option<&str>) -> String {
+pub(crate) fn normalize_gemini_base_url(base_url: Option<&str>) -> String {
     let base = non_empty(base_url).unwrap_or(GEMINI_DEFAULT_BASE_URL);
     let mut normalized =
         trim_url_path_suffix(base, &["/generateContent", "/streamGenerateContent"]);

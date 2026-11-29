@@ -2,6 +2,11 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::native::anthropic::normalize_anthropic_base_url;
+use crate::native::gemini::normalize_gemini_base_url;
+use crate::native::openai::normalize_openai_base_url;
+use crate::native::openai_compatible::{normalize_compatible_base_url, OPENROUTER_BASE_URL};
+
 /// The process environment's variables whose name and value are UTF-8;
 /// [`std::env::vars`] panics on any other, such as a non-UTF-8 `HOME`.
 pub(crate) fn utf8_process_env() -> BTreeMap<String, String> {
@@ -55,7 +60,9 @@ impl ProviderEnvironment {
                 ProviderConfig {
                     provider: "openai".to_string(),
                     api_key: Some(api_key),
-                    base_url: Some(normalize_openai_base_url(env_value(env, "OPENAI_BASE_URL"))),
+                    base_url: Some(normalize_openai_base_url(
+                        env_value(env, "OPENAI_BASE_URL").as_deref(),
+                    )),
                     options,
                 },
             );
@@ -68,7 +75,7 @@ impl ProviderEnvironment {
                     provider: "anthropic".to_string(),
                     api_key: Some(api_key),
                     base_url: env_value(env, "ANTHROPIC_BASE_URL")
-                        .map(normalize_anthropic_base_url),
+                        .map(|url| normalize_anthropic_base_url(Some(&url))),
                     options: BTreeMap::new(),
                 },
             );
@@ -82,7 +89,9 @@ impl ProviderEnvironment {
                 ProviderConfig {
                     provider: "gemini".to_string(),
                     api_key: Some(api_key),
-                    base_url: Some(normalize_gemini_base_url(env_value(env, "GEMINI_BASE_URL"))),
+                    base_url: Some(normalize_gemini_base_url(
+                        env_value(env, "GEMINI_BASE_URL").as_deref(),
+                    )),
                     options: BTreeMap::new(),
                 },
             );
@@ -97,10 +106,11 @@ impl ProviderEnvironment {
                 ProviderConfig {
                     provider: "openrouter".to_string(),
                     api_key: Some(api_key),
-                    base_url: Some(normalize_openai_compatible_base_url(
-                        env_value(env, "OPENROUTER_BASE_URL"),
-                        "https://openrouter.ai/api/v1",
-                    )),
+                    base_url: Some(normalize_compatible_base_url(Some(
+                        env_value(env, "OPENROUTER_BASE_URL")
+                            .as_deref()
+                            .unwrap_or(OPENROUTER_BASE_URL),
+                    ))),
                     options,
                 },
             );
@@ -112,10 +122,7 @@ impl ProviderEnvironment {
                 ProviderConfig {
                     provider: "litellm".to_string(),
                     api_key: env_value(env, "LITELLM_API_KEY"),
-                    base_url: Some(normalize_openai_compatible_base_url(
-                        Some(base_url),
-                        "https://api.openai.com",
-                    )),
+                    base_url: Some(normalize_compatible_base_url(Some(&base_url))),
                     options: BTreeMap::new(),
                 },
             );
@@ -129,10 +136,7 @@ impl ProviderEnvironment {
                 ProviderConfig {
                     provider: "openai_compatible".to_string(),
                     api_key: env_value(env, "OPENAI_COMPATIBLE_API_KEY"),
-                    base_url: Some(normalize_openai_compatible_base_url(
-                        Some(base_url),
-                        "https://api.openai.com",
-                    )),
+                    base_url: Some(normalize_compatible_base_url(Some(&base_url))),
                     options,
                 },
             );
@@ -171,80 +175,4 @@ fn insert_if_present(
 
 fn normalize_provider(provider: &str) -> String {
     provider.trim().to_lowercase()
-}
-
-fn normalize_openai_base_url(base_url: Option<String>) -> String {
-    let base = base_url.unwrap_or_else(|| "https://api.openai.com".to_string());
-    let mut normalized = trim_url_path_suffix(&base, &[]);
-    if !normalized.ends_with("/v1") && !normalized.ends_with("/responses") {
-        normalized = append_url_path_segment(&normalized, "v1");
-    }
-    normalized
-}
-
-fn normalize_anthropic_base_url(base_url: String) -> String {
-    let mut normalized = trim_url_path_suffix(&base_url, &["/messages"]);
-    if !normalized.ends_with("/v1") {
-        normalized = append_url_path_segment(&normalized, "v1");
-    }
-    normalized
-}
-
-fn normalize_gemini_base_url(base_url: Option<String>) -> String {
-    let base = base_url.unwrap_or_else(|| "https://generativelanguage.googleapis.com".to_string());
-    let mut normalized =
-        trim_url_path_suffix(&base, &["/generateContent", "/streamGenerateContent"]);
-    if let Some(index) = normalized.find("/models/") {
-        normalized.truncate(index);
-        normalized = normalized.trim_end_matches('/').to_string();
-    }
-    if normalized.ends_with("/v1beta") {
-        normalized
-    } else if normalized.ends_with("/v1") {
-        format!("{}v1beta", normalized.trim_end_matches("v1"))
-    } else {
-        append_url_path_segment(&normalized, "v1beta")
-    }
-}
-
-fn normalize_openai_compatible_base_url(
-    base_url: Option<String>,
-    default_base_url: &str,
-) -> String {
-    let base = base_url.unwrap_or_else(|| default_base_url.to_string());
-    let mut normalized = trim_url_path_suffix(&base, &["/chat/completions", "/responses"]);
-    if !normalized.ends_with("/v1") {
-        normalized = append_url_path_segment(&normalized, "v1");
-    }
-    normalized
-}
-
-fn trim_url_path_suffix(value: &str, suffixes: &[&str]) -> String {
-    let (mut base, suffix) = split_url_query_or_fragment(value.trim());
-    base = base.trim_end_matches('/').to_string();
-    for suffix_to_strip in suffixes {
-        if base.ends_with(suffix_to_strip) {
-            base.truncate(base.len() - suffix_to_strip.len());
-            base = base.trim_end_matches('/').to_string();
-            break;
-        }
-    }
-    format!("{base}{suffix}")
-}
-
-fn append_url_path_segment(value: &str, segment: &str) -> String {
-    let (base, suffix) = split_url_query_or_fragment(value);
-    format!("{}/{}{}", base.trim_end_matches('/'), segment, suffix)
-}
-
-fn split_url_query_or_fragment(value: &str) -> (String, String) {
-    let query = value.find('?');
-    let fragment = value.find('#');
-    let split_at = match (query, fragment) {
-        (Some(query), Some(fragment)) => query.min(fragment),
-        (Some(query), None) => query,
-        (None, Some(fragment)) => fragment,
-        (None, None) => return (value.to_string(), String::new()),
-    };
-    (value[..split_at].to_string(), value[split_at..].to_string())
 }

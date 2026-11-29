@@ -8,7 +8,7 @@ use thiserror::Error;
 use toml::value::Table;
 
 use crate::errors::{AdapterError, AdapterErrorKind};
-use crate::openai_compatible::OpenAICompatibleRequestConfig;
+use crate::native::openai_compatible::OpenAICompatibleRequestConfig;
 
 /// The installation settings document; profiles are its `[llm_profiles.<id>]` tables.
 pub const PROFILE_CONFIG_FILE: &str = "spark.toml";
@@ -143,23 +143,6 @@ impl LlmProfileEnvironment for BTreeMap<String, String> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LlmProfileConfigRoot {
-    config_dir: PathBuf,
-}
-
-impl LlmProfileConfigRoot {
-    pub fn new(config_dir: impl Into<PathBuf>) -> Self {
-        Self {
-            config_dir: config_dir.into(),
-        }
-    }
-
-    pub fn config_dir(&self) -> &Path {
-        &self.config_dir
-    }
-}
-
 pub fn llm_profiles_path(config_dir: impl AsRef<Path>) -> PathBuf {
     config_dir.as_ref().join(PROFILE_CONFIG_FILE)
 }
@@ -225,14 +208,6 @@ pub fn parse_llm_profiles(
 pub fn get_llm_profile(
     config_dir: impl AsRef<Path>,
     profile_id: &str,
-) -> Result<LlmProfile, LlmProfileConfigurationError> {
-    get_llm_profile_with_env(config_dir, profile_id, &ProcessLlmProfileEnvironment)
-}
-
-pub fn get_llm_profile_with_env(
-    config_dir: impl AsRef<Path>,
-    profile_id: &str,
-    _env: &impl LlmProfileEnvironment,
 ) -> Result<LlmProfile, LlmProfileConfigurationError> {
     let normalized_id = profile_id.trim();
     if normalized_id.is_empty() {

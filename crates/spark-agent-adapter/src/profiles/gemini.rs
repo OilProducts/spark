@@ -2,20 +2,7 @@ use crate::profiles::ProviderProfile;
 use crate::tools::builtins;
 use crate::tools::ToolRegistry;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct GeminiProfileOptions {
-    pub enable_web_search: bool,
-    pub enable_web_fetch: bool,
-}
-
 pub fn create_gemini_profile(model: impl Into<String>) -> ProviderProfile {
-    create_gemini_profile_with_options(model, GeminiProfileOptions::default())
-}
-
-pub fn create_gemini_profile_with_options(
-    model: impl Into<String>,
-    options: GeminiProfileOptions,
-) -> ProviderProfile {
     let mut profile = ProviderProfile::new("gemini", model);
     profile.system_prompt = gemini_system_prompt();
     profile.supports_streaming = true;
@@ -25,15 +12,13 @@ pub fn create_gemini_profile_with_options(
         profile.display_name = Some("Gemini".to_string());
     }
     profile.set_tool_registry(builtins::build_gemini_tool_registry_with_capabilities(
-        options.enable_web_search,
-        options.enable_web_fetch,
         profile.capabilities.clone(),
     ));
     profile
 }
 
-pub fn build_gemini_tool_registry(options: GeminiProfileOptions) -> ToolRegistry {
-    builtins::build_gemini_tool_registry(options.enable_web_search, options.enable_web_fetch)
+pub fn build_gemini_tool_registry() -> ToolRegistry {
+    builtins::build_gemini_tool_registry()
 }
 
 fn gemini_system_prompt() -> String {

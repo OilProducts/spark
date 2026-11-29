@@ -35,7 +35,6 @@ fn layered_prompt_orders_context_tools_project_documents_and_user_overrides() {
     write_instruction_documents(&environment, root, &nested);
 
     let mut profile = create_openai_profile("gpt-5.2");
-    profile.knowledge_cutoff = Some("2024-06".to_string());
     profile.register_tool(
         Tool::passive_with_schema(
             "lookup",
@@ -69,7 +68,6 @@ fn layered_prompt_orders_context_tools_project_documents_and_user_overrides() {
         time::OffsetDateTime::now_utc().date().to_string()
     );
     assert_eq!(context.model_display_name, "GPT-5.2");
-    assert_eq!(context.knowledge_cutoff, "2024-06");
 
     assert_eq!(prompt.find(&provider_block), Some(0));
     assert!(index_of(&prompt, &environment_block) > index_of(&prompt, &provider_block));

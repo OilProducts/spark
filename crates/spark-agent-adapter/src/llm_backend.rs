@@ -23,16 +23,13 @@ use crate::codergen::{
     SESSION_HISTORY_PATH_METADATA_KEY, SESSION_NAME_METADATA_KEY,
 };
 use crate::codex_app_server::{
-    usage_from_codex_token_payload, CodexAppServerBackend, CodexAppServerError,
-    CODEX_APP_SERVER_BACKEND,
+    CodexAppServerBackend, CodexAppServerError, CODEX_APP_SERVER_BACKEND,
 };
 use crate::config::SessionConfig;
 use crate::environment::ExecutionEnvironment;
 use crate::events::{workspace_token_usage_payload_from_usage, EventKind, SessionEvent};
 use crate::history::HistoryTurn;
-use crate::profiles::{
-    create_provider_profile, normalize_provider_selector as normalize_profile_selector,
-};
+use crate::profiles::{builtin_provider_selector, create_provider_profile};
 use crate::session::Session;
 use crate::session::SessionSteeringHandle;
 use agent_client_protocol::v1::schema::StopReason;
@@ -294,7 +291,7 @@ impl RustLlmCodergenBackend {
         let usage = output
             .token_usage
             .as_ref()
-            .and_then(usage_from_codex_token_payload);
+            .and_then(usage_from_token_usage_payload);
         let response = if let Some(failure) = output.thread_resume_failure.as_ref() {
             CodergenBackendResponse::Outcome(Outcome {
                 status: OutcomeStatus::Error,
@@ -2040,7 +2037,11 @@ impl AgentTurnBackend for RustLlmAgentTurnBackend {
         &self,
         request: AgentRequestUserInputAnswerRequest,
     ) -> Result<AgentTurnOutput, AgentError> {
-        if is_codex_request_provider(request.provider.as_deref(), request.llm_profile.as_deref()) {
+        if request
+            .provider
+            .as_deref()
+            .is_some_and(is_codex_provider_selector)
+        {
             return CodexAppServerBackend::new()
                 .answer_request_user_input(request)
                 .map_err(codex_app_server_agent_error);
@@ -3132,31 +3133,9 @@ fn normalize_request_provider_selector(provider: &str) -> Option<String> {
     if provider.is_empty() {
         return None;
     }
-    if is_builtin_provider_alias(provider) {
-        return Some(normalize_profile_selector(provider).id);
-    }
-    Some(provider.to_ascii_lowercase())
-}
-
-fn is_builtin_provider_alias(provider: &str) -> bool {
-    matches!(
-        provider
-            .trim()
-            .to_ascii_lowercase()
-            .replace('-', "_")
-            .as_str(),
-        "openai"
-            | "anthropic"
-            | "claude"
-            | "claude_code"
-            | "gemini"
-            | "google"
-            | "google_gemini"
-            | "openrouter"
-            | "litellm"
-            | "codex"
-            | "openai_compatible"
-            | "compatible"
+    Some(
+        builtin_provider_selector(provider)
+            .map_or_else(|| provider.to_ascii_lowercase(), |selector| selector.id),
     )
 }
 
@@ -3258,10 +3237,6 @@ fn claude_code_agent_error(error: crate::claude_code::ClaudeCodeError) -> AgentE
 
 fn format_adapter_error(error: &AdapterError) -> String {
     format!("{}: {}", error.kind.spec_error_name(), error.message)
-}
-
-fn is_codex_request_provider(provider: Option<&str>, _llm_profile: Option<&str>) -> bool {
-    provider.is_some_and(is_codex_provider_selector)
 }
 
 fn is_codex_provider_selector(provider: &str) -> bool {

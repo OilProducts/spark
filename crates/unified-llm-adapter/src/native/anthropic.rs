@@ -1388,7 +1388,7 @@ fn anthropic_messages_url(base_url: Option<&str>) -> String {
         &["/messages"],
     )
 }
-fn normalize_anthropic_base_url(base_url: Option<&str>) -> String {
+pub(crate) fn normalize_anthropic_base_url(base_url: Option<&str>) -> String {
     let base = non_empty(base_url).unwrap_or(ANTHROPIC_DEFAULT_BASE_URL);
     let normalized = trim_url_path_suffix(base, &["/messages"]);
     if normalized.ends_with("/v1") {

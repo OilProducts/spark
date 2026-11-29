@@ -58,7 +58,7 @@ pub(crate) fn agent_turn_env(metadata: &BTreeMap<String, Value>) -> BTreeMap<Str
         ),
         (RUN_ID_METADATA_KEY, spark_common::project::RUN_ID_ENV),
     ];
-    crate::codex_app_server::spark_agent_environment(None)
+    crate::process_env::spark_agent_environment(None)
         .into_iter()
         .filter(|(key, _)| key != "PATH")
         .chain(session.into_iter().filter_map(|(meta_key, env_key)| {
