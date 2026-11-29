@@ -3171,14 +3171,16 @@ impl Turn {
                         self.plan.inheritance,
                         self.plan.cwd.clone(),
                     );
-                    let discovery = tokio::task::spawn_blocking(move || {
-                        discover_cached(&harness_id, &harness, inheritance, &cwd)
+                    let discovery = tokio::task::spawn_blocking({
+                        let harness_id = harness_id.clone();
+                        move || discover_cached(&harness_id, &harness, inheritance, &cwd)
                     })
                     .await
                     .map_err(|error| format!("ACP discovery task failed: {error}"))?;
-                    if discovery.setup_status == "ready"
-                        && discovery.revealed_model() == Some(value.as_str())
-                    {
+                    if discovery.setup_status != "ready" {
+                        return Err(probe_error(&harness_id, &discovery));
+                    }
+                    if discovery.revealed_model() == Some(value.as_str()) {
                         continue;
                     }
                 }

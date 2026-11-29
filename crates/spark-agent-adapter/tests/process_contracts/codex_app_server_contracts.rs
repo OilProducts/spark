@@ -1347,6 +1347,74 @@ fn boundary_agent_turn_preserves_plan_mode_and_resolves_default_model() {
     );
 }
 
+/// An unreachable stored ACP default fails the boundary turns that inherit
+/// it, and never a turn that selects its own harness.
+#[test]
+fn boundary_turn_with_its_own_harness_ignores_an_unreachable_acp_default() {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("spark-home/config");
+    fs::create_dir_all(&config).expect("config dir");
+    fs::write(
+        config.join("spark.toml"),
+        "[models]\nprovider = \"acp:offline\"\n[agents.acp_harnesses.offline]\nname = \"Offline\"\nexecutable = \"/nonexistent/acp-agent\"\n",
+    )
+    .expect("spark.toml");
+    let turn = |request: Value| -> Value {
+        let mut boundary = Command::new(env!("CARGO_BIN_EXE_spark-agent-boundary"))
+            .arg("agent-turn")
+            .env_clear()
+            .current_dir(temp.path())
+            .env("HOME", temp.path())
+            .env("SPARK_HOME", temp.path().join("spark-home"))
+            .env("SPARK_CODEX_APP_SERVER_BIN", fake_codex_app_server_bin())
+            .env(
+                "SPARK_FAKE_CODEX_APP_SERVER_LOG",
+                temp.path().join("codex-rpc.jsonl"),
+            )
+            .env(
+                "ATTRACTOR_CODEX_RUNTIME_ROOT",
+                temp.path().join("codex-runtime"),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("agent boundary");
+        write!(boundary.stdin.take().expect("boundary stdin"), "{request}").expect("write request");
+        let output = boundary.wait_with_output().expect("boundary result");
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).expect("boundary JSON")
+    };
+
+    let inherited = turn(json!({
+        "conversation_id": "inherits-offline",
+        "project_path": temp.path(),
+        "prompt": "Hello"
+    }));
+    let error = &inherited["error"];
+    assert_eq!(error["kind"], "invalid_configuration", "{inherited}");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("acp:offline")),
+        "{inherited}"
+    );
+
+    let explicit = turn(json!({
+        "conversation_id": "explicit-codex",
+        "project_path": temp.path(),
+        "prompt": "Hello",
+        "provider": "codex",
+        "model": "gpt-codex-test"
+    }));
+    assert_eq!(
+        explicit["output"]["final_assistant_text"], "Ack",
+        "{explicit}"
+    );
+}
+
 #[test]
 fn turn_effort_rides_in_the_collaboration_mode_when_a_chat_mode_is_sent() {
     let _lock = ENV_LOCK
