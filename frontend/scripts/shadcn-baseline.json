@@ -78,11 +78,6 @@
       "sha256": "007516b111fca8c98a6c40c94ab91bb68cc5b52afce1ed1f5e510c3d86e7347c"
     },
     {
-      "name": "scroll-area",
-      "path": "src/components/ui/scroll-area.tsx",
-      "sha256": "8bd9d986b2844c9a87de825c6de4787b6739b36c3dc9a05ccf3eb107160e4043"
-    },
-    {
       "name": "select",
       "path": "src/components/ui/select.tsx",
       "sha256": "b6ac7efbaa1c483eda2c753fd65803141cee7de1ac32caa15bc0f396771f6a25"
@@ -106,11 +101,6 @@
       "name": "textarea",
       "path": "src/components/ui/textarea.tsx",
       "sha256": "253cdeb487c73beaaccdf47fc163e36e7d5b7ae6ddf09a4f64998a109a112979"
-    },
-    {
-      "name": "tooltip",
-      "path": "src/components/ui/tooltip.tsx",
-      "sha256": "bdabbb2ea5a5d2d2c34573d7698fae93257bc86e15ef0a101968b3149f8c67f1"
     }
   ]
 }

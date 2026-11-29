@@ -51,7 +51,6 @@ export {
     fetchProjectConversationListValidated,
     fetchProjectRegistryValidated,
     fetchTriggerListValidated,
-    fetchTriggerValidated,
     fetchProjectMetadataValidated,
     fetchWorkspaceSettingsValidated,
     fetchWorkspaceFlowListValidated,
@@ -85,6 +84,5 @@ export {
     parseWorkspaceFlowListResponse,
     parseWorkspaceFlowResponse,
     parseWorkspaceSettingsResponse,
-    launchWorkspaceRunValidated,
 } from "./api/workspaceApi"
 export { ApiHttpError, ApiSchemaError } from "./api/apiErrors"

@@ -1,7 +1,7 @@
 import type { ConversationSummaryResponse } from '@/lib/api/conversationsApi'
 import type { AttentionItem } from '@/lib/api/attentionApi'
 import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
-import type { Mission } from '@/features/missions/MissionsPanel'
+import type { Mission } from '@/features/missions/model/missionApi'
 import { missionTime } from '@/features/missions/model/missionModel'
 import { runKind, runTitle } from '@/features/runs/model/runOverviewModel'
 import type { RunRecord } from '@/features/runs/model/shared'

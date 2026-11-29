@@ -215,7 +215,7 @@ export function HomeSessionController() {
         removeHomeProjectSession,
     ])
 
-    const isHomeVisible = viewMode === 'home' || viewMode === 'projects'
+    const isHomeVisible = viewMode === 'home'
 
     return (
         <>

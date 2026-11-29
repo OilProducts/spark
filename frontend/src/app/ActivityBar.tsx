@@ -428,7 +428,7 @@ export function ActivityBar() {
     }
 
     const renderItem = ({ mode, label, icon: Icon, testId }: ActivityItem) => {
-        const isActive = viewMode === mode || (mode === 'home' && viewMode === 'projects')
+        const isActive = viewMode === mode
         const dot = dots[mode] ?? null
         return (
             <button

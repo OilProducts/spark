@@ -41,7 +41,6 @@ describe('runsRouting helpers', () => {
     it('names views by their labels and round-trips the open flow and trigger', () => {
         expect(placeHash({ view: 'editor', projectPath: null, flow: null })).toBe('#/flows')
         expect(placeHash({ view: 'home', projectPagePath: null })).toBe('#/chats')
-        expect(placeHash({ view: 'projects' })).toBe('#/chats')
         expect(parsePlaceHash('#/flows')).toEqual({ view: 'editor' })
         expect(parsePlaceHash('#/chats')).toEqual({ view: 'home' })
         // Older links still open their view.

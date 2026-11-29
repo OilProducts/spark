@@ -65,7 +65,6 @@ describe('Editor launch preparation', () => {
       editorExpandChildFlowsByFlow: {},
       activeFlow: 'flow-a',
       executionFlow: null,
-      suppressPreview: true,
     }))
     vi.mocked(loadEditorFlowPayload).mockImplementation(async (flowName: string) => ({ name: flowName, files: [], flow: { id: flowName } }))
     vi.mocked(loadEditorPreview).mockResolvedValue({

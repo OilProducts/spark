@@ -1,24 +1,18 @@
 import type { LlmProfileMetadata } from '@/lib/llmSuggestions'
 import { attractorUrl } from './attractorApi'
+import { ApiSchemaError, asUnknownRecord, expectObjectRecord, fetchJsonWithValidation } from './shared'
 
-export async function fetchLlmProfiles(): Promise<LlmProfileMetadata[]> {
-    let response: Response
-    try {
-        response = await fetch(attractorUrl('/api/llm-profiles'))
-    } catch {
-        return []
-    }
-    if (!response.ok) {
-        return []
-    }
-    const payload = await response.json()
-    if (!payload || typeof payload !== 'object' || !Array.isArray(payload.profiles)) {
-        return []
-    }
-    const profiles = payload.profiles as unknown[]
+export function fetchLlmProfiles(): Promise<LlmProfileMetadata[]> {
+    return fetchJsonWithValidation(attractorUrl('/api/llm-profiles'), undefined, '/attractor/api/llm-profiles', parseLlmProfilesResponse)
+}
+
+function parseLlmProfilesResponse(payload: unknown, endpoint: string): LlmProfileMetadata[] {
+    const profiles = expectObjectRecord(payload, endpoint).profiles
+    if (!Array.isArray(profiles)) throw new ApiSchemaError(endpoint, 'Expected "profiles" to be an array.')
     return profiles
-        .filter((entry: unknown): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object')
-        .map((entry: Record<string, unknown>): LlmProfileMetadata => ({
+        .map(asUnknownRecord)
+        .filter((entry): entry is Record<string, unknown> => entry !== null)
+        .map((entry): LlmProfileMetadata => ({
             id: typeof entry.id === 'string' ? entry.id : '',
             label: typeof entry.label === 'string' ? entry.label : null,
             provider: typeof entry.provider === 'string' ? entry.provider : '',
@@ -27,5 +21,5 @@ export async function fetchLlmProfiles(): Promise<LlmProfileMetadata[]> {
             default_model: typeof entry.default_model === 'string' ? entry.default_model : null,
             configured: entry.configured === true,
         }))
-        .filter((profile: LlmProfileMetadata) => profile.id && profile.provider && profile.models.length > 0)
+        .filter((profile) => profile.id && profile.provider && profile.models.length > 0)
 }

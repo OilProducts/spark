@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import type { Mission } from '@/features/missions/MissionsPanel'
+import type { Mission } from '@/features/missions/model/missionApi'
 import type { RunRecord } from '@/features/runs/model/shared'
 import type { AttentionItem } from '@/lib/api/attentionApi'
 import {

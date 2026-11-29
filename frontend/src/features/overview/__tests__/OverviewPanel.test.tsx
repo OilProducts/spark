@@ -2,7 +2,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-li
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import type { AttentionItem } from '@/lib/api/attentionApi'
-import type { Mission } from '@/features/missions/MissionsPanel'
+import type { Mission } from '@/features/missions/model/missionApi'
 import type { RunRecord } from '@/features/runs/model/shared'
 import { useStore } from '@/store'
 import { OverviewPanel } from '../OverviewPanel'

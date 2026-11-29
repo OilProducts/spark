@@ -1,6 +1,11 @@
 import { effortNames, sessionControls } from '@/lib/llmSuggestions'
 import { modelSettingsForApi, parseModelSettingsView } from '@/lib/api/settingsApi'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fetchLlmProfiles } from '@/lib/api/llmProfilesApi'
+import { ApiSchemaError } from '@/lib/api/shared'
+import { UNREACHABLE_MESSAGE } from '@/lib/fetchSpark'
+import { resetLlmProfilesCache, useLlmProfiles } from '@/lib/useLlmProfiles'
+import { act, renderHook, waitFor } from '@testing-library/react'
 
 describe('llm suggestions', () => {
   it('offers select options beyond model and thought level as session controls, by exact ID', () => {
@@ -31,5 +36,54 @@ describe('llm suggestions', () => {
     expect(view(base)).not.toHaveProperty('session_config')
     expect(() => view({ ...base, session_config: { mode: 3 } })).toThrow()
     expect(modelSettingsForApi({ provider: null, llm_profile: null, model: null, reasoning_effort: null, session_config: {} })).toBeNull()
+  })
+})
+
+describe('fetchLlmProfiles', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  const respond = (response: Response) => vi.stubGlobal('fetch', vi.fn(async () => response))
+
+  it('reads usable profiles from the attractor catalog', async () => {
+    respond(new Response(JSON.stringify({ profiles: [
+      { id: 'team', provider: 'openai', models: ['gpt-5.4'], configured: true },
+      { id: 'empty', provider: 'openai', models: [] },
+      'junk',
+    ] }), { status: 200 }))
+    await expect(fetchLlmProfiles()).resolves.toEqual([
+      { id: 'team', label: null, provider: 'openai', reasoning_efforts: [], models: ['gpt-5.4'], default_model: null, configured: true },
+    ])
+    expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/attractor/api/llm-profiles')
+  })
+
+  it('reports HTTP, body and reachability failures instead of an empty catalog', async () => {
+    respond(new Response(JSON.stringify({ detail: 'profiles unreadable' }), { status: 500 }))
+    await expect(fetchLlmProfiles()).rejects.toMatchObject({ name: 'ApiHttpError', status: 500, message: 'Profiles unreadable' })
+    respond(new Response('not json', { status: 200 }))
+    await expect(fetchLlmProfiles()).rejects.toBeInstanceOf(ApiSchemaError)
+    respond(new Response(JSON.stringify({ profiles: null }), { status: 200 }))
+    await expect(fetchLlmProfiles()).rejects.toBeInstanceOf(ApiSchemaError)
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch') }))
+    await expect(fetchLlmProfiles()).rejects.toThrow(UNREACHABLE_MESSAGE)
+  })
+})
+
+describe('useLlmProfiles', () => {
+  afterEach(() => {
+    resetLlmProfilesCache()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('reports a failed refresh and withdraws the catalog it can no longer vouch for', async () => {
+    const team = { id: 'team', provider: 'openai', models: ['gpt-5.4'], configured: true }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ profiles: [team] }), { status: 200 })))
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { result } = renderHook(() => useLlmProfiles())
+    await waitFor(() => expect(result.current.map((profile) => profile.id)).toEqual(['team']))
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ detail: 'bad profile config' }), { status: 400 })))
+    act(() => { window.dispatchEvent(new Event('spark:settings-live-event')) })
+    await waitFor(() => expect(result.current).toEqual([]))
+    expect(error).toHaveBeenCalledWith(expect.objectContaining({ name: 'ApiHttpError', status: 400 }))
   })
 })

@@ -1,12 +1,11 @@
 import type { StatusTone } from '@/components/app/status'
 import { flowTitle, formatRunDate, runFlowTitle, runStatusKind, type RunStatusKind } from '@/features/runs/model/runOverviewModel'
-import { formatDuration, STATUS_LABELS, type RunRecord } from '@/features/runs/model/shared'
-import type { Mission, RosterEntry } from '../MissionsPanel'
+import { formatDuration, runHasEnded, STATUS_LABELS, type RunRecord } from '@/features/runs/model/shared'
+import type { Mission, RosterEntry } from './missionApi'
 
 // What the Missions tab says about a mission: its one short line, the events
 // its conversation's user turns carry, and its runs joined with their facts.
 
-const TERMINAL = ['completed', 'failed', 'canceled', 'validation_error']
 const closedWords = { done: 'Done', failed: 'Failed', canceled: 'Canceled' } as const
 
 /** Mission timestamps are UTC `YYYY-MM-DD H:MM:SS.fraction +00:00:00` (hour unpadded); other values pass through. Keeps milliseconds. */
@@ -38,7 +37,7 @@ export function shortLine(mission: Mission, now = Date.now()): string {
         case 'closed': return `${closedWords[mission.closed?.status ?? 'done']} · ${formatMissionDate(mission.closed?.at, now)}`
         case 'running': {
             if (mission.waiting) return `Waiting: ${mission.wait_reason}`
-            const run = mission.runs?.find(entry => !TERMINAL.includes(entry.status))
+            const run = mission.runs?.find(entry => !runHasEnded(entry.status))
             return run ? `${run.summary || flowTitle(run.flow_name)} · ${formatDuration(missionTime(run.launched_at), null, 'running', now)}` : 'Agent is working'
         }
     }

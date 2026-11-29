@@ -27,15 +27,13 @@ it('starts a switched-to environment from fresh state, its preferences included,
         viewMode: 'runs',
         activeProjectPath: '/local/project',
         projectPagePath: '/local/project',
-        recentProjectPaths: ['/local/project'],
         activeFlow: 'local.yaml',
         settingsCategory: 'execution',
         missionBoardLoaded: true,
-        graphAttrs: { title: 'Local' },
+        flowMetadata: { title: 'Local' },
         hasValidationErrors: true,
         editorMode: 'files',
         flowMetadataUserEditVersion: 2,
-        graphAttrsUserEditVersion: 2,
         saveStateVersion: 3,
         clientPreferencesLoaded: true,
         chatProjectOrder: ['/local/project'],
@@ -56,7 +54,7 @@ it('starts a switched-to environment from fresh state, its preferences included,
     const state = useStore.getState()
     const fresh = freshEnvironmentState()
     expect(Object.fromEntries(Object.keys(fresh).map((key) => [key, state[key as keyof typeof state]]))).toEqual(fresh)
-    expect(state).toMatchObject({ editorMode: 'structured', flowMetadataUserEditVersion: 0, graphAttrsUserEditVersion: 0, saveStateVersion: 0 })
+    expect(state).toMatchObject({ editorMode: 'structured', flowMetadataUserEditVersion: 0, saveStateVersion: 0 })
     expect(state).toMatchObject({ editorSidebarWidth: 336, preferredEditorMode: 'structured', preferredShowThinking: true, model: '' })
     expect(cachedAppearance()).toBe('dark')
 

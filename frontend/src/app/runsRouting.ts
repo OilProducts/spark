@@ -15,7 +15,7 @@ export function buildRunsHash(runId: string, nodeId?: string | null): string {
 }
 
 /** The URL names a view by its label, where that differs from the view's name in the app. */
-const VIEW_LABELS: Partial<Record<ViewMode, string>> = { editor: 'flows', home: 'chats', projects: 'chats' }
+const VIEW_LABELS: Partial<Record<ViewMode, string>> = { editor: 'flows', home: 'chats' }
 const VIEWS: ViewMode[] = ['overview', 'home', 'missions', 'runs', 'triggers', 'editor', 'roles', 'settings']
 const viewName = (view: ViewMode) => VIEW_LABELS[view] ?? view
 
@@ -48,7 +48,7 @@ export const roleKey = (role: { projectPath: string; name: string } | null) => (
 
 export function placeOf(state: AppState): Place {
     const envId = getActiveEnvironmentId()
-    const view = state.viewMode === 'projects' ? 'home' : state.viewMode
+    const view = state.viewMode
     if (view === 'home') return { envId, view, projectPagePath: state.projectPagePath }
     if (view === 'editor') return { envId, view, projectPath: state.activeProjectPath, flow: state.activeFlow }
     if (view === 'triggers') return { envId, view, triggerId: state.triggersSession.selectedTriggerId }

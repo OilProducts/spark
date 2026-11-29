@@ -61,7 +61,6 @@ const resetSidebarState = (activeFlow: string | null = null) => {
         selectedEdgeId: null,
         diagnostics: [],
         edgeDiagnostics: {},
-        graphAttrs: {},
         nodeDiagnostics: {},
         editorNodeInspectorSessionsByNodeId: {},
         uiDefaults: {

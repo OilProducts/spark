@@ -347,7 +347,6 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
     const replaceFlowMetadata = useStore((state) => state.replaceFlowMetadata);
     const setDiagnostics = useStore((state) => state.setDiagnostics);
     const clearDiagnostics = useStore((state) => state.clearDiagnostics);
-    const suppressPreview = useStore((state) => state.suppressPreview);
     const expandChildFlows = useStore((state) => (
         state.activeFlow ? (state.editorExpandChildFlowsByFlow[state.activeFlow] ?? state.preferredExpandChildFlows) : false
     ));
@@ -385,6 +384,8 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
     const edgeSideIntentRef = useRef<Record<string, { sourceSide?: RouteSide; targetSide?: RouteSide }>>({});
     const routeRevisionRef = useRef(0);
     const expandChildFlowsRef = useRef(expandChildFlows);
+    // How child flows were expanded in the preview the canvas shows; null once the editor is left, as it may be stale.
+    const hydratedExpandChildFlowsRef = useRef<boolean | null>(null);
     const canonicalFlowRef = useRef<NonNullable<ReturnType<typeof buildHydratedFlowGraph>>['flow']>(null);
     const canvasGraphRef = useRef({
         nodes: [] as Node[],
@@ -1003,6 +1004,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                     fileCount: data.files.length,
                 });
 
+                const previewedExpandChildFlows = expandChildFlowsRef.current;
                 const { preview, elapsedMs } = await requestPreview(
                     data.flow,
                     {
@@ -1011,7 +1013,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                     },
                     loadAbort.signal,
                     {
-                        expandChildren: expandChildFlowsRef.current,
+                        expandChildren: previewedExpandChildFlows,
                     },
                 );
                 if (!isCurrentLoad()) {
@@ -1031,11 +1033,12 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                 });
                 setFlowFiles(data.files);
 
+                // The canvas is built as previewed; a selection changed meanwhile re-previews once hydrated.
                 const hydrated = await hydrateFromPreview(preview, {
                     loadId,
                     source: 'flow-load',
                 }, {
-                    expandChildren: expandChildFlowsRef.current,
+                    expandChildren: previewedExpandChildFlows,
                 });
                 if (!isCurrentLoad() || !hydrated) {
                     return;
@@ -1049,7 +1052,8 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                 setNodes(withStoreSelection(hydrated.nodes, 'node'));
                 setEdges(withStoreSelection(hydrated.edges, 'edge'));
                 frameNewGraph(hydrated.nodes);
-                if (!expandChildFlowsRef.current) {
+                hydratedExpandChildFlowsRef.current = previewedExpandChildFlows;
+                if (!previewedExpandChildFlows) {
                     persistLayoutState(hydrated.layout, false);
                 }
                 primeFlowSaveBaseline(flowName, {
@@ -1123,7 +1127,6 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
         if (
             !flowName
             || !isHydrated
-            || suppressPreview
             || isDragging
             || editorMode !== 'structured'
         ) return;
@@ -1179,7 +1182,6 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
         flowMetadata,
         requestPreview,
         setDiagnostics,
-        suppressPreview,
         isDragging,
         isHydrated,
         editorMode,
@@ -1717,12 +1719,15 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
     ]);
 
     useEffect(() => {
+        // Child flows may change while the editor is away, so a return re-previews the canvas.
+        if (!isActive) hydratedExpandChildFlowsRef.current = null
         if (
             !isActive
             || !flowName
             || !isHydrated
             || editorMode !== 'structured'
-            || (suppressPreview && !expandChildFlows)
+            // The canvas was just previewed this way, by the flow's load or this effect.
+            || hydratedExpandChildFlowsRef.current === expandChildFlows
         ) {
             return
         }
@@ -1775,7 +1780,8 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                 setNodes(withStoreSelection(hydrated.nodes, 'node'))
                 setEdges(withStoreSelection(hydrated.edges, 'edge'))
                 frameNewGraph(hydrated.nodes)
-                if (!expandChildFlowsRef.current) {
+                hydratedExpandChildFlowsRef.current = expandChildFlows
+                if (!expandChildFlows) {
                     persistLayoutState(hydrated.layout, false)
                 }
             })
@@ -1799,7 +1805,6 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
         persistLayoutState,
         replaceFlowMetadata,
         requestPreview,
-        suppressPreview,
         setEdges,
         setNodes,
     ]);

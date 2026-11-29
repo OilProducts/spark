@@ -4,10 +4,11 @@ import type {
     RunExecutionPrompt,
     RunTranscriptSegment,
 } from '@/lib/api/attractorApi'
-import { formatElapsed, type TimelineEventEntry } from './shared'
+import { formatElapsed, runHasEnded, type TimelineEventEntry } from './shared'
 import { segmentTimelineEntry } from '@/features/projects/model/conversationTimeline'
 import type { ConversationTimelineEntry } from '@/features/projects/model/types'
 import { timestampMs } from './transcriptModel'
+import { asUnknownRecord } from '@/lib/utils'
 
 // A visit is one execution of one node: run id, node id, stage_index and
 // attempt. Visits are derived from the journal (timing, routing, child runs,
@@ -98,7 +99,6 @@ export interface VisitModelInput {
     waitingNodeIds: string[]
 }
 
-const TERMINAL_RUN_STATUSES = new Set(['completed', 'failed', 'canceled', 'cancelled', 'aborted'])
 const CANCELED_RUN_STATUSES = new Set(['canceled', 'cancelled', 'aborted'])
 
 export const visitKey = (runId: string, nodeId: string, stageIndex: number, attempt: number): string => (
@@ -401,7 +401,7 @@ export function buildRunVisits({
     }
     const rootDrafts = [...drafts.values()].sort(byStageAndAttempt)
 
-    const runEnded = runStatus !== null && TERMINAL_RUN_STATUSES.has(runStatus)
+    const runEnded = runStatus !== null && runHasEnded(runStatus)
     // A node stopped by cancel has no stage end of its own; it ends with the run.
     const runEndedAt = [...events].reverse()
         .find((event) => event.type === 'PipelineFailed' || event.type === 'PipelineCompleted')?.receivedAt ?? null
@@ -610,10 +610,6 @@ export interface ParallelBranchResult {
     terminal: { exitId: string | null; name: string | null; outcome: string | null; node: string | null } | null
 }
 
-const asRecord = (value: unknown): Record<string, unknown> | null => (
-    value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
-)
-
 /** The branch results a fan-out visit wrote, in declared order; empty for any other visit. */
 /** A fork's error naming the branch that ended it: "branch checks (index 0) failed at tsc: <reason>". */
 export function parseBranchFailure(text: string | null | undefined): { branch: string; index: number; node: string; reason: string } | null {
@@ -622,25 +618,25 @@ export function parseBranchFailure(text: string | null | undefined): { branch: s
 }
 
 export function parallelBranchResults(visit: Pick<RunVisit, 'status'>): ParallelBranchResult[] {
-    const results = asRecord(visit.status?.context_updates)?.['parallel.results']
+    const results = asUnknownRecord(visit.status?.context_updates)?.['parallel.results']
     if (!Array.isArray(results)) {
         return []
     }
     return results.flatMap((entry, position) => {
-        const record = asRecord(entry)
+        const record = asUnknownRecord(entry)
         if (!record) {
             return []
         }
-        const error = asRecord(record.error)
-        const terminal = asRecord(record.terminal)
-        const result = asRecord(terminal?.result)
+        const error = asUnknownRecord(record.error)
+        const terminal = asUnknownRecord(record.terminal)
+        const result = asUnknownRecord(terminal?.result)
         const decisions = Array.isArray(record.decisions) ? record.decisions : []
         return [{
             id: asString(record.id) ?? `branch ${position + 1}`,
             index: typeof record.index === 'number' ? record.index : position,
             status: asString(record.status) ?? 'unknown',
             decisions: decisions.flatMap((item) => {
-                const decision = asRecord(item)
+                const decision = asUnknownRecord(item)
                 const node = asString(decision?.node)
                 const chosen = asString(decision?.decision)
                 return node && chosen ? [{ node, decision: chosen, target: asString(decision?.target) }] : []
@@ -697,14 +693,14 @@ export function visitFlowNodesFromSnapshot(flow: Record<string, unknown> | null 
         const config = (node?.config ?? {}) as Record<string, unknown>
         const contracts = (node?.contracts ?? {}) as Record<string, unknown>
         const reads = Array.isArray(contracts.reads_context) ? contracts.reads_context : []
-        const routes = asRecord(node?.routes) ?? {}
+        const routes = asUnknownRecord(node?.routes) ?? {}
         return [nodeId, {
             label: asString(node?.label) ?? humanizeNodeId(nodeId),
             kind: asString(node?.kind) ?? asString(config.kind) ?? 'agent_task',
             readsContext: reads.filter((key): key is string => typeof key === 'string'),
             command: asString(config.command),
             routeLabels: Object.fromEntries(Object.entries(routes).flatMap(([decision, route]) => {
-                const label = asString(asRecord(route)?.label)
+                const label = asString(asUnknownRecord(route)?.label)
                 return label ? [[decision, label]] : []
             })),
         }]

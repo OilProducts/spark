@@ -13,8 +13,8 @@ import type {
     PendingQuestionSnapshot,
     RunContextRow,
 } from './shared'
+import { asUnknownRecord } from '@/lib/utils'
 
-const EXPECTED_CORE_ARTIFACT_PATHS = ['manifest.json', 'checkpoint.json']
 
 const asStringOption = (value: unknown): PendingQuestionOption | null => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -27,7 +27,7 @@ const asStringOption = (value: unknown): PendingQuestionOption | null => {
         return null
     }
     const rawKey = typeof candidate.key === 'string' ? candidate.key.trim() : ''
-    const metadata = asRecord(candidate.metadata)
+    const metadata = asUnknownRecord(candidate.metadata)
     const rawMetadataDescription = metadata && typeof metadata.description === 'string'
         ? metadata.description.trim()
         : ''
@@ -95,7 +95,7 @@ const pendingGateSemanticFallbackOptions = (
 }
 
 const asPendingQuestionSnapshot = (value: unknown): PendingQuestionSnapshot | null => {
-    const payload = asRecord(value)
+    const payload = asUnknownRecord(value)
     if (!payload) {
         return null
     }
@@ -139,13 +139,6 @@ const logUnexpectedRunError = (error: unknown) => {
         return
     }
     console.error(error)
-}
-
-const asRecord = (value: unknown): Record<string, unknown> | null => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        return null
-    }
-    return value as Record<string, unknown>
 }
 
 const checkpointErrorFromResponse = (status: number, detail: string | null): CheckpointErrorState => {
@@ -267,14 +260,14 @@ const buildContextExportPayload = (runId: string, contextEntries: ContextExportE
 export const nodeOutcomesFromCheckpoint = (
     checkpointData: CheckpointResponse | null,
 ): Record<string, string> => {
-    const context = asRecord(asRecord(checkpointData?.checkpoint)?.context)
-    const outcomes = asRecord(context?.['_attractor.node_outcomes'])
+    const context = asUnknownRecord(asUnknownRecord(checkpointData?.checkpoint)?.context)
+    const outcomes = asUnknownRecord(context?.['_attractor.node_outcomes'])
     if (!outcomes) {
         return {}
     }
     const result: Record<string, string> = {}
     for (const [nodeId, outcome] of Object.entries(outcomes)) {
-        const status = asRecord(outcome)?.status
+        const status = asUnknownRecord(outcome)?.status
         if (typeof status === 'string') {
             result[nodeId] = status
         }
@@ -282,60 +275,15 @@ export const nodeOutcomesFromCheckpoint = (
     return result
 }
 
-export const nodeRetryCountFromCheckpoint = (
-    checkpointData: CheckpointResponse | null,
-    nodeId: string | null,
-): number | null => {
-    if (!nodeId) {
-        return null
-    }
-    const retryCounts = asRecord(asRecord(checkpointData?.checkpoint)?.retry_counts)
-    const value = retryCounts?.[nodeId]
-    return typeof value === 'number' && Number.isFinite(value) ? value : 0
-}
-
 const buildCheckpointSummary = (checkpointData: CheckpointResponse | null) => {
-    const checkpointSnapshot = asRecord(checkpointData?.checkpoint)
+    const checkpointSnapshot = asUnknownRecord(checkpointData?.checkpoint)
     const currentNode = checkpointSnapshot?.current_node
     const checkpointCurrentNode = typeof currentNode === 'string' && currentNode.trim().length > 0 ? currentNode : '—'
-
-    const completedNodes = checkpointSnapshot?.completed_nodes
-    const checkpointCompletedNodes = Array.isArray(completedNodes)
-        ? (() => {
-            const normalized = completedNodes
-                .map((value) => (typeof value === 'string' ? value.trim() : ''))
-                .filter((value) => value.length > 0)
-            return normalized.length > 0 ? normalized.join(', ') : '—'
-        })()
-        : '—'
-
-    const retryCounts = asRecord(checkpointSnapshot?.retry_counts)
-    const checkpointRetryCounters = retryCounts
-        ? (() => {
-            const pairs = Object.entries(retryCounts)
-                .filter(([key]) => key.trim().length > 0)
-                .map(([key, value]) => {
-                    if (typeof value === 'number' && Number.isFinite(value)) {
-                        return `${key}: ${value}`
-                    }
-                    if (typeof value === 'string' || typeof value === 'boolean') {
-                        return `${key}: ${String(value)}`
-                    }
-                    return `${key}: ${JSON.stringify(value)}`
-                })
-            return pairs.length > 0 ? pairs.join(', ') : '—'
-        })()
-        : '—'
-
-    return {
-        checkpointCompletedNodes,
-        checkpointCurrentNode,
-        checkpointRetryCounters,
-    }
+    return { checkpointCurrentNode }
 }
 
 const buildContextRows = (contextData: ContextResponse | null): RunContextRow[] => {
-    const contextSnapshot = asRecord(contextData?.context)
+    const contextSnapshot = asUnknownRecord(contextData?.context)
     if (!contextSnapshot) {
         return []
     }
@@ -363,21 +311,13 @@ const buildArtifactDerivedState = (
     selectedArtifactPath: string | null,
 ) => {
     const artifactEntries = artifactData?.artifacts || []
-    const missingCoreArtifacts = artifactEntries.length === 0
-        ? []
-        : (() => {
-            const available = new Set(artifactEntries.map((entry) => entry.path))
-            return EXPECTED_CORE_ARTIFACT_PATHS.filter((path) => !available.has(path))
-        })()
     const selectedArtifactEntry = selectedArtifactPath
         ? artifactEntries.find((entry) => entry.path === selectedArtifactPath) || null
         : null
 
     return {
         artifactEntries,
-        missingCoreArtifacts,
         selectedArtifactEntry,
-        showPartialRunArtifactNote: artifactEntries.length === 0 || missingCoreArtifacts.length > 0,
     }
 }
 
@@ -405,7 +345,6 @@ const buildDegradedDetailPanels = ({
 }
 
 export {
-    EXPECTED_CORE_ARTIFACT_PATHS,
     artifactErrorFromResponse,
     artifactPreviewErrorFromResponse,
     asPendingQuestionSnapshot,

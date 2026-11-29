@@ -124,7 +124,7 @@ export function ProjectsSidebar({
     const activeSummary = activeProjectPath && activeConversationId
         ? conversationSummariesByProjectPath[activeProjectPath]?.find((chat) => chat.conversation_id === activeConversationId)
         : undefined
-    const chatOnScreen = pageVisible && (viewMode === "home" || viewMode === "projects") && !projectPagePath
+    const chatOnScreen = pageVisible && viewMode === "home" && !projectPagePath
     useEffect(() => {
         if (chatOnScreen && activeSummary) markChatRead(activeSummary.conversation_id, activeSummary.revision)
     }, [chatOnScreen, activeSummary])

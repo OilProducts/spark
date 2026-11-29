@@ -7,11 +7,10 @@ import type {
     TriggersSessionSlice,
 } from './viewSessionTypes'
 
-export type ViewMode = 'overview' | 'home' | 'projects' | 'editor' | 'triggers' | 'settings' | 'runs' | 'missions' | 'roles'
+export type ViewMode = 'overview' | 'home' | 'editor' | 'triggers' | 'settings' | 'runs' | 'missions' | 'roles'
 export type EditorMode = 'structured' | 'files'
 export type NodeStatus = 'idle' | 'running' | 'success' | 'failed' | 'waiting' | 'interrupted'
 export type DiagnosticSeverity = 'error' | 'warning' | 'info'
-export type RunOutcome = 'success' | 'failure'
 export type RuntimeStatus =
     | 'idle'
     | 'running'
@@ -41,12 +40,6 @@ export interface HumanGateState {
     flowName?: string
 }
 
-export interface LogEntry {
-    time: string
-    msg: string
-    type: 'info' | 'success' | 'error'
-}
-
 export interface FlowDefinitionMetadata {
     [key: string]: unknown
     schema_version?: string
@@ -70,9 +63,7 @@ export interface FlowDefinitionMetadata {
     session_config?: string
 }
 
-export type GraphAttrs = FlowDefinitionMetadata
 export type FlowMetadataErrors = Partial<Record<keyof FlowDefinitionMetadata, string>>
-export type GraphAttrErrors = FlowMetadataErrors
 
 export interface RegisteredProject {
     createdAt?: string
@@ -187,21 +178,19 @@ export interface WorkspaceSlice {
     settingsCategory: string
     setSettingsCategory: (category: string) => void
     /** Every project's missions. */
-    missionBoard: import('@/features/missions/MissionsPanel').Mission[]
+    missionBoard: import('@/features/missions/model/missionApi').Mission[]
     /** Whether a full mission board fetch has succeeded; live upserts alone don't count. */
     missionBoardLoaded: boolean
     setMissionBoard: (
-        update: (missions: import('@/features/missions/MissionsPanel').Mission[]) => import('@/features/missions/MissionsPanel').Mission[],
+        update: (missions: import('@/features/missions/model/missionApi').Mission[]) => import('@/features/missions/model/missionApi').Mission[],
     ) => void
     projectRegistry: Record<string, RegisteredProject>
     hydrateProjectRegistry: (projects: HydratedProjectRecord[]) => void
     upsertProjectRegistryEntry: (project: HydratedProjectRecord) => void
     removeProject: (directoryPath: string, nextActiveProjectPath?: string | null) => void
-    recentProjectPaths: string[]
     projectSessionsByPath: Record<string, ProjectSessionState>
     projectRegistrationError: string | null
     registerProject: (directoryPath: string) => ProjectRegistrationResult
-    updateProjectPath: (currentDirectoryPath: string, nextDirectoryPath: string) => ProjectRegistrationResult
     toggleProjectFavorite: (projectPath: string) => void
     setProjectRegistrationError: (error: string | null) => void
     clearProjectRegistrationError: () => void
@@ -252,20 +241,12 @@ export interface EditorSlice {
     setFlowMetadata: (metadata: FlowDefinitionMetadata) => void
     replaceFlowMetadata: (metadata: FlowDefinitionMetadata) => void
     updateFlowMetadata: (key: keyof FlowDefinitionMetadata, value: string) => void
-    graphAttrs: FlowDefinitionMetadata
-    graphAttrErrors: FlowMetadataErrors
-    graphAttrsUserEditVersion: number
-    setGraphAttrs: (attrs: FlowDefinitionMetadata) => void
-    replaceGraphAttrs: (attrs: FlowDefinitionMetadata) => void
-    updateGraphAttr: (key: keyof FlowDefinitionMetadata, value: string) => void
     diagnostics: DiagnosticEntry[]
     setDiagnostics: (diagnostics: DiagnosticEntry[]) => void
     clearDiagnostics: () => void
     nodeDiagnostics: Record<string, DiagnosticEntry[]>
     edgeDiagnostics: Record<string, DiagnosticEntry[]>
     hasValidationErrors: boolean
-    suppressPreview: boolean
-    setSuppressPreview: (value: boolean) => void
     uiDefaults: UiDefaults
     setUiDefaults: (values: Partial<UiDefaults>) => void
     saveState: SaveState
@@ -284,8 +265,6 @@ export interface EditorSlice {
     setEditorShowAdvancedFlowMetadata: (flowName: string, showAdvanced: boolean) => void
     editorExpandChildFlowsByFlow: Record<string, boolean>
     setEditorExpandChildFlows: (flowName: string, expandChildren: boolean) => void
-    editorShowAdvancedGraphAttrsByFlow: Record<string, boolean>
-    setEditorShowAdvancedGraphAttrs: (flowName: string, showAdvanced: boolean) => void
     editorLaunchInputDraftsByFlow: Record<string, LaunchInputDefinition[]>
     editorLaunchInputDraftErrorByFlow: Record<string, string | null>
     setEditorLaunchInputDraftState: (

@@ -727,7 +727,7 @@ describe('flowCanvasShared', () => {
         })
 
         expect(hydrated).not.toBeNull()
-        expect(hydrated?.graphAttrs.ui_default_llm_model).toBeUndefined()
+        expect(hydrated?.flowMetadata.ui_default_llm_model).toBeUndefined()
         expect(hydrated?.nodes[1]?.data).not.toHaveProperty('error_policy')
         expect(hydrated?.nodes[1]?.data).not.toHaveProperty('goal_gate')
         expect(hydrated?.nodes[1]?.data).not.toHaveProperty('auto_status')
@@ -742,7 +742,7 @@ describe('flowCanvasShared', () => {
                 reasoning_effort: 'high',
             },
         }))
-        const saved = JSON.stringify(buildFlow('implement-spec.yaml', updatedNodes, hydrated?.edges ?? [], hydrated?.graphAttrs ?? {}))
+        const saved = JSON.stringify(buildFlow('implement-spec.yaml', updatedNodes, hydrated?.edges ?? [], hydrated?.flowMetadata ?? {}))
 
         expect(saved).toContain('"llm_model":"gpt-5.4"')
         expect(saved).toContain('"llm_provider":"openai"')
