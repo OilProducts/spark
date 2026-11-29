@@ -398,7 +398,9 @@ export function ProjectConversationSurface({
                                     ) : null}
                                     {/* Compact model + effort controls; tooltips and aria-labels name the inheritance source. */}
                                     <ModelChooser inherited={inheritedModelSettings} value={modelSettings} onChange={onModelSettingsChange}
-                                        projectPath={activeProjectPath} inheritLabel="Provider default"
+                                        projectPath={activeProjectPath}
+                                        // A chosen harness without a model runs its own default; with no harness there is none.
+                                        inheritLabel={modelSettings.provider || modelSettings.llm_profile || inheritedModelSettings?.provider || inheritedModelSettings?.llm_profile ? 'Provider default' : 'No default model'}
                                         defaultPrefix={modelSettingsSource ? MODEL_SOURCES[modelSettingsSource].prefix : undefined}
                                         title={modelTriggerTitle}
                                         open={isModelPickerOpen} onOpenChange={setModelPickerOpen}
