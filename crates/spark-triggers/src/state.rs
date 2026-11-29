@@ -1,9 +1,7 @@
 use std::ops::RangeInclusive;
 
 use jiff::tz::TimeZone;
-use jiff::{civil, Span, Timestamp};
-use time::format_description::well_known::Rfc3339;
-use time::{Duration, OffsetDateTime, UtcOffset};
+use jiff::{civil, RoundMode, SignedDuration, Span, Timestamp, TimestampRound, Unit};
 
 use crate::models::{
     TriggerDefinition, TriggerState, TriggerStateHistoryEntry, SOURCE_POLL, SOURCE_SCHEDULE,
@@ -72,13 +70,13 @@ pub fn push_history(state: &mut TriggerState, entry: TriggerStateHistoryEntry) {
 }
 
 pub fn compute_next_run_at(definition: &TriggerDefinition, state: &TriggerState) -> Option<String> {
-    compute_next_run_at_at(definition, state, OffsetDateTime::now_utc())
+    compute_next_run_at_at(definition, state, Timestamp::now())
 }
 
 pub fn compute_next_run_at_at(
     definition: &TriggerDefinition,
     state: &TriggerState,
-    now: OffsetDateTime,
+    now: Timestamp,
 ) -> Option<String> {
     match definition.source_type.as_str() {
         SOURCE_SCHEDULE => compute_schedule_next_run_at(definition, state, now),
@@ -87,7 +85,9 @@ pub fn compute_next_run_at_at(
                 .source
                 .get("interval_seconds")
                 .and_then(|value| value.as_i64())?;
-            Some(datetime_to_iso(now + Duration::seconds(interval)))
+            now.checked_add(SignedDuration::from_secs(interval))
+                .ok()
+                .map(datetime_to_iso)
         }),
         _ => None,
     }
@@ -96,8 +96,8 @@ pub fn compute_next_run_at_at(
 pub fn schedule_due_at(
     definition: &TriggerDefinition,
     state: &TriggerState,
-    now: OffsetDateTime,
-) -> Option<OffsetDateTime> {
+    now: Timestamp,
+) -> Option<Timestamp> {
     if definition.source_type != SOURCE_SCHEDULE {
         return None;
     }
@@ -130,7 +130,7 @@ pub fn schedule_due_at(
             else {
                 return Some(now);
             };
-            let next_due = base + Duration::seconds(interval);
+            let next_due = base.checked_add(SignedDuration::from_secs(interval)).ok()?;
             (now >= next_due).then_some(next_due)
         }
         "weekly" => {
@@ -150,7 +150,7 @@ pub fn schedule_due_at(
 pub fn record_activation_success(
     definition: &TriggerDefinition,
     state: &mut TriggerState,
-    timestamp: OffsetDateTime,
+    timestamp: Timestamp,
     message: impl Into<String>,
     run_id: Option<String>,
 ) {
@@ -161,7 +161,7 @@ pub fn record_activation_success(
 pub fn record_activation_failure(
     definition: &TriggerDefinition,
     state: &mut TriggerState,
-    timestamp: OffsetDateTime,
+    timestamp: Timestamp,
     message: impl Into<String>,
 ) {
     record_failure(state, datetime_to_iso(timestamp), message);
@@ -171,7 +171,7 @@ pub fn record_activation_failure(
 pub fn record_activation_no_op(
     definition: &TriggerDefinition,
     state: &mut TriggerState,
-    timestamp: OffsetDateTime,
+    timestamp: Timestamp,
     message: impl Into<String>,
 ) {
     let next_run_base = timestamp;
@@ -195,7 +195,7 @@ pub fn record_activation_no_op(
 fn compute_schedule_next_run_at(
     definition: &TriggerDefinition,
     state: &TriggerState,
-    now: OffsetDateTime,
+    now: Timestamp,
 ) -> Option<String> {
     let kind = definition
         .source
@@ -228,22 +228,27 @@ fn compute_schedule_next_run_at(
             let base = parse_iso_datetime(state.last_fired_at.as_deref())
                 .or_else(|| parse_iso_datetime(Some(&definition.created_at)))
                 .unwrap_or(now);
-            Some(datetime_to_iso(base + Duration::seconds(interval)))
+            base.checked_add(SignedDuration::from_secs(interval))
+                .ok()
+                .map(datetime_to_iso)
         }
         "weekly" => weekly_next_run_at(definition, now),
         _ => None,
     }
 }
 
-fn weekly_next_run_at(definition: &TriggerDefinition, now: OffsetDateTime) -> Option<String> {
+fn weekly_next_run_at(definition: &TriggerDefinition, now: Timestamp) -> Option<String> {
     weekly_scheduled_time(definition, now).map(datetime_to_iso)
 }
 
-fn weekly_scheduled_time(
-    definition: &TriggerDefinition,
-    now: OffsetDateTime,
-) -> Option<OffsetDateTime> {
-    let now = now.replace_nanosecond(0).ok()?;
+fn weekly_scheduled_time(definition: &TriggerDefinition, now: Timestamp) -> Option<Timestamp> {
+    let now = now
+        .round(
+            TimestampRound::new()
+                .smallest(Unit::Second)
+                .mode(RoundMode::Floor),
+        )
+        .ok()?;
     weekly_slots(definition, now, 0..=7)?
         .into_iter()
         .find(|slot| *slot >= now)
@@ -251,8 +256,8 @@ fn weekly_scheduled_time(
 
 fn weekly_most_recent_scheduled_time(
     definition: &TriggerDefinition,
-    now: OffsetDateTime,
-) -> Option<OffsetDateTime> {
+    now: Timestamp,
+) -> Option<Timestamp> {
     weekly_slots(definition, now, -7..=0)?
         .into_iter()
         .rev()
@@ -264,9 +269,9 @@ fn weekly_most_recent_scheduled_time(
 /// runs after the gap; one it repeats runs at the first of the two.
 fn weekly_slots(
     definition: &TriggerDefinition,
-    now: OffsetDateTime,
+    now: Timestamp,
     days: RangeInclusive<i64>,
-) -> Option<Vec<OffsetDateTime>> {
+) -> Option<Vec<Timestamp>> {
     let source = &definition.source;
     let weekdays = source
         .get("weekdays")?
@@ -285,10 +290,7 @@ fn weekly_slots(
         Some(name) => TimeZone::get(name).ok()?,
         None => TimeZone::UTC,
     };
-    let today = Timestamp::from_second(now.unix_timestamp())
-        .ok()?
-        .to_zoned(zone.clone())
-        .date();
+    let today = now.to_zoned(zone.clone()).date();
     let mut slots = Vec::new();
     for offset in days {
         let day = today.checked_add(Span::new().days(offset)).ok()?;
@@ -296,25 +298,15 @@ fn weekly_slots(
             continue;
         }
         let slot = day.to_datetime(time).to_zoned(zone.clone()).ok()?;
-        slots.push(OffsetDateTime::from_unix_timestamp(slot.timestamp().as_second()).ok()?);
+        slots.push(slot.timestamp());
     }
     Some(slots)
 }
 
-pub fn parse_iso_datetime(value: Option<&str>) -> Option<OffsetDateTime> {
-    OffsetDateTime::parse(value?.trim(), &Rfc3339)
-        .ok()
-        .map(|value| value.to_offset(UtcOffset::UTC))
+pub fn parse_iso_datetime(value: Option<&str>) -> Option<Timestamp> {
+    value?.trim().parse::<Timestamp>().ok()
 }
 
-pub fn datetime_to_iso(value: OffsetDateTime) -> String {
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-        value.year(),
-        u8::from(value.month()),
-        value.day(),
-        value.hour(),
-        value.minute(),
-        value.second()
-    )
+pub fn datetime_to_iso(value: Timestamp) -> String {
+    value.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }

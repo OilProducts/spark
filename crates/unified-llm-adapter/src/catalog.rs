@@ -37,6 +37,23 @@ pub struct ModelCatalog {
     models: Vec<ModelInfo>,
     #[serde(default)]
     pub provider_reasoning_efforts: std::collections::BTreeMap<String, Vec<String>>,
+    /// Provider -> callable model ID -> capability notes. Discovery applies these
+    /// to live provider-listed IDs only; they never add catalog models.
+    #[serde(default)]
+    pub discovery_notes:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, DiscoveryNote>>,
+}
+
+/// Each present field replaces the discovered model's value.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryNote {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supported_thinking: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supported_reasoning_modes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supported_reasoning_summaries: Option<Vec<String>>,
 }
 
 impl ModelCatalog {
@@ -52,6 +69,7 @@ impl ModelCatalog {
             CatalogInput::Models(models) => Self {
                 models,
                 provider_reasoning_efforts: Default::default(),
+                discovery_notes: Default::default(),
             },
         })
     }

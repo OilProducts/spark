@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration as StdDuration;
 
+use jiff::Timestamp;
 use serde_json::{json, Map, Value};
 use spark_common::settings::SparkSettings;
 use spark_storage::{TriggerDefinition, TriggerRepositories, TriggerState};
@@ -14,7 +15,6 @@ use spark_triggers::{
     state, TriggerActivationRequest, TriggerActivationSink, TriggerActivationSinkOutcome,
     TriggerCreateRequest, TriggerError, TriggerService, TriggerSourceRuntime, WebhookHandleRequest,
 };
-use time::OffsetDateTime;
 
 #[tokio::test]
 async fn schedule_sources_update_runtime_state_and_due_decisions() {
@@ -752,7 +752,7 @@ fn webhook_request(
     }
 }
 
-fn at(value: &str) -> OffsetDateTime {
+fn at(value: &str) -> Timestamp {
     state::parse_iso_datetime(Some(value)).expect("timestamp")
 }
 

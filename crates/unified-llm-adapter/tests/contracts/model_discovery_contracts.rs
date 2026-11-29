@@ -248,12 +248,18 @@ fn reasoning_controls_use_live_capabilities_then_notes_without_adding_models() {
             json!([
                 {"id":"claude-opus-4-6", "capabilities":{"thinking":{"types":{"adaptive":{"supported":true},"enabled":{"supported":false}}}}},
                 {"id":"claude-opus-5-5", "capabilities":{"thinking":{"types":{"adaptive":{"supported":true}}}}},
-                {"id":"unknown", "capabilities":{"thinking":{"types":{"enabled":{"supported":true},"disabled":{"supported":true}}}}}
+                {"id":"unknown", "capabilities":{"thinking":{"types":{"enabled":{"supported":true},"disabled":{"supported":true}}}}},
+                {"id":"claude-sonnet-4-6"},
+                {"id":"claude-opus-5", "capabilities":{"thinking":{"types":{"adaptive":{"supported":true}}}}},
+                {"id":"claude-opus-4-7", "capabilities":{"thinking":{"types":{"adaptive":{"supported":true},"disabled":{"supported":false}}}}}
             ]),
             vec![
                 vec!["adaptive", "off"],
                 vec!["adaptive"],
                 vec!["budget", "off"],
+                vec!["off"],
+                vec!["adaptive", "off"],
+                vec!["adaptive"],
             ],
         ),
         (
@@ -297,4 +303,10 @@ fn reasoning_controls_use_live_capabilities_then_notes_without_adding_models() {
     }
     assert!(models[2].info.supported_reasoning_modes.is_empty());
     assert!(models[2].info.supported_reasoning_summaries.is_empty());
+    // Notes enrich live entries only; they never become catalog models.
+    let catalog = unified_llm_adapter::list_models(None);
+    for id in ["gpt-5.6-sol", "claude-sonnet-4-6", "claude-opus-5"] {
+        assert!(unified_llm_adapter::get_model_info(id).is_none(), "{id}");
+        assert!(catalog.iter().all(|model| model.id != id), "{id}");
+    }
 }

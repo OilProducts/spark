@@ -107,6 +107,58 @@ fn weekly_time_skipped_by_a_daylight_saving_change_runs_after_the_gap() {
 }
 
 #[test]
+fn weekly_time_repeated_by_a_daylight_saving_change_runs_at_the_first() {
+    // 01:30 on 2026-11-01 happens twice in New York; it runs at the earlier 01:30 EDT.
+    let mut definition = weekly_definition("2026-10-26T00:00:00Z");
+    definition.source.extend([
+        ("weekdays".to_string(), json!(["sun"])),
+        ("hour".to_string(), json!(1)),
+        ("minute".to_string(), json!(30)),
+        ("timezone".to_string(), json!("America/New_York")),
+    ]);
+    let at = |value: &str| state::parse_iso_datetime(Some(value)).expect("timestamp");
+
+    assert_eq!(
+        state::compute_next_run_at_at(
+            &definition,
+            &TriggerState::default(),
+            at("2026-10-27T00:00:00Z")
+        )
+        .as_deref(),
+        Some("2026-11-01T05:30:00Z")
+    );
+}
+
+#[test]
+fn trigger_timestamps_read_rfc3339_in_utc_and_write_whole_utc_seconds() {
+    let iso = |value: &str| state::parse_iso_datetime(Some(value)).map(state::datetime_to_iso);
+    for (input, expected) in [
+        ("2026-06-24T10:00:00Z", Some("2026-06-24T10:00:00Z")),
+        (" 2026-06-24t10:00:00z ", Some("2026-06-24T10:00:00Z")),
+        ("2026-06-24 10:00:00+02:00", Some("2026-06-24T08:00:00Z")),
+        ("2026-06-24T10:00:00-07:30", Some("2026-06-24T17:30:00Z")),
+        ("2026-06-24T10:00:00-00:00", Some("2026-06-24T10:00:00Z")),
+        ("2026-06-24T23:30:00-01:00", Some("2026-06-25T00:30:00Z")),
+        (
+            "2026-06-24T10:00:59.123456789Z",
+            Some("2026-06-24T10:00:59Z"),
+        ),
+        // Invalid timestamps.
+        ("2026-06-24T10:00:00", None),
+        ("2026-06-24T10:00:00.Z", None),
+        ("2026-02-30T10:00:00Z", None),
+        ("2026-06-24T10:00:00+02:60", None),
+        ("2026-06-24T10:00:00Zjunk", None),
+        ("", None),
+    ] {
+        assert_eq!(iso(input).as_deref(), expected, "{input:?}");
+    }
+    let precise = state::parse_iso_datetime(Some("2026-06-24T10:00:00.5Z")).unwrap();
+    assert_eq!(precise.subsec_nanosecond(), 500_000_000);
+    assert_eq!(state::parse_iso_datetime(None), None);
+}
+
+#[test]
 fn one_shot_run_at_honours_its_utc_offset() {
     let mut definition = weekly_definition("2026-11-02T00:00:00Z");
     definition.source = Map::from_iter([

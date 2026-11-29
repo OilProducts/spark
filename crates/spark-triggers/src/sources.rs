@@ -1,11 +1,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use jiff::{SignedDuration, Timestamp};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{json, Map, Value};
 use spark_common::project::normalize_project_path;
 use spark_storage::TriggerRepositories;
-use time::{Duration, OffsetDateTime};
 
 use crate::error::{TriggerError, TriggerResult};
 use crate::models::{
@@ -93,9 +93,10 @@ impl TriggerSourceRuntime {
         }
     }
 
+    /// `now` is any std-convertible time, so callers need no particular time crate.
     pub async fn process_due_sources(
         &self,
-        now: OffsetDateTime,
+        now: impl Into<std::time::SystemTime>,
     ) -> TriggerResult<Vec<TriggerActivationOutcome>> {
         Ok(self.process_due_sources_reporting(now).await?.0)
     }
@@ -104,11 +105,13 @@ impl TriggerSourceRuntime {
     /// reconciliation could not read.
     pub async fn process_due_sources_reporting(
         &self,
-        now: OffsetDateTime,
+        now: impl Into<std::time::SystemTime>,
     ) -> TriggerResult<(
         Vec<TriggerActivationOutcome>,
         Vec<spark_storage::TriggerIssue>,
     )> {
+        let now = Timestamp::try_from(now.into())
+            .map_err(|error| TriggerError::Validation(format!("Invalid trigger time: {error}")))?;
         let mut outcomes = Vec::new();
         // ponytail: reconciles every registered project's triggers each tick,
         // so hand edits and removals apply without a restart; cache by
@@ -133,7 +136,7 @@ impl TriggerSourceRuntime {
     pub fn process_schedule_source(
         &self,
         definition: &TriggerDefinition,
-        now: OffsetDateTime,
+        now: Timestamp,
     ) -> TriggerResult<Vec<TriggerActivationOutcome>> {
         if definition.source_type != SOURCE_SCHEDULE {
             return Ok(Vec::new());
@@ -163,7 +166,7 @@ impl TriggerSourceRuntime {
     pub async fn process_poll_source(
         &self,
         definition: &TriggerDefinition,
-        now: OffsetDateTime,
+        now: Timestamp,
     ) -> TriggerResult<Vec<TriggerActivationOutcome>> {
         if definition.source_type != SOURCE_POLL {
             return Ok(Vec::new());
@@ -173,6 +176,9 @@ impl TriggerSourceRuntime {
             .get("interval_seconds")
             .and_then(Value::as_i64)
             .ok_or_else(|| TriggerError::Validation("Poll interval is missing.".to_string()))?;
+        let next_run_at = now
+            .checked_add(SignedDuration::from_secs(interval_seconds))
+            .map_err(|_| TriggerError::Validation("Poll interval is too large.".to_string()))?;
         let states = self.repositories.runtime_state(&definition.project_path)?;
         let mut due = None;
         states.update_existing(&definition.id, |trigger_state| {
@@ -180,9 +186,7 @@ impl TriggerSourceRuntime {
                 && !state::parse_iso_datetime(trigger_state.next_run_at.as_deref())
                     .is_some_and(|next_run_at| now < next_run_at)
             {
-                trigger_state.next_run_at = Some(state::datetime_to_iso(
-                    now + Duration::seconds(interval_seconds),
-                ));
+                trigger_state.next_run_at = Some(state::datetime_to_iso(next_run_at));
                 // Fetched with the private headers.
                 due = Some(trigger_state.bind(definition.clone()));
             }
@@ -269,7 +273,7 @@ impl TriggerSourceRuntime {
             .and_then(Value::as_str)
             .and_then(|path| normalize_project_path(path).ok().flatten());
 
-        let now = OffsetDateTime::now_utc();
+        let now = Timestamp::now();
         let mut outcomes = Vec::new();
         for definition in self.repositories.reconcile()?.definitions {
             if definition.source_type != SOURCE_FLOW_EVENT
@@ -349,7 +353,7 @@ impl TriggerSourceRuntime {
             .execute_activation(
                 &definition,
                 Value::Object(request.payload),
-                OffsetDateTime::now_utc(),
+                Timestamp::now(),
                 request.request_id.filter(|id| !id.trim().is_empty()),
             )?
             .ok_or_else(|| TriggerError::Validation("Webhook trigger is disabled.".to_string()))?;
@@ -391,7 +395,7 @@ impl TriggerSourceRuntime {
         &self,
         definition: &TriggerDefinition,
         source_payload: Value,
-        timestamp: OffsetDateTime,
+        timestamp: Timestamp,
         delivery_id: Option<String>,
     ) -> TriggerResult<Option<TriggerActivationOutcome>> {
         let Some(definition) = self.dispatchable(definition)? else {
@@ -458,7 +462,7 @@ impl TriggerSourceRuntime {
     fn record_source_failure(
         &self,
         definition: &TriggerDefinition,
-        timestamp: OffsetDateTime,
+        timestamp: Timestamp,
         message: impl Into<String>,
         source_payload: Value,
     ) -> TriggerResult<TriggerActivationOutcome> {

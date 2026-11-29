@@ -746,7 +746,7 @@ fn webhook_request(
 }
 
 fn at(value: &str) -> OffsetDateTime {
-    state::parse_iso_datetime(Some(value)).expect("timestamp")
+    std::time::SystemTime::from(state::parse_iso_datetime(Some(value)).expect("timestamp")).into()
 }
 
 fn load_state(settings: &SparkSettings, project: &str, id: &str) -> spark_storage::TriggerState {

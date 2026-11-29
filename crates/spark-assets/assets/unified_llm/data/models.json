@@ -412,5 +412,76 @@
       "medium",
       "high"
     ]
+  },
+  "discovery_notes": {
+    "anthropic": {
+      "claude-opus-5": {
+        "supported_thinking": [
+          "off"
+        ]
+      },
+      "claude-sonnet-5": {
+        "supported_thinking": [
+          "off"
+        ]
+      },
+      "claude-opus-4-8": {
+        "supported_thinking": [
+          "off"
+        ]
+      },
+      "claude-opus-4-7": {
+        "supported_thinking": [
+          "off"
+        ]
+      },
+      "claude-sonnet-4-6": {
+        "supported_thinking": [
+          "off"
+        ]
+      }
+    },
+    "openai": {
+      "gpt-5.6": {
+        "supported_reasoning_modes": [
+          "standard",
+          "pro"
+        ],
+        "supported_reasoning_summaries": [
+          "auto",
+          "detailed"
+        ]
+      },
+      "gpt-5.6-sol": {
+        "supported_reasoning_modes": [
+          "standard",
+          "pro"
+        ],
+        "supported_reasoning_summaries": [
+          "auto",
+          "detailed"
+        ]
+      },
+      "gpt-5.6-terra": {
+        "supported_reasoning_modes": [
+          "standard",
+          "pro"
+        ],
+        "supported_reasoning_summaries": [
+          "auto",
+          "detailed"
+        ]
+      },
+      "gpt-5.6-luna": {
+        "supported_reasoning_modes": [
+          "standard",
+          "pro"
+        ],
+        "supported_reasoning_summaries": [
+          "auto",
+          "detailed"
+        ]
+      }
+    }
   }
 }
