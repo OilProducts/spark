@@ -9,7 +9,7 @@ export const notifyAttentionChanged = (environmentId: string | null) => <T,>(val
     return value
 }
 
-export type AttentionKind = 'run_gate' | 'chat_question' | 'flow_run_request' | 'proposed_plan' | 'mission'
+export type AttentionKind = 'run_gate' | 'chat_question' | 'flow_run_request' | 'mission'
 
 export interface AttentionItem {
     kind: AttentionKind
@@ -26,7 +26,7 @@ export interface AttentionItem {
     updated_at: string
 }
 
-const ATTENTION_KINDS: ReadonlySet<string> = new Set(['run_gate', 'chat_question', 'flow_run_request', 'proposed_plan', 'mission'])
+const ATTENTION_KINDS: ReadonlySet<string> = new Set(['run_gate', 'chat_question', 'flow_run_request', 'mission'])
 
 function parseAttentionItems(payload: unknown, endpoint: string): AttentionItem[] {
     const record = expectObjectRecord(payload, endpoint)

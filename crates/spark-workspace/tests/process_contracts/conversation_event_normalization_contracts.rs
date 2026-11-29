@@ -4070,7 +4070,7 @@ fn claude_chat_turns_on_one_session_each_report_their_own_usage_delta() {
 }
 
 #[test]
-fn claude_plan_mode_turn_creates_a_pending_review_proposed_plan() {
+fn claude_plan_mode_turn_records_its_plan_segment() {
     let _lock = ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -4110,10 +4110,7 @@ fn claude_plan_mode_turn_creates_a_pending_review_proposed_plan() {
         .find(|segment| segment["kind"] == "plan")
         .expect("plan segment");
     assert_eq!(plan["content"], "# Plan\n\n- Do the thing.");
-    let artifact = &snapshot["proposed_plans"][0];
-    assert_eq!(artifact["status"], "pending_review");
-    assert_eq!(artifact["content"], "# Plan\n\n- Do the thing.");
-    assert_eq!(plan["artifact_id"], artifact["id"]);
+    assert_eq!(plan["status"], "complete");
 }
 
 #[test]

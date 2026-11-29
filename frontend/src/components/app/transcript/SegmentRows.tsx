@@ -18,7 +18,7 @@ import { TranscriptCopyButton } from './TranscriptCopyButton'
 // Shared presentational rows for agent transcripts. A chat turn, a mission log and a
 // run node are the same activity — inference, tool calls, and thinking interspersed —
 // so all three surfaces render these rows; interactivity that only makes sense in one
-// surface (lazy tool-output fetches, plan review) arrives through optional props.
+// surface (lazy tool-output fetches, flow run request review) arrives through optional props.
 //
 // Grammar: consecutive tool calls fold into a ToolCallGroupRow (see groupTranscript.ts)
 // whose expanded body lists each call as a compact ToolCallRow variant="line"; thinking

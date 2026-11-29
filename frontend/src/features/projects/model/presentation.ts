@@ -1,7 +1,6 @@
 import type {
     ProjectFlowLaunch,
     ProjectFlowRunRequest,
-    ProjectProposedPlan,
     ProjectRunRecovery,
 } from './types'
 
@@ -65,17 +64,4 @@ export const getRunRecoveryStatusPresentation = (status: ProjectRunRecovery['sta
         return { label: 'Started', tone: 'success' as const }
     }
     return { label: status, tone: 'neutral' as const }
-}
-
-export const getProposedPlanStatusPresentation = (status: ProjectProposedPlan['status']) => {
-    if (status === 'approved') {
-        return { label: 'Approved', tone: 'success' as const }
-    }
-    if (status === 'rejected') {
-        return { label: 'Rejected', tone: 'danger' as const }
-    }
-    if (status === 'launch_failed') {
-        return { label: 'Launch failed', tone: 'danger' as const }
-    }
-    return { label: 'Pending review', tone: 'warning' as const }
 }

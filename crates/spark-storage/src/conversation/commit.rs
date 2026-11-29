@@ -393,15 +393,6 @@ impl<'a> Op<'a> {
         )
     }
 
-    pub(crate) fn artifacts(&self, collection: &str) -> Result<Vec<Value>> {
-        payloads(
-            self.connection(),
-            "SELECT payload FROM artifacts WHERE conversation_id = ?1 AND collection = ?2 \
-             AND deleted = 0 ORDER BY position",
-            params![self.conversation_id, collection],
-        )
-    }
-
     /// One past the highest order among a turn's segments, starting at 1.
     pub(crate) fn next_segment_order(&self, turn_id: &str) -> Result<i64> {
         Ok(self.connection().query_row(
@@ -856,8 +847,7 @@ pub(crate) fn summary(connection: &Connection, conversation_id: &str) -> Result<
     let needs_attention = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM artifacts INDEXED BY artifacts_pending \
          WHERE conversation_id = ?1 AND deleted = 0 AND \
-         ((status = 'pending' AND collection = 'flow_run_requests') OR \
-         (status = 'pending_review' AND collection = 'proposed_plans'))) OR \
+         status = 'pending' AND collection = 'flow_run_requests') OR \
          EXISTS(SELECT 1 FROM segments INDEXED BY segments_status \
          WHERE status = 'pending' AND conversation_id = ?1 \
          AND kind = 'request_user_input' AND deleted = 0)",

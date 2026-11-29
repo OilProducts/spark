@@ -1249,11 +1249,6 @@ fn results_apply_only_to_artifacts_still_waiting_for_them() {
     };
     create(ArtifactCollection::FlowRunRequests, "request-r", "pending");
     create(ArtifactCollection::FlowLaunches, "launch-r", "pending");
-    create(
-        ArtifactCollection::ProposedPlans,
-        "plan-r",
-        "pending_review",
-    );
     create(ArtifactCollection::RunRecoveries, "recovery-r", "pending");
 
     // A request rejected while its approval launches keeps its rejection
@@ -1313,36 +1308,6 @@ fn results_apply_only_to_artifacts_still_waiting_for_them() {
     };
     assert!(matches!(recovered(), ArtifactOutcome::Changed(_)));
     refused(recovered(), "started");
-    // An approved plan's failed launch fails the plan and its launch once;
-    // the plan cannot be reviewed again.
-    let ArtifactOutcome::Changed(approved) = change(ArtifactChange::ApprovePlan {
-        plan_id: "plan-r".to_string(),
-        note: None,
-        change_request_path: "/projects/change.md".to_string(),
-        flow_launch: json!({"id": "launch-plan", "status": "pending"}),
-    }) else {
-        panic!("plan approved");
-    };
-    assert_eq!(approved[1]["source_turn_id"], approved[0]["source_turn_id"]);
-    refused(
-        change(ArtifactChange::RejectPlan {
-            plan_id: "plan-r".to_string(),
-            note: None,
-        }),
-        "approved",
-    );
-    assert!(matches!(
-        launched(
-            ArtifactCollection::ProposedPlans,
-            "plan-r",
-            Err("no runner")
-        ),
-        ArtifactOutcome::Changed(_)
-    ));
-    refused(
-        launched(ArtifactCollection::ProposedPlans, "plan-r", Ok("run-4")),
-        "launch_failed",
-    );
 
     let after = snapshot(&repo, "conversation-r");
     let artifact = |collection: &str, id: &str| {
@@ -1368,12 +1333,6 @@ fn results_apply_only_to_artifacts_still_waiting_for_them() {
     let recovery = artifact("run_recoveries", "recovery-r");
     assert_eq!(recovery["status"], "started");
     assert_eq!(recovery["result_run_id"], "run-3");
-    let plan = artifact("proposed_plans", "plan-r");
-    assert_eq!(plan["status"], "launch_failed");
-    assert_eq!(plan["launch_error"], "no runner");
-    let plan_launch = artifact("flow_launches", "launch-plan");
-    assert_eq!(plan_launch["status"], "launch_failed");
-    assert!(plan_launch.get("run_id").is_none());
 }
 
 #[test]
@@ -1396,7 +1355,7 @@ fn commit_snapshot_projection_round_trips_read_snapshot_output() {
             project_path,
             vec![ArtifactChange::Create {
                 collection: ArtifactCollection::FlowRunRequests,
-                artifact: json!({"id": "request-a", "status": "pending_review"}),
+                artifact: json!({"id": "request-a", "status": "pending"}),
                 owner: None,
                 anchor_kind: "flow_run_request".to_string(),
             }],

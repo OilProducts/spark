@@ -1,6 +1,5 @@
 use spark_common::iso_now;
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -22,7 +21,7 @@ use spark_common::forms::FormReply;
 use spark_common::project::normalize_project_path;
 use spark_common::segments::{
     append_bounded_tool_output, non_empty_string, remove_key, set_string_value, set_value,
-    strip_markdown_heading, truncate_utf8,
+    truncate_utf8,
 };
 use spark_common::settings::{ModelSettings, SparkSettings};
 use spark_storage::conversation::operations::growth_item_segment_id;
@@ -45,7 +44,6 @@ use crate::projects::normalize_project_path_or_400;
 const UI_TOOL_OUTPUT_PREVIEW_BYTES: usize = 8 * 1024;
 const ACTIVE_ASSISTANT_TURN_MESSAGE: &str = "An assistant turn is still in progress for this conversation. Wait for it to finish before sending another message.";
 const ROLE_STOPPED_MESSAGE: &str = "This role is stopped. Start it to run a turn.";
-const IMPLEMENT_CHANGE_FLOW: &str = "software-development/implement-change";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationSummary {
@@ -179,14 +177,6 @@ pub struct FlowRunRequestReviewRequest {
     pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub execution_profile_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-pub struct ProposedPlanReviewRequest {
-    pub project_path: String,
-    pub disposition: String,
-    #[serde(default)]
-    pub review_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -654,8 +644,7 @@ impl WorkspaceConversationService {
     }
 
     /// Everything currently waiting on a human, across surfaces: runs parked
-    /// at a gate, missions, chat questions, agent flow-run requests, and
-    /// proposed plans pending review.
+    /// at a gate, missions, chat questions and agent flow-run requests.
     /// Derived entirely from state the runtime already records.
     pub fn pending_attention(&self) -> WorkspaceResult<Vec<Value>> {
         let mut items = Vec::new();
@@ -784,35 +773,24 @@ impl WorkspaceConversationService {
                     "updated_at": segment["updated_at"],
                 }));
             }
-            for (collection, pending_status, kind) in [
-                ("flow_run_requests", "pending", "flow_run_request"),
-                ("proposed_plans", "pending_review", "proposed_plan"),
-            ] {
-                let Some(artifacts) = snapshot.get(collection).and_then(Value::as_array) else {
-                    continue;
-                };
-                for artifact in artifacts {
-                    if artifact.get("status").and_then(Value::as_str) != Some(pending_status) {
-                        continue;
-                    }
-                    items.push(json!({
-                        "kind": kind,
-                        "id": artifact.get("id").cloned().unwrap_or_default(),
-                        "title": artifact
-                            .get("summary")
-                            .or_else(|| artifact.get("title"))
-                            .cloned()
-                            .unwrap_or_default(),
-                        "project_path": project_path,
-                        "conversation_id": conversation_id,
-                        "conversation_handle": handle,
-                        "updated_at": artifact
-                            .get("updated_at")
-                            .or_else(|| artifact.get("created_at"))
-                            .cloned()
-                            .unwrap_or_default(),
-                    }));
-                }
+            let requests = snapshot["flow_run_requests"]
+                .as_array()
+                .into_iter()
+                .flatten();
+            for request in requests.filter(|request| request["status"] == "pending") {
+                items.push(json!({
+                    "kind": "flow_run_request",
+                    "id": request.get("id").cloned().unwrap_or_default(),
+                    "title": request.get("summary").cloned().unwrap_or_default(),
+                    "project_path": project_path,
+                    "conversation_id": conversation_id,
+                    "conversation_handle": handle,
+                    "updated_at": request
+                        .get("updated_at")
+                        .or_else(|| request.get("created_at"))
+                        .cloned()
+                        .unwrap_or_default(),
+                }));
             }
         }
         items.sort_by(|left, right| {
@@ -1980,8 +1958,7 @@ impl WorkspaceConversationService {
     /// The provider request for a started turn, built after its acceptance
     /// committed: the frame, the history before its user turn (excluding the
     /// pending assistant turn, with the user message as the prompt exactly
-    /// once), plan rejection notes and the resumable provider session.
-    /// Rejection notes it consumes are marked delivered with this turn.
+    /// once) and the resumable provider session.
     pub fn prepare_agent_turn_request(
         &self,
         prepared: &PreparedConversationTurn,
@@ -2013,13 +1990,11 @@ impl WorkspaceConversationService {
             .rev()
             .find_map(|turn| turn["instructions_sha256"].as_str())
             .is_some_and(|previous| previous != instructions_sha256);
-        // Rejection notes go to the next plan-mode turn once, marked delivered with it.
-        let rejection_notes = repository.record_request_inputs(
+        repository.record_request_inputs(
             conversation_id,
             project_path,
             &prepared.assistant_turn_id,
             &instructions_sha256,
-            prepared.chat_mode == "plan",
         )?;
         let resume = resume_runtime_session(&repository, conversation_id, project_path, prepared);
 
@@ -2082,15 +2057,7 @@ impl WorkspaceConversationService {
             conversation_id,
             &prepared.conversation_handle,
         );
-        let mut prompt = if rejection_notes.is_empty() {
-            prepared.prompt.clone()
-        } else {
-            format!(
-                "The user rejected your previous plan with this note:\n{}\n\n{}",
-                rejection_notes.join("\n\n"),
-                prepared.prompt
-            )
-        };
+        let mut prompt = prepared.prompt.clone();
         // ACP sessions never resume across changed instructions, so they need no note.
         let acp = matches!(
             HarnessIdentity::parse(&prepared.provider),
@@ -3052,170 +3019,6 @@ impl WorkspaceConversationService {
             vec![ArtifactChange::LaunchResult {
                 collection: ArtifactCollection::FlowRunRequests,
                 artifact_id: request_id.to_string(),
-                result,
-            }],
-            Some(message),
-        )?;
-        let _ = crate::inbox::process_conversation(&self.settings, &self.store, conversation_id);
-        Ok(())
-    }
-
-    pub fn review_proposed_plan(
-        &self,
-        conversation_id: &str,
-        plan_id: &str,
-        request: ProposedPlanReviewRequest,
-    ) -> WorkspaceResult<MutationAck> {
-        let since = self.watermark()?;
-        self.apply_proposed_plan_review(conversation_id, plan_id, request)?;
-        self.mutation_ack_since(conversation_id, since)
-    }
-
-    fn apply_proposed_plan_review(
-        &self,
-        conversation_id: &str,
-        plan_id: &str,
-        request: ProposedPlanReviewRequest,
-    ) -> WorkspaceResult<()> {
-        let project_path = normalize_project_path_or_400(&request.project_path)?;
-        let disposition = normalize_review_disposition(
-            &request.disposition,
-            "Proposed plan disposition must be approved or rejected.",
-        )?;
-        let repository = self.repository();
-        if repository
-            .read_head(conversation_id, Some(&project_path))?
-            .is_none()
-        {
-            return Err(WorkspaceError::Validation(
-                "Conversation not found for project.".to_string(),
-            ));
-        }
-        let reviewed = |outcome: ArtifactOutcome| {
-            changed_artifacts(
-                outcome,
-                "Unknown proposed plan artifact.",
-                "Proposed plan is not reviewable in status",
-                "Proposed plan is missing its source turn.",
-            )
-        };
-        let plan = repository
-            .read_artifact(conversation_id, ArtifactCollection::ProposedPlans, plan_id)?
-            .ok_or_else(|| {
-                WorkspaceError::Validation("Unknown proposed plan artifact.".to_string())
-            })?;
-        let status = plan["status"].as_str().and_then(non_empty_string);
-        let status = status.as_deref().unwrap_or("pending_review");
-        if status != "pending_review" {
-            return Err(WorkspaceError::Validation(format!(
-                "Proposed plan is not reviewable in status '{status}'."
-            )));
-        }
-        let review_note = request.review_note.as_deref().and_then(non_empty_string);
-        let now = iso_now();
-
-        if disposition == "rejected" {
-            reviewed(
-                repository
-                    .change_artifacts(
-                        conversation_id,
-                        &project_path,
-                        vec![ArtifactChange::RejectPlan {
-                            plan_id: plan_id.to_string(),
-                            note: review_note,
-                        }],
-                        Some(format!("Rejected proposed plan {plan_id}.")),
-                    )?
-                    .1,
-            )?;
-            return Ok(());
-        }
-
-        ensure_flow_exists(&self.settings, Some(&project_path), IMPLEMENT_CHANGE_FLOW)?;
-        let project_root = PathBuf::from(&project_path);
-        if !project_root.is_dir() {
-            return Err(WorkspaceError::Validation(
-                "Project path is not available for writing the approved plan.".to_string(),
-            ));
-        }
-        let missing_source =
-            || WorkspaceError::Validation("Proposed plan is missing its source turn.".to_string());
-        let source_turn_id = plan["source_turn_id"]
-            .as_str()
-            .and_then(non_empty_string)
-            .ok_or_else(missing_source)?;
-        if repository
-            .read_turn(conversation_id, &source_turn_id)?
-            .is_none()
-        {
-            return Err(missing_source());
-        }
-        let title = plan["title"]
-            .as_str()
-            .and_then(non_empty_string)
-            .unwrap_or_else(|| "Proposed Plan".to_string());
-        let content = plan["content"]
-            .as_str()
-            .and_then(non_empty_string)
-            .ok_or_else(|| {
-                WorkspaceError::Validation("Proposed plan content is required.".to_string())
-            })?;
-        let (_change_request_id, request_path) =
-            write_change_request(&project_root, &title, &content, &now)?;
-        let relative_request_path = relative_project_path(&project_root, &request_path);
-        let flow_launch_id = random_artifact_id("flow-launch");
-        let flow_launch = json!({
-            "id": flow_launch_id.clone(),
-            "created_at": now.clone(),
-            "updated_at": now.clone(),
-            "flow_name": IMPLEMENT_CHANGE_FLOW,
-            "summary": format!("Implement approved change request: {title}"),
-            "project_path": project_path.clone(),
-            "conversation_id": conversation_id,
-            "status": "pending",
-            "goal": format!("Implement the approved change request written to {relative_request_path}."),
-            "launch_context": {
-                "context.request.artifact_path": relative_request_path.clone(),
-            },
-        });
-        let changed = reviewed(
-            repository
-                .change_artifacts(
-                    conversation_id,
-                    &project_path,
-                    vec![ArtifactChange::ApprovePlan {
-                        plan_id: plan_id.to_string(),
-                        note: review_note,
-                        change_request_path: absolute_path_string(&request_path),
-                        flow_launch,
-                    }],
-                    Some(format!(
-                        "Approved proposed plan {plan_id} and wrote {relative_request_path}."
-                    )),
-                )?
-                .1,
-        )?;
-        let launch_artifact = changed.get(1).cloned().unwrap_or_default();
-        let result = self.launch_workspace_flow(
-            conversation_id,
-            &project_path,
-            IMPLEMENT_CHANGE_FLOW,
-            &launch_artifact,
-        );
-        let message = match &result {
-            Ok(run_id) => format!(
-                "Launched proposed plan {plan_id} as run {run_id} using {IMPLEMENT_CHANGE_FLOW}."
-            ),
-            Err(error) => format!(
-                "Approved proposed plan {plan_id} failed to launch {IMPLEMENT_CHANGE_FLOW}: {error}"
-            ),
-        };
-        repository.change_artifacts(
-            conversation_id,
-            &project_path,
-            vec![ArtifactChange::LaunchResult {
-                collection: ArtifactCollection::ProposedPlans,
-                artifact_id: plan_id.to_string(),
                 result,
             }],
             Some(message),
@@ -4400,7 +4203,6 @@ fn shell_snapshot(conversation_id: &str, project_path: &str) -> Value {
         "flow_run_requests": [],
         "flow_launches": [],
         "run_recoveries": [],
-        "proposed_plans": [],
     })
 }
 
@@ -4475,7 +4277,6 @@ fn prepare_snapshot_core_defaults(snapshot: &mut Value, conversation_id: &str, p
         "flow_run_requests",
         "flow_launches",
         "run_recoveries",
-        "proposed_plans",
     ] {
         object.entry(key.to_string()).or_insert_with(|| json!([]));
     }
@@ -5543,111 +5344,6 @@ fn normalize_review_disposition(value: &str, message: &str) -> WorkspaceResult<S
 fn random_artifact_id(prefix: &str) -> String {
     let hex = uuid::Uuid::new_v4().simple().to_string();
     format!("{prefix}-{}", &hex[..12])
-}
-
-fn write_change_request(
-    project_root: &Path,
-    title: &str,
-    content: &str,
-    created_at: &str,
-) -> WorkspaceResult<(String, PathBuf)> {
-    let changes_dir = project_root.join("changes");
-    fs::create_dir_all(&changes_dir).map_err(|error| {
-        WorkspaceError::Internal(format!(
-            "Unable to create change request directory {}: {error}",
-            changes_dir.display()
-        ))
-    })?;
-    let year = if created_at.len() >= 4 && created_at[..4].chars().all(|ch| ch.is_ascii_digit()) {
-        &created_at[..4]
-    } else {
-        "0000"
-    };
-    let mut max_sequence = 0_i64;
-    if let Ok(entries) = fs::read_dir(&changes_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-            let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
-                continue;
-            };
-            if let Some(sequence) = change_request_sequence(name, year) {
-                max_sequence = max_sequence.max(sequence);
-            }
-        }
-    }
-    let slug = slugify_change_request_title(title);
-    let mut sequence = max_sequence + 1;
-    loop {
-        let change_request_id = format!("CR-{year}-{sequence:04}-{slug}");
-        let candidate = changes_dir.join(&change_request_id);
-        if !candidate.exists() {
-            fs::create_dir_all(&candidate).map_err(|error| {
-                WorkspaceError::Internal(format!(
-                    "Unable to create change request directory {}: {error}",
-                    candidate.display()
-                ))
-            })?;
-            let request_path = candidate.join("request.md");
-            fs::write(&request_path, format!("{}\n", content.trim_end())).map_err(|error| {
-                WorkspaceError::Internal(format!(
-                    "Unable to write change request {}: {error}",
-                    request_path.display()
-                ))
-            })?;
-            return Ok((change_request_id, request_path));
-        }
-        sequence += 1;
-    }
-}
-
-fn change_request_sequence(name: &str, year: &str) -> Option<i64> {
-    let rest = name.strip_prefix("CR-")?;
-    let (entry_year, rest) = rest.split_once('-')?;
-    if entry_year != year {
-        return None;
-    }
-    let sequence = rest.get(..4)?;
-    if !sequence.chars().all(|ch| ch.is_ascii_digit()) {
-        return None;
-    }
-    sequence.parse::<i64>().ok()
-}
-
-fn slugify_change_request_title(value: &str) -> String {
-    let mut slug = String::new();
-    let mut last_dash = false;
-    for ch in strip_markdown_heading(value)
-        .chars()
-        .flat_map(char::to_lowercase)
-    {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch);
-            last_dash = false;
-        } else if !last_dash && !slug.is_empty() {
-            slug.push('-');
-            last_dash = true;
-        }
-    }
-    while slug.ends_with('-') {
-        slug.pop();
-    }
-    if slug.is_empty() {
-        "change-request".to_string()
-    } else {
-        slug
-    }
-}
-
-fn relative_project_path(project_root: &Path, path: &Path) -> String {
-    path.strip_prefix(project_root)
-        .unwrap_or(path)
-        .components()
-        .collect::<PathBuf>()
-        .to_string_lossy()
-        .replace('\\', "/")
 }
 
 /// `path` as responses show it: canonical, without a needless `\\?\` prefix.
