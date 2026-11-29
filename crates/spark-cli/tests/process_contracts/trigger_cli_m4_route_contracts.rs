@@ -156,8 +156,6 @@ async fn trigger_cli_exercises_real_m4_routes_and_storage_effects() {
             project,
             "--expected-revision",
             updated_payload["revision"].as_str().unwrap(),
-            "--message",
-            "No longer needed & retired",
             "--base-url",
             server.base_url.as_str(),
         ],
@@ -187,7 +185,7 @@ async fn trigger_cli_real_routes_preserve_protected_and_validation_errors() {
         .definitions(project)
         .unwrap();
     definitions
-        .put(&protected_definition("trigger-protected"), None)
+        .put(&protected_definition("trigger-protected"))
         .expect("protected definition");
     let server = spawn_server(settings.clone()).await;
 

@@ -21,8 +21,7 @@ use serde_json::{json, Map, Value};
 use spark_common::logging::init_spark_logging;
 use spark_common::paths::{Environment, ProcessEnvironment};
 use spark_common::source_checkout::{
-    installed_package_root_from_executable, require_explicit_agent_base_url_with_env,
-    source_checkout_root_from_manifest,
+    require_explicit_agent_base_url_with_env, source_guard_root, strip_program_name,
 };
 use spark_common::SparkCommonError;
 use tracing::Level;
@@ -673,7 +672,6 @@ fn playbook_command() -> Command {
 fn trigger_command() -> Command {
     let trigger_id = || primary("TRIGGER_ID", "Trigger id, from spark trigger list");
     let project = || project("The trigger's project; defaults to SPARK_PROJECT_PATH");
-    let message = || text_value("message", "TEXT", "Why, recorded with the change");
     domain("trigger", "Manage workspace triggers.").subcommands([
         leaf("list", "List triggers.").args([
             self::project(
@@ -692,7 +690,10 @@ fn trigger_command() -> Command {
                 project(),
                 value("json", "JSON", "Trigger fields: inline JSON, a file path, or - for stdin")
                     .required(true),
-                message(),
+                // ponytail: accepted and dropped only because the bundled
+                // spark-operations guide still teaches `trigger create --message`;
+                // delete this flag when the guide stops teaching it.
+                text_value("message", "TEXT", "Ignored; nothing records it").hide(true),
             ])
             .after_help(
                 "Examples:\n  \
@@ -705,7 +706,6 @@ fn trigger_command() -> Command {
                 project(),
                 value("json", "JSON", "Fields to change, with the revision from spark trigger get: inline JSON, a file path, or -")
                     .required(true),
-                message(),
             ])
             .after_help(
                 "Examples:\n  \
@@ -716,7 +716,6 @@ fn trigger_command() -> Command {
             trigger_id(),
             project(),
             value("expected-revision", "REVISION", "The trigger's current revision, from spark trigger get").required(true),
-            message(),
         ]),
     ])
 }
@@ -1660,7 +1659,6 @@ fn route(
             let trigger_project = require_project("spark trigger create")?;
             let mut fields = json_input(m, "json", stdin)?.unwrap_or_default();
             put(&mut fields, "project_path", Some(trigger_project));
-            put(&mut fields, "message", value_of(m, "message"));
             ApiRequestPlan {
                 body: body(fields),
                 ..request(Post, "/workspace/api/triggers".to_string())
@@ -1668,8 +1666,7 @@ fn route(
         }
         ["trigger", "update"] => {
             let trigger_project = require_project("spark trigger update")?;
-            let mut fields = json_input(m, "json", stdin)?.unwrap_or_default();
-            put(&mut fields, "message", value_of(m, "message"));
+            let fields = json_input(m, "json", stdin)?.unwrap_or_default();
             ApiRequestPlan {
                 body: body(fields),
                 ..request(
@@ -1686,7 +1683,6 @@ fn route(
             let query = query(&[
                 ("project_path", Some(trigger_project)),
                 ("expected_revision", value_of(m, "expected-revision")),
-                ("message", value_of(m, "message")),
             ]);
             request(Delete, format!("/workspace/api/triggers/{enc_id}{query}"))
         }
@@ -2358,15 +2354,14 @@ fn conversation_project(plan: &ApiRequestPlan, handle: &str, token: &Tokens) -> 
         .map(str::to_string)
 }
 
-/// Flows from `flow list` named `name`, or ending in `/<name>`, with any
-/// `.dot` suffix dropped.
+/// Flows from `flow list` named `name`, or ending in `/<name>`.
 fn similar_flows(
     plan: &ApiRequestPlan,
     name: &str,
     project: Option<String>,
     token: &Tokens,
 ) -> Option<String> {
-    let wanted = name.strip_suffix(".dot").unwrap_or(name).trim_matches('/');
+    let wanted = name.trim_matches('/');
     let list = ApiRequestPlan {
         method: HttpMethod::Get,
         path: format!(
@@ -3935,37 +3930,4 @@ fn resolve_display_path(path: &Path) -> String {
         })
         .to_string_lossy()
         .into_owned()
-}
-
-fn strip_program_name<I, S>(args: I, binary_name: &str) -> Vec<String>
-where
-    I: IntoIterator<Item = S>,
-    S: Into<OsString>,
-{
-    let mut values = args
-        .into_iter()
-        .map(|arg| arg.into().to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-    if values
-        .first()
-        .and_then(|value| Path::new(value).file_name())
-        .and_then(|value| value.to_str())
-        .map(|value| value == binary_name)
-        .unwrap_or(false)
-    {
-        values.remove(0);
-    }
-    values
-}
-
-fn source_guard_root(binary_name: &str) -> PathBuf {
-    let Ok(executable_path) = std::env::current_exe() else {
-        return source_checkout_root_from_manifest();
-    };
-    if let Some(package_root) =
-        installed_package_root_from_executable(&executable_path, binary_name)
-    {
-        return package_root;
-    }
-    source_checkout_root_from_manifest()
 }

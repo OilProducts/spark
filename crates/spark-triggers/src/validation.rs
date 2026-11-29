@@ -1,10 +1,10 @@
 use rand::RngCore;
 use serde_json::{Map, Value};
+use spark_common::iso_now;
 use spark_storage::{
     normalize_trigger_action_payload, normalize_trigger_source_payload, TriggerAction,
     TriggerDefinition,
 };
-use time::OffsetDateTime;
 
 use crate::error::{TriggerError, TriggerResult};
 use crate::models::{
@@ -207,19 +207,6 @@ fn generate_trigger_id() -> String {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>()
-    )
-}
-
-fn iso_now() -> String {
-    let now = OffsetDateTime::now_utc();
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-        now.year(),
-        u8::from(now.month()),
-        now.day(),
-        now.hour(),
-        now.minute(),
-        now.second()
     )
 }
 

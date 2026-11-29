@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::json;
 use spark_storage::{
-    append_jsonl, read_json, read_jsonl, read_toml, write_json_atomic, write_toml_atomic,
-    JsonLinesOptions, JsonWriteOptions, KnownFields, StorageError, UnknownFieldPolicy,
+    append_jsonl, read_json, read_jsonl, write_json_atomic, JsonLinesOptions, JsonWriteOptions,
+    StorageError,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,14 +31,6 @@ impl Serialize for FailingSerialize {
     }
 }
 
-struct DemoKnownFields;
-
-impl KnownFields for DemoKnownFields {
-    fn known_fields() -> &'static [&'static str] {
-        &["enabled", "name", "schema_version"]
-    }
-}
-
 #[test]
 fn json_helpers_round_trip_typed_records_and_generic_values() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -61,34 +53,6 @@ fn json_helpers_round_trip_typed_records_and_generic_values() {
     });
     write_json_atomic(&value_path, &value, JsonWriteOptions::default()).expect("write value json");
     let loaded: serde_json::Value = read_json(&value_path).expect("read value json");
-    assert_eq!(loaded, value);
-}
-
-#[test]
-fn toml_helpers_round_trip_typed_records_and_generic_values() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let document_path = temp.path().join("nested/demo.toml");
-    let value_path = temp.path().join("value.toml");
-    let document = DemoDocument {
-        schema_version: 1,
-        name: "demo".to_string(),
-        enabled: true,
-    };
-
-    write_toml_atomic(&document_path, &document).expect("write toml");
-    let loaded: DemoDocument = read_toml(&document_path).expect("read typed toml");
-    assert_eq!(loaded, document);
-
-    let mut table = toml::map::Map::new();
-    table.insert("schema_version".to_string(), toml::Value::Integer(1));
-    table.insert(
-        "name".to_string(),
-        toml::Value::String("generic".to_string()),
-    );
-    table.insert("enabled".to_string(), toml::Value::Boolean(true));
-    let value = toml::Value::Table(table);
-    write_toml_atomic(&value_path, &value).expect("write value toml");
-    let loaded: toml::Value = read_toml(&value_path).expect("read value toml");
     assert_eq!(loaded, value);
 }
 
@@ -139,9 +103,7 @@ fn jsonl_helpers_preserve_append_order_and_parse_policy() {
 fn atomic_document_writes_preserve_destination_when_serialization_fails() {
     let temp = tempfile::tempdir().expect("tempdir");
     let json_path = temp.path().join("state.json");
-    let toml_path = temp.path().join("state.toml");
     std::fs::write(&json_path, "{\"original\":true}\n").expect("seed json");
-    std::fs::write(&toml_path, "original = true\n").expect("seed toml");
 
     let json_error = write_json_atomic(&json_path, &FailingSerialize, JsonWriteOptions::default())
         .expect_err("json serialization");
@@ -149,14 +111,6 @@ fn atomic_document_writes_preserve_destination_when_serialization_fails() {
     assert_eq!(
         std::fs::read_to_string(&json_path).expect("json after failure"),
         "{\"original\":true}\n"
-    );
-
-    let toml_error =
-        write_toml_atomic(&toml_path, &FailingSerialize).expect_err("toml serialization");
-    assert!(matches!(toml_error, StorageError::TomlWrite { .. }));
-    assert_eq!(
-        std::fs::read_to_string(&toml_path).expect("toml after failure"),
-        "original = true\n"
     );
 }
 
@@ -176,59 +130,4 @@ fn append_helpers_preserve_existing_records_when_serialization_fails() {
     let records: Vec<JournalRecord> =
         read_jsonl(&journal_path, JsonLinesOptions::strict()).expect("read after failure");
     assert_eq!(records, vec![existing]);
-}
-
-#[test]
-fn unknown_field_policies_allow_deny_and_collect_top_level_fields() {
-    let json_value = json!({
-        "schema_version": 1,
-        "name": "demo",
-        "enabled": true,
-        "z_extra": true,
-        "a_extra": false
-    });
-
-    let allowed = spark_storage::validate_json_object_fields::<DemoKnownFields>(
-        "demo.json",
-        &json_value,
-        UnknownFieldPolicy::Allow,
-    )
-    .expect("allow unknown fields");
-    assert!(allowed.is_empty());
-
-    let collected = spark_storage::validate_json_object_fields::<DemoKnownFields>(
-        "demo.json",
-        &json_value,
-        UnknownFieldPolicy::Collect,
-    )
-    .expect("collect unknown fields");
-    assert_eq!(collected.unknown_fields(), ["a_extra", "z_extra"]);
-
-    let denied = spark_storage::validate_json_object_fields::<DemoKnownFields>(
-        "demo.json",
-        &json_value,
-        UnknownFieldPolicy::Deny,
-    )
-    .expect_err("deny unknown fields");
-    assert!(matches!(
-        denied,
-        StorageError::UnknownFields { fields, .. } if fields == vec!["a_extra".to_string(), "z_extra".to_string()]
-    ));
-
-    let toml_value: toml::Value = r#"
-schema_version = 1
-name = "demo"
-enabled = true
-z_extra = true
-a_extra = false
-"#
-    .parse()
-    .expect("toml value");
-    let collected = spark_storage::validate_toml_table_fields::<DemoKnownFields>(
-        "demo.toml",
-        &toml_value,
-        UnknownFieldPolicy::Collect,
-    )
-    .expect("collect toml unknown fields");
-    assert_eq!(collected.unknown_fields(), ["a_extra", "z_extra"]);
 }

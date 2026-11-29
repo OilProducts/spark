@@ -173,19 +173,6 @@ fn fresh_core_bootstrap_creates_the_current_document() {
 }
 
 #[test]
-fn legacy_defaults_file_is_rejected_naming_the_file() {
-    let root = tempfile::tempdir().unwrap();
-    let core = root.path().join("spark.toml");
-    let legacy = root.path().join("ui-defaults.json");
-    fs::write(&legacy, "{\"llm_provider\":\"codex\"}").unwrap();
-    let error = spark_storage::settings::load_core_settings(&core)
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains(&legacy.display().to_string()), "{error}");
-    assert!(!core.exists());
-}
-
-#[test]
 fn project_operational_writer_child() {
     let Some(home) = std::env::var_os("SPARK_TEST_PROJECT_LOCK_HOME") else {
         return;

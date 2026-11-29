@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::{Result, SparkCommonError};
-use crate::paths::{Environment, ProcessEnvironment};
+use crate::paths::Environment;
 
 pub const DEFAULT_API_BASE_URL: &str = "http://127.0.0.1:8000";
 
@@ -13,14 +13,6 @@ pub fn is_source_checkout(project_root: impl AsRef<Path>) -> bool {
             && root.join("crates/spark-server").is_dir()
             && root.join("crates/spark-assets/assets/flows").is_dir()
             && root.join("frontend").is_dir())
-}
-
-pub fn require_explicit_dev_home(
-    command: &str,
-    data_dir: Option<&Path>,
-    project_root: &Path,
-) -> Result<()> {
-    require_explicit_dev_home_with_env(command, data_dir, project_root, &ProcessEnvironment)
 }
 
 pub fn require_explicit_dev_home_with_env(
@@ -43,14 +35,6 @@ pub fn require_explicit_dev_home_with_env(
     Err(SparkCommonError::SourceCheckoutGuard(
         default_runtime_home_refusal_message(command, project_root),
     ))
-}
-
-pub fn require_explicit_agent_base_url(
-    command: &str,
-    base_url: Option<&str>,
-    project_root: &Path,
-) -> Result<()> {
-    require_explicit_agent_base_url_with_env(command, base_url, project_root, &ProcessEnvironment)
 }
 
 pub fn require_explicit_agent_base_url_with_env(
@@ -130,6 +114,35 @@ pub fn installed_package_root_from_executable(
 
 pub fn source_checkout_root_from_manifest() -> PathBuf {
     crate::paths::detect_project_root()
+}
+
+/// The root the source checkout guards inspect: the installed package that
+/// holds the running `binary_name`, or else this build's source checkout.
+pub fn source_guard_root(binary_name: &str) -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|executable| installed_package_root_from_executable(&executable, binary_name))
+        .unwrap_or_else(source_checkout_root_from_manifest)
+}
+
+/// `args` as strings, without a leading program name `binary_name`.
+pub fn strip_program_name<I, S>(args: I, binary_name: &str) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<std::ffi::OsString>,
+{
+    let mut values = args
+        .into_iter()
+        .map(|arg| arg.into().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    if values
+        .first()
+        .and_then(|value| Path::new(value).file_name())
+        .is_some_and(|value| value == binary_name)
+    {
+        values.remove(0);
+    }
+    values
 }
 
 fn join_lines<const N: usize>(lines: [String; N]) -> String {

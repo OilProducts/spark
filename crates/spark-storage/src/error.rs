@@ -40,22 +40,12 @@ pub enum StorageError {
         source: toml::de::Error,
     },
 
-    #[error("Unable to serialize TOML for {path}: {source}")]
-    TomlWrite {
-        path: PathBuf,
-        #[source]
-        source: toml::ser::Error,
-    },
-
     #[error("Expected {format} top-level {expected} in {path}")]
     InvalidDocumentShape {
         path: PathBuf,
         format: &'static str,
         expected: &'static str,
     },
-
-    #[error("Unknown top-level fields in {path}: {fields:?}")]
-    UnknownFields { path: PathBuf, fields: Vec<String> },
 
     #[error("Unable to parse JSONL record at {path}:{line}: {source}")]
     JsonlLine {

@@ -42,8 +42,8 @@ use spark_workspace::{
 use tokio::time::{self, Duration};
 
 use crate::{
-    publish_live_run_after, publish_trigger_activation_outcomes, HttpAppState, Received,
-    RunEventObserverHandle, WorkspaceApiError, WorkspaceLiveHub,
+    collect_run_ids_from_value, publish_live_run_after, publish_trigger_activation_outcomes,
+    HttpAppState, Received, RunEventObserverHandle, WorkspaceApiError, WorkspaceLiveHub,
 };
 
 type ApiResult<T> = std::result::Result<Json<T>, WorkspaceApiError>;
@@ -838,10 +838,12 @@ async fn launch_workspace_run(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, WorkspaceApiError> {
-    let request = match run_launch_payload(&headers, body) {
-        Ok(request) => request,
-        Err(response) => return Ok(response),
-    };
+    let object = raw_json_object(&headers, &body)?;
+    // Only an admitted delegation fixes a run's ID; even a null one is refused.
+    if object.contains_key("run_id") {
+        return Err(WorkspaceError::Validation("run_id is not accepted here.".into()).into());
+    }
+    let request: RunLaunchRequest = typed_json_object(object)?;
     let payload = conversation_service(
         &settings,
         &store,
@@ -865,10 +867,7 @@ async fn retry_workspace_run(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, WorkspaceApiError> {
-    let request = match run_retry_payload(&headers, body) {
-        Ok(request) => request,
-        Err(response) => return Ok(response),
-    };
+    let request: RunRetryRequest = raw_json_payload(&headers, &body)?;
     let before_sequence = latest_run_sequence(&settings, &run_id).ok().flatten();
     let payload = conversation_service(
         &settings,
@@ -894,10 +893,7 @@ async fn continue_workspace_run(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, WorkspaceApiError> {
-    let request = match run_continue_payload(&headers, body) {
-        Ok(request) => request,
-        Err(response) => return Ok(response),
-    };
+    let request: RunContinueRequest = raw_json_payload(&headers, &body)?;
     let before_sequence = latest_run_sequence(&settings, &run_id).ok().flatten();
     let payload = conversation_service(
         &settings,
@@ -1563,7 +1559,6 @@ async fn update_trigger(
 struct TriggerDeleteQuery {
     project_path: String,
     expected_revision: String,
-    message: Option<String>,
 }
 
 async fn delete_trigger(
@@ -1578,7 +1573,6 @@ async fn delete_trigger(
         &query.project_path,
         &trigger_id,
         &query.expected_revision,
-        query.message.as_deref(),
     )?;
     if let Ok(value) = serde_json::to_value(&deleted) {
         live_hub.publish(trigger_delete_envelope(
@@ -1875,138 +1869,38 @@ fn settings_update_detail(rejection: &JsonRejection) -> String {
     }
 }
 
-fn run_launch_payload(headers: &HeaderMap, body: Bytes) -> Result<RunLaunchRequest, Response> {
-    let value = run_body_value(headers, body)?;
-    let object = run_body_object(&value)?;
-    let mut errors = required_field_errors(object, &["flow_name", "summary"], &value);
-    // Only an admitted delegation fixes a run's ID.
-    errors.extend(
-        extra_field_errors(object, &[])
-            .into_iter()
-            .filter(|error| error["loc"][1] == "run_id"),
-    );
-    if !errors.is_empty() {
-        return Err(run_validation_response(errors));
-    }
-    deserialize_run_payload(value)
+/// A raw JSON body as `T`: 415 unless it carries exactly one JSON media type,
+/// 400 unless it is a JSON object that deserializes.
+fn raw_json_payload<T: DeserializeOwned>(
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Result<T, WorkspaceApiError> {
+    typed_json_object(raw_json_object(headers, body)?)
 }
 
-fn run_retry_payload(headers: &HeaderMap, body: Bytes) -> Result<RunRetryRequest, Response> {
-    let value = run_body_value(headers, body)?;
-    let object = run_body_object(&value)?;
-    let errors = extra_field_errors(object, &["conversation_handle"]);
-    if !errors.is_empty() {
-        return Err(run_validation_response(errors));
-    }
-    deserialize_run_payload(value)
-}
-
-fn run_continue_payload(headers: &HeaderMap, body: Bytes) -> Result<RunContinueRequest, Response> {
-    let value = run_body_value(headers, body)?;
-    let object = run_body_object(&value)?;
-    let mut errors = required_field_errors(object, &["start_node", "flow_source_mode"], &value);
-    errors.extend(extra_field_errors(
-        object,
-        &[
-            "start_node",
-            "flow_source_mode",
-            "flow_name",
-            "project_path",
-            "conversation_handle",
-            "model",
-            "llm_provider",
-            "llm_profile",
-            "reasoning_effort",
-        ],
-    ));
-    if !errors.is_empty() {
-        return Err(run_validation_response(errors));
-    }
-    deserialize_run_payload(value)
-}
-
-fn run_body_value(headers: &HeaderMap, body: Bytes) -> Result<Value, Response> {
+fn raw_json_object(
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Result<serde_json::Map<String, Value>, WorkspaceApiError> {
     if !crate::is_json_content_type(headers) {
-        return Err(crate::unsupported_media_type());
+        return Err(WorkspaceError::UnsupportedMediaType(
+            "Expected Content-Type: application/json.".into(),
+        )
+        .into());
     }
-    serde_json::from_slice::<Value>(&body).map_err(|error| {
-        run_validation_response(vec![json!({
-            "type": "json_invalid",
-            "loc": ["body", error.column()],
-            "msg": "JSON decode error",
-            "input": {},
-            "ctx": {
-                "error": error.to_string(),
-            },
-        })])
+    serde_json::from_slice(body).map_err(|error| {
+        WorkspaceError::Validation(format!("Invalid request body: {error}")).into()
     })
 }
 
-fn run_body_object(value: &Value) -> Result<&serde_json::Map<String, Value>, Response> {
-    value.as_object().ok_or_else(|| {
-        run_validation_response(vec![json!({
-            "type": "model_attributes_type",
-            "loc": ["body"],
-            "msg": "Input should be a valid dictionary or object to extract fields from",
-            "input": value,
-        })])
+// Serde accepts a JSON array for a struct; going through the object first
+// keeps `[]` out.
+fn typed_json_object<T: DeserializeOwned>(
+    object: serde_json::Map<String, Value>,
+) -> Result<T, WorkspaceApiError> {
+    serde_json::from_value(Value::Object(object)).map_err(|error| {
+        WorkspaceError::Validation(format!("Invalid request body: {error}")).into()
     })
-}
-
-fn required_field_errors(
-    object: &serde_json::Map<String, Value>,
-    fields: &[&str],
-    input: &Value,
-) -> Vec<Value> {
-    fields
-        .iter()
-        .filter(|field| !object.contains_key(**field))
-        .map(|field| {
-            json!({
-                "type": "missing",
-                "loc": ["body", *field],
-                "msg": "Field required",
-                "input": input,
-            })
-        })
-        .collect()
-}
-
-fn extra_field_errors(
-    object: &serde_json::Map<String, Value>,
-    allowed_fields: &[&str],
-) -> Vec<Value> {
-    object
-        .iter()
-        .filter(|(field, _)| !allowed_fields.contains(&field.as_str()))
-        .map(|(field, value)| {
-            json!({
-                "type": "extra_forbidden",
-                "loc": ["body", field],
-                "msg": "Extra inputs are not permitted",
-                "input": value,
-            })
-        })
-        .collect()
-}
-
-fn deserialize_run_payload<T: DeserializeOwned>(value: Value) -> Result<T, Response> {
-    serde_json::from_value(value.clone()).map_err(|error| {
-        run_validation_response(vec![json!({
-            "type": "value_error",
-            "loc": ["body"],
-            "msg": error.to_string(),
-            "input": value,
-        })])
-    })
-}
-
-fn run_validation_response(errors: Vec<Value>) -> Response {
-    (
-        StatusCode::UNPROCESSABLE_ENTITY,
-        Json(json!({ "detail": errors })),
-    )
-        .into_response()
 }
 
 fn query_payload<T>(payload: Result<Query<T>, QueryRejection>) -> Result<T, WorkspaceApiError> {
@@ -2076,30 +1970,6 @@ fn publish_run_ids_from_value_except(
             continue;
         }
         publish_live_run_after(settings, live_hub, &run_id, None);
-    }
-}
-
-fn collect_run_ids_from_value(value: &Value, run_ids: &mut BTreeSet<String>) {
-    match value {
-        Value::Object(object) => {
-            for (key, value) in object {
-                if matches!(
-                    key.as_str(),
-                    "run_id" | "pipeline_id" | "source_run_id" | "result_run_id" | "target_run_id"
-                ) {
-                    if let Some(run_id) = value.as_str().filter(|value| !value.trim().is_empty()) {
-                        run_ids.insert(run_id.to_string());
-                    }
-                }
-                collect_run_ids_from_value(value, run_ids);
-            }
-        }
-        Value::Array(values) => {
-            for value in values {
-                collect_run_ids_from_value(value, run_ids);
-            }
-        }
-        _ => {}
     }
 }
 

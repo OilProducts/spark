@@ -101,12 +101,11 @@ impl TriggerService {
     ) -> TriggerResult<SerializedTrigger> {
         let repository = self.repositories.definitions(&request.project_path)?;
         let enabled = request.enabled;
-        let message = request.message.clone();
         let mut definition = normalize_trigger_create(request)?;
         definition.project_path = repository.project_path().to_string();
         let mission_id = definition.action.mission_id.clone();
         let poll_headers = take_poll_headers(&mut definition);
-        definition.revision = repository.put(&definition, message.as_deref())?;
+        definition.revision = repository.put(&definition)?;
         let mut webhook_secret = None;
         self.repositories
             .runtime_state(&definition.project_path)?
@@ -161,7 +160,6 @@ impl TriggerService {
         let existing_binding = (current.mission_id.clone(), current.poll_headers.clone());
         let enabled = request.enabled;
         let regenerate = request.regenerate_webhook_secret;
-        let message = request.message.clone();
         let mut definition = normalize_trigger_update(current.bind(existing.clone()), request)?;
         let binding = (
             definition.action.mission_id.take(),
@@ -186,7 +184,7 @@ impl TriggerService {
                     }
                 })?;
             }
-            definition.revision = repository.put(&definition, message.as_deref())?;
+            definition.revision = repository.put(&definition)?;
         }
         let rebound = binding != existing_binding;
         let mut webhook_secret = None;
@@ -279,7 +277,6 @@ impl TriggerService {
         project_path: &str,
         trigger_id: &str,
         expected_revision: &str,
-        message: Option<&str>,
     ) -> TriggerResult<TriggerDeleteResponse> {
         let repository = self.repositories.definitions(project_path)?;
         let definition = repository
@@ -297,7 +294,7 @@ impl TriggerService {
         self.repositories
             .runtime_state(project_path)?
             .delete(trigger_id)?;
-        repository.delete(trigger_id, expected_revision, message)?;
+        repository.delete(trigger_id, expected_revision)?;
         Ok(TriggerDeleteResponse {
             status: "deleted".to_string(),
             id: trigger_id.to_string(),
@@ -315,17 +312,6 @@ impl TriggerService {
     /// that cannot run, without reconciling anything.
     pub fn trigger_issues(&self, project_path: Option<&str>) -> TriggerResult<Vec<TriggerIssue>> {
         Ok(self.repositories.issues(project_path)?)
-    }
-
-    pub fn handle_webhook(
-        &self,
-        request: WebhookHandleRequest,
-    ) -> TriggerResult<WebhookHandleResponse> {
-        let definition = authenticate_webhook_request(&self.repositories, &request)?;
-        Ok(WebhookHandleResponse {
-            ok: true,
-            trigger_id: definition.id,
-        })
     }
 
     /// The trigger with its stored state; a read writes nothing.

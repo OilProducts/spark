@@ -170,12 +170,6 @@ impl ProjectRegistry {
         self.read_project_record_by_id(&project_paths.project_id)
     }
 
-    pub fn read_project_paths_by_id(&self, project_id: &str) -> Result<Option<ProjectPaths>> {
-        Ok(self.read_project_record_by_id(project_id)?.map(|record| {
-            self.paths_for(record.project_id, record.project_path, record.display_name)
-        }))
-    }
-
     pub fn read_project_record_by_id(&self, project_id: &str) -> Result<Option<ProjectRecord>> {
         read_record(&self.connection()?, project_id)
     }

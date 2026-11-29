@@ -11,11 +11,12 @@ use time::OffsetDateTime;
 use crate::error::{Result, StorageError};
 use crate::{write_atomic, ConversationRepository};
 
-use super::commit::{commit_rejected, iso_now, missing, parse_json, readable, to_object};
+use super::commit::{commit_rejected, missing, parse_json, readable, to_object};
 use super::database::{AttachmentRow, ConversationRow};
 use super::records::ConversationMeta;
 use super::store::{remove_dir_if_exists, CommitNotice};
 use super::tool_output::is_safe_segment_file_id;
+use spark_common::iso_now;
 
 pub const ATTACHMENTS_DIR_NAME: &str = "attachments";
 
@@ -226,25 +227,6 @@ impl ConversationRepository {
                 .map_err(|source| StorageError::io("read attachment", &path, source))?;
             Ok(Some((record, bytes)))
         })
-    }
-
-    pub fn list_attachments(
-        &self,
-        conversation_id: &str,
-        project_path: &str,
-    ) -> Result<Vec<ConversationAttachment>> {
-        let project_path = self
-            .store()
-            .registry()
-            .project_paths(project_path)?
-            .project_path;
-        Ok(self
-            .store()
-            .database()
-            .read(|read| attachment_rows(read.connection(), conversation_id, &project_path, None))?
-            .into_iter()
-            .map(|(record, _, _)| record)
-            .collect())
     }
 
     /// Delete one attachment no turn references. Returns whether it existed;

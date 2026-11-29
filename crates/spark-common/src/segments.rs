@@ -630,33 +630,6 @@ pub fn materialize_segment_for_event<S: SegmentStore + ?Sized>(
     }
 }
 
-pub fn should_emit_segment_upsert_for_event(event: &TurnStreamEvent) -> bool {
-    match &event.kind {
-        TurnStreamEventKind::ContentDelta | TurnStreamEventKind::ToolCallUpdated => false,
-        TurnStreamEventKind::Other(kind) if kind == "model_tool_call_delta" => false,
-        _ => true,
-    }
-}
-
-/// Finalize every still-transient segment at the provider's authoritative
-/// turn boundary. The returned values are the corrective upserts; applying
-/// this function again to the same projection is a no-op.
-pub fn finalize_turn_segments(
-    snapshot: &mut Value,
-    turn_id: &str,
-    successful: bool,
-    now: &str,
-) -> Vec<Value> {
-    let Some(segments) = snapshot.get_mut("segments").and_then(Value::as_array_mut) else {
-        return Vec::new();
-    };
-    segments
-        .iter_mut()
-        .filter(|segment| segment.get("turn_id").and_then(Value::as_str) == Some(turn_id))
-        .filter_map(|segment| finalize_segment(segment, successful, now).then(|| segment.clone()))
-        .collect()
-}
-
 /// Whether a segment is still transient: streaming, running or pending.
 pub fn is_open_segment_status(status: &str) -> bool {
     matches!(status, "streaming" | "running" | "pending")
@@ -1775,6 +1748,18 @@ mod tests {
         assert!(chunk.repeat(10).starts_with(output));
     }
 
+    /// Applies [`finalize_segment`] to every segment, returning those it changed.
+    fn finalize_turn(snapshot: &mut Value, successful: bool, now: &str) -> Vec<Value> {
+        snapshot["segments"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .filter_map(|segment| {
+                finalize_segment(segment, successful, now).then(|| segment.clone())
+            })
+            .collect()
+    }
+
     #[test]
     fn turn_boundary_yields_unmatched_tools_without_losing_output_and_is_idempotent() {
         let mut container = serde_json::json!({});
@@ -1793,8 +1778,7 @@ mod tests {
             None,
         );
 
-        let changed =
-            finalize_turn_segments(&mut container, "turn-1", true, "2026-07-08T10:00:02Z");
+        let changed = finalize_turn(&mut container, true, "2026-07-08T10:00:02Z");
         assert_eq!(changed.len(), 1);
         assert_eq!(changed[0]["status"], "complete");
         assert_eq!(changed[0]["tool_call"]["status"], "yielded");
@@ -1803,10 +1787,7 @@ mod tests {
             changed[0]["tool_call"]["completion_reason"],
             "turn_boundary_yield"
         );
-        assert!(
-            finalize_turn_segments(&mut container, "turn-1", true, "2026-07-08T10:00:02Z")
-                .is_empty()
-        );
+        assert!(finalize_turn(&mut container, true, "2026-07-08T10:00:02Z").is_empty());
     }
 
     fn turn_completed_event(app_turn_id: Option<&str>) -> TurnStreamEvent {
@@ -1921,8 +1902,7 @@ mod tests {
             "2026-07-08T10:00:00Z",
             None,
         );
-        let changed =
-            finalize_turn_segments(&mut container, "turn-1", false, "2026-07-08T10:00:02Z");
+        let changed = finalize_turn(&mut container, false, "2026-07-08T10:00:02Z");
         assert_eq!(changed.len(), 1);
         assert_eq!(changed[0]["status"], "failed");
         assert_eq!(changed[0]["error_code"], "tool_completion_missing");
@@ -1954,8 +1934,7 @@ mod tests {
         assert_eq!(segment["tool_call"]["status"], "running");
         assert!(segment.get("completed_at").is_none());
 
-        let changed =
-            finalize_turn_segments(&mut container, "turn-1", false, "2026-07-08T10:00:02Z");
+        let changed = finalize_turn(&mut container, false, "2026-07-08T10:00:02Z");
         assert_eq!(changed.len(), 1);
         assert_eq!(changed[0]["status"], "failed");
         assert_eq!(changed[0]["tool_call"]["status"], "failed");
@@ -1985,10 +1964,7 @@ mod tests {
             "2026-07-08T10:00:01Z",
             None,
         );
-        assert!(
-            finalize_turn_segments(&mut container, "turn-1", true, "2026-07-08T10:00:02Z")
-                .is_empty()
-        );
+        assert!(finalize_turn(&mut container, true, "2026-07-08T10:00:02Z").is_empty());
         let segment = &container["segments"][0];
         assert_eq!(segment["tool_call"]["status"], "completed");
         assert!(segment["tool_call"].get("completion_reason").is_none());

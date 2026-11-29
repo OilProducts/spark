@@ -58,47 +58,24 @@ fn serve_binary_process_exposes_product_shell_and_mount_boundaries() {
     assert_eq!(favicon.header("content-type"), Some("image/png"));
     assert_eq!(favicon.body, b"spark-process-favicon\n");
 
-    let workspace_base = http_get(server.port, "/workspace");
-    let expected_workspace_location = format!("http://127.0.0.1:{}/workspace/", server.port);
-    assert_eq!(workspace_base.status, 307);
-    assert_eq!(
-        workspace_base.header("location"),
-        Some(expected_workspace_location.as_str())
-    );
-    assert!(workspace_base.header("content-type").is_none());
-    assert!(workspace_base.body.is_empty());
-
-    // A Host that does not name the listener gets no tokenless redirect.
+    // A Host that does not name the listener is refused.
     let foreign_host =
         try_http_get_with_host(server.port, "/workspace", "testserver").expect("HTTP response");
     assert_eq!(foreign_host.status, 401);
     assert!(foreign_host.header("location").is_none());
 
-    let workspace_slash = http_get(server.port, "/workspace/");
-    assert_eq!(workspace_slash.status, 404);
-    assert_eq!(
-        workspace_slash.header("content-type"),
-        Some("application/json")
-    );
-    assert_eq!(workspace_slash.body_text(), r#"{"detail":"Not Found"}"#);
-
-    let attractor_base = http_get(server.port, "/attractor");
-    let expected_attractor_location = format!("http://127.0.0.1:{}/attractor/", server.port);
-    assert_eq!(attractor_base.status, 307);
-    assert_eq!(
-        attractor_base.header("location"),
-        Some(expected_attractor_location.as_str())
-    );
-    assert!(attractor_base.header("content-type").is_none());
-    assert!(attractor_base.body.is_empty());
-
-    let attractor_slash = http_get(server.port, "/attractor/");
-    assert_eq!(attractor_slash.status, 404);
-    assert_eq!(
-        attractor_slash.header("content-type"),
-        Some("application/json")
-    );
-    assert_eq!(attractor_slash.body_text(), r#"{"detail":"Not Found"}"#);
+    // The mount roots are not pages and do not redirect.
+    for path in ["/workspace", "/workspace/", "/attractor", "/attractor/"] {
+        let response = http_get(server.port, path);
+        assert_eq!(response.status, 404, "{path}");
+        assert_eq!(
+            response.header("content-type"),
+            Some("application/json"),
+            "{path}"
+        );
+        assert_eq!(response.body_text(), r#"{"detail":"Not Found"}"#, "{path}");
+        assert!(response.header("location").is_none(), "{path}");
+    }
 
     let api_missing = http_get(server.port, "/workspace/api/missing");
     assert_eq!(api_missing.status, 404);
