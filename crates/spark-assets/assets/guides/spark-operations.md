@@ -165,7 +165,6 @@ spark run cancel <run_id>
 - `spark run context` prints the run's current context.
 - `spark run artifacts` lists a run's artifacts; pass an artifact `<path>` to read that file's contents.
 - `GET /workspace/api/live/events` is the browser/operator live delivery stream. It multiplexes observed resources: conversations use `conversation_id` with required `conversation_project_path`, runs overview uses optional active-project `runs_project_path` and omits it for all-project runs, triggers use `triggers_project_path`, and selected-run tailing uses `run_id` only after selected-run detail plus durable journal hydration establish a cursor. `run_sequence` and `conversation_revision` are reconnect/catch-up cursors, not steady-state stream identity.
-- `GET /attractor/pipelines/{id}/events` is deprecated for Spark UI/operator clients. Prefer `spark run events <run_id>`.
 - For operator-only checkpoint or graph-preview snapshots, query `GET /attractor/pipelines/<pipeline_id>/checkpoint` or `GET /attractor/pipelines/<pipeline_id>/graph-preview`.
 
 ## Answer Pending Human Gates
@@ -223,7 +222,7 @@ A trigger belongs to a project: its definition is `triggers/<id>.toml` in the pr
 spark trigger list --text
 spark trigger list --all-projects --text
 spark trigger get <trigger_id> --text
-spark trigger create --json /absolute/path/to/trigger.json --message "Nightly audit"
+spark trigger create --json /absolute/path/to/trigger.json
 spark trigger update <trigger_id> --json /absolute/path/to/trigger-patch.json
 spark trigger delete <trigger_id> --expected-revision <revision>
 ```
@@ -232,7 +231,7 @@ spark trigger delete <trigger_id> --expected-revision <revision>
 
 Trigger operation notes:
 
-- Every create, update and delete writes the trigger's file in the project's definitions; the optional message is descriptive and Spark makes no Git commit. A definition edited by hand is picked up on the next tick.
+- Every create, update and delete writes the trigger's file in the project's definitions and Spark makes no Git commit. A definition edited by hand is picked up on the next tick.
 - A definition makes a trigger available; it fires only once this installation activates it. Creating or updating with `enabled: true` validates the action's target and execution profile, then activates; a failed activation leaves the trigger inactive with `state.activation_error`. Activation is private state and writes no definition. A definition added by hand or arriving with a clone starts inactive.
 - Changing a trigger's source or action, including its execution profile, deactivates it until it is activated again; descriptive edits do not. Deleting a definition, through Spark or on disk, removes its activation and secrets, and recreating it restores neither. An unreadable or invalid definition is reported, never treated as deleted, and never fires.
 - A `mission` action's `mission_id` and a poll source's headers are private bindings: Spark keeps them with the activation, not in the definition.

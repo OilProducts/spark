@@ -46,8 +46,6 @@ async fn trigger_cli_exercises_real_m4_routes_and_storage_effects() {
             project,
             "--json",
             create_payload.to_str().expect("create path"),
-            "--message",
-            "Watch CI for the release",
             "--base-url",
             server.base_url.as_str(),
         ],

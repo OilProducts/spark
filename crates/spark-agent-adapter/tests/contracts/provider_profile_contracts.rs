@@ -362,12 +362,14 @@ fn custom_tool_registration_is_latest_wins_by_name_after_profile_creation() {
 #[test]
 fn catalog_provider_check_applies_to_api_providers_not_harnesses() {
     let data = tempfile::tempdir().expect("tempdir");
-    let settings =
-        spark_common::settings::resolve_settings(&spark_common::settings::SettingsOverrides {
+    let settings = spark_common::settings::resolve_settings_with_env(
+        &spark_common::settings::SettingsOverrides {
             data_dir: Some(data.path().to_path_buf()),
             ..Default::default()
-        })
-        .expect("settings");
+        },
+        &spark_common::paths::ProcessEnvironment,
+    )
+    .expect("settings");
     let selection = |provider: &str| spark_common::settings::ModelSettings {
         provider: Some(provider.into()),
         model: Some("gpt-6-astra".into()),
@@ -387,12 +389,14 @@ fn catalog_provider_check_applies_to_api_providers_not_harnesses() {
 #[test]
 fn settings_validation_rejects_choice_offering_harnesses_without_a_model() {
     let data = tempfile::tempdir().expect("tempdir");
-    let settings =
-        spark_common::settings::resolve_settings(&spark_common::settings::SettingsOverrides {
+    let settings = spark_common::settings::resolve_settings_with_env(
+        &spark_common::settings::SettingsOverrides {
             data_dir: Some(data.path().to_path_buf()),
             ..Default::default()
-        })
-        .expect("settings");
+        },
+        &spark_common::paths::ProcessEnvironment,
+    )
+    .expect("settings");
     std::fs::create_dir_all(&settings.config_dir).expect("config dir");
     std::fs::write(
         settings.config_dir.join("spark.toml"),

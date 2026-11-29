@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::error::{Result, SparkCommonError};
 use crate::paths::{
     detect_project_root, ensure_directory, expand_tilde_with_env, normalize_path_with_env,
-    tilde_rest, Environment, ProcessEnvironment,
+    tilde_rest, Environment,
 };
 
 pub const ENV_HOME_DIR: &str = "SPARK_HOME";
@@ -618,10 +618,6 @@ pub struct SettingsOverrides {
     pub data_dir: Option<PathBuf>,
     pub runs_dir: Option<PathBuf>,
     pub ui_dir: Option<PathBuf>,
-}
-
-pub fn resolve_settings(overrides: &SettingsOverrides) -> Result<SparkSettings> {
-    resolve_settings_with_env(overrides, &ProcessEnvironment)
 }
 
 pub fn resolve_settings_with_env(

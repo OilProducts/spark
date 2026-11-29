@@ -1372,12 +1372,14 @@ fn turn_with_its_own_harness_ignores_an_unreachable_acp_default() {
     let _seed_guard =
         EnvVarGuard::set("ATTRACTOR_CODEX_SEED_DIR", temp.path().join("missing-seed"));
     // Spark resolves an inheriting turn's settings before backend dispatch.
-    let settings =
-        spark_common::settings::resolve_settings(&spark_common::settings::SettingsOverrides {
+    let settings = spark_common::settings::resolve_settings_with_env(
+        &spark_common::settings::SettingsOverrides {
             data_dir: Some(temp.path().join("spark-home")),
             ..Default::default()
-        })
-        .expect("settings");
+        },
+        &spark_common::paths::ProcessEnvironment,
+    )
+    .expect("settings");
     let (_, error) = spark_agent_adapter::config::read_project_model_defaults(
         &settings,
         &temp.path().to_string_lossy(),
