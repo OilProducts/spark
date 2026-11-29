@@ -1,13 +1,15 @@
 // Only where the platform offers no safe call, each allowed where it is used.
 #![deny(unsafe_code)]
 
-//! Rust-owned adapter contracts for Spark agent and codergen migration.
+//! Spark's agent backends. Runs agent turns and codergen stages either in-process
+//! (a [`session::Session`] over a provider profile and the unified LLM client) or
+//! through an external harness: Codex app-server, Claude Code, or an ACP agent.
+//! It also owns the tools, prompt context and process environment those agents get.
 
 pub mod acp;
 pub mod agent;
 pub mod apply_patch;
 pub mod attachments;
-pub mod boundary_cli;
 pub mod claude_code;
 pub mod codergen;
 pub mod codex_app_server;
@@ -21,6 +23,7 @@ mod initial_context;
 mod interaction;
 pub mod llm_backend;
 pub mod local_environment;
+mod process_env;
 pub mod profiles;
 pub mod project_docs;
 pub mod session;
@@ -62,10 +65,9 @@ pub use codergen::{
     SESSION_NAME_METADATA_KEY,
 };
 pub use codex_app_server::{
-    build_codex_runtime_environment, codex_models_from_list_result, configure_agent_api,
-    configure_codex_spark_home, list_available_codex_models, parse_jsonrpc_line,
-    process_codex_app_server_message, AgentApi, CodexAppServerBackend, CodexAppServerClient,
-    CodexAppServerError, CodexAppServerTurnState, CodexModelMetadata, MANAGED_AGENT_API_KEYS,
+    build_codex_runtime_environment, codex_models_from_list_result, list_available_codex_models,
+    parse_jsonrpc_line, process_codex_app_server_message, CodexAppServerBackend,
+    CodexAppServerClient, CodexAppServerError, CodexAppServerTurnState, CodexModelMetadata,
 };
 pub use config::SessionConfig;
 pub use context::{
@@ -89,11 +91,13 @@ pub use llm_backend::{
     RustLlmAgentTurnBackend, RustLlmCodergenBackend, UtilityCall,
 };
 pub use local_environment::LocalExecutionEnvironment;
+pub use process_env::{
+    configure_agent_api, configure_codex_spark_home, AgentApi, MANAGED_AGENT_API_KEYS,
+};
 pub use profiles::{
-    create_anthropic_profile, create_gemini_profile, create_gemini_profile_with_options,
-    create_openai_compatible_profile, create_openai_profile, create_provider_profile,
-    normalize_provider_selector, GeminiProfileOptions, NormalizedProviderSelector, ProviderFamily,
-    ProviderProfile,
+    create_anthropic_profile, create_gemini_profile, create_openai_compatible_profile,
+    create_openai_profile, create_provider_profile, normalize_provider_selector,
+    NormalizedProviderSelector, ProviderFamily, ProviderProfile,
 };
 pub use project_docs::{
     discover_project_documents, discover_project_documents_with_budget, load_project_documents,

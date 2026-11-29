@@ -24,7 +24,6 @@ pub struct EnvironmentContext {
     pub os_version: String,
     pub today: String,
     pub model_display_name: String,
-    pub knowledge_cutoff: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -116,7 +115,6 @@ pub fn snapshot_environment_context(
         os_version: environment.os_version(),
         today: OffsetDateTime::now_utc().date().to_string(),
         model_display_name: model_display_name(profile),
-        knowledge_cutoff: knowledge_cutoff(profile),
     }
 }
 
@@ -148,7 +146,6 @@ pub fn build_environment_context_block(context: &EnvironmentContext) -> String {
         format!("OS version: {}", context.os_version),
         format!("Today's date: {}", context.today),
         format!("Model: {}", context.model_display_name),
-        format!("Knowledge cutoff: {}", context.knowledge_cutoff),
         "</environment>".to_string(),
     ]);
     lines.join("\n")
@@ -462,15 +459,5 @@ fn model_display_name(profile: &ProviderProfile) -> String {
                     .unwrap_or_else(|| profile.model.clone())
             })
         })
-        .unwrap_or_else(|| "unknown".to_string())
-}
-
-fn knowledge_cutoff(profile: &ProviderProfile) -> String {
-    profile
-        .knowledge_cutoff_date
-        .as_ref()
-        .or(profile.knowledge_cutoff.as_ref())
-        .filter(|value| !value.trim().is_empty())
-        .cloned()
         .unwrap_or_else(|| "unknown".to_string())
 }

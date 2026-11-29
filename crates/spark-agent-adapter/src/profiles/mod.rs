@@ -14,15 +14,67 @@ pub mod gemini;
 pub mod openai;
 
 pub use anthropic::{build_anthropic_tool_registry, create_anthropic_profile};
-pub use gemini::{
-    build_gemini_tool_registry, create_gemini_profile, create_gemini_profile_with_options,
-    GeminiProfileOptions,
-};
+pub use gemini::{build_gemini_tool_registry, create_gemini_profile};
 pub use openai::{
     build_openai_compatible_tool_registry, build_openai_tool_registry,
-    create_openai_compatible_profile, create_openai_profile, create_provider_profile,
-    normalize_provider_selector, NormalizedProviderSelector, ProviderFamily,
+    create_openai_compatible_profile, create_openai_profile,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderFamily {
+    OpenAI,
+    Anthropic,
+    Gemini,
+    OpenAICompatible,
+}
+
+pub fn create_provider_profile(selector: &str, model: impl Into<String>) -> ProviderProfile {
+    match normalize_provider_selector(selector).family {
+        ProviderFamily::OpenAI => create_openai_profile(model),
+        ProviderFamily::Anthropic => create_anthropic_profile(model),
+        ProviderFamily::Gemini => create_gemini_profile(model),
+        ProviderFamily::OpenAICompatible => create_openai_compatible_profile(selector, model),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NormalizedProviderSelector {
+    pub id: String,
+    pub family: ProviderFamily,
+}
+
+/// Any selector that is not a built-in alias names an OpenAI-compatible provider.
+pub fn normalize_provider_selector(selector: &str) -> NormalizedProviderSelector {
+    builtin_provider_selector(selector).unwrap_or_else(|| NormalizedProviderSelector {
+        id: selector.trim().to_ascii_lowercase().replace('-', "_"),
+        family: ProviderFamily::OpenAICompatible,
+    })
+}
+
+/// Spark's built-in provider aliases; `None` for any other selector.
+pub(crate) fn builtin_provider_selector(selector: &str) -> Option<NormalizedProviderSelector> {
+    let (id, family) = match selector
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', "_")
+        .as_str()
+    {
+        "openai" => ("openai", ProviderFamily::OpenAI),
+        "anthropic" | "claude" | "claude_code" => ("anthropic", ProviderFamily::Anthropic),
+        "gemini" | "google" | "google_gemini" => ("gemini", ProviderFamily::Gemini),
+        "openrouter" => ("openrouter", ProviderFamily::OpenAICompatible),
+        "litellm" => ("litellm", ProviderFamily::OpenAICompatible),
+        "codex" => ("codex", ProviderFamily::OpenAICompatible),
+        "openai_compatible" | "compatible" => {
+            ("openai_compatible", ProviderFamily::OpenAICompatible)
+        }
+        _ => return None,
+    };
+    Some(NormalizedProviderSelector {
+        id: id.to_string(),
+        family,
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderProfile {
@@ -48,10 +100,6 @@ pub struct ProviderProfile {
     pub context_window_size: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub knowledge_cutoff: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub knowledge_cutoff_date: Option<String>,
     #[serde(default)]
     pub supports_reasoning: bool,
     #[serde(default)]
@@ -74,8 +122,6 @@ impl Default for ProviderProfile {
             provider_options: BTreeMap::new(),
             context_window_size: None,
             display_name: None,
-            knowledge_cutoff: None,
-            knowledge_cutoff_date: None,
             supports_reasoning: false,
             supports_streaming: false,
             supports_parallel_tool_calls: false,
@@ -347,14 +393,13 @@ pub(crate) fn instruction_provider_family(
 }
 
 fn instruction_family_from_provider_selector(value: &str) -> Option<InstructionProviderFamily> {
-    match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
-        "openai" | "openrouter" | "litellm" | "codex" | "openai_compatible" | "compatible" => {
-            Some(InstructionProviderFamily::OpenAI)
+    Some(match builtin_provider_selector(value)?.family {
+        ProviderFamily::OpenAI | ProviderFamily::OpenAICompatible => {
+            InstructionProviderFamily::OpenAI
         }
-        "anthropic" | "claude" | "claude_code" => Some(InstructionProviderFamily::Anthropic),
-        "gemini" | "google" | "google_gemini" => Some(InstructionProviderFamily::Gemini),
-        _ => None,
-    }
+        ProviderFamily::Anthropic => InstructionProviderFamily::Anthropic,
+        ProviderFamily::Gemini => InstructionProviderFamily::Gemini,
+    })
 }
 
 fn instruction_family_from_text(value: &str) -> Option<InstructionProviderFamily> {

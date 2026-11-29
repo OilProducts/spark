@@ -821,7 +821,7 @@ fn spark_path(
         .filter(|(key, _)| crate::local_environment::is_path_key(key))
         .last()
         .map(|(_, value)| value.as_str());
-    crate::codex_app_server::spark_agent_environment(path)
+    crate::process_env::spark_agent_environment(path)
         .into_iter()
         .find(|(key, _)| key == "PATH")
 }

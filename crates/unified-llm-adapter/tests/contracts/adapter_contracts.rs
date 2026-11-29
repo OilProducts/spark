@@ -11,9 +11,16 @@ use unified_llm_adapter::{
 
 #[test]
 fn retry_error_usage_stream_observation_matches_committed_fixture() {
-    assert_fixture_observation(
+    let mut expected = fixture("retry-error-usage-stream")["observation"].clone();
+    // The shared fixture also records a cost estimate this crate no longer computes.
+    expected
+        .as_object_mut()
+        .expect("retry-error-usage-stream fixture must include observation")
+        .remove("usage_cost");
+    assert_json_matches_fixture(
+        &retry_error_usage_stream_observation(),
+        &expected,
         "retry-error-usage-stream",
-        retry_error_usage_stream_observation(),
     );
 }
 
@@ -198,15 +205,6 @@ fn retry_error_usage_stream_observation() -> Value {
             ..Usage::default()
         }),
     ));
-    let usage = Usage {
-        input_tokens: 10,
-        output_tokens: 5,
-        total_tokens: 15,
-        ..Usage::default()
-    };
-    let cost = usage
-        .cost_for_model(&get_model_info("gpt-5.2").unwrap())
-        .unwrap();
 
     json!({
         "retry_policy": policy,
@@ -238,7 +236,6 @@ fn retry_error_usage_stream_observation() -> Value {
                 .map(|event| serde_json::to_value(&event.r#type).unwrap())
                 .collect::<Vec<_>>(),
         },
-        "usage_cost": cost,
     })
 }
 

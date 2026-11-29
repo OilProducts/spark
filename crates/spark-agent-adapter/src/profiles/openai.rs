@@ -2,67 +2,6 @@ use crate::profiles::ProviderProfile;
 use crate::tools::builtins;
 use crate::tools::ToolRegistry;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProviderFamily {
-    OpenAI,
-    Anthropic,
-    Gemini,
-    OpenAICompatible,
-}
-
-pub fn create_provider_profile(selector: &str, model: impl Into<String>) -> ProviderProfile {
-    match normalize_provider_selector(selector).family {
-        ProviderFamily::OpenAI => create_openai_profile(model),
-        ProviderFamily::Anthropic => crate::profiles::anthropic::create_anthropic_profile(model),
-        ProviderFamily::Gemini => crate::profiles::gemini::create_gemini_profile(model),
-        ProviderFamily::OpenAICompatible => create_openai_compatible_profile(selector, model),
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NormalizedProviderSelector {
-    pub id: String,
-    pub family: ProviderFamily,
-}
-
-pub fn normalize_provider_selector(selector: &str) -> NormalizedProviderSelector {
-    let normalized = selector.trim().to_ascii_lowercase().replace('-', "_");
-    match normalized.as_str() {
-        "openai" => NormalizedProviderSelector {
-            id: "openai".to_string(),
-            family: ProviderFamily::OpenAI,
-        },
-        "anthropic" | "claude" | "claude_code" => NormalizedProviderSelector {
-            id: "anthropic".to_string(),
-            family: ProviderFamily::Anthropic,
-        },
-        "gemini" | "google" | "google_gemini" => NormalizedProviderSelector {
-            id: "gemini".to_string(),
-            family: ProviderFamily::Gemini,
-        },
-        "openrouter" => NormalizedProviderSelector {
-            id: "openrouter".to_string(),
-            family: ProviderFamily::OpenAICompatible,
-        },
-        "litellm" => NormalizedProviderSelector {
-            id: "litellm".to_string(),
-            family: ProviderFamily::OpenAICompatible,
-        },
-        "codex" => NormalizedProviderSelector {
-            id: "codex".to_string(),
-            family: ProviderFamily::OpenAICompatible,
-        },
-        "openai_compatible" | "compatible" => NormalizedProviderSelector {
-            id: "openai_compatible".to_string(),
-            family: ProviderFamily::OpenAICompatible,
-        },
-        _ => NormalizedProviderSelector {
-            id: normalized,
-            family: ProviderFamily::OpenAICompatible,
-        },
-    }
-}
-
 pub fn create_openai_profile(model: impl Into<String>) -> ProviderProfile {
     let mut profile = ProviderProfile::new("openai", model);
     profile.system_prompt = openai_system_prompt();
@@ -79,7 +18,7 @@ pub fn create_openai_compatible_profile(
     selector: &str,
     model: impl Into<String>,
 ) -> ProviderProfile {
-    let normalized = normalize_provider_selector(selector);
+    let normalized = crate::profiles::normalize_provider_selector(selector);
     let mut profile = ProviderProfile::new(normalized.id, model);
     profile.system_prompt = openai_compatible_system_prompt();
     profile.display_name = match profile.id.as_str() {

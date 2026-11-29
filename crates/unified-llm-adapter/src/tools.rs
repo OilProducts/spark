@@ -13,37 +13,6 @@ use crate::timeouts::{check_abort, AbortSignal};
 pub type ToolExecuteHandler =
     Arc<dyn Fn(ToolInvocation) -> Result<Value, AdapterError> + Send + Sync + 'static>;
 
-#[derive(Clone)]
-pub struct ToolRepair(
-    Arc<dyn Fn(ToolRepairInvocation) -> Result<Value, AdapterError> + Send + Sync + 'static>,
-);
-
-impl ToolRepair {
-    pub fn new<F>(repair_handler: F) -> Self
-    where
-        F: Fn(ToolRepairInvocation) -> Result<Value, AdapterError> + Send + Sync + 'static,
-    {
-        Self(Arc::new(repair_handler))
-    }
-
-    pub fn repair(&self, invocation: ToolRepairInvocation) -> Result<Value, AdapterError> {
-        invocation.check_abort()?;
-        (self.0)(invocation)
-    }
-}
-
-impl fmt::Debug for ToolRepair {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("ToolRepair(..)")
-    }
-}
-
-impl PartialEq for ToolRepair {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
 #[derive(Clone, Serialize)]
 pub struct Tool {
     pub name: String,
@@ -438,39 +407,6 @@ impl ToolInvocation {
             arguments: tool_call.arguments.clone(),
             tool_call_id: tool_call.id.clone(),
             tool_call,
-            messages,
-            abort_signal,
-        }
-    }
-
-    pub fn check_abort(&self) -> Result<(), AdapterError> {
-        check_abort(self.abort_signal.as_ref())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ToolRepairInvocation {
-    pub tool_call: ToolCall,
-    pub tool_definition: Tool,
-    pub validation_error: String,
-    pub messages: Vec<Message>,
-    pub abort_signal: Option<AbortSignal>,
-    pub tool_call_id: String,
-}
-
-impl ToolRepairInvocation {
-    pub fn new(
-        tool_call: ToolCall,
-        tool_definition: Tool,
-        validation_error: impl Into<String>,
-        messages: Vec<Message>,
-        abort_signal: Option<AbortSignal>,
-    ) -> Self {
-        Self {
-            tool_call_id: tool_call.id.clone(),
-            tool_call,
-            tool_definition,
-            validation_error: validation_error.into(),
             messages,
             abort_signal,
         }
