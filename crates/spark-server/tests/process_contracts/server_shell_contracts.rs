@@ -309,7 +309,6 @@ fn serve_validates_settings_and_parses_host_port_without_binding_socket() {
             "127.0.0.1",
             "--port",
             "9100",
-            "--reload",
         ],
         &env,
     );
@@ -319,6 +318,19 @@ fn serve_validates_settings_and_parses_host_port_without_binding_socket() {
         serve.stdout,
         "spark-server serve configured for 127.0.0.1:9100\n"
     );
+
+    let reload = run_with_args_and_env(
+        [
+            "spark-server",
+            "serve",
+            "--data-dir",
+            data_dir.to_str().expect("utf-8 data dir"),
+            "--reload",
+        ],
+        &env,
+    );
+    assert_eq!(reload.exit_code, 2);
+    assert!(reload.stderr.contains("unrecognized arguments: --reload"));
 }
 
 #[test]
@@ -406,19 +418,17 @@ fn serve_configuration_preserves_ui_dir_and_rejects_missing_index() {
 }
 
 #[test]
-fn installed_server_settings_use_package_root_for_resource_fallback() {
+fn installed_server_settings_serve_embedded_ui_beside_package_root() {
     let env = BTreeMap::new();
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().join("spark-home");
-    let package_root = temp.path().join("site-packages/spark");
+    let package_root = temp.path().join("install");
     let executable_path = package_root.join("bin/spark-server");
+    // A stray `ui_dist` beside the install is not a UI source.
     let ui_dist = package_root.join("ui_dist");
-    let installed_index = ui_dist.join("index.html");
-    let installed_icon = ui_dist.join("assets/spark-app-icon.png");
     fs::create_dir_all(executable_path.parent().expect("bin parent")).expect("bin dir");
-    fs::create_dir_all(ui_dist.join("assets")).expect("ui dist");
-    fs::write(&installed_index, "<!doctype html><div id=\"root\"></div>").expect("index");
-    fs::write(&installed_icon, b"installed-package-icon").expect("icon");
+    fs::create_dir_all(&ui_dist).expect("ui dist");
+    fs::write(ui_dist.join("index.html"), "<main>stray</main>").expect("index");
 
     let settings = resolve_server_settings_with_executable_path(
         &SettingsOverrides {
@@ -432,20 +442,10 @@ fn installed_server_settings_use_package_root_for_resource_fallback() {
     .expect("settings");
 
     assert_eq!(settings.project_root, package_root);
-    assert_eq!(
-        spark_assets::frontend::resolve_index_path(&settings),
-        Some(installed_index.clone())
-    );
+    assert_eq!(spark_assets::frontend::resolve_index_path(&settings), None);
     let index = spark_assets::frontend::load_index(&settings).expect("packaged index");
     assert_eq!(index.source(), ResourceSource::Packaged);
-    assert_eq!(index.filesystem_path(), Some(installed_index.as_path()));
-    assert_eq!(
-        spark_assets::frontend::load_asset(&settings, "assets/spark-app-icon.png")
-            .expect("asset lookup")
-            .expect("installed icon")
-            .bytes(),
-        b"installed-package-icon"
-    );
+    assert_eq!(index.filesystem_path(), None);
 }
 
 #[test]

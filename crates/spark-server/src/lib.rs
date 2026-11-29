@@ -1,10 +1,7 @@
 #![forbid(unsafe_code)]
 
-//! `spark-server` binary shell for the Rust rewrite.
-//!
-//! M1 implements only command-shell compatibility, source-checkout guard
-//! wiring, a bounded development init path, and the hidden worker command
-//! surface needed by later local-container execution work.
+//! `spark-server` command shell: `serve`, `init`, `service`, and the hidden
+//! `worker run-node` command used by container execution.
 
 use std::ffi::OsString;
 use std::fs;
@@ -47,7 +44,7 @@ const TOP_LEVEL_HELP: &str = concat!(
 
 const SERVE_HELP: &str = concat!(
     "usage: spark-server serve [-h] [--host HOST] [--port PORT] [--data-dir DATA_DIR]\n",
-    "                          [--ui-dir UI_DIR] [--reload] [--debug-codex-jsonrpc]\n",
+    "                          [--ui-dir UI_DIR] [--debug-codex-jsonrpc]\n",
     "\n",
     "Start the Spark API server. On start it prints the address it listens on;\n",
     "--port 0 picks a free port.\n",
@@ -117,7 +114,6 @@ struct ServeArgs {
     ui_dir: Option<PathBuf>,
     host: Option<String>,
     port: Option<u16>,
-    reload: bool,
     debug_codex_jsonrpc: bool,
 }
 
@@ -133,7 +129,6 @@ struct ServiceInstallArgs {
 pub struct ServeConfiguration {
     pub host: String,
     pub port: u16,
-    pub reload: bool,
     pub debug_codex_jsonrpc: bool,
     pub settings: SparkSettings,
 }
@@ -753,7 +748,6 @@ pub fn build_serve_configuration_from_args(
             .clone()
             .expect("resolved host"),
         port: settings.connections.server_port.expect("resolved port"),
-        reload: serve_args.reload,
         debug_codex_jsonrpc: serve_args.debug_codex_jsonrpc
             || codex_jsonrpc_trace_enabled_with_env(env),
         settings,
@@ -1002,10 +996,6 @@ fn parse_serve_args(args: &[String]) -> std::result::Result<ServeArgs, String> {
                         .parse::<u16>()
                         .map_err(|_| format!("argument --port: invalid int value: '{value}'"))?,
                 );
-            }
-            "--reload" => {
-                parsed.reload = true;
-                index += 1;
             }
             "--debug-codex-jsonrpc" => {
                 parsed.debug_codex_jsonrpc = true;

@@ -44,6 +44,10 @@ Example conversation override update:
 
 Omitting `model_settings` leaves the override unchanged; explicit `null` restores inheritance. Project updates use the same payload without `conversation_id`, with section `project_models`.
 
+Conversation model and effort controls copy the complete effective model group,
+including its profile and omitted provider defaults. Explicit provider/profile
+selection replaces that selection; **Use defaults** clears the conversation group.
+
 Project reads also return an `execution` section with stored/effective profile, source, and document revision. Use `project_execution` with `{ "project_path": "/absolute/project", "execution_profile_id": "profile-id" }`; omission leaves it unchanged and null restores the workspace default. The existing `PATCH /workspace/api/projects/state` adapter requires `expected_revision` when changing or clearing `execution_profile_id`. Operational updates such as favorites do not require a settings revision, but share the document lock. Registration can choose an initial profile only for a new project; use the revision-checked update for an existing project.
 
 Native Desktop saves publish through the same settings live stream as HTTP saves. The native editor refetches changes, preserves dirty drafts with their original revision, and reports external changes. Discard reloads the latest stored value.
@@ -53,6 +57,13 @@ The existing `PUT /workspace/api/conversations/<id>/settings` adapter also requi
 Flows are not settings. They resolve through a project's definitions (`<project>/.spark/definitions`) and then the bundled library in `$SPARK_HOME/bundled`, which every start rewrites; there is no flows directory setting. Registering a project writes no definitions, so a flow or role the project does not override resolves from bundled. Every flow can be launched, and a flow's execution lock is `execution_lock` in its own `flow.md`.
 
 The settings sections and dedicated profile editors provide explicit Save/Discard. Remote-access changes retain Desktop's native confirmation.
+
+Parseable invalid sections retain their stored values and scoped errors. Valid
+sections remain editable. Invalid domain values can be repaired in their existing
+controls. If a section has invalid field types, **Start replacement draft with
+defaults** prepares a replacement for that section; it does not write anything.
+Review the fields and explicitly Save, or Discard. An effective value is absent
+when it cannot be resolved; it is not silently replaced with defaults.
 
 ## Migration boundaries
 
@@ -122,6 +133,15 @@ profiles require an image. Mounts remain in `metadata["container.mounts"]` as an
 array of `host:container[:options]` strings. Metadata must be representable in
 TOML, so JSON null is invalid. Defaults must identify an enabled profile.
 
+Container launches capture portable settings without discovering host agent
+binaries. The container executor resolves binaries and agent homes in the image
+before dispatch, then retains those paths for that executor's active work.
+Explicit paths and profile mounts remain explicit. Host HOME, CODEX_HOME, XDG
+paths and Spark runtime-home defaults are not automatically forwarded. Only
+custom credential references selected by launch/flow configuration are added to
+the conventional provider allowlist. Credential values travel in the transient
+Docker process environment, not command arguments, snapshots or diagnostics.
+
 Both updates use the standard `expected_revision`/`section`/`value` envelope.
 Existing resource URLs also accept PATCH with `{ "expected_revision": "…",
 "value": … }`: `/attractor/api/llm-profiles` and
@@ -133,7 +153,10 @@ Save validates before replacing the document and preserves unrelated top-level
 sections. Removing an existing profile checks core/project/conversation model
 overrides, project execution defaults, flow definitions and trigger actions.
 Rejections identify references to update first. Historical turn/run snapshots
-are not deletion references. Explicit selections on historical runs retain their
+are not deletion references. Validate and Save check candidate contents against
+authored workspace, project, conversation, trigger and flow references, and Save
+repeats these checks under the reference and document locks. Rejected candidates
+leave the document unchanged. Explicit selections on historical runs retain their
 existing precedence even if the current workspace default is invalid.
 
 ## Server and client connections
@@ -157,6 +180,17 @@ persisted target, then the existing default. Source checkouts still require an
 explicit flag or environment API target, even when a persisted target exists.
 The target must be HTTP(S) without embedded credentials, query parameters or
 fragments. Errors do not repeat rejected URL contents.
+
+Desktop, server and CLI resolve the same Spark home: `$SPARK_HOME`, else
+`~/.spark`. Pipeline runs live in `$SPARK_HOME/projects/<project-id>/runs/`
+unless the runtime `runs_dir` names an external root, which holds
+`<runs_dir>/<project-id>/<run-id>/`; the operations guide lists the rest of the
+layout. Runtime and agent-home sources are captured at startup and reported with
+restart retention; live provider and agent fields report environment or
+stored/default sources. Connection views separate the running server from the
+target for new CLI commands. The CLI target comes from the CLI-resolved Spark
+home, which can differ from the server's when it was started with another
+`SPARK_HOME` or `--data-dir`.
 
 Without a token, Spark trusts only the machine's owner: a direct loopback
 connection to a loopback or wildcard listener, with a `Host` naming that
@@ -350,44 +384,3 @@ routes, and viewport restoration stay in `spark.flow_layout_cache.v1:*` on the
 current origin and can be recomputed. Desktop restores its durable positions
 using its stable native identity even when the new HTTP port has no browser
 cache. Other clients have their own documents.
-
-### Targeted settings corrections (CR-2026-0118)
-
-Conversation model and effort controls copy the complete effective model group,
-including its profile and omitted provider defaults. Explicit provider/profile
-selection replaces that selection; **Use defaults** clears the conversation group.
-Legacy scalar API callers remain supported.
-
-Profile Validate and Save check candidate contents against authored workspace,
-project, conversation, trigger and flow references. Save repeats these checks
-under the existing reference and document locks. Historical execution snapshots
-are excluded. Rejected candidates leave the document unchanged.
-
-Desktop, server and CLI resolve the same Spark home: `$SPARK_HOME`, else
-`~/.spark`. Pipeline runs live in `$SPARK_HOME/projects/<project-id>/runs/`
-unless the runtime `runs_dir` names an external root, which holds
-`<runs_dir>/<project-id>/<run-id>/`; the operations guide lists the rest of the
-layout. Runtime and agent-home sources are captured at startup and reported with
-restart retention. Connection views separate the running server from the target
-for new CLI commands; `--base-url` still takes precedence, then
-`SPARK_API_BASE_URL`, then the target in the CLI-resolved Spark home and the
-built-in default. The view identifies that configuration directory, which can
-differ from the server's when it was started with another `SPARK_HOME` or
-`--data-dir`.
-Live provider and agent fields report environment or stored/default sources.
-
-Parseable invalid sections retain their stored values and scoped errors. Valid
-sections remain editable. Invalid domain values can be repaired in their existing
-controls. If a section has invalid field types, **Start replacement draft with
-defaults** prepares a replacement for that section; it does not write anything.
-Review the fields and explicitly Save, or Discard. An effective value is absent
-when it cannot be resolved; it is not silently replaced with defaults.
-
-Container launches capture portable settings without discovering host agent
-binaries. The existing container executor resolves binaries and agent homes in
-the image before dispatch, then retains those paths for that executor's active
-work. Explicit paths and profile mounts remain explicit. Host HOME, CODEX_HOME,
-XDG paths and Spark runtime-home defaults are not automatically forwarded. Only
-custom credential references selected by launch/flow configuration are added to
-the conventional provider allowlist. Credential values travel in the transient
-Docker process environment, not command arguments, snapshots or diagnostics.
