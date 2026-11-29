@@ -1,11 +1,11 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useStore } from '@/store'
-import { fetchProjectBrowseValidated, fetchProjectMetadataValidated, registerProjectValidated } from '@/lib/workspaceClient'
+import { fetchProjectBrowseValidated, fetchProjectMetadataValidated, registerProjectValidated } from '@/lib/api/workspaceApi'
 import { useAddProject } from '../useAddProject'
 
-vi.mock('@/lib/workspaceClient', async (importOriginal) => ({
-    ...await importOriginal<typeof import('@/lib/workspaceClient')>(),
+vi.mock('@/lib/api/workspaceApi', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/lib/api/workspaceApi')>(),
     fetchProjectBrowseValidated: vi.fn(),
     fetchProjectMetadataValidated: vi.fn(),
     registerProjectValidated: vi.fn(),

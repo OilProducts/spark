@@ -1,5 +1,5 @@
 // eslint-disable-next-line @typescript-eslint/no-restricted-imports -- triggerKey names a trigger; it calls no API
-import { triggerKey } from '@/lib/workspaceClient'
+import { triggerKey } from '@/lib/api/workspaceApi'
 import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 import { NARROW_VIEWPORT_MAX_WIDTH } from '@/lib/useNarrowViewport'
 import type { AppState, ViewMode } from '@/store'

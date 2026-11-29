@@ -2,11 +2,11 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { useComposerAttachments } from '@/features/projects/hooks/useComposerAttachments'
 import { buildProjectConversationId } from '@/features/projects/model/projectsHomeState'
-import { deleteConversationAttachmentValidated, uploadConversationAttachmentValidated } from '@/lib/workspaceClient'
+import { deleteConversationAttachmentValidated, uploadConversationAttachmentValidated } from '@/lib/api/workspaceApi'
 import { resetStoreForEnvironmentSwitch, useStore } from '@/store'
 import { deferred, switchEnvironment } from '@/test/environments'
 
-vi.mock('@/lib/workspaceClient', async (original) => ({
+vi.mock('@/lib/api/workspaceApi', async (original) => ({
     ...await original<object>(),
     uploadConversationAttachmentValidated: vi.fn(),
     deleteConversationAttachmentValidated: vi.fn(async () => undefined),

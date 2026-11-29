@@ -7,11 +7,11 @@ import { ProjectExecutionSettings } from '@/features/projects/components/Project
 import { ProjectPage } from '@/features/projects/components/ProjectPage'
 import { useStore } from '@/store'
 import { fetchModelSettings, fetchProjectExecutionSettings } from '@/lib/api/settingsApi'
-import { deleteProjectValidated, fetchWorkspaceSettingsValidated, updateProjectStateValidated, type WorkspaceSettingsResponse } from '@/lib/workspaceClient'
+import { deleteProjectValidated, fetchWorkspaceSettingsValidated, updateProjectStateValidated, type WorkspaceSettingsResponse } from '@/lib/api/workspaceApi'
 import { ProjectModelSettingsEditor } from '../ProjectModelSettingsEditor'
 
 vi.mock('@/lib/api/settingsApi', () => ({ fetchModelSettings: vi.fn(), fetchProjectExecutionSettings: vi.fn(), saveModelSettings: vi.fn() }))
-vi.mock('@/lib/workspaceClient', async (original) => ({ ...await original<object>(), deleteProjectValidated: vi.fn(), fetchWorkspaceSettingsValidated: vi.fn(), updateProjectStateValidated: vi.fn() }))
+vi.mock('@/lib/api/workspaceApi', async (original) => ({ ...await original<object>(), deleteProjectValidated: vi.fn(), fetchWorkspaceSettingsValidated: vi.fn(), updateProjectStateValidated: vi.fn() }))
 vi.mock('@/components/model-chooser/useModelOptions', () => ({ refreshModelOptions: () => {}, useModelOptions: () => ({ projectPath: '/project-one', payload: { providers: { codex: { status: 'available', error: null } }, models: [] } }) }))
 vi.mock('@/lib/useLlmProfiles', () => ({ useLlmProfiles: () => [] }))
 

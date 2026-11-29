@@ -4,7 +4,7 @@ import { useState, type ComponentProps } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { RunTranscriptSegment } from '@/lib/api/attractorApi'
-import type { PipelineResultResponse } from '@/lib/attractorClient'
+import type { PipelineResultResponse } from '@/lib/api/attractorApi'
 import type { RunRecord, TimelineEventEntry } from '../../model/shared'
 import { buildRunContextOverview, runStatusKind } from '../../model/runOverviewModel'
 import { visitKey, type RunVisit, type VisitFlowNode, type VisitOutcome } from '../../model/visitModel'

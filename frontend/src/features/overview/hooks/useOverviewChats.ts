@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 
 import { useStore } from '@/store'
-import { fetchProjectConversationListValidated } from '@/lib/workspaceClient'
+import { fetchProjectConversationListValidated } from '@/lib/api/workspaceApi'
 import { applySummarySnapshotToCache } from '@/features/projects/model/projectsHomeState'
 import type { Chat } from '../model/overviewModel'
 

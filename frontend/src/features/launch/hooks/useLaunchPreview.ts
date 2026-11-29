@@ -4,7 +4,7 @@ import { buildHydratedFlowGraph, type HydratedFlowGraph } from '@/features/workf
 import {
     fetchPipelineGraphPreviewValidated,
     fetchPreviewValidated,
-} from '@/lib/attractorClient'
+} from '@/lib/api/attractorApi'
 import { isAbortError } from '@/lib/abortError'
 import { useStore } from '@/store'
 import type { DiagnosticEntry } from '@/state/store-types'

@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import { ContextMeter, latestContextUsage } from '@/features/projects/components/ContextMeter'
-import type { ConversationTurnResponse } from '@/lib/workspaceClient'
+import type { ConversationTurnResponse } from '@/lib/api/workspaceApi'
 
 const turn = (id: string, role: 'user' | 'assistant', tokenUsage: Record<string, unknown> | null = null) => ({
     id, role, kind: 'message', status: 'complete', content: '', timestamp: '2026-10-15T10:00:00Z', token_usage: tokenUsage,

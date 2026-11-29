@@ -1,6 +1,6 @@
 import { useStore, type SaveErrorKind } from '@/store'
 import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
-import { fetchPreviewValidated, saveFlowValidated, type FlowSaveContent } from '@/lib/attractorClient'
+import { fetchPreviewValidated, saveFlowValidated, type FlowSaveContent } from '@/lib/api/attractorApi'
 import { recordFlowLoadDebug } from '@/lib/flowLoadDebug'
 import { duplicateDecisionsInFlow } from '@/lib/canonicalFlowModel'
 import { flowProblemsFromDetail, type FlowProblem } from '@/features/editor/model/flowLoadFailure'

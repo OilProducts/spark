@@ -2,12 +2,12 @@ import { useRef, useState } from 'react'
 
 import { useStore } from '@/store'
 import {
-    ApiHttpError,
     fetchProjectBrowseValidated,
     fetchProjectMetadataValidated,
     registerProjectValidated,
     type ProjectBrowseResponse,
-} from '@/lib/workspaceClient'
+} from '@/lib/api/workspaceApi'
+import { ApiHttpError } from '@/lib/api/shared'
 import {
     extractApiErrorMessage,
     resolveProjectPathValidation,

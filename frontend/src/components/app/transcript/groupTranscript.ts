@@ -1,4 +1,4 @@
-import type { ConversationSegmentResponse } from '@/lib/workspaceClient'
+import type { ConversationSegmentResponse } from '@/lib/api/workspaceApi'
 import type { TranscriptToolCall } from './SegmentRows'
 
 // Transcript grammar: consecutive tool calls fold into one group ("Ran 6 commands · 2 failed").

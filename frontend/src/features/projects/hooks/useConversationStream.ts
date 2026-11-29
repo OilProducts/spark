@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react'
 import {
-    ApiHttpError,
     fetchConversationPageValidated,
     parseConversationBatchResponse,
     parseConversationPageResponse,
@@ -9,7 +8,8 @@ import {
     type ConversationBatch,
     type ConversationPage,
     type ConversationStreamDeltaEventResponse,
-} from '@/lib/workspaceClient'
+} from '@/lib/api/workspaceApi'
+import { ApiHttpError } from '@/lib/api/shared'
 import { conversationThinkingKey, useLiveThinkingStore } from '@/components/app/transcript/liveThinking'
 import { takeNewConversation, type NormalizedConversationRecord } from '../model/projectsHomeState'
 

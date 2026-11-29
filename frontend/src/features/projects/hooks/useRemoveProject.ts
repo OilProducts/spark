@@ -1,7 +1,7 @@
 import { useState } from 'react'
 
 import { useDialogController } from '@/components/app/dialog-controller'
-import { deleteProjectValidated } from '@/lib/workspaceClient'
+import { deleteProjectValidated } from '@/lib/api/workspaceApi'
 import { useStore } from '@/store'
 import { buildRemoveProjectTransition } from '@/state/projectScopeTransitions'
 import { requestNavigation } from '@/state/workspaceSlice'

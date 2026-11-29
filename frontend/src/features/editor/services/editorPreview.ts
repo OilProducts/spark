@@ -2,7 +2,7 @@ import {
     fetchFlowPayloadValidated,
     fetchPreviewValidated,
     type PreviewResponsePayload,
-} from '@/lib/attractorClient'
+} from '@/lib/api/attractorApi'
 import { fetchWorkspaceFlowFilesValidated } from '@/lib/api/flowsApi'
 
 export type EditorPreviewResponse = PreviewResponsePayload

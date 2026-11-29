@@ -26,7 +26,7 @@ import {
     buildFlowDefinitionFromCanonicalFlowModel,
     type CanonicalFlowDefinition,
 } from '@/lib/canonicalFlowModel';
-import type { FlowFile } from '@/lib/attractorClient';
+import type { FlowFile } from '@/lib/api/attractorApi';
 import { recordFlowLoadDebug, summarizeDiagnosticsForFlowLoadDebug } from '@/lib/flowLoadDebug';
 import {
     closeFlowOpening,

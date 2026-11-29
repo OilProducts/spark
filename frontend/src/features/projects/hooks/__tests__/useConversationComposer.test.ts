@@ -17,12 +17,12 @@ import {
     uploadConversationAttachmentValidated,
     type ConversationAcceptance,
     type ConversationBatch,
-} from '@/lib/workspaceClient'
+} from '@/lib/api/workspaceApi'
 import { resetStoreForEnvironmentSwitch, useStore } from '@/store'
 import { deferred, switchEnvironment } from '@/test/environments'
 import { conversationAcceptance, conversationBatch, conversationMutationAck, conversationPage, conversationRow, summarySnapshot, turnRow } from '@/test/conversationWire'
 
-vi.mock('@/lib/workspaceClient', async (original) => ({
+vi.mock('@/lib/api/workspaceApi', async (original) => ({
     ...await original<object>(),
     deleteConversationAttachmentValidated: vi.fn(async () => undefined),
     sendConversationTurnValidated: vi.fn(),

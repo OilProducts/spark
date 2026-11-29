@@ -1,4 +1,4 @@
-import type { ConversationTurnResponse } from '@/lib/workspaceClient'
+import type { ConversationTurnResponse } from '@/lib/api/workspaceApi'
 
 /** How full the agent's context is, as adapters record it on `token_usage.context`. */
 export interface ContextUsage {

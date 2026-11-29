@@ -66,18 +66,13 @@ const deriveNextFlowMetadataState = (
  * flows, stored layouts and preferences put here, at their defaults until its preferences load.
  */
 export const initialEditorSessionState = (route: RouteState = DEFAULT_ROUTE_STATE) => ({
-    clientPreferencesLoaded: false,
     clientFlowNodePositions: {},
     clientFlowEdgePorts: {},
-    chatProjectOrder: [],
-    clientRunPresentation: {},
     editorSidebarWidth: DEFAULT_EDITOR_SIDEBAR_WIDTH,
     preferredEditorMode: 'structured',
-    preferredShowThinking: true,
     preferredAdvancedControls: false,
     preferredExpandChildFlows: false,
     preferredGraphSettingsOpen: false,
-    preferredHomeSidebarPrimarySplitRatio: null,
     editorMode: 'structured',
     selectedNodeId: null,
     selectedEdgeId: null,
@@ -105,7 +100,7 @@ export const initialEditorSessionState = (route: RouteState = DEFAULT_ROUTE_STAT
     saveErrorProblems: null,
 }) satisfies Partial<EditorSlice>
 
-export const createEditorSlice: StateCreator<AppState, [], [], EditorSlice> = (set, get) => ({
+export const createEditorSlice: StateCreator<AppState, [], [], EditorSlice> = (set) => ({
     ...initialEditorSessionState(loadRouteState()),
     setEditorSidebarWidth: (width) =>
         set((state) => {
@@ -120,15 +115,6 @@ export const createEditorSlice: StateCreator<AppState, [], [], EditorSlice> = (s
                 editorSidebarWidth: nextWidth,
             }
         }),
-    setClientRunPresentation: (patch) => {
-        const run_presentation = { ...get().clientRunPresentation, ...patch }
-        set({ clientRunPresentation: run_presentation })
-        completePreferenceInteraction({ run_presentation })
-    },
-    setPreferredShowThinking: (show) => {
-        set({ preferredShowThinking: show })
-        completePreferenceInteraction({ show_thinking: show })
-    },
     setEditorMode: (mode) => set({ editorMode: mode }),
     setSelectedNodeId: (id) => set({ selectedNodeId: id }),
     setSelectedEdgeId: (id) => set({ selectedEdgeId: id }),

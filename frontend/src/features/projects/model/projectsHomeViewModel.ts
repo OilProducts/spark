@@ -1,5 +1,5 @@
 import type { UiDefaults } from '@/state/store-types'
-import { compareRevisions, type ConversationChatMode } from '@/lib/workspaceClient'
+import { compareRevisions, type ConversationChatMode } from '@/lib/api/workspaceApi'
 
 import type { PendingConversationTurnState, PendingUserMessage } from './conversationState'
 import type { ProjectGitMetadata } from './presentation'

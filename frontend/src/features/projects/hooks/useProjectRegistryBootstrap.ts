@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 
-import { fetchProjectRegistryValidated } from '@/lib/workspaceClient'
+import { fetchProjectRegistryValidated } from '@/lib/api/workspaceApi'
 
 import { extractApiErrorMessage, toHydratedProjectRecord } from '../model/projectsHomeState'
 

@@ -17,7 +17,7 @@ import {
     interruptConversationTurnValidated,
     updateConversationSettingsValidated,
     type ConversationChatMode,
-} from '@/lib/workspaceClient'
+} from '@/lib/api/workspaceApi'
 import { useScrollFollow } from './useScrollFollow'
 import { useConversationComposer } from './useConversationComposer'
 import { useComposerAttachments } from './useComposerAttachments'

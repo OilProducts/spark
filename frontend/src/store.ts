@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { getActiveEnvironmentId, isRemoteEnvironmentActive } from './lib/activeEnvironment'
 import { createEditorSlice, initialEditorSessionState } from './state/editorSlice'
 import { createHomeSessionSlice, initialHomeSessionState } from './state/homeSessionSlice'
+import { createPreferencesSlice, initialPreferencesState } from './state/preferencesSlice'
 import { createRunsSessionSlice, initialRunsSessionState } from './state/runsSessionSlice'
 import {
     DEFAULT_ROUTE_STATE,
@@ -21,6 +22,7 @@ export const useStore = create<AppState>()((...args) => ({
     ...createHomeSessionSlice(...args),
     ...createRunsSessionSlice(...args),
     ...createTriggersSessionSlice(...args),
+    ...createPreferencesSlice(...args),
     ...createEditorSlice(...args),
 }))
 
@@ -106,6 +108,7 @@ export function resetStoreForEnvironmentSwitch(restoreLocalRoute: boolean) {
             ...initialHomeSessionState(),
             ...initialRunsSessionState(),
             ...initialTriggersSessionState(),
+            ...initialPreferencesState(),
             ...initialEditorSessionState(route),
         })
         restoreRouteSelections(route)
