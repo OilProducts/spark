@@ -1,0 +1,241 @@
+use serde_json::{json, Map, Value};
+
+use super::json::{as_non_empty_string, non_empty, object_text};
+use crate::file_changes::{self, prefixed, FileChange};
+
+pub(super) fn extract_command_text(payload: &Map<String, Value>) -> Option<String> {
+    for key in [
+        "command",
+        "commandLine",
+        "command_line",
+        "cmd",
+        "commandText",
+    ] {
+        match payload.get(key) {
+            Some(Value::Array(parts)) => {
+                let command = parts
+                    .iter()
+                    .filter_map(as_non_empty_string)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !command.is_empty() {
+                    return Some(command);
+                }
+            }
+            Some(value) => {
+                if let Some(text) = as_non_empty_string(value) {
+                    return Some(text);
+                }
+            }
+            None => {}
+        }
+    }
+    payload
+        .get("command")
+        .and_then(Value::as_object)
+        .and_then(extract_command_text)
+}
+
+pub(super) fn tool_call_payload_from_codex_item(
+    item: &Map<String, Value>,
+    default_status: &str,
+) -> Value {
+    match object_text(item, &["type"]).as_deref() {
+        Some("commandExecution") => command_execution_tool_call_payload(item, default_status),
+        Some("fileChange") => file_change_tool_call_payload(item, default_status),
+        Some("collabAgentToolCall") => subagent_tool_call_payload(item, default_status),
+        _ => Value::Object(item.clone()),
+    }
+}
+
+pub(super) fn command_execution_tool_call_payload(
+    payload: &Map<String, Value>,
+    default_status: &str,
+) -> Value {
+    let mut tool_call = Map::new();
+    tool_call.insert(
+        "id".to_string(),
+        Value::String(
+            object_text(payload, &["id"])
+                .or_else(|| object_text(payload, &["itemId"]))
+                .unwrap_or_else(|| "command_execution".to_string()),
+        ),
+    );
+    tool_call.insert(
+        "kind".to_string(),
+        Value::String("command_execution".to_string()),
+    );
+    tool_call.insert(
+        "status".to_string(),
+        Value::String(normalize_tool_status(payload, default_status)),
+    );
+    tool_call.insert(
+        "title".to_string(),
+        Value::String("Run command".to_string()),
+    );
+    if let Some(command) = extract_command_text(payload) {
+        tool_call.insert("command".to_string(), Value::String(command));
+    }
+    tool_call.insert(
+        "output".to_string(),
+        object_text(payload, &["aggregatedOutput", "aggregated_output"])
+            .map(Value::String)
+            .unwrap_or(Value::Null),
+    );
+    Value::Object(tool_call)
+}
+
+/// A collab agent call, shown like any backend's subagent call. Items from
+/// the child thread arrive on their own thread and are not nested here.
+fn subagent_tool_call_payload(item: &Map<String, Value>, default_status: &str) -> Value {
+    let mut tool_call = Map::from_iter([
+        (
+            "id".to_string(),
+            json!(object_text(item, &["id"]).unwrap_or_else(|| "subagent".to_string())),
+        ),
+        ("kind".to_string(), json!("subagent")),
+        (
+            "status".to_string(),
+            json!(normalize_tool_status(item, default_status)),
+        ),
+        (
+            "title".to_string(),
+            json!(object_text(item, &["tool"]).unwrap_or_else(|| "Subagent".to_string())),
+        ),
+    ]);
+    if let Some(prompt) = object_text(item, &["prompt"]) {
+        tool_call.insert("prompt".to_string(), json!(prompt));
+    }
+    Value::Object(tool_call)
+}
+
+pub(super) fn file_change_tool_call_payload(
+    payload: &Map<String, Value>,
+    default_status: &str,
+) -> Value {
+    let mut tool_call = Map::new();
+    tool_call.insert(
+        "id".to_string(),
+        Value::String(
+            object_text(payload, &["id"])
+                .or_else(|| object_text(payload, &["itemId"]))
+                .unwrap_or_else(|| "file_change".to_string()),
+        ),
+    );
+    tool_call.insert("kind".to_string(), Value::String("file_change".to_string()));
+    tool_call.insert(
+        "status".to_string(),
+        Value::String(normalize_tool_status(payload, default_status)),
+    );
+    tool_call.insert(
+        "title".to_string(),
+        Value::String("Apply file changes".to_string()),
+    );
+    tool_call.insert(
+        "file_paths".to_string(),
+        Value::Array(
+            extract_file_paths(payload)
+                .into_iter()
+                .map(Value::String)
+                .collect(),
+        ),
+    );
+    if let Some(changes) = file_changes::payload(codex_file_changes(payload)) {
+        tool_call.insert("file_changes".to_string(), changes);
+    }
+    Value::Object(tool_call)
+}
+
+/// A native `fileChange` item's `changes`: update diffs as reported, added
+/// and deleted files' contents as `+`/`-` lines.
+fn codex_file_changes(payload: &Map<String, Value>) -> Vec<FileChange> {
+    let changes = payload.get("changes").and_then(Value::as_array);
+    changes
+        .into_iter()
+        .flatten()
+        .filter_map(|change| {
+            let path = change
+                .get("path")
+                .and_then(Value::as_str)
+                .and_then(non_empty)?;
+            let diff = change.get("diff").and_then(Value::as_str)?;
+            let kind = change.get("kind").unwrap_or(&Value::Null);
+            let move_to = kind["move_path"].as_str().and_then(non_empty);
+            Some(match (kind["type"].as_str(), move_to) {
+                (Some("add"), _) => FileChange::new(path, Some("add"), prefixed(diff, '+')),
+                (Some("delete"), _) => FileChange::new(path, Some("delete"), prefixed(diff, '-')),
+                (Some("update"), Some(to)) => {
+                    let trailer = format!("\n\nMoved to: {to}");
+                    let diff = diff.strip_suffix(&trailer).unwrap_or(diff);
+                    let mut change = FileChange::new(to, Some("move"), diff.to_string());
+                    change.move_from = Some(path.to_string());
+                    change
+                }
+                (Some("update"), None) => FileChange::new(path, Some("update"), diff.to_string()),
+                _ => FileChange::new(path, None, diff.to_string()),
+            })
+        })
+        .collect()
+}
+
+fn normalize_tool_status(payload: &Map<String, Value>, default_status: &str) -> String {
+    let raw_status = object_text(payload, &["status", "state"])
+        .unwrap_or_else(|| default_status.to_string())
+        .to_ascii_lowercase();
+    match raw_status.as_str() {
+        "running" | "in_progress" | "inprogress" | "started" | "pending" => "running",
+        "failed" | "failure" | "error" | "errored" | "cancelled" | "canceled" | "declined" => {
+            "failed"
+        }
+        "completed" | "complete" | "succeeded" | "success" | "done" => "completed",
+        _ => default_status,
+    }
+    .to_string()
+}
+
+fn extract_file_paths(payload: &Map<String, Value>) -> Vec<String> {
+    let mut paths = Vec::new();
+    for key in ["file_paths", "filePaths", "paths"] {
+        collect_file_paths(payload.get(key), &mut paths);
+    }
+    for key in ["changes", "edits", "files"] {
+        collect_file_paths(payload.get(key), &mut paths);
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+fn collect_file_paths(value: Option<&Value>, paths: &mut Vec<String>) {
+    match value {
+        Some(Value::String(path)) => push_file_path(path, paths),
+        Some(Value::Array(entries)) => {
+            for entry in entries {
+                collect_file_path_value(entry, paths);
+            }
+        }
+        Some(Value::Object(object)) => {
+            for key in ["path", "filePath", "file_path", "filename", "name"] {
+                if let Some(path) = object.get(key).and_then(as_non_empty_string) {
+                    push_file_path(&path, paths);
+                    return;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_file_path_value(value: &Value, paths: &mut Vec<String>) {
+    match value {
+        Value::String(path) => push_file_path(path, paths),
+        Value::Object(object) => collect_file_paths(Some(&Value::Object(object.clone())), paths),
+        _ => {}
+    }
+}
+
+fn push_file_path(path: &str, paths: &mut Vec<String>) {
+    if let Some(path) = non_empty(path) {
+        paths.push(path.to_string());
+    }
+}
