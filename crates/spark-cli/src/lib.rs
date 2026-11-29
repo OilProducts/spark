@@ -12,7 +12,6 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use attractor_dsl::{FlowDefinition, FlowDefinitionError};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
 pub use output::CommandOutput;
@@ -2810,13 +2809,10 @@ fn validate_flow_dir(
         Ok(settings) => attractor_dsl::FlowRoots::new(settings.bundled_dir(), project.as_deref()),
         Err(error) => return json_error(error.to_string(), EXIT_GENERAL_FAILURE),
     };
-    let loaded = attractor_dsl::read_flow_dir(&flow_path).map_err(flow_source_validation_error);
+    let loaded = attractor_dsl::read_flow_dir(&flow_path);
     // Referenced roles must resolve; the preview keeps the authored form.
-    let loaded = loaded.and_then(|flow| {
-        attractor_dsl::resolve_flow_roles(&flow, &roots)
-            .map(|_| flow)
-            .map_err(flow_source_validation_error)
-    });
+    let loaded =
+        loaded.and_then(|flow| attractor_dsl::resolve_flow_roles(&flow, &roots).map(|_| flow));
     // Subflows validate against their effective children, as at launch.
     let flow_name = flow_path.ancestors().find_map(|dir| {
         (dir.file_name()? == "flows")
@@ -2827,24 +2823,18 @@ fn validate_flow_dir(
     let loaded = loaded.and_then(|flow| {
         attractor_dsl::validate_flow_children(&roots, flow_name.as_deref(), &flow)
             .map(|_| flow)
-            .map_err(|error| flow_source_validation_error(error.into()))
+            .map_err(attractor_dsl::FlowSourceError::from)
     });
     let mut response = match loaded {
-        Ok(flow) => match flow_definition_preview_payload(&flow) {
-            Value::Object(object) => object,
-            _ => Map::new(),
-        },
-        Err((error, status)) => flow_definition_error_payload(&error, status),
+        Ok(flow) => attractor_dsl::flow_preview_payload(&flow, json!({})),
+        Err(error) => attractor_dsl::flow_validation_error_payload(&error),
     };
-    response.insert(
-        "name".to_string(),
-        json!(flow_path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default()),
-    );
-    response.insert("path".to_string(), json!(resolve_display_path(&flow_path)));
-    flow_validation_output(&Value::Object(response), text)
+    response["name"] = json!(flow_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default());
+    response["path"] = json!(resolve_display_path(&flow_path));
+    flow_validation_output(&response, text)
 }
 
 // ---------------------------------------------------------------------------
@@ -3525,141 +3515,6 @@ fn flow_validation_output(payload: &Value, text: bool) -> CommandOutput {
         exit_code: if failed { EXIT_GENERAL_FAILURE } else { 0 },
         ..output
     }
-}
-
-fn flow_source_validation_error(
-    error: attractor_dsl::FlowSourceError,
-) -> (FlowDefinitionError, &'static str) {
-    let error = FlowDefinitionError {
-        count: error.diagnostics().len().max(1),
-        detail: error.detail().to_string(),
-        diagnostics: error.diagnostics().to_vec(),
-    };
-    (error, "validation_error")
-}
-
-fn flow_definition_error_payload(error: &FlowDefinitionError, status: &str) -> Map<String, Value> {
-    let mut diagnostics = error
-        .diagnostics
-        .iter()
-        .map(|diagnostic| {
-            let mut payload = Map::from_iter([
-                ("rule".to_string(), json!(diagnostic.rule_id)),
-                ("rule_id".to_string(), json!(diagnostic.rule_id)),
-                ("severity".to_string(), json!("error")),
-                ("message".to_string(), json!(diagnostic.message)),
-                ("line".to_string(), json!(0)),
-                ("node".to_string(), Value::Null),
-                ("node_id".to_string(), Value::Null),
-            ]);
-            if let Some(node_id) = &diagnostic.node_id {
-                payload.insert("node".to_string(), json!(node_id));
-                payload.insert("node_id".to_string(), json!(node_id));
-            }
-            if let Some((from, to)) = &diagnostic.edge {
-                payload.insert("edge".to_string(), json!([from, to]));
-            }
-            Value::Object(payload)
-        })
-        .collect::<Vec<_>>();
-    // A flow that fails to load has only its detail to report.
-    if diagnostics.is_empty() {
-        diagnostics.push(json!({
-            "rule": "flow_definition",
-            "rule_id": "flow_definition",
-            "severity": "error",
-            "message": error.detail,
-            "line": 0,
-            "node": null,
-            "node_id": null,
-        }));
-    }
-    Map::from_iter([
-        ("status".to_string(), json!(status)),
-        ("error".to_string(), json!(error.detail)),
-        ("diagnostics".to_string(), json!(diagnostics)),
-        ("errors".to_string(), json!(diagnostics)),
-    ])
-}
-
-fn flow_definition_preview_payload(flow: &FlowDefinition) -> Value {
-    let diagnostics = flow.diagnostics();
-    let diagnostic_payloads = diagnostics
-        .iter()
-        .map(|diagnostic| {
-            let mut payload = Map::from_iter([
-                ("rule".to_string(), json!(diagnostic.rule_id)),
-                ("rule_id".to_string(), json!(diagnostic.rule_id)),
-                ("severity".to_string(), json!("error")),
-                ("message".to_string(), json!(diagnostic.message)),
-                ("line".to_string(), json!(0)),
-                ("node".to_string(), Value::Null),
-                ("node_id".to_string(), Value::Null),
-            ]);
-            if let Some(node_id) = &diagnostic.node_id {
-                payload.insert("node".to_string(), json!(node_id));
-                payload.insert("node_id".to_string(), json!(node_id));
-            }
-            if let Some((from, to)) = &diagnostic.edge {
-                payload.insert("edge".to_string(), json!([from, to]));
-            }
-            Value::Object(payload)
-        })
-        .collect::<Vec<_>>();
-    let nodes = flow
-        .nodes
-        .iter()
-        .map(|(node_id, node)| {
-            json!({
-                "id": node_id,
-                "label": node.label,
-                "kind": node.kind,
-                "description": node.description,
-                "config": node.config,
-                "runtime": node.runtime,
-                "contracts": node.contracts,
-                "manager": node.manager,
-                "retry": node.retry,
-                "execution": node.execution,
-                "ui": node.ui,
-                "extensions": node.extensions,
-            })
-        })
-        .collect::<Vec<_>>();
-    let edges = flow
-        .edges()
-        .into_iter()
-        .map(|edge| {
-            json!({
-                "source": edge.from,
-                "target": edge.to,
-                "from": edge.from,
-                "to": edge.to,
-                "kind": edge.kind,
-                "decision": edge.decision,
-                "description": edge.description,
-                "label": edge.label,
-            })
-        })
-        .collect::<Vec<_>>();
-    json!({
-        "status": if diagnostics.is_empty() { "ok" } else { "validation_error" },
-        "flow": flow.to_canonical_json_value(),
-        "graph": {
-            "id": flow.id,
-            "title": flow.title,
-            "description": flow.description,
-            "goal": flow.goal,
-            "nodes": nodes,
-            "edges": edges,
-            "metadata": flow.metadata,
-        },
-        "nodes": nodes,
-        "edges": edges,
-        "diagnostics": diagnostic_payloads,
-        "errors": diagnostic_payloads,
-        "child_previews": {},
-    })
 }
 
 fn validate_flow_text(payload: &Value) -> String {

@@ -6,6 +6,7 @@ use attractor_core::{
     normalize_flow_ref, FlowDefinition, FlowDefinitionError, FlowDiagnostic, NodeConfig,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use thiserror::Error;
 
 use crate::flow_files::{has_flow_files, read_flow_dir, FLOW_FILE};
@@ -487,4 +488,118 @@ impl From<FlowDefinitionError> for FlowSourceError {
             file: None,
         }
     }
+}
+
+/// The preview of a flow that loaded: its canonical form, graph view and
+/// diagnostics, as the API and CLI report it.
+pub fn flow_preview_payload(flow: &FlowDefinition, child_previews: Value) -> Value {
+    let diagnostics = flow_diagnostics_payload(&flow.diagnostics());
+    let graph = flow_preview_graph(flow, child_previews.clone());
+    json!({
+        "status": if diagnostics.is_empty() { "ok" } else { "validation_error" },
+        "flow": flow.to_canonical_json_value(),
+        "nodes": graph["nodes"],
+        "edges": graph["edges"],
+        "graph": graph,
+        "diagnostics": diagnostics,
+        "errors": diagnostics,
+        "child_previews": child_previews,
+    })
+}
+
+/// A flow's graph view: its nodes, derived edges and metadata.
+pub fn flow_preview_graph(flow: &FlowDefinition, child_previews: Value) -> Value {
+    let nodes = flow
+        .nodes
+        .iter()
+        .map(|(node_id, node)| {
+            json!({
+                "id": node_id,
+                "label": node.label,
+                "kind": node.kind,
+                "description": node.description,
+                "config": node.config,
+                "runtime": node.runtime,
+                "contracts": node.contracts,
+                "manager": node.manager,
+                "retry": node.retry,
+                "execution": node.execution,
+                "ui": node.ui,
+                "extensions": node.extensions,
+            })
+        })
+        .collect::<Vec<_>>();
+    let edges = flow
+        .edges()
+        .into_iter()
+        .map(|edge| {
+            json!({
+                "source": edge.from,
+                "target": edge.to,
+                "from": edge.from,
+                "to": edge.to,
+                "kind": edge.kind,
+                "decision": edge.decision,
+                "description": edge.description,
+                "label": edge.label,
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "id": flow.id,
+        "title": flow.title,
+        "description": flow.description,
+        "goal": flow.goal,
+        "nodes": nodes,
+        "edges": edges,
+        "metadata": flow.metadata,
+        "child_previews": child_previews,
+    })
+}
+
+/// The report of a flow that failed to load or validate. An error without
+/// diagnostics reports its detail as the one diagnostic.
+pub fn flow_validation_error_payload(error: &FlowSourceError) -> Value {
+    let diagnostics = if error.diagnostics().is_empty() {
+        vec![json!({
+            "rule": "flow_definition",
+            "rule_id": "flow_definition",
+            "severity": "error",
+            "message": error.detail(),
+            "line": 0,
+            "node": null,
+            "node_id": null,
+            "file": error.file(),
+        })]
+    } else {
+        flow_diagnostics_payload(error.diagnostics())
+    };
+    json!({
+        "status": "validation_error",
+        "error": error.detail(),
+        "diagnostics": diagnostics,
+        "errors": diagnostics,
+    })
+}
+
+pub fn flow_diagnostics_payload(diagnostics: &[FlowDiagnostic]) -> Vec<Value> {
+    diagnostics
+        .iter()
+        .map(|diagnostic| {
+            json!({
+                "rule": diagnostic.rule_id,
+                "rule_id": diagnostic.rule_id,
+                "severity": "error",
+                "message": diagnostic.message,
+                "line": 0,
+                "node": diagnostic.node_id,
+                "node_id": diagnostic.node_id,
+                "node_label": diagnostic.node_label,
+                "edge": diagnostic.edge,
+                "decision": diagnostic.decision,
+                // A node's problems are in its file.
+                "file": diagnostic.node_id.as_ref().map(|node_id| format!("{node_id}.md")),
+            })
+        })
+        .collect()
 }

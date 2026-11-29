@@ -45,8 +45,16 @@ fn run(
 ) -> (CodergenExecution, Vec<CodergenBackendRequest>) {
     let mut graph = attractor_dsl::apply_graph_transforms(&flow().to_runtime_dot_graph());
     // The runtime maps a node's `contracts` onto these attributes.
-    if let Some(contract) = response_contract {
-        set_attr(&mut graph, "codergen.response_contract", contract);
+    match response_contract {
+        Some(contract) => set_attr(&mut graph, "codergen.response_contract", contract),
+        None => {
+            graph
+                .nodes
+                .get_mut("work")
+                .unwrap()
+                .attrs
+                .remove("codergen.response_contract");
+        }
     }
     set_attr(
         &mut graph,
