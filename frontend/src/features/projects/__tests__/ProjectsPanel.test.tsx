@@ -3,6 +3,7 @@ import { selectSelectedRunId } from '@/state/runsSessionSelectors'
 import { HomeSessionController } from '@/app/AppSessionControllers'
 import { ProjectsPanel } from '@/features/projects/ProjectsPanel'
 import { useStore } from '@/store'
+import { resetLlmProfilesCache } from '@/lib/useLlmProfiles'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useEffect } from 'react'
@@ -12,6 +13,7 @@ import {
   conversationAcceptance,
   conversationBatch,
   conversationMutationAck,
+  conversationRow,
   conversationPage,
   liveEnvelope,
   segmentRow,
@@ -5433,6 +5435,9 @@ describe('ProjectsPanel', () => {
     await waitFor(() => {
       const modelButton = screen.getByRole('button', { name: /^Model:/ })
       expect(modelButton).not.toHaveTextContent(/GPT-5\.4/i)
+      // Nothing is configured, so no provider default runs either.
+      expect(modelButton).toHaveTextContent('No default model')
+      expect(modelButton).not.toHaveTextContent('Provider default')
       expect(screen.getByRole('button', { name: /^Reasoning effort:/ })).toBeDisabled()
     })
     await user.type(screen.getByTestId('project-ai-conversation-input'), 'Hello')
@@ -5968,6 +5973,12 @@ describe('ProjectsPanel', () => {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           })
+        }
+        if (url.includes('/workspace/api/settings')) {
+          const codex = { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null }
+          return new Response(JSON.stringify({
+            models: { scope: 'project', source: 'workspace', revision: '1', stored: null, effective: codex, validation_errors: [] },
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
         return new Response(JSON.stringify({ detail: 'Unknown conversation' }), { status: 404 })
       }),
@@ -6738,4 +6749,346 @@ describe('ProjectsPanel', () => {
     expect(screen.getByTestId('project-ai-conversation-send-button')).toBeEnabled()
   })
 
+  describe('Send gating while model settings resolve', () => {
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+    const settingsGroup = (provider: string | null, model: string | null) => ({
+      provider, llm_profile: null, model, reasoning_effort: null, thinking: null, thinking_budget_tokens: null, reasoning_mode: null, reasoning_summary: null,
+    })
+    const codexDefault = settingsGroup('codex', 'gpt-5.4')
+    const projectDefaultView = { scope: 'project', source: 'project', revision: '1', stored: codexDefault, effective: codexDefault, validation_errors: [] }
+    const sendButton = () => screen.getByTestId('project-ai-conversation-send-button')
+    type Group = ReturnType<typeof settingsGroup>
+    const conversationView = (revision: number, stored: Group | null, effective: Group | null, source = 'conversation') => (
+      { scope: 'conversation', revision: String(revision), stored, effective, source, validation_errors: [] }
+    )
+
+    // A chat whose settings PUTs wait for the test; `answer` gives the view the backend saves.
+    const mountChat = (options: {
+      id: string
+      fresh?: boolean
+      view?: Record<string, unknown>
+      standingRole?: boolean
+      inherited?: () => Response
+      profiles?: unknown[]
+      answer: (stored: Group | null, revision: number) => Record<string, unknown>
+    }) => {
+      resetLlmProfilesCache()
+      const state = { view: options.view, revision: 1, exists: !options.fresh }
+      const saves: Array<() => void> = []
+      const snapshot = () => conversationFixture({
+        conversation_id: options.id, project_path: '/tmp/model-project', chat_mode: 'chat',
+        title: 'Settings thread', created_at: '2026-04-16T18:00:00Z', updated_at: '2026-04-16T18:01:00Z', revision_override: state.revision,
+        turns: [], segments: [], flow_run_requests: [], flow_launches: [],
+        settings: { models: state.view },
+        ...(options.standingRole ? { standing_role: { name: 'reviewer', title: 'Reviewer', state: 'idle' } } : {}),
+      })
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = resolveRequestUrl(input)
+        if (url.includes('/projects/chat-models')) return availableCodexModelsResponse()
+        if (url.includes('/llm-profiles')) return json({ profiles: options.profiles ?? [] })
+        if (url.includes('/workspace/api/settings')) return options.inherited?.() ?? json({ models: projectDefaultView })
+        if (url.includes('/projects/conversations')) return json(summarySnapshot(state.exists ? [snapshot()] : [], { project_path: projectPathParam(url) }))
+        const conversationId = conversationIdOf(url)
+        if (conversationId && init?.method === 'PUT') {
+          const stored = JSON.parse(String(init.body)).model_settings as Group | null
+          await new Promise<void>((resolve) => saves.push(resolve))
+          state.revision += 1
+          state.view = options.answer(stored?.provider || stored?.llm_profile ? stored : null, state.revision)
+          state.exists = true
+          return json(conversationMutationAck({ ...snapshot(), conversation_id: conversationId }))
+        }
+        if (conversationId && state.exists) return json(conversationPage({ ...snapshot(), conversation_id: conversationId }))
+        if (conversationId) return json({ detail: 'Unknown conversation' }, 404)
+        return json({})
+      }))
+      act(() => {
+        useStore.getState().registerProject('/tmp/model-project')
+        useStore.getState().setActiveProjectPath('/tmp/model-project')
+        if (!options.fresh) selectActiveConversation(options.id)
+      })
+      renderProjectsPanel()
+      return { saves, state, snapshot }
+    }
+    const release = async (saves: Array<() => void>, index: number) => {
+      await waitFor(() => expect(saves.length).toBeGreaterThan(index))
+      await act(async () => { saves[index]!() })
+    }
+
+    it('keeps Send disabled on a fresh chat until inherited settings load, and says so when loading fails', async () => {
+      const user = userEvent.setup()
+      const settingsReplies: Array<(response: Response) => void> = []
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+        const url = resolveRequestUrl(input)
+        if (url.includes('/projects/chat-models')) return availableCodexModelsResponse()
+        if (url.includes('/workspace/api/settings')) return new Promise<Response>((resolve) => settingsReplies.push(resolve))
+        if (url.includes('/projects/conversations')) return json(summarySnapshot([], { project_path: projectPathParam(url) }))
+        return json({})
+      }))
+      act(() => {
+        useStore.getState().registerProject('/tmp/fresh-project')
+        useStore.getState().setActiveProjectPath('/tmp/fresh-project')
+      })
+      renderProjectsPanel()
+
+      await user.type(await screen.findByTestId('project-ai-conversation-input'), 'Hello')
+      await waitFor(() => expect(settingsReplies.length).toBeGreaterThan(0))
+      expect(sendButton()).toBeDisabled()
+      expect(screen.queryByTestId('project-chat-model-availability')).toBeNull()
+
+      await act(async () => { settingsReplies.splice(0).forEach((reply) => reply(json({ detail: 'settings unavailable' }, 500))) })
+      expect(await screen.findByTestId('project-chat-model-availability')).toHaveTextContent('Unable to load the default model settings.')
+      expect(sendButton()).toBeDisabled()
+
+      act(() => { window.dispatchEvent(new Event('focus')) })
+      await waitFor(() => expect(settingsReplies.length).toBeGreaterThan(0))
+      await act(async () => { settingsReplies.splice(0).forEach((reply) => reply(json({ models: projectDefaultView }))) })
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+      expect(screen.queryByTestId('project-chat-model-availability')).toBeNull()
+    })
+
+    it('keeps Send disabled through an explicit harness switch and a reset to default, without stale notices', async () => {
+      const user = userEvent.setup()
+      const staleError = 'Model gone-model is not available for codex.'
+      let view: Record<string, unknown> = {
+        scope: 'conversation', revision: '1', stored: settingsGroup('codex', 'gone-model'), effective: null, source: 'conversation', validation_errors: [staleError],
+      }
+      let revision = 1
+      const saves: Array<() => void> = []
+      const snapshot = () => conversationFixture({
+        conversation_id: 'switch-thread', project_path: '/tmp/model-project', chat_mode: 'chat',
+        title: 'Switch thread', created_at: '2026-04-16T18:00:00Z', updated_at: '2026-04-16T18:01:00Z', revision_override: revision,
+        turns: [], segments: [], flow_run_requests: [], flow_launches: [],
+        settings: { models: view },
+      })
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = resolveRequestUrl(input)
+        if (url.includes('/projects/chat-models')) return availableCodexModelsResponse()
+        if (url.includes('/workspace/api/settings')) return json({ models: projectDefaultView })
+        if (url.includes('/projects/conversations')) return json(summarySnapshot([snapshot()], { project_path: projectPathParam(url) }))
+        if (url.includes('/conversations/switch-thread')) {
+          if (init?.method === 'PUT') {
+            const stored = JSON.parse(String(init.body)).model_settings as ReturnType<typeof settingsGroup> | null
+            await new Promise<void>((resolve) => saves.push(resolve))
+            const inherits = !stored?.provider && !stored?.llm_profile
+            revision += 1
+            view = inherits
+              ? { scope: 'conversation', revision: String(revision), stored: null, effective: codexDefault, source: 'project', validation_errors: [] }
+              : { scope: 'conversation', revision: String(revision), stored, effective: stored, source: 'conversation', validation_errors: [] }
+            return json(conversationMutationAck(snapshot()))
+          }
+          return json(conversationPage(snapshot()))
+        }
+        return json({})
+      }))
+      act(() => {
+        useStore.getState().registerProject('/tmp/model-project')
+        useStore.getState().setActiveProjectPath('/tmp/model-project')
+        selectActiveConversation('switch-thread')
+      })
+      renderProjectsPanel()
+
+      expect(await screen.findByTestId('project-chat-model-availability')).toHaveTextContent(staleError)
+      await user.type(screen.getByTestId('project-ai-conversation-input'), 'Hello')
+      expect(sendButton()).toBeDisabled()
+
+      // Switching harness: the old harness's error no longer applies, but nothing may send until the switch lands.
+      await chooseModel(user, 'Claude Code', 'claude-opus-4-6')
+      await waitFor(() => expect(saves).toHaveLength(1))
+      expect(screen.queryByTestId('project-chat-model-availability')).toBeNull()
+      expect(sendButton()).toBeDisabled()
+      await act(async () => { saves[0]!() })
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+
+      // "Use default" resolves to the inherited Codex default, another harness switch.
+      await openPicker(user)
+      await user.click(screen.getByRole('button', { name: /^Use default/ }))
+      await waitFor(() => expect(saves).toHaveLength(2))
+      expect(screen.queryByTestId('project-chat-model-availability')).toBeNull()
+      expect(sendButton()).toBeDisabled()
+      await act(async () => { saves[1]!() })
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+      expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent(/GPT-5\.4/)
+    })
+
+    it('leaves an unset Codex model to backend validation instead of calling it no longer available', async () => {
+      const user = userEvent.setup()
+      const codexWithoutModel = settingsGroup('codex', null)
+      const thread = conversationFixture({
+        conversation_id: 'codex-unset', project_path: '/tmp/model-project', chat_mode: 'chat',
+        title: 'Codex unset', created_at: '2026-04-16T18:00:00Z', updated_at: '2026-04-16T18:01:00Z', revision_override: 1,
+        turns: [], segments: [], flow_run_requests: [], flow_launches: [],
+        settings: { models: { scope: 'conversation', revision: '1', stored: codexWithoutModel, effective: codexWithoutModel, source: 'conversation', validation_errors: [] } },
+      })
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+        const url = resolveRequestUrl(input)
+        if (url.includes('/projects/chat-models')) return availableCodexModelsResponse()
+        if (url.includes('/workspace/api/settings')) return json({ models: projectDefaultView })
+        if (url.includes('/projects/conversations')) return json(summarySnapshot([thread], { project_path: projectPathParam(url) }))
+        if (url.includes('/conversations/codex-unset')) return json(conversationPage(thread))
+        return json({})
+      }))
+      act(() => {
+        useStore.getState().registerProject('/tmp/model-project')
+        useStore.getState().setActiveProjectPath('/tmp/model-project')
+        selectActiveConversation('codex-unset')
+      })
+      renderProjectsPanel()
+
+      await user.type(await screen.findByTestId('project-ai-conversation-input'), 'Hello')
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+      expect(screen.queryByText(/no longer available/i)).toBeNull()
+    })
+
+    it('keeps Send disabled until a switch settles when Use default queues the original harness back', async () => {
+      const user = userEvent.setup()
+      const claude = settingsGroup('claude-code', 'claude-opus-4-6')
+      const { saves } = mountChat({
+        id: 'queued-back', view: conversationView(1, claude, claude),
+        answer: (stored, revision) => stored ? conversationView(revision, stored, stored) : conversationView(revision, null, codexDefault, 'project'),
+      })
+      await user.type(await screen.findByTestId('project-ai-conversation-input'), 'Hello')
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+
+      await chooseModel(user, 'Codex', 'GPT-5.4')
+      await waitFor(() => expect(saves).toHaveLength(1))
+      // Back to the inherited Codex default while the switch is still saving: the draft now matches Codex,
+      // but the switch to it has not landed.
+      await openPicker(user)
+      await user.click(screen.getByRole('button', { name: /^Use default/ }))
+      expect(sendButton()).toBeDisabled()
+      await release(saves, 0)
+      expect(sendButton()).toBeDisabled()
+      await release(saves, 1)
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+    })
+
+    it('keeps Send disabled through a harness switch whose live update lands before its save answers', async () => {
+      const user = userEvent.setup()
+      const claude = settingsGroup('claude-code', 'claude-opus-4-6')
+      const { saves, state, snapshot } = mountChat({
+        id: 'live-first', view: conversationView(1, codexDefault, codexDefault),
+        answer: (stored, revision) => conversationView(revision, stored, stored),
+      })
+      await user.type(await screen.findByTestId('project-ai-conversation-input'), 'Hello')
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+
+      await chooseModel(user, 'Claude Code', 'claude-opus-4-6')
+      await waitFor(() => expect(saves).toHaveLength(1))
+      state.revision = 2
+      state.view = conversationView(2, claude, claude)
+      act(() => dispatchConversationLive('conversation.changes', 'live-first', '/tmp/model-project', liveChangesBatch([conversationRow(snapshot())])))
+      await waitFor(() => expect(useStore.getState().homeConversationCache.conversationsById['live-first']?.model_settings_view?.stored?.provider).toBe('claude-code'))
+      expect(sendButton()).toBeDisabled()
+      await release(saves, 0)
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+    })
+
+    it('keeps Send disabled on a fresh chat whose defaults failed to load until its first model save is acknowledged', async () => {
+      const user = userEvent.setup()
+      const { saves } = mountChat({
+        id: 'unused', fresh: true,
+        inherited: () => json({ detail: 'settings unavailable' }, 500),
+        answer: (stored, revision) => conversationView(revision, stored, stored),
+      })
+      await user.type(await screen.findByTestId('project-ai-conversation-input'), 'Hello')
+      expect(await screen.findByTestId('project-chat-model-availability')).toHaveTextContent('Unable to load the default model settings.')
+      expect(sendButton()).toBeDisabled()
+
+      // The same Codex model the cached UI defaults name; the backend has not confirmed it yet.
+      await chooseModel(user, 'Codex', 'GPT-5.4')
+      await waitFor(() => expect(saves).toHaveLength(1))
+      expect(sendButton()).toBeDisabled()
+      await release(saves, 0)
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+    })
+
+    it('treats a standing role chat\'s reset destination as unknown while its override hides the role default', async () => {
+      const user = userEvent.setup()
+      const anthropic = settingsGroup('claude-code', 'claude-opus-4-6')
+      const { saves } = mountChat({
+        id: 'role-thread', standingRole: true, view: conversationView(1, anthropic, anthropic),
+        inherited: () => json({ models: { ...projectDefaultView, stored: anthropic, effective: anthropic } }),
+        // The role's own default, which this chat's override hid, is Codex.
+        answer: (stored, revision) => stored ? conversationView(revision, stored, stored) : conversationView(revision, null, codexDefault, 'role'),
+      })
+      await user.type(await screen.findByTestId('project-ai-conversation-input'), 'Hello')
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+
+      await openPicker(user)
+      const useDefault = screen.getByRole('button', { name: /^Use default/ })
+      expect(useDefault).toHaveTextContent('Use default · Role default')
+      await user.click(useDefault)
+      await waitFor(() => expect(saves).toHaveLength(1))
+      expect(sendButton()).toBeDisabled()
+      expect(screen.getByRole('button', { name: /^Model:/ })).not.toHaveTextContent(/claude-opus-4-6/i)
+      await release(saves, 0)
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent(/GPT-5\.4/))
+      expect(sendButton()).toBeEnabled()
+    })
+
+    it('names an empty reset destination in the Use default row of a chat with its own model', async () => {
+      const user = userEvent.setup()
+      const claude = settingsGroup('claude-code', 'claude-opus-4-6')
+      mountChat({
+        id: 'no-defaults', view: conversationView(1, claude, claude),
+        inherited: () => json({ models: { scope: 'project', source: 'workspace', revision: '1', stored: null, effective: null, validation_errors: [] } }),
+        answer: (stored, revision) => conversationView(revision, stored, stored),
+      })
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent(/claude-opus-4-6/i))
+      await openPicker(user)
+      expect(screen.getByRole('button', { name: /^Use default/ })).toHaveTextContent('Use default · No default model')
+    })
+
+    it('treats a profile sharing a native provider\'s id as another harness', async () => {
+      const user = userEvent.setup()
+      const claude = settingsGroup('claude-code', 'claude-opus-4-6')
+      const { saves } = mountChat({
+        id: 'same-id', view: conversationView(1, claude, claude),
+        profiles: [{ id: 'claude-code', label: 'Team Claude', provider: 'openai_compatible', models: ['team-model'], default_model: 'team-model', configured: true }],
+        answer: (stored, revision) => conversationView(revision, stored, stored),
+      })
+      const input = await screen.findByTestId('project-ai-conversation-input')
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent(/claude-opus-4-6/i))
+      await user.type(input, '/model team-model{Enter}')
+      await waitFor(() => expect(saves).toHaveLength(1))
+      await user.type(input, 'Hello')
+      expect(sendButton()).toBeDisabled()
+      await release(saves, 0)
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+    })
+
+    it('keeps Send disabled once a live default change turns a pending reset into a harness switch', async () => {
+      const user = userEvent.setup()
+      let projectDefault: Group = codexDefault
+      const liveDefaultChange = async (next: Group) => {
+        projectDefault = next
+        await act(async () => {
+          window.dispatchEvent(new CustomEvent('spark:settings-live-event', { detail: { payload: { section: 'project_models' } } }))
+        })
+      }
+      const { saves } = mountChat({
+        id: 'live-reset', view: conversationView(1, codexDefault, codexDefault),
+        inherited: () => json({ models: { ...projectDefaultView, stored: projectDefault, effective: projectDefault } }),
+        answer: (stored, revision) => stored ? conversationView(revision, stored, stored) : conversationView(revision, null, projectDefault, 'project'),
+      })
+      await user.type(await screen.findByTestId('project-ai-conversation-input'), 'Hello')
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+
+      // Resetting to the Codex project default keeps the harness, so Send stays usable and queues behind the save.
+      await openPicker(user)
+      await user.click(screen.getByRole('button', { name: /^Use default/ }))
+      await waitFor(() => expect(saves).toHaveLength(1))
+      expect(sendButton()).toBeEnabled()
+
+      await liveDefaultChange(settingsGroup('claude-code', 'claude-opus-4-6'))
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent(/claude-opus-4-6/i))
+      expect(sendButton()).toBeDisabled()
+      // Changing back before the save answers does not end the switch already seen.
+      await liveDefaultChange(codexDefault)
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent(/GPT-5\.4/))
+      expect(sendButton()).toBeDisabled()
+      await release(saves, 0)
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+    })
+  })
 })

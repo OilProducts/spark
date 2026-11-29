@@ -324,8 +324,10 @@ function BaseWorkflowNode({ id, data, selected, defaultShape }: BaseWorkflowNode
                             className="nodrag nopan h-7 w-full max-w-[152px] rounded border border-input bg-background px-2 text-center text-sm font-semibold outline-none ring-0 focus-visible:ring-1 focus-visible:ring-ring"
                         />
                     ) : (
+                        // Caption, two label lines and the settings line outgrow an 84px box at any zoom.
                         <span className={cn(
-                            'canvas-node-label line-clamp-2 font-semibold',
+                            'canvas-node-label font-semibold',
+                            agentSettingsLine ? 'line-clamp-1' : 'line-clamp-2',
                             isReadOnlyPreviewNode ? 'text-muted-foreground' : 'text-foreground',
                         )}
                         >
