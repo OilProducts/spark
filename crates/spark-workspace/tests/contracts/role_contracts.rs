@@ -333,6 +333,75 @@ fn a_conversation_model_beats_its_role_file_which_beats_the_project() {
 }
 
 #[test]
+fn a_role_files_session_controls_reach_its_conversation_settings() {
+    let harness = Harness::new();
+    harness.org_role(
+        "controlled",
+        "---\ntype: Role\nstanding: true\nexecution:\n  llm_provider: acp:plain\n  llm_model: m-fast\n  session_config:\n    mode: fast\n---\n\nControlled.\n",
+    );
+    let started = harness.roles.start(&harness.project, "controlled").unwrap();
+    let models = harness
+        .conversations()
+        .conversation_settings_view(&started.conversation_id, &harness.project)
+        .unwrap()["models"]
+        .clone();
+    assert_eq!(models["source"], "role", "{models}");
+    assert_eq!(
+        models["effective"]["session_config"],
+        json!({"mode": "fast"}),
+        "{models}"
+    );
+}
+
+#[test]
+fn a_valid_project_override_starts_a_turn_despite_a_malformed_workspace_default() {
+    let harness = Harness::new();
+    let registry = spark_storage::ProjectRegistry::new(&harness.settings.data_dir);
+    registry.ensure_project_paths(&harness.project).unwrap();
+    std::fs::write(
+        harness.settings.config_dir.join("spark.toml"),
+        "schema_version = 1\n\n[models]\nprovider = 5\n",
+    )
+    .unwrap();
+    let revision = registry
+        .project_settings(&harness.project)
+        .unwrap()
+        .revision;
+    registry
+        .update_project_model_settings(
+            &harness.project,
+            &revision,
+            Some(&json!({"provider": "codex", "model": "project-model"})),
+        )
+        .unwrap();
+    let request = harness.user_turn("chat-1");
+    assert_eq!(request.model.as_deref(), Some("project-model"));
+
+    // Only [models] is left to the selection; any other malformed section still stops the turn.
+    for section in ["connections", "utility_models", "desktop"] {
+        std::fs::write(
+            harness.settings.config_dir.join("spark.toml"),
+            format!("schema_version = 1\n{section} = 5\n\n[models]\nprovider = 5\n"),
+        )
+        .unwrap();
+        let error = harness
+            .conversations()
+            .send_turn(
+                "chat-1",
+                ConversationTurnRequest {
+                    project_path: harness.project.clone(),
+                    message: "Hello".into(),
+                    ..Default::default()
+                },
+            )
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(section), "{section}: {error}");
+    }
+}
+
+#[test]
 fn failing_inherited_model_settings_report_the_level_that_failed() {
     let harness = Harness::new();
     let registry = spark_storage::ProjectRegistry::new(&harness.settings.data_dir);
@@ -371,6 +440,26 @@ fn failing_inherited_model_settings_report_the_level_that_failed() {
             .unwrap_or_default()
             .contains("codex"),
         "{inherited_project}"
+    );
+
+    // Unresolved, a conversation without its own selection shows no selectors, not a prior turn's.
+    let snapshot = conversations
+        .get_snapshot("chat-sender", Some(&harness.project))
+        .unwrap();
+    for field in ["provider", "llm_profile", "model", "reasoning_effort"] {
+        assert!(snapshot[field].is_null(), "{field}: {snapshot}");
+    }
+    let mut row =
+        spark_storage::ConversationRepository::new(crate::shared_store(&harness.settings.data_dir))
+            .conversation_summaries(Some(&harness.project))
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id == "chat-sender")
+            .unwrap();
+    conversations.decorate_conversation_row(&mut row).unwrap();
+    assert_eq!(
+        row.payload.unwrap()["effective"],
+        json!({"provider": null, "llm_profile": null, "model": null, "reasoning_effort": null})
     );
 
     // A role naming its own failing harness reports source "role" even when the project default also fails.
@@ -471,6 +560,78 @@ fn failing_inherited_model_settings_report_the_level_that_failed() {
             .contains("codex"),
         "{inherited_workspace}"
     );
+
+    let project_models = || {
+        spark_workspace::settings::project_model_settings_view(&harness.settings, &harness.project)
+            .unwrap()["models"]
+            .clone()
+    };
+    // A wrongly typed [models] section, and TOML that does not parse at all.
+    for malformed in [
+        "schema_version = 1\n\n[models]\nprovider = 5\n",
+        "schema_version = 1\n\n[models]\nprovider = \"anthropic\n",
+    ] {
+        std::fs::write(harness.settings.config_dir.join("spark.toml"), malformed).unwrap();
+
+        // A valid project override wins without reading the malformed workspace file.
+        set_project_models(Some(
+            json!({"provider": "anthropic", "model": "claude-sonnet-4-6"}),
+        ));
+        let project_view = project_models();
+        assert_eq!(
+            project_view["validation_errors"],
+            json!([]),
+            "{project_view}"
+        );
+        assert_eq!(project_view["source"], "project", "{project_view}");
+        assert_eq!(
+            project_view["effective"]["model"], "claude-sonnet-4-6",
+            "{project_view}"
+        );
+        assert_eq!(models("chat-1")["effective"]["model"], "claude-sonnet-4-6");
+
+        // An invalid project override is reported against the state database, not spark.toml.
+        set_project_models(Some(json!({"provider": "anthropic", "llm_profile": "p"})));
+        let (source, error) = spark_storage::settings::read_project_model_defaults(
+            &harness.settings,
+            &harness.project,
+        )
+        .unwrap_err();
+        assert_eq!(source, spark_common::settings::ModelSettingsSource::Project);
+        let error = error.to_string();
+        assert!(
+            error.contains(spark_storage::conversation::STATE_DATABASE_FILE_NAME)
+                && !error.contains("spark.toml"),
+            "{error}"
+        );
+
+        // Without an override, the malformed workspace file fails as the workspace's.
+        set_project_models(None);
+        let project_view = project_models();
+        assert_eq!(project_view["source"], "workspace", "{project_view}");
+        assert!(project_view["effective"].is_null(), "{project_view}");
+        assert!(
+            project_view["validation_errors"][0]
+                .as_str()
+                .unwrap_or_default()
+                .contains("spark.toml"),
+            "{project_view}"
+        );
+    }
+
+    // A project row resolves to its own selection even after a later save,
+    // so a view built from one row never mixes in another revision's model.
+    set_project_models(Some(
+        json!({"provider": "anthropic", "model": "claude-sonnet-4-6"}),
+    ));
+    let captured = registry.project_settings(&harness.project).unwrap();
+    set_project_models(None);
+    let (group, source) =
+        spark_storage::settings::stored_project_model_defaults(&harness.settings, &captured)
+            .unwrap()
+            .unwrap();
+    assert_eq!(source, spark_common::settings::ModelSettingsSource::Project);
+    assert_eq!(group.model.as_deref(), Some("claude-sonnet-4-6"));
 }
 
 #[test]

@@ -1711,9 +1711,12 @@ async fn settings(
             .map(Json)
             .map_err(Into::into);
     }
-    if query.conversation_handle.is_some() && query.conversation_id.is_some() {
+    // A handle names one conversation in one project on its own.
+    if query.conversation_handle.is_some()
+        && (query.conversation_id.is_some() || query.project_path.is_some())
+    {
         return Err(WorkspaceError::Validation(
-            "conversation_handle cannot be combined with conversation_id.".into(),
+            "conversation_handle cannot be combined with conversation_id or project_path.".into(),
         )
         .into());
     }
