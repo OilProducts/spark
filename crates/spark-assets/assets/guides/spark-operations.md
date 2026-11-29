@@ -250,7 +250,7 @@ spark-server init
 spark-server serve --host 127.0.0.1 --port 8000
 ```
 
-Linux user service (binds `127.0.0.1` by default; with `--host 0.0.0.0` any caller other than the local machine must send a token from pairing, see Link Environments):
+Linux user service (binds `127.0.0.1` by default; read the network-exposure rule below before passing `--host 0.0.0.0`):
 
 ```bash
 spark-server service install --host 127.0.0.1 --port 8000
@@ -262,6 +262,7 @@ Operational rules:
 
 - Every Spark process, desktop, server and CLI alike, uses one data directory: `$SPARK_HOME` when it is set, else `~/.spark`. `spark-server --data-dir` overrides it for that server. Agents receive the server's data directory as `SPARK_HOME`, and their homes are `$SPARK_HOME/runtime/<agent>`.
 - The service loads provider secrets from `$SPARK_HOME/config/provider.env` when that file exists.
+- Network exposure: a caller needs a token from pairing (see Link Environments) unless it connects directly over loopback to a loopback or wildcard (`0.0.0.0`) listener. That requirement covers every route except these public ones, which anyone who can reach the listener may call: the page and its assets (`/`, `/favicon.ico`, `/assets/...`), the environment descriptor (`GET /environment`), pairing (`POST /environment/pair`), and webhook ingress (`POST /workspace/api/webhooks`), which checks each trigger's own key and secret instead.
 - Source checkouts should use `SPARK_HOME=~/.spark-dev cargo run -p spark-server --bin spark-server -- init` and `SPARK_HOME=~/.spark-dev cargo run -p spark-server --bin spark-server -- serve --port 8010` instead of mutating a stable packaged runtime.
 ## Storage, Removal And Reset
 
