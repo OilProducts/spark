@@ -959,36 +959,14 @@ pub fn project_model_settings_view(
     };
     let mut models = json!({"scope":"project", "project_path":project_path, "revision":stored.revision,
         "stored":stored.model_settings, "effective":null, "source":source, "restart_fields":[], "validation_errors":[]});
-    let resolved = (|| -> WorkspaceResult<Value> {
-        let stored: Option<ModelSettings> = stored
-            .model_settings
-            .clone()
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|_| {
-                WorkspaceError::Validation(
-                    "Invalid project model_settings; check field names and types.".into(),
-                )
-            })?;
-        let workspace = workspace_model_settings(settings)?;
-        let effective = match (stored.as_ref(), workspace.as_ref()) {
-            (Some(project), _) => {
-                validate_model_settings_in_work_area(
-                    settings,
-                    Some(std::path::Path::new(project_path)),
-                    project,
-                )?;
-                Some(project)
-            }
-            (None, Some(workspace)) => Some(workspace),
-            (None, None) => None,
-        };
-        Ok(json!(effective))
-    })();
+    // The same resolution turn start and launch use: the project override first, in its work area.
+    let resolved = spark_agent_adapter::config::read_project_model_defaults(settings, project_path)
+        .map(|defaults| json!(defaults.map(|(group, _)| group)))
+        .map_err(|(_, error)| error);
     match resolved {
         Ok(effective) => models["effective"] = effective,
         Err(error) => {
-            models["validation_errors"] = json!([error.to_string()]);
+            models["validation_errors"] = json!([error]);
             models["repair_defaults"] = Value::Null;
         }
     }
@@ -1058,6 +1036,9 @@ pub fn conversation_model_settings(
         group.thinking_budget_tokens = role.thinking_budget_tokens.or(group.thinking_budget_tokens);
         group.reasoning_mode = role.reasoning_mode.clone().or(group.reasoning_mode);
         group.reasoning_summary = role.reasoning_summary.clone().or(group.reasoning_summary);
+        if !role.session_config.is_empty() {
+            group.session_config = role.session_config.clone();
+        }
         validate_model_settings_in_work_area(settings, work_area, &group)
             .map_err(|error| (ModelSettingsSource::Role, error))?;
         return Ok(Some((group, ModelSettingsSource::Role)));

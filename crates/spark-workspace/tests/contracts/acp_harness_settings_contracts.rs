@@ -443,3 +443,66 @@ fn model_only_conversation_turn_surfaces_inherited_settings_error_without_runnin
     assert_eq!(snapshot["turns"].as_array().unwrap().len(), 0);
     assert_eq!(snapshot["provider"], "acp:locked");
 }
+
+#[test]
+fn project_view_probes_an_inherited_workspace_acp_default_in_the_project_work_area() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = resolve_settings_with_env(
+        &SettingsOverrides {
+            data_dir: Some(temp.path().join("home")),
+            ..Default::default()
+        },
+        &std::collections::BTreeMap::new(),
+    )
+    .unwrap();
+    let project = temp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let project_path = project.to_string_lossy().into_owned();
+    spark_storage::ProjectRegistry::new(&settings.data_dir)
+        .register_project(&project_path)
+        .unwrap();
+    let path = settings.config_dir.join("spark.toml");
+    let store = super::shared_store(&settings.data_dir);
+    let save = |section: &str, value: Value| {
+        let revision = read_settings_document(&path).unwrap().revision;
+        update_workspace_settings(
+            &settings,
+            &store,
+            serde_json::from_value(
+                json!({"section": section, "expected_revision": revision, "value": value}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    let log = temp.path().join("acp.log");
+    save(
+        "acp_harness",
+        json!({
+            "id": "plain",
+            "registration": {
+                "name": "Plain ACP",
+                "executable": env!("CARGO_BIN_EXE_spark-workspace-fake-acp"),
+                "env": {"SPARK_FAKE_ACP": json!({"log": log}).to_string()},
+            }
+        }),
+    );
+    save("models", json!({"provider": "acp:plain"}));
+
+    let view = spark_workspace::settings::project_model_settings_view(&settings, &project_path)
+        .unwrap()["models"]
+        .clone();
+    assert_eq!(view["source"], "workspace", "{view}");
+    assert_eq!(view["validation_errors"], json!([]), "{view}");
+    assert_eq!(view["effective"]["provider"], "acp:plain", "{view}");
+    // The inherited default is probed where the project's turns run.
+    let project = project.canonicalize().unwrap();
+    let probed = fs::read_to_string(&log).unwrap();
+    assert!(
+        probed
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|entry| entry["cwd"].as_str().map(std::path::Path::new) == Some(&project)),
+        "{probed}"
+    );
+}
