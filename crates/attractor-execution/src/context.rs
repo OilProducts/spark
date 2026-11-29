@@ -23,10 +23,6 @@ pub(crate) fn insert_execution_context(
     let capabilities = execution_profile_capabilities.unwrap_or_else(|| json!([]));
 
     for (key, value) in [
-        ("execution_mode", json!(execution_mode)),
-        ("execution_profile_id", json!(profile_id)),
-        ("execution_container_image", json!(image)),
-        ("execution_profile_capabilities", capabilities.clone()),
         (EXECUTION_MODE_CONTEXT_KEY, json!(execution_mode)),
         (EXECUTION_PROFILE_ID_CONTEXT_KEY, json!(profile_id)),
         (EXECUTION_CONTAINER_IMAGE_CONTEXT_KEY, json!(image)),
