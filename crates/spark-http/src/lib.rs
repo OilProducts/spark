@@ -419,6 +419,12 @@ fn build_app_on_store(
             "/attractor/api/execution-placement-settings",
             get(attractor_dispatch).patch(workspace::patch_execution_profiles),
         )
+        // The runtime's journal SSE is not part of Spark's surface; clients
+        // follow a run through /workspace/api/live/events.
+        .route(
+            "/attractor/pipelines/{pipeline_id}/events",
+            any(product_fallback),
+        )
         .route("/attractor/{*path}", any(attractor_dispatch))
         .fallback(product_fallback)
         .with_state(state)
@@ -1197,19 +1203,6 @@ async fn attractor_dispatch(
         response
             .headers_mut()
             .insert(header::CONTENT_TYPE, content_type);
-    }
-    if response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("text/event-stream"))
-    {
-        response
-            .headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-        response
-            .headers_mut()
-            .insert(header::CONNECTION, HeaderValue::from_static("keep-alive"));
     }
     response
 }
