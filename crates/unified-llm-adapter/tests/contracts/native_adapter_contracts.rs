@@ -1472,9 +1472,10 @@ fn native_adapter_classifies_gemini_grpc_errors_and_preserves_retry_metadata() {
 
 #[test]
 fn native_adapter_rejects_openai_compatible_as_req022_native_provider() {
-    let error = match NativeProviderAdapter::without_transport(
+    let error = match NativeProviderAdapter::new(
         "openai_compatible",
         NativeRequestConfig::default(),
+        Arc::new(RecordingTransport::new([])),
     ) {
         Ok(_) => panic!("openai_compatible must not be a native provider adapter"),
         Err(error) => error,

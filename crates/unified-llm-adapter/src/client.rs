@@ -6,9 +6,10 @@ use crate::env::{ProviderConfig, ProviderEnvironment, PROVIDER_REGISTRATION_ORDE
 use crate::errors::{AdapterError, AdapterErrorKind};
 use crate::events::{StreamEvent, StreamEventStream, StreamEvents};
 use crate::http_transport::NativeHttpTransport;
-use crate::middleware::{run_complete_chain, run_stream_chain, Middleware};
+use crate::native::openai_compatible::{
+    LiteLLMAdapter, OpenAICompatibleAdapter, OpenRouterAdapter,
+};
 use crate::native::NativeProviderAdapter;
-use crate::openai_compatible::{LiteLLMAdapter, OpenAICompatibleAdapter, OpenRouterAdapter};
 use crate::profiles::{load_llm_profiles, LlmProfile, LlmProfileEnvironment};
 use crate::request::{Request, Response};
 use crate::resolution::ActiveLlmProfile;
@@ -43,7 +44,6 @@ pub struct Client {
     file_profile_ids: BTreeSet<String>,
     environment_provider_ids: BTreeSet<String>,
     default_provider: Option<String>,
-    middleware: Vec<Arc<dyn Middleware>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -266,22 +266,9 @@ impl Client {
             file_profile_ids: BTreeSet::new(),
             environment_provider_ids: BTreeSet::new(),
             default_provider: None,
-            middleware: Vec::new(),
         };
         client.set_default_provider_name(default_provider)?;
         Ok(client)
-    }
-
-    pub fn with_middleware<I>(mut self, middleware: I) -> Self
-    where
-        I: IntoIterator<Item = Arc<dyn Middleware>>,
-    {
-        self.middleware.extend(middleware);
-        self
-    }
-
-    pub fn add_middleware(&mut self, middleware: Arc<dyn Middleware>) {
-        self.middleware.push(middleware);
     }
 
     pub fn default_provider(&self) -> Option<&str> {
@@ -333,18 +320,9 @@ impl Client {
             .validate_for_client()
             .map_err(invalid_request_error)?;
         let resolved = self.resolve_provider(request.provider.as_deref())?;
-        let provider_name = resolved.provider_name.to_string();
-        let adapter = Arc::clone(resolved.adapter);
         let mut request = request;
-        request.provider = Some(provider_name.clone());
-        run_complete_chain(request, &self.middleware, move |mut request| {
-            check_abort(request.abort_signal.as_ref())?;
-            request.provider = Some(provider_name.clone());
-            request
-                .validate_for_client()
-                .map_err(invalid_request_error)?;
-            adapter.complete(request)
-        })
+        request.provider = Some(resolved.provider_name.to_string());
+        resolved.adapter.complete(request)
     }
 
     pub fn stream(&self, request: Request) -> Result<StreamEvents, AdapterError> {
@@ -354,18 +332,9 @@ impl Client {
             .map_err(invalid_request_error)?;
         let abort_signal = request.abort_signal.clone();
         let resolved = self.resolve_provider(request.provider.as_deref())?;
-        let provider_name = resolved.provider_name.to_string();
-        let adapter = Arc::clone(resolved.adapter);
         let mut request = request;
-        request.provider = Some(provider_name.clone());
-        let stream = run_stream_chain(request, &self.middleware, move |mut request| {
-            check_abort(request.abort_signal.as_ref())?;
-            request.provider = Some(provider_name.clone());
-            request
-                .validate_for_client()
-                .map_err(invalid_request_error)?;
-            adapter.stream(request)
-        })?;
+        request.provider = Some(resolved.provider_name.to_string());
+        let stream = resolved.adapter.stream(request)?;
         Ok(match abort_signal {
             Some(signal) => abortable_stream(stream, signal),
             None => stream,
@@ -640,43 +609,9 @@ fn configured_adapter(config: &ProviderConfig) -> Result<Arc<dyn ProviderAdapter
             config,
             Arc::new(NativeHttpTransport::new()),
         )?)),
-        _ => Ok(Arc::new(ConfiguredProviderAdapter::new(config.clone()))),
-    }
-}
-
-#[derive(Debug, Clone)]
-struct ConfiguredProviderAdapter {
-    config: ProviderConfig,
-}
-
-impl ConfiguredProviderAdapter {
-    fn new(config: ProviderConfig) -> Self {
-        Self { config }
-    }
-
-    fn unavailable_error(&self) -> AdapterError {
-        AdapterError::provider(
-            AdapterErrorKind::Configuration,
-            format!(
-                "Provider '{}' is configured from the environment, but no Rust provider adapter is registered",
-                self.config.provider
-            ),
-            Some(self.config.provider.clone()),
-        )
-    }
-}
-
-impl ProviderAdapter for ConfiguredProviderAdapter {
-    fn name(&self) -> &str {
-        &self.config.provider
-    }
-
-    fn complete(&self, _request: Request) -> Result<Response, AdapterError> {
-        Err(self.unavailable_error())
-    }
-
-    fn stream(&self, _request: Request) -> Result<StreamEvents, AdapterError> {
-        Err(self.unavailable_error())
+        other => Err(configuration_error(format!(
+            "Provider '{other}' has no Rust provider adapter"
+        ))),
     }
 }
 

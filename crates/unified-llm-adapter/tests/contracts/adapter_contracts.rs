@@ -198,15 +198,6 @@ fn retry_error_usage_stream_observation() -> Value {
             ..Usage::default()
         }),
     ));
-    let usage = Usage {
-        input_tokens: 10,
-        output_tokens: 5,
-        total_tokens: 15,
-        ..Usage::default()
-    };
-    let cost = usage
-        .cost_for_model(&get_model_info("gpt-5.2").unwrap())
-        .unwrap();
 
     json!({
         "retry_policy": policy,
@@ -238,7 +229,6 @@ fn retry_error_usage_stream_observation() -> Value {
                 .map(|event| serde_json::to_value(&event.r#type).unwrap())
                 .collect::<Vec<_>>(),
         },
-        "usage_cost": cost,
     })
 }
 

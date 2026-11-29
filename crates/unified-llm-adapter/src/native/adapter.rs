@@ -13,10 +13,7 @@ use super::dispatcher::{
     build_native_complete_request, build_native_stream_request,
     translate_native_complete_response_with_headers, translate_native_stream_response,
 };
-use super::types::{
-    NativeCompleteRequest, NativeCompleteResponse, NativeCompleteTransport, NativeRequestConfig,
-    NativeStreamChunkResponse,
-};
+use super::types::{NativeCompleteTransport, NativeRequestConfig, NativeStreamChunkResponse};
 
 #[derive(Clone)]
 pub struct NativeProviderAdapter {
@@ -45,29 +42,6 @@ impl NativeProviderAdapter {
             provider,
             config,
             transport,
-        })
-    }
-
-    pub fn without_transport(
-        provider: impl AsRef<str>,
-        config: impl Into<NativeRequestConfig>,
-    ) -> Result<Self, AdapterError> {
-        let provider = normalize_provider(provider.as_ref());
-        validate_native_provider(&provider)?;
-        let config = config.into();
-        config.timeout.validate().map_err(|message| {
-            AdapterError::provider(
-                AdapterErrorKind::Configuration,
-                message,
-                Some(provider.clone()),
-            )
-        })?;
-        Ok(Self {
-            transport: Arc::new(MissingNativeCompleteTransport {
-                provider: provider.clone(),
-            }),
-            provider,
-            config,
         })
     }
 
@@ -138,26 +112,5 @@ impl ProviderAdapter for NativeProviderAdapter {
             mode.trim().to_ascii_lowercase().as_str(),
             "auto" | "none" | "required" | "named"
         )
-    }
-}
-
-#[derive(Debug, Clone)]
-struct MissingNativeCompleteTransport {
-    provider: String,
-}
-
-impl NativeCompleteTransport for MissingNativeCompleteTransport {
-    fn complete(
-        &self,
-        _request: NativeCompleteRequest,
-    ) -> Result<NativeCompleteResponse, AdapterError> {
-        Err(AdapterError::provider(
-            AdapterErrorKind::Configuration,
-            format!(
-                "Provider '{}' has a Rust native adapter, but no HTTP transport is configured",
-                self.provider
-            ),
-            Some(self.provider.clone()),
-        ))
     }
 }

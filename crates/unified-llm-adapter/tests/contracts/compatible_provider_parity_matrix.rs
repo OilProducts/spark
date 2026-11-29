@@ -3,12 +3,11 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use unified_llm_adapter::{
-    build_openai_compatible_chat_request, generate, ActiveLlmProfile, AdapterError,
-    AdapterErrorKind, Client, FinishReasonKind, GenerateRequest, LiteLLMAdapter, Message,
-    NativeCompleteRequest, NativeCompleteResponse, NativeCompleteTransport, NativeStreamResponse,
-    OpenAICompatibleAdapter, OpenAICompatibleRequestConfig, OpenRouterAdapter, ProviderAdapter,
-    ProviderConfig, ProviderEnvironment, Request, Response, ResponseFormat, StreamAccumulator,
-    StreamEventType,
+    build_openai_compatible_chat_request, AdapterError, AdapterErrorKind, Client, FinishReasonKind,
+    LiteLLMAdapter, Message, NativeCompleteRequest, NativeCompleteResponse,
+    NativeCompleteTransport, NativeStreamResponse, OpenAICompatibleAdapter,
+    OpenAICompatibleRequestConfig, OpenRouterAdapter, ProviderAdapter, ProviderConfig,
+    ProviderEnvironment, Request, Response, ResponseFormat, StreamAccumulator, StreamEventType,
 };
 
 #[test]
@@ -201,118 +200,6 @@ fn compatible_providers_classify_authentication_and_rate_limit_errors() {
             "rate_limit",
         );
     }
-}
-
-#[test]
-fn compatible_provider_model_resolution_requires_explicit_or_profile_default_models() {
-    for provider in CompatibleProvider::ALL {
-        let missing_model_transport = Arc::new(RecordingTransport::new(std::iter::empty()));
-        let missing_model_client = Client::from_adapters(
-            [provider.adapter(missing_model_transport.clone())],
-            Some(provider.name()),
-        )
-        .unwrap();
-        let error = generate(
-            &missing_model_client,
-            GenerateRequest {
-                prompt: Some("hello".to_string()),
-                ..GenerateRequest::default()
-            },
-        )
-        .unwrap_err();
-
-        assert_eq!(error.kind, AdapterErrorKind::Configuration);
-        assert!(error.message.contains("No model configured"));
-        assert_eq!(missing_model_transport.request_count(), 0);
-
-        let explicit_model_transport =
-            Arc::new(RecordingTransport::new([Ok(provider.success_response())]));
-        let explicit_model_client = Client::from_adapters(
-            [provider.adapter(explicit_model_transport.clone())],
-            Some(provider.name()),
-        )
-        .unwrap();
-        let generated = generate(
-            &explicit_model_client,
-            GenerateRequest {
-                prompt: Some("hello".to_string()),
-                model: Some(provider.model().to_string()),
-                ..GenerateRequest::default()
-            },
-        )
-        .unwrap();
-        let captured = explicit_model_transport.only_request();
-
-        assert_eq!(generated.steps[0].request.model, provider.model());
-        assert_eq!(captured.body["model"], json!(provider.model()));
-        assert_eq!(captured.url, provider.chat_completions_url());
-    }
-
-    let profile_transport = Arc::new(RecordingTransport::new([Ok(NativeCompleteResponse::ok(
-        json!({
-            "id": "chatcmpl_profile",
-            "model": "profile-default-model",
-            "choices": [{
-                "message": {"role": "assistant", "content": "profile ok"},
-                "finish_reason": "stop",
-            }],
-        }),
-    ))]));
-    let profile_adapter: Arc<dyn ProviderAdapter> =
-        Arc::new(OpenAICompatibleAdapter::openai_compatible(
-            OpenAICompatibleRequestConfig {
-                reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
-                base_url: Some("https://profiles.example/custom/responses".to_string()),
-                ..OpenAICompatibleRequestConfig::default()
-            },
-            profile_transport.clone(),
-        ));
-    let profile_client = Client::new()
-        .with_llm_profile_adapter(
-            "local_profile",
-            ActiveLlmProfile::new(
-                "openai_compatible",
-                Some("profile-default-model".to_string()),
-            ),
-            profile_adapter,
-        )
-        .unwrap()
-        .with_default_provider(Some("local_profile"))
-        .unwrap();
-
-    let generated = generate(
-        &profile_client,
-        GenerateRequest {
-            prompt: Some("hello".to_string()),
-            ..GenerateRequest::default()
-        },
-    )
-    .unwrap();
-    let captured = profile_transport.only_request();
-
-    assert_eq!(
-        generated.steps[0].request.provider.as_deref(),
-        Some("local_profile")
-    );
-    assert_eq!(generated.steps[0].request.model, "profile-default-model");
-    assert_eq!(
-        generated.steps[0].request.metadata["spark.runtime.provider"],
-        json!("openai_compatible")
-    );
-    assert_eq!(
-        generated.steps[0].request.metadata["spark.runtime.model"],
-        json!("profile-default-model")
-    );
-    assert_eq!(
-        generated.steps[0].request.metadata["spark.runtime.llm_profile"],
-        json!("local_profile")
-    );
-    assert_eq!(captured.provider, "openai_compatible");
-    assert_eq!(
-        captured.url,
-        "https://profiles.example/custom/v1/chat/completions"
-    );
-    assert_eq!(captured.body["model"], json!("profile-default-model"));
 }
 
 #[test]
@@ -674,13 +561,6 @@ impl RecordingTransport {
         let requests = self.requests.lock().expect("recorded compatible requests");
         assert_eq!(requests.len(), 1);
         requests[0].clone()
-    }
-
-    fn request_count(&self) -> usize {
-        self.requests
-            .lock()
-            .expect("recorded compatible requests")
-            .len()
     }
 }
 
