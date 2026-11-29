@@ -1144,6 +1144,11 @@ async fn attractor_dispatch(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    // The runtime collapses repeated segments (`/pipelines//pipelines/x`),
+    // which would reach routes Spark retired by aliasing their canonical URL.
+    if uri.path().contains("//") {
+        return product_fallback().await.into_response();
+    }
     let settings = state.settings.clone();
     let live_hub = state.live_hub.clone();
     let path = uri

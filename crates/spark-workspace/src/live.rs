@@ -527,39 +527,22 @@ fn run_envelopes(
     run_id: &str,
     run_sequence: Option<u64>,
 ) -> WorkspaceResult<Vec<LiveEnvelope>> {
-    let store = RunStore::for_settings(settings);
-    let after = run_sequence.unwrap_or(0);
-    let Some(entries) = run_journal_entries(&store, run_id)? else {
-        return Err(WorkspaceError::NotFound("Unknown pipeline".to_string()));
-    };
-    Ok(run_envelopes_from_entries(run_id, &entries, after))
+    run_live_publication(settings, run_id, run_sequence)?
+        .map(|publication| publication.envelopes)
+        .ok_or_else(|| WorkspaceError::NotFound("Unknown pipeline".to_string()))
 }
 
-fn run_envelopes_from_entries(
+/// Journal envelopes strictly after the cursor, from entries sorted by
+/// sequence. A gap ends the replay with a resync envelope.
+fn journal_replay(
     run_id: &str,
-    entries: &[JournalEntry],
+    entries: Vec<JournalEntry>,
     after_sequence: u64,
 ) -> Vec<LiveEnvelope> {
-    let (envelopes, _) = journal_envelopes_from_entries(run_id, entries, after_sequence);
-    envelopes
-}
-
-/// Journal envelopes strictly after the cursor. Returns false when the
-/// replay hit a gap and was terminated with a resync envelope.
-fn journal_envelopes_from_entries(
-    run_id: &str,
-    entries: &[JournalEntry],
-    after_sequence: u64,
-) -> (Vec<LiveEnvelope>, bool) {
-    let max_sequence = entries
-        .iter()
-        .map(|entry| entry.sequence)
-        .max()
-        .unwrap_or(0);
     let mut expected_sequence = after_sequence.saturating_add(1);
     let mut envelopes = Vec::new();
     for entry in entries
-        .iter()
+        .into_iter()
         .filter(|entry| entry.sequence > after_sequence)
     {
         if entry.sequence != expected_sequence {
@@ -569,21 +552,12 @@ fn journal_envelopes_from_entries(
                 None,
                 "run journal no longer contains a contiguous replay from the requested cursor",
             ));
-            return (envelopes, false);
+            break;
         }
-        envelopes.push(run_journal_envelope(run_id, entry.clone()));
+        envelopes.push(run_journal_envelope(run_id, entry));
         expected_sequence = expected_sequence.saturating_add(1);
     }
-    if envelopes.is_empty() && max_sequence > after_sequence {
-        envelopes.push(resync_required(
-            "run",
-            Some(run_id.to_string()),
-            None,
-            "run journal no longer contains a contiguous replay from the requested cursor",
-        ));
-        return (envelopes, false);
-    }
-    (envelopes, true)
+    envelopes
 }
 
 /// One publish cycle over the run's source-local orchestration journal.
@@ -602,12 +576,8 @@ pub fn run_live_publication(
     let Some(entries) = run_journal_entries(&store, run_id)? else {
         return Ok(None);
     };
-    let latest_sequence = entries.iter().map(|entry| entry.sequence).max();
-    let newly_read_entries = entries
-        .into_iter()
-        .filter(|entry| entry.sequence > after)
-        .collect::<Vec<_>>();
-    let (envelopes, _) = journal_envelopes_from_replay(run_id, newly_read_entries, after);
+    let latest_sequence = entries.last().map(|entry| entry.sequence);
+    let envelopes = journal_replay(run_id, entries, after);
     Ok(Some(RunLivePublication {
         envelopes,
         latest_sequence,
@@ -649,32 +619,6 @@ pub fn full_run_usage_accumulator(
         }
     }
     Ok(usage)
-}
-
-/// Journal envelopes from an already-windowed replay (entries strictly after
-/// the cursor). Same contiguity contract as `journal_envelopes_from_entries`
-/// without re-filtering the full journal.
-fn journal_envelopes_from_replay(
-    run_id: &str,
-    entries_after: Vec<JournalEntry>,
-    after_sequence: u64,
-) -> (Vec<LiveEnvelope>, bool) {
-    let mut expected_sequence = after_sequence.saturating_add(1);
-    let mut envelopes = Vec::new();
-    for entry in entries_after {
-        if entry.sequence != expected_sequence {
-            envelopes.push(resync_required(
-                "run",
-                Some(run_id.to_string()),
-                None,
-                "run journal no longer contains a contiguous replay from the requested cursor",
-            ));
-            return (envelopes, false);
-        }
-        envelopes.push(run_journal_envelope(run_id, entry));
-        expected_sequence = expected_sequence.saturating_add(1);
-    }
-    (envelopes, true)
 }
 
 fn run_journal_entries(
