@@ -1,6 +1,7 @@
 //! Managed Codex login. Spark never reads or writes OAuth tokens.
 
-use super::{CodexAppServerClient, CodexAppServerError, Ended};
+use super::worker::Ended;
+use super::{CodexAppServerClient, CodexAppServerError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use spark_common::agent_settings::NativeAgentSettings;
@@ -334,7 +335,10 @@ impl CodexAppServerClient {
     ) -> Result<Value, CodexAppServerError> {
         let response = self.send_request(method, Some(params))?;
         if response.get("error").is_some() {
-            return Err(super::rpc_error("Codex connection failed", &response));
+            return Err(super::error::rpc_error(
+                "Codex connection failed",
+                &response,
+            ));
         }
         response
             .get("result")
