@@ -7057,6 +7057,30 @@ describe('ProjectsPanel', () => {
       await waitFor(() => expect(sendButton()).toBeEnabled())
     })
 
+    it('treats an inherited LLM profile named codex as a profile, not native Codex, when resetting to it', async () => {
+      const user = userEvent.setup()
+      const anthropic = settingsGroup('claude-code', 'claude-opus-4-6')
+      const profileDefault = { ...settingsGroup(null, 'profile-only'), llm_profile: 'codex' }
+      const { saves } = mountChat({
+        id: 'profile-reset', view: conversationView(1, anthropic, anthropic),
+        profiles: [{ id: 'codex', label: 'Team Codex', provider: 'openai_compatible', models: ['profile-only'], default_model: 'profile-only', configured: true }],
+        inherited: () => json({ models: { ...projectDefaultView, stored: profileDefault, effective: profileDefault } }),
+        answer: (stored, revision) => stored ? conversationView(revision, stored, stored) : conversationView(revision, null, profileDefault, 'project'),
+      })
+      await user.type(await screen.findByTestId('project-ai-conversation-input'), 'Hello')
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+
+      await openPicker(user)
+      await user.click(screen.getByRole('button', { name: /^Use default/ }))
+      await waitFor(() => expect(saves).toHaveLength(1))
+      expect(sendButton()).toBeDisabled()
+      expect(screen.queryByTestId('project-chat-model-availability')).toBeNull()
+      await release(saves, 0)
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent(/profile-only/))
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+      expect(screen.queryByTestId('project-chat-model-availability')).toBeNull()
+    })
+
     it('keeps Send disabled once a live default change turns a pending reset into a harness switch', async () => {
       const user = userEvent.setup()
       let projectDefault: Group = codexDefault
