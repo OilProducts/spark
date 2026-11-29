@@ -57,7 +57,6 @@ export function segmentTimelineEntry(segment: ConversationSegmentResponse, turnI
             content: segment.content,
             timestamp: segment.timestamp,
             status: entryStatus(segment.status),
-            artifactId: segment.artifact_id ?? null,
             error: segment.error ?? null,
         }
     }

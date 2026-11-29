@@ -516,8 +516,7 @@ fn seed_conversation(settings: &SparkSettings, project_path: &str, conversation_
             "event_log": [],
             "flow_run_requests": [],
             "flow_launches": [],
-            "run_recoveries": [],
-            "proposed_plans": []
+            "run_recoveries": []
         }),
     );
 }

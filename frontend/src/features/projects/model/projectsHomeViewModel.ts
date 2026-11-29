@@ -7,7 +7,6 @@ import {
     EMPTY_PROJECT_GIT_METADATA,
     getConversationFlowLaunches,
     getConversationFlowRunRequests,
-    getConversationProposedPlans,
     getConversationTimelineEntries,
     type NormalizedConversationRecord,
 } from './projectsHomeState'
@@ -15,7 +14,6 @@ import type {
     ConversationTimelineEntry,
     ProjectFlowLaunch,
     ProjectFlowRunRequest,
-    ProjectProposedPlan,
     ProjectRunRecovery,
 } from './types'
 
@@ -37,7 +35,6 @@ export type ProjectsHomeViewModel = {
     activeConversationHistory: ConversationTimelineEntry[]
     activeFlowLaunchesById: Map<string, ProjectFlowLaunch>
     activeFlowRunRequestsById: Map<string, ProjectFlowRunRequest>
-    activeProposedPlansById: Map<string, ProjectProposedPlan>
     activeRunRecoveriesById: Map<string, ProjectRunRecovery>
     activeProjectGitMetadata: ProjectGitMetadata
     chatSendButtonLabel: string
@@ -83,7 +80,6 @@ export function buildProjectsHomeViewModel({
         : committedHistory
     const activeFlowRunRequests = getConversationFlowRunRequests(activeConversationRecord)
     const activeFlowLaunches = getConversationFlowLaunches(activeConversationRecord)
-    const activeProposedPlans = getConversationProposedPlans(activeConversationRecord)
     const hasRenderableConversationHistory = activeConversationHistory.some((entry) => (
         entry.kind === 'mode_change'
         || entry.kind === 'context_compaction'
@@ -127,7 +123,6 @@ export function buildProjectsHomeViewModel({
         activeConversationHistory,
         activeFlowLaunchesById: buildIdMap(activeFlowLaunches),
         activeFlowRunRequestsById: buildIdMap(activeFlowRunRequests),
-        activeProposedPlansById: buildIdMap(activeProposedPlans),
         activeRunRecoveriesById: new Map(Object.entries(activeConversationRecord?.runRecoveriesById ?? {})),
         activeProjectGitMetadata: activeProjectPath
             ? projectGitMetadata[activeProjectPath] || EMPTY_PROJECT_GIT_METADATA

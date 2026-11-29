@@ -92,7 +92,7 @@ pub enum StorageError {
     ConversationDatabase(#[from] rusqlite::Error),
 
     #[error(
-        "Conversation database {path} has unsupported schema version {found} (expected {expected}). To reset conversation history, stop every Spark server and desktop app using this Spark home, then remove exactly {path}, {path}-wal and {path}-shm (the last two only if present); never remove them while Spark runs. The next start creates a fresh database and removes the registered projects' old conversation directories; projects, settings and run records are kept.",
+        "Conversation database {path} has unsupported schema version {found} (expected {expected}). To reset it, stop every Spark server and desktop app using this Spark home, then remove exactly {path}, {path}-wal and {path}-shm (the last two only if present); never remove them while Spark runs. The reset discards every record this database holds: conversations, registered projects and their model settings, standing roles, missions, trigger activations, workflow milestones, environment links, peer tokens, pairing codes and delegations. config/spark.toml, project files and run records are kept. The next start creates a fresh database.",
         path = path.display()
     )]
     UnsupportedConversationDatabase {

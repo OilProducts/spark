@@ -259,7 +259,7 @@ export function conversationPage(fixture: Json): Json {
   const row = (kind: string, payload: Json, extra: Json) => ({ kind, conversation_id: id, id: payload.id, ...extra, revision, deleted: false, payload })
   const turns = (fixture.turns ?? []).map((turn: Json) => row('turn', turn, { position: String(turn.position ?? Date.parse(turn.timestamp)) }))
   const segments = (fixture.segments ?? []).map((segment: Json) => row('segment', segment, { turn_id: segment.turn_id, order: String(segment.order ?? 0) }))
-  const artifacts = ['flow_run_requests', 'flow_launches', 'proposed_plans'].flatMap((collection) => (fixture[collection] ?? [])
+  const artifacts = ['flow_run_requests', 'flow_launches'].flatMap((collection) => (fixture[collection] ?? [])
     .map((artifact: Json, index: number) => row('artifact', artifact, { collection, position: String(index + 1) })))
   return {
     generation: SMOKE_GENERATION, watermark: revision, conversation_id: id,

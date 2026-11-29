@@ -19,7 +19,6 @@ export const ATTENTION_KIND_LABELS: Record<AttentionItem['kind'], string> = {
     run_gate: 'Run waiting for input',
     chat_question: 'Chat waiting for your answer',
     flow_run_request: 'Flow run request',
-    proposed_plan: 'Plan pending review',
     mission: 'Mission needs you',
 }
 

@@ -160,7 +160,6 @@ export function useProjectsHomeController() {
         activeProjectChatReasoningEffort: storedChatReasoningEffort,
         activeFlowLaunchesById,
         activeFlowRunRequestsById,
-        activeProposedPlansById,
         activeRunRecoveriesById,
         chatSendButtonLabel,
         hasRenderableConversationHistory,
@@ -490,9 +489,7 @@ export function useProjectsHomeController() {
 
     const {
         onReviewFlowRunRequest,
-        onReviewProposedPlan,
         pendingFlowRunRequestId,
-        pendingProposedPlanId,
     } = useConversationReviews({
         activeConversationId,
         activeProjectPath,
@@ -602,7 +599,6 @@ export function useProjectsHomeController() {
             activeConversationHistory,
             activeFlowRunRequestsById,
             activeFlowLaunchesById,
-            activeProposedPlansById,
             activeRunRecoveriesById,
             latestFlowRunRequestId,
             latestFlowLaunchId,
@@ -610,7 +606,6 @@ export function useProjectsHomeController() {
             expandedThinkingEntries,
             showThinking,
             pendingFlowRunRequestId,
-            pendingProposedPlanId,
             requestUserInputActionError,
             submittingRequestUserInputIds,
             formatConversationTimestamp,
@@ -618,7 +613,6 @@ export function useProjectsHomeController() {
             onToggleToolCallExpanded: toggleToolCallExpanded,
             onToggleThinkingEntryExpanded: toggleThinkingEntryExpanded,
             onReviewFlowRunRequest,
-            onReviewProposedPlan,
             onOpenFlowRun,
             onRetryTurn,
             isConversationUnavailable,

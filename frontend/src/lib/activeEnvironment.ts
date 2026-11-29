@@ -9,7 +9,7 @@ import {
 
 /** The versions this browser bundle speaks: `PROTOCOL_VERSION` and `UI_API_VERSION` in crates/spark-storage/src/environment.rs. */
 export const EXPECTED_PROTOCOL_VERSION = 1
-export const EXPECTED_UI_API_VERSION = 2
+export const EXPECTED_UI_API_VERSION = 3
 
 export type EnvironmentDescriptor = {
     environment_id: string

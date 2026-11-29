@@ -21,7 +21,7 @@ import { cn } from '@/lib/utils'
 // The one transcript list for chats, missions and run nodes, in the shared grammar:
 // assistant turns open with a header, consecutive tool calls fold into a group (a lone
 // call stays a plain row), and thinking is hidden until asked for. Surface-specific rows
-// (plan review, run cards, mission events) arrive through `renderEntry`.
+// (flow run requests, run cards, mission events) arrive through `renderEntry`.
 
 type Entry = ConversationTimelineEntry
 type MessageEntry = Extract<Entry, { kind: 'message' }>
