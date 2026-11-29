@@ -219,6 +219,45 @@ fn inbox_tables_arrive_with_a_new_schema_version_and_older_databases_fail_closed
 }
 
 #[test]
+fn a_v7_store_with_retired_proposed_plans_is_refused() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("spark-home");
+    let database = ConversationDatabase::open(&home).expect("open");
+    // What a v7 server wrote for a plan awaiting review: the retired
+    // collection's row and the attention flag it set.
+    database
+        .write(|write| {
+            write.put_conversation(&ConversationRow {
+                needs_attention: true,
+                ..conversation("c1", "/p", "t1")
+            })?;
+            write.put_turn(&turn("c1", "t1", 0))?;
+            write.put_artifact(&ArtifactRow {
+                collection: "proposed_plans".to_string(),
+                status: "pending_review".to_string(),
+                ..artifact("c1", "plan-1", Some("t1"))
+            })
+        })
+        .expect("write");
+    drop(database);
+    let raw = rusqlite::Connection::open(home.join(STATE_DATABASE_FILE_NAME)).unwrap();
+    raw.execute("UPDATE store_meta SET schema_version = 7", [])
+        .unwrap();
+
+    // Refused before any page, window, catch-up or attention summary reads it.
+    let error = ConversationDatabase::open(&home)
+        .err()
+        .expect("a v7 store must fail");
+    assert!(
+        matches!(
+            error,
+            StorageError::UnsupportedConversationDatabase { found: 7, .. }
+        ),
+        "{error}"
+    );
+}
+
+#[test]
 fn constraints_reject_orphans_duplicate_live_handles_and_invalid_values() {
     let (_temp, database) = open();
     database
