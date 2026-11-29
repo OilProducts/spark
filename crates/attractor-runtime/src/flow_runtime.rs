@@ -319,7 +319,6 @@ pub fn flow_graph_for_handler_compat(flow: &FlowDefinition) -> DotGraph {
         nodes,
         edges,
         defaults: DotScopeDefaults::default(),
-        subgraphs: Vec::new(),
     };
     attractor_dsl::GraphTransform::apply(&attractor_dsl::ReasoningDefaultsTransform, &mut graph);
     graph

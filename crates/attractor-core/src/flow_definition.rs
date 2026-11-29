@@ -729,7 +729,6 @@ impl FlowDefinition {
             nodes,
             edges,
             defaults: DotScopeDefaults::default(),
-            subgraphs: Vec::new(),
         }
     }
 

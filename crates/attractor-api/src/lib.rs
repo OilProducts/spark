@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
-//! Minimal Attractor API surface for Rust rewrite compatibility milestones.
+//! Attractor's HTTP route surface: pipeline launch, inspection, control and
+//! flow management over the run store.
 
 use std::collections::BTreeMap;
 use std::fs;

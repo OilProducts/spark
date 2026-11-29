@@ -227,7 +227,6 @@ pub fn validate_launch_context(values: &ContextMap) -> Result<ContextMap> {
                 reason: "launch_context key must use the context.* namespace".to_string(),
             });
         }
-        validate_json_compatible_value(value, key)?;
         normalized.insert(key.clone(), value.clone());
     }
     Ok(normalized)
@@ -235,24 +234,6 @@ pub fn validate_launch_context(values: &ContextMap) -> Result<ContextMap> {
 
 pub fn apply_launch_context(context: &mut AttractorContext, launch: &LaunchContext) -> Result<()> {
     context.apply_updates(launch.values())
-}
-
-fn validate_json_compatible_value(value: &ContextValue, path: &str) -> Result<()> {
-    match value {
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Ok(()),
-        Value::Array(items) => {
-            for (index, item) in items.iter().enumerate() {
-                validate_json_compatible_value(item, &format!("{path}[{index}]"))?;
-            }
-            Ok(())
-        }
-        Value::Object(items) => {
-            for (key, item) in items {
-                validate_json_compatible_value(item, &format!("{path}.{key}"))?;
-            }
-            Ok(())
-        }
-    }
 }
 
 pub(crate) fn context_value_to_string(value: &ContextValue) -> String {
