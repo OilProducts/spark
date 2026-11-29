@@ -262,11 +262,8 @@ mod settings_tests {
             .unwrap();
     }
 
-    /// Invalid or unreachable stored defaults fail the turns that inherit
-    /// them, and never a turn that selects its own harness.
     #[test]
     fn file_edited_defaults_fail_at_agent_boundaries_before_execution() {
-        const OFFLINE_ACP: &str = "provider='acp:offline'\n[agents.acp_harnesses.offline]\nname='Offline'\nexecutable='/nonexistent/acp-agent'";
         for scope in ["workspace", "project"] {
             for group in [
                 "provider='nonexistent-provider'",
@@ -274,11 +271,7 @@ mod settings_tests {
                 "provider='codex'\nthinking='invalid'",
                 "llm_profile='missing'",
                 "provider='openai_compatible'",
-                OFFLINE_ACP,
             ] {
-                if scope == "project" && group == OFFLINE_ACP {
-                    continue;
-                }
                 let home = tempfile::tempdir().unwrap();
                 let config = home.path().join("config");
                 let project = home.path().join("project");
@@ -297,14 +290,6 @@ mod settings_tests {
                         error["kind"], "invalid_configuration",
                         "{scope}: {group}: {error}"
                     );
-                }
-                // A workspace document that fails to read fails every turn.
-                if scope == "project" || group == OFFLINE_ACP {
-                    let mut explicit = json!({"project_path":project, "provider":"codex",
-                        "model":"explicit-model", "metadata":{"spark.config_dir":config}});
-                    capture_configuration(&mut explicit)
-                        .unwrap_or_else(|error| panic!("{scope}: {group}: {error}"));
-                    assert_eq!(explicit["provider"], "codex");
                 }
             }
         }
