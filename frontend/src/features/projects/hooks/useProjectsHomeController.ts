@@ -42,6 +42,15 @@ const INHERITED_MODEL_SETTINGS: ModelSettings = { provider: null, llm_profile: n
 const NO_MODEL_SELECTED_MESSAGE = 'No model is selected. Choose a model in Settings.'
 const INHERITED_LOAD_FAILED_MESSAGE = 'Unable to load the default model settings.'
 
+type SettingsSave = {
+    values: ModelSettings | null
+    promise: Promise<boolean>
+    revision?: string
+    /** The acknowledged harness when the save started; null when unknown. */
+    baseline: string | null
+    switchesHarness: boolean
+}
+
 const getConversationRecord = (conversationId: string) => useStore.getState().homeConversationCache.conversationsById[conversationId]
 
 export function useProjectsHomeController() {
@@ -112,9 +121,11 @@ export function useProjectsHomeController() {
     // snapshot updates; showing the requested values while the save is in
     // flight keeps the selects consistent (no stale model from the previous
     // provider shown under a freshly picked provider).
-    const [chatSettingsDrafts, setChatSettingsDrafts] = useState<Record<string, ModelSettings>>({})
-    const pendingChatSettings = activeConversationId ? chatSettingsDrafts[activeConversationId] ?? null : null
-    const chatSettingsSaves = useRef(new Map<string, { values: ModelSettings | null; promise: Promise<boolean>; revision?: string }>())
+    // A draft remembers whether any edit its save carries changes the harness, until that save settles.
+    const [chatSettingsDrafts, setChatSettingsDrafts] = useState<Record<string, { values: ModelSettings; switchesHarness: boolean }>>({})
+    const pendingChatDraft = activeConversationId ? chatSettingsDrafts[activeConversationId] ?? null : null
+    const pendingChatSettings = pendingChatDraft?.values ?? null
+    const chatSettingsSaves = useRef(new Map<string, SettingsSave>())
     const projectsHomeViewModel = useMemo(() => buildProjectsHomeViewModel({
         activeConversationId,
         activeConversationRecord,
@@ -167,11 +178,14 @@ export function useProjectsHomeController() {
             ? (liveInheritedView ?? recordModelView)
             : (recordModelView ?? liveInheritedView)
     const effectiveModelSettings = activeModelView ? activeModelView.effective : undefined
-    // A pending "Use default" resolves against the inherited view, as the backend will once it saves.
-    const inheritedStatusView = inheritsRole ? recordModelView : liveInheritedView
+    // Where "Use default" lands: a role chat's role default, else the live project/workspace default. A standing
+    // role's chat with its own choice hides the role default from this view, so its reset destination is unknown.
+    const roleHidesResetDestination = Boolean(activeConversationSummary?.standing_role) && recordModelView?.source === 'conversation'
+    const resetDestinationView = inheritsRole ? recordModelView : roleHidesResetDestination ? undefined : liveInheritedView
     const pendingInherits = Boolean(pendingChatSettings && !pendingChatSettings.provider && !pendingChatSettings.llm_profile)
+    // A pending "Use default" resolves against the reset destination, as the backend will once it saves.
     const pendingEffectiveSettings = pendingChatSettings
-        ? withInheritedModelSettings(pendingChatSettings, inheritedStatusView?.effective ?? undefined)
+        ? withInheritedModelSettings(pendingChatSettings, resetDestinationView?.effective ?? undefined)
         : null
     const acknowledgedChatProvider = activeModelView
         ? (effectiveModelSettings?.llm_profile || effectiveModelSettings?.provider || '')
@@ -213,12 +227,12 @@ export function useProjectsHomeController() {
             : storedChatModel
     // An explicit pending choice has no backend view until it saves; the acknowledged view's errors are stale for it.
     const statusModelView = pendingChatSettings
-        ? (pendingInherits ? inheritedStatusView : undefined)
+        ? (pendingInherits ? resetDestinationView : undefined)
         : activeModelView
     // Fresh chats and "Use default" are checked against the inherited view, so nothing is ready until it loads.
     const awaitsInheritedView = !statusModelView && (pendingInherits || (!pendingChatSettings && !activeConversationRecord))
     // A send during a harness switch would go out under the harness it replaces; same-harness edits queue the send instead.
-    const isHarnessSwitchSaving = Boolean(pendingEffectiveSettings) && activeProjectChatProvider !== acknowledgedChatProvider
+    const isHarnessSwitchSaving = Boolean(pendingChatDraft?.switchesHarness)
     const backendModelError = statusModelView?.validation_errors?.filter(Boolean).join(' ') || null
     const backendModelAvailabilityMessage = backendModelError
         ?? (statusModelView && statusModelView.effective === null ? NO_MODEL_SELECTED_MESSAGE : null)
@@ -323,30 +337,43 @@ export function useProjectsHomeController() {
                 ? (inheritedModelView.status === 'loading'
                     ? undefined
                     : (liveInheritedView ? (liveInheritedView.effective ?? undefined) : (recordModelView?.effective ?? currentModelSettings)))
-                : liveInheritedEffective
+                : resetDestinationView?.effective ?? undefined
     const resolvedModelSettingsSource = pendingChatSettings
-        ? ((!pendingChatSettings.provider && !pendingChatSettings.llm_profile) ? (inheritsRole ? 'role' : liveInheritedSource) : 'conversation')
+        ? (pendingInherits ? (inheritsRole || roleHidesResetDestination ? 'role' : liveInheritedSource) : 'conversation')
         : inheritsRole
             ? 'role'
             : inheritsProjectOrWorkspace
                 ? (liveInheritedSource ?? recordModelView?.source)
                 : (recordModelView?.source ?? liveInheritedSource)
 
+    // What "Use default" lands on when it names no model: a harness's own default, nothing, or not known here.
+    const modelDefaultLabel = roleHidesResetDestination
+        ? 'Role default'
+        : resolvedInheritedModelSettings?.provider || resolvedInheritedModelSettings?.llm_profile
+            ? 'Provider default'
+            : resolvedInheritedModelSettings || resetDestinationView ? 'No default model' : 'Default not loaded'
+
     const persistChatSettings = useCallback((values: ModelSettings | null): Promise<boolean> => {
         if (!activeProjectPath) return Promise.resolve(false)
         const conversationId = ensureConversationId()
         if (!conversationId) return Promise.resolve(false)
         setPanelError(null)
-        setChatSettingsDrafts((drafts) => ({ ...drafts, [conversationId]: values ?? currentModelSettings }))
+        // Compared with the harness acknowledged when the save started, so neither a later edit back to it nor a
+        // live update showing the new one ends the switch before its save settles. Unknown harnesses count as a switch.
+        const resolved = withInheritedModelSettings(values ?? INHERITED_MODEL_SETTINGS, resetDestinationView?.effective ?? undefined)
+        const target = resolved.llm_profile || resolved.provider || null
         const running = chatSettingsSaves.current.get(conversationId)
-        if (running) {
-            running.values = values
-            return running.promise
-        }
-        const save: { values: ModelSettings | null; promise: Promise<boolean>; revision?: string } = {
+        const save: SettingsSave = running ?? {
             values,
             promise: Promise.resolve(true),
+            baseline: (activeModelView && acknowledgedChatProvider) || null,
+            switchesHarness: false,
         }
+        save.values = values
+        save.switchesHarness ||= !save.baseline || !target || target !== save.baseline
+        const draft = { values: values ?? currentModelSettings, switchesHarness: save.switchesHarness }
+        setChatSettingsDrafts((drafts) => ({ ...drafts, [conversationId]: draft }))
+        if (running) return running.promise
         // Coalesced saves go to the environment the first started in; after a switch, their answers show nowhere.
         const environmentId = getActiveEnvironmentId()
         const shown = () => getActiveEnvironmentId() === environmentId
@@ -386,7 +413,7 @@ export function useProjectsHomeController() {
         save.promise = run
         chatSettingsSaves.current.set(conversationId, save)
         return run
-    }, [activeProjectPath, applyConversationBatch, ensureConversationId, setPanelError, currentModelSettings])
+    }, [activeProjectPath, applyConversationBatch, ensureConversationId, setPanelError, currentModelSettings, resetDestinationView, activeModelView, acknowledgedChatProvider])
 
     // A request waiting on these saves gets the settings revision they acknowledged, as it can't read
     // it from the chat's record once a switch reset it.
@@ -617,6 +644,7 @@ export function useProjectsHomeController() {
             modelSettings: editableModelSettings,
             // While nothing is stored, the conversation's effective settings are what it inherits.
             inheritedModelSettings: resolvedInheritedModelSettings,
+            modelDefaultLabel,
             onModelSettingsChange: (value: ModelSettings) => { void persistChatSettings(value) },
             isModelSettingsLocked,
             modelPickerOpen,
