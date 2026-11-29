@@ -309,7 +309,7 @@ async fn run_launch_route_executes_codergen_through_injected_rust_llm_client() {
 }
 
 /// Only an admitted delegation fixes a run's ID; the public launch route
-/// refuses one.
+/// refuses one, even null.
 #[tokio::test]
 async fn public_run_launch_rejects_a_caller_chosen_run_id() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -319,25 +319,28 @@ async fn public_run_launch_rejects_a_caller_chosen_run_id() {
     let flow_name = crate::install_flow(&settings, simple_flow());
     let app = crate::store_app_default(settings.clone());
 
-    let launched = request_json(
-        app.clone(),
-        "POST",
-        "/workspace/api/runs/launch",
-        Some(json!({
-            "flow_name": flow_name,
-            "summary": "Launch under a chosen ID.",
-            "project_path": project_path.to_string_lossy(),
-            "run_id": "run-chosen-by-caller"
-        })),
-    )
-    .await;
-    assert_eq!(
-        launched,
-        (
-            StatusCode::BAD_REQUEST,
-            json!({"detail": "run_id is not accepted here."})
+    for run_id in [json!("run-chosen-by-caller"), Value::Null] {
+        let launched = request_json(
+            app.clone(),
+            "POST",
+            "/workspace/api/runs/launch",
+            Some(json!({
+                "flow_name": flow_name,
+                "summary": "Launch under a chosen ID.",
+                "project_path": project_path.to_string_lossy(),
+                "run_id": run_id
+            })),
         )
-    );
+        .await;
+        assert_eq!(
+            launched,
+            (
+                StatusCode::BAD_REQUEST,
+                json!({"detail": "run_id is not accepted here."})
+            ),
+            "{run_id}"
+        );
+    }
 
     let runs = request_json(app, "GET", "/attractor/runs", None).await;
     assert_eq!(runs.0, StatusCode::OK);
@@ -346,6 +349,67 @@ async fn public_run_launch_rejects_a_caller_chosen_run_id() {
         .read_run_meta("run-chosen-by-caller")
         .expect("read run")
         .is_none());
+}
+
+/// Launch, retry and continue take only a JSON object; any other JSON value
+/// is refused before it reaches a run.
+#[tokio::test]
+async fn run_actions_reject_non_object_bodies_without_touching_runs() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_path = temp.path().join("project");
+    fs::create_dir_all(&project_path).expect("project dir");
+    crate::install_flow(&settings, simple_flow());
+    seed_conversation(
+        &settings,
+        project_path.to_str().expect("utf-8"),
+        "conversation-http-run",
+    );
+    seed_failed_run(&settings, "run-failed", &project_path);
+    seed_completed_run(&settings, "run-source", &project_path);
+    let app = crate::store_app_default(settings.clone());
+    let runs_before = request_json(app.clone(), "GET", "/attractor/runs", None).await;
+    assert_eq!(runs_before.0, StatusCode::OK);
+
+    for path in [
+        "/workspace/api/runs/launch",
+        "/workspace/api/runs/run-failed/retry",
+        "/workspace/api/runs/run-source/continue",
+    ] {
+        for body in ["[]", "null", "\"x\"", "7"] {
+            let response = request_raw(app.clone(), "POST", path, body).await;
+            assert_eq!(response.0, StatusCode::BAD_REQUEST, "{path} {body}");
+            assert!(
+                response.1["detail"]
+                    .as_str()
+                    .expect("detail")
+                    .contains("expected a map"),
+                "{path} {body}: {}",
+                response.1
+            );
+        }
+    }
+
+    let runs_after = request_json(app, "GET", "/attractor/runs", None).await;
+    assert_eq!(runs_after, runs_before);
+    let store = RunStore::for_settings(&settings);
+    for (run_id, status) in [("run-failed", "failed"), ("run-source", "completed")] {
+        let run = store.read_run_meta(run_id).expect("read run").expect("run");
+        assert_eq!(run.record.expect("record").status, status, "{run_id}");
+    }
+    let snapshot = ConversationRepository::new(crate::shared_store(&settings.data_dir))
+        .read_snapshot(
+            "conversation-http-run",
+            Some(project_path.to_str().expect("utf-8")),
+        )
+        .expect("read snapshot")
+        .expect("snapshot");
+    for key in ["run_recoveries", "flow_launches"] {
+        assert!(
+            snapshot[key].as_array().is_none_or(Vec::is_empty),
+            "{key}: {snapshot}"
+        );
+    }
 }
 
 /// Routes that parse a raw JSON body refuse one without a single JSON media

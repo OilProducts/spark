@@ -838,11 +838,12 @@ async fn launch_workspace_run(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, WorkspaceApiError> {
-    let request: RunLaunchRequest = raw_json_payload(&headers, &body)?;
-    // Only an admitted delegation fixes a run's ID.
-    if request.run_id.is_some() {
+    let object = raw_json_object(&headers, &body)?;
+    // Only an admitted delegation fixes a run's ID; even a null one is refused.
+    if object.contains_key("run_id") {
         return Err(WorkspaceError::Validation("run_id is not accepted here.".into()).into());
     }
+    let request: RunLaunchRequest = typed_json_object(object)?;
     let payload = conversation_service(
         &settings,
         &store,
@@ -1869,11 +1870,18 @@ fn settings_update_detail(rejection: &JsonRejection) -> String {
 }
 
 /// A raw JSON body as `T`: 415 unless it carries exactly one JSON media type,
-/// 400 when it does not deserialize.
+/// 400 unless it is a JSON object that deserializes.
 fn raw_json_payload<T: DeserializeOwned>(
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Result<T, WorkspaceApiError> {
+    typed_json_object(raw_json_object(headers, body)?)
+}
+
+fn raw_json_object(
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Result<serde_json::Map<String, Value>, WorkspaceApiError> {
     if !crate::is_json_content_type(headers) {
         return Err(WorkspaceError::UnsupportedMediaType(
             "Expected Content-Type: application/json.".into(),
@@ -1881,6 +1889,16 @@ fn raw_json_payload<T: DeserializeOwned>(
         .into());
     }
     serde_json::from_slice(body).map_err(|error| {
+        WorkspaceError::Validation(format!("Invalid request body: {error}")).into()
+    })
+}
+
+// Serde accepts a JSON array for a struct; going through the object first
+// keeps `[]` out.
+fn typed_json_object<T: DeserializeOwned>(
+    object: serde_json::Map<String, Value>,
+) -> Result<T, WorkspaceApiError> {
+    serde_json::from_value(Value::Object(object)).map_err(|error| {
         WorkspaceError::Validation(format!("Invalid request body: {error}")).into()
     })
 }
