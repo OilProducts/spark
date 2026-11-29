@@ -104,42 +104,6 @@ pub fn write_json_atomic<T: Serialize>(
     atomic::write_atomic(path, bytes)
 }
 
-pub fn read_toml<T: DeserializeOwned>(path: impl AsRef<Path>) -> Result<T> {
-    let path = path.as_ref();
-    let text = fs::read_to_string(path)
-        .map_err(|source| StorageError::io("read TOML file", path, source))?;
-    toml::from_str(&text).map_err(|source| StorageError::TomlRead {
-        path: path.to_path_buf(),
-        source,
-    })
-}
-
-pub fn read_toml_optional<T: DeserializeOwned>(path: impl AsRef<Path>) -> Result<Option<T>> {
-    let path = path.as_ref();
-    match fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text)
-            .map(Some)
-            .map_err(|source| StorageError::TomlRead {
-                path: path.to_path_buf(),
-                source,
-            }),
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(StorageError::io("read TOML file", path, source)),
-    }
-}
-
-pub fn write_toml_atomic<T: Serialize>(path: impl AsRef<Path>, value: &T) -> Result<()> {
-    let path = path.as_ref();
-    let mut text = toml::to_string_pretty(value).map_err(|source| StorageError::TomlWrite {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    if !text.ends_with('\n') {
-        text.push('\n');
-    }
-    atomic::write_text_atomic(path, text)
-}
-
 pub fn read_jsonl<T: DeserializeOwned>(
     path: impl AsRef<Path>,
     options: JsonLinesOptions,

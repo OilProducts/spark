@@ -580,27 +580,6 @@ pub enum ModelSettingsSource {
     Conversation,
 }
 
-pub fn resolve_model_settings<'a>(
-    workspace: &'a ModelSettings,
-    project: Option<&'a ModelSettings>,
-    conversation: Option<&'a ModelSettings>,
-) -> Result<(&'a ModelSettings, ModelSettingsSource)> {
-    workspace.validate()?;
-    if let Some(project) = project {
-        project.validate()?;
-    }
-    if let Some(conversation) = conversation {
-        conversation.validate()?;
-    }
-    Ok(if let Some(conversation) = conversation {
-        (conversation, ModelSettingsSource::Conversation)
-    } else if let Some(project) = project {
-        (project, ModelSettingsSource::Project)
-    } else {
-        (workspace, ModelSettingsSource::Workspace)
-    })
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SparkSettings {
     pub startup_sources: BTreeMap<String, String>,

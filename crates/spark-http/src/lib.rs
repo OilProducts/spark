@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Axum HTTP composition for Spark Workspace compatibility routes.
+//! Axum HTTP composition for the Spark Workspace and Attractor routes.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -18,7 +18,7 @@ use spark_common::settings::SparkSettings;
 use spark_workspace::live::{
     execution_transcript_envelopes, full_run_usage_accumulator, latest_run_sequence,
     run_live_publication, run_upsert_envelope_with_usage, trigger_upsert_envelope,
-    ExecutionTranscriptCursor, LiveEnvelope, RunUsageAccumulator,
+    ExecutionTranscriptCursor, LiveEnvelope,
 };
 use spark_workspace::{WorkspaceError, WorkspaceTriggerService};
 use tokio::sync::mpsc;
@@ -407,12 +407,10 @@ fn build_app_on_store(
             "/assets/{*asset_path}",
             get(serve_asset).layer(CompressionLayer::new()),
         )
-        .route("/workspace", any(redirect_workspace_mount))
         .nest(
             "/workspace/api",
             workspace::router().fallback(workspace_api_fallback),
         )
-        .route("/attractor", any(redirect_attractor_mount))
         .route(
             "/attractor/api/llm-profiles",
             get(attractor_dispatch).patch(workspace::patch_llm_profiles),
@@ -927,7 +925,6 @@ async fn run_event_publisher_loop(
     run_event_observer: attractor_api::RunEventObserver,
 ) {
     let mut last_published_sequence: HashMap<String, u64> = HashMap::new();
-    let mut usage_accumulators: HashMap<String, RunUsageAccumulator> = HashMap::new();
     loop {
         let first = tokio::select! {
             _ = cancellation.cancelled() => return,
@@ -952,29 +949,21 @@ async fn run_event_publisher_loop(
             let publish_hub = live_hub.clone();
             let publish_run_id = run_id.clone();
             let publish_observer = run_event_observer.clone();
-            let mut usage = usage_accumulators.remove(&run_id);
-            let published = tokio::task::spawn_blocking(move || {
-                let sequence = publish_live_run_after_incremental_with_observer(
+            let published_through = tokio::task::spawn_blocking(move || {
+                publish_live_run_after_with_observer(
                     &publish_settings,
                     &publish_hub,
                     &publish_run_id,
                     before_sequence,
-                    &mut usage,
                     Some(publish_observer),
-                );
-                (sequence, usage)
+                )
             })
             .await
-            .ok();
-            let Some((published_through, usage)) = published else {
-                continue;
-            };
+            .ok()
+            .flatten();
             // ponytail: retain one cursor per observed run until publisher shutdown.
             if let Some(sequence) = published_through {
-                last_published_sequence.insert(run_id.clone(), sequence);
-            }
-            if let Some(usage) = usage {
-                usage_accumulators.insert(run_id, usage);
+                last_published_sequence.insert(run_id, sequence);
             }
         }
     }
@@ -1121,33 +1110,6 @@ async fn product_fallback() -> impl IntoResponse {
     )
 }
 
-async fn redirect_workspace_mount(headers: HeaderMap, uri: Uri) -> Response {
-    redirect_to_mount_slash(headers, &uri, "/workspace/")
-}
-
-async fn redirect_attractor_mount(headers: HeaderMap, uri: Uri) -> Response {
-    redirect_to_mount_slash(headers, &uri, "/attractor/")
-}
-
-fn redirect_to_mount_slash(headers: HeaderMap, uri: &Uri, target_path: &'static str) -> Response {
-    let mut target = target_path.to_string();
-    if let Some(query) = uri.query() {
-        target.push('?');
-        target.push_str(query);
-    }
-    let location = headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .map(|host| format!("http://{host}{target}"))
-        .unwrap_or(target);
-
-    let mut response = StatusCode::TEMPORARY_REDIRECT.into_response();
-    if let Ok(location) = HeaderValue::from_str(&location) {
-        response.headers_mut().insert(header::LOCATION, location);
-    }
-    response
-}
-
 fn json_detail(status: StatusCode, detail: &'static str) -> Response {
     (status, Json(json!({ "detail": detail }))).into_response()
 }
@@ -1260,76 +1222,21 @@ pub(crate) fn publish_live_run_after(
     run_id: &str,
     before_sequence: Option<u64>,
 ) -> Option<u64> {
-    let mut usage = None;
-    publish_live_run_after_incremental(settings, live_hub, run_id, before_sequence, &mut usage)
+    publish_live_run_after_with_observer(settings, live_hub, run_id, before_sequence, None)
 }
 
-fn publish_live_run_after_incremental(
+fn publish_live_run_after_with_observer(
     settings: &SparkSettings,
     live_hub: &WorkspaceLiveHub,
     run_id: &str,
     before_sequence: Option<u64>,
-    usage: &mut Option<RunUsageAccumulator>,
-) -> Option<u64> {
-    publish_live_run_after_incremental_with_observer(
-        settings,
-        live_hub,
-        run_id,
-        before_sequence,
-        usage,
-        None,
-    )
-}
-
-fn publish_live_run_after_incremental_with_observer(
-    settings: &SparkSettings,
-    live_hub: &WorkspaceLiveHub,
-    run_id: &str,
-    before_sequence: Option<u64>,
-    usage: &mut Option<RunUsageAccumulator>,
     run_event_observer: Option<attractor_api::RunEventObserver>,
-) -> Option<u64> {
-    publish_live_run_after_incremental_with(
-        settings,
-        live_hub,
-        run_id,
-        before_sequence,
-        usage,
-        run_event_observer,
-        || full_run_usage_accumulator(settings, run_id).ok(),
-    )
-}
-
-fn publish_live_run_after_incremental_with(
-    settings: &SparkSettings,
-    live_hub: &WorkspaceLiveHub,
-    run_id: &str,
-    before_sequence: Option<u64>,
-    usage: &mut Option<RunUsageAccumulator>,
-    run_event_observer: Option<attractor_api::RunEventObserver>,
-    mut initialize_full: impl FnMut() -> Option<RunUsageAccumulator>,
 ) -> Option<u64> {
     let publication = run_live_publication(settings, run_id, before_sequence)
         .ok()
         .flatten();
     let (new_run_envelopes, latest_sequence) = match publication {
-        Some(publication) => {
-            let mut initialized_from_full_projection = false;
-            if usage.is_none() {
-                *usage = if publication.starts_at_sequence_zero {
-                    Some(RunUsageAccumulator::new(&publication.fallback_model))
-                } else {
-                    initialized_from_full_projection = true;
-                    initialize_full()
-                };
-            }
-            if !initialized_from_full_projection {
-                if let Some(usage) = usage.as_mut() {
-                    usage.apply(&publication.newly_read_entries);
-                }
-            }
-            (publication.envelopes, publication.latest_sequence)
-        }
+        Some(publication) => (publication.envelopes, publication.latest_sequence),
         None => (Vec::new(), None),
     };
     for envelope in &new_run_envelopes {
@@ -1339,8 +1246,11 @@ fn publish_live_run_after_incremental_with(
     for envelope in spark_workspace::live::node_thinking_envelopes(settings, run_id) {
         live_hub.publish(envelope);
     }
-    *usage = full_run_usage_accumulator(settings, run_id).ok();
-    let breakdown = usage.as_ref().and_then(|usage| usage.breakdown());
+    // ponytail: re-projects every execution's usage per publish; accumulate
+    // incrementally per execution cursor if long runs make this slow.
+    let breakdown = full_run_usage_accumulator(settings, run_id)
+        .ok()
+        .and_then(|usage| usage.breakdown());
     if let Ok(Some(envelope)) = run_upsert_envelope_with_usage(settings, run_id, breakdown.as_ref())
     {
         live_hub.publish(envelope);
@@ -1354,9 +1264,8 @@ fn publish_live_run_after_incremental_with(
         }
     }
     publish_terminal_run_trigger_events(settings, live_hub, run_id, run_event_observer);
-    if spark_workspace::live::evict_run_live_cache_if_terminal(settings, run_id) {
+    if spark_workspace::live::run_is_terminal(settings, run_id) {
         live_hub.forget_run_thinking(run_id);
-        *usage = None;
     }
     latest_sequence
 }
@@ -2013,7 +1922,7 @@ mod incremental_usage_tests {
             assert_eq!(
                 batch(&receiver).await,
                 0,
-                "terminal usage eviction must retain publication progress"
+                "terminal publication must retain publication progress"
             );
         }
         let history = fs::read(paths.events_jsonl()).unwrap();
@@ -2047,7 +1956,7 @@ mod incremental_usage_tests {
     }
 
     #[test]
-    fn real_publisher_overlays_only_new_usage_and_evicts_terminal_state() {
+    fn real_publisher_overlays_full_usage_projection_without_writing_run_record() {
         let temp = tempfile::tempdir().expect("tempdir");
         let settings = test_settings(temp.path());
         let project = temp.path().join("project");
@@ -2066,14 +1975,12 @@ mod incremental_usage_tests {
             &spark_storage::ConversationStore::open(&settings.data_dir).unwrap(),
         );
         let receiver = hub.subscribe();
-        let mut usage = None;
 
         append_execution_usage(
             &paths,
             event("live-usage", "work", "codex_app_server_session_event", 10),
         );
-        let cursor =
-            publish_live_run_after_incremental(&settings, &hub, "live-usage", None, &mut usage);
+        let cursor = publish_live_run_after(&settings, &hub, "live-usage", None);
         let first = upsert(&receiver);
         assert_eq!(first["token_usage"], 10);
         assert_eq!(
@@ -2087,20 +1994,18 @@ mod incremental_usage_tests {
             "live overlay must not write run.json"
         );
 
-        // Re-publishing the same cursor applies no entry twice.
-        publish_live_run_after_incremental(&settings, &hub, "live-usage", cursor, &mut usage);
+        // Re-publishing the same cursor counts no usage twice.
+        publish_live_run_after(&settings, &hub, "live-usage", cursor);
         assert_eq!(upsert(&receiver)["token_usage"], 10);
         append_execution_usage(
             &paths,
             event("live-usage", "work", "codex_app_server_session_event", 20),
         );
-        let cursor =
-            publish_live_run_after_incremental(&settings, &hub, "live-usage", cursor, &mut usage);
+        let cursor = publish_live_run_after(&settings, &hub, "live-usage", cursor);
         assert_eq!(upsert(&receiver)["token_usage"], 20);
 
-        // A fresh publisher (reconnect/restart) reconstructs the same full projection.
-        let mut restarted = None;
-        publish_live_run_after_incremental(&settings, &hub, "live-usage", None, &mut restarted);
+        // A mid-journal cursor (reconnect/restart) sees the same full projection.
+        publish_live_run_after(&settings, &hub, "live-usage", Some(1));
         assert_eq!(upsert(&receiver)["token_usage"], 20);
 
         store
@@ -2109,75 +2014,10 @@ mod incremental_usage_tests {
                 record.token_usage = Some(20);
             })
             .expect("terminal");
-        publish_live_run_after_incremental(&settings, &hub, "live-usage", cursor, &mut usage);
-        assert!(usage.is_none(), "terminal publication evicts accumulator");
+        publish_live_run_after(&settings, &hub, "live-usage", cursor);
         assert_eq!(
             store.read_run_record(&paths).unwrap().unwrap().token_usage,
             Some(20)
-        );
-    }
-
-    #[test]
-    fn mid_journal_cursor_initializes_full_projection_once() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let settings = test_settings(temp.path());
-        let project = temp.path().join("project");
-        fs::create_dir_all(&project).expect("project");
-        let store = RunStore::for_settings(&settings);
-        let mut record = RunRecord::new("cursor-usage", project.to_string_lossy().into_owned());
-        record.model = "gpt-5".into();
-        record.status = "running".into();
-        let paths = store
-            .create_run(CreateRunRequest {
-                record,
-                ..Default::default()
-            })
-            .expect("run");
-        append_execution_usage(
-            &paths,
-            event("cursor-usage", "work", "codex_app_server_session_event", 7),
-        );
-        for _ in 0..3 {
-            let mut noise = RawRuntimeEvent::new("Log", "cursor-usage");
-            noise.payload.insert("message".into(), json!("noise"));
-            store.append_event(&paths, noise).expect("noise");
-        }
-        let hub = WorkspaceLiveHub::new(
-            &spark_storage::ConversationStore::open(&settings.data_dir).unwrap(),
-        );
-        let mut usage = None;
-        let mut initializations = 0;
-        let mut initialize = || {
-            initializations += 1;
-            full_run_usage_accumulator(&settings, "cursor-usage").ok()
-        };
-        let cursor = publish_live_run_after_incremental_with(
-            &settings,
-            &hub,
-            "cursor-usage",
-            Some(1),
-            &mut usage,
-            None,
-            &mut initialize,
-        );
-        publish_live_run_after_incremental_with(
-            &settings,
-            &hub,
-            "cursor-usage",
-            cursor,
-            &mut usage,
-            None,
-            &mut initialize,
-        );
-        drop(initialize);
-        assert_eq!(initializations, 1);
-        assert_eq!(
-            usage
-                .and_then(|usage| usage.breakdown())
-                .unwrap()
-                .totals
-                .total_tokens,
-            7
         );
     }
 }
@@ -2320,7 +2160,7 @@ fn publish_attractor_live_updates(
     }
 }
 
-fn collect_run_ids_from_value(value: &Value, run_ids: &mut BTreeSet<String>) {
+pub(crate) fn collect_run_ids_from_value(value: &Value, run_ids: &mut BTreeSet<String>) {
     match value {
         Value::Object(object) => {
             for (key, value) in object {

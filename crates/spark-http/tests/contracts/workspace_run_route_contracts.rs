@@ -66,12 +66,11 @@ async fn run_routes_launch_retry_continue_and_preserve_route_validation() {
         })),
     )
     .await;
-    assert_eq!(missing_launch_field.0, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(missing_launch_field.1["detail"][0]["type"], "missing");
-    assert_eq!(
-        missing_launch_field.1["detail"][0]["loc"],
-        json!(["body", "flow_name"])
-    );
+    assert_eq!(missing_launch_field.0, StatusCode::BAD_REQUEST);
+    assert!(missing_launch_field.1["detail"]
+        .as_str()
+        .expect("detail")
+        .contains("missing field `flow_name`"));
 
     let invalid_dir = settings.bundled_dir().join("flows").join("ops/invalid");
     fs::create_dir_all(&invalid_dir).expect("invalid flow dir");
@@ -106,8 +105,11 @@ async fn run_routes_launch_retry_continue_and_preserve_route_validation() {
         "{",
     )
     .await;
-    assert_eq!(malformed_retry.0, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(malformed_retry.1["detail"][0]["type"], "json_invalid");
+    assert_eq!(malformed_retry.0, StatusCode::BAD_REQUEST);
+    assert!(malformed_retry.1["detail"]
+        .as_str()
+        .expect("detail")
+        .starts_with("Invalid request body: "));
 
     let retry_extra = request_json(
         app.clone(),
@@ -116,9 +118,11 @@ async fn run_routes_launch_retry_continue_and_preserve_route_validation() {
         Some(json!({"conversation_handle": "amber-anchor", "extra": true})),
     )
     .await;
-    assert_eq!(retry_extra.0, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(retry_extra.1["detail"][0]["type"], "extra_forbidden");
-    assert_eq!(retry_extra.1["detail"][0]["loc"], json!(["body", "extra"]));
+    assert_eq!(retry_extra.0, StatusCode::BAD_REQUEST);
+    assert!(retry_extra.1["detail"]
+        .as_str()
+        .expect("detail")
+        .contains("unknown field `extra`"));
 
     let retry = request_json(
         app.clone(),
@@ -144,8 +148,11 @@ async fn run_routes_launch_retry_continue_and_preserve_route_validation() {
         })),
     )
     .await;
-    assert_eq!(continue_extra.0, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(continue_extra.1["detail"][0]["type"], "extra_forbidden");
+    assert_eq!(continue_extra.0, StatusCode::BAD_REQUEST);
+    assert!(continue_extra.1["detail"]
+        .as_str()
+        .expect("detail")
+        .contains("unknown field `extra`"));
 
     let continue_missing_mode = request_json(
         app.clone(),
@@ -157,12 +164,11 @@ async fn run_routes_launch_retry_continue_and_preserve_route_validation() {
         })),
     )
     .await;
-    assert_eq!(continue_missing_mode.0, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(continue_missing_mode.1["detail"][0]["type"], "missing");
-    assert_eq!(
-        continue_missing_mode.1["detail"][0]["loc"],
-        json!(["body", "flow_source_mode"])
-    );
+    assert_eq!(continue_missing_mode.0, StatusCode::BAD_REQUEST);
+    assert!(continue_missing_mode.1["detail"]
+        .as_str()
+        .expect("detail")
+        .contains("missing field `flow_source_mode`"));
 
     let mismatch = request_json(
         app.clone(),
@@ -325,9 +331,13 @@ async fn public_run_launch_rejects_a_caller_chosen_run_id() {
         })),
     )
     .await;
-    assert_eq!(launched.0, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(launched.1["detail"][0]["type"], "extra_forbidden");
-    assert_eq!(launched.1["detail"][0]["loc"], json!(["body", "run_id"]));
+    assert_eq!(
+        launched,
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"detail": "run_id is not accepted here."})
+        )
+    );
 
     let runs = request_json(app, "GET", "/attractor/runs", None).await;
     assert_eq!(runs.0, StatusCode::OK);
@@ -398,8 +408,7 @@ async fn raw_json_routes_need_one_json_media_type() {
 
     // A JSON media type with a malformed body keeps the route's validation.
     let malformed = request_raw(app.clone(), "POST", "/workspace/api/runs/launch", "{").await;
-    assert_eq!(malformed.0, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(malformed.1["detail"][0]["type"], "json_invalid");
+    assert_eq!(malformed.0, StatusCode::BAD_REQUEST);
     for (method, uri) in [
         ("POST", "/attractor/pipelines/run-1/cancel"),
         ("POST", mission_close),

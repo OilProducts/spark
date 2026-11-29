@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 
-//! Filesystem storage primitives for the Rust rewrite.
+//! Spark's filesystem and SQLite storage.
 //!
-//! This crate provides the reusable JSON, TOML, JSONL, atomic file, and unknown
-//! field policy primitives, plus the schema-specific stores built on them.
+//! This crate provides the reusable JSON, JSONL and atomic file primitives,
+//! plus the schema-specific stores built on them.
 
 /// Atomic filesystem operations.
 pub mod atomic;
@@ -26,9 +26,6 @@ pub mod error;
 /// Revision-checked settings documents and backed-up version transitions.
 pub mod settings;
 
-/// Unknown-field policy helpers.
-pub mod unknown_fields;
-
 /// Workspace project registry repository.
 pub mod workspace_projects;
 
@@ -44,19 +41,14 @@ pub use activity::{
 };
 pub use atomic::{append_jsonl_record, append_line, write_atomic, write_text_atomic};
 pub use codecs::{
-    append_jsonl, read_json, read_json_optional, read_jsonl, read_toml, read_toml_optional,
-    write_json_atomic, write_toml_atomic, JsonLinesOptions, JsonLinesPolicy, JsonWriteOptions,
+    append_jsonl, read_json, read_json_optional, read_jsonl, write_json_atomic, JsonLinesOptions,
+    JsonLinesPolicy, JsonWriteOptions,
 };
 pub use conversation::ConversationStore;
 pub use error::{Result, StorageError};
-pub use unknown_fields::{
-    validate_json_object_fields, validate_json_object_fields_for, validate_toml_table_fields,
-    validate_toml_table_fields_for, KnownFields, UnknownFieldPolicy, UnknownFieldReport,
-};
 pub use workspace_conversations::{
     normalize_conversation_handle, ConversationHandleMatch, ConversationRepository,
     RawConversationLogLine, CONVERSATION_STATE_SCHEMA_VERSION,
-    UNSUPPORTED_CONVERSATION_STATE_SCHEMA, UNSUPPORTED_CONVERSATION_STATE_SEGMENTS,
 };
 pub use workspace_projects::{
     DeletedProjectRecord, ProjectPaths, ProjectRecord, ProjectRecordUpdate, ProjectRegistry,

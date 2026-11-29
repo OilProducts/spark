@@ -15,7 +15,6 @@ async fn workspace_source_activation_records_missing_flow_failures_without_launc
     let created = TriggerService::new(settings.clone())
         .create_trigger(TriggerCreateRequest {
             project_path: project.clone(),
-            message: None,
             name: "Missing target".to_string(),
             enabled: true,
             source_type: "schedule".to_string(),
@@ -60,7 +59,6 @@ async fn workspace_source_activation_accepts_existing_flow_and_preserves_action_
     let created = TriggerService::new(settings.clone())
         .create_trigger(TriggerCreateRequest {
             project_path: project.clone(),
-            message: None,
             name: "Existing target".to_string(),
             enabled: true,
             source_type: "schedule".to_string(),
@@ -133,7 +131,6 @@ fn workspace_webhook_dispatch_records_success_and_duplicate_request_runs() {
     let created = service
         .create_trigger(TriggerCreateRequest {
             project_path: project.clone(),
-            message: None,
             name: "Webhook launch".to_string(),
             enabled: true,
             source_type: "webhook".to_string(),
@@ -219,7 +216,6 @@ fn workspace_webhook_launch_failures_are_state_only() {
     let failing = service
         .create_trigger(TriggerCreateRequest {
             project_path: project.clone(),
-            message: None,
             name: "Invalid flow".to_string(),
             enabled: true,
             source_type: "webhook".to_string(),
@@ -263,7 +259,6 @@ fn triggers_are_created_only_in_registered_projects() {
     let error = crate::triggers(settings)
         .create_trigger(TriggerCreateRequest {
             project_path: unregistered.to_string_lossy().into_owned(),
-            message: None,
             name: "Nowhere".to_string(),
             enabled: true,
             source_type: "webhook".to_string(),
@@ -292,7 +287,7 @@ fn flow_event_trigger_keeps_static_context_nested() {
     spark_storage::TriggerRepositories::from_settings(&settings)
         .definitions(&project_path)
         .unwrap()
-        .put(&trigger, None)
+        .put(&trigger)
         .expect("put trigger");
 
     let service = crate::triggers(settings.clone());
@@ -362,7 +357,6 @@ async fn trigger_data_supplies_the_flows_launch_inputs_and_a_missing_required_on
         TriggerService::new(settings.clone())
             .create_trigger(TriggerCreateRequest {
                 project_path: project.clone(),
-                message: None,
                 name: name.to_string(),
                 enabled: true,
                 source_type: "schedule".to_string(),
@@ -436,7 +430,7 @@ fn flow_event_triggers_ignore_other_projects_runs_and_role_triggers_skip_the_rol
     spark_storage::TriggerRepositories::from_settings(&settings)
         .definitions(&project)
         .unwrap()
-        .put(&trigger, None)
+        .put(&trigger)
         .expect("put trigger");
     let service = crate::triggers(settings.clone());
     assert!(
@@ -503,7 +497,7 @@ fn hand_written_definitions_fire_only_once_activated_and_stop_when_deleted() {
         .definitions(&project)
         .unwrap();
     definitions
-        .put(&flow_event_definition("flow-event", Map::new()), None)
+        .put(&flow_event_definition("flow-event", Map::new()))
         .expect("put trigger");
     let service = crate::triggers(settings.clone());
     let emit = || {
@@ -535,7 +529,7 @@ fn hand_written_definitions_fire_only_once_activated_and_stop_when_deleted() {
         .unwrap();
     assert_eq!(states.get("flow-event").unwrap(), None);
     definitions
-        .put(&flow_event_definition("flow-event", Map::new()), None)
+        .put(&flow_event_definition("flow-event", Map::new()))
         .expect("recreate trigger");
     assert!(!service.get_trigger(&project, "flow-event").unwrap().enabled);
 }
@@ -558,7 +552,6 @@ fn activation_with_a_disabled_profile_saves_the_trigger_inactive() {
     let created = service
         .create_trigger(TriggerCreateRequest {
             project_path: project.clone(),
-            message: None,
             name: "Profiled".into(),
             enabled: true,
             source_type: "flow_event".into(),
@@ -585,7 +578,7 @@ fn unreadable_definitions_and_projects_are_reported_and_keep_their_activation() 
     spark_storage::TriggerRepositories::from_settings(&settings)
         .definitions(&project)
         .unwrap()
-        .put(&flow_event_definition("flow-event", Map::new()), None)
+        .put(&flow_event_definition("flow-event", Map::new()))
         .expect("put trigger");
     let service = crate::triggers(settings.clone());
     assert!(
@@ -654,7 +647,7 @@ fn concurrent_deliveries_of_one_event_launch_once() {
     spark_storage::TriggerRepositories::from_settings(&settings)
         .definitions(&project)
         .unwrap()
-        .put(&flow_event_definition("flow-event", Map::new()), None)
+        .put(&flow_event_definition("flow-event", Map::new()))
         .expect("put trigger");
     let service = crate::triggers(settings.clone());
     assert!(

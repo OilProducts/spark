@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
-//! Product-owned Workspace services for Rust HTTP compatibility milestones.
+//! Spark Workspace services: projects, conversations, runs, triggers, missions
+//! and settings, behind the HTTP routes.
 
 pub mod attachments;
 pub mod conversations;

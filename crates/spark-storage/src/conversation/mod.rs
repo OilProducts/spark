@@ -13,7 +13,6 @@ mod commit;
 mod database;
 #[cfg(test)]
 mod database_tests;
-mod identity;
 pub mod operations;
 mod projection;
 mod records;
@@ -41,11 +40,6 @@ pub use database::{
     ResetReason, StoredConversation, TurnPage, CATCH_UP_MAX_BYTES, CATCH_UP_MAX_ROWS,
     STATE_DATABASE_FILE_NAME, STATE_DATABASE_SCHEMA_VERSION,
 };
-pub use identity::{
-    agent_event_segment_id, assistant_segment_id, context_compaction_segment_id,
-    model_tool_segment_id, plan_segment_id, reasoning_segment_id, request_user_input_segment_id,
-    segment_source, tool_call_id, tool_segment_id,
-};
 pub use operations::{
     Accepted, Admission, Answer, AnsweredQuestion, ArtifactChange, ArtifactOutcome,
     ConversationMetadataPatch, Delivery, EventOutcome, ExecutionOutcome, FlowRequestApproval,
@@ -55,10 +49,7 @@ pub use operations::{
 pub use projection::{record_from_snapshot, snapshot_from_record};
 pub use records::{
     ArtifactCollection, BoundaryMeta, ConversationArtifacts, ConversationMeta, ConversationRecord,
-    Transcript, TranscriptSegment, TranscriptTurn, ORDER_UNASSIGNED, SEGMENT_KIND_AGENT_EVENT,
-    SEGMENT_KIND_ASSISTANT_MESSAGE, SEGMENT_KIND_BOUNDARY, SEGMENT_KIND_CONTEXT_COMPACTION,
-    SEGMENT_KIND_MODEL_TOOL_CALL, SEGMENT_KIND_PLAN, SEGMENT_KIND_REASONING,
-    SEGMENT_KIND_REQUEST_USER_INPUT, SEGMENT_KIND_TOOL_CALL,
+    Transcript, TranscriptSegment, TranscriptTurn, ORDER_UNASSIGNED,
 };
 pub use runtime_session::{RuntimeSession, RUNTIME_SESSION_SCHEMA_VERSION};
 pub use store::{CommitListener, CommitNotice, ConversationStore, SERVER_LOCK_FILE_NAME};

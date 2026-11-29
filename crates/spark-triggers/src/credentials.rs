@@ -1,5 +1,5 @@
 use rand::Rng;
-use sha2::{Digest, Sha256};
+use spark_common::project::sha256_hex;
 
 const WEBHOOK_KEY_CHARS: usize = 16;
 const WEBHOOK_SECRET_CHARS: usize = 32;
@@ -10,20 +10,13 @@ pub fn generate_webhook_credentials(webhook_key: Option<&str>) -> (String, Strin
         .map(str::to_string)
         .unwrap_or_else(|| token(WEBHOOK_KEY_CHARS));
     let secret = token(WEBHOOK_SECRET_CHARS);
-    let secret_hash = sha256_hex(&secret);
+    let secret_hash = sha256_hex(secret.as_bytes());
     (key, secret, secret_hash)
 }
 
 pub fn verify_webhook_secret(secret_hash: &str, provided_secret: &str) -> bool {
-    let expected = sha256_hex(provided_secret);
+    let expected = sha256_hex(provided_secret.as_bytes());
     constant_time_eq(secret_hash.trim().as_bytes(), expected.as_bytes())
-}
-
-pub fn sha256_hex(value: &str) -> String {
-    Sha256::digest(value.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 fn token(len: usize) -> String {

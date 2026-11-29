@@ -9,10 +9,9 @@ use time::{Duration, OffsetDateTime};
 
 use crate::error::{TriggerError, TriggerResult};
 use crate::models::{
-    SerializedTrigger, TriggerActivationOutcome, TriggerActivationRequest,
-    TriggerActivationSinkOutcome, TriggerDefinition, WebhookDispatchOutcome, WebhookHandleRequest,
-    WebhookHandleResponse, SOURCE_FLOW_EVENT, SOURCE_POLL, SOURCE_SCHEDULE, SOURCE_WEBHOOK,
-    TERMINAL_PIPELINE_STATUSES,
+    TriggerActivationOutcome, TriggerActivationRequest, TriggerActivationSinkOutcome,
+    TriggerDefinition, WebhookDispatchOutcome, WebhookHandleRequest, WebhookHandleResponse,
+    SOURCE_FLOW_EVENT, SOURCE_POLL, SOURCE_SCHEDULE, SOURCE_WEBHOOK, TERMINAL_PIPELINE_STATUSES,
 };
 use crate::{authenticate_webhook_request, serialize_trigger, state};
 
@@ -92,28 +91,6 @@ impl TriggerSourceRuntime {
             poll_client: poll_client(timeout),
             ..self
         }
-    }
-
-    /// Reconciles every registered project, refreshes the next run of each
-    /// active trigger, and returns the readable triggers.
-    pub fn reload_refresh_state(&self) -> TriggerResult<Vec<SerializedTrigger>> {
-        self.repositories
-            .reconcile()?
-            .definitions
-            .into_iter()
-            .map(|definition| {
-                let state = self
-                    .repositories
-                    .runtime_state(&definition.project_path)?
-                    .update_existing(&definition.id, |state| {
-                        if state.is_active_for(&definition) {
-                            state::refresh_next_run_at(&definition, state);
-                        }
-                    })?
-                    .unwrap_or_default();
-                Ok(serialize_trigger(definition, state, None))
-            })
-            .collect()
     }
 
     pub async fn process_due_sources(

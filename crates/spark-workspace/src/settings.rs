@@ -914,18 +914,6 @@ pub fn client_settings(settings: &SparkSettings, client_id: &str) -> WorkspaceRe
     client_preferences_view(&path, client_id, &document)
 }
 
-/// Load on every read/start so inherited settings never become server-start defaults.
-pub fn workspace_model_settings(
-    settings: &SparkSettings,
-) -> WorkspaceResult<Option<ModelSettings>> {
-    let path = settings.config_dir.join("spark.toml");
-    let group = read_settings_document(&path)?.section::<ModelSettings>(&path, "models")?;
-    if let Some(ref group) = group {
-        validate_model_settings(settings, group)?;
-    }
-    Ok(group)
-}
-
 /// The configured utility model, or `None` when utility inference is off.
 pub fn workspace_utility_model_settings(
     settings: &SparkSettings,

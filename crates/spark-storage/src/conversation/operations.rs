@@ -8,6 +8,7 @@
 //! holds it by open segment and hands it to the operation that ends the
 //! segment.
 
+use spark_common::iso_now;
 use std::collections::BTreeMap;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -25,9 +26,7 @@ use spark_common::segments::{
 use crate::error::{Result, StorageError};
 use crate::ConversationRepository;
 
-use super::commit::{
-    commit_rejected, completed_replies, iso_now, parse_json, ConversationCommit, Op, Open,
-};
+use super::commit::{commit_rejected, completed_replies, parse_json, ConversationCommit, Op, Open};
 use super::records::{ArtifactCollection, ConversationMeta};
 use super::runtime_session::{RuntimeSession, RUNTIME_SESSION_SCHEMA_VERSION};
 
