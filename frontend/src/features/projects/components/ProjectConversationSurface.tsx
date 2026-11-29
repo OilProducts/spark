@@ -49,6 +49,8 @@ interface ProjectConversationSurfaceProps {
     onShowThinkingChange: (next: boolean) => void
     modelSettings: ModelSettings
     inheritedModelSettings?: ModelSettings
+    /** What the inherited default is called when it names no model. */
+    modelDefaultLabel: string
     onModelSettingsChange: (value: ModelSettings) => void
     /** Locks the model while the chat loads or a turn is starting; during a turn, edits apply from the next one. */
     isModelSettingsLocked?: boolean
@@ -140,6 +142,7 @@ export function ProjectConversationSurface({
     onShowThinkingChange,
     modelSettings,
     inheritedModelSettings,
+    modelDefaultLabel,
     onModelSettingsChange,
     isModelSettingsLocked = false,
     chatModelAvailabilityMessage,
@@ -398,7 +401,10 @@ export function ProjectConversationSurface({
                                     ) : null}
                                     {/* Compact model + effort controls; tooltips and aria-labels name the inheritance source. */}
                                     <ModelChooser inherited={inheritedModelSettings} value={modelSettings} onChange={onModelSettingsChange}
-                                        projectPath={activeProjectPath} inheritLabel="Provider default"
+                                        projectPath={activeProjectPath}
+                                        // A chosen harness without a model runs its own default; otherwise the choice is the inherited one.
+                                        inheritLabel={modelSettings.provider || modelSettings.llm_profile ? 'Provider default' : modelDefaultLabel}
+                                        defaultLabel={modelDefaultLabel}
                                         defaultPrefix={modelSettingsSource ? MODEL_SOURCES[modelSettingsSource].prefix : undefined}
                                         title={modelTriggerTitle}
                                         open={isModelPickerOpen} onOpenChange={setModelPickerOpen}

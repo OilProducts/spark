@@ -268,4 +268,22 @@ nodeDiagnostics: {
         expect(screen.queryByTestId('node-agent-settings')).not.toBeInTheDocument()
         expect(screen.getByTestId('workflow-node-box')).not.toHaveAttribute('title')
     })
+
+    it('keeps a run agent node with status and settings to one label line so it fits its box', () => {
+        const label = 'Implement the requested change across every affected module'
+        const node = (id: string, x: number, runAgentSettingsLine?: string): Node => ({
+            id, type: 'task', position: { x, y: 0 },
+            data: { label: `${label} ${id}`, kind: 'agent_task', shape: 'box', status: 'running', runAgentSettingsLine },
+        })
+        renderWithFlowProvider(
+            <CanvasHarness
+                mode="runs"
+                nodes={[node('with-settings', 0, 'claude-code · claude-opus-5-5[1m] · high'), node('plain', 300)]}
+            />,
+        )
+
+        expect(screen.getByTestId('node-agent-settings')).toHaveTextContent('claude-code · claude-opus-5-5[1m] · high')
+        expect(screen.getByText(`${label} with-settings`)).toHaveClass('line-clamp-1')
+        expect(screen.getByText(`${label} plain`)).toHaveClass('line-clamp-2')
+    })
 })
