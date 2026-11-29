@@ -230,15 +230,24 @@ fn initial_context_capture_kind(
     };
     let file = fs::File::open(activity)
         .map_err(|source| RuntimeStorageError::io("read execution activity", activity, source))?;
-    for line in BufReader::new(file).lines() {
-        let line = line.map_err(|source| {
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = reader.read_until(b'\n', &mut line).map_err(|source| {
             RuntimeStorageError::io("read execution activity", activity, source)
         })?;
+        if read == 0 {
+            break;
+        }
+        // An interrupted append (including mid-UTF-8) labels nothing.
+        let Ok(line) = std::str::from_utf8(&line) else {
+            continue;
+        };
         if !line.contains("context_capture_kind") {
             continue;
         }
-        // An unparseable line (an interrupted append) labels nothing.
-        let Ok(stored) = serde_json::from_str::<spark_storage::ActivityEvent>(&line) else {
+        let Ok(stored) = serde_json::from_str::<spark_storage::ActivityEvent>(line) else {
             continue;
         };
         let kind = stored
@@ -246,7 +255,9 @@ fn initial_context_capture_kind(
             .get("payload")
             .and_then(|payload| payload.get("context_capture_kind"))
             .and_then(Value::as_str);
-        if let Some(kind @ ("assembled_messages" | "codex_turn_input")) = kind {
+        if let Some(kind @ ("assembled_messages" | "codex_turn_input" | "claude_code_turn_input")) =
+            kind
+        {
             return Ok(Some(kind.to_string()));
         }
     }

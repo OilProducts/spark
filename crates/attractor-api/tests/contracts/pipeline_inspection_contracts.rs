@@ -1414,3 +1414,34 @@ fn pipeline_detail_and_runs_list_expose_stored_agent_settings() {
     assert_eq!(legacy.status_code, 200);
     assert!(legacy.body.get("agent_settings").is_none());
 }
+
+#[test]
+fn cursorless_pipeline_events_checks_run_meta_without_reading_full_journal() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let service = AttractorApiService::new(settings.clone());
+    service.start_pipeline(PipelineStartRequest {
+        wait: Some(true),
+        run_id: Some("run-cursorless-events".to_string()),
+        flow_name: Some(crate::install_flow(&settings, simple_flow())),
+        working_directory: temp.path().join("Project").to_string_lossy().to_string(),
+        ..PipelineStartRequest::default()
+    });
+    let paths = RunStore::for_settings(&settings)
+        .find_run_root("run-cursorless-events")
+        .expect("find run root")
+        .expect("run root");
+    let mut events = std::fs::OpenOptions::new()
+        .append(true)
+        .open(paths.root.join("events.jsonl"))
+        .expect("open events.jsonl");
+    use std::io::Write;
+    writeln!(events, "{{not-valid-json").expect("append bad journal line");
+
+    let empty = service.get_pipeline_events("run-cursorless-events", None);
+    assert_eq!(empty.status_code, 200);
+    assert_eq!(empty.body, json!(""));
+
+    let missing = service.get_pipeline_events("run-does-not-exist", None);
+    assert_eq!(missing.status_code, 404);
+}
