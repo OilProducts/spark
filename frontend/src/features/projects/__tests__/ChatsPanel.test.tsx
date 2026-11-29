@@ -52,6 +52,10 @@ beforeEach(() => {
                 return json({ project_id: 'busy', display_name: 'busy', ...patch })
             }
         }
+        if (url.includes('/workspace/api/settings')) {
+            const codex = { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null }
+            return json({ models: { scope: 'project', source: 'workspace', revision: '1', stored: null, effective: codex, validation_errors: [] } })
+        }
         if (url.includes('/projects/chat-models')) {
             return json({ providers: { codex: { status: 'available', error: null } }, models: [{ provider: 'codex', id: 'gpt-5.4', display: 'GPT-5.4', is_default: true, supported_reasoning_efforts: ['low'], default_reasoning_effort: 'low' }] })
         }
