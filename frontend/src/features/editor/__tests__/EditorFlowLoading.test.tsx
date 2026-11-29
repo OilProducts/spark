@@ -454,6 +454,42 @@ describe('Editor flow loading behavior', () => {
     expect(screen.queryByTestId('editor-flow-load-failed')).not.toBeInTheDocument()
   })
 
+  it('keeps the Child flows buttons reachable to switch back to Expanded while Parent is pending during initial load', async () => {
+    useStore.setState({ editorExpandChildFlowsByFlow: { 'flow-a.dot': true } })
+    vi.mocked(loadEditorPreview).mockClear()
+    const firstExpanded = createDeferred<EditorPreviewResponse>()
+    const pendingParent = createDeferred<EditorPreviewResponse>()
+    const secondExpanded = createDeferred<EditorPreviewResponse>()
+    vi.mocked(loadEditorPreview)
+      .mockReturnValueOnce(firstExpanded.promise)
+      .mockReturnValueOnce(pendingParent.promise)
+      .mockReturnValueOnce(secondExpanded.promise)
+    const user = userEvent.setup()
+    renderEditor()
+    await waitFor(() => expect(loadEditorPreview).toHaveBeenCalledTimes(1))
+
+    await user.click(screen.getByRole('button', { name: 'Parent' }))
+    await act(async () => {
+      firstExpanded.resolve(buildManagerPreview({ expanded: true }))
+    })
+    await waitFor(() => expect(loadEditorPreview).toHaveBeenCalledTimes(2))
+    expect(vi.mocked(loadEditorPreview).mock.calls[1][2]?.expandChildren).toBe(false)
+    expect(screen.queryByText('Child Start')).not.toBeInTheDocument()
+
+    // While Parent is still pending, the Expanded button remains reachable and switches back.
+    const expandedButton = screen.getByRole('button', { name: 'Expanded' })
+    await user.click(expandedButton)
+    await act(async () => {
+      pendingParent.resolve(buildManagerPreview())
+    })
+    await waitFor(() => expect(loadEditorPreview).toHaveBeenCalledTimes(3))
+    expect(vi.mocked(loadEditorPreview).mock.calls[2][2]?.expandChildren).toBe(true)
+    await act(async () => {
+      secondExpanded.resolve(buildManagerPreview({ expanded: true }))
+    })
+    expect(await screen.findAllByText('Child Start')).not.toHaveLength(0)
+  })
+
   // The editor is left showing the expanded graph; on its return Parent is clicked while the expanded refresh is pending.
   const clickParentOnReturn = async (parentPreview: () => Promise<EditorPreviewResponse>) => {
     useStore.setState({ editorExpandChildFlowsByFlow: { 'flow-a.dot': true } })

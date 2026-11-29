@@ -390,6 +390,8 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
     const hydratedExpandChildFlowsRef = useRef<boolean | null>(null);
     // How child flows were expanded in the graph the canvas holds, fresh or not; null while it holds none.
     const [canvasExpandChildFlows, setCanvasExpandChildFlows] = useState<boolean | null>(null);
+    // Whether an arriving preview during initial load already showed subflows before hydration landed.
+    const [loadingPreviewHasChildFlows, setLoadingPreviewHasChildFlows] = useState(false);
     const canonicalFlowRef = useRef<NonNullable<ReturnType<typeof buildHydratedFlowGraph>>['flow']>(null);
     const canvasGraphRef = useRef({
         nodes: [] as Node[],
@@ -926,6 +928,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
             setNodes([]);
             setEdges([]);
             setCanvasExpandChildFlows(null);
+            setLoadingPreviewHasChildFlows(false);
             setSelectedNodeId(null);
             setSelectedEdgeId(null);
             replaceFlowMetadata({});
@@ -983,6 +986,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
             setNodes([]);
             setEdges([]);
             setCanvasExpandChildFlows(null);
+            setLoadingPreviewHasChildFlows(false);
             setSelectedNodeId(null);
             setSelectedEdgeId(null);
             replaceFlowMetadata({});
@@ -1040,6 +1044,12 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                     }
                     if (!isCurrentLoad()) {
                         return;
+                    }
+                    if (
+                        previewed.preview.graph?.nodes?.some((node) => node.kind === 'subflow')
+                        || Boolean(previewed.preview.graph?.child_previews && Object.keys(previewed.preview.graph.child_previews).length > 0)
+                    ) {
+                        setLoadingPreviewHasChildFlows(true);
                     }
                     if (superseded()) continue;
                     const { preview, elapsedMs } = previewed;
@@ -1882,7 +1892,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                     switchingMode={switchingEditorMode}
                     childFlowsExpanded={expandChildFlows}
                     awaitingGraph={awaitingParentGraph}
-                    hasChildFlows={nodes.some((node) => node.data?.kind === 'subflow')}
+                    hasChildFlows={nodes.some((node) => node.data?.kind === 'subflow') || (!isHydrated && loadingPreviewHasChildFlows)}
                     runDisabledReason={runDisabledReason}
                     onSelectStructured={() => void selectEditorMode('structured')}
                     onSelectFiles={() => void selectEditorMode('files')}
