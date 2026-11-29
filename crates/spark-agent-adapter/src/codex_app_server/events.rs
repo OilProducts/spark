@@ -1,0 +1,685 @@
+use std::collections::BTreeMap;
+
+use serde_json::{json, Map, Value};
+use spark_common::events::{
+    TurnStreamChannel, TurnStreamEvent, TurnStreamEventKind, TurnStreamSource,
+};
+
+use super::auth;
+use super::json::{non_empty, object_text, value_to_string};
+use super::tool_calls::{
+    command_execution_tool_call_payload, extract_command_text, file_change_tool_call_payload,
+    tool_call_payload_from_codex_item,
+};
+use super::CODEX_APP_SERVER_BACKEND;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CodexAppServerTurnState {
+    pub agent_chunks: Vec<String>,
+    pub plan_chunks: Vec<String>,
+    pub command_chunks: Vec<String>,
+    pub final_agent_message: Option<String>,
+    pub final_plan_message: Option<String>,
+    pub last_token_total: Option<u64>,
+    pub last_token_usage_payload: Option<Value>,
+    pub turn_status: Option<String>,
+    pub turn_error: Option<String>,
+    pub last_error: Option<String>,
+    reasoning_summary_buffer: String,
+    agent_message_phases: BTreeMap<String, String>,
+}
+
+impl CodexAppServerTurnState {
+    pub fn resolved_agent_text(&self) -> String {
+        self.final_agent_message
+            .clone()
+            .unwrap_or_else(|| self.agent_chunks.join(""))
+            .trim()
+            .to_string()
+    }
+
+    pub fn resolved_plan_text(&self) -> String {
+        self.final_plan_message
+            .clone()
+            .unwrap_or_else(|| self.plan_chunks.join(""))
+            .trim()
+            .to_string()
+    }
+
+    pub fn resolved_command_text(&self) -> String {
+        self.command_chunks.join("").trim().to_string()
+    }
+}
+
+pub fn parse_jsonrpc_line(line: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .filter(Value::is_object)
+}
+
+pub fn process_codex_app_server_message(
+    message: &Value,
+    state: &mut CodexAppServerTurnState,
+) -> Vec<TurnStreamEvent> {
+    let Some(method) = message.get("method").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    let params = message
+        .get("params")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut events = Vec::new();
+    match method {
+        "item/commandExecution/requestApproval" => {
+            events.push(
+                event(
+                    TurnStreamEventKind::ToolCallStarted,
+                    "command_approval_requested",
+                )
+                .content(extract_command_text(&params))
+                .tool(command_execution_tool_call_payload(&params, "running"))
+                .item_id(object_text(&params, &["itemId"]))
+                .build(),
+            );
+        }
+        "item/fileChange/requestApproval" => {
+            events.push(
+                event(
+                    TurnStreamEventKind::ToolCallStarted,
+                    "file_change_approval_requested",
+                )
+                .tool(file_change_tool_call_payload(&params, "running"))
+                .item_id(object_text(&params, &["itemId"]))
+                .build(),
+            );
+        }
+        "item/tool/requestUserInput" => {
+            events.push(
+                event(
+                    TurnStreamEventKind::RequestUserInputRequested,
+                    "request_user_input_requested",
+                )
+                .request_user_input(Value::Object(params.clone()))
+                .item_id(object_text(&params, &["itemId"]))
+                .build(),
+            );
+        }
+        "item/started" => {
+            if let Some(item) = params.get("item").and_then(Value::as_object) {
+                remember_agent_message_phase(item, state);
+                if is_reasoning_item(item) {
+                    events.push(codex_thinking_event(true));
+                } else if is_context_compaction_item(item) {
+                    events.push(
+                        event(
+                            TurnStreamEventKind::ContextCompactionStarted,
+                            "context_compaction_started",
+                        )
+                        .tool(Value::Object(item.clone()))
+                        .item_id(object_text(item, &["id"]))
+                        .build(),
+                    );
+                } else if is_tool_item(item) {
+                    events.push(
+                        event(TurnStreamEventKind::ToolCallStarted, "tool_item_started")
+                            .tool(tool_call_payload_from_codex_item(item, "running"))
+                            .item_id(object_text(item, &["id"]))
+                            .build(),
+                    );
+                }
+            }
+        }
+        "item/completed" => {
+            if let Some(item) = params.get("item").and_then(Value::as_object) {
+                let item_id = object_text(item, &["id"]);
+                if is_reasoning_item(item) {
+                    events.push(codex_thinking_event(false));
+                    if let Some(text) = reasoning_raw_text_from_item(item) {
+                        events.push(
+                            event(TurnStreamEventKind::ContentCompleted, "reasoning_completed")
+                                .channel(TurnStreamChannel::Reasoning)
+                                .content(Some(text))
+                                .item_id(item_id.as_deref().map(raw_reasoning_item_id))
+                                .build(),
+                        );
+                    }
+                }
+                if let Some(text) = extract_agent_message_text_from_item(item) {
+                    let phase = remember_agent_message_phase(item, state)
+                        .or_else(|| agent_message_phase(item));
+                    state.final_agent_message = Some(text.clone());
+                    events.push(
+                        event(
+                            TurnStreamEventKind::ContentCompleted,
+                            "assistant_message_completed",
+                        )
+                        .channel(TurnStreamChannel::Assistant)
+                        .content(Some(text))
+                        .tool(Value::Object(item.clone()))
+                        .item_id(item_id)
+                        .phase(phase)
+                        .build(),
+                    );
+                } else if let Some(text) = extract_plan_text_from_item(item) {
+                    state.final_plan_message = Some(text.clone());
+                    events.push(
+                        event(TurnStreamEventKind::ContentCompleted, "plan_completed")
+                            .channel(TurnStreamChannel::Plan)
+                            .content(Some(text))
+                            .tool(Value::Object(item.clone()))
+                            .item_id(item_id)
+                            .build(),
+                    );
+                } else if let Some(parts) = reasoning_summary_parts_from_item(item) {
+                    state.reasoning_summary_buffer.clear();
+                    for (summary_index, text) in parts.into_iter().enumerate() {
+                        events.push(
+                            event(TurnStreamEventKind::ContentCompleted, "reasoning_completed")
+                                .channel(TurnStreamChannel::Reasoning)
+                                .content(Some(text))
+                                .item_id(item_id.clone())
+                                .summary_index(Some(summary_index as u64))
+                                .build(),
+                        );
+                    }
+                } else if is_context_compaction_item(item) {
+                    events.push(
+                        event(
+                            TurnStreamEventKind::ContextCompactionCompleted,
+                            "context_compaction_completed",
+                        )
+                        .tool(Value::Object(item.clone()))
+                        .item_id(item_id)
+                        .build(),
+                    );
+                } else if is_tool_item(item) {
+                    let tool_call = tool_call_payload_from_codex_item(item, "completed");
+                    // A failed or declined item ends as a failed call, matching its status.
+                    let kind = if tool_call["status"] == "failed" {
+                        TurnStreamEventKind::ToolCallFailed
+                    } else {
+                        TurnStreamEventKind::ToolCallCompleted
+                    };
+                    events.push(
+                        event(kind, "tool_item_completed")
+                            .tool(tool_call)
+                            .item_id(item_id)
+                            .build(),
+                    );
+                }
+            }
+        }
+        "item/agentMessage/delta" => {
+            if let Some(delta) = object_text(&params, &["delta"]) {
+                state.agent_chunks.push(delta.clone());
+                let item_id = object_text(&params, &["itemId"]);
+                let phase = item_id
+                    .as_deref()
+                    .and_then(|id| state.agent_message_phases.get(id).cloned());
+                events.push(
+                    event(TurnStreamEventKind::ContentDelta, "assistant_delta")
+                        .channel(TurnStreamChannel::Assistant)
+                        .content(Some(delta))
+                        .item_id(item_id)
+                        .phase(phase)
+                        .build(),
+                );
+            }
+        }
+        "item/plan/delta" => {
+            if let Some(delta) = object_text(&params, &["delta"]) {
+                state.plan_chunks.push(delta.clone());
+                events.push(
+                    event(TurnStreamEventKind::ContentDelta, "plan_delta")
+                        .channel(TurnStreamChannel::Plan)
+                        .content(Some(delta))
+                        .item_id(object_text(&params, &["itemId"]))
+                        .build(),
+                );
+            }
+        }
+        "item/reasoning/textDelta" => {
+            if let Some(delta) = object_text(&params, &["delta"]) {
+                events.push(
+                    event(TurnStreamEventKind::ContentDelta, "reasoning_delta")
+                        .channel(TurnStreamChannel::Reasoning)
+                        .content(Some(delta))
+                        .item_id(
+                            object_text(&params, &["itemId"])
+                                .as_deref()
+                                .map(raw_reasoning_item_id),
+                        )
+                        .build(),
+                );
+            }
+        }
+        "item/reasoning/summaryTextDelta" => {
+            if let Some(delta) = object_text(&params, &["delta"]) {
+                state.reasoning_summary_buffer.push_str(&delta);
+                events.push(
+                    event(TurnStreamEventKind::ContentDelta, "reasoning_delta")
+                        .channel(TurnStreamChannel::Reasoning)
+                        .content(Some(delta))
+                        .item_id(object_text(&params, &["itemId"]))
+                        .summary_index(params.get("summaryIndex").and_then(Value::as_u64))
+                        .build(),
+                );
+            }
+        }
+        "item/reasoning/summaryPartAdded" => {
+            if let Some(part) = params.get("part").and_then(Value::as_object) {
+                if let Some(mut text) = object_text(part, &["text", "summaryText", "summary_text"])
+                {
+                    if !state.reasoning_summary_buffer.is_empty()
+                        && text.starts_with(&state.reasoning_summary_buffer)
+                    {
+                        text = text[state.reasoning_summary_buffer.len()..].to_string();
+                    }
+                    state.reasoning_summary_buffer.clear();
+                    if !text.is_empty() {
+                        events.push(
+                            event(TurnStreamEventKind::ContentDelta, "reasoning_delta")
+                                .channel(TurnStreamChannel::Reasoning)
+                                .content(Some(text))
+                                .item_id(object_text(&params, &["itemId"]))
+                                .summary_index(params.get("summaryIndex").and_then(Value::as_u64))
+                                .build(),
+                        );
+                    }
+                }
+            }
+        }
+        "item/commandExecution/outputDelta" => {
+            if let Some(delta) = object_text(&params, &["delta"]) {
+                state.command_chunks.push(delta.clone());
+                events.push(
+                    event(TurnStreamEventKind::ToolCallUpdated, "command_output_delta")
+                        .content(Some(delta))
+                        .item_id(object_text(&params, &["itemId"]))
+                        .build(),
+                );
+            }
+        }
+        "thread/tokenUsage/updated" => {
+            if let Some(mut token_usage) = params.get("tokenUsage").cloned() {
+                // The latest request's input is what the context holds now.
+                if let Some(window) = token_usage["modelContextWindow"].as_u64() {
+                    let mut context = json!({"window_tokens": window});
+                    if let Some(used) = token_usage
+                        .pointer("/last/inputTokens")
+                        .and_then(Value::as_u64)
+                    {
+                        context["used_tokens"] = json!(used);
+                    }
+                    token_usage["context"] = context;
+                }
+                state.last_token_usage_payload = Some(token_usage.clone());
+                state.last_token_total = token_usage
+                    .pointer("/total/totalTokens")
+                    .and_then(Value::as_u64);
+                events.push(
+                    event(
+                        TurnStreamEventKind::TokenUsageUpdated,
+                        "token_usage_updated",
+                    )
+                    .token_usage(token_usage)
+                    .build(),
+                );
+            }
+        }
+        "thread/compacted" => {
+            events.push(
+                event(
+                    TurnStreamEventKind::ContextCompactionCompleted,
+                    "thread_compacted",
+                )
+                .build(),
+            );
+        }
+        "error" => {
+            let error = params
+                .get("error")
+                .and_then(auth::error_message)
+                .or_else(|| object_text(&params, &["message"]))
+                .unwrap_or_else(|| "codex app-server error".to_string());
+            // Codex retries this one itself; the turn goes on.
+            if params.get("willRetry").and_then(Value::as_bool) == Some(true) {
+                events.push(
+                    event(
+                        TurnStreamEventKind::Other("warning".into()),
+                        "error_will_retry",
+                    )
+                    .content(Some(format!("{error}; retrying")))
+                    .build(),
+                );
+                return events;
+            }
+            state.turn_status = Some("failed".to_string());
+            state.turn_error = Some(error.clone());
+            state.last_error = Some(error.clone());
+            events.push(
+                event(TurnStreamEventKind::Error, "error")
+                    .error(error)
+                    .build(),
+            );
+        }
+        "turn/completed" => {
+            let turn = params
+                .get("turn")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let status = object_text(&turn, &["status"]);
+            state.turn_status = status.clone();
+            if status
+                .as_deref()
+                .is_some_and(|status| status != "completed")
+            {
+                let error = turn
+                    .get("error")
+                    .and_then(auth::error_message)
+                    .or_else(|| state.turn_error.clone())
+                    .unwrap_or_else(|| {
+                        format!(
+                            "turn ended with status '{}'",
+                            status.as_deref().unwrap_or("failed")
+                        )
+                    });
+                state.turn_error = Some(error.clone());
+                state.last_error = Some(error);
+            }
+            events.push(
+                event(TurnStreamEventKind::TurnCompleted, "turn_completed")
+                    .status(status)
+                    .error_opt(state.turn_error.clone())
+                    .build(),
+            );
+        }
+        _ => {}
+    }
+    events
+}
+
+#[derive(Default)]
+pub(super) struct EventBuilder {
+    kind: Option<TurnStreamEventKind>,
+    raw_kind: Option<String>,
+    channel: Option<TurnStreamChannel>,
+    content_delta: Option<String>,
+    tool_call: Option<Value>,
+    request_user_input: Option<Value>,
+    item_id: Option<String>,
+    summary_index: Option<u64>,
+    phase: Option<String>,
+    status: Option<String>,
+    error: Option<String>,
+    token_usage: Option<Value>,
+}
+
+pub(super) fn event(kind: TurnStreamEventKind, raw_kind: &str) -> EventBuilder {
+    EventBuilder {
+        kind: Some(kind),
+        raw_kind: Some(raw_kind.to_string()),
+        ..EventBuilder::default()
+    }
+}
+
+impl EventBuilder {
+    pub(super) fn channel(mut self, channel: TurnStreamChannel) -> Self {
+        self.channel = Some(channel);
+        self
+    }
+
+    pub(super) fn content(mut self, content: Option<String>) -> Self {
+        self.content_delta = content;
+        self
+    }
+
+    fn tool(mut self, tool_call: Value) -> Self {
+        self.tool_call = Some(tool_call);
+        self
+    }
+
+    fn request_user_input(mut self, request_user_input: Value) -> Self {
+        self.request_user_input = Some(request_user_input);
+        self
+    }
+
+    pub(super) fn item_id(mut self, item_id: Option<String>) -> Self {
+        self.item_id = item_id;
+        self
+    }
+
+    fn summary_index(mut self, summary_index: Option<u64>) -> Self {
+        self.summary_index = summary_index;
+        self
+    }
+
+    pub(super) fn phase(mut self, phase: Option<String>) -> Self {
+        self.phase = phase;
+        self
+    }
+
+    fn status(mut self, status: Option<String>) -> Self {
+        self.status = status;
+        self
+    }
+
+    fn error(mut self, error: String) -> Self {
+        self.error = Some(auth::normalize_auth_error(error));
+        self
+    }
+
+    fn error_opt(mut self, error: Option<String>) -> Self {
+        self.error = error.map(auth::normalize_auth_error);
+        self
+    }
+
+    fn token_usage(mut self, token_usage: Value) -> Self {
+        self.token_usage = Some(token_usage);
+        self
+    }
+
+    pub(super) fn build(self) -> TurnStreamEvent {
+        let error_code = self
+            .error
+            .as_deref()
+            .filter(|error| auth::requires_login(error))
+            .map(|_| "codex_auth_required".to_string());
+        TurnStreamEvent {
+            kind: self.kind.expect("event kind"),
+            channel: self.channel,
+            source: TurnStreamSource {
+                backend: Some(CODEX_APP_SERVER_BACKEND.to_string()),
+                item_id: self.item_id,
+                summary_index: self.summary_index,
+                raw_kind: self.raw_kind,
+                ..TurnStreamSource::default()
+            },
+            message: self.content_delta.clone().or_else(|| self.error.clone()),
+            content_delta: self.content_delta,
+            tool_call: self.tool_call,
+            request_user_input: self.request_user_input,
+            token_usage: self.token_usage,
+            error: self.error,
+            error_code,
+            details: None,
+            phase: self.phase,
+            status: self.status,
+        }
+    }
+}
+
+pub(super) fn extract_turn_id(message: &Value) -> Option<String> {
+    let params = message.get("params")?.as_object()?;
+    object_text(params, &["turnId"]).or_else(|| {
+        params
+            .get("turn")
+            .and_then(Value::as_object)
+            .and_then(|turn| object_text(turn, &["id"]))
+    })
+}
+
+fn extract_agent_message_text_from_item(item: &Map<String, Value>) -> Option<String> {
+    let item_type = object_text(item, &["type"])?.to_ascii_lowercase();
+    if !matches!(item_type.as_str(), "agentmessage" | "agent_message") {
+        return None;
+    }
+    if let Some(content) = item.get("content").and_then(Value::as_array) {
+        let text = content
+            .iter()
+            .filter_map(Value::as_object)
+            .filter(|entry| {
+                object_text(entry, &["type"])
+                    .is_some_and(|entry_type| entry_type.eq_ignore_ascii_case("text"))
+            })
+            .filter_map(|entry| entry.get("text").map(value_to_string))
+            .collect::<Vec<_>>()
+            .join("");
+        if !text.trim().is_empty() {
+            return Some(text.trim().to_string());
+        }
+    }
+    object_text(item, &["text", "message", "contentText", "content_text"])
+}
+
+fn extract_plan_text_from_item(item: &Map<String, Value>) -> Option<String> {
+    let item_type = object_text(item, &["type"])?
+        .to_ascii_lowercase()
+        .replace('_', "");
+    if !matches!(item_type.as_str(), "plan" | "proposedplan") {
+        return None;
+    }
+    object_text(
+        item,
+        &[
+            "text",
+            "planText",
+            "plan_text",
+            "markdown",
+            "contentText",
+            "content_text",
+        ],
+    )
+    .or_else(|| {
+        let text = item
+            .get("content")?
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_object)
+            .filter(|entry| {
+                object_text(entry, &["type"]).is_some_and(|entry_type| {
+                    matches!(
+                        entry_type.to_ascii_lowercase().as_str(),
+                        "text" | "markdown"
+                    )
+                })
+            })
+            .filter_map(|entry| entry.get("text").map(value_to_string))
+            .filter_map(|text| non_empty(&text).map(str::to_string))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        (!text.is_empty()).then_some(text)
+    })
+}
+
+fn is_reasoning_item(item: &Map<String, Value>) -> bool {
+    object_text(item, &["type"]).is_some_and(|kind| kind.eq_ignore_ascii_case("reasoning"))
+}
+
+/// Raw reasoning renders apart from the same item's summary parts.
+fn raw_reasoning_item_id(item_id: &str) -> String {
+    format!("{item_id}:raw")
+}
+
+fn reasoning_raw_text_from_item(item: &Map<String, Value>) -> Option<String> {
+    let text = item
+        .get("content")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    (!text.trim().is_empty()).then_some(text)
+}
+
+fn codex_thinking_event(active: bool) -> TurnStreamEvent {
+    let mut event = TurnStreamEvent::thinking_progress(active, None);
+    event.source.backend = Some(CODEX_APP_SERVER_BACKEND.to_string());
+    event.source.raw_kind = Some(
+        if active {
+            "item/started"
+        } else {
+            "item/completed"
+        }
+        .to_string(),
+    );
+    event
+}
+
+/// Extracts the summary part texts from a completed reasoning item. Returns
+/// None for non-reasoning items; reasoning items whose summary is empty yield
+/// no completion events.
+fn reasoning_summary_parts_from_item(item: &Map<String, Value>) -> Option<Vec<String>> {
+    let item_type = object_text(item, &["type"])?.to_ascii_lowercase();
+    if item_type != "reasoning" {
+        return None;
+    }
+    let mut parts = item
+        .get("summary")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| match entry {
+                    Value::String(text) => Some(text.clone()),
+                    Value::Object(part) => {
+                        object_text(part, &["text", "summaryText", "summary_text"])
+                    }
+                    _ => None,
+                })
+                .filter(|text| !text.trim().is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if parts.is_empty() {
+        if let Some(text) = object_text(item, &["text"]).filter(|text| !text.trim().is_empty()) {
+            parts.push(text);
+        }
+    }
+    (!parts.is_empty()).then_some(parts)
+}
+
+fn is_tool_item(item: &Map<String, Value>) -> bool {
+    object_text(item, &["type"]).is_some_and(|item_type| {
+        matches!(
+            item_type.as_str(),
+            "commandExecution" | "fileChange" | "collabAgentToolCall"
+        )
+    })
+}
+
+fn is_context_compaction_item(item: &Map<String, Value>) -> bool {
+    object_text(item, &["type"]).is_some_and(|item_type| {
+        item_type.to_ascii_lowercase().replace('_', "") == "contextcompaction"
+    })
+}
+
+fn remember_agent_message_phase(
+    item: &Map<String, Value>,
+    state: &mut CodexAppServerTurnState,
+) -> Option<String> {
+    let item_type = object_text(item, &["type"])?.to_ascii_lowercase();
+    if !matches!(item_type.as_str(), "agentmessage" | "agent_message") {
+        return None;
+    }
+    let item_id = object_text(item, &["id"])?;
+    let phase = agent_message_phase(item)?;
+    state.agent_message_phases.insert(item_id, phase.clone());
+    Some(phase)
+}
+
+fn agent_message_phase(item: &Map<String, Value>) -> Option<String> {
+    object_text(item, &["phase"]).map(|phase| phase.to_ascii_lowercase())
+}
