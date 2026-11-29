@@ -1,9 +1,8 @@
 use serde_json::{json, Value};
 use spark_agent_adapter::{
-    create_anthropic_profile, create_gemini_profile, create_gemini_profile_with_options,
-    create_openai_compatible_profile, create_openai_profile, create_provider_profile,
-    normalize_provider_selector, GeminiProfileOptions, ProviderFamily, SessionConfig,
-    ToolDispatchContext,
+    create_anthropic_profile, create_gemini_profile, create_openai_compatible_profile,
+    create_openai_profile, create_provider_profile, normalize_provider_selector,
+    NormalizedProviderSelector, ProviderFamily, SessionConfig, ToolDispatchContext,
 };
 use unified_llm_adapter::{Tool, ToolCall, ToolResult};
 
@@ -134,16 +133,6 @@ fn native_provider_profiles_expose_distinct_model_facing_tool_contracts() {
         json!(false)
     );
     assert!(gemini_edit["properties"].get("replace_all").is_none());
-
-    let gemini_with_web = create_gemini_profile_with_options(
-        "gemini-3.1-pro-preview",
-        GeminiProfileOptions {
-            enable_web_search: true,
-            enable_web_fetch: true,
-        },
-    );
-    assert!(gemini_with_web.tool_registry.get("web_search").is_some());
-    assert!(gemini_with_web.tool_registry.get("web_fetch").is_some());
 }
 
 #[test]
@@ -282,6 +271,14 @@ fn spark_provider_selectors_normalize_without_erasing_native_contracts() {
     assert_eq!(
         normalize_provider_selector("openai-compatible").id,
         "openai_compatible"
+    );
+    assert_eq!(normalize_provider_selector(" Claude-Code ").id, "anthropic");
+    assert_eq!(
+        normalize_provider_selector("My-Proxy"),
+        NormalizedProviderSelector {
+            id: "my_proxy".to_string(),
+            family: ProviderFamily::OpenAICompatible,
+        }
     );
 
     let native_openai = create_provider_profile("openai", "gpt-5.2");

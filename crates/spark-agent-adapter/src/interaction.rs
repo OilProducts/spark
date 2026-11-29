@@ -16,15 +16,8 @@ pub(crate) const PLAN_SUBMITTED: &str =
 const PLAN_MISSING: &str = "submit_plan needs your plan in `plan`.";
 
 /// The tools a plan turn keeps: none of them changes the workspace.
-pub(crate) const READ_ONLY_TOOLS: &[&str] = &[
-    "read_file",
-    "read_many_files",
-    "grep",
-    "glob",
-    "list_dir",
-    "web_search",
-    "web_fetch",
-];
+pub(crate) const READ_ONLY_TOOLS: &[&str] =
+    &["read_file", "read_many_files", "grep", "glob", "list_dir"];
 
 pub(crate) const PLAN_INSTRUCTIONS: &str = "You are in plan mode. Explore with the read-only tools available, then call submit_plan with your complete implementation plan in Markdown. Do not change files or run commands that change state; the plan is reviewed before anything is implemented.";
 
