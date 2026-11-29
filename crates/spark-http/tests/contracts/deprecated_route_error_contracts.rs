@@ -59,6 +59,13 @@ async fn pipeline_events_route_is_not_found_and_boundaries_stay_json() {
             "/attractor/pipelines/missing/events?after_sequence=0",
         ),
         ("POST", "/attractor/pipelines/run-http-events/events"),
+        // Paths the runtime would collapse onto the canonical URL.
+        (
+            "GET",
+            "/attractor/pipelines//pipelines/run-http-events/events?after_sequence=0",
+        ),
+        ("GET", "/attractor//pipelines/run-http-events/events"),
+        ("GET", "/attractor/pipelines/run-http-events//events"),
     ] {
         let response = request(app.clone(), method, path).await;
         assert_eq!(response.status, StatusCode::NOT_FOUND, "{method} {path}");
