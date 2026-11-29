@@ -55,6 +55,7 @@ type SettingsSave = {
 const harnessOf = (settings: ModelSettings | null | undefined) => settings?.llm_profile
     ? `profile:${settings.llm_profile}`
     : settings?.provider ? `provider:${settings.provider}` : null
+const nativeProviderOf = (settings: ModelSettings | null | undefined) => settings?.llm_profile ? null : settings?.provider || null
 // An unknown harness on either side counts as a switch.
 const isHarnessSwitch = (baseline: string | null, target: string | null) => !baseline || !target || target !== baseline
 
@@ -194,12 +195,6 @@ export function useProjectsHomeController() {
     const pendingEffectiveSettings = pendingChatSettings
         ? withInheritedModelSettings(pendingChatSettings, resetDestinationView?.effective ?? undefined)
         : null
-    const acknowledgedChatProvider = activeModelView
-        ? (effectiveModelSettings?.llm_profile || effectiveModelSettings?.provider || '')
-        : storedChatProvider
-    const activeProjectChatProvider = pendingEffectiveSettings
-        ? pendingEffectiveSettings.llm_profile || pendingEffectiveSettings.provider || ''
-        : acknowledgedChatProvider
     const currentModelSettings = useMemo<ModelSettings>(() => pendingChatSettings ?? (
         activeModelView
             ? (effectiveModelSettings ?? INHERITED_MODEL_SETTINGS)
@@ -210,6 +205,8 @@ export function useProjectsHomeController() {
                 reasoning_effort: storedChatReasoningEffort || null,
             }
     ), [pendingChatSettings, activeModelView, effectiveModelSettings, activeConversationRecord, uiDefaults.llm_profile, storedChatProvider, storedChatModel, storedChatReasoningEffort])
+    // Native provider checks (Codex discovery, harness capabilities) apply only when no LLM profile is in use.
+    const activeNativeProvider = nativeProviderOf(pendingEffectiveSettings ?? currentModelSettings)
     // A saved chat's revision is unknown until its snapshot loads, so its settings can't be edited yet.
     const isConversationHydrating = Boolean(activeProjectPath && activeConversationId && !activeConversationRecord
         && conversationCache.summariesByProjectPath[activeProjectPath]?.some((entry) => entry.conversation_id === activeConversationId))
@@ -218,14 +215,14 @@ export function useProjectsHomeController() {
     // Codex's models are known once its check is in.
     const activeProjectChatModelsResponse = discovery?.payload?.providers.codex.status === 'checking' ? undefined : discovery?.payload
     const activeProjectChatModels = activeProjectChatModelsResponse?.models || []
-    const activeProviderStatus = activeProjectChatProvider ? discovery?.payload?.providers?.[activeProjectChatProvider] : undefined
+    const activeProviderStatus = activeNativeProvider ? discovery?.payload?.providers?.[activeNativeProvider] : undefined
     const planModeCapability = activeProviderStatus?.capabilities?.plan_mode
     const planModeUnsupportedReason = planModeCapability?.state === 'unsupported'
         ? (planModeCapability.reason || 'Plan mode is unavailable for this harness.')
-        : activeProjectChatProvider?.startsWith('acp:') && planModeCapability?.state !== 'supported'
+        : activeNativeProvider?.startsWith('acp:') && planModeCapability?.state !== 'supported'
             ? 'Plan mode is unavailable for this ACP harness.'
             : null
-    const isCodexProvider = activeProjectChatProvider === 'codex'
+    const isCodexProvider = activeNativeProvider === 'codex'
     const codexModels = activeProjectChatModels.filter((model) => model.provider === 'codex')
     const activeProjectChatModel = pendingEffectiveSettings
         ? pendingEffectiveSettings.model || ''
