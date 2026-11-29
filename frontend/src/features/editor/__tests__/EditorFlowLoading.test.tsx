@@ -9,6 +9,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { EditorPreviewResponse } from '@/features/editor/services/editorPreview'
+import { loadSavedFlowLayout } from '@/lib/flowLayoutPersistence'
 import { closeFlowOpening, primeFlowSaveBaseline, refusedFlowSaves, resetFlowSaveBaselines, retryLastSaveContent, saveFlowContent } from '@/lib/flowPersistence'
 import { HistoryRoutingController, RefusedFlowSaveNotices } from '@/app/AppSessionControllers'
 import { useSettingsNavigationProtection } from '@/features/settings/hooks/useSettingsNavigationProtection'
@@ -26,6 +27,11 @@ vi.mock('@/features/editor/services/editorPreview', () => ({
   loadEditorFlowPayload: vi.fn(),
   loadEditorPreview: vi.fn(),
 }))
+
+vi.mock('@/lib/flowLayoutPersistence', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/flowLayoutPersistence')>()
+  return { ...actual, loadSavedFlowLayout: vi.fn(actual.loadSavedFlowLayout) }
+})
 
 vi.mock('@/features/editor/components/ValidationPanel', () => ({
   ValidationPanel: () => null,
@@ -120,8 +126,6 @@ const resetEditorState = (activeFlow: string | null) => {
     activeFlow,
     flowLoadFailure: null,
     executionFlow: null,
-    suppressPreview: true,
-    graphAttrs: {},
     editorExpandChildFlowsByFlow: {},
     diagnostics: [],
     nodeDiagnostics: {},
@@ -157,6 +161,7 @@ describe('Editor flow loading behavior', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.mocked(loadSavedFlowLayout).mockReset()
   })
 
   it('opens the preferred files mode after hydration without persisting flow resets', async () => {
@@ -341,6 +346,47 @@ describe('Editor flow loading behavior', () => {
     await screen.findByText('Read-only preview. Switch to Parent to edit.')
     expect(screen.queryByRole('button', { name: 'Add step' })).not.toBeInTheDocument()
   })
+  it('shows the expansion selected last when it changes back and forth while a flow loads', async () => {
+    useStore.setState({ editorExpandChildFlowsByFlow: { 'flow-a.dot': true } })
+    vi.mocked(loadEditorPreview).mockClear()
+    const firstPreview = createDeferred<EditorPreviewResponse>()
+    vi.mocked(loadEditorPreview)
+      .mockReturnValueOnce(firstPreview.promise)
+      .mockImplementation(async (_flow, _init, options) => buildManagerPreview({ expanded: options?.expandChildren === true }))
+    const savedLayout = createDeferred<null>()
+    vi.mocked(loadSavedFlowLayout).mockReturnValueOnce(savedLayout.promise)
+
+    renderEditor()
+    await waitFor(() => expect(loadEditorPreview).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(loadEditorPreview).mock.calls[0][2]?.expandChildren).toBe(true)
+    // Parent while the preview is pending; Expanded again while the canvas is laid out.
+    act(() => useStore.getState().setEditorExpandChildFlows('flow-a.dot', false))
+    await act(async () => {
+      firstPreview.resolve(buildManagerPreview({ expanded: true }))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    act(() => useStore.getState().setEditorExpandChildFlows('flow-a.dot', true))
+    await act(async () => savedLayout.resolve(null))
+
+    expect(await screen.findAllByText('Child Start')).not.toHaveLength(0)
+  })
+
+  it('re-previews a flow loaded expanded when Parent is chosen while it loads', async () => {
+    useStore.setState({ editorExpandChildFlowsByFlow: { 'flow-a.dot': true } })
+    vi.mocked(loadEditorPreview).mockClear()
+    const firstPreview = createDeferred<EditorPreviewResponse>()
+    vi.mocked(loadEditorPreview)
+      .mockReturnValueOnce(firstPreview.promise)
+      .mockImplementation(async (_flow, _init, options) => buildManagerPreview({ expanded: options?.expandChildren === true }))
+
+    renderEditor()
+    await waitFor(() => expect(loadEditorPreview).toHaveBeenCalledTimes(1))
+    act(() => useStore.getState().setEditorExpandChildFlows('flow-a.dot', false))
+    await act(async () => firstPreview.resolve(buildManagerPreview({ expanded: true })))
+
+    await waitFor(() => expect(vi.mocked(loadEditorPreview).mock.calls.at(-1)?.[2]?.expandChildren).toBe(false))
+    await waitFor(() => expect(screen.queryByText('Child Start')).not.toBeInTheDocument())
+  })
 })
 
 describe('Editor structured metadata', () => {
@@ -369,7 +415,6 @@ describe('Editor structured metadata', () => {
       editorMode: 'structured',
       clientPreferencesLoaded: true,
       activeProjectPath: '/tmp/project',
-      suppressPreview: false,
     })
     // The bundled fallback: the project holds no copy of this flow.
     vi.mocked(loadEditorFlowPayload).mockReset()

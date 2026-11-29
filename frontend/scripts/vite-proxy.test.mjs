@@ -1,4 +1,4 @@
-// Run with `node --test frontend/scripts/vite-proxy.test.mjs`: the dev proxy's Spark forwarding rules.
+// Run by `npm run test:unit` (or `node --test frontend/scripts/vite-proxy.test.mjs`): the dev proxy's Spark forwarding rules.
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -146,6 +146,7 @@ test('a public webhook POST is forwarded intact for Spark to check its own crede
 
 test('Spark is proxied over HTTP only', () => {
   const { proxy } = vite.config.server
-  assert.deepEqual(Object.keys(proxy), ['/attractor', '/workspace'])
-  for (const entry of Object.values(proxy)) assert.ok(!entry.ws && /^https?:/.test(entry.target))
+  assert.deepEqual(Object.keys(proxy), ['/attractor', '/workspace', '/environment'])
+  // A string entry is a plain HTTP forward.
+  for (const entry of Object.values(proxy)) assert.ok(typeof entry === 'string' ? /^https?:/.test(entry) : !entry.ws && /^https?:/.test(entry.target))
 })

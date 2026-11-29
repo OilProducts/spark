@@ -1,4 +1,4 @@
-import { selectSelectedRunId, selectSelectedRunSession } from '@/state/runsSessionSelectors'
+import { selectSelectedRunId } from '@/state/runsSessionSelectors'
 import { useStore } from '@/store'
 import { applyConversationPageToCache, type ProjectConversationCacheState } from '@/features/projects/model/projectsHomeState'
 import { parseConversationPageResponse } from '@/lib/workspaceClient'
@@ -10,23 +10,18 @@ const DEFAULT_WORKING_DIRECTORY = './test-app'
 const resetStore = () => {
   {
 useStore.setState({...useStore.getState(),
-viewMode: 'projects',
+viewMode: 'home',
 activeProjectPath: null,
 activeFlow: null,
 workingDir: DEFAULT_WORKING_DIRECTORY,
 projectRegistry: {},
 projectSessionsByPath: {},
 projectRegistrationError: null,
-recentProjectPaths: [],
 flowMetadata: {},
 flowMetadataErrors: {},
 flowMetadataUserEditVersion: 0,
-graphAttrs: {},
-graphAttrErrors: {},
-graphAttrsUserEditVersion: 0,
 editorGraphSettingsPanelOpenByFlow: {},
 editorShowAdvancedFlowMetadataByFlow: {},
-editorShowAdvancedGraphAttrsByFlow: {},
 editorLaunchInputDraftsByFlow: {},
 editorLaunchInputDraftErrorByFlow: {},
 editorNodeInspectorSessionsByNodeId: {},
@@ -279,6 +274,24 @@ describe('project scope store behavior', () => {
     expect(next.runDetailSessionsByRunId['run-b']?.record?.run_id).toBe('run-b')
   })
 
+  it('rolls a failed registration back onto the remaining project used most recently', () => {
+    const project = (directoryPath: string, lastAccessedAt: string | null) => ({ directoryPath, isFavorite: false, lastAccessedAt })
+    useStore.setState({
+      projectRegistry: {
+        '/tmp/never-opened': project('/tmp/never-opened', null),
+        '/tmp/older': project('/tmp/older', '2026-01-01T00:00:00.000Z'),
+        '/tmp/newer': project('/tmp/newer', '2026-02-01T00:00:00.000Z'),
+      },
+    })
+    // As useAddProject does: register optimistically, which activates the project, then remove it when the server refuses.
+    expect(useStore.getState().registerProject('/tmp/refused').ok).toBe(true)
+    expect(useStore.getState().activeProjectPath).toBe('/tmp/refused')
+    useStore.getState().removeProject('/tmp/refused')
+
+    expect(useStore.getState().projectRegistry['/tmp/refused']).toBeUndefined()
+    expect(useStore.getState().activeProjectPath).toBe('/tmp/newer')
+  })
+
   it('keeps the runs and run selection of a project registered inside a removed one', () => {
     const store = useStore.getState()
     store.registerProject('/tmp/work')
@@ -404,28 +417,6 @@ describe('project scope store behavior', () => {
     expect(next.selectedMission).toBeNull()
     expect(next.runsListSession.runs).toEqual([])
     expect(next.runsListSession.projectFilter).toBeNull()
-  })
-
-  it('renames normalized home conversation cache entries with project path updates', () => {
-    const store = useStore.getState()
-    store.registerProject('/tmp/project-a')
-    store.commitHomeConversationCache((cache) => applyConversationWindow(cache, 'conversation-a', '/tmp/project-a'))
-    store.updateHomeConversationSession('conversation-a', {
-      isPinnedToBottom: false,
-      scrollTop: 120,
-    })
-
-    const result = useStore.getState().updateProjectPath('/tmp/project-a', '/tmp/project-renamed')
-
-    expect(result.ok).toBe(true)
-    const next = useStore.getState()
-    expect(next.homeConversationCache.conversationsById['conversation-a']?.project_path).toBe('/tmp/project-renamed')
-    expect(next.homeConversationCache.summariesByProjectPath['/tmp/project-a']).toBeUndefined()
-    expect(next.homeConversationCache.summariesByProjectPath['/tmp/project-renamed']?.[0]).toMatchObject({
-      conversation_id: 'conversation-a',
-      project_path: '/tmp/project-renamed',
-    })
-    expect(next.homeConversationSessionsById['conversation-a']?.scrollTop).toBe(120)
   })
 
   it('removes normalized home conversation cache and scroll sessions with project deletion', () => {

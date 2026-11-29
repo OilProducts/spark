@@ -60,11 +60,7 @@ export function useRunDetails({
         selectedRunId,
         manageSync,
     })
-    const {
-        checkpointCompletedNodes,
-        checkpointCurrentNode,
-        checkpointRetryCounters,
-    } = useMemo(() => buildCheckpointSummary(checkpointData), [checkpointData])
+    const { checkpointCurrentNode } = useMemo(() => buildCheckpointSummary(checkpointData), [checkpointData])
     const contextRows = useMemo(() => buildContextRows(contextData), [contextData])
     const filteredContextRows = useMemo(() => {
         return filterContextRows(contextRows, contextSearchQuery)
@@ -99,9 +95,7 @@ export function useRunDetails({
     }, [contextExportPayload, filteredContextRows, setContextCopyStatus])
     const {
         artifactEntries,
-        missingCoreArtifacts,
         selectedArtifactEntry,
-        showPartialRunArtifactNote,
     } = useMemo(
         () => buildArtifactDerivedState(artifactData, selectedArtifactPath),
         [artifactData, selectedArtifactPath],
@@ -123,12 +117,10 @@ export function useRunDetails({
         artifactViewerError,
         artifactViewerPayload,
         artifactViewerStatus,
-        checkpointCompletedNodes,
         checkpointCurrentNode,
         checkpointData,
         checkpointError,
         checkpointStatus,
-        checkpointRetryCounters,
         contextCopyStatus,
         contextData,
         contextError,
@@ -146,7 +138,6 @@ export function useRunDetails({
         isCheckpointLoading,
         isContextLoading,
         isResultLoading,
-        missingCoreArtifacts,
         pendingQuestionSnapshots,
         questionsStatus,
         resultData,
@@ -155,7 +146,6 @@ export function useRunDetails({
         selectedArtifactEntry,
         setContextCopyStatus,
         setContextSearchQuery,
-        showPartialRunArtifactNote,
         viewArtifact,
         copyContextToClipboard,
     }

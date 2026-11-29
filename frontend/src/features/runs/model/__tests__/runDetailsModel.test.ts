@@ -44,7 +44,7 @@ describe('runDetailsModel', () => {
     expect(filterContextRows(rows, 'retries')).toEqual([rows[0]])
   })
 
-  it('derives missing core artifacts and selected artifact state', () => {
+  it('derives the selected artifact entry', () => {
     const derived = buildArtifactDerivedState({
       pipeline_id: 'run-1',
       artifacts: [
@@ -53,9 +53,7 @@ describe('runDetailsModel', () => {
       ],
     }, 'logs/output.txt')
 
-    expect(derived.missingCoreArtifacts).toEqual(['checkpoint.json'])
     expect(derived.selectedArtifactEntry?.path).toBe('logs/output.txt')
-    expect(derived.showPartialRunArtifactNote).toBe(true)
   })
 
   it('summarizes checkpoint state for the detail cards', () => {
@@ -68,11 +66,7 @@ describe('runDetailsModel', () => {
       },
     })
 
-    expect(summary).toEqual({
-      checkpointCompletedNodes: 'plan, review',
-      checkpointCurrentNode: 'apply',
-      checkpointRetryCounters: 'apply: 2',
-    })
+    expect(summary).toEqual({ checkpointCurrentNode: 'apply' })
   })
 
   it('does not use a terminal checkpoint last completed node as the resume node', () => {
@@ -85,10 +79,7 @@ describe('runDetailsModel', () => {
       },
     })
 
-    expect(summary).toMatchObject({
-      checkpointCompletedNodes: 'plan, review, done',
-      checkpointCurrentNode: '—',
-    })
+    expect(summary).toEqual({ checkpointCurrentNode: '—' })
   })
 })
 

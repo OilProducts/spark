@@ -45,7 +45,6 @@ workingDir: '',
 model: '',
 projectRegistry: {},
 projectSessionsByPath: {},
-recentProjectPaths: [],
 runsListSession: {
       selectedRunId: null,
       projectFilter: null,

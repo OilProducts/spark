@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { RunRecord } from '@/features/runs/model/shared'
-import type { Mission } from '../MissionsPanel'
+import type { Mission } from '../model/missionApi'
 import { joinRuns, missionTime, missionTone, parseTurn, runStatusLabel, shortLine, totalTokens } from '../model/missionModel'
 
 const now = Date.parse('2026-09-28T12:30:00Z')
