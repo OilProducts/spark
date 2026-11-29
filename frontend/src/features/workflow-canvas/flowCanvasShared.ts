@@ -1,7 +1,8 @@
 import type { Edge, Node } from '@xyflow/react'
 import type { ELK } from 'elkjs/lib/elk-api'
+import { asUnknownRecord } from '@/lib/utils'
 
-import type { FlowDefinitionMetadata, GraphAttrs, UiDefaults } from '@/store'
+import type { FlowDefinitionMetadata, UiDefaults } from '@/store'
 import {
     buildCanonicalFlowModelFromPreviewGraph,
     type CanonicalFlowEdge,
@@ -87,7 +88,6 @@ export type HydratedFlowGraph = {
     nodes: Node[]
     edges: Edge[]
     flowMetadata: FlowDefinitionMetadata
-    graphAttrs: GraphAttrs
     flowInputs: unknown[]
     flow: ReturnType<typeof buildCanonicalFlowModelFromPreviewGraph>['flow']
 }
@@ -108,13 +108,6 @@ type ParsedChildPreview = {
     flowPath: string
     flowLabel: string
     graph: CanonicalPreviewGraphPayload
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-    if (!value || typeof value !== 'object') {
-        return null
-    }
-    return value as Record<string, unknown>
 }
 
 const NODE_KIND_TO_SHAPE: Record<string, string> = {
@@ -140,7 +133,7 @@ function buildHydratedNode(
     derivedPreviewMeta?: DerivedPreviewMeta,
 ): Node {
     const shape = shapeFromNodeAttrs(node.attrs)
-    const config = asRecord(node.attrs.config)
+    const config = asUnknownRecord(node.attrs.config)
     const nodeData: Record<string, unknown> = {
         ...node.attrs,
         label: typeof node.attrs.label === 'string' ? node.attrs.label : node.id,
@@ -253,15 +246,15 @@ function buildHydratedEdge(
 }
 
 function parseChildPreviewMap(value: unknown): Record<string, ParsedChildPreview> {
-    const record = asRecord(value)
+    const record = asUnknownRecord(value)
     if (!record) {
         return {}
     }
 
     return Object.fromEntries(
         Object.entries(record).flatMap(([managerNodeId, entryValue]) => {
-            const entryRecord = asRecord(entryValue)
-            const graphRecord = asRecord(entryRecord?.graph)
+            const entryRecord = asUnknownRecord(entryValue)
+            const graphRecord = asUnknownRecord(entryRecord?.graph)
             if (!graphRecord) {
                 return []
             }
@@ -273,12 +266,12 @@ function parseChildPreviewMap(value: unknown): Record<string, ParsedChildPreview
 
             const childGraph: CanonicalPreviewGraphPayload = {
                 nodes: nodes
-                    .map((node) => asRecord(node))
+                    .map((node) => asUnknownRecord(node))
                     .filter((node): node is Record<string, unknown> => node !== null),
                 edges: edges
-                    .map((edge) => asRecord(edge))
+                    .map((edge) => asUnknownRecord(edge))
                     .filter((edge): edge is Record<string, unknown> => edge !== null),
-                metadata: asRecord(graphRecord.metadata),
+                metadata: asUnknownRecord(graphRecord.metadata),
             }
 
             return [[managerNodeId, {
@@ -566,7 +559,6 @@ export function buildHydratedFlowGraph(
         nodes: [...parentNodes, ...childPreviewElements.nodes],
         edges: [...parentEdges, ...childPreviewElements.edges],
         flowMetadata: nextFlowMetadata,
-        graphAttrs: nextFlowMetadata,
         flowInputs: Array.isArray(preview.flow?.inputs) ? preview.flow.inputs : [],
         flow: canonicalModel.flow,
     }

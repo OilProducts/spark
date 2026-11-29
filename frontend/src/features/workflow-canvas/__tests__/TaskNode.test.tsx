@@ -53,7 +53,6 @@ const resetTaskNodeState = () => {
     {
 useStore.setState({activeFlow: 'shape-test.dot',
 flowMetadata: {},
-graphAttrs: {},
 nodeDiagnostics: {},
 editorExpandChildFlowsByFlow: {}});
 useStore.getState().setRunsSelectedRunId(null);

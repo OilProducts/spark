@@ -4,6 +4,7 @@ import { type PipelineStatusResponse } from '@/lib/attractorClient'
 import { useStore, type NodeStatus, type RuntimeStatus } from '@/store'
 import { toRunRecord } from '@/state/runRecordReconciliation'
 import { selectSelectedRunId } from '@/state/runsSessionSelectors'
+import { runHasEnded } from './model/shared'
 import { toTimelineEvent } from './model/timelineModel'
 import {
     ApiHttpError,
@@ -214,10 +215,8 @@ export function RunStream() {
             }
         }
 
-        const TERMINAL_RUN_STATUSES = new Set(['completed', 'failed', 'canceled', 'aborted'])
-
         const reconcileTerminalStatus = (status: string) => {
-            if (!TERMINAL_RUN_STATUSES.has(status)) {
+            if (!runHasEnded(status)) {
                 terminalRefreshRequested = false
             } else if (!terminalRefreshRequested) {
                 terminalRefreshRequested = true

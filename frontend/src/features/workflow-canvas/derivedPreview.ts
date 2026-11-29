@@ -1,4 +1,5 @@
 import type { Edge, Node } from '@xyflow/react'
+import { asUnknownRecord } from '@/lib/utils'
 
 export const DERIVED_PREVIEW_DATA_KEY = '__derived_preview__'
 
@@ -12,13 +13,6 @@ export type DerivedPreviewMeta = {
     readOnly: boolean
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-    if (!value || typeof value !== 'object') {
-        return null
-    }
-    return value as Record<string, unknown>
-}
-
 export function attachDerivedPreviewMeta(
     data: Record<string, unknown> | undefined,
     meta: DerivedPreviewMeta,
@@ -30,11 +24,11 @@ export function attachDerivedPreviewMeta(
 }
 
 export function getDerivedPreviewMeta(value: unknown): DerivedPreviewMeta | null {
-    const record = asRecord(value)
+    const record = asUnknownRecord(value)
     if (!record) {
         return null
     }
-    const metaRecord = asRecord(record[DERIVED_PREVIEW_DATA_KEY])
+    const metaRecord = asUnknownRecord(record[DERIVED_PREVIEW_DATA_KEY])
     if (!metaRecord) {
         return null
     }

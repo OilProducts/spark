@@ -4,7 +4,6 @@ import {
     DEFAULT_WORKING_DIRECTORY,
     pushRecentProjectPath,
     resolveProjectSessionState,
-    resolveViewModeForProjectScope,
 } from './store-helpers'
 import type {
     AppState,
@@ -19,7 +18,6 @@ type ProjectScopeTransitionState = Pick<
     | 'projectSessionsByPath'
     | 'recentProjectPaths'
     | 'activeProjectPath'
-    | 'viewMode'
     | 'workingDir'
     | 'activeFlow'
     | 'selectedNodeId'
@@ -27,9 +25,6 @@ type ProjectScopeTransitionState = Pick<
     | 'flowMetadata'
     | 'flowMetadataErrors'
     | 'flowMetadataUserEditVersion'
-    | 'graphAttrs'
-    | 'graphAttrErrors'
-    | 'graphAttrsUserEditVersion'
     | 'diagnostics'
     | 'nodeDiagnostics'
     | 'edgeDiagnostics'
@@ -123,9 +118,6 @@ const preserveEditorSession = (state: AppState, nextActiveProjectPath: string | 
     flowMetadata: state.flowMetadata,
     flowMetadataErrors: state.flowMetadataErrors,
     flowMetadataUserEditVersion: state.flowMetadataUserEditVersion,
-    graphAttrs: state.graphAttrs,
-    graphAttrErrors: state.graphAttrErrors,
-    graphAttrsUserEditVersion: state.graphAttrsUserEditVersion,
     diagnostics: state.diagnostics,
     nodeDiagnostics: state.nodeDiagnostics,
     edgeDiagnostics: state.edgeDiagnostics,
@@ -200,14 +192,12 @@ export const buildHydrateProjectRegistryTransition = (
     const nextActiveProjectScope = nextActiveProjectPath
         ? resolveProjectSessionState(nextProjectSessionStates[nextActiveProjectPath], nextActiveProjectPath)
         : null
-    const nextViewMode = resolveViewModeForProjectScope(state.viewMode)
     return {
         ...preserveEditorSession(state, nextActiveProjectPath),
         projectRegistry: nextProjectRegistry,
         projectSessionsByPath: nextProjectSessionStates,
         activeProjectPath: nextActiveProjectPath,
         projectPagePath: state.projectPagePath && nextProjectRegistry[state.projectPagePath] ? state.projectPagePath : null,
-        viewMode: nextViewMode,
         workingDir: nextActiveProjectPath
             ? nextActiveProjectScope?.workingDir || DEFAULT_WORKING_DIRECTORY
             : DEFAULT_WORKING_DIRECTORY,
@@ -280,7 +270,6 @@ export const buildRemoveProjectTransition = (
             nextResolvedActiveProjectPath,
         )
         : null
-    const nextViewMode = resolveViewModeForProjectScope(state.viewMode)
     const nextRunsSessions = pruneRunsSessionsForProject(state, normalizedPath)
     return {
         ...preserveEditorSession(state, nextResolvedActiveProjectPath),
@@ -292,7 +281,6 @@ export const buildRemoveProjectTransition = (
         selectedMission: normalizeProjectPath(state.selectedMission?.projectPath ?? '') === normalizedPath ? null : state.selectedMission,
         selectedRole: state.selectedRole?.projectPath === normalizedPath ? null : state.selectedRole,
         missionBoard: state.missionBoard.filter((mission) => normalizeProjectPath(mission.project_path) !== normalizedPath),
-        viewMode: nextViewMode,
         ...nextRunsSessions,
         workingDir: nextResolvedActiveProjectPath
             ? nextActiveProjectScope?.workingDir || DEFAULT_WORKING_DIRECTORY
@@ -337,14 +325,12 @@ export const buildSetActiveProjectTransition = (
         }
     }
 
-    const nextViewMode = resolveViewModeForProjectScope(state.viewMode)
     return {
         ...preserveEditorSession(state, nextProjectPath),
         projectRegistry: nextProjectRegistry,
         projectSessionsByPath: nextProjectSessionStates,
         recentProjectPaths: pushRecentProjectPath(state.recentProjectPaths, nextProjectPath),
         activeProjectPath: nextProjectPath,
-        viewMode: nextViewMode,
         workingDir: nextProjectPath && nextProjectScope ? nextProjectScope.workingDir : DEFAULT_WORKING_DIRECTORY,
         runsListSession: state.runsListSession,
         runDetailSessionsByRunId: state.runDetailSessionsByRunId,

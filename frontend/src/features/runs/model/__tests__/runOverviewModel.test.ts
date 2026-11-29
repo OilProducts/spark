@@ -12,7 +12,7 @@ import {
   runMatchesSearch,
   runStatusKind,
 } from '../runOverviewModel'
-import { canContinueRun, canRetryRun, formatDuration, formatRunStatusLabel } from '../shared'
+import { canContinueRun, canRetryRun, formatDuration, formatRunStatusLabel, runHasEnded } from '../shared'
 import type { RunVisit, VisitOutcome } from '../visitModel'
 
 const visit = (nodeId: string, number: number, outcome: VisitOutcome, updates: Record<string, unknown> | null = null): RunVisit => ({
@@ -214,6 +214,13 @@ describe('an unreadable run', () => {
     expect(canContinueRun('unreadable')).toBe(false)
     expect(canRetryRun('unreadable')).toBe(false)
     expect(formatRunStatusLabel({ status: 'unreadable', outcome: null, outcome_reason_code: null })).toBe('Unreadable')
+  })
+})
+
+describe('runHasEnded', () => {
+  it('is the one terminal-status list every surface reads', () => {
+    for (const status of ['completed', 'failed', 'canceled', 'cancelled', 'aborted', 'validation_error']) expect(runHasEnded(status)).toBe(true)
+    for (const status of ['queued', 'running', 'waiting', 'cancel_requested', 'abort_requested', 'unreadable']) expect(runHasEnded(status)).toBe(false)
   })
 })
 

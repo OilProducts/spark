@@ -86,7 +86,6 @@ describe('Editor step deletion', () => {
       activeProjectPath: '/project-a',
       activeFlow: 'flow-a',
       executionFlow: null,
-      suppressPreview: true,
       selectedNodeId: null,
       selectedEdgeId: null,
     }))
@@ -118,6 +117,19 @@ describe('Editor step deletion', () => {
     fireEvent.click(canvasNode(id) as HTMLElement)
     await user.keyboard('{Backspace}')
   }
+
+  it('previews a loaded flow once, and again only when child flows are expanded', async () => {
+    render(<ReactFlowProvider><Editor /></ReactFlowProvider>)
+    await waitFor(() => expect(canvasNode('held')).not.toBeNull())
+    const expandedPreviews = () => vi.mocked(loadEditorPreview).mock.calls.filter(([, , options]) => options?.expandChildren)
+    // A load's preview already matches the canvas, so nothing re-previews it to replace the canvas.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(vi.mocked(loadEditorPreview)).toHaveBeenCalledTimes(1)
+    expect(expandedPreviews()).toEqual([])
+
+    act(() => useStore.getState().setEditorExpandChildFlows('flow-a', true))
+    await waitFor(() => expect(expandedPreviews()).toHaveLength(1))
+  })
 
   it('saves a deleted step without its routes, and Cmd+Z puts both back', async () => {
     const user = userEvent.setup()

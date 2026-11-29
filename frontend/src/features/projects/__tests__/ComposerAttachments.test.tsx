@@ -145,7 +145,7 @@ describe('composer attachments', () => {
     window.dispatchEvent(new Event('resize'))
     useStore.setState({
       ...useStore.getState(),
-      viewMode: 'projects',
+      viewMode: 'home',
       activeProjectPath: null,
       projectRegistry: {},
       projectSessionsByPath: {},

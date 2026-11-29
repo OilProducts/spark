@@ -14,7 +14,6 @@ import {
     loadSessionViewMode,
     pushRecentProjectPath,
     resolveProjectSessionState,
-    resolveViewModeForProjectScope,
 } from './store-helpers'
 import type {
     AppState,
@@ -67,11 +66,10 @@ export const createWorkspaceSlice: StateCreator<AppState, [], [], WorkspaceSlice
     return ({
     ...initialWorkspaceState(loadRouteState()),
     setViewMode: (mode) => {
-        const nextViewMode = resolveViewModeForProjectScope(mode)
         // Leaving an open chat remembers its project, so a flow run can default to it.
-        set((state) => state.viewMode === 'home' && !state.projectPagePath && nextViewMode !== 'home'
-            ? { viewMode: nextViewMode, chatOriginProjectPath: state.activeProjectPath }
-            : { viewMode: nextViewMode })
+        set((state) => state.viewMode === 'home' && !state.projectPagePath && mode !== 'home'
+            ? { viewMode: mode, chatOriginProjectPath: state.activeProjectPath }
+            : { viewMode: mode })
     },
     openProjectPage: (projectPath, section) => set({
         projectPagePath: projectPath,
@@ -171,151 +169,6 @@ export const createWorkspaceSlice: StateCreator<AppState, [], [], WorkspaceSlice
                 normalizedPath,
             }
             return nextState
-        })
-        return result
-    },
-    updateProjectPath: (currentDirectoryPath, nextDirectoryPath) => {
-        let result: ProjectRegistrationResult = {
-            ok: false,
-            error: 'Project directory path is required.',
-        }
-        set((state) => {
-            const normalizedCurrentPath = normalizeProjectPath(currentDirectoryPath)
-            const normalizedNextPath = normalizeProjectPath(nextDirectoryPath)
-
-            if (!normalizedCurrentPath || !state.projectRegistry[normalizedCurrentPath]) {
-                result = {
-                    ok: false,
-                    error: 'Project must already be registered before updating path.',
-                }
-                return { projectRegistrationError: result.error }
-            }
-            if (!normalizedNextPath) {
-                result = {
-                    ok: false,
-                    error: 'Project directory path is required.',
-                }
-                return { projectRegistrationError: result.error }
-            }
-            if (!isAbsoluteProjectPath(normalizedNextPath)) {
-                result = {
-                    ok: false,
-                    normalizedPath: normalizedNextPath,
-                    error: 'Project directory path must be absolute.',
-                }
-                return { projectRegistrationError: result.error }
-            }
-            const duplicate = normalizedNextPath !== normalizedCurrentPath && Boolean(state.projectRegistry[normalizedNextPath])
-            if (duplicate) {
-                result = {
-                    ok: false,
-                    normalizedPath: normalizedNextPath,
-                    error: `Project already registered: ${normalizedNextPath}`,
-                }
-                return { projectRegistrationError: result.error }
-            }
-            if (normalizedNextPath === normalizedCurrentPath) {
-                result = {
-                    ok: true,
-                    normalizedPath: normalizedCurrentPath,
-                }
-                return { projectRegistrationError: null }
-            }
-
-            const nextProjectSessionStates = { ...state.projectSessionsByPath }
-            const currentWorkspace = resolveProjectSessionState(
-                nextProjectSessionStates[normalizedCurrentPath],
-                normalizedCurrentPath,
-            )
-            delete nextProjectSessionStates[normalizedCurrentPath]
-            nextProjectSessionStates[normalizedNextPath] = {
-                ...currentWorkspace,
-                workingDir: currentWorkspace.workingDir === normalizedCurrentPath
-                    ? normalizedNextPath
-                    : currentWorkspace.workingDir,
-            }
-
-            const nextProjectRegistry = { ...state.projectRegistry }
-            delete nextProjectRegistry[normalizedCurrentPath]
-            nextProjectRegistry[normalizedNextPath] = {
-                ...state.projectRegistry[normalizedCurrentPath],
-                directoryPath: normalizedNextPath,
-            }
-            const nextHomeProjectSessionsByPath = { ...state.homeProjectSessionsByPath }
-            if (nextHomeProjectSessionsByPath[normalizedCurrentPath]) {
-                nextHomeProjectSessionsByPath[normalizedNextPath] = nextHomeProjectSessionsByPath[normalizedCurrentPath]
-                delete nextHomeProjectSessionsByPath[normalizedCurrentPath]
-            }
-            const nextHomeThreadSummariesStatusByProjectPath = { ...state.homeThreadSummariesStatusByProjectPath }
-            if (normalizedCurrentPath in nextHomeThreadSummariesStatusByProjectPath) {
-                nextHomeThreadSummariesStatusByProjectPath[normalizedNextPath] =
-                    nextHomeThreadSummariesStatusByProjectPath[normalizedCurrentPath]
-                delete nextHomeThreadSummariesStatusByProjectPath[normalizedCurrentPath]
-            }
-            const nextHomeThreadSummariesErrorByProjectPath = { ...state.homeThreadSummariesErrorByProjectPath }
-            if (normalizedCurrentPath in nextHomeThreadSummariesErrorByProjectPath) {
-                nextHomeThreadSummariesErrorByProjectPath[normalizedNextPath] =
-                    nextHomeThreadSummariesErrorByProjectPath[normalizedCurrentPath]
-                delete nextHomeThreadSummariesErrorByProjectPath[normalizedCurrentPath]
-            }
-            const nextHomeProjectGitMetadataByPath = { ...state.homeProjectGitMetadataByPath }
-            if (normalizedCurrentPath in nextHomeProjectGitMetadataByPath) {
-                nextHomeProjectGitMetadataByPath[normalizedNextPath] =
-                    nextHomeProjectGitMetadataByPath[normalizedCurrentPath]
-                delete nextHomeProjectGitMetadataByPath[normalizedCurrentPath]
-            }
-            const nextHomeConversationCache = {
-                ...state.homeConversationCache,
-                conversationsById: Object.fromEntries(
-                    Object.entries(state.homeConversationCache.conversationsById).map(([conversationId, conversation]) => ([
-                        conversationId,
-                        conversation.project_path === normalizedCurrentPath
-                            ? {
-                                ...conversation,
-                                project_path: normalizedNextPath,
-                            }
-                            : conversation,
-                    ])),
-                ),
-                summariesByProjectPath: {
-                    ...state.homeConversationCache.summariesByProjectPath,
-                },
-            }
-            if (normalizedCurrentPath in nextHomeConversationCache.summariesByProjectPath) {
-                nextHomeConversationCache.summariesByProjectPath[normalizedNextPath] =
-                    nextHomeConversationCache.summariesByProjectPath[normalizedCurrentPath].map((summary) => ({
-                        ...summary,
-                        project_path: normalizedNextPath,
-                    }))
-                delete nextHomeConversationCache.summariesByProjectPath[normalizedCurrentPath]
-            }
-            const activeProjectWasUpdated = state.activeProjectPath === normalizedCurrentPath
-            const nextActiveProjectPath = activeProjectWasUpdated ? normalizedNextPath : state.activeProjectPath
-            const nextWorkingDir = activeProjectWasUpdated && state.workingDir === normalizedCurrentPath
-                ? normalizedNextPath
-                : state.workingDir
-            const nextRecentProjectPaths = state.recentProjectPaths.map((path) =>
-                path === normalizedCurrentPath ? normalizedNextPath : path,
-            )
-
-            result = {
-                ok: true,
-                normalizedPath: normalizedNextPath,
-            }
-            return {
-                projectRegistry: nextProjectRegistry,
-                projectSessionsByPath: nextProjectSessionStates,
-                activeProjectPath: nextActiveProjectPath,
-                projectPagePath: state.projectPagePath === normalizedCurrentPath ? normalizedNextPath : state.projectPagePath,
-                workingDir: nextWorkingDir,
-                recentProjectPaths: nextRecentProjectPaths,
-                homeConversationCache: nextHomeConversationCache,
-                homeThreadSummariesStatusByProjectPath: nextHomeThreadSummariesStatusByProjectPath,
-                homeThreadSummariesErrorByProjectPath: nextHomeThreadSummariesErrorByProjectPath,
-                homeProjectSessionsByPath: nextHomeProjectSessionsByPath,
-                homeProjectGitMetadataByPath: nextHomeProjectGitMetadataByPath,
-                projectRegistrationError: null,
-            }
         })
         return result
     },

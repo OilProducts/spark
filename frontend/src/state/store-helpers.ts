@@ -1,7 +1,7 @@
 import type {
     DiagnosticEntry,
-    GraphAttrErrors,
-    GraphAttrs,
+    FlowDefinitionMetadata,
+    FlowMetadataErrors,
     ProjectSessionState,
     RouteState,
     UiDefaults,
@@ -19,7 +19,7 @@ export const DEFAULT_UI_DEFAULTS: UiDefaults = {
 
 export const ROUTE_STATE_STORAGE_KEY = 'spark.ui_route_state'
 export const VIEW_MODE_SESSION_KEY = 'spark.ui_view_mode'
-const VIEW_MODES: ViewMode[] = ['overview', 'home', 'projects', 'missions', 'editor', 'triggers', 'settings', 'runs', 'roles']
+const VIEW_MODES: ViewMode[] = ['overview', 'home', 'missions', 'editor', 'triggers', 'settings', 'runs', 'roles']
 export const DEFAULT_WORKING_DIRECTORY = './test-app'
 export const RECENT_PROJECT_LIMIT = 5
 
@@ -28,7 +28,7 @@ export const DEFAULT_PROJECT_SESSION_STATE: ProjectSessionState = {
     conversationId: null,
 }
 
-const STRING_GRAPH_ATTR_KEYS: (keyof GraphAttrs)[] = [
+const STRING_GRAPH_ATTR_KEYS: (keyof FlowDefinitionMetadata)[] = [
     'schema_version',
     'id',
     'title',
@@ -47,12 +47,7 @@ const STRING_GRAPH_ATTR_KEYS: (keyof GraphAttrs)[] = [
     'session_config',
 ]
 
-const MAX_RETRIES_KEY: keyof GraphAttrs = 'max_retries'
-
-export const normalizeViewMode = (mode: ViewMode): ViewMode => (mode === 'projects' ? 'home' : mode)
-
-export const resolveViewModeForProjectScope = (mode: ViewMode): ViewMode =>
-    normalizeViewMode(mode)
+const MAX_RETRIES_KEY: keyof FlowDefinitionMetadata = 'max_retries'
 
 export const pushRecentProjectPath = (recentProjectPaths: string[], projectPath: string | null) => {
     if (!projectPath) {
@@ -89,10 +84,10 @@ const isKnownGraphAttrKey = (key: string): boolean => {
     if (key === MAX_RETRIES_KEY) {
         return true
     }
-    return STRING_GRAPH_ATTR_KEYS.includes(key as keyof GraphAttrs)
+    return STRING_GRAPH_ATTR_KEYS.includes(key as keyof FlowDefinitionMetadata)
 }
 
-export const normalizeGraphAttrValue = (key: keyof GraphAttrs, value: string): string => {
+export const normalizeGraphAttrValue = (key: keyof FlowDefinitionMetadata, value: string): string => {
     if (key === MAX_RETRIES_KEY) {
         const trimmed = value.trim()
         if (!trimmed) return ''
@@ -103,7 +98,7 @@ export const normalizeGraphAttrValue = (key: keyof GraphAttrs, value: string): s
     return value
 }
 
-export const validateGraphAttrValue = (key: keyof GraphAttrs, value: string): string | null => {
+export const validateGraphAttrValue = (key: keyof FlowDefinitionMetadata, value: string): string | null => {
     if (key === MAX_RETRIES_KEY) {
         if (!value) return null
         if (!/^\d+$/.test(value)) {
@@ -114,7 +109,7 @@ export const validateGraphAttrValue = (key: keyof GraphAttrs, value: string): st
     return null
 }
 
-export const normalizeGraphAttrs = (attrs: GraphAttrs): GraphAttrs => {
+export const normalizeGraphAttrs = (attrs: FlowDefinitionMetadata): FlowDefinitionMetadata => {
     const normalized: Record<string, unknown> = {}
     const entries = Object.entries(attrs) as [string, unknown][]
     entries.forEach(([key, rawValue]) => {
@@ -126,15 +121,15 @@ export const normalizeGraphAttrs = (attrs: GraphAttrs): GraphAttrs => {
             return
         }
         if (rawValue !== null) {
-            normalized[key] = normalizeGraphAttrValue(key as keyof GraphAttrs, String(rawValue))
+            normalized[key] = normalizeGraphAttrValue(key as keyof FlowDefinitionMetadata, String(rawValue))
         }
     })
-    return normalized as GraphAttrs
+    return normalized as FlowDefinitionMetadata
 }
 
-export const deriveGraphAttrErrors = (attrs: GraphAttrs): GraphAttrErrors => {
-    const errors: GraphAttrErrors = {}
-    const entries = Object.entries(attrs) as [keyof GraphAttrs, GraphAttrs[keyof GraphAttrs]][]
+export const deriveGraphAttrErrors = (attrs: FlowDefinitionMetadata): FlowMetadataErrors => {
+    const errors: FlowMetadataErrors = {}
+    const entries = Object.entries(attrs) as [keyof FlowDefinitionMetadata, FlowDefinitionMetadata[keyof FlowDefinitionMetadata]][]
     entries.forEach(([key, rawValue]) => {
         const value = rawValue === undefined || rawValue === null ? '' : String(rawValue)
         const normalizedValue = normalizeGraphAttrValue(key, value)
@@ -207,7 +202,7 @@ const viewModeSessionKey = (environmentId: string | null) => `${VIEW_MODE_SESSIO
 export const loadSessionViewMode = (environmentId = getActiveEnvironmentId()): ViewMode => {
     try {
         const mode = window.sessionStorage.getItem(viewModeSessionKey(environmentId)) as ViewMode
-        return VIEW_MODES.includes(mode) ? normalizeViewMode(mode) : 'overview'
+        return VIEW_MODES.includes(mode) ? mode : 'overview'
     } catch {
         return 'overview'
     }

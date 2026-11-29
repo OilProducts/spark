@@ -65,7 +65,7 @@ export interface RunDetailSessionState {
     resourceRequestIds: Record<string, number>
     nodeStatuses: Record<string, import('./store-types').NodeStatus>
     humanGate: import('./store-types').HumanGateState | null
-    graphAttrs: import('./store-types').GraphAttrs
+    graphAttrs: import('./store-types').FlowDefinitionMetadata
     diagnostics: import('./store-types').DiagnosticEntry[]
     nodeDiagnostics: Record<string, import('./store-types').DiagnosticEntry[]>
     edgeDiagnostics: Record<string, import('./store-types').DiagnosticEntry[]>
@@ -162,7 +162,6 @@ export interface HomeSessionSlice {
     ) => void
     clearHomeConversationSession: (conversationId: string) => void
     removeHomeProjectSession: (projectPath: string) => void
-    renameHomeProjectSession: (currentProjectPath: string, nextProjectPath: string) => void
 }
 
 export interface RunsSessionSlice {

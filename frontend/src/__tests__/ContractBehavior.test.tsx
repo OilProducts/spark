@@ -14,32 +14,28 @@ import { useRunJournalStore } from '@/features/runs/state/runJournalStore'
 import { SettingsPanel } from '@/features/settings/SettingsPanel'
 import { Sidebar } from '@/features/editor/Sidebar'
 import { ValidationPanel } from '@/features/editor/components/ValidationPanel'
+import { ApiHttpError, ApiSchemaError } from '@/lib/api/shared'
 import {
-  ApiHttpError,
-  ApiSchemaError,
-  fetchConversationPageValidated,
   fetchFlowListValidated,
   fetchFlowPayloadValidated,
-  fetchPipelineGraphValidated,
   fetchPipelineStatusValidated,
   fetchPreviewValidated,
-  fetchProjectBrowseValidated,
-  fetchWorkspaceFlowListValidated,
-  fetchWorkspaceFlowValidated,
-  parseConversationPageResponse,
   parseFlowListResponse,
   parseFlowPayloadResponse,
-  parseWorkspaceFlowListResponse,
-  parseWorkspaceFlowResponse,
-  parsePipelineGraphResponse,
-  parseProjectBrowseResponse,
+  parsePipelineStartResponse,
   parsePipelineStatusResponse,
   parsePreviewResponse,
-  parseRuntimeStatusResponse,
-  parsePipelineStartResponse,
   parseRunsListResponse,
-  parseWorkspaceSettingsResponse,
-} from '@/lib/apiClient'
+} from '@/lib/api/attractorApi'
+import { fetchConversationPageValidated, parseConversationPageResponse } from '@/lib/api/conversationsApi'
+import {
+  fetchWorkspaceFlowListValidated,
+  fetchWorkspaceFlowValidated,
+  parseWorkspaceFlowListResponse,
+  parseWorkspaceFlowResponse,
+} from '@/lib/api/flowsApi'
+import { fetchProjectBrowseValidated, parseProjectBrowseResponse } from '@/lib/api/projectsApi'
+import { parseWorkspaceSettingsResponse } from '@/lib/api/settingsApi'
 import { buildPipelineStartPayload } from '@/lib/pipelineStartPayload'
 import { conversationPage, summarySnapshot } from '@/test/conversationWire'
 import { useStore } from '@/store'
@@ -170,8 +166,6 @@ projectSessionsByPath: {
     },
 projectRegistrationError: null,
 recentProjectPaths: ['/tmp/project-contract-behavior'],
-graphAttrs: {},
-graphAttrErrors: {},
 diagnostics: [],
 nodeDiagnostics: {},
 edgeDiagnostics: {},
@@ -296,7 +290,7 @@ describe('Frontend contract behavior', () => {
     act(() => {
       useStore.getState().setSelectedNodeId('manager')
       useStore.getState().setSelectedEdgeId(null)
-      useStore.getState().setGraphAttrs({
+      useStore.getState().setFlowMetadata({
         title: 'Manager Flow',
       })
     })
@@ -538,8 +532,6 @@ describe('Frontend contract behavior', () => {
       },
     })
     expect(() => parsePipelineStatusResponse({ status: 'running' })).toThrow(ApiSchemaError)
-    expect(parseRuntimeStatusResponse({ status: 'idle' }).status).toBe('idle')
-    expect(() => parseRuntimeStatusResponse({})).toThrow(ApiSchemaError)
     expect(parseConversationPageResponse(conversationSnapshot({
       conversation_id: 'conversation-1',
       project_path: '/tmp/project',
@@ -566,8 +558,6 @@ describe('Frontend contract behavior', () => {
       entries: [{ name: 'child', path: '/tmp/project/child', is_dir: true }],
     })
     expect(() => parseProjectBrowseResponse({ current_path: '/tmp/project', parent_path: '/tmp' })).toThrow(ApiSchemaError)
-    expect(parsePipelineGraphResponse('<svg></svg>')).toContain('<svg')
-    expect(() => parsePipelineGraphResponse('')).toThrow(ApiSchemaError)
   })
 
   it('[CID:12.1.03] exercises surviving endpoint adapters with happy paths and common error cases', async () => {
@@ -678,12 +668,6 @@ describe('Frontend contract behavior', () => {
       vi.fn(async () => jsonResponse({ flows: [] })),
     )
     await expect(fetchFlowListValidated(null)).rejects.toBeInstanceOf(ApiSchemaError)
-
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => new Response('   ', { status: 200 })),
-    )
-    await expect(fetchPipelineGraphValidated('run-empty-graph')).rejects.toBeInstanceOf(ApiSchemaError)
   })
 
   it('[CID:12.2.01] shows degraded-state UX when runtime status endpoint responses are unavailable or incompatible', async () => {
@@ -924,7 +908,6 @@ describe('Frontend contract behavior', () => {
     act(() => {
       useStore.setState((state) => ({
         ...state,
-        suppressPreview: true,
       }))
     })
 
@@ -984,7 +967,7 @@ describe('Frontend contract behavior', () => {
     localStorageMock.setItem(
       'spark.ui_route_state',
       JSON.stringify({
-        viewMode: 'projects',
+        viewMode: 'home',
         activeProjectPath: '/tmp/project-contract-behavior',
         selectedRunId: null,
       }),
@@ -1258,7 +1241,7 @@ describe('Frontend contract behavior', () => {
     act(() => {
       useStore.setState((state) => ({
         ...state,
-        viewMode: 'projects',
+        viewMode: 'home',
       }))
     })
 
@@ -1286,7 +1269,7 @@ describe('Frontend contract behavior', () => {
 
     chatsTab.focus()
     expect(chatsTab).toHaveFocus()
-    expect(useStore.getState().viewMode).toBe('projects')
+    expect(useStore.getState().viewMode).toBe('home')
 
     // A desktop's stylesheet hides More, which only a phone's row shows; jsdom applies no styles.
     Object.defineProperty(HTMLElement.prototype, 'checkVisibility', {
@@ -1298,14 +1281,14 @@ describe('Frontend contract behavior', () => {
       for (const tab of [missionsTab, runsTab, triggersTab, flowsTab, screen.getByTestId('activity-roles'), screen.getByTestId('usage-meter'), screen.getByTestId('attention-bell'), settingsTab, screen.getByTestId('activity-overview'), chatsTab]) {
         await user.keyboard('{ArrowDown}')
         expect(tab).toHaveFocus()
-        expect(useStore.getState().viewMode).toBe('projects')
+        expect(useStore.getState().viewMode).toBe('home')
       }
 
       await user.keyboard('{ArrowUp}')
       expect(screen.getByTestId('activity-overview')).toHaveFocus()
       await user.keyboard('{ArrowUp}')
       expect(settingsTab).toHaveFocus()
-      expect(useStore.getState().viewMode).toBe('projects')
+      expect(useStore.getState().viewMode).toBe('home')
       await user.keyboard('{Enter}')
       expect(useStore.getState().viewMode).toBe('settings')
       await user.keyboard('{ArrowUp}{ArrowUp}{ArrowUp}')
@@ -1799,7 +1782,7 @@ useStore.getState().setRunsSelectedRunId(runId);
     act(() => {
       useStore.setState((state) => ({
         ...state,
-        viewMode: 'projects',
+        viewMode: 'home',
       }))
     })
 
@@ -3641,7 +3624,7 @@ useStore.getState().setRunsSelectedRunId(runId);
   it('[CID:11.4.01] renders generic extension key/value editors for non-core graph, node, and edge attrs', async () => {
     const user = userEvent.setup()
     act(() => {
-      useStore.getState().setGraphAttrs({
+      useStore.getState().setFlowMetadata({
         goal: 'Release',
         x_graph_extension: 'graph-extra',
       } as never)
@@ -3698,7 +3681,7 @@ useStore.getState().setRunsSelectedRunId(runId);
     cleanup()
     act(() => {
       resetContractState()
-      useStore.getState().setGraphAttrs({
+      useStore.getState().setFlowMetadata({
         goal: 'Release',
         x_graph_extension: 'graph-extra',
       } as never)
@@ -3724,7 +3707,7 @@ useStore.getState().setRunsSelectedRunId(runId);
     vi.stubGlobal('fetch', fetchMock)
 
     act(() => {
-      useStore.getState().setGraphAttrs({
+      useStore.getState().setFlowMetadata({
         goal: 'Release',
         title: 'Milestone',
         x_graph_extension: 'graph-extra',
@@ -3878,7 +3861,7 @@ useStore.getState().setRunsSelectedRunId(runId);
       },
     }))
     localStorageMock.setItem('spark.ui_route_state', JSON.stringify({
-      viewMode: 'projects',
+      viewMode: 'home',
       activeProjectPath: '/tmp/persisted-project',
       selectedRunId: null,
     }))
