@@ -591,7 +591,7 @@ async fn public_routes_serve_untrusted_requests() {
         let descriptor = json(descriptor).await;
         assert_eq!(descriptor["environment_id"], environment_id.as_str());
         assert_eq!(descriptor["protocol_version"], 1);
-        assert_eq!(descriptor["ui_api_version"], 2);
+        assert_eq!(descriptor["ui_api_version"], 3);
         assert!(!descriptor["spark_version"]
             .as_str()
             .expect("spark version")
@@ -2259,13 +2259,15 @@ async fn linked_spark_environments_check_identity_and_tokens_over_loopback() {
     let identity = json(identity).await;
     assert_eq!(identity["environment_id"], b_id.as_str());
     assert_eq!(identity["protocol_version"], 1);
-    // UI API v2 is this wire contract: protected routes must answer with
+    // UI API v2 added this wire contract: protected routes must answer with
     // `X-Spark-Environment-Id` (the proxied 200 above needs it), and the
     // authenticated `GET /workspace/api/environment` exposes `build_id`
-    // (checked below). A v1 peer fails the version check rather than a
-    // protected route.
-    assert_eq!(spark_storage::environment::UI_API_VERSION, 2);
-    assert_eq!(identity["ui_api_version"], 2);
+    // (checked below). UI API v3 retired the `proposed_plans` artifact
+    // collection, so a v3 bundle rejects the conversation pages a v2 peer
+    // can still send. An older peer fails the version check rather than a
+    // protected route or a conversation page.
+    assert_eq!(spark_storage::environment::UI_API_VERSION, 3);
+    assert_eq!(identity["ui_api_version"], 3);
     for field in ["display_name", "spark_version"] {
         assert!(
             !identity[field].as_str().expect(field).is_empty(),

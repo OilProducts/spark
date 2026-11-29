@@ -18,8 +18,9 @@ pub const ENVIRONMENT_ID_FILE_NAME: &str = "environment_id";
 /// Peers require an exact match.
 pub const PROTOCOL_VERSION: u32 = 1;
 /// Frontend↔backend HTTP/SSE contract version for remote UI views; bump on
-/// breaking workspace/attractor API or SSE envelope changes.
-pub const UI_API_VERSION: u32 = 2;
+/// breaking workspace/attractor API or SSE envelope changes. v3 retired the
+/// `proposed_plans` artifact collection and its review route.
+pub const UI_API_VERSION: u32 = 3;
 /// How long a pairing code stays valid.
 pub const PAIRING_CODE_TTL: time::Duration = time::Duration::minutes(10);
 /// The `peer_tokens` ID of the local agents' token, outside the UUIDs pairing
