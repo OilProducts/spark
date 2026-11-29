@@ -475,41 +475,42 @@ pub fn project_model_defaults(
     ),
 > {
     use spark_common::settings::{ModelSettings, ModelSettingsSource};
-    let path = settings.config_dir.join("spark.toml");
-    let workspace: Option<ModelSettings> = core
-        .section(&path, "models")
-        .map_err(|error| (ModelSettingsSource::Workspace, error))?;
-    let project: Option<ModelSettings> = project
-        .model_settings
-        .clone()
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|_| {
+    // A project override wins outright, so the workspace section is read only without one.
+    let selected = if let Some(value) = project.model_settings.clone() {
+        let database = settings
+            .data_dir
+            .join(crate::conversation::STATE_DATABASE_FILE_NAME);
+        let project: ModelSettings = serde_json::from_value(value).map_err(|_| {
             (
                 ModelSettingsSource::Project,
                 invalid(
-                    &settings
-                        .data_dir
-                        .join(crate::conversation::STATE_DATABASE_FILE_NAME),
+                    &database,
                     "Invalid project model_settings; check field names and types.",
                 ),
             )
         })?;
-    let selected = match (project, workspace) {
-        (Some(project), _) => (project, ModelSettingsSource::Project),
-        (None, Some(workspace)) => (workspace, ModelSettingsSource::Workspace),
-        (None, None) => return Ok(None),
+        (project, ModelSettingsSource::Project, database)
+    } else {
+        let path = settings.config_dir.join("spark.toml");
+        match core
+            .section::<ModelSettings>(&path, "models")
+            .map_err(|error| (ModelSettingsSource::Workspace, error))?
+        {
+            Some(workspace) => (workspace, ModelSettingsSource::Workspace, path),
+            None => return Ok(None),
+        }
     };
-    selected.0.validate().map_err(|_| {
+    let (group, source, path) = selected;
+    group.validate().map_err(|_| {
         (
-            selected.1,
+            source,
             invalid(
                 &path,
                 "Invalid model defaults; select exactly one provider or profile and nonempty optional fields.",
             ),
         )
     })?;
-    Ok(Some(selected))
+    Ok(Some((group, source)))
 }
 
 pub use spark_common::settings::ExecutionConfiguration;
