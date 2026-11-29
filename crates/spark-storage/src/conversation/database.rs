@@ -22,12 +22,8 @@ use crate::error::{Result, StorageError};
 
 /// File name of the state database inside the Spark home.
 pub const STATE_DATABASE_FILE_NAME: &str = "state.sqlite3";
-/// Schema version written to `store_meta`; any other stored version fails
-/// open, except a v7 store without retired plans (see `open_state_database`).
+/// Schema version written to `store_meta`; any other stored version fails closed.
 pub const STATE_DATABASE_SCHEMA_VERSION: i64 = 8;
-/// The version before `proposed_plans` was retired. Its tables are v8's; only
-/// its rows can differ, by holding plans, which the v8 server does not read.
-const PROPOSED_PLANS_SCHEMA_VERSION: i64 = 7;
 /// Maximum rows returned by one catch-up before a resync is required.
 pub const CATCH_UP_MAX_ROWS: usize = 1000;
 /// Maximum payload bytes returned by one catch-up before a resync is required.
@@ -931,29 +927,6 @@ pub fn open_state_database(spark_home: &Path) -> Result<Connection> {
             tx.commit()?;
             found
         }
-    };
-    // A v7 store without any `proposed_plans` row, live or deleted, holds
-    // nothing v8 cannot read, and no attention flag a plan set, so it is
-    // stamped v8 as it is. One holding plans is refused, never migrated.
-    // ponytail: drop this once v7 stores are gone; it rewrites no rows.
-    let found = if found == PROPOSED_PLANS_SCHEMA_VERSION {
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let plans: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM artifacts WHERE collection = 'proposed_plans')",
-            [],
-            |row| row.get(0),
-        )?;
-        let found = version(&tx)?.unwrap_or_default();
-        if found == PROPOSED_PLANS_SCHEMA_VERSION && !plans {
-            tx.execute(
-                "UPDATE store_meta SET schema_version = ?1 WHERE singleton = 1",
-                [STATE_DATABASE_SCHEMA_VERSION],
-            )?;
-        }
-        tx.commit()?;
-        version(&connection)?.unwrap_or_default()
-    } else {
-        found
     };
     if found != STATE_DATABASE_SCHEMA_VERSION {
         return Err(StorageError::UnsupportedConversationDatabase {
