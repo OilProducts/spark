@@ -5,7 +5,7 @@ import {
     triggerKey,
     updateTriggerValidated,
     type TriggerResponse,
-} from '@/lib/workspaceClient'
+} from '@/lib/api/workspaceApi'
 import { useStore } from '@/store'
 import {
     buildTriggerActionPayload,

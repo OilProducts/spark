@@ -6,7 +6,7 @@ import { InlineError } from '@/components/app/inline-error'
 import { SidePanelRow } from '@/components/app/side-panel-row'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import type { FlowFile } from '@/lib/attractorClient'
+import type { FlowFile } from '@/lib/api/attractorApi'
 import { cn } from '@/lib/utils'
 import type { FlowProblem } from '../model/flowLoadFailure'
 

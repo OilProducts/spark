@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 
-import { type PipelineStatusResponse } from '@/lib/attractorClient'
+import { type PipelineStatusResponse } from '@/lib/api/attractorApi'
 import { useStore, type NodeStatus, type RuntimeStatus } from '@/store'
 import { toRunRecord } from '@/state/runRecordReconciliation'
 import { selectSelectedRunId } from '@/state/runsSessionSelectors'

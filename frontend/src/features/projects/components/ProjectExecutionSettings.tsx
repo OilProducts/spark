@@ -2,7 +2,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import type { ExecutionPlacementProfile } from '@/lib/workspaceClient'
+import type { ExecutionPlacementProfile } from '@/lib/api/workspaceApi'
 import { useProjectExecutionSettings, WORKSPACE_DEFAULT_VALUE } from '../hooks/useProjectExecutionSettings'
 
 function formatProfileOption(profile: ExecutionPlacementProfile): string {

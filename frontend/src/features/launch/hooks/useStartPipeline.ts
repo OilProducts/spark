@@ -1,13 +1,13 @@
 import { useDialogController } from '@/components/app/dialog-controller'
 import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 import {
-    ApiHttpError,
     fetchPipelineContinueValidated,
     fetchPipelineStartValidated,
     type PipelineStartResponse,
-} from '@/lib/attractorClient'
+} from '@/lib/api/attractorApi'
+import { ApiHttpError } from '@/lib/api/shared'
 import { normalizeProjectPath } from '@/lib/projectPaths'
-import { fetchProjectMetadataValidated } from '@/lib/workspaceClient'
+import { fetchProjectMetadataValidated } from '@/lib/api/workspaceApi'
 import { homeSessionStart } from '@/state/homeSessionSlice'
 import {
     buildPipelineContinuePayload,

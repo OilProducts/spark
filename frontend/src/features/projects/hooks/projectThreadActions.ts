@@ -3,7 +3,7 @@ import { useCallback } from 'react'
 import {
     deleteConversationValidated,
     fetchProjectConversationListValidated,
-} from '@/lib/workspaceClient'
+} from '@/lib/api/workspaceApi'
 import { useDialogController } from '@/components/app/dialog-controller'
 import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 import { useStore } from '@/store'

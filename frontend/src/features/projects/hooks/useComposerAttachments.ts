@@ -4,7 +4,7 @@ import {
     CONVERSATION_ATTACHMENT_LIMITS,
     deleteConversationAttachmentValidated,
     uploadConversationAttachmentValidated,
-} from '@/lib/workspaceClient'
+} from '@/lib/api/workspaceApi'
 import { randomHexId } from '@/lib/utils'
 import { useStore } from '@/store'
 import { extractApiErrorMessage } from '../model/projectsHomeState'

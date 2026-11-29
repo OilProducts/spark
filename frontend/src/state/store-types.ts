@@ -204,6 +204,18 @@ export interface WorkspaceSlice {
     updateProjectSessionState: (projectPath: string, patch: ProjectSessionStatePatch) => void
 }
 
+/** The environment's preferences that apply across views, rather than to the editor alone. */
+export interface PreferencesSlice {
+    /** Whether the environment's stored preferences have loaded; until then each holds its default. */
+    clientPreferencesLoaded: boolean
+    chatProjectOrder: string[]
+    clientRunPresentation: import('@/features/settings/services/clientPreferences').RunPresentation
+    setClientRunPresentation: (patch: import('@/features/settings/services/clientPreferences').RunPresentation) => void
+    preferredShowThinking: boolean
+    setPreferredShowThinking: (show: boolean) => void
+    preferredHomeSidebarPrimarySplitRatio: number | null
+}
+
 export interface EditorNodeInspectorSessionState {
     showAdvanced: boolean
     readsContextDraft: string
@@ -215,15 +227,9 @@ export interface EditorNodeInspectorSessionState {
 export interface EditorSlice {
     editorSidebarWidth: number
     setEditorSidebarWidth: (width: number) => void
-    chatProjectOrder: string[]
-    clientRunPresentation: import('@/features/settings/services/clientPreferences').RunPresentation
-    setClientRunPresentation: (patch: import('@/features/settings/services/clientPreferences').RunPresentation) => void
-    clientPreferencesLoaded: boolean
     clientFlowEdgePorts: import('@/features/settings/services/clientPreferences').FlowEdgePorts
     clientFlowNodePositions: import('@/features/settings/services/clientPreferences').FlowNodePositions
     preferredEditorMode: EditorMode
-    preferredShowThinking: boolean
-    setPreferredShowThinking: (show: boolean) => void
     editorMode: EditorMode
     setEditorMode: (mode: EditorMode) => void
     selectedNodeId: string | null
@@ -259,7 +265,6 @@ export interface EditorSlice {
     preferredAdvancedControls: boolean
     preferredExpandChildFlows: boolean
     preferredGraphSettingsOpen: boolean
-    preferredHomeSidebarPrimarySplitRatio: number | null
     editorGraphSettingsPanelOpenByFlow: Record<string, boolean>
     setEditorGraphSettingsPanelOpen: (flowName: string, isOpen: boolean) => void
     editorShowAdvancedFlowMetadataByFlow: Record<string, boolean>
@@ -287,4 +292,5 @@ export type AppState =
     & RunsSessionSlice
     & TriggersSessionSlice
     & HomeSessionSlice
+    & PreferencesSlice
     & EditorSlice

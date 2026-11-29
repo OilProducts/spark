@@ -4,6 +4,7 @@ import { resetStoreForEnvironmentSwitch, useStore } from '@/store'
 import { switchEnvironment } from '@/test/environments'
 import { initialEditorSessionState } from '../editorSlice'
 import { initialHomeSessionState } from '../homeSessionSlice'
+import { initialPreferencesState } from '../preferencesSlice'
 import { initialRunsSessionState } from '../runsSessionSlice'
 import { initialTriggersSessionState } from '../triggersSessionSlice'
 import { initialWorkspaceState } from '../workspaceSlice'
@@ -13,6 +14,7 @@ const freshEnvironmentState = () => ({
     ...initialHomeSessionState(),
     ...initialRunsSessionState(),
     ...initialTriggersSessionState(),
+    ...initialPreferencesState(),
     ...initialEditorSessionState(),
 })
 

@@ -1,7 +1,7 @@
 import { shallow } from 'zustand/shallow'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 
-import { fetchRunsListValidated, parseRunRecordPayload } from '@/lib/attractorClient'
+import { fetchRunsListValidated, parseRunRecordPayload } from '@/lib/api/attractorApi'
 import { UNREACHABLE_MESSAGE } from '@/lib/fetchSpark'
 import { useStore } from '@/store'
 

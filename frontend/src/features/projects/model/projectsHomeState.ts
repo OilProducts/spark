@@ -4,7 +4,6 @@ import type {
 } from '@/store'
 import { isAbsoluteProjectPath, normalizeProjectPath } from '@/lib/projectPaths'
 import {
-    ApiHttpError,
     compareRevisions,
     conversationSummaryFromRow,
     type ConversationBatch,
@@ -19,7 +18,8 @@ import {
     type FlowLaunchResponse,
     type FlowRunRequestResponse,
     type RunRecoveryResponse,
-} from '@/lib/workspaceClient'
+} from '@/lib/api/workspaceApi'
+import { ApiHttpError } from '@/lib/api/shared'
 import type { ProjectGitMetadata } from './presentation'
 import {
     conversationRowKey,
@@ -30,7 +30,7 @@ import {
 import { buildConversationTimelineEntriesForTurn } from './conversationTimeline'
 import type { ConversationTimelineEntry } from './types'
 
-export type { ConversationSummaryResponse } from '@/lib/workspaceClient'
+export type { ConversationSummaryResponse } from '@/lib/api/workspaceApi'
 
 export type ConversationStreamDelta = ConversationStreamDeltaEventResponse
 

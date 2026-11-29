@@ -21,7 +21,7 @@ import { reviewFlowRunRequestValidated } from '@/lib/api/conversationsApi'
 import { closeFlowOpening, primeFlowSaveBaseline, refusedFlowSaves, refusedFlowSaveStatus, resetFlowSaveBaselines, retryLastSaveContent, saveFlowContent, sendPendingFlowSaves, setInvalidDraft, waitForFlowSaves } from '@/lib/flowPersistence'
 import { useFlowSaveScheduler } from '@/lib/useFlowSaveScheduler'
 import { resetStoreForEnvironmentSwitch, useStore } from '@/store'
-import { parseConversationPageResponse, parseConversationSummarySnapshotResponse } from '@/lib/workspaceClient'
+import { parseConversationPageResponse, parseConversationSummarySnapshotResponse } from '@/lib/api/workspaceApi'
 import { conversationAcceptance, conversationBatch, conversationMutationAck, conversationPage, conversationRow, summarySnapshot } from '@/test/conversationWire'
 import { deferred, switchEnvironment } from '@/test/environments'
 

@@ -1,5 +1,5 @@
-import { fetchPipelineResultValidated } from '@/lib/attractorClient'
-import { fetchConversationSegmentToolOutputValidated, retryConversationTurnValidated, submitConversationRequestUserInputValidated } from '@/lib/workspaceClient'
+import { fetchPipelineResultValidated } from '@/lib/api/attractorApi'
+import { fetchConversationSegmentToolOutputValidated, retryConversationTurnValidated, submitConversationRequestUserInputValidated } from '@/lib/api/workspaceApi'
 
 export const loadConversationSegmentToolOutput = fetchConversationSegmentToolOutputValidated
 export const loadPipelineResult = fetchPipelineResultValidated

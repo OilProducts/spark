@@ -13,15 +13,15 @@ import {
 } from '@/features/projects/model/projectsHomeState'
 import { lastChat, sourceOf, tally } from '@/features/overview/model/overviewModel'
 import {
-  parseConversationBatchResponse,
-  parseConversationPageResponse,
-  parseConversationSummarySnapshotResponse,
-  type ConversationSegmentResponse,
-  type ConversationStreamDeltaEventResponse,
-  type ConversationTurnResponse,
-  type FlowLaunchResponse,
-  type FlowRunRequestResponse,
-} from '@/lib/workspaceClient'
+    parseConversationBatchResponse,
+    parseConversationPageResponse,
+    parseConversationSummarySnapshotResponse,
+    type ConversationSegmentResponse,
+    type ConversationStreamDeltaEventResponse,
+    type ConversationTurnResponse,
+    type FlowLaunchResponse,
+    type FlowRunRequestResponse,
+} from '@/lib/api/workspaceApi'
 import {
   artifactRow,
   conversationBatch,

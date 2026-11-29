@@ -11,7 +11,7 @@ import { useRunsList } from '../hooks/useRunsList'
 import { selectSelectedRunSession } from '@/state/runsSessionSelectors'
 import { buildRunNodeStatuses } from '../model/nodeStatusModel'
 import { ApiHttpError, loadSelectedRunStatus, loadSelectedRunJournal, loadRunTranscript } from '../services/runStreamTransport'
-import type { PipelineStatusResponse } from '@/lib/attractorClient'
+import type { PipelineStatusResponse } from '@/lib/api/attractorApi'
 
 vi.mock('../services/runStreamTransport', async (original) => ({
     ...await original<typeof import('../services/runStreamTransport')>(),

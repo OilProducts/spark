@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from 'react'
-import { fetchTriggerListValidated, triggerKey } from '@/lib/workspaceClient'
+import { fetchTriggerListValidated, triggerKey } from '@/lib/api/workspaceApi'
 import { useStore } from '@/store'
 
 export function useTriggersList({ manageSync = true }: { manageSync?: boolean } = {}) {

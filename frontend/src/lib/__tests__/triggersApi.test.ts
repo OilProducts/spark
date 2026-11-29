@@ -1,4 +1,5 @@
-import { ApiSchemaError, parseTriggerResponse } from '@/lib/workspaceClient'
+import { parseTriggerResponse } from '@/lib/api/workspaceApi'
+import { ApiSchemaError } from '@/lib/api/shared'
 import { describe, expect, it } from 'vitest'
 
 const baseTriggerResponse = {

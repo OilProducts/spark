@@ -2,7 +2,7 @@ import { useCallback } from 'react'
 
 import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 import { normalizeProjectPath } from '@/lib/projectPaths'
-import { updateProjectStateValidated } from '@/lib/workspaceClient'
+import { updateProjectStateValidated } from '@/lib/api/workspaceApi'
 import { homeSessionStart, opensByItself } from '@/state/homeSessionSlice'
 import { useStore } from '@/store'
 

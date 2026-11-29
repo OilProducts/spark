@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 import { useStore } from '@/store'
 import { applySummaryBatchToCache, applySummarySnapshotToCache } from '@/features/projects/model/projectsHomeState'
-import { parseConversationBatchResponse, parseConversationSummarySnapshotResponse } from '@/lib/workspaceClient'
+import { parseConversationBatchResponse, parseConversationSummarySnapshotResponse } from '@/lib/api/workspaceApi'
 import { conversationBatch, conversationRow, summarySnapshot } from '@/test/conversationWire'
 
 const summary = (id: string, title: string, revision: number, project_path = '/tmp/project') => ({

@@ -1,4 +1,4 @@
-import { fetchPipelineGraphPreviewValidated, type PipelineGraphPreviewResponse } from '@/lib/attractorClient'
+import { fetchPipelineGraphPreviewValidated, type PipelineGraphPreviewResponse } from '@/lib/api/attractorApi'
 
 export type RunGraphPreviewResponse = PipelineGraphPreviewResponse
 

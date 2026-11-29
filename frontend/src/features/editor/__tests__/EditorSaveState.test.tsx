@@ -5,7 +5,7 @@ import {
   saveFlowContent,
   waitForFlowSaves,
 } from '@/lib/flowPersistence'
-import { fetchPreviewValidated } from '@/lib/attractorClient'
+import { fetchPreviewValidated } from '@/lib/api/attractorApi'
 import { resolveSaveRemediation } from '@/lib/saveRemediation'
 import { useStore } from '@/store'
 import { act, render, screen } from '@testing-library/react'
@@ -13,8 +13,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { EditorSaveStatus } from '../components/EditorSaveStatus'
 
 // A save first asks the flow's preview whether the server would take it; here it always would.
-vi.mock('@/lib/attractorClient', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/attractorClient')>()),
+vi.mock('@/lib/api/attractorApi', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/attractorApi')>()),
   fetchPreviewValidated: vi.fn(),
 }))
 

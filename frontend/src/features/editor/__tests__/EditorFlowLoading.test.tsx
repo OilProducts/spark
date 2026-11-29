@@ -13,7 +13,7 @@ import { loadSavedFlowLayout } from '@/lib/flowLayoutPersistence'
 import { closeFlowOpening, primeFlowSaveBaseline, refusedFlowSaves, resetFlowSaveBaselines, retryLastSaveContent, saveFlowContent } from '@/lib/flowPersistence'
 import { HistoryRoutingController, RefusedFlowSaveNotices } from '@/app/AppSessionControllers'
 import { useSettingsNavigationProtection } from '@/features/settings/hooks/useSettingsNavigationProtection'
-import { ApiHttpError } from '@/lib/attractorClient'
+import { ApiHttpError } from '@/lib/api/shared'
 import { switchEnvironment } from '@/test/environments'
 import { getActiveEnvironmentId, getActiveEnvironmentState, resetActiveEnvironmentForTests, subscribeActiveEnvironment } from '@/lib/activeEnvironment'
 import {
