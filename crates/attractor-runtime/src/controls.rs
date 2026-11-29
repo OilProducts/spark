@@ -88,8 +88,9 @@ pub struct ContinueRunRequest {
     /// The flow's role settings, by node.
     #[serde(default)]
     pub roles: BTreeMap<String, attractor_core::ExecutionConfig>,
-    /// The model settings and LLM profiles of the new run's project, as
-    /// context entries a launch captures; none keeps the source's.
+    /// What the new run's launch captures (its project's model settings and
+    /// LLM profiles, the execution configuration), as context entries over
+    /// the source's. Model defaults it lacks are cleared, not kept.
     #[serde(default)]
     pub captured_settings: ContextMap,
     /// The flow's lock resolved against the new run's project; none clears it.
@@ -260,6 +261,8 @@ impl RuntimeControls {
         if record.project_path.trim().is_empty() {
             record.project_path = working_directory.clone();
         }
+        // The new project's defaults, or none; never the source's.
+        context.remove(crate::agent_settings::MODEL_DEFAULTS_SNAPSHOT_KEY);
         context.extend(request.captured_settings);
         let run = crate::agent_settings::launch_record(
             &mut record,
@@ -306,6 +309,7 @@ impl RuntimeControls {
             visit_counts,
             logs: source_checkpoint.logs.clone(),
         };
+        let model = record.model.clone();
         let paths = self.store.create_run(CreateRunRequest {
             record,
             checkpoint: Some(checkpoint),
@@ -329,7 +333,7 @@ impl RuntimeControls {
             pipeline_id: new_run_id.clone(),
             run_id: new_run_id,
             working_directory,
-            model: run.model.unwrap_or_default(),
+            model,
             provider: run.provider.clone(),
             llm_provider: run.provider,
             llm_profile: run.llm_profile,

@@ -1745,7 +1745,6 @@ impl AttractorApiService {
         (
             spark_storage::settings::SettingsDocument,
             spark_storage::ProjectSettings,
-            BTreeMap<String, unified_llm_adapter::profiles::LlmProfile>,
             ContextMap,
         ),
         String,
@@ -1763,22 +1762,14 @@ impl AttractorApiService {
                 .map_err(|error| error.to_string())?;
             (core, project_settings)
         };
-        let profiles = unified_llm_adapter::profiles::parse_llm_profiles(&core.values);
+        // The launch validates the defaults only if it inherits them.
         let defaults = spark_storage::settings::project_model_defaults(
             &self.settings,
             &core,
             &project_settings,
         )
         .map_err(|(_, error)| error.to_string())?;
-        if let Some((ref group, _)) = defaults {
-            spark_agent_adapter::config::validate_model_settings_with_profiles_in_work_area(
-                &self.settings,
-                Some(Path::new(project_path)),
-                profiles.as_ref().unwrap_or(&BTreeMap::new()),
-                group,
-            )?;
-        }
-        let profiles = profiles
+        let profiles = unified_llm_adapter::profiles::parse_llm_profiles(&core.values)
             .map_err(|_| "Invalid LLM profiles; check [llm_profiles] in spark.toml.".to_string())?;
         let mut captured = ContextMap::from([(
             attractor_runtime::agent_settings::LLM_PROFILES_SNAPSHOT_KEY.into(),
@@ -1790,7 +1781,28 @@ impl AttractorApiService {
                 json!({"group": defaults, "source": defaults_source}),
             );
         }
-        Ok((core, project_settings, profiles, captured))
+        Ok((core, project_settings, captured))
+    }
+
+    /// The execution configuration a launch from `core` captures, with native
+    /// binaries pinned for a native-mode run and ACP environments redacted.
+    fn execution_configuration_snapshot(
+        &self,
+        core: &spark_storage::settings::SettingsDocument,
+        native: bool,
+    ) -> Result<Value, String> {
+        let mut configuration = spark_storage::settings::execution_configuration(
+            &self.settings.config_dir,
+            core,
+            &spark_common::paths::ProcessEnvironment,
+        )
+        .map_err(|error| error.to_string())?;
+        configuration.retain_startup_settings(&self.settings);
+        if native {
+            spark_agent_adapter::config::capture_native_binaries(&mut configuration.agents);
+        }
+        configuration.agents.redact_acp_env();
+        Ok(json!(configuration))
     }
 
     pub fn start_pipeline(&self, request: PipelineStartRequest) -> RuntimeRouteResponse {
@@ -1866,20 +1878,11 @@ impl AttractorApiService {
             Ok(lock) => lock,
             Err(error) => return validation_error_response(error),
         };
-        let (core, project_settings, profiles, captured_settings) =
-            match self.launch_settings(&project_path) {
-                Ok(settings) => settings,
-                Err(error) => return validation_error_response(error),
-            };
-        let mut configuration = match spark_storage::settings::execution_configuration(
-            &self.settings.config_dir,
-            &core,
-            &spark_common::paths::ProcessEnvironment,
-        ) {
-            Ok(configuration) => configuration,
-            Err(error) => return validation_error_response(&error.to_string()),
+        let (core, project_settings, captured_settings) = match self.launch_settings(&project_path)
+        {
+            Ok(settings) => settings,
+            Err(error) => return validation_error_response(error),
         };
-        configuration.retain_startup_settings(&self.settings);
         let diagnostic_payloads = flow_diagnostics_payload(&flow.diagnostics());
         let error_payloads = diagnostic_payloads.clone();
         let execution_selection = match attractor_execution::resolve_execution_profile(
@@ -1901,9 +1904,13 @@ impl AttractorApiService {
                 );
             }
         };
-        if execution_selection.profile.mode.as_str() == "native" {
-            spark_agent_adapter::config::capture_native_binaries(&mut configuration.agents);
-        }
+        let configuration = match self.execution_configuration_snapshot(
+            &core,
+            execution_selection.profile.mode.as_str() == "native",
+        ) {
+            Ok(configuration) => configuration,
+            Err(error) => return validation_error_response(&error),
+        };
         let execution_metadata = attractor_execution::build_launch_metadata(&execution_selection);
 
         let project_work_dir =
@@ -1957,10 +1964,9 @@ impl AttractorApiService {
                 runtime_context.insert(key.to_string(), json!(value));
             }
         }
-        configuration.agents.redact_acp_env();
         runtime_context.insert(
             "internal.execution_configuration_snapshot".into(),
-            json!(configuration),
+            configuration,
         );
         runtime_context.insert(
             "internal.run_workdir".to_string(),
@@ -1976,15 +1982,6 @@ impl AttractorApiService {
             Ok(run) => run,
             Err(error) => return validation_error_response(error),
         };
-        if let Some(profile) = run.llm_profile.as_ref().and_then(|id| profiles.get(id)) {
-            if run
-                .model
-                .as_ref()
-                .is_some_and(|model| !profile.models.contains(model))
-            {
-                return validation_error_response("Select a model supported by the LLM profile.");
-            }
-        }
         runtime_context.insert(
             "internal.execution_profile_snapshot".into(),
             json!(execution_selection),
@@ -2249,9 +2246,13 @@ impl AttractorApiService {
     ) -> RuntimeRouteResponse {
         self.with_pipeline_artifact(pipeline_id, artifact_path, |file| {
             let content_type = artifact_media_type(&file.absolute_path);
-            // HTML and SVG run script when a browser opens them as documents
-            // on Spark's origin, so they are only ever served as downloads.
-            if content_type.starts_with("text/html") || content_type.starts_with("image/svg+xml") {
+            // HTML, XHTML and SVG run script when a browser opens them as
+            // documents on Spark's origin, so they are only ever served as
+            // downloads.
+            if ["text/html", "application/xhtml+xml", "image/svg+xml"]
+                .iter()
+                .any(|scripted| content_type.starts_with(scripted))
+            {
                 return artifact_attachment(file);
             }
             // ponytail: previews are text only, so a binary image such as a PNG
@@ -2587,9 +2588,19 @@ impl AttractorApiService {
             Err(error) => return validation_error_response(error),
         };
         // A continuation is a new launch: it resolves from its project's
-        // current model settings and LLM profiles.
-        let captured_settings = match self.launch_settings(&absolutize_path(&lock_project)) {
-            Ok((_, _, _, captured)) => captured,
+        // current model settings and LLM profiles, and executes with the
+        // current execution configuration.
+        let captured_settings = match self
+            .launch_settings(&absolutize_path(&lock_project))
+            .and_then(|(core, _, mut captured)| {
+                let native = source_record.is_some_and(|record| record.execution_mode == "native");
+                captured.insert(
+                    "internal.execution_configuration_snapshot".into(),
+                    self.execution_configuration_snapshot(&core, native)?,
+                );
+                Ok(captured)
+            }) {
+            Ok(captured) => captured,
             Err(error) => return validation_error_response(error),
         };
         // A run moved to another project works in that project's area.
@@ -4319,7 +4330,8 @@ fn artifact_media_type(path: &Path) -> String {
         "json" => "application/json",
         "md" => "text/markdown; charset=utf-8",
         "txt" | "log" | "dot" | "yaml" | "yml" => "text/plain; charset=utf-8",
-        "html" => "text/html; charset=utf-8",
+        "html" | "htm" => "text/html; charset=utf-8",
+        "xhtml" => "application/xhtml+xml",
         "csv" => "text/csv; charset=utf-8",
         _ => "application/octet-stream",
     }

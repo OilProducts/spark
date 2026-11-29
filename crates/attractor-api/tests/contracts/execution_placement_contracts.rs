@@ -506,10 +506,12 @@ fn continue_reconstructs_matching_container_placement() {
         .iter()
         .filter(|command| command.args.get(1).is_some_and(|arg| arg == "-i"))
     {
+        // Unlike a retry, a continuation is a new launch: it executes with the
+        // current execution configuration, not the source's capture.
         let request: serde_json::Value = serde_json::from_str(&command.stdin).unwrap();
         assert_eq!(
             request["context"]["internal.execution_configuration_snapshot"]["config_dir"],
-            "/captured/config"
+            json!(settings.config_dir)
         );
     }
 }

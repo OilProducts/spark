@@ -127,28 +127,30 @@ fn capture_configuration(payload: &mut Value) -> Result<(), Value> {
     let omitted = |value: &Value| {
         value.is_null() || value.as_str().is_some_and(|value| value.trim().is_empty())
     };
-    let project_path = payload["project_path"].as_str().unwrap_or(".");
-    let defaults = spark_storage::ProjectRegistry::new(&settings.data_dir)
-        .project_settings(project_path)
-        .and_then(|project| {
-            spark_storage::settings::project_model_defaults(&settings, &core, &project)
-                .map_err(|(_, error)| error)
-        })
-        .map_err(|error| error.to_string())
-        .and_then(|defaults| {
-            if let Some((ref group, _)) = defaults {
-                crate::config::validate_model_settings_with_profiles_in_work_area(
-                    &settings,
-                    Some(Path::new(project_path)),
-                    &profiles,
-                    group,
-                )?;
-            }
-            Ok(defaults)
-        })
-        .map_err(|error| error_payload("invalid_configuration", error, false))?;
+    // A turn that selects its own harness neither reads nor probes the
+    // stored defaults.
     let inherits = omitted(&payload["provider"]) && omitted(&payload["llm_profile"]);
     let mut model_settings = if inherits {
+        let project_path = payload["project_path"].as_str().unwrap_or(".");
+        let defaults = spark_storage::ProjectRegistry::new(&settings.data_dir)
+            .project_settings(project_path)
+            .and_then(|project| {
+                spark_storage::settings::project_model_defaults(&settings, &core, &project)
+                    .map_err(|(_, error)| error)
+            })
+            .map_err(|error| error.to_string())
+            .and_then(|defaults| {
+                if let Some((ref group, _)) = defaults {
+                    crate::config::validate_model_settings_with_profiles_in_work_area(
+                        &settings,
+                        Some(Path::new(project_path)),
+                        &profiles,
+                        group,
+                    )?;
+                }
+                Ok(defaults)
+            })
+            .map_err(|error| error_payload("invalid_configuration", error, false))?;
         let requested = spark_common::settings::ModelSettings::from_json_fields(payload);
         let (models, _) = defaults.ok_or_else(|| {
             error_payload(
