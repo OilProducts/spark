@@ -4312,12 +4312,10 @@ dependencies = [
 name = "spark-desktop"
 version = "0.1.0"
 dependencies = [
- "axum",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
  "spark-agent-adapter",
- "spark-assets",
  "spark-common",
  "spark-http",
  "spark-server",
@@ -4366,7 +4364,6 @@ dependencies = [
  "attractor-dsl",
  "attractor-execution",
  "attractor-runtime",
- "axum",
  "reqwest 0.12.28",
  "rusqlite",
  "serde_json",
