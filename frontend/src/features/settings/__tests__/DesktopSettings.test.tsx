@@ -6,7 +6,6 @@ import { SettingsPanel } from '../SettingsPanel'
 
 vi.mock('@/lib/useLlmProfiles', () => ({ useLlmProfiles: () => [] }))
 vi.mock('@/components/model-chooser/useModelOptions', () => ({ useModelOptions: () => null, refreshModelOptions: () => {} }))
-vi.mock('../hooks/useWorkspaceSettings', () => ({ useWorkspaceSettings: () => ({ workspaceSettings: null, settingsError: null }) }))
 vi.mock('../hooks/useModelSettingsEditor', () => ({ useModelSettingsEditor: () => ({ saved: null, draft: null, pending: false, dirty: false, error: '', message: '', setDraft: vi.fn(), save: vi.fn(), discard: vi.fn() }) }))
 vi.mock('../RuntimeSettingsEditor', () => ({ RuntimeSettingsEditor: () => null }))
 

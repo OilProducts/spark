@@ -86,7 +86,6 @@ describe('Editor step deletion', () => {
       activeProjectPath: '/project-a',
       activeFlow: 'flow-a',
       executionFlow: null,
-      suppressPreview: true,
       selectedNodeId: null,
       selectedEdgeId: null,
     }))
@@ -118,6 +117,41 @@ describe('Editor step deletion', () => {
     fireEvent.click(canvasNode(id) as HTMLElement)
     await user.keyboard('{Backspace}')
   }
+
+  it('previews a loaded flow once, and again only when child flows are expanded', async () => {
+    render(<ReactFlowProvider><Editor /></ReactFlowProvider>)
+    await waitFor(() => expect(canvasNode('held')).not.toBeNull())
+    const expandedPreviews = () => vi.mocked(loadEditorPreview).mock.calls.filter(([, , options]) => options?.expandChildren)
+    // A load's preview already matches the canvas, so nothing re-previews it to replace the canvas.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(vi.mocked(loadEditorPreview)).toHaveBeenCalledTimes(1)
+    expect(expandedPreviews()).toEqual([])
+
+    act(() => useStore.getState().setEditorExpandChildFlows('flow-a', true))
+    await waitFor(() => expect(expandedPreviews()).toHaveLength(1))
+  })
+
+  it('re-previews expanded child flows on a return to the editor, showing what changed meanwhile', async () => {
+    useStore.setState({ editorExpandChildFlowsByFlow: { 'flow-a': true } })
+    vi.mocked(loadEditorPreview).mockClear()
+    const editor = (isActive: boolean) => <ReactFlowProvider><Editor isActive={isActive} /></ReactFlowProvider>
+    const { rerender } = render(editor(true))
+    await waitFor(() => expect(canvasNode('held')).not.toBeNull())
+    const expandedPreviews = () => vi.mocked(loadEditorPreview).mock.calls.filter(([, , options]) => options?.expandChildren)
+    expect(expandedPreviews()).toHaveLength(1)
+
+    rerender(editor(false))
+    // The child flow changes while the editor is away; returning shows it without another toggle.
+    vi.mocked(loadEditorPreview).mockImplementation(async () => ({
+      status: 'ok',
+      graph: { ...graphs['/project-a'], nodes: [...graphs['/project-a'].nodes, node('child_step', 'Child step')], graph_attrs: {} },
+      diagnostics: [],
+      errors: [],
+    }))
+    rerender(editor(true))
+    await waitFor(() => expect(canvasNode('child_step')).not.toBeNull())
+    expect(expandedPreviews()).toHaveLength(2)
+  })
 
   it('saves a deleted step without its routes, and Cmd+Z puts both back', async () => {
     const user = userEvent.setup()

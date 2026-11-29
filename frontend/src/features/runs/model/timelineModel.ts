@@ -13,6 +13,7 @@ import type {
     TimelineSeverity,
     TimelineSourceScope,
 } from './shared'
+import { asUnknownRecord } from '@/lib/utils'
 
 const TIMELINE_EVENT_TYPES: Record<string, TimelineEventCategory> = {
     lifecycle: 'lifecycle',
@@ -49,13 +50,6 @@ const logUnexpectedRunError = (error: unknown) => {
         return
     }
     console.error(error)
-}
-
-const asRecord = (value: unknown): Record<string, unknown> | null => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        return null
-    }
-    return value as Record<string, unknown>
 }
 
 const asFiniteNumber = (value: unknown): number | null => {
@@ -416,7 +410,7 @@ const journalEntriesShown = (journal: TimelineEventEntry[]): TimelineEventEntry[
 }
 
 const toTimelineEvent = (value: unknown): TimelineEventEntry | null => {
-    const payload = asRecord(value)
+    const payload = asUnknownRecord(value)
     if (!payload) {
         return null
     }
@@ -426,7 +420,7 @@ const toTimelineEvent = (value: unknown): TimelineEventEntry | null => {
         const sequence = asFiniteNumber(payload.sequence)
         const emittedAt = asTrimmedString(payload.emitted_at)
         const summary = asTrimmedString(payload.summary)
-        const journalPayload = asRecord(payload.payload)
+        const journalPayload = asUnknownRecord(payload.payload)
         if (sequence === null || emittedAt === null || summary === null || journalPayload === null) {
             return null
         }
@@ -547,7 +541,7 @@ const asStringOption = (value: unknown): PendingQuestionOption | null => {
         return null
     }
     const rawKey = typeof candidate.key === 'string' ? candidate.key.trim() : ''
-    const metadata = asRecord(candidate.metadata)
+    const metadata = asUnknownRecord(candidate.metadata)
     const rawMetadataDescription = metadata && typeof metadata.description === 'string'
         ? metadata.description.trim()
         : ''

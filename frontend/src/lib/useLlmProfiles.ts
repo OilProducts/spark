@@ -30,10 +30,15 @@ export function useLlmProfiles(): LlmProfileMetadata[] {
                 listeners: new Set(),
                 refresh: () => {
                     const request = ++revision
-                    void fetchLlmProfiles().then((profiles) => {
+                    const settle = (profiles: LlmProfileMetadata[]) => {
                         if (shared !== created || request !== revision) return
                         created.value = profiles
                         created.listeners.forEach((notify) => notify())
+                    }
+                    // A failed load is reported and withdraws the catalog, which may no longer hold; pickers still offer the saved selection.
+                    fetchLlmProfiles().then(settle, (error) => {
+                        if (shared === created && request === revision) console.error(error)
+                        settle([])
                     })
                 },
             }

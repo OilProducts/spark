@@ -1,5 +1,4 @@
 import { useStore } from '@/store'
-import { workspaceUrl } from '@/lib/api/apiClient'
 import { fetchTriggerListValidated, triggerKey, type TriggerResponse } from '@/lib/api/triggersApi'
 import { useInheritedModelSettings } from '@/components/model-chooser/useInheritedModelSettings'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
@@ -14,7 +13,8 @@ import { StatusDot, StatusPill, statusTextClassName } from '@/components/app/sta
 import { Well } from '@/components/app/well'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { MissionConflict, request, statusLabels, type Budget, type Mission, type Playbook } from './MissionsPanel'
+import { statusLabels } from './MissionsPanel'
+import { fetchPlaybook, MissionConflict, request, type Budget, type Mission, type Playbook } from './model/missionApi'
 import { MissionTranscript, RunLink } from './MissionTranscript'
 import { useMissionConversation } from './hooks/useMissionConversation'
 import { formatMissionDate, joinRuns, missionTone, readQuestion, runKinds, runStatusLabel, shortLine, totalTokens, type MissionRun } from './model/missionModel'
@@ -86,11 +86,13 @@ export function MissionDetail({ mission, project, busy, error, narrow, focusRequ
     // A draft names its playbook; Start freezes the text into mission.playbook.
     const draftPlaybook = mission.playbook ? null : mission.fields.playbook
     const [loadedPlaybook, setLoadedPlaybook] = useState<Playbook | null>(null)
+    const [playbookError, setPlaybookError] = useState('')
     useEffect(() => {
         setLoadedPlaybook(null)
+        setPlaybookError('')
         if (!draftPlaybook) return
         let disposed = false
-        void fetch(workspaceUrl(`/playbooks/${encodeURIComponent(draftPlaybook)}?project_path=${encodeURIComponent(project)}`)).then(response => response.ok ? response.json() : null).then(value => { if (!disposed) setLoadedPlaybook(value) }).catch(() => {})
+        fetchPlaybook(project, draftPlaybook).then(value => { if (!disposed) setLoadedPlaybook(value) }, (e: Error) => { if (!disposed) setPlaybookError(e.message) })
         return () => { disposed = true }
     }, [draftPlaybook, project])
     const playbook = mission.playbook ?? (loadedPlaybook?.name === draftPlaybook ? loadedPlaybook : null)
@@ -252,6 +254,7 @@ export function MissionDetail({ mission, project, busy, error, narrow, focusRequ
                             ? <details><summary className="cursor-pointer rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{playbook.name}</summary>
                                 <p className="mt-1 max-h-64 overflow-y-auto text-xs leading-relaxed whitespace-pre-wrap break-words">{playbook.text}</p></details>
                             : <p>{mission.fields.playbook}</p>}
+                        {playbookError && <InlineError>{playbookError}</InlineError>}
                     </RailSection>}
                     <RailSection label="Runs">
                         {runs.length

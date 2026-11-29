@@ -610,6 +610,35 @@ it('creates with a picked playbook and shows it in the rail with its text expand
     expect(text).not.toBeVisible()
 })
 
+it('says why playbooks could not load instead of offering none', async () => {
+    const answer = vi.mocked(fetch).getMockImplementation()!
+    const failing = (status: number, detail: string) => new Response(JSON.stringify({ detail }), { status })
+    let listFails = true
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+        const url = String(input)
+        if (listFails && url.startsWith('/workspace/api/playbooks?')) return failing(500, 'playbooks unreadable')
+        if (url.startsWith('/workspace/api/playbooks/')) return failing(404, 'unknown playbook')
+        return answer(input, init)
+    })
+    render(<MissionsPanel active />)
+    await newMission()
+    expect(await editor().findByText('Playbooks unreadable')).toBeInTheDocument()
+    fireEvent.click(editor().getByRole('button', { name: 'Discard draft' }))
+
+    listFails = false
+    await newMission()
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Fix parser' } })
+    await screen.findByRole('option', { name: 'Bug report' })
+    expect(editor().queryByText('Playbooks unreadable')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Playbook'), { target: { value: 'bug-report' } })
+    fireEvent.click(editor().getByRole('button', { name: 'Create mission' }))
+    await waitFor(() => expect(calls).toHaveLength(1))
+    // The rail names the draft's playbook and says why its text is missing.
+    const playbook = within(detail().getByRole('region', { name: 'Playbook' }))
+    expect(await playbook.findByText('Unknown playbook')).toBeInTheDocument()
+    expect(playbook.getByText('bug-report')).toBeInTheDocument()
+})
+
 it('preserves a new draft on Close', async () => {
     render(<MissionsPanel active />)
     await newMission()

@@ -76,7 +76,7 @@ import {
 import { getReactFlowNodeTypeForShape, getShapeNodeStyle } from '@/lib/workflowNodeShape';
 import { isAbortError } from '@/lib/abortError';
 import { isPerformanceDebugEnabled } from '@/lib/performanceDebug';
-import { flowLoadFailed, flowLoadProblems, flowProblems, isInvalidFlowError, isMissingFlowError, type FlowProblem } from './model/flowLoadFailure';
+import { flowLoadFailed, flowLoadFailureReason, flowProblems, graphlessPreviewFailureReason, isInvalidFlowError, isMissingFlowError, type FlowProblem } from './model/flowLoadFailure';
 import {
     loadEditorFlowFiles,
     loadEditorFlowPayload,
@@ -102,6 +102,8 @@ const MEDIUM_GRAPH_NODE_THRESHOLD = 25;
 const FRAME_PADDING = { top: 24, right: 48, bottom: 24, left: 48 } as const;
 const MINIMAP_SIZE = { width: 160, height: 108 };
 const LIVE_ROUTE_THROTTLE_MS = 80;
+const NO_NODES: Node[] = [];
+const NO_EDGES: Edge[] = [];
 const EDITOR_LAYOUT_CANVAS_KIND: FlowCanvasKind = 'editor-parent-only';
 
 type PreviewResponse = EditorPreviewResponse
@@ -347,7 +349,6 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
     const replaceFlowMetadata = useStore((state) => state.replaceFlowMetadata);
     const setDiagnostics = useStore((state) => state.setDiagnostics);
     const clearDiagnostics = useStore((state) => state.clearDiagnostics);
-    const suppressPreview = useStore((state) => state.suppressPreview);
     const expandChildFlows = useStore((state) => (
         state.activeFlow ? (state.editorExpandChildFlowsByFlow[state.activeFlow] ?? state.preferredExpandChildFlows) : false
     ));
@@ -385,6 +386,10 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
     const edgeSideIntentRef = useRef<Record<string, { sourceSide?: RouteSide; targetSide?: RouteSide }>>({});
     const routeRevisionRef = useRef(0);
     const expandChildFlowsRef = useRef(expandChildFlows);
+    // How child flows were expanded in the preview the canvas shows; null once the editor is left, as it may be stale.
+    const hydratedExpandChildFlowsRef = useRef<boolean | null>(null);
+    // How child flows were expanded in the graph the canvas holds, fresh or not; null while it holds none.
+    const [canvasExpandChildFlows, setCanvasExpandChildFlows] = useState<boolean | null>(null);
     const canonicalFlowRef = useRef<NonNullable<ReturnType<typeof buildHydratedFlowGraph>>['flow']>(null);
     const canvasGraphRef = useRef({
         nodes: [] as Node[],
@@ -443,8 +448,12 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
         setGraphOverflows(frame(graphNodes, { padding: FRAME_PADDING }) === false);
     }, [frame, flowName]);
     const isExpandedReadOnlyPreview = editorMode === 'structured' && expandChildFlows;
+    // Parent is chosen but the canvas holds no parent graph yet (none, or the expanded one): it shows
+    // nothing it holds, and takes no edits, until the parent graph lands.
+    const awaitingParentGraph = !expandChildFlows && canvasExpandChildFlows !== false;
+    const isCanvasLocked = expandChildFlows || awaitingParentGraph;
     // The file view edits the files; its canvas only selects nodes.
-    const isCanvasReadOnly = isExpandedReadOnlyPreview || editorMode === 'files';
+    const isCanvasReadOnly = isExpandedReadOnlyPreview || awaitingParentGraph || editorMode === 'files';
     const connectRef = useRef<(params: Connection | Edge) => void>(() => {});
     const recordFieldEditRef = useRef<(key: string | null, previous: { nodes?: Node[]; edges?: Edge[]; flowMetadata?: FlowDefinitionMetadata }) => void>(() => {});
     // The inspector's and canvas nodes' edits apply to the graph at once, so the caller saves what
@@ -916,6 +925,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
             });
             setNodes([]);
             setEdges([]);
+            setCanvasExpandChildFlows(null);
             setSelectedNodeId(null);
             setSelectedEdgeId(null);
             replaceFlowMetadata({});
@@ -972,6 +982,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
         if (!isReload) {
             setNodes([]);
             setEdges([]);
+            setCanvasExpandChildFlows(null);
             setSelectedNodeId(null);
             setSelectedEdgeId(null);
             replaceFlowMetadata({});
@@ -1003,42 +1014,68 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                     fileCount: data.files.length,
                 });
 
-                const { preview, elapsedMs } = await requestPreview(
-                    data.flow,
-                    {
+                // The canvas shows only the expansion selected when it lands: a preview answered, or failed,
+                // after the selection changed is dropped, and the view now selected is previewed instead.
+                let previewedExpandChildFlows = expandChildFlowsRef.current;
+                const superseded = () => expandChildFlowsRef.current !== previewedExpandChildFlows;
+                let hydrated: PreparedHydratedPreview | null;
+                for (;;) {
+                    previewedExpandChildFlows = expandChildFlowsRef.current;
+                    let previewed: Awaited<ReturnType<typeof requestPreview>>;
+                    try {
+                        previewed = await requestPreview(
+                            data.flow,
+                            {
+                                loadId,
+                                source: 'flow-load',
+                            },
+                            loadAbort.signal,
+                            {
+                                expandChildren: previewedExpandChildFlows,
+                            },
+                        );
+                    } catch (error) {
+                        if (isCurrentLoad() && superseded()) continue;
+                        throw error;
+                    }
+                    if (!isCurrentLoad()) {
+                        return;
+                    }
+                    if (superseded()) continue;
+                    const { preview, elapsedMs } = previewed;
+
+                    setLastPreviewMs(elapsedMs);
+                    if (preview.diagnostics) {
+                        setDiagnostics(preview.diagnostics);
+                    } else {
+                        clearDiagnostics();
+                    }
+                    recordFlowLoadDebug('diagnostics:apply', flowName, {
                         loadId,
                         source: 'flow-load',
-                    },
-                    loadAbort.signal,
-                    {
-                        expandChildren: expandChildFlowsRef.current,
-                    },
-                );
-                if (!isCurrentLoad()) {
-                    return;
-                }
+                        ...summarizeDiagnosticsForFlowLoadDebug(preview.diagnostics),
+                    });
+                    setFlowFiles(data.files);
 
-                setLastPreviewMs(elapsedMs);
-                if (preview.diagnostics) {
-                    setDiagnostics(preview.diagnostics);
-                } else {
-                    clearDiagnostics();
-                }
-                recordFlowLoadDebug('diagnostics:apply', flowName, {
-                    loadId,
-                    source: 'flow-load',
-                    ...summarizeDiagnosticsForFlowLoadDebug(preview.diagnostics),
-                });
-                setFlowFiles(data.files);
-
-                const hydrated = await hydrateFromPreview(preview, {
-                    loadId,
-                    source: 'flow-load',
-                }, {
-                    expandChildren: expandChildFlowsRef.current,
-                });
-                if (!isCurrentLoad() || !hydrated) {
-                    return;
+                    hydrated = await hydrateFromPreview(preview, {
+                        loadId,
+                        source: 'flow-load',
+                    }, {
+                        expandChildren: previewedExpandChildFlows,
+                    });
+                    if (!isCurrentLoad()) {
+                        return;
+                    }
+                    if (superseded()) continue;
+                    if (!hydrated) {
+                        useStore.getState().setFlowLoadFailure({
+                            flow: flowName,
+                            project: activeProjectPath,
+                            ...graphlessPreviewFailureReason(preview.diagnostics),
+                        });
+                        return;
+                    }
+                    break;
                 }
 
                 canonicalFlowRef.current = hydrated.flow;
@@ -1048,8 +1085,10 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                 edgeIdToLayoutKeyRef.current = hydrated.edgeIdToLayoutKey;
                 setNodes(withStoreSelection(hydrated.nodes, 'node'));
                 setEdges(withStoreSelection(hydrated.edges, 'edge'));
+                setCanvasExpandChildFlows(previewedExpandChildFlows);
                 frameNewGraph(hydrated.nodes);
-                if (!expandChildFlowsRef.current) {
+                hydratedExpandChildFlowsRef.current = previewedExpandChildFlows;
+                if (!previewedExpandChildFlows) {
                     persistLayoutState(hydrated.layout, false);
                 }
                 primeFlowSaveBaseline(flowName, {
@@ -1077,8 +1116,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                     useStore.getState().setFlowLoadFailure({
                         flow: flowName,
                         project: activeProjectPath,
-                        missing: isMissingFlowError(error),
-                        problems: flowLoadProblems(error),
+                        ...flowLoadFailureReason(error),
                     });
                     // An invalid flow's files still read: they open in the file view to be fixed, in an
                     // opening of their own.
@@ -1123,7 +1161,6 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
         if (
             !flowName
             || !isHydrated
-            || suppressPreview
             || isDragging
             || editorMode !== 'structured'
         ) return;
@@ -1179,7 +1216,6 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
         flowMetadata,
         requestPreview,
         setDiagnostics,
-        suppressPreview,
         isDragging,
         isHydrated,
         editorMode,
@@ -1190,7 +1226,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
 
     // Handle new connections via UI
     const onNodesChange = useCallback((changes: NodeChange<Node>[]) => {
-        if (expandChildFlows) {
+        if (isCanvasLocked) {
             return
         }
         setNodes((currentNodes) => {
@@ -1254,10 +1290,10 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
             }
             return nextNodes;
         });
-    }, [edges, enforceSingleSelectedNode, expandChildFlows, scheduleEdgeRouting, scheduleSave, setNodes, setSelectedNodeId]);
+    }, [edges, enforceSingleSelectedNode, isCanvasLocked, scheduleEdgeRouting, scheduleSave, setNodes, setSelectedNodeId]);
 
     const onEdgesChange = useCallback((changes: EdgeChange<Edge>[]) => {
-        if (expandChildFlows) {
+        if (isCanvasLocked) {
             return
         }
         setEdges((currentEdges) => {
@@ -1283,7 +1319,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
             }
             return nextEdges;
         });
-    }, [enforceSingleSelectedEdge, expandChildFlows, nodes, scheduleEdgeRouting, scheduleSave, setEdges, setSelectedEdgeId]);
+    }, [enforceSingleSelectedEdge, isCanvasLocked, nodes, scheduleEdgeRouting, scheduleSave, setEdges, setSelectedEdgeId]);
 
     // The flow's edits, latest last, for Cmd/Ctrl+Z to take back: a deletion it puts back, a step it
     // removes, a route it removes or moves back, an inspector or flow settings field it sets back. It
@@ -1390,7 +1426,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
 
     const onConnect = useCallback(
         (params: Connection | Edge) => {
-            if (expandChildFlows) {
+            if (isCanvasLocked) {
                 return
             }
             // Cmd/Ctrl+Z removes a new route, or moves a route given again by its ID back where it went.
@@ -1437,13 +1473,13 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                 return newEdges;
             });
         },
-        [expandChildFlows, nodes, pushEdit, scheduleEdgeRouting, scheduleSave, setEdges],
+        [isCanvasLocked, nodes, pushEdit, scheduleEdgeRouting, scheduleSave, setEdges],
     );
     // The inspector's route form adds a route through the same path as a drag.
     useEffect(() => { connectRef.current = onConnect; }, [onConnect]);
 
     const onAddNode = useCallback(() => {
-        if (!flowName || expandChildFlows) return;
+        if (!flowName || isCanvasLocked) return;
         // A deleted step that Cmd/Ctrl+Z can still put back keeps its ID.
         const ids = new Set([...nodes, ...editsRef.current.flatMap((edit) => (edit.kind === 'delete' ? edit.nodes : []))].map((node) => node.id));
         let count = 1;
@@ -1494,7 +1530,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
         const observer = new ResizeObserver(show);
         observer.observe(canvas);
         window.setTimeout(() => observer.disconnect(), 1000);
-    }, [edges, enforceSingleSelectedNode, expandChildFlows, flowName, getZoom, nodes, pushEdit, scheduleEdgeRouting, scheduleSave, setNodes, setViewport]);
+    }, [edges, enforceSingleSelectedNode, isCanvasLocked, flowName, getZoom, nodes, pushEdit, scheduleEdgeRouting, scheduleSave, setNodes, setViewport]);
 
     const applyLaidOutGraph = useCallback((layoutGraph: LaidOutFlowGraph) => {
         layoutStateRef.current = layoutGraph.layout
@@ -1505,7 +1541,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
     }, [persistLayoutState, setEdges, setNodes])
 
     const onAutoArrange = useCallback(async () => {
-        if (!flowName || expandChildFlows) {
+        if (!flowName || isCanvasLocked) {
             return
         }
 
@@ -1522,10 +1558,10 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
         })
         setLastLayoutMs(Math.max(0, nowMs() - layoutStart))
         applyLaidOutGraph(layoutGraph)
-    }, [applyLaidOutGraph, edges, expandChildFlows, flowName, nodes])
+    }, [applyLaidOutGraph, edges, isCanvasLocked, flowName, nodes])
 
     const onResetSavedLayout = useCallback(async () => {
-        if (!flowName || expandChildFlows) {
+        if (!flowName || isCanvasLocked) {
             return
         }
 
@@ -1543,7 +1579,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
         })
         setLastLayoutMs(Math.max(0, nowMs() - layoutStart))
         applyLaidOutGraph(layoutGraph)
-    }, [applyLaidOutGraph, edges, expandChildFlows, flowName, nodes])
+    }, [applyLaidOutGraph, edges, isCanvasLocked, flowName, nodes])
 
     const reloadFlow = useCallback(() => {
         hydratedRef.current = false;
@@ -1717,12 +1753,15 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
     ]);
 
     useEffect(() => {
+        // Child flows may change while the editor is away, so a return re-previews the canvas.
+        if (!isActive) hydratedExpandChildFlowsRef.current = null
         if (
             !isActive
             || !flowName
             || !isHydrated
             || editorMode !== 'structured'
-            || (suppressPreview && !expandChildFlows)
+            // The canvas was just previewed this way, by the flow's load or this effect.
+            || hydratedExpandChildFlowsRef.current === expandChildFlows
         ) {
             return
         }
@@ -1763,7 +1802,13 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                         expandChildren: expandChildFlows,
                     },
                 )
-                if (controller.signal.aborted || !hydrated) {
+                if (controller.signal.aborted) {
+                    return
+                }
+                if (!hydrated) {
+                    if (awaitingParentGraph) {
+                        setFlowLoadFailure({ flow: flowName, project: activeProjectPath, ...graphlessPreviewFailureReason(preview.diagnostics) })
+                    }
                     return
                 }
                 canonicalFlowRef.current = hydrated.flow
@@ -1774,8 +1819,12 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                 // The fresh graph replaces the canvas's nodes; what is selected stays marked on it.
                 setNodes(withStoreSelection(hydrated.nodes, 'node'))
                 setEdges(withStoreSelection(hydrated.edges, 'edge'))
+                setCanvasExpandChildFlows(expandChildFlows)
                 frameNewGraph(hydrated.nodes)
-                if (!expandChildFlowsRef.current) {
+                hydratedExpandChildFlowsRef.current = expandChildFlows
+                // A failed refresh before it said the flow didn't open; this one opened it.
+                setFlowLoadFailure(null)
+                if (!expandChildFlows) {
                     persistLayoutState(hydrated.layout, false)
                 }
             })
@@ -1784,12 +1833,18 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                     return
                 }
                 console.error(error)
+                // Parent has no graph to show without this preview, so the flow didn't open.
+                if (awaitingParentGraph) {
+                    setFlowLoadFailure({ flow: flowName, project: activeProjectPath, ...flowLoadFailureReason(error) })
+                }
             })
 
         return () => {
             controller.abort()
         }
     }, [
+        activeProjectPath,
+        awaitingParentGraph,
         expandChildFlows,
         flowName,
         frameNewGraph,
@@ -1797,9 +1852,9 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
         isHydrated,
         isActive,
         persistLayoutState,
+        setFlowLoadFailure,
         replaceFlowMetadata,
         requestPreview,
-        suppressPreview,
         setEdges,
         setNodes,
     ]);
@@ -1807,7 +1862,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
     const loadFailure = flowLoadFailed(flowLoadFailure, flowName, activeProjectPath) ? flowLoadFailure : null;
     const flowOpen = Boolean(flowName) && !loadFailure;
     // An invalid flow opens no canvas, but its files do.
-    const canRepairFiles = Boolean(loadFailure && !loadFailure.missing && flowFiles.length > 0);
+    const canRepairFiles = Boolean(loadFailure?.invalid && flowFiles.length > 0);
     const loadProblems: FlowProblem[] | null = loadFailure && !loadFailure.missing ? loadFailure.problems ?? null : null;
     // A problem's file, while the flow's files have it.
     const flowFileNamed = (file: string | null) => (file && flowFiles.some((flowFile) => flowFile.name === file) ? file : null);
@@ -1826,6 +1881,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                     modeDisabled={!isHydrated || switchingEditorMode}
                     switchingMode={switchingEditorMode}
                     childFlowsExpanded={expandChildFlows}
+                    awaitingGraph={awaitingParentGraph}
                     hasChildFlows={nodes.some((node) => node.data?.kind === 'subflow')}
                     runDisabledReason={runDisabledReason}
                     onSelectStructured={() => void selectEditorMode('structured')}
@@ -1902,8 +1958,8 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                             id="flow-editor"
                             className="flow-canvas"
                             style={{ background: 'transparent' }}
-                            nodes={nodes}
-                            edges={edges}
+                            nodes={awaitingParentGraph ? NO_NODES : nodes}
+                            edges={awaitingParentGraph ? NO_EDGES : edges}
                             onNodesChange={onNodesChange}
                             onEdgesChange={onEdgesChange}
                             onDelete={onDelete}

@@ -286,7 +286,6 @@ export interface PipelineAnswerResponse {
     question_id: string
 }
 
-export type PipelineGraphResponse = string
 export type PipelineGraphPreviewResponse = PreviewResponsePayload
 
 export interface RunRecordResponse {
@@ -366,18 +365,6 @@ export interface RunAgentSettingsResponse {
 
 export interface RunsListResponse {
     runs: RunRecordResponse[]
-}
-
-export interface RuntimeStatusResponse {
-    status: string
-    outcome?: 'success' | 'failure' | null
-    outcome_reason_code?: string | null
-    outcome_reason_message?: string | null
-    last_error?: string | null
-    last_working_directory?: string | null
-    last_model?: string | null
-    last_completed_nodes?: string[] | null
-    last_flow_name?: string | null
 }
 
 function parseRunJournalEntryResponse(
@@ -722,16 +709,6 @@ export function parsePipelineAnswerResponse(
     }
 }
 
-export function parsePipelineGraphResponse(payload: unknown, endpoint = '/attractor/pipelines/{id}/graph'): PipelineGraphResponse {
-    if (typeof payload !== 'string') {
-        throw new ApiSchemaError(endpoint, 'Expected SVG/text response body.')
-    }
-    if (payload.trim().length === 0) {
-        throw new ApiSchemaError(endpoint, 'Expected non-empty SVG/text response body.')
-    }
-    return payload
-}
-
 export function parsePipelineGraphPreviewResponse(
     payload: unknown,
     endpoint = '/attractor/pipelines/{id}/graph-preview',
@@ -975,21 +952,6 @@ export function parseRunsListResponse(payload: unknown, endpoint = '/attractor/r
     }
 }
 
-export function parseRuntimeStatusResponse(payload: unknown, endpoint = '/attractor/status'): RuntimeStatusResponse {
-    const record = expectObjectRecord(payload, endpoint)
-    return {
-        status: expectString(record.status, endpoint, 'status'),
-        outcome: asOptionalNullableString(record.outcome) as RuntimeStatusResponse['outcome'],
-        outcome_reason_code: asOptionalNullableString(record.outcome_reason_code),
-        outcome_reason_message: asOptionalNullableString(record.outcome_reason_message),
-        last_error: asOptionalNullableString(record.last_error),
-        last_working_directory: asOptionalNullableString(record.last_working_directory),
-        last_model: asOptionalNullableString(record.last_model),
-        last_completed_nodes: asOptionalStringArray(record.last_completed_nodes) ?? null,
-        last_flow_name: asOptionalNullableString(record.last_flow_name),
-    }
-}
-
 export async function fetchFlowListValidated(projectPath: string | null): Promise<string[]> {
     return fetchJsonWithValidation(
         attractorUrl(`/api/flows${projectQuery(projectPath)}`),
@@ -1210,11 +1172,6 @@ export async function fetchPipelineAnswerValidated(
     ).then(notifyAttentionChanged(environmentId))
 }
 
-export async function fetchPipelineGraphValidated(pipelineId: string): Promise<PipelineGraphResponse> {
-    const url = attractorUrl(`/pipelines/${encodeURIComponent(pipelineId)}/graph`)
-    return fetchTextWithValidation(url, undefined, '/attractor/pipelines/{id}/graph', parsePipelineGraphResponse)
-}
-
 export async function fetchPipelineGraphPreviewValidated(
     pipelineId: string,
     init?: RequestInit,
@@ -1239,10 +1196,6 @@ export async function fetchRunsListValidated(projectPath?: string | null, signal
         ? `${attractorUrl('/runs')}?project_path=${encodeURIComponent(projectPath)}`
         : attractorUrl('/runs')
     return fetchJsonWithValidation(url, { signal }, '/attractor/runs', parseRunsListResponse)
-}
-
-export async function fetchRuntimeStatusValidated(): Promise<RuntimeStatusResponse> {
-    return fetchJsonWithValidation(attractorUrl('/status'), undefined, '/attractor/status', parseRuntimeStatusResponse)
 }
 
 export interface ArtifactListEntry {

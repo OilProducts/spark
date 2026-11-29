@@ -321,8 +321,6 @@ export const TONE_STYLES: Record<StatusTone, string> = {
     muted: 'border-border text-muted-foreground',
 }
 
-export const RUN_JOURNAL_WINDOW_SIZE = 80
-
 // The one place that decides which run/node status reads as which tone; unknown statuses are muted.
 const STATUS_TONES: Record<string, StatusTone> = {
     running: 'info',
@@ -375,8 +373,10 @@ export const runRecordTone = (run: Pick<RunRecord, 'status' | 'outcome'>): Statu
 
 export const canCancelRun = (status: string) => status === 'running' || status === 'waiting'
 
+const TERMINAL_RUN_STATUSES = new Set(['completed', 'failed', 'canceled', 'cancelled', 'aborted', 'validation_error'])
+
 /** A run that can no longer change: it takes no answer, steer or cancel. */
-export const runHasEnded = (status: string) => ['completed', 'failed', 'canceled', 'aborted', 'validation_error'].includes(status)
+export const runHasEnded = (status: string) => TERMINAL_RUN_STATUSES.has(status)
 
 export const canContinueRun = (status: string) => !['queued', 'running', 'waiting', 'cancel_requested', 'abort_requested', 'pause_requested', 'unreadable'].includes(status)
 export const canRetryRun = (status: string) => status === 'failed'
@@ -389,23 +389,6 @@ export const cancelRunActionLabel = (status: string) => {
         return 'Canceled'
     }
     return 'Cancel'
-}
-
-export const cancelRunDisabledReason = (status: string) => {
-    if (status === 'cancel_requested' || status === 'abort_requested') {
-        return 'Cancel already requested for this run.'
-    }
-    if (status === 'canceled' || status === 'aborted') {
-        return 'This run is already canceled.'
-    }
-    return 'Cancel is only available while the run is active.'
-}
-
-export const formatOutcomeLabel = (value?: string | null) => {
-    if (!value) return '—'
-    if (value === 'success') return 'Success'
-    if (value === 'failure') return 'Failure'
-    return value
 }
 
 export const formatTimestamp = (value?: string | null) => {

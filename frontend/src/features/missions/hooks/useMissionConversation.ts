@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ConversationResetError, fetchConversationChangesValidated, fetchConversationPageValidated } from '@/lib/api/conversationsApi'
 import { ApiHttpError } from '@/lib/api/shared'
 import { applyConversationBatch, applyConversationPage, type NormalizedConversationRecord } from '@/features/projects/model/projectsHomeState'
-import type { Mission } from '../MissionsPanel'
+import type { Mission } from '../model/missionApi'
 
 type Loaded = { id: string; record: NormalizedConversationRecord | null; error: string }
 
