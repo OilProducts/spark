@@ -732,10 +732,10 @@ fn settings_command() -> Command {
     };
     domain("settings", "Read, validate and save workspace settings.").subcommands([
         leaf("get", "Print the effective settings.").args([
-            project("Include this project's settings; defaults to SPARK_PROJECT_PATH unless --workspace is set"),
+            project("Print this project's settings; defaults to SPARK_PROJECT_PATH unless --workspace is set"),
             switch(
                 "workspace",
-                "Print workspace settings only, ignoring SPARK_PROJECT_PATH",
+                "Print workspace settings even when SPARK_PROJECT_PATH is set",
             )
             .conflicts_with_all(["project", "conversation", "conversation-id", "client"]),
             value(
@@ -750,7 +750,15 @@ fn settings_command() -> Command {
                 "Include this conversation's settings, by conversation id",
             ),
             value("client", "ID", "Include this client's settings"),
-        ]),
+        ])
+        .after_help(
+            "With no project, conversation or client selected, prints workspace settings \
+             (runtime, providers, agents, llm_profiles). Each section's revision, such as \
+             runtime.revision, is the expected_revision for spark settings validate and set.\n\n\
+             Examples:\n  \
+             spark settings get --workspace\n  \
+             spark settings get --project /path/to/repo",
+        ),
         leaf("validate", "Check settings without saving them.")
             .arg(json())
             .after_help(
@@ -2641,23 +2649,31 @@ fn answer_open_run_question(plan: &ApiRequestPlan, run_id: &str, token: &Tokens)
     submit_answer_once(&post, token, &format!("spark run questions {run_id}"))
 }
 
+/// Sends an answer once. An HTTP rejection is reported as usual; a lost
+/// request or an unreadable success response is reported as uncertain and
+/// never resent, naming `check_command` to see whether the question closed.
 fn submit_answer_once(plan: &ApiRequestPlan, token: &Tokens, check_command: &str) -> CommandOutput {
+    let unknown = |error: String| {
+        failure(
+            format!(
+                "The answer's outcome is unknown ({error}); it was not resent. Run {check_command} to see whether the question closed."
+            ),
+            EXIT_GENERAL_FAILURE,
+            None,
+            Some((&plan.base_url, plan.target_source)),
+        )
+    };
     let response = match send(plan, token, Some(REQUEST_TIMEOUT)) {
         Ok(response) => response,
-        Err(Failure::Transport(error) | Failure::Http(_, error)) => {
-            return failure(
-                format!(
-                    "The answer's outcome is unknown ({error}); it was not resent. Run {check_command} to see whether the question closed."
-                ),
-                EXIT_GENERAL_FAILURE,
-                None,
-                Some((&plan.base_url, plan.target_source)),
-            )
-        }
+        Err(Failure::Transport(error) | Failure::Http(_, error)) => return unknown(error),
+    };
+    let response = match check_status(response) {
+        Ok(response) => response,
+        Err(error) => return failure_output(plan, error, token),
     };
     match read_payload(response) {
         Ok(payload) => success_json(&payload),
-        Err(error) => failure_output(plan, error, token),
+        Err(Failure::Transport(error) | Failure::Http(_, error)) => unknown(error),
     }
 }
 
@@ -2763,10 +2779,12 @@ fn validate_flow_dir(
             EXIT_GENERAL_FAILURE,
         );
     }
+    // Ancestors of the resolved path, so `--dir .` finds its project too.
+    let located = spark_common::paths::canonicalize_clean(&flow_path).unwrap_or(flow_path.clone());
     let project = project
         .map(|project| expand_user_path(project, env))
         .or_else(|| {
-            flow_path.ancestors().find_map(|dir| {
+            located.ancestors().find_map(|dir| {
                 let spark = dir.parent()?;
                 (dir.file_name()? == "definitions" && spark.file_name()? == ".spark")
                     .then(|| spark.parent())
@@ -2787,9 +2805,9 @@ fn validate_flow_dir(
             .map_err(flow_source_validation_error)
     });
     // Subflows validate against their effective children, as at launch.
-    let flow_name = flow_path.ancestors().find_map(|dir| {
+    let flow_name = located.ancestors().find_map(|dir| {
         (dir.file_name()? == "flows")
-            .then(|| flow_path.strip_prefix(dir).ok())
+            .then(|| located.strip_prefix(dir).ok())
             .flatten()
             .map(|name| name.to_string_lossy().replace('\\', "/"))
     });

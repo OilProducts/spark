@@ -670,13 +670,21 @@ fn process_answer_by_question_id_with_a_lost_response_is_reported_unknown_and_no
             "spark run questions r-1",
         ),
     ];
-    for (command, path, check_command) in cases {
+    // Closes without responding, or sends headers and drops the body.
+    let replies: [&[u8]; 2] = [
+        b"",
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"ans",
+    ];
+    for ((command, path, check_command), reply) in cases
+        .into_iter()
+        .flat_map(|case| replies.map(|reply| (case, reply)))
+    {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
         let base_url = format!("http://{}", listener.local_addr().expect("local addr"));
-        // Reads the answer, then closes without responding.
         let server = thread::spawn(move || {
             let (mut stream, _addr) = listener.accept().expect("accept");
             let request = read_http_request(&mut stream);
+            stream.write_all(reply).expect("write reply");
             drop(stream);
             (listener, request)
         });
@@ -1316,6 +1324,17 @@ fn process_flow_validate_dir_resolves_roles_through_the_flows_org() {
     let loose = temp.path().join("loose/work");
     crate::write_flow_json(&loose, flow);
     let loose = loose.to_string_lossy().to_string();
+    // A relative --dir resolves before its containing project is found.
+    let relative = Command::new(spark_bin())
+        .args(["flow", "validate", "--dir", "."])
+        .current_dir(&flow_dir)
+        .env_clear()
+        .env("HOME", temp.path())
+        .env("SPARK_HOME", &home)
+        .env(spark_common::project::PROJECT_PATH_ENV, &other)
+        .output()
+        .expect("run spark");
+    assert_eq!(status(&relative), "ok", "{relative:?}");
     let ambient = with_ambient(
         &project.to_string_lossy(),
         &["flow", "validate", "--dir", &loose],
