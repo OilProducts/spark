@@ -1,6 +1,6 @@
 import type { Edge, Node } from '@xyflow/react'
-import type { TriggerResponse } from '@/lib/workspaceClient'
-import type { PipelineResultResponse } from '@/lib/attractorClient'
+import type { TriggerResponse } from '@/lib/api/workspaceApi'
+import type { PipelineResultResponse } from '@/lib/api/attractorApi'
 import type { PendingConversationTurnState, PendingUserMessage } from '@/features/projects/model/conversationState'
 import type { ProjectConversationCacheState } from '@/features/projects/model/projectsHomeState'
 import type { ComposerAttachment } from '@/features/projects/model/types'

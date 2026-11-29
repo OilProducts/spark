@@ -49,16 +49,6 @@ export default defineConfig([
       '@typescript-eslint/no-restricted-imports': ['error', {
         paths: [
           {
-            name: '@/lib/attractorClient',
-            message: 'Presentation files must not call API clients directly. Move API usage into feature hooks, services, or model loaders.',
-            allowTypeImports: true,
-          },
-          {
-            name: '@/lib/workspaceClient',
-            message: 'Presentation files must not call API clients directly. Move API usage into feature hooks, services, or model loaders.',
-            allowTypeImports: true,
-          },
-          {
             name: '@/lib/apiClient',
             message: 'Presentation files must not call API clients directly. Move API usage into feature hooks, services, or model loaders.',
             allowTypeImports: true,

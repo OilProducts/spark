@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 
-import { ApiHttpError, fetchPipelineCancelValidated, fetchPipelineRetryValidated, fetchPipelineSteerValidated } from '@/lib/attractorClient'
+import { fetchPipelineCancelValidated, fetchPipelineRetryValidated, fetchPipelineSteerValidated } from '@/lib/api/attractorApi'
+import { ApiHttpError } from '@/lib/api/shared'
 import { useDialogController } from '@/components/app/dialog-controller'
 import { useStore } from '@/store'
 

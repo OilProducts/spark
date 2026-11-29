@@ -1,4 +1,4 @@
-import type { TriggerResponse, TriggerSourceType } from '@/lib/workspaceClient'
+import type { TriggerResponse, TriggerSourceType } from '@/lib/api/workspaceApi'
 import { normalizeProjectPath } from '@/lib/projectPaths'
 import type { RegisteredProject } from '@/state/store-types'
 import { isUnregisteredTarget, projectLabel } from '@/features/projects/model/projectChoices'

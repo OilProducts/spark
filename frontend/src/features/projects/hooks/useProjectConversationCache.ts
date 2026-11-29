@@ -6,8 +6,8 @@ import type {
     ConversationBatch,
     ConversationPage,
     ConversationStreamDeltaEventResponse,
-} from '@/lib/workspaceClient'
-import { fetchProjectConversationListValidated } from '@/lib/workspaceClient'
+} from '@/lib/api/workspaceApi'
+import { fetchProjectConversationListValidated } from '@/lib/api/workspaceApi'
 import {
     applyConversationBatchToCache,
     applyConversationPageToCache,

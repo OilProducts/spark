@@ -1,6 +1,7 @@
 import { selectSelectedRunId } from '@/state/runsSessionSelectors'
 import { useCallback, useMemo, type SetStateAction } from 'react'
-import { ApiHttpError, fetchPipelineAnswerValidated } from '@/lib/attractorClient'
+import { fetchPipelineAnswerValidated } from '@/lib/api/attractorApi'
+import { ApiHttpError } from '@/lib/api/shared'
 import { useStore } from '@/store'
 import type { FormReply } from '@/lib/forms'
 import type { RunDetailSessionState } from '@/state/viewSessionTypes'

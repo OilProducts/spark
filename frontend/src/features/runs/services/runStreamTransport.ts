@@ -1,15 +1,12 @@
 import {
-    ApiHttpError,
     fetchPipelineJournalValidated,
     fetchPipelineStatusValidated,
-} from '@/lib/attractorClient'
+} from '@/lib/api/attractorApi'
 
-export { ApiHttpError }
+export { ApiHttpError } from '@/lib/api/shared'
 
 export const loadSelectedRunStatus = fetchPipelineStatusValidated
 export const loadSelectedRunJournal = fetchPipelineJournalValidated
 
-export {
-    fetchRunActivityValidated as loadRunTranscript,
-    parseRunTranscriptSegment as parseLiveRunTranscriptSegment,
-} from '@/lib/api/attractorApi'
+export { fetchRunActivityValidated as loadRunTranscript } from './runActivity'
+export { parseRunTranscriptSegment as parseLiveRunTranscriptSegment } from '@/lib/api/attractorApi'

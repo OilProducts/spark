@@ -3,12 +3,12 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
 import { DialogProvider } from '@/components/app/dialog-controller'
-import { fetchPipelineCancelValidated } from '@/lib/attractorClient'
+import { fetchPipelineCancelValidated } from '@/lib/api/attractorApi'
 
 import { useRunActions } from '../hooks/useRunActions'
 
-vi.mock('@/lib/attractorClient', async (importOriginal) => ({
-    ...await importOriginal<typeof import('@/lib/attractorClient')>(),
+vi.mock('@/lib/api/attractorApi', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/lib/api/attractorApi')>(),
     fetchPipelineCancelValidated: vi.fn().mockResolvedValue({}),
 }))
 

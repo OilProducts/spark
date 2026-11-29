@@ -2,12 +2,11 @@ import { useEffect, useMemo, useState } from 'react'
 import { useSettingsNavigationProtection } from '@/features/settings/hooks/useSettingsNavigationProtection'
 
 import {
-    ApiHttpError,
-    ApiSchemaError,
     fetchWorkspaceSettingsValidated,
     updateProjectStateValidated,
     type WorkspaceSettingsResponse,
-} from '@/lib/workspaceClient'
+} from '@/lib/api/workspaceApi'
+import { ApiHttpError, ApiSchemaError } from '@/lib/api/shared'
 import { useStore } from '@/store'
 import { fetchProjectExecutionSettings } from '@/lib/api/settingsApi'
 import { extractApiErrorMessage, toHydratedProjectRecord } from '../model/projectsHomeState'

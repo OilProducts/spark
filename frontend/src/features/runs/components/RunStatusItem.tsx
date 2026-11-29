@@ -1,7 +1,7 @@
 import { useState, type ComponentProps, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 
-import type { PipelineResultResponse } from '@/lib/attractorClient'
+import type { PipelineResultResponse } from '@/lib/api/attractorApi'
 import type { TokenUsageBucketResponse } from '@/lib/api/attractorApi'
 import { InlineError } from '@/components/app/inline-error'
 import { StatusDot } from '@/components/app/status'

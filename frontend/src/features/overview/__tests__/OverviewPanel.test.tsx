@@ -20,8 +20,8 @@ let chats: Chat[] = []
 let chatsDown = false
 // The project path of each thread-list request; the Overview asks once for every project.
 let chatListRequests: (string | null)[] = []
-vi.mock('@/lib/workspaceClient', async (original) => {
-    const client = await original<typeof import('@/lib/workspaceClient')>()
+vi.mock('@/lib/api/workspaceApi', async (original) => {
+    const client = await original<typeof import('@/lib/api/workspaceApi')>()
     const { summarySnapshot } = await import('@/test/conversationWire')
     return {
         ...client,

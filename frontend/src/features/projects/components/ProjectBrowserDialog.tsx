@@ -13,7 +13,7 @@ import { InlineError } from '@/components/app/inline-error'
 import { Empty, EmptyDescription, EmptyHeader } from '@/components/ui/empty'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import type { ProjectBrowseEntryResponse } from '@/lib/workspaceClient'
+import type { ProjectBrowseEntryResponse } from '@/lib/api/workspaceApi'
 
 type ProjectBrowserDialogProps = {
     open: boolean

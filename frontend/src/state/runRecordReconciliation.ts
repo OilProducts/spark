@@ -1,4 +1,4 @@
-import type { PipelineStatusResponse } from '@/lib/attractorClient'
+import type { PipelineStatusResponse } from '@/lib/api/attractorApi'
 import type { RunRecord } from '@/features/runs/model/shared'
 
 export function toRunRecord(status: PipelineStatusResponse): RunRecord {

@@ -3,12 +3,12 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { resetStoreForEnvironmentSwitch, useStore } from '@/store'
 import { switchEnvironment } from '@/test/environments'
 import { DialogProvider } from '@/components/app/dialog-controller'
-import { fetchPipelineStartValidated, fetchPipelineContinueValidated, type PipelineStartResponse } from '@/lib/attractorClient'
+import { fetchPipelineStartValidated, fetchPipelineContinueValidated, type PipelineStartResponse } from '@/lib/api/attractorApi'
 import { useStartPipeline } from '../hooks/useStartPipeline'
 
-vi.mock('@/lib/workspaceClient', () => ({ fetchProjectMetadataValidated: vi.fn().mockResolvedValue({ branch: 'main' }) }))
-vi.mock('@/lib/attractorClient', async (original) => ({
-    ...await original<typeof import('@/lib/attractorClient')>(),
+vi.mock('@/lib/api/workspaceApi', () => ({ fetchProjectMetadataValidated: vi.fn().mockResolvedValue({ branch: 'main' }) }))
+vi.mock('@/lib/api/attractorApi', async (original) => ({
+    ...await original<typeof import('@/lib/api/attractorApi')>(),
     fetchPipelineStartValidated: vi.fn(), fetchPipelineContinueValidated: vi.fn(),
 }))
 const form = { projectPath: '/a', workingDirectory: '/a', flowSource: 'flow', model: null }

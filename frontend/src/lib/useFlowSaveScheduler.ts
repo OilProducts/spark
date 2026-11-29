@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from 'react'
 import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 import { registerPendingFlowSave, saveFlowContent, sendPendingFlowSaves } from '@/lib/flowPersistence'
 import { useStore } from '@/store'
-import type { FlowSaveContent } from '@/lib/attractorClient'
+import type { FlowSaveContent } from '@/lib/api/attractorApi'
 
 interface PendingFlowSaveRequest {
     flowName: string

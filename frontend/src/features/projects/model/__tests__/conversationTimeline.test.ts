@@ -1,5 +1,5 @@
 import { applyConversationPage, getConversationTimelineEntries } from '@/features/projects/model/projectsHomeState'
-import { parseConversationPageResponse } from '@/lib/workspaceClient'
+import { parseConversationPageResponse } from '@/lib/api/workspaceApi'
 import { conversationPage } from '@/test/conversationWire'
 
 const baseSnapshot = {

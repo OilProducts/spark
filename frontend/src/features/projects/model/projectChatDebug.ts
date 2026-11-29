@@ -1,4 +1,4 @@
-import type { ConversationTurnResponse } from '@/lib/workspaceClient'
+import type { ConversationTurnResponse } from '@/lib/api/workspaceApi'
 
 export const isProjectChatDebugEnabled = () => {
     if (typeof window === 'undefined') {

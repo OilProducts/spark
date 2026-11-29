@@ -1,5 +1,5 @@
 import { parseFormQuestion } from '@/lib/forms'
-import { ApiHttpError } from '@/lib/attractorClient'
+import { ApiHttpError } from '@/lib/api/shared'
 import { describeFailure, isCancelReason } from './runOverviewModel'
 import type {
     PendingInterviewGate,

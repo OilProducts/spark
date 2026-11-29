@@ -1,6 +1,6 @@
 import { buildProjectsHomeViewModel } from '@/features/projects/model/projectsHomeViewModel'
 import { applyConversationPage } from '@/features/projects/model/projectsHomeState'
-import { parseConversationPageResponse } from '@/lib/workspaceClient'
+import { parseConversationPageResponse } from '@/lib/api/workspaceApi'
 import { conversationPage } from '@/test/conversationWire'
 
 const hydrateConversationRecordFromSnapshot = (fixture: typeof snapshot) => (

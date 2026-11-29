@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
 
-import { ApiHttpError } from '@/lib/attractorClient'
+import { ApiHttpError } from '@/lib/api/shared'
 import {
     fetchWorkspaceFlowValidated,
     type WorkspaceFlowResponse,
-} from '@/lib/workspaceClient'
+} from '@/lib/api/workspaceApi'
 
 export type FlowLaunchMetadata = WorkspaceFlowResponse & {
     /** Set when the request failed (the network or the server), which says nothing of the flow: ask again. */

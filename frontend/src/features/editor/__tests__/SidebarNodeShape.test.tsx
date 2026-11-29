@@ -12,8 +12,8 @@ const { fetchFlowListMock, deleteFlowMock } = vi.hoisted(() => ({
     deleteFlowMock: vi.fn(async () => undefined),
 }))
 
-vi.mock('@/lib/attractorClient', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/lib/attractorClient')>()
+vi.mock('@/lib/api/attractorApi', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/lib/api/attractorApi')>()
     return {
         ...actual,
         fetchFlowListValidated: fetchFlowListMock,

@@ -2,7 +2,7 @@ import type {
     ConversationChatMode,
     ConversationSegmentResponse,
     ConversationTurnResponse,
-} from '@/lib/workspaceClient'
+} from '@/lib/api/workspaceApi'
 import { toTranscriptToolCall } from '@/components/app/transcript/groupTranscript'
 import type { ConversationTimelineEntry } from './types'
 

@@ -18,7 +18,7 @@ import {
     type ConversationBatch,
     type ConversationChatMode,
     updateConversationSettingsValidated,
-} from '@/lib/workspaceClient'
+} from '@/lib/api/workspaceApi'
 import { randomHexId } from '@/lib/utils'
 import { homeSessionStart, openByItself, opensByItself } from '@/state/homeSessionSlice'
 import { useStore, whenEnvironmentShown } from '@/store'

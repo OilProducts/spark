@@ -4,6 +4,7 @@ import { resetStoreForEnvironmentSwitch, useStore } from '@/store'
 import { switchEnvironment } from '@/test/environments'
 import { initialEditorSessionState } from '../editorSlice'
 import { initialHomeSessionState } from '../homeSessionSlice'
+import { initialPreferencesState } from '../preferencesSlice'
 import { initialRunsSessionState } from '../runsSessionSlice'
 import { initialTriggersSessionState } from '../triggersSessionSlice'
 import { initialWorkspaceState } from '../workspaceSlice'
@@ -13,6 +14,7 @@ const freshEnvironmentState = () => ({
     ...initialHomeSessionState(),
     ...initialRunsSessionState(),
     ...initialTriggersSessionState(),
+    ...initialPreferencesState(),
     ...initialEditorSessionState(),
 })
 
@@ -47,6 +49,9 @@ it('starts a switched-to environment from fresh state, its preferences included,
     store.setRunsSelectedRunId('run-1')
     store.updateTriggersSession({ selectedTriggerId: 'trigger-1' })
     store.markSaveFailure('Local failure', 'http')
+    store.setUiDefaults({ llm_model: 'local-default' })
+    store.setUiDefaults({ llm_provider: 'local-provider' })
+    expect(useStore.getState().uiDefaults).toMatchObject({ llm_model: 'local-default', llm_provider: 'local-provider' })
 
     await switchEnvironment('env-r')
     resetStoreForEnvironmentSwitch(false)
