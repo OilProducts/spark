@@ -1004,45 +1004,50 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                     fileCount: data.files.length,
                 });
 
-                const previewedExpandChildFlows = expandChildFlowsRef.current;
-                const { preview, elapsedMs } = await requestPreview(
-                    data.flow,
-                    {
+                // The canvas shows only the expansion selected when it lands: a selection changed while
+                // the flow loads is previewed again here, so its failure fails the load.
+                let previewedExpandChildFlows: boolean;
+                let hydrated: PreparedHydratedPreview | null;
+                do {
+                    previewedExpandChildFlows = expandChildFlowsRef.current;
+                    const { preview, elapsedMs } = await requestPreview(
+                        data.flow,
+                        {
+                            loadId,
+                            source: 'flow-load',
+                        },
+                        loadAbort.signal,
+                        {
+                            expandChildren: previewedExpandChildFlows,
+                        },
+                    );
+                    if (!isCurrentLoad()) {
+                        return;
+                    }
+
+                    setLastPreviewMs(elapsedMs);
+                    if (preview.diagnostics) {
+                        setDiagnostics(preview.diagnostics);
+                    } else {
+                        clearDiagnostics();
+                    }
+                    recordFlowLoadDebug('diagnostics:apply', flowName, {
                         loadId,
                         source: 'flow-load',
-                    },
-                    loadAbort.signal,
-                    {
+                        ...summarizeDiagnosticsForFlowLoadDebug(preview.diagnostics),
+                    });
+                    setFlowFiles(data.files);
+
+                    hydrated = await hydrateFromPreview(preview, {
+                        loadId,
+                        source: 'flow-load',
+                    }, {
                         expandChildren: previewedExpandChildFlows,
-                    },
-                );
-                if (!isCurrentLoad()) {
-                    return;
-                }
-
-                setLastPreviewMs(elapsedMs);
-                if (preview.diagnostics) {
-                    setDiagnostics(preview.diagnostics);
-                } else {
-                    clearDiagnostics();
-                }
-                recordFlowLoadDebug('diagnostics:apply', flowName, {
-                    loadId,
-                    source: 'flow-load',
-                    ...summarizeDiagnosticsForFlowLoadDebug(preview.diagnostics),
-                });
-                setFlowFiles(data.files);
-
-                // The canvas is built as previewed; a selection changed meanwhile re-previews once hydrated.
-                const hydrated = await hydrateFromPreview(preview, {
-                    loadId,
-                    source: 'flow-load',
-                }, {
-                    expandChildren: previewedExpandChildFlows,
-                });
-                if (!isCurrentLoad() || !hydrated) {
-                    return;
-                }
+                    });
+                    if (!isCurrentLoad() || !hydrated) {
+                        return;
+                    }
+                } while (previewedExpandChildFlows !== expandChildFlowsRef.current);
 
                 canonicalFlowRef.current = hydrated.flow;
                 replaceFlowMetadata(hydrated.flowMetadata);

@@ -904,12 +904,6 @@ describe('Frontend contract behavior', () => {
     })
     vi.stubGlobal('fetch', fetchMock)
 
-    act(() => {
-      useStore.setState((state) => ({
-        ...state,
-      }))
-    })
-
     const user = userEvent.setup()
     renderWithFlowProvider(<Editor />)
 

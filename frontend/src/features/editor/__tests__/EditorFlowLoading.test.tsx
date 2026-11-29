@@ -387,6 +387,28 @@ describe('Editor flow loading behavior', () => {
     await waitFor(() => expect(vi.mocked(loadEditorPreview).mock.calls.at(-1)?.[2]?.expandChildren).toBe(false))
     await waitFor(() => expect(screen.queryByText('Child Start')).not.toBeInTheDocument())
   })
+
+  it('never shows the expanded preview on the Parent canvas when Parent is clicked while it loads and its re-preview fails', async () => {
+    useStore.setState({ editorExpandChildFlowsByFlow: { 'flow-a.dot': true } })
+    vi.mocked(loadEditorPreview).mockClear()
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const firstPreview = createDeferred<EditorPreviewResponse>()
+    vi.mocked(loadEditorPreview)
+      .mockReturnValueOnce(firstPreview.promise)
+      .mockRejectedValue(new Error('preview failed'))
+
+    const user = userEvent.setup()
+    renderEditor()
+    await waitFor(() => expect(loadEditorPreview).toHaveBeenCalledTimes(1))
+    await user.click(screen.getByRole('button', { name: 'Parent' }))
+    await act(async () => firstPreview.resolve(buildManagerPreview({ expanded: true })))
+
+    await waitFor(() => expect(loadEditorPreview).toHaveBeenCalledTimes(2))
+    expect(vi.mocked(loadEditorPreview).mock.calls[1][2]?.expandChildren).toBe(false)
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(screen.queryByText('Child Start')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add step' })).not.toBeInTheDocument()
+  })
 })
 
 describe('Editor structured metadata', () => {
