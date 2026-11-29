@@ -22,7 +22,7 @@ import { useRunDetailResources } from '@/features/runs/hooks/useRunDetailResourc
 import { useRunsList } from '@/features/runs/hooks/useRunsList'
 import { useTriggersList } from '@/features/triggers/hooks/useTriggersList'
 import { buildWorkspaceLiveEventsUrl, dispatchConversationLiveEnvelope } from '@/features/workspace/services/liveEvents'
-import type { ConversationBatch } from '@/lib/workspaceClient'
+import type { ConversationBatch } from '@/lib/api/workspaceApi'
 import { useStore } from '@/store'
 import type { AppState } from '@/state/store-types'
 import { openByItself, opensByItself } from '@/state/homeSessionSlice'

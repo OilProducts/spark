@@ -4,7 +4,7 @@ import {
     fetchWorkspaceSettingsValidated,
     type ExecutionPlacementProfile,
     type WorkspaceSettingsResponse,
-} from '@/lib/workspaceClient'
+} from '@/lib/api/workspaceApi'
 import { normalizeProjectPath } from '@/lib/projectPaths'
 import { useStore } from '@/store'
 

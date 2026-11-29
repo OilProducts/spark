@@ -1,7 +1,7 @@
 import { selectSelectedRunId } from '@/state/runsSessionSelectors'
 import { useStore } from '@/store'
 import { applyConversationPageToCache, type ProjectConversationCacheState } from '@/features/projects/model/projectsHomeState'
-import { parseConversationPageResponse } from '@/lib/workspaceClient'
+import { parseConversationPageResponse } from '@/lib/api/workspaceApi'
 import { conversationPage } from '@/test/conversationWire'
 import { beforeEach, describe, expect, it } from 'vitest'
 

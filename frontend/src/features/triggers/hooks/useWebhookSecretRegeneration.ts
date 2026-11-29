@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { triggerKey, updateTriggerValidated, type TriggerResponse } from '@/lib/workspaceClient'
+import { triggerKey, updateTriggerValidated, type TriggerResponse } from '@/lib/api/workspaceApi'
 
 type UseWebhookSecretRegenerationArgs = {
     refreshTriggers: () => Promise<void>

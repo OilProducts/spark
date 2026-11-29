@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { parseTriggerResponse } from '@/lib/workspaceClient'
+import { parseTriggerResponse } from '@/lib/api/workspaceApi'
 
 import {
     browserTimeZone,

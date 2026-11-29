@@ -2,7 +2,7 @@ import { buildHydratedFlowGraph, layoutWithElk } from '@/features/workflow-canva
 import { filterAuthoredEdges, filterAuthoredNodes } from '@/features/workflow-canvas/derivedPreview'
 import { routeLabels } from '@/features/workflow-canvas/ValidationEdge'
 import { buildFlowLayoutFromNodesAndEdges, EDGE_RENDER_ROUTE_KEY, readNodeRect } from '@/lib/flowLayout'
-import type { PreviewResponsePayload } from '@/lib/attractorClient'
+import type { PreviewResponsePayload } from '@/lib/api/attractorApi'
 import {
     buildCanonicalFlowModelFromEditorState,
     buildFlowDefinitionFromCanonicalFlowModel,

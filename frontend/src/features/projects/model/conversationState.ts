@@ -2,7 +2,7 @@ import {
     compareRevisions,
     type ConversationRow,
     type ConversationSummaryResponse,
-} from '@/lib/workspaceClient'
+} from '@/lib/api/workspaceApi'
 import type { ConversationTimelineEntry } from './types'
 
 export type PendingConversationTurnState = {

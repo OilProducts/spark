@@ -1,4 +1,4 @@
-import { deleteFlowValidated, fetchFlowListValidated } from '@/lib/attractorClient'
+import { deleteFlowValidated, fetchFlowListValidated } from '@/lib/api/attractorApi'
 
 export const deleteFlowCatalogEntry = deleteFlowValidated
 export const loadFlowCatalog = fetchFlowListValidated

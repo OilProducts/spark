@@ -2,7 +2,7 @@ import { act, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useStore } from '@/store'
 import { applyConversationPageToCache } from '@/features/projects/model/projectsHomeState'
-import { parseConversationPageResponse } from '@/lib/workspaceClient'
+import { parseConversationPageResponse } from '@/lib/api/workspaceApi'
 import {
     TEST_GENERATION,
     conversationBatch,
@@ -199,7 +199,7 @@ it('drops a run journal entry repeated because the server subscribes before read
 
 it('a project\'s HTTP thread list loaded before the feed\'s snapshot never starts the feed\'s cursor', async () => {
     const { applySummarySnapshotToCache } = await import('@/features/projects/model/projectsHomeState')
-    const { parseConversationSummarySnapshotResponse } = await import('@/lib/workspaceClient')
+    const { parseConversationSummarySnapshotResponse } = await import('@/lib/api/workspaceApi')
     render(<WorkspaceLiveEventsController />)
     // Another project already has a conversation at a revision below the filtered watermark.
     useStore.getState().commitHomeConversationCache((current) => applySummarySnapshotToCache(

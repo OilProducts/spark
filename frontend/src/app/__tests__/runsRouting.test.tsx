@@ -7,7 +7,7 @@ import { EnvironmentBootstrap } from '@/app/EnvironmentSwitcher'
 import { selectEnvironment, useActiveEnvironment } from '@/lib/activeEnvironment'
 import { addsEntry, buildRunsHash, missionKey, parsePlaceHash, placeHash, roleKey, type Place } from '@/app/runsRouting'
 // eslint-disable-next-line @typescript-eslint/no-restricted-imports -- triggerKey names a trigger; it calls no API
-import { triggerKey, type TriggerResponse } from '@/lib/workspaceClient'
+import { triggerKey, type TriggerResponse } from '@/lib/api/workspaceApi'
 import { toHydratedProjectRecord } from '@/features/projects/model/projectsHomeState'
 import { useAddProject } from '@/features/projects/hooks/useAddProject'
 import { useConversationComposer } from '@/features/projects/hooks/useConversationComposer'

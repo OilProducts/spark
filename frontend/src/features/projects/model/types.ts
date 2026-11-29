@@ -7,7 +7,7 @@ import type {
     FlowLaunchResponse,
     FlowRunRequestResponse,
     RunRecoveryResponse,
-} from '@/lib/workspaceClient'
+} from '@/lib/api/workspaceApi'
 import type { TranscriptToolCall } from '@/components/app/transcript/SegmentRows'
 
 /** A file in a chat's unsent draft; `attachment` is set once the upload lands. */

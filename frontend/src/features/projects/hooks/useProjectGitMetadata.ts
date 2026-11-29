@@ -1,6 +1,7 @@
 import { useEffect, type Dispatch, type SetStateAction } from 'react'
 
-import { ApiHttpError, fetchProjectMetadataValidated } from '@/lib/workspaceClient'
+import { fetchProjectMetadataValidated } from '@/lib/api/workspaceApi'
+import { ApiHttpError } from '@/lib/api/shared'
 import { useStore } from '@/store'
 
 import type { ProjectGitMetadata } from '../model/presentation'

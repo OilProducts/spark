@@ -1,4 +1,4 @@
-import { ApiHttpError } from '@/lib/attractorClient'
+import { ApiHttpError } from '@/lib/api/shared'
 import type { DiagnosticEntry } from '@/state/store-types'
 import { nameNodes, problemSentence as sentence } from '@/lib/problemText'
 

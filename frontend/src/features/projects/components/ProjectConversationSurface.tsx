@@ -15,7 +15,7 @@ import {
 import { ModelChooser } from '@/components/model-chooser/ModelChooser'
 import { ShowThinkingToggle } from '@/components/app/transcript/SegmentRows'
 import type { ModelSettings } from '@/lib/api/settingsApi'
-import type { ConversationChatMode } from '@/lib/workspaceClient'
+import type { ConversationChatMode } from '@/lib/api/workspaceApi'
 import { useStore } from '@/store'
 import { CHAT_HEADING_ID } from '@/app/useAttention'
 import { cn } from '@/lib/utils'

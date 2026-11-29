@@ -3,7 +3,7 @@ import {
     reviewFlowRunRequestValidated,
     type ConversationBatch,
     type FlowRunRequestResponse,
-} from '@/lib/workspaceClient'
+} from '@/lib/api/workspaceApi'
 import { useDialogController } from '@/components/app/dialog-controller'
 import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 type UseConversationReviewsArgs = {

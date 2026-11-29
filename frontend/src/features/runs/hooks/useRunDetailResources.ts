@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react'
 
 import {
-    ApiHttpError,
     fetchPipelineArtifactPreviewValidated,
     fetchPipelineArtifactsValidated,
     fetchPipelineCheckpointValidated,
@@ -9,7 +8,8 @@ import {
     fetchPipelineQuestionsValidated,
     fetchPipelineResultValidated,
     pipelineArtifactHref,
-} from '@/lib/attractorClient'
+} from '@/lib/api/attractorApi'
+import { ApiHttpError } from '@/lib/api/shared'
 import { useStore } from '@/store'
 
 import { useRunsTransportReconnectSignal } from '../services/runsTransportReconnect'
@@ -66,7 +66,7 @@ const DEFAULT_RUN_DETAIL_SESSION = {
     contextError: null as ContextErrorState | null,
     contextSearchQuery: '',
     contextCopyStatus: '',
-    resultData: null as import('@/lib/attractorClient').PipelineResultResponse | null,
+    resultData: null as import('@/lib/api/attractorApi').PipelineResultResponse | null,
     resultStatus: 'idle' as const,
     resultError: null as string | null,
     artifactData: null as ArtifactListResponse | null,
