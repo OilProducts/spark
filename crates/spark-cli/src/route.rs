@@ -457,7 +457,6 @@ pub(crate) fn route(
                 body: body(answer),
                 view: View::Conversation(ConversationAction::Answer {
                     request_id: value_of(m, "request"),
-                    question: value_of(m, "question"),
                     value: value_of(m, "option").or_else(|| value_of(m, "text")),
                 }),
                 ..request(Post, by_handle(&id))

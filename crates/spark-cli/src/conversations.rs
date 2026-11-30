@@ -122,11 +122,7 @@ pub(crate) fn conversation_action(
             }
             (format!("{base}/settings"), Some(body))
         }
-        ConversationAction::Answer {
-            request_id,
-            question,
-            value,
-        } => {
+        ConversationAction::Answer { request_id, value } => {
             let request = match user_input_request(rows, request_id.as_deref(), handle) {
                 Ok(request) => request,
                 Err(output) => return output,
@@ -142,19 +138,20 @@ pub(crate) fn conversation_action(
                     .flatten()
                     .filter_map(|question| text_of(&question["id"]))
                     .collect::<Vec<_>>();
-                let question = match (question.as_deref(), questions.as_slice()) {
-                    (Some(question), _) => question,
-                    (None, [only]) => only,
-                    (None, _) => {
-                        return json_error(
-                            format!(
-                                "Request {request_id} asks {} questions ({}); pass --question with one of them, or --answers.",
-                                questions.len(),
-                                questions.join(", ")
-                            ),
-                            EXIT_GENERAL_FAILURE,
-                        )
-                    }
+                let &[question] = questions.as_slice() else {
+                    let every: serde_json::Map<String, Value> = questions
+                        .iter()
+                        .map(|id| (id.to_string(), json!("...")))
+                        .collect();
+                    return json_error(
+                        format!(
+                            "Request {request_id} asks {} questions ({}); answer every one with --answers '{}'.",
+                            questions.len(),
+                            questions.join(", "),
+                            Value::Object(every)
+                        ),
+                        EXIT_GENERAL_FAILURE,
+                    );
                 };
                 body["answers"] = json!({ question: value });
             }

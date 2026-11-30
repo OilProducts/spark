@@ -373,16 +373,19 @@ fn conversation_command() -> Command {
                     "Request id, from spark conversation read; optional when only one request is pending",
                 ),
                 value(
-                    "question",
-                    "QUESTION_ID",
-                    "Question id, for --option or --text; optional when the request asks one question",
+                    "option",
+                    "VALUE",
+                    "Label of the option to choose, when the request asks one question",
                 ),
-                value("option", "VALUE", "Label of the option to choose"),
-                text_value("text", "TEXT", "Free-text answer"),
+                text_value(
+                    "text",
+                    "TEXT",
+                    "Free-text answer, when the request asks one question",
+                ),
                 value(
                     "answers",
                     "JSON",
-                    "Answers keyed by question id: inline JSON, a file path, or - for stdin",
+                    "An answer for every question, keyed by question id: inline JSON, a file path, or - for stdin",
                 ),
                 form_arg(),
             ])

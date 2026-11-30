@@ -95,11 +95,10 @@ pub enum ConversationAction {
     /// one prints them with the chat mode.
     Settings,
     /// Answers this request, else the only pending one. With `value`, the
-    /// body's answers are `{question: value}`, for this question or the
-    /// request's only one.
+    /// body's answers are `{question: value}` for the request's only
+    /// question; the server needs every question answered.
     Answer {
         request_id: Option<String>,
-        question: Option<String>,
         value: Option<String>,
     },
 }
