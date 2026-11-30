@@ -2,7 +2,7 @@
 //! stream-json output. Authentication comes from the Claude Code login on the
 //! host (subscription or API key) — Spark never handles the credential.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -720,6 +720,9 @@ struct ClaudeCodeTurnState {
     /// Correlates Claude task lifecycle frames (`task_id`) back to the spawning
     /// `tool_use_id` when later progress/notification frames omit `tool_use_id`.
     task_tool_use_ids: BTreeMap<String, String>,
+    /// Background agent calls whose launch result left them running; only
+    /// their task_notification ends them.
+    background_agents: BTreeSet<String>,
     /// The thinking block in progress, as the live indicator reports it.
     thinking_block: Option<ThinkingBlockProgress>,
 }
@@ -1002,11 +1005,14 @@ impl ClaudeCodeTurnState {
             tool_call.insert("last_tool_name".to_string(), name.clone());
         }
         let tool_call = Value::Object(tool_call.clone());
-        // Progress re-upserts the running segment live; the notification ends
-        // the subagent, which a background agent's tool_result did not.
+        // Progress re-upserts the running segment live, as does a foreground
+        // agent's notification, whose tool_result follows and ends it. A
+        // background agent's launch result did not end it, so its
+        // notification does.
+        let background = status != "updated" && self.background_agents.remove(&id);
         let kind = match status {
-            "completed" => TurnStreamEventKind::ToolCallCompleted,
-            "failed" => TurnStreamEventKind::ToolCallFailed,
+            "completed" if background => TurnStreamEventKind::ToolCallCompleted,
+            "failed" if background => TurnStreamEventKind::ToolCallFailed,
             _ => TurnStreamEventKind::ToolCallStarted,
         };
         Some(stream_event(
@@ -1277,6 +1283,9 @@ impl ClaudeCodeTurnState {
             }
             if let Some(id) = id.as_str() {
                 self.tool_calls.insert(id.to_string(), tool_call.clone());
+                if launched {
+                    self.background_agents.insert(id.to_string());
+                }
             }
             let (kind, status) = if is_error {
                 (TurnStreamEventKind::ToolCallFailed, "failed")

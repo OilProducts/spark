@@ -2498,8 +2498,8 @@ fn claude_code_subagent_frames_nest_under_the_spawning_call() {
         .iter()
         .all(|(_, _, call)| call["parent_call_id"] == "toolu_agent"));
 
-    // task_progress and task_notification update the parent; task_started
-    // and task_updated add nothing.
+    // task_progress and task_notification update the parent, whose
+    // tool_result alone ends it; task_started and task_updated add nothing.
     let agent = calls("toolu_agent");
     let kinds = agent
         .iter()
@@ -2510,7 +2510,7 @@ fn claude_code_subagent_frames_nest_under_the_spawning_call() {
         [
             ("tool_call_started", Some("started")),
             ("tool_call_started", Some("updated")),
-            ("tool_call_completed", Some("completed")),
+            ("tool_call_started", Some("completed")),
             ("tool_call_completed", Some("completed")),
         ]
     );
