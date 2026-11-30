@@ -637,6 +637,88 @@ fn acp_antigravity_subagent_names_its_fields_and_owns_its_conversation_calls() {
 }
 
 #[test]
+fn acp_subagent_calls_stay_subagents_keep_results_and_own_their_conversations() {
+    let text = |text: &str| json!([{"type": "content", "content": {"type": "text", "text": text}}]);
+    let uuid = "3f2b8c1e-9d4a-4b6e-8f1a-2c3d4e5f6a7b";
+    let subagent = |id: &str, role: &str| {
+        json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "invoke_subagent", "kind": "other",
+            "status": "in_progress", "rawInput": {"Role": role}})
+    };
+    // A subagent still in progress holds the turn open.
+    let done = |id: &str| json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed"});
+    let unscoped = json!({"sessionUpdate": "tool_call", "toolCallId": format!("{uuid}:call-2"),
+        "title": "Edit file", "kind": "edit", "status": "pending"});
+    let run_updates = |updates: Vec<Value>| {
+        let dir = tempfile::tempdir().unwrap();
+        let script = json!({"updates": updates});
+        run(&request(dir.path(), script, json!({})), |_| {})
+            .0
+            .expect("turn")
+            .output
+            .events
+            .into_iter()
+            .filter_map(|event| event.tool_call)
+            .collect::<Vec<_>>()
+    };
+
+    let calls = run_updates(vec![
+        subagent("sub-a", "Reviewer"),
+        // A refined title keeps the call a subagent; its conversation is
+        // named in JSON within prose.
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "sub-a", "title": "Reviewing the backend",
+            "content": text("Created the following subagent:\n{\"conversationId\": \"conv-p\"}")}),
+        json!({"sessionUpdate": "tool_call", "toolCallId": "conv-p:call-1", "title": "Read file",
+            "kind": "read", "status": "completed"}),
+        // The one subagent no conversation names owns a call scoped to an
+        // unknown conversation.
+        subagent("sub-b", "Fixer"),
+        unscoped.clone(),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "sub-a", "status": "completed",
+            "rawOutput": {"response": "All good."}}),
+        // Empty results never hide what was reported.
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "sub-a", "status": "completed",
+            "rawOutput": {}, "content": []}),
+        done("sub-b"),
+        chunk("agent_message_chunk", "Done."),
+    ]);
+    let of = |id: &str| {
+        calls
+            .iter()
+            .filter(|call| call["id"] == id)
+            .collect::<Vec<_>>()
+    };
+    let sub_a = of("sub-a");
+    assert_eq!(sub_a.len(), 4);
+    assert!(sub_a.iter().all(|call| call["kind"] == "subagent"));
+    assert_eq!(sub_a[3]["output"], "All good.");
+    assert!(of("conv-p:call-1")
+        .iter()
+        .all(|call| call["parent_call_id"] == "sub-a"));
+    let scoped = of(&format!("{uuid}:call-2"));
+    assert!(!scoped.is_empty() && scoped.iter().all(|call| call["parent_call_id"] == "sub-b"));
+
+    // With several unnamed subagents, the owner is not guessed.
+    let calls = run_updates(vec![
+        subagent("sub-x", "One"),
+        subagent("sub-y", "Two"),
+        unscoped,
+        done("sub-x"),
+        done("sub-y"),
+        chunk("agent_message_chunk", "Done."),
+    ]);
+    let scoped = calls
+        .iter()
+        .filter(|call| call["id"] == format!("{uuid}:call-2"))
+        .collect::<Vec<_>>();
+    assert!(
+        !scoped.is_empty()
+            && scoped
+                .iter()
+                .all(|call| call.get("parent_call_id").is_none())
+    );
+}
+
+#[test]
 fn acp_diff_content_becomes_file_changes_beside_output_and_locations() {
     let dir = tempfile::tempdir().unwrap();
     let old = (1..=8).map(|n| format!("line {n}\n")).collect::<String>();
