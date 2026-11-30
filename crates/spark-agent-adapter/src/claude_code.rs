@@ -717,6 +717,9 @@ struct ClaudeCodeTurnState {
     /// The item the latest result's text was reported under.
     result_item_id: Option<String>,
     tool_calls: BTreeMap<String, Value>,
+    /// Correlates Claude task lifecycle frames (`task_id`) back to the spawning
+    /// `tool_use_id` when later progress/notification frames omit `tool_use_id`.
+    task_tool_use_ids: BTreeMap<String, String>,
     /// The thinking block in progress, as the live indicator reports it.
     thinking_block: Option<ThinkingBlockProgress>,
 }
@@ -851,8 +854,12 @@ impl ClaudeCodeTurnState {
                 };
             }
             // A subagent's lifecycle updates the tool call that spawned it.
-            "task_started" | "task_updated" => return Vec::new(),
+            "task_started" | "task_updated" => {
+                self.record_task_tool_use_id(message);
+                return Vec::new();
+            }
             "task_progress" | "task_notification" => {
+                self.record_task_tool_use_id(message);
                 return self.subagent_update(subtype, message).into_iter().collect();
             }
             _ => {}
@@ -927,11 +934,37 @@ impl ClaudeCodeTurnState {
         )
     }
 
+    fn record_task_tool_use_id(&mut self, message: &Value) {
+        if let (Some(task_id), Some(tool_use_id)) = (
+            message
+                .get("task_id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty()),
+            message
+                .get("tool_use_id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty()),
+        ) {
+            self.task_tool_use_ids
+                .insert(task_id.to_string(), tool_use_id.to_string());
+        }
+    }
+
     /// Folds a `task_progress` or `task_notification` frame into the parent
     /// subagent call and re-emits it; no new segment.
     fn subagent_update(&mut self, subtype: &str, message: &Value) -> Option<TurnStreamEvent> {
-        let id = message.get("tool_use_id").and_then(Value::as_str)?;
-        let tool_call = self.tool_calls.get_mut(id)?.as_object_mut()?;
+        let id = message
+            .get("tool_use_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                message
+                    .get("task_id")
+                    .and_then(Value::as_str)
+                    .and_then(|task_id| self.task_tool_use_ids.get(task_id).cloned())
+            })?;
+        let tool_call = self.tool_calls.get_mut(&id)?.as_object_mut()?;
         let status = if subtype == "task_progress" {
             if let Some(description) = message.get("description").filter(|value| value.is_string())
             {

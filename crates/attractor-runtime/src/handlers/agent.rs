@@ -859,7 +859,9 @@ impl RuntimeHandlerRunner {
             let projection = Arc::clone(&projection);
             let sink_error = Arc::clone(&live_sink_error);
             let observer = self.run_event_observer.clone();
+            let external_event_sink = self.external_event_sink.clone();
             let run_id = runtime.run_id.clone();
+            let node_id = runtime.node_id.clone();
             let (stop, stopped) = std::sync::mpsc::channel::<()>();
             let handle = std::thread::spawn(move || {
                 while stopped.recv_timeout(LIVE_FLUSH_INTERVAL)
@@ -874,6 +876,20 @@ impl RuntimeHandlerRunner {
                         .flush(&activity, &crate::events::utc_timestamp());
                     match flushed {
                         Ok(true) => {
+                            if let Some(sink) = &external_event_sink {
+                                if let Err(error) = sink(crate::events::codergen_adapter_event(
+                                    &run_id,
+                                    &node_id,
+                                    "transcript_flushed",
+                                    json!({}),
+                                )) {
+                                    sink_error
+                                        .lock()
+                                        .unwrap_or_else(|poison| poison.into_inner())
+                                        .get_or_insert(error.to_string());
+                                    continue;
+                                }
+                            }
                             if let Some(observer) = &observer {
                                 observer(&run_id);
                             }

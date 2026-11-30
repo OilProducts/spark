@@ -472,6 +472,7 @@ pub fn materialize_segment_for_event<S: SegmentStore + ?Sized>(
             let segment_id = tool_segment_id(assistant_turn_id, event, &json!({ "id": item_id }));
             let mut segment = snapshot.segment(&segment_id)?;
             append_tool_call_output(&mut segment, event.content_delta.as_deref().unwrap_or(""));
+            stamp_parent_call_id(&mut segment, event);
             set_string_value(&mut segment, "status", "running");
             set_string_value(&mut segment, "updated_at", now);
             set_value(
@@ -955,6 +956,16 @@ pub fn event_parent_call_id(event: &TurnStreamEvent) -> Option<String> {
 fn stamp_parent_call_id(segment: &mut Value, event: &TurnStreamEvent) {
     if let Some(parent_call_id) = event_parent_call_id(event) {
         set_string_value(segment, "parent_call_id", &parent_call_id);
+        if let Some(tool_call) = segment.get_mut("tool_call").and_then(Value::as_object_mut) {
+            if tool_call
+                .get("parent_call_id")
+                .and_then(Value::as_str)
+                .and_then(non_empty_string)
+                .is_none()
+            {
+                tool_call.insert("parent_call_id".to_string(), Value::String(parent_call_id));
+            }
+        }
     }
 }
 

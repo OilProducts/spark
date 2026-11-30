@@ -849,7 +849,7 @@ fn main() {
             ),
             json!({"type": "system", "subtype": "task_updated", "session_id": session_id, "task_id": "task-1",
                 "patch": {"status": "completed", "end_time": 1_790_000_000}}),
-            json!({"type": "system", "subtype": "task_notification", "session_id": session_id, "task_id": "task-1", "tool_use_id": parent,
+            json!({"type": "system", "subtype": "task_notification", "session_id": session_id, "task_id": "task-1",
                 "status": "completed", "summary": "Found the config loader", "usage": {"total_tokens": 1500, "tool_uses": 1, "duration_ms": 1500}}),
             // A long Markdown reply, as a subagent's report often is.
             json!({"type": "user", "session_id": session_id, "parent_tool_use_id": null, "message": {"role": "user", "content": [

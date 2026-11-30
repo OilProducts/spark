@@ -880,6 +880,17 @@ fn run_task_node(
     paths: &RunRootPaths,
     factory: impl Fn() -> Box<dyn spark_agent_adapter::CodergenBackend> + Send + Sync + 'static,
 ) -> Result<attractor_core::Outcome, attractor_runtime::RuntimeNodeError> {
+    run_task_node_with_sink(paths, factory, |_| Ok(()))
+}
+
+fn run_task_node_with_sink(
+    paths: &RunRootPaths,
+    factory: impl Fn() -> Box<dyn spark_agent_adapter::CodergenBackend> + Send + Sync + 'static,
+    sink: impl Fn(attractor_core::RawRuntimeEvent) -> attractor_runtime::Result<()>
+        + Send
+        + Sync
+        + 'static,
+) -> Result<attractor_core::Outcome, attractor_runtime::RuntimeNodeError> {
     let flow = serde_json::from_value::<FlowDefinition>(json!({
         "schema_version": "2",
         "id": "g",
@@ -894,7 +905,7 @@ fn run_task_node(
     let node = flow.nodes.get("task").expect("task").clone();
     RuntimeHandlerRunner::new()
         .with_codergen_backend_factory(factory)
-        .with_external_event_sink(|_| Ok(()))
+        .with_external_event_sink(sink)
         .execute(NodeExecutionRequest {
             node_id: "task".to_string(),
             stage_index: 0,
@@ -1337,22 +1348,56 @@ fn node_transcripts_keep_streamed_subagent_text_and_tool_output() {
         ],
     );
     let live = Arc::new(Mutex::new(None));
+    let flushed_to_sink = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let probe = {
         let live = live.clone();
+        let flushed_to_sink = flushed_to_sink.clone();
         let paths = paths.clone();
         let expected = expected_live.clone();
-        // The backend waits, sending nothing more, until its deltas show.
+        // The backend waits, sending nothing more, until its deltas show and
+        // the timed flush notifies the external event sink.
         Arc::new(move || {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             let mut seen = shown(&task_activity(&paths));
-            while seen != expected && std::time::Instant::now() < deadline {
+            while (seen != expected || !flushed_to_sink.load(std::sync::atomic::Ordering::Relaxed))
+                && std::time::Instant::now() < deadline
+            {
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 seen = shown(&task_activity(&paths));
             }
             *live.lock().unwrap() = Some(seen);
         })
     };
-    cut_off_node(&paths, before, after, probe);
+    let sink_flag = flushed_to_sink.clone();
+    let result = run_task_node_with_sink(
+        &paths,
+        move || {
+            Box::new(CutOffStreamBackend {
+                before: before.clone(),
+                after: after.clone(),
+                probe: probe.clone(),
+            })
+        },
+        move |event| {
+            if event
+                .payload
+                .get("adapter_event_type")
+                .and_then(Value::as_str)
+                == Some("transcript_flushed")
+            {
+                sink_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok(())
+        },
+    );
+    assert!(
+        result.is_err() || result.as_ref().is_ok_and(|outcome| outcome.is_error()),
+        "{result:?}"
+    );
+    assert!(
+        flushed_to_sink.load(std::sync::atomic::Ordering::Relaxed),
+        "timed flush must notify the external event sink while the backend is still running"
+    );
 
     assert_eq!(
         live.lock().unwrap().take().expect("probed while running"),
