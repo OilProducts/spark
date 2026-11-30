@@ -207,7 +207,14 @@ fn domains_list_their_commands_and_help_exits_zero() {
         ),
         (
             &["run", "transcript", "--help"][..],
-            &["SPARK_RUN_ID", "--node", "--stage", "--attempt", "--text"][..],
+            &[
+                "SPARK_RUN_ID",
+                "--node",
+                "--stage",
+                "--attempt",
+                "from the executions in spark run get",
+                "--text",
+            ][..],
         ),
         (
             &["run", "result", "--help"][..],

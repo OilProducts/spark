@@ -623,35 +623,42 @@ fn tool_call_lines(kind: &str, call: &Value, status: Option<&str>) -> Vec<String
     lines
 }
 
-/// `N files: path (kind, +added -removed), ...`, from the call's diffs, else
-/// its paths. A truncated diff's counts are left out.
+/// `N files: path (kind, +added -removed), ...`: the call's changes, with
+/// line counts where a diff came, then its paths that have no change. A
+/// truncated diff's counts are left out.
 fn file_summary(call: &Value) -> Option<String> {
-    let changes = call["file_changes"]
-        .as_array()
-        .filter(|changes| !changes.is_empty());
-    let files = match changes {
-        Some(changes) => changes
-            .iter()
-            .filter_map(|change| {
-                let path = text_of(&change["path"])?;
-                let counts = match diff_counts(change["diff"].as_str().unwrap_or_default()) {
-                    _ if change["truncated"] == true => "diff truncated".to_string(),
-                    (added, removed) => format!("+{added} -{removed}"),
-                };
-                Some(match text_of(&change["kind"]) {
-                    Some(kind) => format!("{path} ({kind}, {counts})"),
-                    None => format!("{path} ({counts})"),
-                })
-            })
-            .collect::<Vec<_>>(),
-        None => call["file_paths"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(text_of)
+    let mut files = Vec::new();
+    let mut changed = Vec::new();
+    for change in call["file_changes"].as_array().into_iter().flatten() {
+        let Some(path) = text_of(&change["path"]) else {
+            continue;
+        };
+        let mut detail: Vec<String> = text_of(&change["kind"])
             .map(str::to_string)
-            .collect(),
-    };
+            .into_iter()
+            .collect();
+        if change["truncated"] == true {
+            detail.push("diff truncated".to_string());
+        } else if let Some(diff) = change["diff"].as_str() {
+            let (added, removed) = diff_counts(diff);
+            detail.push(format!("+{added} -{removed}"));
+        }
+        files.push(match detail.is_empty() {
+            true => path.to_string(),
+            false => format!("{path} ({})", detail.join(", ")),
+        });
+        changed.push(path);
+    }
+    for path in call["file_paths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(text_of)
+    {
+        if !changed.contains(&path) {
+            files.push(path.to_string());
+        }
+    }
     const SHOWN: usize = 5;
     let mut summary = match files.len() {
         0 => return None,

@@ -255,13 +255,13 @@ fn run_command() -> Command {
                 .value_name("N")
                 .value_parser(clap::value_parser!(u64))
                 .required(true)
-                .help("Stage index, from the node's entries in spark run journal"),
+                .help("stage_index, from the executions in spark run get"),
             Arg::new("attempt")
                 .long("attempt")
                 .value_name("N")
                 .value_parser(clap::value_parser!(u64))
                 .required(true)
-                .help("Attempt number, from the node's entries in spark run journal"),
+                .help("attempt, from the executions in spark run get"),
             switch("text", "Print a readable transcript instead of JSON"),
         ]),
         leaf("result", "Print a run's result.").args([
