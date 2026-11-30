@@ -3305,6 +3305,28 @@ fn app_server_subagent_activity_is_one_subagent_call_and_collab_waits_are_not() 
             json!({"id": "act-3", "type": "subAgentActivity", "kind": "completed",
             "agentThreadId": "thread-review", "agentPath": "/root/frontend_review"}),
         ),
+        // Interacting after completion must keep the last known status rather than reopening it.
+        item(
+            "item/started",
+            json!({"id": "act-4", "type": "subAgentActivity", "kind": "interacted",
+            "agentThreadId": "thread-review", "agentPath": "/root/frontend_review"}),
+        ),
+        // Interruption is terminal, whether reported by subAgentActivity or agentsStates.
+        item(
+            "item/completed",
+            json!({"id": "act-5", "type": "subAgentActivity", "kind": "interrupted",
+            "agentThreadId": "thread-review", "agentPath": "/root/frontend_review"}),
+        ),
+        item(
+            "item/completed",
+            json!({"id": "act-6", "type": "subAgentActivity", "kind": "started",
+            "agentThreadId": "thread-stopped", "agentPath": "/root/backend_review"}),
+        ),
+        item(
+            "item/completed",
+            json!({"id": "wait-2", "type": "collabAgentToolCall", "tool": "wait",
+            "status": "completed", "agentsStates": {"thread-stopped": {"status": "interrupted", "message": "Stopped early."}}}),
+        ),
     ];
     let calls = messages
         .iter()
@@ -3314,7 +3336,7 @@ fn app_server_subagent_activity_is_one_subagent_call_and_collab_waits_are_not() 
 
     let subagent = calls
         .iter()
-        .filter(|(_, call)| call["kind"] == "subagent")
+        .filter(|(_, call)| call["kind"] == "subagent" && call["id"] == "thread-review")
         .collect::<Vec<_>>();
     assert_eq!(
         subagent
@@ -3326,6 +3348,8 @@ fn app_server_subagent_activity_is_one_subagent_call_and_collab_waits_are_not() 
             (TurnStreamEventKind::ToolCallUpdated, "running"),
             (TurnStreamEventKind::ToolCallCompleted, "completed"),
             (TurnStreamEventKind::ToolCallCompleted, "completed"),
+            (TurnStreamEventKind::ToolCallCompleted, "completed"),
+            (TurnStreamEventKind::ToolCallFailed, "failed"),
         ]
     );
     for (_, call) in &subagent {
@@ -3337,6 +3361,19 @@ fn app_server_subagent_activity_is_one_subagent_call_and_collab_waits_are_not() 
     assert_eq!(subagent[2].1["output"], "Looks fine.");
     assert_eq!(subagent[3].1["output"], "Looks fine.");
 
+    let stopped = calls
+        .iter()
+        .filter(|(_, call)| call["kind"] == "subagent" && call["id"] == "thread-stopped")
+        .map(|(kind, call)| (kind.clone(), call["status"].as_str().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        stopped,
+        [
+            (TurnStreamEventKind::ToolCallUpdated, "running"),
+            (TurnStreamEventKind::ToolCallFailed, "failed"),
+        ]
+    );
+
     let plain = calls
         .iter()
         .filter(|(_, call)| call["kind"] != "subagent")
@@ -3347,7 +3384,8 @@ fn app_server_subagent_activity_is_one_subagent_call_and_collab_waits_are_not() 
         [
             ("wait-0", "dynamic_tool"),
             ("wait-1", "dynamic_tool"),
-            ("close-1", "dynamic_tool")
+            ("close-1", "dynamic_tool"),
+            ("wait-2", "dynamic_tool"),
         ]
     );
 }

@@ -567,9 +567,12 @@ fn acp_antigravity_subagent_names_its_fields_and_owns_its_conversation_calls() {
              "status": "pending",
              "rawOutput": {"result": [{"type": "text", "text": "file body"}, {"type": "image", "data": "aGk=", "mimeType": "image/png"}]}},
             {"sessionUpdate": "tool_call_update", "toolCallId": "conv-9:call-1", "status": "completed"},
-            // Another conversation's calls are not this subagent's.
+            // Another conversation's calls are not this subagent's, and an empty
+            // rawInput update keeps non-object input intact.
             {"sessionUpdate": "tool_call", "toolCallId": "conv-90:call-1", "title": "Other", "kind": "read",
-             "status": "completed"},
+             "status": "pending", "rawInput": ["original"]},
+            {"sessionUpdate": "tool_call_update", "toolCallId": "conv-90:call-1", "status": "completed",
+             "rawInput": {}},
             {"sessionUpdate": "tool_call_update", "toolCallId": "sub-1", "status": "completed",
              "rawOutput": {"response": "All good."}},
             chunk("agent_message_chunk", "Done."),
@@ -622,11 +625,15 @@ fn acp_antigravity_subagent_names_its_fields_and_owns_its_conversation_calls() {
         // Of mixed content, the text is shown.
         assert_eq!(call["output"], "file body");
     }
-    let (parent, other) = calls
+    let other_calls = calls
         .iter()
-        .find(|(_, call)| call["id"] == "conv-90:call-1")
-        .unwrap();
-    assert!(parent.is_none() && other.get("parent_call_id").is_none());
+        .filter(|(_, call)| call["id"] == "conv-90:call-1")
+        .collect::<Vec<_>>();
+    assert_eq!(other_calls.len(), 2);
+    for (parent, other) in other_calls {
+        assert!(parent.is_none() && other.get("parent_call_id").is_none());
+        assert_eq!(other["input"], json!(["original"]));
+    }
 }
 
 #[test]

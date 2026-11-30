@@ -4287,8 +4287,13 @@ fn meta_parent_call_id(meta: &Value) -> Option<String> {
 }
 
 /// Merges `patch` into `target` key by key through nested objects; a null
-/// leaves the known value.
+/// or empty object patch leaves any non-null known value.
 fn merge_json(target: &mut Value, patch: &Value) {
+    if patch.is_null()
+        || (!target.is_null() && patch.as_object().is_some_and(serde_json::Map::is_empty))
+    {
+        return;
+    }
     match (target.as_object_mut(), patch.as_object()) {
         (Some(target), Some(patch)) => {
             for (key, value) in patch.iter().filter(|(_, value)| !value.is_null()) {
