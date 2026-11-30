@@ -72,26 +72,35 @@ export function subagentConversation(entries: readonly Entry[], childrenOf: Read
     return entries.filter((entry) => own.has(entry)).map(asOwn)
 }
 
-/** The subagents the transcript shows: the main thread's and, within them, their own; one whose parent never loaded, or that only leads back to itself, is not. */
+/**
+ * The subagents the transcript shows: the main thread's and, within them, their own, once per call
+ * id (the first to arrive); one whose parent never loaded, or that only leads back to itself, is not.
+ */
 function shownSubagents(entries: readonly Entry[], topLevel: readonly Entry[], childrenOf: ReadonlyMap<string, readonly Entry[]>): SubagentEntry[] {
-    const shown = new Set<Entry>()
+    const shown = new Map<string, Entry>()
     const visit = (items: readonly Entry[]) => {
         for (const entry of items) {
-            if (!isSubagent(entry) || shown.has(entry)) continue
-            shown.add(entry)
+            if (!isSubagent(entry) || shown.has(entry.toolCall.id)) continue
+            shown.set(entry.toolCall.id, entry)
             visit(childrenOf.get(entry.toolCall.id) ?? [])
         }
     }
     visit(topLevel)
-    return entries.filter((entry): entry is SubagentEntry => shown.has(entry))
+    return entries.filter((entry): entry is SubagentEntry => isSubagent(entry) && shown.get(entry.toolCall.id) === entry)
 }
 
-/** How to put a scroller back where it is now; one at its end follows what arrives meanwhile. */
+/** Whether an element scrolls vertically: the page, or a box that lets its content scroll rather than clipping it. */
+const scrolls = (element: Element) => element === document.scrollingElement || ['auto', 'scroll'].includes(getComputedStyle(element).overflowY)
+
+/** How to put a scroller back where it is now; one scrolled down to its end follows what arrives meanwhile. */
 const placeOf = (scroller: HTMLElement) => {
     const top = scroller.scrollTop
-    const atEnd = scroller.scrollHeight > scroller.clientHeight && scroller.scrollHeight - scroller.clientHeight - top <= 4
+    const atEnd = top > 0 && scroller.scrollHeight > scroller.clientHeight && scroller.scrollHeight - scroller.clientHeight - top <= 4
     return () => { scroller.scrollTop = atEnd ? scroller.scrollHeight : top }
 }
+
+/** Whether Main is laid out: a Split on a surface too narrow for it hides Main all the same. */
+const laidOut = (main: HTMLElement) => getComputedStyle(main).display !== 'none'
 
 function ThreadTab({ selected, onClick, title, testId, className, children }: { selected: boolean; onClick: () => void; title?: string; testId: string; className?: string; children: ReactNode }) {
     return (
@@ -143,8 +152,6 @@ export function SubagentThreads({
 }) {
     // Split lasts until the subagent closes.
     const [selection, setSelection] = useState<{ scope: string | null; id: string | null; split: boolean }>({ scope, id: null, split: false })
-    // Another transcript (chat, run visit) opens on Main.
-    if (selection.scope !== scope) setSelection({ scope, id: null, split: false })
     const { id: selectedId, split } = selection
 
     const threadsRef = useRef<HTMLDivElement>(null)
@@ -154,8 +161,8 @@ export function SubagentThreads({
     const viewScroll = useRef<Record<string, number>>({})
     /** Whether Main is in view, as last committed. */
     const mainShown = useRef(true)
-    /** Scrollers inside Main seen scrolling; one never scrolled is at its top, where showing it again leaves it. */
-    const mainScrollers = useRef(new Set<HTMLElement>())
+    /** Scrollers inside Main seen scrolling, each with its place as it last scrolled; one never scrolled is at its top, where showing it again leaves it. */
+    const mainScrollers = useRef(new Map<HTMLElement, () => void>())
     /** Main's place as it was hidden, and which transcript it belongs to. */
     const mainPlace = useRef<{ scope: string | null; restore: (() => void)[] } | null>(null)
     const wasOpen = useRef(false)
@@ -166,8 +173,8 @@ export function SubagentThreads({
         // it (the page, on a phone), so a subagent read in the same scroller cannot move it.
         const main = mainRef.current
         if (mainShown.current && main) {
-            const scrollers = [...mainScrollers.current].filter((scroller) => scroller.isConnected)
-            for (let element = main.parentElement; element; element = element.parentElement) scrollers.push(element)
+            const scrollers = [...mainScrollers.current.keys()].filter((scroller) => scroller.isConnected)
+            for (let element = main.parentElement; element; element = element.parentElement) if (scrolls(element)) scrollers.push(element)
             mainPlace.current = { scope, restore: scrollers.map(placeOf) }
         }
         setSelection((current) => ({ ...current, id, split: id !== null && (nextSplit ?? current.split) }))
@@ -181,28 +188,53 @@ export function SubagentThreads({
     const selected = subagents.find((entry) => entry.toolCall.id === selectedId) ?? null
     const selectedIndex = selected ? subagents.indexOf(selected) : -1
     const openId = selected?.toolCall.id ?? null
+    // Another transcript (chat, run visit) opens on Main; so does one whose open subagent left it,
+    // which coming back does not reopen.
+    if (selection.scope !== scope || (selectedId !== null && !selected)) setSelection({ scope, id: null, split: false })
 
     useEffect(() => {
         const main = mainRef.current
         if (!main) return
-        const seen = (event: Event) => { if (event.target instanceof HTMLElement) mainScrollers.current.add(event.target) }
+        const seen = (event: Event) => {
+            if (event.target instanceof HTMLElement && scrolls(event.target)) mainScrollers.current.set(event.target, placeOf(event.target))
+        }
         main.addEventListener('scroll', seen, { capture: true, passive: true })
         return () => main.removeEventListener('scroll', seen, { capture: true })
     }, [])
 
+    // Another transcript's subagents start at their tops.
+    useLayoutEffect(() => { viewScroll.current = {} }, [scope])
+
     // Main back in view picks up where it was left, unless it now shows another transcript.
-    useLayoutEffect(() => {
-        const shown = !openId || split
+    const showMain = useCallback((shown: boolean) => {
         if (shown && !mainShown.current && mainPlace.current?.scope === scope) mainPlace.current.restore.forEach((restore) => restore())
         mainShown.current = shown
-    }, [openId, split, scope])
+    }, [scope])
+    useLayoutEffect(() => {
+        const main = mainRef.current
+        showMain((!openId || split) && Boolean(main && laidOut(main)))
+    }, [openId, split, showMain])
+    // A Split the surface narrows past hides Main with no `select` to take its place first; it keeps
+    // the place its scrollers last scrolled to, put back as it widens again or the subagent closes.
+    useEffect(() => {
+        const main = mainRef.current
+        if (!main) return
+        const observer = new ResizeObserver(() => {
+            const shown = laidOut(main)
+            if (!shown && mainShown.current) mainPlace.current = { scope, restore: [...mainScrollers.current.values()] }
+            showMain(shown)
+        })
+        observer.observe(main)
+        return () => observer.disconnect()
+    }, [scope, showMain])
 
     // Only when the open subagent changes, so streaming, timers and Split never move a reader mid-scroll.
     useLayoutEffect(() => {
         const closed = wasOpen.current && !openId
         wasOpen.current = openId !== null
         const active = document.activeElement
-        const focusLost = !active || active === document.body
+        // A Previous or Next that reached the end is disabled under the reader's focus: as good as lost.
+        const focusLost = !active || active === document.body || active.matches(':disabled')
         // Closing took the focused control with it; Main's tab keeps focus in the pane so a second Escape reaches it.
         if (closed && focusLost) barRef.current?.querySelector<HTMLElement>('[aria-current="true"]')?.focus({ preventScroll: true })
         const view = viewRef.current
@@ -347,8 +379,8 @@ export function SubagentThreads({
                         {children}
                     </div>
                     {selected && focused && status ? (
+                        // One view for every subagent, so stepping through them keeps focus on Previous or Next.
                         <section
-                            key={selected.toolCall.id}
                             ref={viewRef}
                             tabIndex={-1}
                             onScroll={(event) => {

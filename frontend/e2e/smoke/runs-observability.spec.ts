@@ -1426,13 +1426,13 @@ test('mobile run visit keeps the subagent thread bar pinned when Graph is open a
 
   const bar = page.getByTestId('run-subagent-bar')
   await expect(bar).toBeVisible()
-  // Turn on Graph and scroll the outer scroller all the way to the bottom.
+  // Turn on Graph and scroll the view, which is what scrolls on a phone, all the way to the bottom.
   await page.getByTestId('run-graph-toggle').click()
-  await page.evaluate(() => {
-    const scroller = document.querySelector('[data-testid="runs-panel"]')?.parentElement
-    if (scroller) scroller.scrollTop = scroller.scrollHeight
-    window.scrollTo(0, document.body.scrollHeight)
+  const scrolled = await page.getByTestId('runs-view').evaluate((scroller) => {
+    scroller.scrollTop = scroller.scrollHeight
+    return scroller.scrollTop
   })
+  expect(scrolled).toBeGreaterThan(0)
   // Main and the subagent tab must still sit inside the viewport and be clickable.
   await expect(bar).toBeInViewport()
   await expect(bar.getByTestId('run-subagent-tab-main')).toBeInViewport()
@@ -1510,4 +1510,54 @@ test('Escape from the runs sidebar, run header, or steps rail closes an open sub
     await page.keyboard.press('Escape')
     await expect(row).not.toHaveAttribute('data-node-selected', 'true')
   }
+  // Escape from outside the view, such as the activity bar, leaves the step open.
+  await row.click()
+  await expect(row).toHaveAttribute('data-node-selected', 'true')
+  await page.getByTestId('activity-runs').focus()
+  await page.keyboard.press('Escape')
+  await expect(row).toHaveAttribute('data-node-selected', 'true')
+})
+
+test('stepping through subagents keeps focus on Next, and Main keeps its place when a Split narrows past it', async ({ page }) => {
+  await openSubagentRun(page, 'subagent-split-narrow', 1800, [
+    ...range(1, 15).map((order) => runNote(order)),
+    subagentRunCall('sub-alpha', 16, 'completed', 'Audit config loader'),
+    subagentRunCall('sub-beta', 17, 'completed', 'Trace the cache'),
+    subagentRunCall('sub-gamma', 18, 'completed', 'Check the index'),
+    ...range(19, 60).map((order) => runNote(order)),
+  ])
+  const main = page.getByTestId('run-main-thread')
+  // Whichever element inside Main scrolls it.
+  const mainScroll = (to?: number) => main.evaluate((root, to) => {
+    const scroller = [root, ...root.querySelectorAll('*')].find((element) => (
+      /auto|scroll/.test(getComputedStyle(element).overflowY) && element.scrollHeight > element.clientHeight
+    ))
+    if (!scroller) throw new Error('nothing scrolls in Main')
+    if (to !== undefined) scroller.scrollTop = to
+    return scroller.scrollTop
+  }, to)
+
+  await page.getByRole('button', { name: 'Split view: Audit config loader' }).click()
+  await expect(page.getByTestId('run-subagent-view')).toHaveAttribute('data-split', 'true')
+  await expect(main).toBeVisible()
+  expect(await mainScroll(300)).toBe(300)
+
+  const next = page.getByRole('button', { name: 'Next subagent' })
+  await next.click()
+  await expect(page.getByTestId('run-subagent-position')).toHaveText('2 of 3')
+  await expect(next).toBeFocused()
+
+  // Too narrow to split, the subagent shows alone; widened again, Main is where it was read.
+  await page.setViewportSize({ width: 1100, height: 750 })
+  await expect(main).toBeHidden()
+  await page.setViewportSize({ width: 1800, height: 750 })
+  await expect(main).toBeVisible()
+  await expect.poll(() => mainScroll()).toBe(300)
+
+  // Closed while too narrow, too.
+  await page.setViewportSize({ width: 1100, height: 750 })
+  await expect(main).toBeHidden()
+  await page.getByTestId('run-subagent-close').click()
+  await expect(main).toBeVisible()
+  await expect.poll(() => mainScroll()).toBe(300)
 })

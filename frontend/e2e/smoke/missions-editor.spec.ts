@@ -314,7 +314,6 @@ test('missions split view keeps the conversation and the subagent readable, the 
   const conversation = await detail.getByTestId('mission-conversation').boundingBox()
   const view = await detail.getByTestId('mission-subagent-view').boundingBox()
   // Side by side, each half wide enough to read, the conversation keeping its whole half.
-  console.log(`widths: conversation ${conversation?.width} view ${view?.width}`)
   expect(conversation!.width).toBeGreaterThan(440)
   expect(view!.width).toBeGreaterThan(440)
   expect(view!.x).toBeGreaterThan(conversation!.x + conversation!.width - 1)

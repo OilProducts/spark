@@ -559,7 +559,7 @@ export function SubagentRow({
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5 px-1.5 py-1">{body}</div>
             )}
             {onSplit ? (
-                <Button type="button" variant="ghost" size="xs" data-testid={`${testIdPrefix}-subagent-split-${toolCall.id}`} onClick={onSplit} className="hidden shrink-0 text-muted-foreground @3xl/threads:inline-flex">
+                <Button type="button" variant="ghost" size="xs" data-testid={`${testIdPrefix}-subagent-split-${toolCall.id}`} aria-label={`Split view: ${toolCall.title}`} onClick={onSplit} className="hidden shrink-0 text-muted-foreground @3xl/threads:inline-flex">
                     <Columns2 aria-hidden="true" />
                     Split
                 </Button>
@@ -796,7 +796,8 @@ export const MessageRow = memo(function MessageRow({
                 ) : null}
                 <span className="sr-only">{entry.role === 'user' ? 'You' : entry.presentation === 'thinking' ? 'Thinking' : 'Spark'}: </span>
                 {shouldRenderAssistantMarkdown ? (
-                    <ProjectConversationMarkdown content={markdownOrJson(entry.content)} enableCodeCopy={enableCopy && entry.status === 'complete'} />
+                    // A streaming message is parsed as JSON only once it is complete, not on every delta.
+                    <ProjectConversationMarkdown content={entry.status === 'complete' ? markdownOrJson(entry.content) : entry.content} enableCodeCopy={enableCopy && entry.status === 'complete'} />
                 ) : entry.role === 'user' && entry.content.trim() ? (
                     // As typed: every character, line and indent kept, its code and math formatted, flush with the bubble's edges.
                     <div className="[&_.conversation-markdown>:first-child]:mt-0 [&_.conversation-markdown>:last-child]:mb-0">

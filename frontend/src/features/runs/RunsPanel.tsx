@@ -397,13 +397,18 @@ export function RunsPanel() {
     }, [selectedRunTimelineId, updateRunDetailSession])
 
     useEffect(() => {
-        if (!selectedNodeId) {
+        // The panel stays mounted behind other tabs; only a shown Runs view owns Escape.
+        if (!selectedNodeId || !isRunsView) {
             return
         }
         const onKeyDown = (event: KeyboardEvent) => {
-            // Escape in a dialog (the file viewer) closes the dialog, not the selection; one already handled (an open subagent closing) is not this one.
+            // Only Escape from nothing focused or from within the view: not the activity bar, a menu or
+            // popover portaled outside it, nor a dialog (the file viewer), which closes itself; one already
+            // handled (an open subagent closing) is not this one.
             const target = event.target instanceof Element ? event.target : null
-            if (event.key === 'Escape' && !event.defaultPrevented && !target?.closest('[role="dialog"]')) {
+            const view = runDetailRef.current?.closest('[data-testid="runs-view"]')
+            const fromView = target === document.body || Boolean(target && view?.contains(target) && !target.closest('[role="dialog"]'))
+            if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && fromView) {
                 selectNode(null)
             }
         }
@@ -411,7 +416,7 @@ export function RunsPanel() {
         return () => {
             window.removeEventListener('keydown', onKeyDown)
         }
-    }, [selectedNodeId, selectNode])
+    }, [isRunsView, selectedNodeId, selectNode])
 
     const editableRunModel = (model: string | null | undefined) => {
         const trimmed = (model || '').trim()
