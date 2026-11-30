@@ -1668,3 +1668,154 @@ async fn conversation_cli_creates_controls_and_deletes_through_the_real_routes()
     let gone = spark(words(&format!("conversation read {handle}"))).await;
     assert_eq!(gone.status.code(), Some(3), "{}", stderr(&gone));
 }
+
+/// `project register|metadata|state|delete`, `inbox`, `trigger issues` and
+/// `role get|memory` reach the real routes and their storage.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn project_inbox_trigger_issue_and_role_cli_use_the_real_routes() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let roles = settings.bundled_dir().join("roles");
+    fs::create_dir_all(&roles).unwrap();
+    fs::write(
+        roles.join("coordinator.md"),
+        include_str!("../../../spark-assets/assets/roles/coordinator.md"),
+    )
+    .unwrap();
+    let project_dir = temp.path().join("project");
+    fs::create_dir_all(&project_dir).unwrap();
+    let server = spawn_server(settings.clone()).await;
+    let spark = |args: &[&str]| {
+        let mut argv = args.to_vec();
+        argv.extend_from_slice(&["--base-url", &server.base_url]);
+        run_spark(temp.path(), argv)
+    };
+    let ok = |output: Output| {
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        stdout(&output)
+    };
+    let json_of = |output: Output| serde_json::from_str::<Value>(&ok(output)).unwrap();
+
+    let registered = json_of(spark(&[
+        "project",
+        "register",
+        project_dir.to_str().unwrap(),
+    ]));
+    let project = registered["project_path"].as_str().unwrap().to_string();
+    let project = project.as_str();
+    assert_eq!(registered["is_favorite"], false);
+
+    let metadata = json_of(spark(&["project", "metadata", project]));
+    assert_eq!(metadata["name"], "project");
+    assert_eq!(metadata["directory"], project);
+    assert_eq!(
+        ok(spark(&["project", "metadata", project, "--text"])),
+        format!("Name: project\nDirectory: {project}\nBranch: (none)\nCommit: (none)\n")
+    );
+
+    let favorite = json_of(spark(&["project", "state", project, "--favorite", "true"]));
+    assert_eq!(favorite["is_favorite"], true);
+    let listed = ok(spark(&["project", "list", "--text"]));
+    assert!(
+        listed.contains(&format!("project: {project} [favorite]")),
+        "{listed}"
+    );
+    // The server requires the revision to change the execution profile.
+    let refused = spark(&["project", "state", project, "--clear-execution-profile"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        stderr(&refused).contains("expected_revision"),
+        "{}",
+        stderr(&refused)
+    );
+
+    // ponytail: only Antigravity's route answers without a provider binary;
+    // the shell contracts cover Claude and Codex against a fake server.
+    assert_eq!(
+        json_of(spark(&["usage", "--provider", "antigravity"])),
+        json!({"antigravity": {"registered": false, "windows": []}})
+    );
+    assert_eq!(
+        ok(spark(&["usage", "--provider", "antigravity", "--text"])),
+        "antigravity: not registered\n"
+    );
+
+    // Nothing waits on a human yet, in any project or in this one.
+    assert_eq!(json_of(spark(&["inbox"])), json!({"items": []}));
+    assert_eq!(
+        ok(spark(&["inbox", "--project", project, "--text"])),
+        "Nothing is waiting on you.\n"
+    );
+
+    // An unreadable definition is an issue, not a trigger.
+    let triggers = spark_common::project::definitions_dir(Path::new(project)).join("triggers");
+    fs::create_dir_all(&triggers).unwrap();
+    fs::write(triggers.join("broken.toml"), "not = [valid").unwrap();
+    let issues = json_of(spark(&["trigger", "issues", "--project", project]));
+    assert_eq!(issues.as_array().unwrap().len(), 1, "{issues}");
+    assert_eq!(issues[0]["project_path"], project);
+    let text = ok(spark(&["trigger", "issues", "--all-projects", "--text"]));
+    assert!(text.starts_with(&format!("{project}: ")), "{text}");
+
+    let role = json_of(spark(&["role", "get", "coordinator", "--project", project]));
+    assert_eq!(role["layer"], "bundled");
+    assert_eq!(role["files"][0]["name"], "coordinator.md");
+    let text = ok(spark(&[
+        "role",
+        "get",
+        "coordinator",
+        "--project",
+        project,
+        "--text",
+    ]));
+    assert!(
+        text.starts_with("Layer: bundled\nPath: roles/coordinator.md\n\n==> coordinator.md <==\n"),
+        "{text}"
+    );
+    assert_eq!(
+        json_of(spark(&[
+            "role",
+            "memory",
+            "coordinator",
+            "--project",
+            project
+        ])),
+        json!({"role": "coordinator", "files": []})
+    );
+    let memory = spark_common::project::project_storage_dir_for(&settings.data_dir, project)
+        .unwrap()
+        .join("memory/coordinator");
+    fs::create_dir_all(&memory).unwrap();
+    fs::write(memory.join("index.md"), "# Index\n").unwrap();
+    assert_eq!(
+        ok(spark(&[
+            "role",
+            "memory",
+            "coordinator",
+            "--project",
+            project,
+            "--text",
+        ])),
+        "index.md\n"
+    );
+    assert_eq!(
+        ok(spark(&[
+            "role",
+            "memory",
+            "coordinator",
+            "--project",
+            project,
+            "--file",
+            "index.md",
+            "--text",
+        ])),
+        "# Index\n"
+    );
+
+    let deleted = json_of(spark(&["project", "delete", project]));
+    assert_eq!(deleted["status"], "deleted");
+    assert_eq!(deleted["project_path"], project);
+    assert!(!ok(spark(&["project", "list", "--text"])).contains(project));
+    let missing = spark(&["project", "delete", project]);
+    assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+}

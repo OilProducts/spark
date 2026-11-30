@@ -1,8 +1,12 @@
-//! `models --text`.
+//! `models --text`, and providers' `usage` and `connection`.
 
 use std::fmt::Write as _;
 
-use serde_json::Value;
+use serde_json::{json, Map, Value};
+
+use crate::client::{failure_output, inert, request_json, Failure, Tokens};
+use crate::output::{success_json, CommandOutput};
+use crate::ApiRequestPlan;
 
 pub(crate) fn models_text(payload: &Value) -> String {
     let mut text = String::new();
@@ -146,6 +150,115 @@ fn write_model_line(text: &mut String, model: &Value, is_profile: bool) {
     }
     if !efforts.is_empty() {
         write!(text, " (efforts: {})", efforts.join(", ")).expect("writing to String cannot fail");
+    }
+    text.push('\n');
+}
+
+/// Each provider's `<plan.path>/<provider>/<endpoint>`, keyed by provider. A
+/// provider that fails keeps its error in its entry, so one unavailable
+/// provider does not hide the others; the command fails when all do.
+pub(crate) fn provider_statuses(
+    plan: &ApiRequestPlan,
+    providers: &[String],
+    endpoint: &str,
+    text: bool,
+    token: &Tokens,
+) -> CommandOutput {
+    let mut statuses = Map::new();
+    let mut failures = Vec::new();
+    for provider in providers {
+        let request = ApiRequestPlan {
+            path: format!("{}/{provider}/{endpoint}", plan.path),
+            ..plan.clone()
+        };
+        let status = match request_json(&request, token) {
+            Ok(payload) => payload,
+            Err(error) => {
+                let entry = match &error {
+                    Failure::Transport(message) => json!({ "error": message }),
+                    Failure::Http(status, message) => {
+                        json!({ "error": message, "status_code": status })
+                    }
+                };
+                failures.push((request, error));
+                entry
+            }
+        };
+        statuses.insert(provider.clone(), status);
+    }
+    if failures.len() == providers.len() {
+        if let Some((request, error)) = failures.into_iter().next() {
+            return failure_output(&request, error, token);
+        }
+    }
+    if !text {
+        return success_json(&Value::Object(statuses));
+    }
+    let mut text = String::new();
+    for (provider, status) in &statuses {
+        let _ = write!(text, "{provider}:");
+        if let Some(error) = status["error"].as_str() {
+            let _ = writeln!(text, " error: {error}");
+        } else if endpoint == "usage" {
+            usage_text(&mut text, status);
+        } else {
+            connection_text(&mut text, status);
+        }
+    }
+    CommandOutput::stdout(0, inert(&text))
+}
+
+fn usage_text(text: &mut String, usage: &Value) {
+    if usage["registered"] == false {
+        text.push_str(" not registered\n");
+        return;
+    }
+    let windows = usage["windows"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    match usage["name"].as_str() {
+        Some(name) => {
+            let _ = writeln!(text, " {name}");
+        }
+        None if windows.is_empty() => text.push_str(" no usage windows\n"),
+        None => text.push('\n'),
+    }
+    for window in windows {
+        let _ = write!(
+            text,
+            "  - {}: {:.0}% used",
+            window["label"].as_str().unwrap_or_default(),
+            window["used_percent"].as_f64().unwrap_or_default()
+        );
+        if let Some(resets_at) = window["resets_at"].as_str() {
+            let _ = write!(text, ", resets {resets_at}");
+        }
+        text.push('\n');
+    }
+}
+
+fn connection_text(text: &mut String, connection: &Value) {
+    let _ = write!(
+        text,
+        " {}",
+        connection["status"].as_str().unwrap_or("unknown")
+    );
+    let account = ["email", "plan", "kind"]
+        .iter()
+        .filter_map(|key| connection["account"][key].as_str())
+        .collect::<Vec<_>>();
+    if !account.is_empty() {
+        let _ = write!(text, " ({})", account.join(", "));
+    }
+    if let Some(message) = connection["message"].as_str() {
+        let _ = write!(text, " — {message}");
+    }
+    if let Some(url) = connection["login_url"].as_str() {
+        let _ = write!(text, "; sign in at {url}");
+    }
+    if let Some(code) = connection["user_code"].as_str() {
+        let _ = write!(text, " with code {code}");
     }
     text.push('\n');
 }

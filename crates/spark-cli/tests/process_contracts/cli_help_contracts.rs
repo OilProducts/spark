@@ -11,7 +11,10 @@ const TREE: &[(&str, &[&str])] = &[
             "run",
             "conversation",
             "send",
+            "inbox",
             "models",
+            "usage",
+            "connection",
             "project",
             "mission",
             "role",
@@ -57,14 +60,20 @@ const TREE: &[(&str, &[&str])] = &[
             "answer",
         ],
     ),
-    ("project", &["list"]),
+    (
+        "project",
+        &["list", "register", "delete", "metadata", "state"],
+    ),
     (
         "mission",
         &["list", "get", "create", "update", "start", "wait", "close"],
     ),
-    ("role", &["list", "start", "stop"]),
+    ("role", &["list", "start", "stop", "get", "memory"]),
     ("playbook", &["list", "get"]),
-    ("trigger", &["list", "get", "create", "update", "delete"]),
+    (
+        "trigger",
+        &["list", "get", "issues", "create", "update", "delete"],
+    ),
     ("settings", &["get", "validate", "set"]),
     ("environment", &["show", "pair-code", "tokens", "link"]),
     ("environment tokens", &["list", "revoke"]),
@@ -152,6 +161,45 @@ fn domains_list_their_commands_and_help_exits_zero() {
         (
             &["trigger", "list", "--help"][..],
             &["--all-projects", "SPARK_PROJECT_PATH"][..],
+        ),
+        (&["inbox", "--help"][..], &["--project", "--text"][..]),
+        (
+            &["trigger", "issues", "--help"][..],
+            &["--all-projects", "SPARK_PROJECT_PATH", "--text"][..],
+        ),
+        (
+            &["usage", "--help"][..],
+            &["--provider", "claude, codex, antigravity", "--text"][..],
+        ),
+        (
+            &["connection", "--help"][..],
+            &["--provider", "claude, codex", "--text"][..],
+        ),
+        (
+            &["project", "register", "--help"][..],
+            &["<PATH>", "--execution-profile"][..],
+        ),
+        (
+            &["project", "metadata", "--help"][..],
+            &["SPARK_PROJECT_PATH", "--text"][..],
+        ),
+        (
+            &["project", "state", "--help"][..],
+            &[
+                "--favorite",
+                "--execution-profile",
+                "--clear-execution-profile",
+                "--expected-revision",
+                "Examples:",
+            ][..],
+        ),
+        (
+            &["role", "get", "--help"][..],
+            &["SPARK_PROJECT_PATH", "--text"][..],
+        ),
+        (
+            &["role", "memory", "--help"][..],
+            &["SPARK_PROJECT_PATH", "--file", "--text"][..],
         ),
         (
             &["delegation", "start", "--help"][..],
@@ -366,6 +414,7 @@ fn help_examples_build_valid_request_plans() {
         &["delegation", "answer", "--help"],
         &["conversation", "settings", "--help"],
         &["conversation", "answer", "--help"],
+        &["project", "state", "--help"],
     ];
     let mut checked = 0usize;
     for args in commands {
@@ -384,8 +433,8 @@ fn help_examples_build_valid_request_plans() {
         }
     }
     assert!(
-        checked >= 18,
-        "expected at least 18 examples, got {checked}"
+        checked >= 20,
+        "expected at least 20 examples, got {checked}"
     );
 }
 
