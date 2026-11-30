@@ -1537,7 +1537,7 @@ test('stepping through subagents keeps focus on Next, and Main keeps its place w
     return scroller.scrollTop
   }, to)
 
-  await page.getByRole('button', { name: 'Split view: Audit config loader' }).click()
+  await page.getByRole('button', { name: 'Split view: Audit config loader, subagent 1', exact: true }).click()
   await expect(page.getByTestId('run-subagent-view')).toHaveAttribute('data-split', 'true')
   await expect(main).toBeVisible()
   expect(await mainScroll(300)).toBe(300)
@@ -1563,7 +1563,7 @@ test('stepping through subagents keeps focus on Next, and Main keeps its place w
 
   // Across the phone layout's breakpoint the Split stays open, and Main comes back where it was read.
   await page.setViewportSize({ width: 1800, height: 750 })
-  await page.getByRole('button', { name: 'Split view: Trace the cache' }).click()
+  await page.getByRole('button', { name: 'Split view: Trace the cache, subagent 2', exact: true }).click()
   await expect(page.getByTestId('run-subagent-view')).toHaveAttribute('data-split', 'true')
   // Clicking the anchor brought it into view, so Main is read further down now.
   const read = await mainScroll()

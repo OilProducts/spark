@@ -231,14 +231,12 @@ export function Transcript({
         )
     }
 
-    // Subagents sharing a title are told apart by their order among them: "Explore the code (2)".
+    // Each subagent is named by its title and its place among the transcript's subagents, "Explore the
+    // code, subagent 2", so no two share a name, whatever their titles.
     const subagentNames = new Map<string, string>()
-    const titleCounts = new Map<string, number>()
     for (const entry of entries) {
         if (entry.kind !== 'tool_call' || entry.toolCall.kind !== 'subagent' || subagentNames.has(entry.toolCall.id)) continue
-        const count = (titleCounts.get(entry.toolCall.title) ?? 0) + 1
-        titleCounts.set(entry.toolCall.title, count)
-        subagentNames.set(entry.toolCall.id, count > 1 ? `${entry.toolCall.title} (${count})` : entry.toolCall.title)
+        subagentNames.set(entry.toolCall.id, `${entry.toolCall.title}, subagent ${subagentNames.size + 1}`)
     }
 
     /** A subagent as an anchor where it was delegated to; its own entries read in its thread. */

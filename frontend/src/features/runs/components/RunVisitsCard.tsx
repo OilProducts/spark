@@ -484,8 +484,10 @@ export function RunVisitsCard({
             </Well>
     )
 
-    // One SubagentThreads in both layouts, so an open subagent, its Split and Main's place outlast a
-    // resize across them. On a phone the details lead, the steps and graph follow; beside the steps,
+    // One SubagentThreads in both layouts, so an open subagent and its Split outlast a resize across
+    // them. ponytail: what scrolls the details changes across the breakpoint (the details themselves
+    // beside the steps, the view on a phone), so the reading position does not carry across it, with
+    // or without a subagent open; anchor on the content in view if that comes to matter. On a phone the details lead, the steps and graph follow; beside the steps,
     // the details sit under any graph pane. Above whichever element scrolls, so the visit's subagent
     // threads stay in view; one opened in place stands in for the details, steering included.
     return (
