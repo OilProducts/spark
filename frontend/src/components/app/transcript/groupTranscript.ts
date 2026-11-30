@@ -50,6 +50,7 @@ export const toTranscriptToolCall = (toolCall: NonNullable<ConversationSegmentRe
     prompt: toolCall.prompt ?? null,
     progress: toolCall.summary ?? toolCall.progress ?? null,
     summary: toolCall.summary ?? null,
+    outputArtifact: toolCall.output_artifact ?? null,
     toolUses: toolCall.tool_uses ?? null,
     model: toolCall.model ?? null,
     durationMs: toolCall.duration_ms ?? null,
@@ -91,53 +92,85 @@ export const subagentReply = (toolCall: TranscriptToolCall): string | null => {
     return [toolCall.output, toolCall.summary].find((text) => text?.trim()) ?? null
 }
 
-export function groupTranscript<T>(items: readonly T[], classify: (item: T) => TranscriptItemClass): TranscriptBlock<T>[] {
-    const classes = items.map(classify)
-    // A subagent call comes before its own entries; one whose subagent is not (yet) in this
-    // transcript stays top-level. Keying on earlier calls only also rules out cycles.
-    const childrenOf = new Map<string, number[]>()
-    const topLevel: number[] = []
-    classes.forEach((classified, index) => {
-        const parentId = classified.kind === 'tool_call' ? classified.toolCall.parentCallId : classified.parentCallId
-        const siblings = parentId ? childrenOf.get(parentId) : undefined
-        ;(siblings ?? topLevel).push(index)
-        if (classified.kind === 'tool_call' && classified.toolCall.kind === 'subagent' && !childrenOf.has(classified.toolCall.id)) {
-            childrenOf.set(classified.toolCall.id, [])
-        }
-    })
+/** A transcript split by who said it: the main conversation's own items, and each subagent's. */
+export interface SubagentTree<T> {
+    topLevel: T[]
+    /** By subagent call id, its own items in transcript order. */
+    childrenOf: Map<string, T[]>
+}
 
-    const build = (indexes: readonly number[]): TranscriptBlock<T>[] => {
-        const blocks: TranscriptBlock<T>[] = []
-        let open: TranscriptToolCallNode<T>[] | null = null
-        const closeGroup = () => {
-            if (!open) return
-            blocks.push({ kind: 'tool_group', id: `tool-group:${open[0].toolCall.id}`, members: open, summary: summarizeToolGroup(open.map((member) => member.toolCall)) })
-            open = null
+const parentOf = (classified: TranscriptItemClass) => (
+    (classified.kind === 'tool_call' ? classified.toolCall.parentCallId : classified.parentCallId) ?? null
+)
+
+/**
+ * Resolves every item's subagent over the whole transcript, whatever the order its rows
+ * arrived in. An item whose subagent is not in the transcript stays top-level, and so does a
+ * subagent whose chain of parents leads back to itself, so nothing is ever lost.
+ */
+export function subagentTree<T>(items: readonly T[], classify: (item: T) => TranscriptItemClass): SubagentTree<T> {
+    const classes = items.map(classify)
+    const parentOfSubagent = new Map<string, string | null>()
+    for (const classified of classes) {
+        if (classified.kind === 'tool_call' && classified.toolCall.kind === 'subagent' && !parentOfSubagent.has(classified.toolCall.id)) {
+            parentOfSubagent.set(classified.toolCall.id, parentOf(classified))
         }
-        for (const index of indexes) {
-            const item = items[index]
-            const classified = classes[index]
-            if (classified.kind !== 'tool_call') {
-                closeGroup()
-                blocks.push({ kind: 'item', item })
-            } else if (classified.toolCall.kind === 'subagent') {
-                closeGroup()
-                const children = childrenOf.get(classified.toolCall.id) ?? []
-                blocks.push({
-                    kind: 'subagent',
-                    id: classified.toolCall.id,
-                    item,
-                    toolCall: classified.toolCall,
-                    children: children.map((child) => items[child]),
-                    blocks: build(children),
-                })
-            } else {
-                open ??= []
-                open.push({ item, toolCall: classified.toolCall })
+    }
+    const ownerOf = (classified: TranscriptItemClass): string | null => {
+        const parent = parentOf(classified)
+        if (!parent || !parentOfSubagent.has(parent)) return null
+        if (classified.kind === 'tool_call' && classified.toolCall.kind === 'subagent') {
+            const seen = new Set([classified.toolCall.id])
+            for (let at: string | null | undefined = parent; at && parentOfSubagent.has(at); at = parentOfSubagent.get(at)) {
+                if (seen.has(at)) return null
+                seen.add(at)
             }
         }
-        closeGroup()
-        return blocks
+        return parent
     }
-    return build(topLevel)
+    const tree: SubagentTree<T> = { topLevel: [], childrenOf: new Map([...parentOfSubagent.keys()].map((id) => [id, []])) }
+    classes.forEach((classified, index) => {
+        const owner = ownerOf(classified)
+        ;(owner ? tree.childrenOf.get(owner)! : tree.topLevel).push(items[index])
+    })
+    return tree
+}
+
+/** Groups items of one conversation, each subagent among them taking its own items from `childrenOf`. */
+export function groupBlocks<T>(items: readonly T[], classify: (item: T) => TranscriptItemClass, childrenOf: ReadonlyMap<string, readonly T[]>): TranscriptBlock<T>[] {
+    const blocks: TranscriptBlock<T>[] = []
+    let open: TranscriptToolCallNode<T>[] | null = null
+    const closeGroup = () => {
+        if (!open) return
+        blocks.push({ kind: 'tool_group', id: `tool-group:${open[0].toolCall.id}`, members: open, summary: summarizeToolGroup(open.map((member) => member.toolCall)) })
+        open = null
+    }
+    for (const item of items) {
+        const classified = classify(item)
+        if (classified.kind !== 'tool_call') {
+            closeGroup()
+            blocks.push({ kind: 'item', item })
+        } else if (classified.toolCall.kind === 'subagent') {
+            closeGroup()
+            const children = [...(childrenOf.get(classified.toolCall.id) ?? [])]
+            blocks.push({
+                kind: 'subagent',
+                id: classified.toolCall.id,
+                item,
+                toolCall: classified.toolCall,
+                children,
+                blocks: groupBlocks(children, classify, childrenOf),
+            })
+        } else {
+            open ??= []
+            open.push({ item, toolCall: classified.toolCall })
+        }
+    }
+    closeGroup()
+    return blocks
+}
+
+export function groupTranscript<T>(items: readonly T[], classify: (item: T) => TranscriptItemClass): TranscriptBlock<T>[] {
+    const { topLevel, childrenOf } = subagentTree(items, classify)
+    return groupBlocks(topLevel, classify, childrenOf)
 }

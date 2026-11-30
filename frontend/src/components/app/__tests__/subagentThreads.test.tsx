@@ -1,9 +1,9 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { TranscriptToolCall } from '@/components/app/transcript/SegmentRows'
 import { SubagentThreads } from '@/components/app/transcript/SubagentThreads'
-import { Transcript } from '@/components/app/transcript/Transcript'
+import { Transcript, type ToolOutputSource } from '@/components/app/transcript/Transcript'
 import type { ConversationTimelineEntry } from '@/features/projects/model/types'
 
 type Entry = ConversationTimelineEntry
@@ -21,10 +21,10 @@ const agent = (id: string, extra: Partial<TranscriptToolCall> = {}) => call(id, 
     kind: 'subagent', title: `Task ${id}`, command: null, subagentType: 'Explore', prompt: `Brief for ${id}.`, output: `Reply **${id}**.`, ...extra,
 })
 
-function Threads({ entries, showThinking = false }: { entries: Entry[]; showThinking?: boolean }) {
+function Threads({ entries, showThinking = false, toolOutput }: { entries: Entry[]; showThinking?: boolean; toolOutput?: ToolOutputSource }) {
     return (
-        <SubagentThreads testIdPrefix="t" entries={entries} showThinking={showThinking} formatTimestamp={() => ''}>
-            <Transcript testIdPrefix="t" entries={entries} showThinking={showThinking} formatTimestamp={() => ''} />
+        <SubagentThreads testIdPrefix="t" entries={entries} showThinking={showThinking} formatTimestamp={() => ''} toolOutput={toolOutput}>
+            <Transcript testIdPrefix="t" entries={entries} showThinking={showThinking} formatTimestamp={() => ''} toolOutput={toolOutput} />
         </SubagentThreads>
     )
 }
@@ -108,7 +108,50 @@ describe('SubagentThreads', () => {
         const older = Array.from({ length: 5 }, (_, index) => agent(`old${index}`))
         render(<Threads entries={[user('u1', 'First.'), ...older, user('u2', 'Again.'), agent('latest')]} />)
         const bar = screen.getByTestId('t-subagent-bar')
-        expect(within(bar).getAllByRole('button').map((button) => button.textContent)).toEqual(['Main', 'Explore · Task latest', 'All (6)'])
+        expect(within(bar).getAllByRole('button').map((button) => button.textContent))
+            .toEqual(['Main', 'Explore · Task old2', 'Explore · Task old3', 'Explore · Task old4', 'Explore · Task latest', 'All (6)'])
+    })
+
+    it('keeps an older running subagent in the bar past a latest turn of finished ones', () => {
+        const latest = Array.from({ length: 4 }, (_, index) => agent(`new${index}`))
+        render(<Threads entries={[user('u1', 'First.'), agent('slow', { status: 'running', output: null }), user('u2', 'Again.'), ...latest]} />)
+        const labels = within(screen.getByTestId('t-subagent-bar')).getAllByRole('button').map((button) => button.textContent)
+        expect(labels).toEqual(['Main', 'Explore · Task slow', 'Explore · Task new1', 'Explore · Task new2', 'Explore · Task new3', 'All (5)'])
+    })
+
+    it('keeps a subagent with its entries when a user message lands mid-turn, inline and focused', () => {
+        const entries = [user('u1', 'Go.'), agent('one'), user('u2', 'Also this.'), said('late', 'Late *finding*.', 'one'), said('after', 'Main again.')]
+        render(<Threads entries={entries} />)
+        const main = screen.getByTestId('t-main-thread')
+        expect(within(main).getByTestId('t-subagent-one')).toHaveTextContent('Late finding.')
+        expect(within(main).getAllByText(/Late/)).toHaveLength(1)
+        fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+        expect(within(screen.getByTestId('t-subagent-view')).getByText('finding', { selector: 'em' })).toBeVisible()
+    })
+
+    it('keeps the full-output control for a truncated reply inline and focused, even when the last message repeats the preview', async () => {
+        const load = vi.fn(async () => 'The **whole** reply.')
+        const entries = [
+            user('u1', 'Go.'),
+            agent('big', { output: 'The preview.', outputTruncated: true, outputSize: 9000 }),
+            said('big-last', 'The preview.', 'big'),
+        ]
+        const { unmount } = render(<Threads entries={entries} toolOutput={{ scope: 'c', load }} />)
+        const inline = screen.getByTestId('t-subagent-reply-big')
+        expect(inline).toHaveTextContent('Showing preview of 9,000 bytes.')
+        expect(within(inline).queryByText('The preview.')).toBeNull()
+        fireEvent.click(within(inline).getByRole('button', { name: 'Show full output' }))
+        expect(await within(screen.getByTestId('t-subagent-reply-big')).findByText('whole', { selector: 'strong' })).toBeVisible()
+        expect(load).toHaveBeenCalledWith(expect.objectContaining({ id: 's-big' }))
+        unmount()
+
+        load.mockClear()
+        render(<Threads entries={entries} toolOutput={{ scope: 'c2', load }} />)
+        fireEvent.click(screen.getByTestId('t-subagent-tab-big'))
+        const focused = screen.getByTestId('t-subagent-view-reply')
+        fireEvent.click(within(focused).getByRole('button', { name: 'Show full output' }))
+        expect(await within(screen.getByTestId('t-subagent-view-reply')).findByText('whole', { selector: 'strong' })).toBeVisible()
+        expect(load).toHaveBeenCalledTimes(1)
     })
 
     it('drops a selection whose subagent left the transcript', () => {

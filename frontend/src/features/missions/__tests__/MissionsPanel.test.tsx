@@ -942,3 +942,27 @@ it('returns a mission to where the operator left it once its history loads', asy
     await detail().findByText('Working on A.')
     expect(conversationScroller().scrollTop).toBe(50)
 })
+
+it('pins the subagent bar above the mission scroller and opens a subagent over the whole body, Reply included', async () => {
+    task = mission({ status: 'running', conversation_id: 'task-1', started_at: 't' })
+    const at = '2026-09-20T10:00:01Z'
+    const segment = (id: string, order: number, kind: string, extra: Record<string, unknown>) => ({ id, turn_id: 'a1', order, kind, role: 'assistant', status: 'complete', timestamp: at, updated_at: at, completed_at: at, content: '', error: null, tool_call: null, source: null, ...extra })
+    snapshot = { ...conversation([turn('u1', 'user', 'Begin work on this mission.'), turn('a1', 'assistant', 'Done.')]), segments: [
+        segment('s1', 1, 'tool_call', { role: 'system', tool_call: { id: 'agent', kind: 'subagent', status: 'completed', title: 'Scout the index', command: null, file_paths: [], subagent_type: 'Explore', prompt: 'Look.', output: 'Found it.' } }),
+        segment('s2', 2, 'assistant_message', { content: 'Scouting *now*.', parent_call_id: 'agent' }),
+        segment('s3', 3, 'assistant_message', { content: 'Done.' }),
+    ] }
+    render(<MissionsPanel active />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Deliver search' }))
+    const bar = await detail().findByTestId('mission-subagent-bar')
+    const body = detail().getByTestId('mission-body')
+    expect(body).not.toContainElement(bar)
+    expect(detail().getByTestId('mission-main-thread')).toContainElement(body)
+
+    fireEvent.click(detail().getByTestId('mission-subagent-tab-agent'))
+    expect(detail().getByTestId('mission-main-thread')).toHaveClass('hidden')
+    expect(within(detail().getByTestId('mission-subagent-view')).getByText('now', { selector: 'em' })).toBeVisible()
+    fireEvent.click(detail().getByTestId('mission-subagent-split-toggle'))
+    expect(detail().getByTestId('mission-main-thread')).toHaveClass('@max-3xl/threads:hidden')
+    expect(detail().getByTestId('mission-main-thread')).not.toHaveClass('hidden')
+})

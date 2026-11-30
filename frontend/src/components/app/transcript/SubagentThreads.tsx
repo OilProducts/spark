@@ -3,10 +3,17 @@ import { DropdownMenu } from 'radix-ui'
 import { ChevronDown, ChevronLeft, ChevronRight, Columns2, X } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
-import { subagentReply } from '@/components/app/transcript/groupTranscript'
-import { SubagentStatusDot, subagentLiveStatus, subagentStats } from '@/components/app/transcript/SegmentRows'
-import { SubagentThreadsContext, Transcript } from '@/components/app/transcript/Transcript'
-import { entryParentCallId, lastSubagentMessage } from '@/features/projects/model/conversationTimeline'
+import { subagentTree } from '@/components/app/transcript/groupTranscript'
+import { SubagentReply, SubagentStatusDot, subagentLiveStatus, subagentStats } from '@/components/app/transcript/SegmentRows'
+import {
+    classifyTranscriptEntry,
+    fullOutputProps,
+    SubagentThreadsContext,
+    Transcript,
+    useToolOutputs,
+    type ToolOutputSource,
+} from '@/components/app/transcript/Transcript'
+import { lastSubagentMessage } from '@/features/projects/model/conversationTimeline'
 import type { ConversationTimelineEntry } from '@/features/projects/model/types'
 import { cn } from '@/lib/utils'
 
@@ -30,29 +37,21 @@ const subagentLabel = (entry: SubagentEntry) => (
 
 /**
  * A subagent's conversation as a transcript: its prompt as the opening message, then every entry
- * it (or a subagent of its own) made, then its reply unless its last message already said it.
- * A subagent comes before its own entries, as in groupTranscript.
+ * it, or a subagent of its own, made, in transcript order. Its reply follows outside the list.
  */
-export function subagentConversation(entries: readonly Entry[], subagent: SubagentEntry): Entry[] {
-    const id = subagent.toolCall.id
-    const owners = new Set([id])
-    const own: Entry[] = []
-    for (const entry of entries) {
-        const parent = entryParentCallId(entry)
-        if (!parent || !owners.has(parent)) continue
-        own.push(entry)
-        if (isSubagent(entry)) owners.add(entry.toolCall.id)
+export function subagentConversation(entries: readonly Entry[], childrenOf: ReadonlyMap<string, readonly Entry[]>, subagent: SubagentEntry): Entry[] {
+    const own = new Set<Entry>()
+    const collect = (id: string) => {
+        for (const child of childrenOf.get(id) ?? []) {
+            own.add(child)
+            if (isSubagent(child)) collect(child.toolCall.id)
+        }
     }
-    const at = subagent.timestamp
+    collect(subagent.toolCall.id)
     const prompt: Entry[] = subagent.toolCall.prompt
-        ? [{ id: `${id}:prompt`, kind: 'message', role: 'user', content: subagent.toolCall.prompt, timestamp: at, status: 'complete' }]
+        ? [{ id: `${subagent.toolCall.id}:prompt`, kind: 'message', role: 'user', content: subagent.toolCall.prompt, timestamp: subagent.timestamp, status: 'complete' }]
         : []
-    const lastMessage = lastSubagentMessage(own, id)
-    const reply = subagentReply(subagent.toolCall)
-    const replies: Entry[] = reply && lastMessage?.trim() !== reply.trim()
-        ? [{ id: `${id}:reply`, kind: 'message', role: 'assistant', content: reply, timestamp: at, status: 'complete' }]
-        : []
-    return [...prompt, ...own, ...replies]
+    return [...prompt, ...entries.filter((entry) => own.has(entry))]
 }
 
 function ThreadTab({ selected, onClick, title, testId, children }: { selected: boolean; onClick: () => void; title?: string; testId: string; children: ReactNode }) {
@@ -78,7 +77,7 @@ export function SubagentThreads({
     showThinking,
     formatTimestamp,
     testIdPrefix,
-    conversation,
+    toolOutput,
     className,
     insetClassName,
     children,
@@ -87,7 +86,7 @@ export function SubagentThreads({
     showThinking: boolean
     formatTimestamp: (value: string) => string
     testIdPrefix: string
-    conversation?: { id: string; projectPath: string }
+    toolOutput?: ToolOutputSource
     className?: string
     /** The surface's side padding, for the bar and the subagent's view. */
     insetClassName?: string
@@ -103,23 +102,31 @@ export function SubagentThreads({
         },
     }), [])
 
+    const { outputs, load: loadFullOutput } = useToolOutputs(toolOutput)
+    const { childrenOf } = subagentTree(entries, classifyTranscriptEntry)
     const subagents = entries.filter(isSubagent)
     // A subagent no longer in the transcript, such as one of another chat, is not shown.
     const selected = subagents.find((entry) => entry.toolCall.id === selectedId) ?? null
     const selectedIndex = selected ? subagents.indexOf(selected) : -1
 
-    // Running ones and the latest turn's lead the bar; the rest wait under "All".
+    // The bar leads with running ones, then the latest turn's newest, then the newest of all;
+    // the rest wait under "All". The selected one always shows.
     let latestTurnStart = -1
     entries.forEach((entry, index) => { if (entry.kind === 'message' && entry.role === 'user' && !entry.parentCallId) latestTurnStart = index })
-    const current = subagents.filter((entry) => entry.toolCall.status === 'running' || entries.indexOf(entry) > latestTurnStart)
-    const upfront = (current.length > 0 ? current : subagents).slice(-UPFRONT)
-    if (selected && !upfront.includes(selected)) upfront.push(selected)
+    const newestFirst = [...subagents].reverse()
+    const leading = new Set([...new Set([
+        ...newestFirst.filter((entry) => entry.toolCall.status === 'running'),
+        ...newestFirst.filter((entry) => entries.indexOf(entry) > latestTurnStart),
+        ...newestFirst,
+    ])].slice(0, UPFRONT))
+    if (selected) leading.add(selected)
+    const upfront = subagents.filter((entry) => leading.has(entry))
 
     const toolCount = (entry: SubagentEntry) => Math.max(
-        entries.filter((child) => child.kind === 'tool_call' && child.toolCall.parentCallId === entry.toolCall.id).length,
+        (childrenOf.get(entry.toolCall.id) ?? []).filter((child) => child.kind === 'tool_call').length,
         entry.toolCall.toolUses ?? 0,
     )
-    const focused = selected ? subagentConversation(entries, selected) : null
+    const focused = selected ? subagentConversation(entries, childrenOf, selected) : null
     const stats = selected ? subagentStats(selected.toolCall, toolCount(selected)) : []
 
     return (
@@ -235,8 +242,15 @@ export function SubagentThreads({
                                 entries={focused}
                                 showThinking={showThinking}
                                 formatTimestamp={formatTimestamp}
-                                conversation={conversation}
+                                toolOutput={toolOutput}
                                 empty="This subagent has not said anything yet."
+                            />
+                            <SubagentReply
+                                toolCall={selected.toolCall}
+                                lastMessage={lastSubagentMessage(childrenOf.get(selected.toolCall.id) ?? [], selected.toolCall.id)}
+                                {...fullOutputProps(outputs[selected.id])}
+                                onLoadFullOutput={loadFullOutput && selected.toolCall.outputTruncated ? () => loadFullOutput(selected) : undefined}
+                                testId={`${testIdPrefix}-subagent-view-reply`}
                             />
                             {selected.toolCall.status === 'running' ? (
                                 <p data-testid={`${testIdPrefix}-subagent-view-live`} className="text-xs italic text-muted-foreground">{subagentLiveStatus(selected.toolCall)}</p>

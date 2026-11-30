@@ -78,6 +78,8 @@ export interface ConversationSegmentResponse {
         output?: string | null
         output_size?: number | null
         output_truncated?: boolean
+        /** The full output's file when `output` is a preview. */
+        output_artifact?: string | null
         file_paths: string[]
         /** Per-file diffs the call reported, in the order reported. */
         file_changes?: ToolCallFileChange[]
@@ -541,6 +543,7 @@ export function parseConversationSegmentResponse(value: unknown): ConversationSe
                 output: asOptionalNullableString(toolCall.output),
                 output_size: typeof toolCall.output_size === 'number' ? toolCall.output_size : null,
                 output_truncated: toolCall.output_truncated === true,
+                output_artifact: asOptionalNullableString(toolCall.output_artifact),
                 file_paths: Array.isArray(toolCall.file_paths) ? toolCall.file_paths.map((entry) => String(entry)) : [],
                 file_changes: parseToolCallFileChanges(toolCall.file_changes),
                 parent_call_id: asOptionalNullableString(toolCall.parent_call_id),

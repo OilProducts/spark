@@ -626,6 +626,50 @@ describe('RunVisitsCard', () => {
     expect(within(transcript).getByText('b output')).toBeVisible()
   })
 
+  it('pins the subagent bar above the visit scroller and opens a subagent over the whole visit, steering included', () => {
+    const segment = (id: string, order: number, extra: Partial<RunTranscriptSegment>): RunTranscriptSegment => ({
+      id, turn_id: 'response', order, kind: 'assistant_message', role: 'assistant', status: 'complete',
+      timestamp: '2026-09-29T10:00:00Z', updated_at: '2026-09-29T10:00:00Z', content: '',
+      node_id: 'review', stage_index: 1, attempt: 0, latest_sequence: order, source_scope: 'root',
+      source_flow_name: null, source_parent_node_id: null, source_run_id: 'run-1',
+      ...extra,
+    })
+    render(
+      <SelectingVisitsCard
+        visits={[visit('review', 1, 'running')]}
+        flowNodes={{}}
+        segments={[
+          segment('agent-seg', 1, { kind: 'tool_call', role: 'system', tool_call: {
+            id: 'agent', kind: 'subagent', status: 'running', title: 'Scout', command: null, file_paths: [], subagent_type: 'Explore', prompt: 'Look.',
+          } }),
+          segment('note', 2, { content: 'Scouting *now*.', parent_call_id: 'agent' }),
+        ]}
+        prompts={[]}
+        journal={[]}
+        now={0}
+        isNarrowViewport={false}
+        isLive
+        timelineError={null}
+        onOpenRun={vi.fn()}
+        statusRow={{ label: 'Running', tone: 'info' }}
+        contextKeyCount={0}
+        renderStatus={() => null}
+        renderContext={() => null}
+        artifactEntries={[]}
+        onViewArtifact={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('run-visit-row'))
+    const bar = screen.getByTestId('run-subagent-bar')
+    const details = screen.getByTestId('run-visit-details')
+    expect(details).toHaveClass('overflow-y-auto')
+    expect(details).not.toContainElement(bar)
+    expect(screen.getByTestId('run-main-thread')).toContainElement(details)
+    fireEvent.click(screen.getByTestId('run-subagent-tab-agent'))
+    expect(screen.getByTestId('run-main-thread')).toHaveClass('hidden')
+    expect(within(screen.getByTestId('run-subagent-view')).getByText('now', { selector: 'em' })).toBeVisible()
+  })
+
   it('shows live thinking only while the visit runs', () => {
     useLiveThinkingStore.getState().report(visitKey('run-1', 'review', 1, 0), true, 5)
     render(

@@ -38,9 +38,13 @@ describe('groupTranscript', () => {
         expect(agent.kind === 'subagent' ? agent.children.map(id) : null).toEqual(['t1', 'c1', 'c2', 'note', 'inner'])
     })
 
-    it('keeps an entry top-level when its subagent comes after it or is itself', () => {
-        expect(shape([call('early', { parentCallId: 'agent' }), call('agent', { kind: 'subagent' }), call('self', { kind: 'subagent', parentCallId: 'self' })]))
-            .toEqual(['[early]', 'agent{}', 'self{}'])
+    it('attaches an entry to its subagent wherever either sits, and keeps a cycle top-level', () => {
+        expect(shape([
+            call('early', { parentCallId: 'agent' }), message('inbetween'), call('agent', { kind: 'subagent' }),
+            call('deep', { parentCallId: 'inner' }), call('inner', { kind: 'subagent', parentCallId: 'agent' }),
+            call('self', { kind: 'subagent', parentCallId: 'self' }),
+            call('x', { kind: 'subagent', parentCallId: 'y' }), call('y', { kind: 'subagent', parentCallId: 'x' }),
+        ])).toEqual(['inbetween', 'agent{[early] inner{[deep]}}', 'self{}', 'x{}', 'y{}'])
     })
 
     it('folds only directly consecutive tool calls; a message or thinking ends the group', () => {

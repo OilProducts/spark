@@ -44,13 +44,17 @@ function entryStatus(status: ConversationSegmentResponse['status']) {
     return status === 'running' ? 'streaming' : status === 'delivery_pending' ? 'pending' : status
 }
 
+/** The subagent call a segment belongs to, named on the segment or on its tool call. */
+const segmentParentCallId = (segment: ConversationSegmentResponse) => segment.parent_call_id || segment.tool_call?.parent_call_id || null
+
 /**
  * One segment as its timeline entry, or null for kinds the transcript does not show. Shared by
  * conversations and run nodes; `turnId` marks an assistant message as its turn's, for retry.
  */
 export function segmentTimelineEntry(segment: ConversationSegmentResponse, turnId?: string): ConversationTimelineEntry | null {
     // A subagent's thoughts and messages are its own: they carry its call and never the turn's retry.
-    const parent = segment.parent_call_id ? { parentCallId: segment.parent_call_id } : null
+    const parentCallId = segmentParentCallId(segment)
+    const parent = parentCallId ? { parentCallId } : null
     if (parent) turnId = undefined
     if (segment.kind === 'plan') {
         return {
@@ -158,7 +162,7 @@ export function segmentTimelineEntry(segment: ConversationSegmentResponse, turnI
             role: 'system',
             timestamp: segment.timestamp,
             // Its subagent, whether the call or its segment names it.
-            toolCall: { ...toTranscriptToolCall(segment.tool_call), parentCallId: segment.tool_call.parent_call_id ?? segment.parent_call_id ?? null },
+            toolCall: { ...toTranscriptToolCall(segment.tool_call), parentCallId: segmentParentCallId(segment) },
         }
     }
     if (segment.kind === 'flow_run_request' && segment.artifact_id) {
@@ -199,7 +203,7 @@ function buildAssistantTimelineEntries(
     let finalAssistantIndex = -1
     for (let index = sortedSegments.length - 1; index >= 0; index -= 1) {
         const kind: string = sortedSegments[index].kind
-        if (kind === 'agent_event' || kind === 'run_recovery' || sortedSegments[index].parent_call_id) {
+        if (kind === 'agent_event' || kind === 'run_recovery' || segmentParentCallId(sortedSegments[index])) {
             continue
         }
         if (kind === 'assistant_message' || kind === 'plan') {
