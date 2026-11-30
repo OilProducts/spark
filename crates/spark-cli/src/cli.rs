@@ -427,7 +427,8 @@ fn inbox_command() -> Command {
         "List what waits on a human: run gates, missions, chat questions and flow-run requests.",
     )
     .args([
-        project("Only items in this project; every project's when omitted"),
+        project("Only items in this project, by its absolute path as spark project list shows it; every project's when omitted")
+            .value_parser(server_path),
         switch("text", "Print a readable list instead of JSON"),
     ])
 }
@@ -449,7 +450,13 @@ fn provider_command(
 }
 
 fn project_command() -> Command {
-    let path = || primary("PATH", "Project directory");
+    let path = || {
+        primary(
+            "PATH",
+            "Absolute project directory on the server, as spark project list shows it",
+        )
+        .value_parser(server_path)
+    };
     domain("project", "Register, inspect and remove projects.").subcommands([
         leaf("list", "List registered projects.")
             .arg(switch("text", "Print a readable list instead of JSON")),
@@ -473,8 +480,8 @@ fn project_command() -> Command {
         .args([
             Arg::new("id")
                 .value_name("PATH")
-                .help("Project directory; defaults to SPARK_PROJECT_PATH")
-                .value_parser(non_blank),
+                .help("Absolute project directory on the server; defaults to SPARK_PROJECT_PATH")
+                .value_parser(server_path),
             switch("text", "Print a readable summary instead of JSON"),
         ]),
         leaf("state", "Change a registered project's favorite flag or execution profile.")
@@ -1030,6 +1037,20 @@ fn non_blank(value: &str) -> Result<String, String> {
         return Err("must not be empty".to_string());
     }
     Ok(value.to_string())
+}
+
+/// An absolute path, which names one directory on the server: the server
+/// would resolve a relative one against its own working directory, not this
+/// shell's.
+fn server_path(value: &str) -> Result<String, String> {
+    let value = non_blank(value)?;
+    if !std::path::Path::new(&value).is_absolute() {
+        return Err(
+            "must be an absolute path; the server cannot resolve a path relative to this shell"
+                .to_string(),
+        );
+    }
+    Ok(value)
 }
 
 fn seconds(value: &str) -> Result<Duration, String> {

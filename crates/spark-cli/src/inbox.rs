@@ -5,28 +5,15 @@ use std::fmt::Write as _;
 use serde_json::{json, Value};
 
 /// The attention items in `project`, or all of them. The route takes no
-/// filter, so the CLI matches each item's `project_path` as the server
-/// spells it: `project` as given, or as this machine normalizes it (so
-/// `--project .` works against a local server). Never only the local
-/// spelling, which a client-side symlink can make differ from the server's.
+/// filter, so the CLI keeps the items whose `project_path` is `project`
+/// exactly as the server spells it: one server project. It never resolves
+/// the path here, where a symlink could alias another server project.
 pub(crate) fn inbox(payload: &Value, project: Option<&str>) -> Value {
-    let spellings = project.map(|project| {
-        let normalized = spark_common::project::normalize_project_path(project)
-            .ok()
-            .flatten()
-            .map(|path| path.to_string_lossy().into_owned());
-        [Some(project.to_string()), normalized]
-    });
     let items = payload["items"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|item| {
-            spellings.as_ref().is_none_or(|spellings| {
-                let path = item["project_path"].as_str();
-                spellings.iter().any(|spelling| spelling.as_deref() == path)
-            })
-        })
+        .filter(|item| project.is_none_or(|project| item["project_path"] == project))
         .cloned()
         .collect::<Vec<_>>();
     json!({ "items": items })

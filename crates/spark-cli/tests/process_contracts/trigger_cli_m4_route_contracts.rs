@@ -1811,6 +1811,36 @@ async fn project_inbox_trigger_issue_and_role_cli_use_the_real_routes() {
         "# Index\n"
     );
 
+    // The CLI runs where `project` is a relative path to the project; the
+    // server runs elsewhere and would resolve it against its own directory.
+    assert_ne!(std::env::current_dir().unwrap(), temp.path());
+    for args in [
+        &["project", "delete", "project"][..],
+        &["project", "state", "project", "--favorite", "false"],
+        &["project", "register", "project"],
+    ] {
+        let mut argv = args.to_vec();
+        argv.extend_from_slice(&["--base-url", &server.base_url]);
+        let refused = Command::new(spark_bin())
+            .args(argv)
+            .current_dir(temp.path())
+            .env_clear()
+            .env("HOME", temp.path())
+            .output()
+            .unwrap();
+        assert_eq!(refused.status.code(), Some(2), "{args:?}");
+        assert!(
+            stderr(&refused).contains("absolute path"),
+            "{}",
+            stderr(&refused)
+        );
+    }
+    let listed = ok(spark(&["project", "list", "--text"]));
+    assert!(
+        listed.contains(&format!("project: {project} [favorite]")),
+        "{listed}"
+    );
+
     let deleted = json_of(spark(&["project", "delete", project]));
     assert_eq!(deleted["status"], "deleted");
     assert_eq!(deleted["project_path"], project);
