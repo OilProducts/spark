@@ -502,12 +502,15 @@ export function SubagentReply({
  */
 export function SubagentRow({
     entry,
+    name = entry.toolCall.title,
     toolCount,
     onOpen,
     onSplit,
     testIdPrefix = 'project',
 }: {
     entry: TranscriptToolCallEntry
+    /** What tells it apart from the transcript's other subagents; its title unless another shares it. */
+    name?: string
     /** Its tool calls: the reported count or the calls received, whichever is more. */
     toolCount: number
     onOpen?: () => void
@@ -559,7 +562,7 @@ export function SubagentRow({
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5 px-1.5 py-1">{body}</div>
             )}
             {onSplit ? (
-                <Button type="button" variant="ghost" size="xs" data-testid={`${testIdPrefix}-subagent-split-${toolCall.id}`} aria-label={`Split view: ${toolCall.title}`} onClick={onSplit} className="hidden shrink-0 text-muted-foreground @3xl/threads:inline-flex">
+                <Button type="button" variant="ghost" size="xs" data-testid={`${testIdPrefix}-subagent-split-${toolCall.id}`} aria-label={`Split view: ${name}`} onClick={onSplit} className="hidden shrink-0 text-muted-foreground @3xl/threads:inline-flex">
                     <Columns2 aria-hidden="true" />
                     Split
                 </Button>

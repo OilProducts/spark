@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { DropdownMenu } from 'radix-ui'
 import { Bot, ChevronDown, ChevronLeft, ChevronRight, Columns2, X } from 'lucide-react'
 
@@ -72,21 +72,18 @@ export function subagentConversation(entries: readonly Entry[], childrenOf: Read
     return entries.filter((entry) => own.has(entry)).map(asOwn)
 }
 
-/**
- * The subagents the transcript shows: the main thread's and, within them, their own, once per call
- * id (the first to arrive); one whose parent never loaded, or that only leads back to itself, is not.
- */
+/** The subagents the transcript shows: the main thread's and, within them, their own; one whose parent never loaded, or that only leads back to itself, is not. */
 function shownSubagents(entries: readonly Entry[], topLevel: readonly Entry[], childrenOf: ReadonlyMap<string, readonly Entry[]>): SubagentEntry[] {
-    const shown = new Map<string, Entry>()
+    const shown = new Set<Entry>()
     const visit = (items: readonly Entry[]) => {
         for (const entry of items) {
-            if (!isSubagent(entry) || shown.has(entry.toolCall.id)) continue
-            shown.set(entry.toolCall.id, entry)
+            if (!isSubagent(entry) || shown.has(entry)) continue
+            shown.add(entry)
             visit(childrenOf.get(entry.toolCall.id) ?? [])
         }
     }
     visit(topLevel)
-    return entries.filter((entry): entry is SubagentEntry => isSubagent(entry) && shown.get(entry.toolCall.id) === entry)
+    return entries.filter((entry): entry is SubagentEntry => shown.has(entry))
 }
 
 /** Whether an element scrolls vertically: the page, or a box that lets its content scroll rather than clipping it. */
@@ -379,7 +376,8 @@ export function SubagentThreads({
                         {children}
                     </div>
                     {selected && focused && status ? (
-                        // One view for every subagent, so stepping through them keeps focus on Previous or Next.
+                        // One view for every subagent, so stepping through them keeps focus on Previous or Next;
+                        // what it shows below its header starts afresh for each.
                         <section
                             ref={viewRef}
                             tabIndex={-1}
@@ -423,6 +421,7 @@ export function SubagentThreads({
                                         </Button>
                                     </span>
                                 </header>
+                                <Fragment key={selected.toolCall.id}>
                                 {selected.toolCall.prompt ? (
                                     <div data-testid={`${testIdPrefix}-subagent-view-prompt`} className="min-w-0 rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-sm">
                                         <p className="mb-1 text-xs font-medium text-muted-foreground">Brief</p>
@@ -450,6 +449,7 @@ export function SubagentThreads({
                                 {running ? (
                                     <p data-testid={`${testIdPrefix}-subagent-view-live`} className="text-xs italic text-muted-foreground">{subagentLiveStatus(selected.toolCall)}</p>
                                 ) : null}
+                                </Fragment>
                             </div>
                         </section>
                     ) : null}

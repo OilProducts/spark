@@ -107,14 +107,19 @@ const parentOf = (classified: TranscriptItemClass) => (
  * Resolves every item's subagent over the whole transcript, whatever the order its rows
  * arrived in. Only items naming no subagent are the main conversation's: one whose subagent
  * has yet to arrive, or lies outside the loaded history, waits out of view until it loads.
+ * A subagent is its first call with that id; a repeat of the id is dropped, not shown twice.
  */
 export function subagentTree<T>(items: readonly T[], classify: (item: T) => TranscriptItemClass): SubagentTree<T> {
     const classes = items.map(classify)
     const tree: SubagentTree<T> = { topLevel: [], childrenOf: new Map() }
-    for (const classified of classes) {
-        if (classified.kind === 'tool_call' && classified.toolCall.kind === 'subagent') tree.childrenOf.set(classified.toolCall.id, [])
-    }
+    const repeats = new Set<number>()
     classes.forEach((classified, index) => {
+        if (classified.kind !== 'tool_call' || classified.toolCall.kind !== 'subagent') return
+        if (tree.childrenOf.has(classified.toolCall.id)) repeats.add(index)
+        else tree.childrenOf.set(classified.toolCall.id, [])
+    })
+    classes.forEach((classified, index) => {
+        if (repeats.has(index)) return
         const parent = parentOf(classified)
         if (!parent) tree.topLevel.push(items[index])
         else tree.childrenOf.get(parent)?.push(items[index])

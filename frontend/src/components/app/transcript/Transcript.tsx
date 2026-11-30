@@ -231,6 +231,16 @@ export function Transcript({
         )
     }
 
+    // Subagents sharing a title are told apart by their order among them: "Explore the code (2)".
+    const subagentNames = new Map<string, string>()
+    const titleCounts = new Map<string, number>()
+    for (const entry of entries) {
+        if (entry.kind !== 'tool_call' || entry.toolCall.kind !== 'subagent' || subagentNames.has(entry.toolCall.id)) continue
+        const count = (titleCounts.get(entry.toolCall.title) ?? 0) + 1
+        titleCounts.set(entry.toolCall.title, count)
+        subagentNames.set(entry.toolCall.id, count > 1 ? `${entry.toolCall.title} (${count})` : entry.toolCall.title)
+    }
+
     /** A subagent as an anchor where it was delegated to; its own entries read in its thread. */
     const renderSubagent = (block: Extract<TranscriptBlock<Entry>, { kind: 'subagent' }>): ReactNode => {
         const entry = block.item
@@ -242,6 +252,7 @@ export function Transcript({
             <SubagentRow
                 key={entryKey(entry)}
                 entry={entry}
+                name={subagentNames.get(id)}
                 testIdPrefix={testIdPrefix}
                 toolCount={Math.max(block.children.filter((child) => child.kind === 'tool_call').length, block.toolCall.toolUses ?? 0)}
                 onOpen={threads ? () => threads.open(id) : undefined}
