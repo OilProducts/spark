@@ -91,16 +91,32 @@ pub(crate) fn conversation_action(
         ConversationAction::Retry { turn_id } => {
             let turn_id = match turn_id {
                 Some(turn_id) => turn_id.clone(),
-                None => match latest_failed_turn(&read, &page, token) {
-                    Ok(Some(turn_id)) => turn_id,
-                    Ok(None) => {
-                        return json_error(
-                            format!("Conversation {handle} has no failed turn to retry."),
-                            EXIT_GENERAL_FAILURE,
-                        )
+                None => {
+                    let rows = match read_back(&read, &page, token, |rows| {
+                        rows.iter().any(is_failed_turn)
+                    }) {
+                        Ok(rows) => rows,
+                        Err((plan, error)) => return failure_output(&plan, error, token),
+                    };
+                    // Older pages hold lower positions, so the newest is the max.
+                    let newest = rows
+                        .iter()
+                        .filter(|row| is_failed_turn(row))
+                        .max_by_key(|row| {
+                            row["position"]
+                                .as_str()
+                                .and_then(|position| position.parse::<i64>().ok())
+                        });
+                    match newest.and_then(|row| text_of(&row["id"])) {
+                        Some(turn_id) => turn_id.to_string(),
+                        None => {
+                            return json_error(
+                                format!("Conversation {handle} has no failed turn to retry."),
+                                EXIT_GENERAL_FAILURE,
+                            )
+                        }
                     }
-                    Err((plan, error)) => return failure_output(&plan, error, token),
-                },
+                }
             };
             (
                 format!("{base}/turns/{}/retry", encode(&turn_id)),
@@ -123,7 +139,24 @@ pub(crate) fn conversation_action(
             (format!("{base}/settings"), Some(body))
         }
         ConversationAction::Answer { request_id, value } => {
-            let request = match user_input_request(rows, request_id.as_deref(), handle) {
+            // Pages are read back until the named request turns up, else
+            // until two pending ones do or history ends.
+            let rows = match read_back(&read, &page, token, |rows| {
+                let mut requests = user_input_requests(rows);
+                match request_id {
+                    Some(id) => requests.any(|request| request["request_id"] == id.as_str()),
+                    None => {
+                        requests
+                            .filter(|request| request["status"] == "pending")
+                            .count()
+                            > 1
+                    }
+                }
+            }) {
+                Ok(rows) => rows,
+                Err((plan, error)) => return failure_output(&plan, error, token),
+            };
+            let request = match user_input_request(&rows, request_id.as_deref(), handle) {
                 Ok(request) => request,
                 Err(output) => return output,
             };
@@ -178,33 +211,27 @@ pub(crate) fn conversation_action(
     }
 }
 
-/// The newest failed assistant turn, reading older pages of `read` from
-/// `page` on until one has a failed turn or history ends.
-fn latest_failed_turn(
+fn is_failed_turn(row: &Value) -> bool {
+    row["kind"] == "turn"
+        && row["deleted"] != true
+        && row["payload"]["role"] == "assistant"
+        && row["payload"]["status"] == "failed"
+}
+
+/// The rows of `page` and of the older pages of `read` behind it, read until
+/// `settled` holds for the rows so far or history ends.
+fn read_back(
     read: &ApiRequestPlan,
     page: &Value,
     token: &Tokens,
-) -> Result<Option<String>, (ApiRequestPlan, Failure)> {
+    settled: impl Fn(&[Value]) -> bool,
+) -> Result<Vec<Value>, (ApiRequestPlan, Failure)> {
+    let mut rows = Vec::new();
     let mut page = page.clone();
     loop {
-        let failed = page["rows"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|row| {
-                row["kind"] == "turn"
-                    && row["deleted"] != true
-                    && row["payload"]["role"] == "assistant"
-                    && row["payload"]["status"] == "failed"
-            })
-            .max_by_key(|row| {
-                row["position"]
-                    .as_str()
-                    .and_then(|position| position.parse::<i64>().ok())
-            })
-            .and_then(|row| text_of(&row["id"]).map(str::to_string));
-        let Some(cursor) = text_of(&page["older_cursor"]).filter(|_| failed.is_none()) else {
-            return Ok(failed);
+        rows.extend(page["rows"].as_array().into_iter().flatten().cloned());
+        let Some(cursor) = text_of(&page["older_cursor"]).filter(|_| !settled(&rows)) else {
+            return Ok(rows);
         };
         let older = ApiRequestPlan {
             path: format!(
@@ -218,24 +245,30 @@ fn latest_failed_turn(
     }
 }
 
-/// The named request for user input, else the only pending one. A named
-/// request older than the page is answered without its questions.
+fn user_input_requests(rows: &[Value]) -> impl Iterator<Item = &Value> {
+    rows.iter()
+        .filter(|row| row["kind"] == "segment" && row["deleted"] != true)
+        .map(|row| &row["payload"]["request_user_input"])
+        .filter(|request| request.is_object())
+}
+
+/// The named request for user input, else the only pending one.
 fn user_input_request(
     rows: &[Value],
     request_id: Option<&str>,
     handle: &str,
 ) -> Result<Value, CommandOutput> {
-    let requests = rows
-        .iter()
-        .filter(|row| row["kind"] == "segment" && row["deleted"] != true)
-        .map(|row| &row["payload"]["request_user_input"])
-        .filter(|request| request.is_object());
+    let mut requests = user_input_requests(rows);
     if let Some(request_id) = request_id {
-        return Ok(requests
-            .clone()
+        return requests
             .find(|request| request["request_id"] == request_id)
             .cloned()
-            .unwrap_or(Value::Null));
+            .ok_or_else(|| {
+                json_error(
+                    format!("Conversation {handle} has no request {request_id}."),
+                    EXIT_GENERAL_FAILURE,
+                )
+            });
     }
     let pending = requests
         .filter(|request| request["status"] == "pending")
@@ -271,6 +304,17 @@ pub(crate) fn transcript_text(payload: &Value) -> String {
             Some("segment_upsert") => ("segment", &record["segment"]),
             _ => continue,
         };
+        // The runtime records the prompt as a turn but not the response its
+        // segments belong to; that turn starts at its first segment.
+        if let Some(turn_id) = item["turn_id"].as_str().filter(|_| kind == "segment") {
+            seen.entry(("turn", json!(turn_id).to_string()))
+                .or_insert_with(|| {
+                    let role = item["role"].as_str().unwrap_or("assistant");
+                    rows.push(json!({"kind": "turn", "id": turn_id,
+                        "payload": {"id": turn_id, "role": role}}));
+                    rows.len() - 1
+                });
+        }
         let row = json!({"kind": kind, "id": item["id"], "payload": item});
         match seen.get(&(kind, item["id"].to_string())) {
             Some(&index) => rows[index] = row,
