@@ -151,6 +151,8 @@ interface RunVisitsCardProps {
     graph?: { shown: boolean; onToggle: () => void }
     /** The run graph, shown above the details so the rail keeps its full height beside both. */
     graphPane?: ReactNode
+    /** On narrow viewports, the stacked run graph rendered beneath the steps rail inside the subagent thread container so the thread bar stays sticky over it. */
+    narrowGraph?: ReactNode
 }
 
 export function RunVisitsCard({
@@ -175,6 +177,7 @@ export function RunVisitsCard({
     onViewArtifact,
     graph,
     graphPane,
+    narrowGraph,
 }: RunVisitsCardProps) {
     // An exit node that simply completed says nothing the status item doesn't.
     const visits = useMemo(
@@ -313,13 +316,8 @@ export function RunVisitsCard({
         </div>
     )
 
-    return (
-        <section
-            data-testid="run-visits-panel"
-            data-responsive-layout={isNarrowViewport ? 'stacked' : 'split'}
-            className={cn('flex gap-6', isNarrowViewport ? 'flex-col' : 'h-full min-h-0')}
-        >
-            <Well className={cn('flex shrink-0 flex-col gap-0.5 p-2', isNarrowViewport ? undefined : 'min-h-0 w-64 xl:w-72')}>
+    const stepsRail = (
+        <Well className={cn('flex shrink-0 flex-col gap-0.5 p-2', isNarrowViewport ? undefined : 'min-h-0 w-64 xl:w-72')}>
                 {/* Steps and Journal exclude each other; the graph is additive, so it is its own
                     one-segment track beside them (a pressed segment beside a pressed segment reads wrong). */}
                 <div className="mb-1.5 flex items-center gap-1.5">
@@ -484,9 +482,44 @@ export function RunVisitsCard({
                     })}
                 </div>
             </Well>
+    )
+
+    if (isNarrowViewport) {
+        return (
+            <section
+                data-testid="run-visits-panel"
+                data-responsive-layout="stacked"
+                className="flex flex-col gap-6"
+            >
+                <SubagentThreads
+                    testIdPrefix="run"
+                    entries={visitEntries}
+                    showThinking={showThinking}
+                    onShowThinkingChange={setShowThinking}
+                    formatTimestamp={formatTimestamp}
+                    toolOutput={visitOutput}
+                    className="min-w-0 flex-1"
+                >
+                    <div className="flex flex-col gap-6">
+                        {details}
+                        {stepsRail}
+                        {narrowGraph}
+                    </div>
+                </SubagentThreads>
+            </section>
+        )
+    }
+
+    return (
+        <section
+            data-testid="run-visits-panel"
+            data-responsive-layout="split"
+            className="flex h-full min-h-0 gap-6"
+        >
+            {stepsRail}
             {/* Above whichever element scrolls, so the visit's subagent threads stay in view; one opened in place stands in for the details, steering included. */}
             <SubagentThreads testIdPrefix="run" entries={visitEntries} showThinking={showThinking} onShowThinkingChange={setShowThinking} formatTimestamp={formatTimestamp} toolOutput={visitOutput}
-                className={cn('min-w-0 flex-1', isNarrowViewport ? 'order-first' : 'min-h-0')}>
+                className="min-h-0 min-w-0 flex-1">
                 {graphPane ? (
                     <div ref={columnRef} className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto">
                         <div data-testid="run-graph-pane" className="flex h-[60%] min-h-96 shrink-0 flex-col">{graphPane}</div>
