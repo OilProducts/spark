@@ -1,10 +1,18 @@
-import { useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { DropdownMenu } from 'radix-ui'
-import { ChevronDown, ChevronLeft, ChevronRight, Columns2, X } from 'lucide-react'
+import { Bot, ChevronDown, ChevronLeft, ChevronRight, Columns2, X } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
-import { subagentTree } from '@/components/app/transcript/groupTranscript'
-import { ShowThinkingToggle, SubagentReply, SubagentStatusDot, subagentLiveStatus, subagentStats } from '@/components/app/transcript/SegmentRows'
+import { statusTextClassName } from '@/components/app/status'
+import { subagentReply, subagentTree } from '@/components/app/transcript/groupTranscript'
+import {
+    getToolCallStatusPresentation,
+    ShowThinkingToggle,
+    SubagentReply,
+    SubagentStatusDot,
+    subagentLiveStatus,
+    subagentStats,
+} from '@/components/app/transcript/SegmentRows'
 import {
     classifyTranscriptEntry,
     fullOutputProps,
@@ -13,14 +21,15 @@ import {
     useToolOutputs,
     type ToolOutputSource,
 } from '@/components/app/transcript/Transcript'
+import { ProjectConversationMarkdown } from '@/features/projects/components/ProjectConversationMarkdown'
 import { isThinkingEntry, lastSubagentMessage } from '@/features/projects/model/conversationTimeline'
 import type { ConversationTimelineEntry } from '@/features/projects/model/types'
 import { cn } from '@/lib/utils'
 
 // A transcript's subagents as threads beside the main one. With none, this adds nothing.
-// With some, a slim bar pinned above the transcript lists Main and each subagent; picking one
-// shows it as a full read-only conversation (its prompt, thinking, tool calls, messages and
-// reply) in place of the main one, or beside it when split on a wide enough surface.
+// With some, a bar pinned above the transcript lists Main and each subagent; picking one, or its
+// anchor in the transcript, shows it as a full read-only conversation (its brief, thinking, tool
+// calls, messages and reply) in place of the main one, or beside it when split on a wide enough surface.
 
 type Entry = ConversationTimelineEntry
 type SubagentEntry = Extract<Entry, { kind: 'tool_call' }>
@@ -41,9 +50,9 @@ const subagentLabel = (entry: SubagentEntry) => (
 )
 
 /**
- * A subagent's conversation as a transcript: its prompt as the opening message, then every entry
- * it, or a subagent of its own, made, in transcript order; its own entries are this transcript's
- * main thread. Its reply follows outside the list.
+ * A subagent's conversation as a transcript: every entry it, or a subagent of its own, made, in
+ * transcript order; its own entries are this transcript's main thread. Its prompt leads and its
+ * reply follows outside the list.
  */
 export function subagentConversation(entries: readonly Entry[], childrenOf: ReadonlyMap<string, readonly Entry[]>, subagent: SubagentEntry): Entry[] {
     const own = new Set<Entry>()
@@ -60,10 +69,21 @@ export function subagentConversation(entries: readonly Entry[], childrenOf: Read
     const asOwn = (entry: Entry): Entry => !direct.has(entry) ? entry
         : entry.kind === 'tool_call' ? { ...entry, toolCall: { ...entry.toolCall, parentCallId: null } }
             : 'parentCallId' in entry ? { ...entry, parentCallId: undefined } : entry
-    const prompt: Entry[] = subagent.toolCall.prompt
-        ? [{ id: `${subagent.toolCall.id}:prompt`, kind: 'message', role: 'user', content: subagent.toolCall.prompt, timestamp: subagent.timestamp, status: 'complete' }]
-        : []
-    return [...prompt, ...entries.filter((entry) => own.has(entry)).map(asOwn)]
+    return entries.filter((entry) => own.has(entry)).map(asOwn)
+}
+
+/** The subagents the transcript shows: the main thread's and, within them, their own; one whose parent never loaded, or that only leads back to itself, is not. */
+function shownSubagents(entries: readonly Entry[], topLevel: readonly Entry[], childrenOf: ReadonlyMap<string, readonly Entry[]>): SubagentEntry[] {
+    const shown = new Set<Entry>()
+    const visit = (items: readonly Entry[]) => {
+        for (const entry of items) {
+            if (!isSubagent(entry) || shown.has(entry)) continue
+            shown.add(entry)
+            visit(childrenOf.get(entry.toolCall.id) ?? [])
+        }
+    }
+    visit(topLevel)
+    return entries.filter((entry): entry is SubagentEntry => shown.has(entry))
 }
 
 function ThreadTab({ selected, onClick, title, testId, className, children }: { selected: boolean; onClick: () => void; title?: string; testId: string; className?: string; children: ReactNode }) {
@@ -75,8 +95,10 @@ function ThreadTab({ selected, onClick, title, testId, className, children }: { 
             title={title}
             onClick={onClick}
             className={cn(
-                'inline-flex h-6 min-w-0 shrink items-center gap-1.5 rounded-md px-2 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
-                selected ? 'bg-muted text-foreground' : 'text-muted-foreground hover:text-foreground',
+                'inline-flex h-7 min-w-0 shrink items-center gap-1.5 rounded-md border px-2.5 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
+                selected
+                    ? 'border-border bg-background font-medium text-foreground shadow-xs'
+                    : 'border-transparent text-muted-foreground hover:bg-background/70 hover:text-foreground',
                 className,
             )}
         >
@@ -90,6 +112,7 @@ export function SubagentThreads({
     showThinking,
     formatTimestamp,
     testIdPrefix,
+    scope = null,
     toolOutput,
     onShowThinkingChange,
     className,
@@ -100,31 +123,80 @@ export function SubagentThreads({
     showThinking: boolean
     formatTimestamp: (value: string) => string
     testIdPrefix: string
+    /** Which transcript this is, such as a chat's id; another one opens on Main. */
+    scope?: string | null
     toolOutput?: ToolOutputSource
     /** For a surface whose own "Show thinking" sits in the main thread, a copy in the subagent's view. */
     onShowThinkingChange?: (next: boolean) => void
     className?: string
-    /** The surface's side padding, for the bar and the subagent's view. */
+    /** The surface's side padding, for the bar and the subagent's view. Its main thread brings its own. */
     insetClassName?: string
     /** The main transcript, with any scroll container and composer it has. */
     children: ReactNode
 }) {
-    const [selectedId, setSelectedId] = useState<string | null>(null)
-    const [split, setSplit] = useState(false)
-    const scrollPositionsRef = useRef<Record<string, number>>({})
-    const threads = useMemo(() => ({
-        open: (toolCallId: string, nextSplit: boolean) => {
-            setSelectedId(toolCallId)
-            setSplit(nextSplit)
-        },
-    }), [])
+    // Split lasts until the subagent closes.
+    const [selection, setSelection] = useState<{ scope: string | null; id: string | null; split: boolean }>({ scope, id: null, split: false })
+    // Another transcript (chat, run visit) opens on Main.
+    if (selection.scope !== scope) setSelection({ scope, id: null, split: false })
+    const { id: selectedId, split } = selection
+    /** Opens a subagent (null: Main), split or not as asked, else as it is now. */
+    const select = useCallback((id: string | null, nextSplit?: boolean) => setSelection((current) => ({
+        ...current,
+        id,
+        split: id !== null && (nextSplit ?? current.split),
+    })), [])
+    const threads = useMemo(() => ({ open: select }), [select])
 
     const { outputs, load: loadFullOutput } = useToolOutputs(toolOutput)
-    const { childrenOf } = subagentTree(entries, classifyTranscriptEntry)
-    const subagents = entries.filter(isSubagent)
+    const { topLevel, childrenOf } = subagentTree(entries, classifyTranscriptEntry)
+    const subagents = shownSubagents(entries, topLevel, childrenOf)
     // A subagent no longer in the transcript, such as one of another chat, is not shown.
     const selected = subagents.find((entry) => entry.toolCall.id === selectedId) ?? null
     const selectedIndex = selected ? subagents.indexOf(selected) : -1
+    const openId = selected?.toolCall.id ?? null
+
+    const barRef = useRef<HTMLElement>(null)
+    const mainRef = useRef<HTMLDivElement>(null)
+    const viewRef = useRef<HTMLElement>(null)
+    const viewScroll = useRef<Record<string, number>>({})
+    /** Each of Main's scrollers, and how to put it back where its reader left it. */
+    const mainScroll = useRef(new Map<HTMLElement, () => void>())
+
+    // Main's scrollers as last seen in view. Hidden, a scroller reads 0, which is not where its reader left it.
+    useEffect(() => {
+        const main = mainRef.current
+        if (!main) return
+        const record = (event: Event) => {
+            const scroller = event.target
+            if (!(scroller instanceof HTMLElement) || (scroller.clientHeight === 0 && scroller.scrollTop === 0)) return
+            const top = scroller.scrollTop
+            // One at its end follows what arrived while it was away.
+            const atBottom = Math.abs(scroller.scrollHeight - scroller.clientHeight - top) <= 4
+            mainScroll.current.set(scroller, () => { scroller.scrollTop = atBottom ? scroller.scrollHeight : top })
+        }
+        main.addEventListener('scroll', record, { capture: true, passive: true })
+        return () => main.removeEventListener('scroll', record, { capture: true })
+    }, [])
+
+    // Only when the open subagent changes, so streaming and timers never move a reader mid-scroll.
+    useLayoutEffect(() => {
+        // Main back in view picks up where it was left.
+        for (const [scroller, restore] of mainScroll.current) {
+            if (scroller.isConnected) restore()
+            else mainScroll.current.delete(scroller)
+        }
+        const view = viewRef.current
+        if (!openId || !view) return
+        view.scrollTop = viewScroll.current[openId] ?? 0
+        // Where the page scrolls rather than the view (a phone), the bar is pinned past the top of
+        // the threads; the subagent opens at its own top instead of wherever the last one was read.
+        const bar = barRef.current
+        const threadsTop = bar?.parentElement
+        if (bar && threadsTop && threadsTop.getBoundingClientRect().top < bar.getBoundingClientRect().top) threadsTop.scrollIntoView({ block: 'start' })
+        // Focus left with the row or view that opened it; keep it here so Escape reaches this view.
+        const active = document.activeElement
+        if (!active || active === document.body || mainRef.current?.contains(active)) view.focus({ preventScroll: true })
+    }, [openId, split])
 
     // The bar leads with the selected one, then running ones, then the latest turn's newest, then
     // the newest of all, in transcript order; the rest wait under "All".
@@ -146,18 +218,35 @@ export function SubagentThreads({
     )
     const focused = selected ? subagentConversation(entries, childrenOf, selected) : null
     const stats = selected ? subagentStats(selected.toolCall, toolCount(selected)) : []
+    const status = selected ? getToolCallStatusPresentation(selected.toolCall.status) : null
+    const running = selected?.toolCall.status === 'running'
+    // Nothing yet only when there is truly nothing: no brief, no entries, no reply, and not at work.
+    const saysNothing = selected !== null && !selected.toolCall.prompt && !focused?.length && !running && !subagentReply(selected.toolCall)
 
     return (
         <SubagentThreadsContext.Provider value={threads}>
             {/* `data-split` lets the surface's own side content step aside while a subagent shares its width. */}
-            <div data-split={selected && split ? 'true' : undefined} className={cn('group/threads @container/threads flex min-w-0 flex-col', className)}>
+            <div
+                data-split={selected && split ? 'true' : undefined}
+                className={cn('group/threads @container/threads flex min-w-0 flex-col', className)}
+                onKeyDown={(event) => {
+                    // Escape closes the subagent before it reaches the surface (closing a mission, leaving a step).
+                    if (!selected || event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
+                    event.preventDefault()
+                    event.stopPropagation()
+                    select(null)
+                }}
+            >
                 {subagents.length > 0 ? (
                     <nav
+                        ref={barRef}
                         aria-label="Subagents"
                         data-testid={`${testIdPrefix}-subagent-bar`}
-                        className={cn('sticky top-0 z-10 flex min-w-0 shrink-0 items-center gap-1 overflow-hidden whitespace-nowrap border-b border-border bg-background py-1.5 text-xs', insetClassName)}
+                        // Tinted over an opaque base, so a bar pinned over the page never shows it through.
+                        className={cn('sticky top-0 z-10 flex min-w-0 shrink-0 items-center gap-1 overflow-hidden whitespace-nowrap border-b border-border bg-background bg-linear-to-r from-muted/60 to-muted/60 py-2 text-xs', insetClassName)}
                     >
-                        <ThreadTab testId={`${testIdPrefix}-subagent-tab-main`} selected={!selected} onClick={() => setSelectedId(null)}>
+                        <Bot aria-hidden="true" className="mr-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                        <ThreadTab testId={`${testIdPrefix}-subagent-tab-main`} selected={!selected} onClick={() => select(null)} className="shrink-0">
                             Main
                         </ThreadTab>
                         {upfront.map((entry) => (
@@ -167,7 +256,7 @@ export function SubagentThreads({
                                 selected={entry === selected}
                                 className={SHOWN_FROM[wanted.indexOf(entry)]}
                                 title={subagentLabel(entry)}
-                                onClick={() => setSelectedId(entry.toolCall.id)}
+                                onClick={() => select(entry.toolCall.id)}
                             >
                                 <SubagentStatusDot status={entry.toolCall.status} />
                                 <span className="min-w-0 max-w-48 truncate">{subagentLabel(entry)}</span>
@@ -189,7 +278,7 @@ export function SubagentThreads({
                                         {subagents.map((entry) => (
                                             <DropdownMenu.Item
                                                 key={entry.toolCall.id}
-                                                onSelect={() => setSelectedId(entry.toolCall.id)}
+                                                onSelect={() => select(entry.toolCall.id)}
                                                 className="flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-xs outline-none focus:bg-accent focus:text-accent-foreground"
                                             >
                                                 <SubagentStatusDot status={entry.toolCall.status} />
@@ -207,7 +296,7 @@ export function SubagentThreads({
                                 size="xs"
                                 data-testid={`${testIdPrefix}-subagent-split-toggle`}
                                 aria-pressed={split}
-                                onClick={() => setSplit((value) => !value)}
+                                onClick={() => select(selected.toolCall.id, !split)}
                                 className="ml-auto hidden shrink-0 text-muted-foreground aria-pressed:text-foreground @3xl/threads:inline-flex"
                             >
                                 <Columns2 aria-hidden="true" />
@@ -216,77 +305,89 @@ export function SubagentThreads({
                         ) : null}
                     </nav>
                 ) : null}
-                <div className="flex min-h-0 min-w-0 flex-1 gap-6">
-                    {/* Kept mounted while hidden, so its scroll position and composer survive a look at a subagent. */}
+                {/* A main thread with its own inset needs no gutter before the divider; one without keeps it even on both sides. */}
+                <div className={cn('flex min-h-0 min-w-0 flex-1', !insetClassName && 'gap-6')}>
+                    {/* Kept mounted while hidden, so its composer survives a look at a subagent; its scroll is put back above. */}
                     <div
+                        ref={mainRef}
                         data-testid={`${testIdPrefix}-main-thread`}
                         className={cn('flex min-h-0 min-w-0 flex-1 basis-0 flex-col', selected && (split ? '@max-3xl/threads:hidden' : 'hidden'))}
                     >
                         {children}
                     </div>
-                    {selected && focused ? (
+                    {selected && focused && status ? (
                         <section
                             key={selected.toolCall.id}
-                            ref={(node) => {
-                                if (node) {
-                                    node.scrollTop = scrollPositionsRef.current[selected.toolCall.id] ?? 0
-                                }
-                            }}
+                            ref={viewRef}
+                            tabIndex={-1}
                             onScroll={(event) => {
-                                scrollPositionsRef.current[selected.toolCall.id] = event.currentTarget.scrollTop
+                                viewScroll.current[selected.toolCall.id] = event.currentTarget.scrollTop
                             }}
                             aria-label={`Subagent: ${selected.toolCall.title}`}
                             data-testid={`${testIdPrefix}-subagent-view`}
                             data-split={split ? 'true' : undefined}
-                            className={cn('flex min-h-0 min-w-0 flex-1 basis-0 flex-col gap-4 overflow-y-auto py-4', split && '@3xl/threads:border-l @3xl/threads:border-border', insetClassName)}
+                            className={cn('flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-y-auto py-4 outline-none', split && '@3xl/threads:border-l @3xl/threads:border-border @3xl/threads:pl-6', insetClassName)}
                         >
-                            <header className="flex min-w-0 items-center gap-2 text-xs">
-                                <SubagentStatusDot status={selected.toolCall.status} />
-                                {selected.toolCall.subagentType ? <span className="shrink-0 font-medium text-foreground">{selected.toolCall.subagentType}</span> : null}
-                                <span className="min-w-0 truncate text-foreground/80" title={selected.toolCall.title}>{selected.toolCall.title}</span>
-                                {stats.length > 0 ? <span className="min-w-0 shrink truncate text-muted-foreground">{stats.join(' · ')}</span> : null}
-                                <span className="ml-auto flex shrink-0 items-center gap-0.5 text-muted-foreground">
-                                    {onShowThinkingChange && focused.some(isThinkingEntry) ? (
-                                        <ShowThinkingToggle pressed={showThinking} onPressedChange={onShowThinkingChange} data-testid={`${testIdPrefix}-subagent-thinking`} />
-                                    ) : null}
-                                    {subagents.length > 1 ? (
-                                        <>
-                                            <Button type="button" variant="ghost" size="icon-xs" aria-label="Previous subagent" disabled={selectedIndex <= 0}
-                                                onClick={() => setSelectedId(subagents[selectedIndex - 1].toolCall.id)}>
-                                                <ChevronLeft aria-hidden="true" />
-                                            </Button>
-                                            <span data-testid={`${testIdPrefix}-subagent-position`} className="tabular-nums">{selectedIndex + 1} of {subagents.length}</span>
-                                            <Button type="button" variant="ghost" size="icon-xs" aria-label="Next subagent" disabled={selectedIndex >= subagents.length - 1}
-                                                onClick={() => setSelectedId(subagents[selectedIndex + 1].toolCall.id)}>
-                                                <ChevronRight aria-hidden="true" />
-                                            </Button>
-                                        </>
-                                    ) : null}
-                                    <Button type="button" variant="ghost" size="icon-xs" aria-label="Close subagent" data-testid={`${testIdPrefix}-subagent-close`}
-                                        onClick={() => setSelectedId(null)}>
-                                        <X aria-hidden="true" />
-                                    </Button>
-                                </span>
-                            </header>
-                            <Transcript
-                                testIdPrefix={`${testIdPrefix}-subagent`}
-                                turns={false}
-                                entries={focused}
-                                showThinking={showThinking}
-                                formatTimestamp={formatTimestamp}
-                                toolOutput={toolOutput}
-                                empty="This subagent has not said anything yet."
-                            />
-                            <SubagentReply
-                                toolCall={selected.toolCall}
-                                lastMessage={lastSubagentMessage(childrenOf.get(selected.toolCall.id) ?? [], selected.toolCall.id)}
-                                {...fullOutputProps(outputs[selected.id])}
-                                onLoadFullOutput={loadFullOutput && selected.toolCall.outputTruncated ? () => loadFullOutput(selected) : undefined}
-                                testId={`${testIdPrefix}-subagent-view-reply`}
-                            />
-                            {selected.toolCall.status === 'running' ? (
-                                <p data-testid={`${testIdPrefix}-subagent-view-live`} className="text-xs italic text-muted-foreground">{subagentLiveStatus(selected.toolCall)}</p>
-                            ) : null}
+                            <div className={cn('flex min-w-0 flex-col gap-4', !split && 'mx-auto w-full max-w-3xl')}>
+                                <header className="flex min-w-0 items-center gap-2 text-xs">
+                                    <SubagentStatusDot status={selected.toolCall.status} />
+                                    {selected.toolCall.subagentType ? <span className="shrink-0 font-medium text-foreground">{selected.toolCall.subagentType}</span> : null}
+                                    <span className="min-w-0 truncate text-foreground/80" title={selected.toolCall.title}>{selected.toolCall.title}</span>
+                                    {stats.length > 0 ? <span className="min-w-0 shrink truncate text-muted-foreground">{stats.join(' · ')}</span> : null}
+                                    {selected.toolCall.status === 'completed' || running ? null : (
+                                        <span data-testid={`${testIdPrefix}-subagent-view-status`} className={cn('shrink-0', statusTextClassName(status.tone))}>{status.label}</span>
+                                    )}
+                                    <span className="ml-auto flex shrink-0 items-center gap-0.5 text-muted-foreground">
+                                        {onShowThinkingChange && focused.some(isThinkingEntry) ? (
+                                            <ShowThinkingToggle pressed={showThinking} onPressedChange={onShowThinkingChange} data-testid={`${testIdPrefix}-subagent-thinking`} />
+                                        ) : null}
+                                        {subagents.length > 1 ? (
+                                            <>
+                                                <Button type="button" variant="ghost" size="icon-xs" aria-label="Previous subagent" disabled={selectedIndex <= 0}
+                                                    onClick={() => select(subagents[selectedIndex - 1].toolCall.id)}>
+                                                    <ChevronLeft aria-hidden="true" />
+                                                </Button>
+                                                <span data-testid={`${testIdPrefix}-subagent-position`} className="tabular-nums">{selectedIndex + 1} of {subagents.length}</span>
+                                                <Button type="button" variant="ghost" size="icon-xs" aria-label="Next subagent" disabled={selectedIndex >= subagents.length - 1}
+                                                    onClick={() => select(subagents[selectedIndex + 1].toolCall.id)}>
+                                                    <ChevronRight aria-hidden="true" />
+                                                </Button>
+                                            </>
+                                        ) : null}
+                                        <Button type="button" variant="ghost" size="icon-xs" aria-label="Close subagent" data-testid={`${testIdPrefix}-subagent-close`}
+                                            onClick={() => select(null)}>
+                                            <X aria-hidden="true" />
+                                        </Button>
+                                    </span>
+                                </header>
+                                {selected.toolCall.prompt ? (
+                                    <div data-testid={`${testIdPrefix}-subagent-view-prompt`} className="min-w-0 rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-sm">
+                                        <p className="mb-1 text-xs font-medium text-muted-foreground">Brief</p>
+                                        <ProjectConversationMarkdown content={selected.toolCall.prompt} />
+                                    </div>
+                                ) : null}
+                                {focused.length > 0 || saysNothing ? (
+                                    <Transcript
+                                        testIdPrefix={`${testIdPrefix}-subagent`}
+                                        turns={false}
+                                        entries={focused}
+                                        showThinking={showThinking}
+                                        formatTimestamp={formatTimestamp}
+                                        toolOutput={toolOutput}
+                                        empty="This subagent has not said anything yet."
+                                    />
+                                ) : null}
+                                <SubagentReply
+                                    toolCall={selected.toolCall}
+                                    lastMessage={lastSubagentMessage(childrenOf.get(selected.toolCall.id) ?? [], selected.toolCall.id)}
+                                    {...fullOutputProps(outputs[selected.id])}
+                                    onLoadFullOutput={loadFullOutput && selected.toolCall.outputTruncated ? () => loadFullOutput(selected) : undefined}
+                                    testId={`${testIdPrefix}-subagent-view-reply`}
+                                />
+                                {running ? (
+                                    <p data-testid={`${testIdPrefix}-subagent-view-live`} className="text-xs italic text-muted-foreground">{subagentLiveStatus(selected.toolCall)}</p>
+                                ) : null}
+                            </div>
                         </section>
                     ) : null}
                 </div>

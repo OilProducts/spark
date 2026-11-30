@@ -319,6 +319,9 @@ test('missions split view keeps the conversation and the subagent readable, the 
   expect(view!.width).toBeGreaterThan(440)
   expect(view!.x).toBeGreaterThan(conversation!.x + conversation!.width - 1)
   await expect(detail.getByTestId('mission-conversation')).toContainText('The scout found the ranking code.')
+  // Main anchors the subagent; its narration reads only in its own thread.
+  await expect(detail.getByTestId('mission-conversation')).not.toContainText('Reading the ranking module now.')
+  await expect(detail.getByTestId('mission-subagent-view')).toContainText('Reading the ranking module now.')
   // Closing the split brings the overview back.
   await detail.getByTestId('mission-subagent-split-toggle').click()
   await detail.getByTestId('mission-subagent-tab-main').click()
