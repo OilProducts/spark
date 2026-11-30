@@ -993,7 +993,9 @@ fn an_acp_chat_stays_running_while_background_tool_runs_and_reports_wakeup() {
     );
     let tools = segments_of_kind(&final_snapshot, "tool_call");
     assert_eq!(tools[0]["status"], "complete");
-    assert_eq!(tools[0]["tool_call"]["output"]["output"], "1 passed");
+    assert!(tools[0]["tool_call"]["output"]
+        .as_str()
+        .is_some_and(|output| output.contains("\"1 passed\"")));
     let summaries = service.list_project_conversations(&project).unwrap();
     let summary = summaries
         .iter()

@@ -3947,7 +3947,8 @@ impl Translate {
             SessionUpdate::ToolCallUpdate(update) => {
                 let mut events = self.interrupt();
                 let id = update.tool_call_id.0.to_string();
-                let fields = serde_json::to_value(&update.fields).unwrap_or_default();
+                // The update's fields and its `_meta`.
+                let fields = serde_json::to_value(&update).unwrap_or_default();
                 let started = !self.tool_calls.contains_key(&id);
                 let raw = self
                     .tool_calls
@@ -4098,17 +4099,51 @@ impl Translate {
         } else {
             raw_title.to_string()
         };
+        let meta = &raw["_meta"];
+        // A subagent call names its tool only in metadata for some agents.
+        let name = [
+            &raw["name"],
+            &meta["claudeCode"]["toolName"],
+            &meta["toolName"],
+        ]
+        .into_iter()
+        .find_map(Value::as_str)
+        .unwrap_or(&title)
+        .to_string();
+        let is_subagent = matches!(name.as_str(), "Agent" | "Task" | "invoke_subagent");
+        let input_text = |key: &str| {
+            raw["rawInput"][key]
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+        };
         let mut tool_call = json!({
             "id": id,
-            "name": raw["name"].as_str().unwrap_or(&title),
+            "name": name,
             "title": title,
-            "kind": if is_execute { "command_execution" } else { "dynamic_tool" },
+            "kind": if is_subagent { "subagent" } else if is_execute { "command_execution" } else { "dynamic_tool" },
             "acp_kind": raw["kind"].as_str().unwrap_or("other"),
             "status": status,
             "input": raw["rawInput"],
         });
-        if let Some(command) = command {
+        if is_subagent {
+            if let Some(description) = input_text("description") {
+                tool_call["title"] = json!(description);
+            }
+            for key in ["subagent_type", "prompt", "model"] {
+                if let Some(value) = input_text(key) {
+                    tool_call[key] = json!(value);
+                }
+            }
+        } else if let Some(command) = command {
             tool_call["command"] = json!(command);
+        }
+        if let Some(parent) = [&meta["parent_tool_call_id"], &meta["parentToolUseId"]]
+            .into_iter()
+            .find_map(Value::as_str)
+            .filter(|parent| !parent.trim().is_empty())
+        {
+            tool_call["parent_call_id"] = json!(parent);
         }
         let paths = raw["locations"]
             .as_array()
@@ -4130,7 +4165,7 @@ impl Translate {
             .filter_map(|item| item["content"]["text"].as_str())
             .collect::<Vec<_>>();
         if !raw["rawOutput"].is_null() {
-            tool_call["output"] = raw["rawOutput"].clone();
+            tool_call["output"] = json!(raw_output_text(&raw["rawOutput"]));
         } else if !content.is_empty() {
             tool_call["output"] = json!(content.join("\n"));
         }
@@ -4161,6 +4196,28 @@ impl Translate {
             event.status = Some(status);
             event.source.item_id = Some(id.to_string());
         })
+    }
+}
+
+/// A tool's `rawOutput` as text: a string as it is, text content blocks
+/// (alone or under `content`) joined, anything else as indented JSON.
+fn raw_output_text(output: &Value) -> String {
+    if let Some(text) = output.as_str() {
+        return text.to_string();
+    }
+    let blocks = output
+        .as_array()
+        .or_else(|| output["content"].as_array())
+        .filter(|blocks| {
+            !blocks.is_empty() && blocks.iter().all(|block| block["text"].is_string())
+        });
+    match blocks {
+        Some(blocks) => blocks
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        None => serde_json::to_string_pretty(output).unwrap_or_default(),
     }
 }
 

@@ -390,7 +390,8 @@ fn acp_turn_streams_updates_while_the_prompt_is_open_and_returns_them_once() {
     assert_eq!(tools[0].1["kind"], "command_execution");
     assert_eq!(tools[0].1["command"], "ls");
     assert_eq!(tools[1].0, TurnStreamEventKind::ToolCallCompleted);
-    assert_eq!(tools[1].1["output"]["stdout"], "a.txt");
+    // An object output is shown as its JSON text.
+    assert_eq!(tools[1].1["output"], "{\n  \"stdout\": \"a.txt\"\n}");
     // Context occupancy is not request consumption; plans are not the plan channel.
     assert_eq!(other(&seen, "context_usage_updated").len(), 1);
     assert_eq!(other(&seen, "plan_updated").len(), 1);
@@ -449,6 +450,50 @@ fn acp_turn_streams_updates_while_the_prompt_is_open_and_returns_them_once() {
         startup["env"]["SPARK_PROJECT_WORK_DIR"],
         json!(dir.path().join("work"))
     );
+}
+
+#[test]
+fn acp_subagent_calls_nest_their_tools_and_report_text_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = json!({
+        "updates": [
+            {"sessionUpdate": "tool_call", "toolCallId": "task-1", "title": "Task", "kind": "think",
+             "status": "in_progress", "_meta": {"claudeCode": {"toolName": "Task"}},
+             "rawInput": {"description": "Find the loader", "prompt": "Locate the config loader.",
+                          "subagent_type": "Explore"}},
+            {"sessionUpdate": "tool_call", "toolCallId": "grep-1", "title": "grep load_config",
+             "kind": "search", "status": "completed", "_meta": {"parentToolUseId": "task-1"},
+             "rawOutput": {"matches": 1}},
+            {"sessionUpdate": "tool_call_update", "toolCallId": "task-1", "status": "completed",
+             "rawOutput": [{"type": "text", "text": "## Found\n\nsrc/config.rs"}]},
+            chunk("agent_message_chunk", "Done."),
+        ],
+    });
+    let turn = run(&request(dir.path(), script, json!({})), |_| {})
+        .0
+        .expect("turn");
+
+    let calls = turn
+        .output
+        .events
+        .iter()
+        .filter_map(|event| event.tool_call.clone())
+        .collect::<Vec<_>>();
+    let started = &calls[0];
+    assert_eq!(started["kind"], "subagent");
+    assert_eq!(started["name"], "Task");
+    assert_eq!(started["title"], "Find the loader");
+    assert_eq!(started["subagent_type"], "Explore");
+    assert_eq!(started["prompt"], "Locate the config loader.");
+    assert!(started.get("parent_call_id").is_none());
+    // A call the subagent made nests under it; an object output is text.
+    assert_eq!(calls[1]["parent_call_id"], "task-1");
+    assert_eq!(calls[1]["kind"], "dynamic_tool");
+    assert_eq!(calls[1]["output"], "{\n  \"matches\": 1\n}");
+    // The subagent's reply is its text content, not a JSON array.
+    assert_eq!(calls[2]["kind"], "subagent");
+    assert_eq!(calls[2]["output"], "## Found\n\nsrc/config.rs");
+    assert_eq!(turn.output.final_assistant_text.as_deref(), Some("Done."));
 }
 
 #[test]
@@ -2069,7 +2114,9 @@ fn acp_defers_end_turn_while_background_tool_call_runs_and_delivers_wakeup() {
         .and_then(|event| event.tool_call.as_ref())
         .expect("background tool call completes");
     assert_eq!(completed_tool["command"], "cargo test");
-    assert_eq!(completed_tool["output"]["output"], "1 passed");
+    assert!(completed_tool["output"]
+        .as_str()
+        .is_some_and(|output| output.contains("\"1 passed\"")));
     assert_eq!(terminals(&seen), [Some("end_turn".to_string())]);
     assert!(acp::close_session(&req.project_path, &req.conversation_id));
 }

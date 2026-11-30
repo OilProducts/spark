@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 use spark_agent_adapter::{AssistantTurn, HistoryTurn, UserTurn};
-use spark_common::segments::non_empty_string;
+use spark_common::segments::{is_subagent_segment, non_empty_string};
 use spark_storage::ConversationRepository;
 use time::OffsetDateTime;
 
@@ -27,7 +27,9 @@ pub(super) fn agent_history_from_snapshot(
     let mut turn_segments: HashMap<&str, Vec<&Value>> = HashMap::new();
     for segment in snapshot["segments"].as_array().into_iter().flatten() {
         if let Some(turn_id) = segment["turn_id"].as_str() {
+            // A subagent's text is its own, never the turn's reply.
             if segment["status"] == "complete"
+                && !is_subagent_segment(segment)
                 && matches!(
                     segment["kind"].as_str(),
                     Some("assistant_message" | "plan" | "user_message")

@@ -482,6 +482,105 @@ fn reasoning_settings_are_nullable_backward_compatible_and_field_validated() {
 }
 
 #[test]
+fn subagent_segments_nest_under_their_call_without_colliding_with_the_turns() {
+    use spark_common::segments::{is_subagent_segment, materialize_segment_for_event};
+    let content = |kind, channel, text: &str, parent: Option<&str>| {
+        let mut event = TurnStreamEvent::content_delta(channel, text);
+        event.kind = kind;
+        event.source.app_turn_id = Some("app-turn".to_string());
+        event.source.item_id = Some("block-1".to_string());
+        event.source.parent_call_id = parent.map(str::to_string);
+        event
+    };
+    let mut tool = TurnStreamEvent::new(TurnStreamEventKind::ToolCallStarted).unwrap();
+    tool.tool_call = Some(
+        json!({"id": "toolu_grep", "kind": "dynamic_tool", "title": "Grep",
+        "parent_call_id": "toolu_agent"}),
+    );
+    let events = [
+        content(
+            TurnStreamEventKind::ContentCompleted,
+            TurnStreamChannel::Assistant,
+            "Delegating.",
+            None,
+        ),
+        content(
+            TurnStreamEventKind::ContentDelta,
+            TurnStreamChannel::Reasoning,
+            "Subagent thinking",
+            Some("toolu_agent"),
+        ),
+        content(
+            TurnStreamEventKind::ContentDelta,
+            TurnStreamChannel::Assistant,
+            "Subagent ",
+            Some("toolu_agent"),
+        ),
+        content(
+            TurnStreamEventKind::ContentCompleted,
+            TurnStreamChannel::Assistant,
+            "Subagent narration",
+            Some("toolu_agent"),
+        ),
+        tool,
+    ];
+    let mut container = json!({"turns": [{"id": "turn-1", "content": "Turn reply."}]});
+    for event in &events {
+        materialize_segment_for_event(&mut container, "turn-1", event, "t", None);
+    }
+    // A subagent completion without text never borrows the turn's reply.
+    let mut empty = content(
+        TurnStreamEventKind::ContentCompleted,
+        TurnStreamChannel::Assistant,
+        "",
+        Some("toolu_other"),
+    );
+    empty.message = None;
+    materialize_segment_for_event(&mut container, "turn-1", &empty, "t", None);
+
+    let segments = container["segments"].as_array().unwrap();
+    let shown = segments
+        .iter()
+        .map(|segment| {
+            (
+                segment["id"].as_str().unwrap(),
+                segment["content"].as_str().unwrap(),
+                segment["parent_call_id"].as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        shown,
+        [
+            ("segment-assistant-app-turn-block-1", "Delegating.", None),
+            (
+                "segment-reasoning-app-turn-subagent-toolu_agent-block-1-0",
+                "Subagent thinking",
+                Some("toolu_agent")
+            ),
+            (
+                "segment-assistant-app-turn-subagent-toolu_agent-block-1",
+                "Subagent narration",
+                Some("toolu_agent")
+            ),
+            ("segment-tool-turn-1-toolu_grep", "", Some("toolu_agent")),
+            (
+                "segment-assistant-app-turn-subagent-toolu_other-block-1",
+                "",
+                Some("toolu_other")
+            ),
+        ]
+    );
+    assert_eq!(
+        segments
+            .iter()
+            .filter(|segment| !is_subagent_segment(segment))
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn compaction_segment_says_what_it_freed_when_the_backend_reports_it() {
     let content = |message: Option<&str>| {
         let event: TurnStreamEvent = serde_json::from_value(json!({
