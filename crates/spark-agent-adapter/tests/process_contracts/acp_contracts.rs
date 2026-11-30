@@ -559,6 +559,9 @@ fn acp_antigravity_subagent_names_its_fields_and_owns_its_conversation_calls() {
             // text content, which names the subagent's conversation.
             {"sessionUpdate": "tool_call_update", "toolCallId": "sub-1", "status": "in_progress",
              "rawInput": {}, "rawOutput": {}, "content": text("{\"conversationId\": \"conv-9\"}")},
+            // A structured result shows unwrapped.
+            {"sessionUpdate": "tool_call_update", "toolCallId": "sub-1", "status": "in_progress",
+             "rawOutput": {"result": {"conversationId": "conv-9"}}},
             // The subagent's calls are scoped to its conversation.
             {"sessionUpdate": "tool_call", "toolCallId": "conv-9:call-1", "title": "Read file", "kind": "read",
              "status": "pending",
@@ -592,7 +595,7 @@ fn acp_antigravity_subagent_names_its_fields_and_owns_its_conversation_calls() {
         .filter(|(_, call)| call["id"] == "sub-1")
         .map(|(_, call)| call)
         .collect::<Vec<_>>();
-    assert_eq!(subagent.len(), 3);
+    assert_eq!(subagent.len(), 4);
     for call in &subagent {
         assert_eq!(call["kind"], "subagent");
         assert_eq!(call["title"], "Reviewer");
@@ -602,7 +605,11 @@ fn acp_antigravity_subagent_names_its_fields_and_owns_its_conversation_calls() {
     }
     assert_eq!(subagent[1]["output"], "{\"conversationId\": \"conv-9\"}");
     // A lone wrapper's text is the output.
-    assert_eq!(subagent[2]["output"], "All good.");
+    assert_eq!(
+        subagent[2]["output"],
+        "{\n  \"conversationId\": \"conv-9\"\n}"
+    );
+    assert_eq!(subagent[3]["output"], "All good.");
 
     let child = calls
         .iter()

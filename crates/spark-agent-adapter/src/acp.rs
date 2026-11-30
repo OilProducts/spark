@@ -4304,33 +4304,36 @@ fn merge_json(target: &mut Value, patch: &Value) {
     }
 }
 
-/// A tool's `rawOutput` as text: a string as it is, the text blocks of a
-/// content array (alone or under `content`) joined, a lone `output`,
-/// `result` or `response` wrapper's text, anything else as indented JSON.
+/// A tool's `rawOutput` as text, past any lone `output`, `result` or
+/// `response` wrapper: a string as it is, the text blocks of a content
+/// array (alone or under `content`) joined, anything else as indented JSON.
+/// A wrapper beside other fields, such as an exit code, is shown whole.
 fn raw_output_text(output: &Value) -> String {
-    output_text(output).unwrap_or_else(|| serde_json::to_string_pretty(output).unwrap_or_default())
-}
-
-fn output_text(output: &Value) -> Option<String> {
+    let mut output = output;
+    while let Some([(key, inner)]) = output
+        .as_object()
+        .map(|object| object.iter().collect::<Vec<_>>())
+        .as_deref()
+    {
+        if !matches!(key.as_str(), "output" | "result" | "response") {
+            break;
+        }
+        output = inner;
+    }
     if let Some(text) = output.as_str() {
-        return Some(text.to_string());
+        return text.to_string();
     }
-    if let Some(blocks) = output.as_array().or_else(|| output["content"].as_array()) {
-        let texts = blocks
-            .iter()
-            .filter_map(|block| block["text"].as_str().or(block["content"]["text"].as_str()))
-            .collect::<Vec<_>>();
-        if !texts.is_empty() {
-            return Some(texts.join("\n"));
-        }
+    let texts = output
+        .as_array()
+        .or_else(|| output["content"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|block| block["text"].as_str().or(block["content"]["text"].as_str()))
+        .collect::<Vec<_>>();
+    if !texts.is_empty() {
+        return texts.join("\n");
     }
-    // A wrapper beside other fields, such as an exit code, shows them all.
-    match output.as_object()?.iter().collect::<Vec<_>>().as_slice() {
-        [(key, inner)] if matches!(key.as_str(), "output" | "result" | "response") => {
-            output_text(inner)
-        }
-        _ => None,
-    }
+    serde_json::to_string_pretty(output).unwrap_or_default()
 }
 
 /// The subagent conversation a call reports in its output or text content:

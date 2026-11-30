@@ -353,6 +353,43 @@ fn subagent_segments_stay_out_of_the_turns_final_answer() {
     );
 }
 
+/// A subagent's failure is its own: the turn goes on to its answer.
+#[test]
+fn subagent_errors_fail_only_the_subagent() {
+    let project_path = "/projects/commit-subagent-error";
+    let (_temp, repo) = setup(project_path);
+    start(&repo, "conversation-e", project_path, "Delegate");
+    record(
+        &repo,
+        "conversation-e",
+        project_path,
+        json!({"kind": "content_delta", "channel": "assistant", "content_delta": "Working",
+            "source": {"item_id": "block-0"}}),
+    );
+    record(
+        &repo,
+        "conversation-e",
+        project_path,
+        json!({"kind": "error", "error": "Subagent crashed.",
+            "source": {"item_id": "block-1", "parent_call_id": "toolu_agent"}}),
+    );
+    let during = snapshot(&repo, "conversation-e");
+    assert_eq!(during["turns"][1]["status"], "streaming");
+    settle(&repo, "conversation-e", project_path);
+
+    let persisted = snapshot(&repo, "conversation-e");
+    assert_eq!(persisted["turns"][1]["status"], "complete");
+    assert_eq!(persisted["turns"][1]["content"], "Done.");
+    let failed = persisted["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|segment| segment["status"] == "failed")
+        .expect("the subagent's failed segment");
+    assert_eq!(failed["parent_call_id"], "toolu_agent");
+    assert_eq!(failed["error"], "Subagent crashed.");
+}
+
 /// Commit notices name the segments a commit ends and the executions it
 /// settles or removes, so a listener can retire their display text. A return
 /// that only waits for an answer settles nothing.
