@@ -8,8 +8,8 @@ use spark_common::events::{
 use super::auth;
 use super::json::{non_empty, object_text, value_to_string};
 use super::tool_calls::{
-    command_execution_tool_call_payload, extract_command_text, file_change_tool_call_payload,
-    tool_call_payload_from_codex_item,
+    agent_states, command_execution_tool_call_payload, extract_command_text,
+    file_change_tool_call_payload, status_text, tool_call_payload_from_codex_item,
 };
 use super::CODEX_APP_SERVER_BACKEND;
 
@@ -27,6 +27,14 @@ pub struct CodexAppServerTurnState {
     pub last_error: Option<String>,
     reasoning_summary_buffer: String,
     agent_message_phases: BTreeMap<String, String>,
+    /// Each subagent's call as last shown, by the agent thread it runs.
+    subagents: BTreeMap<String, Value>,
+    /// Spawns not yet naming their agent thread, by item id.
+    pending_spawns: BTreeMap<String, Value>,
+    /// Each subagent thread's own translation, apart from the turn's.
+    subagent_threads: BTreeMap<String, CodexAppServerTurnState>,
+    /// Notifications from threads no spawn or activity has named yet.
+    held_threads: BTreeMap<String, Vec<Value>>,
 }
 
 impl CodexAppServerTurnState {
@@ -121,12 +129,7 @@ pub fn process_codex_app_server_message(
                         .build(),
                     );
                 } else if is_tool_item(item) {
-                    events.push(
-                        event(TurnStreamEventKind::ToolCallStarted, "tool_item_started")
-                            .tool(tool_call_payload_from_codex_item(item, "running"))
-                            .item_id(object_text(item, &["id"]))
-                            .build(),
-                    );
+                    events.extend(tool_item_events(item, true, state));
                 }
             }
         }
@@ -194,19 +197,7 @@ pub fn process_codex_app_server_message(
                         .build(),
                     );
                 } else if is_tool_item(item) {
-                    let tool_call = tool_call_payload_from_codex_item(item, "completed");
-                    // A failed or declined item ends as a failed call, matching its status.
-                    let kind = if tool_call["status"] == "failed" {
-                        TurnStreamEventKind::ToolCallFailed
-                    } else {
-                        TurnStreamEventKind::ToolCallCompleted
-                    };
-                    events.push(
-                        event(kind, "tool_item_completed")
-                            .tool(tool_call)
-                            .item_id(item_id)
-                            .build(),
-                    );
+                    events.extend(tool_item_events(item, false, state));
                 }
             }
         }
@@ -655,9 +646,272 @@ fn is_tool_item(item: &Map<String, Value>) -> bool {
     object_text(item, &["type"]).is_some_and(|item_type| {
         matches!(
             item_type.as_str(),
-            "commandExecution" | "fileChange" | "collabAgentToolCall"
+            "commandExecution"
+                | "fileChange"
+                | "collabAgentToolCall"
+                | "subAgentActivity"
+                | "SubAgentActivity"
         )
     })
+}
+
+/// A tool item's call as it starts or completes. A completed collab call's
+/// agent replies also reach the subagents they came from.
+fn tool_item_events(
+    item: &Map<String, Value>,
+    started: bool,
+    state: &mut CodexAppServerTurnState,
+) -> Vec<TurnStreamEvent> {
+    let item_id = object_text(item, &["id"]);
+    let tool_call =
+        tool_call_payload_from_codex_item(item, if started { "running" } else { "completed" });
+    if tool_call["kind"] == "subagent" {
+        return subagent_events(item, tool_call, started, item_id, state);
+    }
+    let mut events = vec![tool_call_event(tool_call, started, item_id)];
+    if !started {
+        for (thread_id, status, message) in agent_states(item) {
+            let Some(subagent) = state.subagents.get_mut(thread_id) else {
+                continue;
+            };
+            subagent["status"] = json!(status_text(status, "running"));
+            if let Some(message) = message {
+                subagent["output"] = json!(message);
+            }
+            let item_id = Some(thread_id.clone());
+            events.push(tool_call_event(subagent.clone(), false, item_id));
+        }
+    }
+    events
+}
+
+/// The event for a call in the state it reports: a started item starts it,
+/// a later one updates, completes or fails it.
+fn tool_call_event(tool_call: Value, started: bool, item_id: Option<String>) -> TurnStreamEvent {
+    let kind = match tool_call["status"].as_str() {
+        _ if started => TurnStreamEventKind::ToolCallStarted,
+        Some("failed") => TurnStreamEventKind::ToolCallFailed,
+        Some("running") => TurnStreamEventKind::ToolCallUpdated,
+        _ => TurnStreamEventKind::ToolCallCompleted,
+    };
+    let raw_kind = if started {
+        "tool_item_started"
+    } else {
+        "tool_item_completed"
+    };
+    event(kind, raw_kind)
+        .tool(tool_call)
+        .item_id(item_id)
+        .build()
+}
+
+/// A subagent's spawn or activity as the one call of the agent thread it
+/// runs, whichever arrives first: its id is the thread's. A spawn whose
+/// thread is not known yet waits for it. What an activity reported, a spawn
+/// only fills in.
+fn subagent_events(
+    item: &Map<String, Value>,
+    tool_call: Value,
+    started: bool,
+    item_id: Option<String>,
+    state: &mut CodexAppServerTurnState,
+) -> Vec<TurnStreamEvent> {
+    let activity = tool_call.get("agent_thread_id").is_some();
+    let threads = match tool_call["agent_thread_id"].as_str() {
+        Some(thread_id) => vec![thread_id.to_string()],
+        None => item
+            .get("receiverThreadIds")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| id.as_str().map(str::to_string))
+            .collect(),
+    };
+    let thread_id = match threads.as_slice() {
+        [thread_id] => thread_id.clone(),
+        [] if tool_call["status"] == "running" => {
+            if let Some(item_id) = item_id {
+                state.pending_spawns.insert(item_id, tool_call);
+            }
+            return Vec::new();
+        }
+        // ponytail: a spawn that ended without an agent, or named several,
+        // stays its own call; split one per thread if Codex ever sends that.
+        _ => {
+            if let Some(item_id) = &item_id {
+                state.pending_spawns.remove(item_id);
+            }
+            return vec![tool_call_event(tool_call, started, item_id)];
+        }
+    };
+    let spawn = item_id
+        .as_ref()
+        .filter(|_| !activity)
+        .and_then(|item_id| state.pending_spawns.remove(item_id));
+    let mut call = state
+        .subagents
+        .remove(&thread_id)
+        .unwrap_or_else(|| json!({}));
+    let reported = call.get("agent_thread_id").is_some();
+    for update in spawn.into_iter().chain([tool_call]) {
+        let Value::Object(update) = update else {
+            continue;
+        };
+        for (key, value) in update {
+            if activity || !reported || call.get(&key).is_none() {
+                call[key] = value;
+            }
+        }
+    }
+    call["id"] = json!(thread_id);
+    state.subagents.insert(thread_id, call.clone());
+    vec![tool_call_event(call, started, item_id)]
+}
+
+/// How many notifications from threads no activity names yet a turn holds.
+const HELD_THREAD_MESSAGES: usize = 2048;
+
+/// A notification from a subagent's own thread, translated as that
+/// subagent's work under its call by the thread that started it, at any
+/// depth; None for the turn's own thread. One from a thread not known yet
+/// is held until a spawn or activity names it, as a subagent's thread may
+/// report before its parent says it started.
+pub(super) fn process_subagent_thread_message(
+    message: &Value,
+    turn_thread_id: &str,
+    state: &mut CodexAppServerTurnState,
+) -> Option<Vec<TurnStreamEvent>> {
+    let thread_id = message.pointer("/params/threadId")?.as_str()?;
+    if thread_id == turn_thread_id {
+        return None;
+    }
+    let Some(owner) = thread_owner(state, thread_id) else {
+        // ponytail: past the bound a never-named thread's output is dropped,
+        // as any other thread's always was.
+        let held = state.held_threads.values().map(Vec::len).sum::<usize>();
+        if held < HELD_THREAD_MESSAGES {
+            state
+                .held_threads
+                .entry(thread_id.to_string())
+                .or_default()
+                .push(message.clone());
+        }
+        return Some(Vec::new());
+    };
+    let mut events = subagent_thread_events(message, thread_id, owner);
+    events.extend(release_held_subagent_messages(state));
+    Some(events)
+}
+
+/// The translator whose subagents include `thread_id`: the turn's, or a
+/// subagent thread's, at any depth.
+fn thread_owner<'a>(
+    state: &'a mut CodexAppServerTurnState,
+    thread_id: &str,
+) -> Option<&'a mut CodexAppServerTurnState> {
+    if state.subagents.contains_key(thread_id) {
+        return Some(state);
+    }
+    state
+        .subagent_threads
+        .values_mut()
+        .find_map(|thread| thread_owner(thread, thread_id))
+}
+
+/// The held output of threads now named, translated by their owners; what
+/// it names in turn follows.
+pub(super) fn release_held_subagent_messages(
+    state: &mut CodexAppServerTurnState,
+) -> Vec<TurnStreamEvent> {
+    let mut events = Vec::new();
+    loop {
+        let held: Vec<String> = state.held_threads.keys().cloned().collect();
+        let Some(thread_id) = held
+            .into_iter()
+            .find(|thread_id| thread_owner(state, thread_id).is_some())
+        else {
+            return events;
+        };
+        let messages = state.held_threads.remove(&thread_id).unwrap_or_default();
+        for message in messages {
+            if let Some(owner) = thread_owner(state, &thread_id) {
+                events.extend(subagent_thread_events(&message, &thread_id, owner));
+            }
+        }
+    }
+}
+
+/// A known subagent thread's notification as its work: its prompt fills
+/// the call, its text and tool calls nest under it. Its turn's end, errors
+/// and usage are not the turn's.
+fn subagent_thread_events(
+    message: &Value,
+    thread_id: &str,
+    state: &mut CodexAppServerTurnState,
+) -> Vec<TurnStreamEvent> {
+    let mut events = Vec::new();
+    if let Some(prompt) = message
+        .pointer("/params/item")
+        .and_then(Value::as_object)
+        .and_then(user_message_text)
+    {
+        if let Some(call) = state
+            .subagents
+            .get_mut(thread_id)
+            .filter(|call| call.get("prompt").is_none())
+        {
+            call["prompt"] = json!(prompt);
+            events.push(tool_call_event(
+                call.clone(),
+                false,
+                Some(thread_id.to_string()),
+            ));
+        }
+    }
+    let thread = state
+        .subagent_threads
+        .entry(thread_id.to_string())
+        .or_default();
+    events.extend(
+        process_codex_app_server_message(message, thread)
+            .into_iter()
+            .filter(|event| {
+                matches!(
+                    event.kind,
+                    TurnStreamEventKind::ContentDelta
+                        | TurnStreamEventKind::ContentCompleted
+                        | TurnStreamEventKind::ToolCallStarted
+                        | TurnStreamEventKind::ToolCallUpdated
+                        | TurnStreamEventKind::ToolCallCompleted
+                        | TurnStreamEventKind::ToolCallFailed
+                )
+            })
+            .map(|mut event| {
+                event.source.parent_call_id = Some(thread_id.to_string());
+                if let Some(tool_call) = event.tool_call.as_mut().and_then(Value::as_object_mut) {
+                    tool_call.insert("parent_call_id".to_string(), json!(thread_id));
+                }
+                event
+            }),
+    );
+    events
+}
+
+/// A user message item's text, such as the prompt a subagent's thread
+/// starts with.
+fn user_message_text(item: &Map<String, Value>) -> Option<String> {
+    let item_type = object_text(item, &["type"])?.to_ascii_lowercase();
+    if !matches!(item_type.as_str(), "usermessage" | "user_message") {
+        return None;
+    }
+    let text = item
+        .get("content")?
+        .as_array()?
+        .iter()
+        .filter_map(|entry| entry["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    non_empty(&text).map(str::to_string)
 }
 
 fn is_context_compaction_item(item: &Map<String, Value>) -> bool {

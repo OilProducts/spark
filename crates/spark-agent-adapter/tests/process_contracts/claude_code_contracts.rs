@@ -1222,6 +1222,18 @@ fn claude_code_background_task_holds_the_turn_until_its_follow_up_result() {
             .count(),
         1
     );
+    // The background Bash task's notification is not a subagent's: the
+    // command's call keeps its own start and result.
+    let bash = output
+        .events
+        .iter()
+        .filter_map(|event| event.tool_call.as_ref())
+        .filter(|call| call["id"] == "toolu_build")
+        .collect::<Vec<_>>();
+    assert_eq!(bash.len(), 2, "{bash:?}");
+    assert!(bash
+        .iter()
+        .all(|call| call["kind"] == "command_execution" && call.get("summary").is_none()));
     // Usage is the last cumulative modelUsage, not a sum of results.
     assert_eq!(output.token_usage.unwrap()["output_tokens"], json!(50));
     let log = std::fs::read_to_string(log_path).unwrap();

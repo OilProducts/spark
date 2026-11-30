@@ -964,7 +964,13 @@ impl ClaudeCodeTurnState {
                     .and_then(Value::as_str)
                     .and_then(|task_id| self.task_tool_use_ids.get(task_id).cloned())
             })?;
-        let tool_call = self.tool_calls.get_mut(&id)?.as_object_mut()?;
+        // Background Bash tasks report through the same frames; only a
+        // subagent call takes them.
+        let tool_call = self
+            .tool_calls
+            .get_mut(&id)?
+            .as_object_mut()
+            .filter(|call| call.get("kind").and_then(Value::as_str) == Some("subagent"))?;
         let status = if subtype == "task_progress" {
             if let Some(description) = message.get("description").filter(|value| value.is_string())
             {

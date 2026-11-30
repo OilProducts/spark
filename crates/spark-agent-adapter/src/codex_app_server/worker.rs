@@ -16,7 +16,7 @@ use super::controls::{SteerMessage, TurnStop};
 use super::error::{overloaded, rpc_error, CodexAppServerError};
 use super::events::{
     event, extract_turn_id, parse_jsonrpc_line, process_codex_app_server_message,
-    CodexAppServerTurnState,
+    process_subagent_thread_message, release_held_subagent_messages, CodexAppServerTurnState,
 };
 use super::json::{id_key, json_len, non_empty};
 use super::trace::{lock, Trace};
@@ -851,6 +851,18 @@ impl Worker {
         if turn.idle_deadline.is_some() {
             turn.idle_deadline = Some(Instant::now() + TURN_IDLE_TIMEOUT);
         }
+        // A subagent's own thread runs its own turns, shown under its call
+        // as the turn's; its turn's end never ends this one.
+        if let Some(events) =
+            process_subagent_thread_message(&message, &turn.thread_id, &mut turn.state)
+        {
+            for mut event in events {
+                event.source.app_thread_id = Some(turn.thread_id.clone());
+                event.source.app_turn_id = Some(expected_turn_id.clone());
+                turn.sequence(event);
+            }
+            return;
+        }
         let extracted_turn_id = extract_turn_id(&message);
         if extracted_turn_id
             .as_deref()
@@ -866,6 +878,12 @@ impl Worker {
             if event.source.app_turn_id.is_none() {
                 event.source.app_turn_id = Some(expected_turn_id.clone());
             }
+        }
+        // What subagent threads sent before this named them.
+        for mut event in release_held_subagent_messages(&mut turn.state) {
+            event.source.app_thread_id = Some(turn.thread_id.clone());
+            event.source.app_turn_id = Some(expected_turn_id.clone());
+            normalized.push(event);
         }
         let completed = normalized
             .iter()
