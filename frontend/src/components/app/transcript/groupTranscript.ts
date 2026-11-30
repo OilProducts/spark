@@ -4,7 +4,7 @@ import type { TranscriptToolCall } from './SegmentRows'
 // Transcript grammar: consecutive tool calls fold into one group ("Ran 6 commands · 2 failed").
 // Everything else, thinking included, stays its own block and ends the group. A subagent call
 // never folds: it is its own block holding its own conversation, every entry whose
-// `parentCallId` names it (thinking, messages, tool calls, nested subagents), grouped the same way.
+// `parentCallId` names it (thinking, messages, tool calls, nested subagents); its thread groups them.
 // The helper is generic over the consumer's entry type; `classify` says what each is.
 
 export type TranscriptItemClass =
@@ -28,8 +28,8 @@ export interface ToolGroupSummary {
 
 export type TranscriptBlock<T> =
     | { kind: 'tool_group'; id: string; members: TranscriptToolCallNode<T>[]; summary: ToolGroupSummary }
-    /** A subagent call; `children` are its own entries in order, `blocks` the same grouped. */
-    | { kind: 'subagent'; id: string; item: T; toolCall: TranscriptToolCall; children: T[]; blocks: TranscriptBlock<T>[] }
+    /** A subagent call; `children` are its own entries in order. */
+    | { kind: 'subagent'; id: string; item: T; toolCall: TranscriptToolCall; children: T[] }
     | { kind: 'item'; item: T }
 
 /** The shared row shape of a segment's tool call. */
@@ -107,14 +107,19 @@ const parentOf = (classified: TranscriptItemClass) => (
  * Resolves every item's subagent over the whole transcript, whatever the order its rows
  * arrived in. Only items naming no subagent are the main conversation's: one whose subagent
  * has yet to arrive, or lies outside the loaded history, waits out of view until it loads.
+ * A subagent is its first call with that id; a repeat of the id is dropped, not shown twice.
  */
 export function subagentTree<T>(items: readonly T[], classify: (item: T) => TranscriptItemClass): SubagentTree<T> {
     const classes = items.map(classify)
     const tree: SubagentTree<T> = { topLevel: [], childrenOf: new Map() }
-    for (const classified of classes) {
-        if (classified.kind === 'tool_call' && classified.toolCall.kind === 'subagent') tree.childrenOf.set(classified.toolCall.id, [])
-    }
+    const repeats = new Set<number>()
     classes.forEach((classified, index) => {
+        if (classified.kind !== 'tool_call' || classified.toolCall.kind !== 'subagent') return
+        if (tree.childrenOf.has(classified.toolCall.id)) repeats.add(index)
+        else tree.childrenOf.set(classified.toolCall.id, [])
+    })
+    classes.forEach((classified, index) => {
+        if (repeats.has(index)) return
         const parent = parentOf(classified)
         if (!parent) tree.topLevel.push(items[index])
         else tree.childrenOf.get(parent)?.push(items[index])
@@ -122,7 +127,10 @@ export function subagentTree<T>(items: readonly T[], classify: (item: T) => Tran
     return tree
 }
 
-/** Groups items of one conversation, each subagent among them taking its own items from `childrenOf`. */
+/**
+ * Groups items of one conversation, each subagent among them taking its own items from `childrenOf`.
+ * It does not descend into them, so ids that repeat or cycle cannot recurse.
+ */
 export function groupBlocks<T>(items: readonly T[], classify: (item: T) => TranscriptItemClass, childrenOf: ReadonlyMap<string, readonly T[]>): TranscriptBlock<T>[] {
     const blocks: TranscriptBlock<T>[] = []
     let open: TranscriptToolCallNode<T>[] | null = null
@@ -138,15 +146,7 @@ export function groupBlocks<T>(items: readonly T[], classify: (item: T) => Trans
             blocks.push({ kind: 'item', item })
         } else if (classified.toolCall.kind === 'subagent') {
             closeGroup()
-            const children = [...(childrenOf.get(classified.toolCall.id) ?? [])]
-            blocks.push({
-                kind: 'subagent',
-                id: classified.toolCall.id,
-                item,
-                toolCall: classified.toolCall,
-                children,
-                blocks: groupBlocks(children, classify, childrenOf),
-            })
+            blocks.push({ kind: 'subagent', id: classified.toolCall.id, item, toolCall: classified.toolCall, children: [...(childrenOf.get(classified.toolCall.id) ?? [])] })
         } else {
             open ??= []
             open.push({ item, toolCall: classified.toolCall })

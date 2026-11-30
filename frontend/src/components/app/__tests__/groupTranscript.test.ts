@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { groupTranscript, summarizeToolGroup, type TranscriptBlock, type TranscriptItemClass } from '@/components/app/transcript/groupTranscript'
+import { groupBlocks, groupTranscript, subagentTree, summarizeToolGroup, type TranscriptBlock, type TranscriptItemClass } from '@/components/app/transcript/groupTranscript'
 import type { TranscriptToolCall } from '@/components/app/transcript/SegmentRows'
 
 type Item =
@@ -19,11 +19,15 @@ const id = (item: Item) => item.kind === 'tool' ? item.toolCall.id : item.id
 const classify = (item: Item): TranscriptItemClass =>
     item.kind === 'tool' ? { kind: 'tool_call', toolCall: item.toolCall } : { kind: 'other', parentCallId: item.parentCallId }
 
-const shapeBlocks = (blocks: TranscriptBlock<Item>[]): string[] => blocks.map((block) =>
-    block.kind === 'item' ? id(block.item)
-        : block.kind === 'subagent' ? `${block.id}{${shapeBlocks(block.blocks).join(' ')}}`
-            : `[${block.members.map((member) => member.toolCall.id).join(' ')}]`)
-const shape = (items: Item[]) => shapeBlocks(groupTranscript(items, classify))
+// A subagent's own entries grouped the way its thread groups them.
+const shape = (items: Item[]) => {
+    const { topLevel, childrenOf } = subagentTree(items, classify)
+    const shapeBlocks = (blocks: TranscriptBlock<Item>[]): string[] => blocks.map((block) =>
+        block.kind === 'item' ? id(block.item)
+            : block.kind === 'subagent' ? `${block.id}{${shapeBlocks(groupBlocks(block.children, classify, childrenOf)).join(' ')}}`
+                : `[${block.members.map((member) => member.toolCall.id).join(' ')}]`)
+    return shapeBlocks(groupBlocks(topLevel, classify, childrenOf))
+}
 
 describe('groupTranscript', () => {
     it('never folds a subagent: it is its own block holding all its own entries, recursively', () => {
@@ -50,6 +54,13 @@ describe('groupTranscript', () => {
             call('self', { kind: 'subagent', parentCallId: 'self' }),
             call('x', { kind: 'subagent', parentCallId: 'y' }), call('y', { kind: 'subagent', parentCallId: 'x' }), message('m1'),
         ])).toEqual(['m1'])
+    })
+
+    it('keeps a subagent\'s first call per id, dropping a repeat, even one naming itself its parent', () => {
+        const items = [call('a', { kind: 'subagent' }), call('a', { kind: 'subagent', parentCallId: 'a' }), message('note', 'a'), call('a', { kind: 'subagent' }), message('m1')]
+        const blocks = groupTranscript(items, classify)
+        expect(blocks.map((block) => block.kind === 'subagent' ? `${block.id}:${block.children.map(id).join(',')}` : block.kind)).toEqual(['a:note', 'item'])
+        expect(blocks[0].kind === 'subagent' && blocks[0].item).toBe(items[0])
     })
 
     it('folds only directly consecutive tool calls; a message or thinking ends the group', () => {

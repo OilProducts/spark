@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { TranscriptToolCall } from '@/components/app/transcript/SegmentRows'
@@ -30,7 +30,7 @@ function Threads({ entries, showThinking = false, toolOutput, scope, insetClassN
 }) {
     return (
         <SubagentThreads testIdPrefix="t" entries={entries} showThinking={showThinking} formatTimestamp={() => ''} toolOutput={toolOutput} scope={scope} insetClassName={insetClassName}>
-            <div data-testid="main-scroller" className="overflow-y-auto">
+            <div data-testid="main-scroller" style={{ overflowY: 'auto' }}>
                 <Transcript testIdPrefix="t" entries={entries} showThinking={showThinking} formatTimestamp={() => ''} toolOutput={toolOutput} />
             </div>
         </SubagentThreads>
@@ -101,7 +101,9 @@ describe('SubagentThreads', () => {
 
     it('opens a subagent from its inline header in place or split beside the main thread', () => {
         render(<Threads entries={ENTRIES} />)
-        fireEvent.click(screen.getByTestId('t-subagent-split-one'))
+        // Each Split names its own subagent to assistive tech.
+        expect(screen.getByTestId('t-subagent-split-two')).toHaveAccessibleName('Split view: Task two, subagent 2')
+        fireEvent.click(screen.getByRole('button', { name: 'Split view: Task one, subagent 1' }))
         const view = screen.getByTestId('t-subagent-view')
         expect(view).toHaveAttribute('data-split', 'true')
         // Side by side when wide; a narrow surface shows the subagent alone.
@@ -215,6 +217,76 @@ describe('SubagentThreads', () => {
         rerender(<Threads entries={[user('u1', 'Other chat.'), agent('else')]} />)
         expect(screen.queryByTestId('t-subagent-view')).toBeNull()
         expect(screen.getByTestId('t-main-thread')).not.toHaveClass('hidden')
+        // Coming back does not reopen it.
+        rerender(<Threads entries={ENTRIES} />)
+        expect(screen.queryByTestId('t-subagent-view')).toBeNull()
+    })
+
+    it('starts another chat or visit\'s subagents at their tops, even one with the same id', () => {
+        const { rerender } = render(<Threads entries={ENTRIES} scope="a" />)
+        fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+        const view = screen.getByTestId('t-subagent-view')
+        view.scrollTop = 420
+        fireEvent.scroll(view)
+        rerender(<Threads entries={ENTRIES} scope="b" />)
+        fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+        expect(screen.getByTestId('t-subagent-view').scrollTop).toBe(0)
+    })
+
+    it('shows a subagent whose call id repeats once, in the bar and in Main, and never inside its own thread', () => {
+        const again = { ...agent('one', { parentCallId: 'one' }), id: 's-one-again' }
+        render(<Threads entries={[user('u1', 'Go.'), agent('one'), again, { ...agent('one'), id: 's-one-third' }]} />)
+        expect(screen.getAllByTestId('t-subagent-tab-one')).toHaveLength(1)
+        expect(screen.queryByTestId('t-subagent-all')).toBeNull()
+        expect(within(screen.getByTestId('t-main-thread')).getAllByTestId('t-subagent-one')).toHaveLength(1)
+        fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+        const view = screen.getByTestId('t-subagent-view')
+        expect(within(view).queryByTestId('t-subagent-subagent-one')).toBeNull()
+        expect(within(view).getByText('Brief for one.')).toBeVisible()
+    })
+
+    it('starts each subagent\'s reply afresh when stepping to the next, its copy feedback included', async () => {
+        const writeText = vi.fn(async () => undefined)
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+        render(<Threads entries={[user('u1', 'Go.'), agent('one'), agent('two')]} />)
+        fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+        fireEvent.click(within(screen.getByTestId('t-subagent-view-reply')).getByRole('button', { name: 'Copy subagent reply' }))
+        expect(await screen.findByRole('button', { name: 'Copy subagent reply copied' })).toBeInTheDocument()
+        expect(writeText).toHaveBeenCalledWith('Reply **one**.')
+        fireEvent.click(screen.getByRole('button', { name: 'Next subagent' }))
+        expect(screen.getByTestId('t-subagent-position')).toHaveTextContent('2 of 2')
+        expect(within(screen.getByTestId('t-subagent-view-reply')).getByRole('button', { name: 'Copy subagent reply' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Copy subagent reply copied' })).toBeNull()
+    })
+
+    it('tells apart the Split of subagents that share a title', () => {
+        // Even a title that reads like another's numbering.
+        const titles = { a: 'Same', b: 'Same', c: 'Same, subagent 2', d: 'Other' }
+        render(<Threads entries={[user('u1', 'Go.'), ...Object.entries(titles).map(([id, title]) => agent(id, { title }))]} />)
+        const names = Object.keys(titles).map((id) => screen.getByTestId(`t-subagent-split-${id}`).getAttribute('aria-label'))
+        expect(names).toEqual(['Split view: Same, subagent 1', 'Split view: Same, subagent 2', 'Split view: Same, subagent 2, subagent 3', 'Split view: Other, subagent 4'])
+        expect(new Set(names).size).toBe(names.length)
+    })
+
+    it('tells apart a subagent\'s Split beside Main from a nested one of the same title in its view', () => {
+        render(<Threads entries={[user('u1', 'Go.'), agent('parent', { title: 'Same' }), agent('nested', { title: 'Same', parentCallId: 'parent' })]} />)
+        fireEvent.click(screen.getByTestId('t-subagent-split-parent'))
+        expect(within(screen.getByTestId('t-main-thread')).getByTestId('t-subagent-split-parent')).toHaveAccessibleName('Split view: Same, subagent 1')
+        expect(within(screen.getByTestId('t-subagent-view')).getByTestId('t-subagent-subagent-split-nested')).toHaveAccessibleName('Split view: Same, subagent 2')
+    })
+
+    it('keeps focus on Next while stepping through subagents, and in the view once Next runs out', () => {
+        render(<Threads entries={[...ENTRIES, agent('three')]} />)
+        fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+        const next = screen.getByRole('button', { name: 'Next subagent' })
+        next.focus()
+        fireEvent.click(next)
+        expect(screen.getByTestId('t-subagent-position')).toHaveTextContent('2 of 3')
+        expect(next).toHaveFocus()
+        fireEvent.click(next)
+        expect(screen.getByTestId('t-subagent-position')).toHaveTextContent('3 of 3')
+        expect(next).toBeDisabled()
+        expect(screen.getByTestId('t-subagent-view')).toHaveFocus()
     })
 
     it('gives each subagent its own scroll position across focused and split switches', () => {
@@ -229,7 +301,6 @@ describe('SubagentThreads', () => {
             fireEvent.scroll(firstView)
             fireEvent.click(screen.getByTestId('t-subagent-tab-two'))
             const secondView = screen.getByTestId('t-subagent-view')
-            expect(secondView).not.toBe(firstView)
             expect(secondView.scrollTop).toBe(0)
             secondView.scrollTop = 180
             fireEvent.scroll(secondView)
@@ -317,6 +388,14 @@ describe('SubagentThreads', () => {
         expect(pres[0].textContent).toContain(QUIET_JSON)
     })
 
+    it('formats a JSON message as a code block only once it is complete, not while it streams', () => {
+        const json = '{"ratio": 1.5}'
+        const { rerender } = render(<Threads entries={[user('u1', 'Go.'), { ...said('j', json), status: 'streaming' }]} />)
+        expect(screen.getByTestId('t-main-thread').querySelector('pre')).toBeNull()
+        rerender(<Threads entries={[user('u1', 'Go.'), said('j', json)]} />)
+        expect(screen.getByTestId('t-main-thread').querySelector('pre')?.textContent).toContain(json)
+    })
+
     it('leaves the reader where they are in a subagent while it streams', () => {
         const { rerender } = render(<Threads entries={ENTRIES} />)
         fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
@@ -329,7 +408,7 @@ describe('SubagentThreads', () => {
     })
 
     it('puts Main back where it was left after a look at a subagent, inside it and in the page around it', () => {
-        render(<div data-testid="page" className="overflow-y-auto"><Threads entries={ENTRIES} /></div>)
+        render(<div data-testid="page" style={{ overflowY: 'auto' }}><Threads entries={ENTRIES} /></div>)
         const scroller = screen.getByTestId('main-scroller')
         const page = screen.getByTestId('page')
         scroller.scrollTop = 250
@@ -353,13 +432,73 @@ describe('SubagentThreads', () => {
         expect(page.scrollTop).toBe(0)
     })
 
+    it('puts back only what scrolls, and a scroller at its top stays there', () => {
+        render(<div data-testid="page" style={{ overflowY: 'auto' }}><div data-testid="clip" style={{ overflow: 'hidden' }}><Threads entries={ENTRIES} /></div></div>)
+        const page = screen.getByTestId('page')
+        const clip = screen.getByTestId('clip')
+        // Barely taller than its box, at its top: not at its end.
+        Object.defineProperty(page, 'scrollHeight', { configurable: true, value: 503 })
+        Object.defineProperty(page, 'clientHeight', { configurable: true, value: 500 })
+        fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+        // Opening the subagent scrolled the clipping box into place; it is not Main's to put back.
+        clip.scrollTop = 80
+        fireEvent.click(screen.getByTestId('t-subagent-tab-main'))
+        expect(page.scrollTop).toBe(0)
+        expect(clip.scrollTop).toBe(80)
+    })
+
+    it('keeps Main\'s place when a Split narrows past showing it, and puts it back as it shows again', () => {
+        const notify = (target: Element) => act(() => (ResizeObserver as unknown as { notify: (target: Element) => void }).notify(target))
+        render(<Threads entries={ENTRIES} />)
+        const main = screen.getByTestId('t-main-thread')
+        const scroller = screen.getByTestId('main-scroller')
+        fireEvent.click(screen.getByTestId('t-subagent-split-one'))
+        scroller.scrollTop = 250
+        fireEvent.scroll(scroller)
+        // The surface narrows: Main hides, and the browser drops its position.
+        main.style.display = 'none'
+        notify(main)
+        scroller.scrollTop = 0
+        // Stepping to another subagent while narrow leaves the kept place alone.
+        fireEvent.click(screen.getByRole('button', { name: 'Next subagent' }))
+        main.style.display = ''
+        notify(main)
+        expect(scroller.scrollTop).toBe(250)
+
+        main.style.display = 'none'
+        notify(main)
+        scroller.scrollTop = 0
+        // Closing the subagent drops the Split that hid Main, before its size is next observed.
+        main.style.display = ''
+        fireEvent.click(screen.getByTestId('t-subagent-close'))
+        expect(scroller.scrollTop).toBe(250)
+    })
+
+    it('keeps the page\'s place around Main when a Split narrows past showing it, not where the page clamps to after', () => {
+        const notify = (target: Element) => act(() => (ResizeObserver as unknown as { notify: (target: Element) => void }).notify(target))
+        render(<div data-testid="page" style={{ overflowY: 'auto' }}><Threads entries={ENTRIES} /></div>)
+        const page = screen.getByTestId('page')
+        const main = screen.getByTestId('t-main-thread')
+        fireEvent.click(screen.getByTestId('t-subagent-split-one'))
+        page.scrollTop = 400
+        fireEvent.scroll(page)
+        main.style.display = 'none'
+        notify(main)
+        // The page, now showing the subagent alone, clamps; that is not Main's place.
+        page.scrollTop = 50
+        fireEvent.scroll(page)
+        main.style.display = ''
+        fireEvent.click(screen.getByTestId('t-subagent-close'))
+        expect(page.scrollTop).toBe(400)
+    })
+
     it('never puts another chat or visit at the place Main was left in the last one', () => {
-        const { rerender } = render(<div data-testid="page" className="overflow-y-auto"><Threads entries={ENTRIES} scope="a" /></div>)
+        const { rerender } = render(<div data-testid="page" style={{ overflowY: 'auto' }}><Threads entries={ENTRIES} scope="a" /></div>)
         const page = screen.getByTestId('page')
         page.scrollTop = 300
         fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
         page.scrollTop = 50
-        rerender(<div data-testid="page" className="overflow-y-auto"><Threads entries={ENTRIES} scope="b" /></div>)
+        rerender(<div data-testid="page" style={{ overflowY: 'auto' }}><Threads entries={ENTRIES} scope="b" /></div>)
         expect(screen.queryByTestId('t-subagent-view')).toBeNull()
         expect(page.scrollTop).toBe(50)
     })

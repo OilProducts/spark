@@ -212,7 +212,7 @@ export function MissionDetail({ mission, project, busy, error, narrow, focusRequ
         </header>
         {(error || actionError) && <div className="shrink-0 px-6 pt-4"><InlineError>{error || actionError}</InlineError></div>}
         {/* Above whichever element scrolls, so the subagent threads stay in view; a subagent opened in place stands in for the whole body, Reply included. */}
-        <SubagentThreads testIdPrefix="mission" entries={getConversationTimelineEntries(conversation.record)} showThinking={showThinking} onShowThinkingChange={setShowThinking} formatTimestamp={formatTime}
+        <SubagentThreads testIdPrefix="mission" scope={mission.id} entries={getConversationTimelineEntries(conversation.record)} showThinking={showThinking} onShowThinkingChange={setShowThinking} formatTimestamp={formatTime}
             toolOutput={conversationToolOutput(conversationId, project)} className="min-h-0 flex-1" insetClassName="px-6">
             <div data-testid="mission-body" {...(narrow ? { ref: follow.ref, onScroll: follow.onScroll } : {})} className={narrow ? 'flex min-h-0 flex-1 flex-col overflow-y-auto' : 'flex min-h-0 flex-1'}>
                 <div data-testid="mission-conversation" className={`flex min-w-0 flex-col ${narrow ? '' : 'min-h-0 flex-1'}`}>

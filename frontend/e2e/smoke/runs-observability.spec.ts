@@ -1405,6 +1405,7 @@ async function openSubagentRun(page: Page, name: string, width: number | null, s
       }))
     }
   }, { runId: run.run_id, segments })
+  return run.run_id
 }
 
 const subagentRunCall = (id: string, order: number, status: string, title: string) => ({
@@ -1426,13 +1427,13 @@ test('mobile run visit keeps the subagent thread bar pinned when Graph is open a
 
   const bar = page.getByTestId('run-subagent-bar')
   await expect(bar).toBeVisible()
-  // Turn on Graph and scroll the outer scroller all the way to the bottom.
+  // Turn on Graph and scroll the view, which is what scrolls on a phone, all the way to the bottom.
   await page.getByTestId('run-graph-toggle').click()
-  await page.evaluate(() => {
-    const scroller = document.querySelector('[data-testid="runs-panel"]')?.parentElement
-    if (scroller) scroller.scrollTop = scroller.scrollHeight
-    window.scrollTo(0, document.body.scrollHeight)
+  const scrolled = await page.getByTestId('runs-view').evaluate((scroller) => {
+    scroller.scrollTop = scroller.scrollHeight
+    return scroller.scrollTop
   })
+  expect(scrolled).toBeGreaterThan(0)
   // Main and the subagent tab must still sit inside the viewport and be clickable.
   await expect(bar).toBeInViewport()
   await expect(bar.getByTestId('run-subagent-tab-main')).toBeInViewport()
@@ -1490,6 +1491,105 @@ test('mobile run visit puts the page back where Main was read after a look at su
   await expect.poll(() => pageScroll()).toBe(0)
 })
 
+test('on a phone layout a subagent Split that narrows past Main and closes there puts the page back where Main was read', async ({ page }) => {
+  await openSubagentRun(page, 'subagent-split-stacked', 900, [
+    ...range(1, 15).map((order) => runNote(order)),
+    subagentRunCall('sub-alpha', 16, 'completed', 'Audit config loader'),
+    ...range(17, 60).map((order) => runNote(order)),
+  ])
+  await expect(page.getByTestId('run-visits-panel')).toHaveAttribute('data-responsive-layout', 'stacked')
+  const main = page.getByTestId('run-main-thread')
+  const view = page.getByTestId('runs-view')
+  await page.getByRole('button', { name: 'Split view: Audit config loader, subagent 1', exact: true }).click()
+  await expect(page.getByTestId('run-subagent-view')).toHaveAttribute('data-split', 'true')
+  await expect(main).toBeVisible()
+  // Read on down the page, past the anchor, beside the subagent.
+  const read = await view.evaluate((scroller) => { scroller.scrollTop += 600; return scroller.scrollTop })
+  // The note being read: the first in Main's view below the bar.
+  const reading = await main.evaluate((root) => [...root.querySelectorAll('li')]
+    .find((li) => li.textContent?.includes('Long work note') && li.getBoundingClientRect().top > 120)?.textContent?.match(/Long work note \d+/)?.[0])
+  expect(reading).toBeTruthy()
+  const note = main.locator('li').filter({ hasText: new RegExp(`${reading} `) }).first()
+  await expect(note).toBeInViewport()
+
+  await page.setViewportSize({ width: 720, height: 750 })
+  await expect(main).toBeHidden()
+  await page.getByTestId('run-subagent-close').click()
+  await expect(main).toBeVisible()
+  await expect.poll(() => view.evaluate((scroller) => scroller.scrollTop)).toBe(read)
+  await expect(note).toBeInViewport()
+})
+
+test('a desktop subagent Split that collapses into the phone layout and closes there brings back what Main was read at', async ({ page }) => {
+  await openSubagentRun(page, 'subagent-split-phone', 1800, [
+    ...range(1, 15).map((order) => runNote(order)),
+    subagentRunCall('sub-alpha', 16, 'completed', 'Audit config loader'),
+    ...range(17, 60).map((order) => runNote(order)),
+  ])
+  const main = page.getByTestId('run-main-thread')
+  await page.getByRole('button', { name: 'Split view: Audit config loader, subagent 1', exact: true }).click()
+  await expect(page.getByTestId('run-subagent-view')).toHaveAttribute('data-split', 'true')
+  // Read on, past the anchor, in the details beside the steps.
+  await page.getByTestId('run-visit-details').evaluate((details) => new Promise((resolve) => {
+    details.addEventListener('scroll', resolve, { once: true })
+    details.scrollTop += 900
+  }))
+  const reading = await main.evaluate((root) => [...root.querySelectorAll('li')]
+    .find((li) => li.textContent?.includes('Long work note') && li.getBoundingClientRect().top > 120)?.textContent?.match(/Long work note \d+/)?.[0])
+  expect(reading).toBeTruthy()
+  const note = main.locator('li').filter({ hasText: new RegExp(`${reading} `) }).first()
+  await expect(note).toBeInViewport()
+
+  // On a phone the page scrolls, not the details; Main hides behind the subagent, then closes back.
+  await page.setViewportSize({ width: 720, height: 750 })
+  await expect(page.getByTestId('run-visits-panel')).toHaveAttribute('data-responsive-layout', 'stacked')
+  await expect(main).toBeHidden()
+  await page.getByTestId('run-subagent-close').click()
+  await expect(main).toBeVisible()
+  await expect(note).toBeInViewport()
+})
+
+test('a running step with a subagent follows its newest output across the phone breakpoint, and stays put once scrolled up', async ({ page }) => {
+  const runId = await openSubagentRun(page, 'subagent-follow-phone', 1800, [
+    subagentRunCall('sub-alpha', 1, 'completed', 'Audit config loader'),
+    ...range(2, 40).map((order) => runNote(order)),
+  ])
+  const say = (order: number) => page.evaluate(({ runId, segment }) => {
+    window.dispatchEvent(new CustomEvent('spark:run-segment-upsert', {
+      detail: { runId, segment: { turn_id: 'response', timestamp: '2026-03-03T12:00:05Z', updated_at: '2026-03-03T12:00:05Z', source_run_id: runId, node_id: 'work', stage_index: 1, attempt: 0, ...segment } },
+    }))
+  }, { runId, segment: runNote(order) })
+  await expect(page.getByTestId('run-visit-view')).toContainText('Long work note 40')
+  await page.setViewportSize({ width: 720, height: 750 })
+  await expect(page.getByTestId('run-visits-panel')).toHaveAttribute('data-responsive-layout', 'stacked')
+  const view = page.getByTestId('runs-view')
+  // How far the end of the step's work is below the bottom of the page, which scrolls on a phone.
+  const below = () => page.getByTestId('run-visit-view').evaluate((article) => (
+    article.getBoundingClientRect().bottom - article.closest('[data-testid="runs-view"]')!.getBoundingClientRect().bottom
+  ))
+  // Scrolls as a reader does: the page hears of it before more work arrives.
+  const scrollBy = (delta: number) => view.evaluate((scroller, delta) => new Promise((resolve) => {
+    const from = scroller.scrollTop
+    scroller.addEventListener('scroll', resolve, { once: true })
+    scroller.scrollTop += delta
+    if (scroller.scrollTop === from) resolve(null)
+  }), delta)
+
+  // Read to the end of the work in the page, it follows what arrives.
+  await scrollBy(await below())
+  expect(Math.abs(await below())).toBeLessThanOrEqual(1)
+  await say(41)
+  await expect(page.getByText('Long work note 41', { exact: false })).toBeInViewport()
+  await expect.poll(async () => Math.abs(await below())).toBeLessThanOrEqual(1)
+
+  // Scrolled back up to read, it stays where it was put.
+  await scrollBy(-400)
+  const top = await view.evaluate((scroller) => scroller.scrollTop)
+  await say(42)
+  await expect(page.getByText('Long work note 42', { exact: false })).toBeAttached()
+  expect(await view.evaluate((scroller) => scroller.scrollTop)).toBe(top)
+})
+
 test('Escape from the runs sidebar, run header, or steps rail closes an open subagent before it leaves the step', async ({ page }) => {
   await openSubagentRun(page, 'subagent-escape', null, [
     subagentRunCall('sub-alpha', 1, 'running', 'Audit config loader'),
@@ -1510,4 +1610,70 @@ test('Escape from the runs sidebar, run header, or steps rail closes an open sub
     await page.keyboard.press('Escape')
     await expect(row).not.toHaveAttribute('data-node-selected', 'true')
   }
+  // Escape from outside the view, such as the activity bar, leaves the step open.
+  await row.click()
+  await expect(row).toHaveAttribute('data-node-selected', 'true')
+  await page.getByTestId('activity-runs').focus()
+  await page.keyboard.press('Escape')
+  await expect(row).toHaveAttribute('data-node-selected', 'true')
+})
+
+test('stepping through subagents keeps focus on Next, and Main keeps its place when a Split narrows past it', async ({ page }) => {
+  await openSubagentRun(page, 'subagent-split-narrow', 1800, [
+    ...range(1, 15).map((order) => runNote(order)),
+    subagentRunCall('sub-alpha', 16, 'completed', 'Audit config loader'),
+    subagentRunCall('sub-beta', 17, 'completed', 'Trace the cache'),
+    subagentRunCall('sub-gamma', 18, 'completed', 'Check the index'),
+    ...range(19, 60).map((order) => runNote(order)),
+  ])
+  const main = page.getByTestId('run-main-thread')
+  // Whichever element inside Main scrolls it.
+  const mainScroll = (to?: number) => main.evaluate((root, to) => {
+    const scroller = [root, ...root.querySelectorAll('*')].find((element) => (
+      /auto|scroll/.test(getComputedStyle(element).overflowY) && element.scrollHeight > element.clientHeight
+    ))
+    if (!scroller) throw new Error('nothing scrolls in Main')
+    if (to !== undefined) scroller.scrollTop = to
+    return scroller.scrollTop
+  }, to)
+
+  await page.getByRole('button', { name: 'Split view: Audit config loader, subagent 1', exact: true }).click()
+  await expect(page.getByTestId('run-subagent-view')).toHaveAttribute('data-split', 'true')
+  await expect(main).toBeVisible()
+  expect(await mainScroll(300)).toBe(300)
+
+  const next = page.getByRole('button', { name: 'Next subagent' })
+  await next.click()
+  await expect(page.getByTestId('run-subagent-position')).toHaveText('2 of 3')
+  await expect(next).toBeFocused()
+
+  // Too narrow to split, the subagent shows alone; widened again, Main is where it was read.
+  await page.setViewportSize({ width: 1100, height: 750 })
+  await expect(main).toBeHidden()
+  await page.setViewportSize({ width: 1800, height: 750 })
+  await expect(main).toBeVisible()
+  await expect.poll(() => mainScroll()).toBe(300)
+
+  // Closed while too narrow, too.
+  await page.setViewportSize({ width: 1100, height: 750 })
+  await expect(main).toBeHidden()
+  await page.getByTestId('run-subagent-close').click()
+  await expect(main).toBeVisible()
+  await expect.poll(() => mainScroll()).toBe(300)
+
+  // Across the phone layout's breakpoint the Split stays open, and Main comes back where it was read.
+  await page.setViewportSize({ width: 1800, height: 750 })
+  await page.getByRole('button', { name: 'Split view: Trace the cache, subagent 2', exact: true }).click()
+  await expect(page.getByTestId('run-subagent-view')).toHaveAttribute('data-split', 'true')
+  // Clicking the anchor brought it into view, so Main is read further down now.
+  const read = await mainScroll()
+  expect(read).toBeGreaterThan(300)
+  await page.setViewportSize({ width: 900, height: 750 })
+  await expect(page.getByTestId('run-visits-panel')).toHaveAttribute('data-responsive-layout', 'stacked')
+  await expect(page.getByTestId('run-subagent-view')).toContainText('Brief for Trace the cache.')
+  await page.setViewportSize({ width: 1800, height: 750 })
+  await expect(page.getByTestId('run-visits-panel')).toHaveAttribute('data-responsive-layout', 'split')
+  await expect(page.getByTestId('run-subagent-view')).toHaveAttribute('data-split', 'true')
+  await expect(main).toBeVisible()
+  await expect.poll(() => mainScroll()).toBe(read)
 })
