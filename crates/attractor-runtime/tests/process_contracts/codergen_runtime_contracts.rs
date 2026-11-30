@@ -1506,6 +1506,70 @@ fn node_transcripts_keep_streamed_subagent_text_and_tool_output() {
     );
 }
 
+/// When the timed flush cannot record a streamed delta, the node fails and
+/// no later event or record moves the transcript's recovery point past the
+/// lost growth, so a resume replays it.
+#[test]
+fn a_failed_live_flush_keeps_the_recovery_point_before_the_lost_growth() {
+    let temp = tempdir().unwrap();
+    let paths = run_paths(&temp);
+    let transcript = task_activity(&paths).transcript_path();
+    let aside = transcript.with_extension("aside");
+    let unwritable = {
+        let (transcript, aside) = (transcript.clone(), aside.clone());
+        Arc::new(move || {
+            std::fs::rename(&transcript, &aside).unwrap();
+            std::fs::create_dir(&transcript).unwrap();
+        }) as Arc<dyn Fn() + Send + Sync>
+    };
+    let result = run_task_node_with_sink(
+        &paths,
+        move || {
+            Box::new(CutOffStreamBackend {
+                before: Vec::new(),
+                after: vec![
+                    subagent_text("assistant", "block-1", "Checking "),
+                    subagent_text("assistant", "block-2", "Done."),
+                ],
+                probe: unwritable.clone(),
+            })
+        },
+        move |event| {
+            if json!(event.payload).to_string().contains("Checking ") {
+                // ponytail: a fixed wait of several live flush intervals
+                // (250ms) for the timed flush to fail; the failure is not
+                // observable from here.
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                // Writable again before the next event, which must not record.
+                std::fs::remove_dir(&transcript).unwrap();
+                std::fs::rename(&aside, &transcript).unwrap();
+            }
+            Ok(())
+        },
+    );
+    assert!(
+        result.is_err() || result.as_ref().is_ok_and(|outcome| outcome.is_error()),
+        "{result:?}"
+    );
+
+    let activity = task_activity(&paths);
+    let events = activity.read_events().unwrap();
+    let logged = |text: &str| {
+        events
+            .iter()
+            .find(|stored| stored.event.to_string().contains(text))
+            .map(|stored| stored.sequence)
+    };
+    let lost = logged("Checking ").expect("the delta is logged");
+    assert_eq!(logged("Done."), None, "nothing is logged after the failure");
+    let recovery_point = activity
+        .read_transcript_records()
+        .unwrap()
+        .last()
+        .map_or(0, |record| record.source_event_sequence());
+    assert!(recovery_point < lost, "{recovery_point} < {lost}");
+}
+
 /// A node restarted after any transcript record resumes interleaved
 /// subagent text exactly once.
 #[test]

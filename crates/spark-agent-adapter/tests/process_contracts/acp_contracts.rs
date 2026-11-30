@@ -738,6 +738,36 @@ fn acp_subagent_calls_stay_subagents_keep_results_and_own_their_conversations() 
     assert!(nested_calls
         .iter()
         .all(|call| call["kind"] == "subagent" && call.get("parent_call_id").is_none()));
+
+    // A conversation's metadata parent owns its later calls and no longer
+    // counts as unnamed, so the one remaining subagent owns a new conversation.
+    let other = "7a1d0c2e-5b3f-4c8d-9e6a-1b2c3d4e5f60";
+    let scoped_call = |id: String, meta: Value| {
+        json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "Read file",
+            "kind": "read", "status": "completed", "_meta": meta})
+    };
+    let calls = run_updates(vec![
+        subagent("sub-a", "One"),
+        subagent("sub-b", "Two"),
+        scoped_call(format!("{uuid}:c1"), json!({"parentToolUseId": "sub-b"})),
+        scoped_call(format!("{uuid}:c2"), json!({})),
+        scoped_call(format!("{other}:c3"), json!({})),
+        done("sub-a"),
+        done("sub-b"),
+        chunk("agent_message_chunk", "Done."),
+    ]);
+    let parent = |id: String| {
+        let parents = calls
+            .iter()
+            .filter(|call| call["id"] == id)
+            .map(|call| call["parent_call_id"].clone())
+            .collect::<Vec<_>>();
+        assert!(!parents.is_empty(), "{id} was shown");
+        parents
+    };
+    assert!(parent(format!("{uuid}:c1")).iter().all(|p| p == "sub-b"));
+    assert!(parent(format!("{uuid}:c2")).iter().all(|p| p == "sub-b"));
+    assert!(parent(format!("{other}:c3")).iter().all(|p| p == "sub-a"));
 }
 
 #[test]
