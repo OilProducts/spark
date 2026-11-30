@@ -3208,11 +3208,51 @@ fn app_server_collab_agent_calls_become_subagent_tool_calls() {
         let call = event.tool_call.as_ref().unwrap();
         assert_eq!(call["id"], "collab-1");
         assert_eq!(call["kind"], "subagent");
-        assert_eq!(call["title"], "spawnAgent");
+        assert_eq!(call["title"], "Spawn agent");
         assert_eq!(call["prompt"], "Find the config loader.");
+        assert_eq!(call["model"], "gpt-5.5");
         assert_eq!(call["status"], status);
         assert_eq!(event.source.item_id.as_deref(), Some("collab-1"));
+        // No child agent has reported yet.
+        assert!(call.get("summary").is_none() && call.get("output").is_none());
     }
+}
+
+#[test]
+fn app_server_collab_agent_states_become_the_subagent_reply() {
+    let tool_call = |states: Value| {
+        let mut state = CodexAppServerTurnState::default();
+        let message = json!({"method": "item/completed", "params": {"threadId": "thread-parent", "turnId": "turn-1",
+            "item": {"id": "collab-2", "type": "collabAgentToolCall", "tool": "wait", "status": "completed",
+                "senderThreadId": "thread-parent", "receiverThreadIds": ["thread-a", "thread-b"], "model": null, "agentsStates": states}}});
+        process_codex_app_server_message(&message, &mut state)
+            .into_iter()
+            .find_map(|event| event.tool_call)
+            .expect("collab call")
+    };
+
+    // A reply keeps its Markdown as sent, such as an indented code block;
+    // a null model is absent.
+    let reply = "    fn load() {}\n\nIn src/config.rs.";
+    let one = tool_call(json!({"thread-a": {"status": "completed", "message": reply}}));
+    assert_eq!(one["title"], "Wait for agents");
+    assert_eq!(one["summary"], "thread-a: completed");
+    assert_eq!(one["output"], reply);
+    assert!(one.get("model").is_none(), "{one}");
+
+    let two = tool_call(json!({
+        "thread-a": {"status": "completed", "message": "Loader in src/config.rs."},
+        "thread-b": {"status": "errored", "message": "Timed out."},
+        "thread-c": {"status": "running", "message": null},
+    }));
+    assert_eq!(
+        two["summary"],
+        "thread-a: completed, thread-b: errored, thread-c: running"
+    );
+    assert_eq!(
+        two["output"],
+        "### thread-a (completed)\n\nLoader in src/config.rs.\n\n### thread-b (errored)\n\nTimed out."
+    );
 }
 
 #[test]

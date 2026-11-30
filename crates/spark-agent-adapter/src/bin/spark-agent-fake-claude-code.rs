@@ -820,7 +820,8 @@ fn main() {
             json!({"type": "assistant", "session_id": session_id, "parent_tool_use_id": null, "message": {"role": "assistant", "content": [
                 {"type": "text", "text": "Delegating."},
                 {"type": "tool_use", "id": parent, "name": "Agent", "input": {
-                    "description": "Find the config loader", "prompt": "Locate where config is loaded.", "subagent_type": "Explore"}}]}}),
+                    "description": "Find the config loader", "prompt": "Locate where config is loaded.", "subagent_type": "Explore",
+                    "model": "haiku", "run_in_background": false}}]}}),
             json!({"type": "system", "subtype": "task_started", "session_id": session_id, "task_id": "task-1", "tool_use_id": parent,
                 "description": "Find the config loader", "subagent_type": "Explore", "task_type": "local_agent", "spawn_depth": 1,
                 "prompt": "Locate where config is loaded."}),
@@ -850,8 +851,12 @@ fn main() {
                 "patch": {"status": "completed", "end_time": 1_790_000_000}}),
             json!({"type": "system", "subtype": "task_notification", "session_id": session_id, "task_id": "task-1", "tool_use_id": parent,
                 "status": "completed", "summary": "Found the config loader", "usage": {"total_tokens": 1500, "tool_uses": 1, "duration_ms": 1500}}),
+            // A long Markdown reply, as a subagent's report often is.
             json!({"type": "user", "session_id": session_id, "parent_tool_use_id": null, "message": {"role": "user", "content": [
-                {"type": "tool_result", "tool_use_id": parent, "content": [{"type": "text", "text": "Config loads in src/config.rs."}]}]}}),
+                {"type": "tool_result", "tool_use_id": parent, "content": [{"type": "text",
+                    "text": format!("Config loads in src/config.rs.\n\n{}", "- detail\n".repeat(600))}]}]},
+                "tool_use_result": {"status": "completed", "agentId": "agent-1", "totalDurationMs": 1600,
+                    "totalTokens": 1500, "totalToolUseCount": 1}}),
             json!({"type": "assistant", "session_id": session_id, "parent_tool_use_id": null, "message": {"role": "assistant", "content": [{"type": "text", "text": "Done."}]}}),
             json!({"type": "result", "subtype": "success", "is_error": false, "result": "Done.", "session_id": session_id}),
         ] {

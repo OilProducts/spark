@@ -9,18 +9,217 @@ use attractor_core::{FailureKind, Outcome};
 use serde_json::{json, Value};
 use spark_agent_adapter::codergen::CodergenEvent;
 use spark_common::debug::{agent_trace_enabled, AGENT_TRACE_FILE_NAME};
+use spark_common::events::TurnStreamEvent;
+use spark_common::segments::event_parent_call_id;
 use spark_storage::append_jsonl;
+use spark_storage::conversation::TranscriptSegment;
 
 use super::{HandlerRuntime, RuntimeHandlerRunner};
 use crate::codergen::{codergen_outcome, RuntimeCodergen};
 use crate::executor::RuntimeNodeError;
 
-/// Append the transcript record one persisted execution event produces, if
-/// any. Streaming deltas produce none and cost no reads.
+/// How long streamed growth may wait for its record while the backend runs.
+const LIVE_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// What an execution's transcript projection carries between events.
+#[derive(Default)]
+struct Projection {
+    /// Each projected segment's order, by segment ID, so a segment updated
+    /// in place keeps the place it was first shown.
+    orders: BTreeMap<String, i64>,
+    /// Each still-open segment's latest record, which streamed deltas grow.
+    open: BTreeMap<String, TranscriptSegment>,
+    /// The segment streamed deltas grew since its last record, with the
+    /// sequence of its last delta. Only one is held, so every record covers
+    /// all events through its sequence and recovery resumes exactly after
+    /// the last one.
+    pending: Option<(TranscriptSegment, u64)>,
+}
+
+impl Projection {
+    /// Notes a recorded segment's order and whether it is still open.
+    fn record(&mut self, segment: &TranscriptSegment) {
+        self.orders
+            .entry(segment.id.clone())
+            .or_insert(segment.order);
+        if spark_common::segments::is_open_segment_status(&segment.status) {
+            self.open.insert(segment.id.clone(), segment.clone());
+        } else {
+            self.open.remove(&segment.id);
+        }
+    }
+
+    fn append(
+        &mut self,
+        activity: &spark_storage::ActivityRepository,
+        committed_at: &str,
+        source_event_sequence: u64,
+        mut segment: TranscriptSegment,
+    ) -> spark_storage::Result<()> {
+        let revision = activity.next_transcript_revision()?;
+        segment.order = *self
+            .orders
+            .entry(segment.id.clone())
+            .or_insert(revision as i64 - 2);
+        self.record(&segment);
+        activity.append_transcript(&spark_storage::TranscriptRecord::SegmentUpsert {
+            revision,
+            committed_at: committed_at.to_string(),
+            source_event_sequence,
+            segment,
+        })
+    }
+
+    /// Records what streamed deltas grew, such as a subagent's partial text
+    /// or a running tool's output. Returns whether anything was recorded.
+    fn flush(
+        &mut self,
+        activity: &spark_storage::ActivityRepository,
+        committed_at: &str,
+    ) -> spark_storage::Result<bool> {
+        let Some((segment, last)) = self.pending.take() else {
+            return Ok(false);
+        };
+        self.append(activity, committed_at, last, segment)?;
+        Ok(true)
+    }
+
+    /// The segment a delta grows: its unrecorded growth or its last record.
+    /// Another segment's growth is recorded first.
+    fn growing(
+        &mut self,
+        activity: &spark_storage::ActivityRepository,
+        id: &str,
+        committed_at: &str,
+    ) -> spark_storage::Result<Option<TranscriptSegment>> {
+        match self.pending.take() {
+            Some((segment, _)) if segment.id == id => return Ok(Some(segment)),
+            Some((segment, last)) => self.append(activity, committed_at, last, segment)?,
+            None => {}
+        }
+        Ok(self.open.get(id).cloned())
+    }
+
+    /// Grows a segment by one streamed delta without recording it, and
+    /// reports whether the event was such a delta.
+    // ponytail: growth is recorded at the next event, a switch to another
+    // segment, the live interval or the stream's end, not per delta, as
+    // rewriting the growing text per delta in the append-only transcript is
+    // quadratic. Tightly interleaved streams still record about once per switch.
+    fn grow(
+        &mut self,
+        activity: &spark_storage::ActivityRepository,
+        unit: &Value,
+        event: Option<&TurnStreamEvent>,
+        stored: &spark_storage::ActivityEvent,
+    ) -> spark_storage::Result<bool> {
+        let Some(delta) = unit["content_delta"].as_str() else {
+            return Ok(false);
+        };
+        let committed_at = stored.committed_at.as_str();
+        let parent_call_id = event.and_then(event_parent_call_id);
+        let segment = match unit["kind"].as_str() {
+            // A running tool's output, naming its call only by item ID.
+            Some("tool_call_updated") if unit["tool_call"].is_null() => {
+                let Some(item_id) = unit["source"]["item_id"].as_str() else {
+                    return Ok(true);
+                };
+                let id = format!("segment-tool-{item_id}");
+                let Some(mut segment) = self.growing(activity, &id, committed_at)? else {
+                    return Ok(true);
+                };
+                let tool_call = segment.tool_call.get_or_insert_with(|| json!({}));
+                let mut output = tool_call["output"].as_str().unwrap_or_default().to_string();
+                spark_common::segments::append_bounded_tool_output(&mut output, delta);
+                tool_call["output"] = json!(output);
+                if segment.parent_call_id.is_none() {
+                    segment.parent_call_id = parent_call_id;
+                }
+                segment
+            }
+            // A subagent's text, kept even if it never completes.
+            Some("content_delta") if parent_call_id.is_some() => {
+                let Some((id, kind)) = event.and_then(subagent_content_segment) else {
+                    return Ok(true);
+                };
+                let mut segment = match self.growing(activity, &id, committed_at)? {
+                    Some(segment) => segment,
+                    None => match content_segment(&id, kind, unit, parent_call_id, committed_at) {
+                        Some(segment) => segment,
+                        None => return Ok(true),
+                    },
+                };
+                segment.content.push_str(delta);
+                segment
+            }
+            _ => return Ok(false),
+        };
+        let mut segment = segment;
+        segment.updated_at = committed_at.to_string();
+        self.pending = Some((segment, stored.sequence));
+        Ok(true)
+    }
+}
+
+/// Whether a live transcript write failed; nothing is recorded after one.
+fn failed(sink_error: &Mutex<Option<String>>) -> bool {
+    sink_error
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .is_some()
+}
+
+/// A unit as the turn stream event it serializes, when it is one.
+fn unit_event(unit: &Value) -> Option<TurnStreamEvent> {
+    serde_json::from_value(unit.clone()).ok()
+}
+
+/// A subagent's text segment ID and kind, shared by its deltas and its
+/// completion.
+fn subagent_content_segment(event: &TurnStreamEvent) -> Option<(String, &'static str)> {
+    use spark_common::events::TurnStreamChannel;
+    use spark_common::segments::{assistant_segment_id, plan_segment_id, reasoning_segment_id};
+    event_parent_call_id(event)?;
+    Some(match event.channel.clone()? {
+        TurnStreamChannel::Reasoning => (reasoning_segment_id("response", event), "reasoning"),
+        TurnStreamChannel::Plan => (plan_segment_id("response", event), "plan"),
+        _ => (assistant_segment_id("response", event), "assistant_message"),
+    })
+}
+
+fn content_segment(
+    id: &str,
+    kind: &str,
+    unit: &Value,
+    parent_call_id: Option<String>,
+    committed_at: &str,
+) -> Option<TranscriptSegment> {
+    serde_json::from_value(json!({
+        "id": id, "turn_id": "response", "kind": kind, "role": "assistant",
+        "status": "streaming", "timestamp": committed_at, "updated_at": committed_at,
+        "source": unit.get("source"), "parent_call_id": parent_call_id,
+    }))
+    .ok()
+}
+
+/// Append the transcript records one persisted execution event produces, if
+/// any. Streaming deltas are held until the next event and cost no reads.
 fn project_execution_event(
     activity: &spark_storage::ActivityRepository,
     stored: &spark_storage::ActivityEvent,
+    projection: &mut Projection,
 ) -> spark_storage::Result<()> {
+    let unit = stored
+        .event
+        .get("payload")
+        .and_then(|payload| payload.get("turn_stream_event"));
+    let event = unit.and_then(unit_event);
+    if let Some(unit) = unit {
+        if projection.grow(activity, unit, event.as_ref(), stored)? {
+            return Ok(());
+        }
+    }
+    projection.flush(activity, &stored.committed_at)?;
     if stored.event.get("type").and_then(Value::as_str) == Some("prompt_resolved") {
         let prompt = stored
             .event
@@ -42,17 +241,23 @@ fn project_execution_event(
             turn,
         });
     }
-    let Some(unit) = stored
-        .event
-        .get("payload")
-        .and_then(|payload| payload.get("turn_stream_event"))
-    else {
+    let Some(unit) = unit else {
         return Ok(());
     };
     let kind = unit.get("kind").and_then(Value::as_str).unwrap_or_default();
+    // A running tool, such as a subagent reporting progress, is shown live;
+    // an output delta without its call adds nothing.
+    let tool_call_id = unit
+        .get("tool_call")
+        .and_then(spark_common::segments::tool_call_id);
+    if matches!(kind, "tool_call_started" | "tool_call_updated") && tool_call_id.is_none() {
+        return Ok(());
+    }
     if !matches!(
         kind,
         "content_completed"
+            | "tool_call_started"
+            | "tool_call_updated"
             | "tool_call_completed"
             | "tool_call_failed"
             | "request_user_input_requested"
@@ -68,7 +273,9 @@ fn project_execution_event(
         .and_then(Value::as_str)
         .unwrap_or("assistant");
     let segment_kind = match kind {
-        "tool_call_completed" | "tool_call_failed" => "tool_call",
+        "tool_call_started" | "tool_call_updated" | "tool_call_completed" | "tool_call_failed" => {
+            "tool_call"
+        }
         "request_user_input_requested" => "request_user_input",
         "context_compaction_completed" => "context_compaction",
         "warning" => "agent_event",
@@ -84,13 +291,16 @@ fn project_execution_event(
             "segment-user-message-{}",
             unit["source"]["item_id"].as_str().unwrap_or_default()
         )
+    } else if let Some(call_id) = tool_call_id.filter(|_| segment_kind == "tool_call") {
+        format!("segment-tool-{call_id}")
+    } else if let Some((id, _)) = event.as_ref().and_then(subagent_content_segment) {
+        id
     } else {
         unit.get("id")
             .and_then(Value::as_str)
             .map(str::to_owned)
             .unwrap_or_else(|| format!("event-{}", stored.sequence))
     };
-    let revision = activity.next_transcript_revision()?;
     let segment = if kind == "user_message_not_delivered" {
         // A message the turn never read is marked failed where it was sent,
         // as chat shows it.
@@ -117,19 +327,49 @@ fn project_execution_event(
         segment.updated_at = stored.committed_at.clone();
         segment
     } else {
+        let status = match (kind, unit.get("status").and_then(Value::as_str)) {
+            ("tool_call_failed", _) | (_, Some("failed")) => "failed",
+            ("tool_call_started" | "tool_call_updated", Some("completed")) => "complete",
+            ("tool_call_started" | "tool_call_updated", _) => "running",
+            _ => "complete",
+        };
         let mut segment = json!({
-            "id": id, "turn_id": "response", "order": revision as i64 - 2,
+            "id": id, "turn_id": "response",
             "kind": segment_kind,
             "role": if segment_kind == "user_message" { "user" } else { "assistant" },
-            "status": if kind == "tool_call_failed" { "failed" } else { "complete" },
+            "status": status,
             "timestamp": stored.committed_at, "updated_at": stored.committed_at,
-            "completed_at": stored.committed_at,
             "content": unit.get("message").or_else(|| unit.get("content")).and_then(Value::as_str).unwrap_or_default(),
             "tool_call": unit.get("tool_call"), "request_user_input": unit.get("request_user_input"),
             "source": unit.get("source"),
         });
+        if status != "running" {
+            segment["completed_at"] = json!(stored.committed_at);
+        }
         if kind == "warning" {
             segment["category"] = json!("warning");
+        }
+        // An update without output keeps what the call has streamed.
+        if let Some(streamed) = projection
+            .open
+            .get(&id)
+            .and_then(|running| running.tool_call.as_ref())
+            .map(|tool_call| &tool_call["output"])
+            .filter(|output| output.is_string())
+        {
+            if segment["tool_call"]["output"].is_null() && segment["tool_call"].is_object() {
+                segment["tool_call"]["output"] = streamed.clone();
+            }
+        }
+        // A subagent's text and calls nest under the call that spawned it,
+        // as known from this event or the segment's earlier record.
+        if let Some(parent_call_id) = event.as_ref().and_then(event_parent_call_id).or_else(|| {
+            projection
+                .open
+                .get(&id)
+                .and_then(|open| open.parent_call_id.clone())
+        }) {
+            segment["parent_call_id"] = json!(parent_call_id);
         }
         serde_json::from_value(segment).map_err(|source| {
             spark_storage::StorageError::JsonWrite {
@@ -138,12 +378,7 @@ fn project_execution_event(
             }
         })?
     };
-    activity.append_transcript(&spark_storage::TranscriptRecord::SegmentUpsert {
-        revision,
-        committed_at: stored.committed_at.clone(),
-        source_event_sequence: stored.sequence,
-        segment,
-    })
+    projection.append(activity, &stored.committed_at, stored.sequence, segment)
 }
 
 fn externalize_codergen_tool_output(
@@ -277,12 +512,21 @@ impl RuntimeHandlerRunner {
         let activity = execution_root
             .as_ref()
             .map(spark_storage::ActivityRepository::new);
+        let projection = Arc::new(Mutex::new(Projection::default()));
         if let Some(activity) = activity.as_ref() {
             // Events a crash left after the last transcript record are
             // projected here, once; the live sink never rereads history.
+            let mut projection = projection
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
             (|| {
-                let committed = activity
-                    .read_transcript_records()?
+                let records = activity.read_transcript_records()?;
+                for record in &records {
+                    if let spark_storage::TranscriptRecord::SegmentUpsert { segment, .. } = record {
+                        projection.record(segment);
+                    }
+                }
+                let committed = records
                     .last()
                     .map_or(0, |record| record.source_event_sequence());
                 let mut events = activity.read_events()?;
@@ -295,7 +539,9 @@ impl RuntimeHandlerRunner {
                 events
                     .iter()
                     .filter(|stored| stored.sequence > committed)
-                    .try_for_each(|stored| project_execution_event(activity, stored))
+                    .try_for_each(|stored| {
+                        project_execution_event(activity, stored, &mut projection)
+                    })
             })()
             .map_err(|error: spark_storage::StorageError| {
                 RuntimeNodeError::runtime(error.to_string())
@@ -506,6 +752,7 @@ impl RuntimeHandlerRunner {
             let sink_error = Arc::clone(&live_sink_error);
             let trace_path = trace_path.clone();
             let activity = activity.clone();
+            let projection = Arc::clone(&projection);
             let sink_runtime = runtime.clone();
             Arc::new(move |mut event: spark_agent_adapter::CodergenEvent| {
                 if let Some((active, estimated_tokens)) = event.thinking_state() {
@@ -531,11 +778,7 @@ impl RuntimeHandlerRunner {
                 write_agent_trace_event(trace_path.as_deref(), &event);
                 // After a failed write, a later record would move the recovery
                 // point past the event that was missed.
-                if sink_error
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner())
-                    .is_some()
-                {
+                if failed(&sink_error) {
                     return;
                 }
                 if let Some(activity) = activity.as_ref() {
@@ -553,7 +796,15 @@ impl RuntimeHandlerRunner {
                 let append_result = if let Some(activity) = activity.as_ref() {
                     activity
                         .append_event(value, crate::events::utc_timestamp())
-                        .and_then(|stored| project_execution_event(activity, &stored))
+                        .and_then(|stored| {
+                            project_execution_event(
+                                activity,
+                                &stored,
+                                &mut projection
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner()),
+                            )
+                        })
                         .map_err(
                             |error| crate::error::RuntimeStorageError::InvalidRuntimeGraph {
                                 reason: error.to_string(),
@@ -602,15 +853,64 @@ impl RuntimeHandlerRunner {
                 }
             }) as spark_agent_adapter::CodergenEventSink
         });
-        let execution = codergen
-            .execute_with_event_sink(&runtime.node_id, runtime.context.clone(), live_sink)
-            .map_err(|error| {
-                if clarification_interrupted.load(std::sync::atomic::Ordering::Relaxed) {
-                    RuntimeNodeError::terminal(error.to_string())
-                } else {
-                    RuntimeNodeError::runtime(error.to_string())
+        // Streamed growth shows within the live interval while the backend
+        // runs, even when no other event follows it.
+        let flusher = activity.clone().map(|activity| {
+            let projection = Arc::clone(&projection);
+            let sink_error = Arc::clone(&live_sink_error);
+            let observer = self.run_event_observer.clone();
+            let run_id = runtime.run_id.clone();
+            let (stop, stopped) = std::sync::mpsc::channel::<()>();
+            let handle = std::thread::spawn(move || {
+                while stopped.recv_timeout(LIVE_FLUSH_INTERVAL)
+                    == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                {
+                    if failed(&sink_error) {
+                        continue;
+                    }
+                    let flushed = projection
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .flush(&activity, &crate::events::utc_timestamp());
+                    match flushed {
+                        Ok(true) => {
+                            if let Some(observer) = &observer {
+                                observer(&run_id);
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            sink_error
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .get_or_insert(error.to_string());
+                        }
+                    }
                 }
-            })?;
+            });
+            (stop, handle)
+        });
+        let execution =
+            codergen.execute_with_event_sink(&runtime.node_id, runtime.context.clone(), live_sink);
+        if let Some((stop, handle)) = flusher {
+            drop(stop);
+            let _ = handle.join();
+        }
+        // What the stream grew last is kept, even when it ends incomplete.
+        if let Some(activity) = activity.as_ref().filter(|_| !failed(&live_sink_error)) {
+            projection
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .flush(activity, &crate::events::utc_timestamp())
+                .map_err(|error| RuntimeNodeError::runtime(error.to_string()))?;
+        }
+        let execution = execution.map_err(|error| {
+            if clarification_interrupted.load(std::sync::atomic::Ordering::Relaxed) {
+                RuntimeNodeError::terminal(error.to_string())
+            } else {
+                RuntimeNodeError::runtime(error.to_string())
+            }
+        })?;
         if let Some(error) = live_sink_error
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -621,13 +921,17 @@ impl RuntimeHandlerRunner {
         // Text-only completions never stream a content event, so the final
         // response text would otherwise be invisible to the execution
         // transcript. Journal a synthetic completion for those.
+        // A subagent's text is not the node's.
         let streamed_assistant_content = execution.events.iter().any(|event| {
-            event
-                .payload
-                .get("turn_stream_event")
-                .and_then(|value| value.get("kind"))
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|kind| matches!(kind, "content_delta" | "content_completed"))
+            event.payload.get("turn_stream_event").is_some_and(|unit| {
+                matches!(
+                    unit["kind"].as_str(),
+                    Some("content_delta" | "content_completed")
+                ) && unit_event(unit)
+                    .as_ref()
+                    .and_then(event_parent_call_id)
+                    .is_none()
+            })
         });
         if has_event_destination
             && !streamed_assistant_content
