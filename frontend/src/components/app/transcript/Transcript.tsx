@@ -28,8 +28,11 @@ type Entry = ConversationTimelineEntry
 type MessageEntry = Extract<Entry, { kind: 'message' }>
 type ToolCallEntry = Extract<Entry, { kind: 'tool_call' }>
 
-/** Shows a subagent as a full conversation, in place of the main one or beside it (`split`; omitted: as it is now); provided by SubagentThreads. */
-export const SubagentThreadsContext = createContext<{ open: (toolCallId: string, split?: boolean) => void } | null>(null)
+/**
+ * Shows a subagent as a full conversation, in place of the main one or beside it (`split`; omitted: as
+ * it is now), and names it apart from every other subagent of the thread; provided by SubagentThreads.
+ */
+export const SubagentThreadsContext = createContext<{ open: (toolCallId: string, split?: boolean) => void; name: (toolCallId: string) => string | undefined } | null>(null)
 
 export interface TranscriptExpansionState {
     expandedToolCalls: Record<string, boolean>
@@ -231,14 +234,6 @@ export function Transcript({
         )
     }
 
-    // Each subagent is named by its title and its place among the transcript's subagents, "Explore the
-    // code, subagent 2", so no two share a name, whatever their titles.
-    const subagentNames = new Map<string, string>()
-    for (const entry of entries) {
-        if (entry.kind !== 'tool_call' || entry.toolCall.kind !== 'subagent' || subagentNames.has(entry.toolCall.id)) continue
-        subagentNames.set(entry.toolCall.id, `${entry.toolCall.title}, subagent ${subagentNames.size + 1}`)
-    }
-
     /** A subagent as an anchor where it was delegated to; its own entries read in its thread. */
     const renderSubagent = (block: Extract<TranscriptBlock<Entry>, { kind: 'subagent' }>): ReactNode => {
         const entry = block.item
@@ -250,7 +245,7 @@ export function Transcript({
             <SubagentRow
                 key={entryKey(entry)}
                 entry={entry}
-                name={subagentNames.get(id)}
+                name={threads?.name(id)}
                 testIdPrefix={testIdPrefix}
                 toolCount={Math.max(block.children.filter((child) => child.kind === 'tool_call').length, block.toolCall.toolUses ?? 0)}
                 onOpen={threads ? () => threads.open(id) : undefined}
