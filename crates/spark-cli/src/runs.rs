@@ -1,4 +1,5 @@
-//! `run events` streaming, answering a run's only open question, and event text.
+//! `run events` streaming, answering a run's only open question, and event
+//! and result text.
 
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
@@ -247,5 +248,33 @@ fn run_event_text(envelope: &Value) -> String {
         write!(&mut text, ": {message}").expect("writing to String cannot fail");
     }
     text.push('\n');
+    text
+}
+
+/// A run's status line, any error, then its result body.
+pub(crate) fn run_result_text(result: &Value) -> String {
+    let field = |key: &str| {
+        result[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let mut text = format!(
+        "Run {}: {}",
+        field("run_id").unwrap_or("?"),
+        field("status").unwrap_or("unknown")
+    );
+    if let Some(state) = field("state") {
+        let _ = write!(text, " (result {state})");
+    }
+    text.push('\n');
+    for (key, label) in [("error", "error"), ("summary_error", "summary error")] {
+        if let Some(error) = field(key) {
+            let _ = writeln!(text, "[{label}: {error}]");
+        }
+    }
+    if let Some(body) = field("body_markdown") {
+        let _ = writeln!(text, "\n{body}");
+    }
     text
 }

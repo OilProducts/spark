@@ -26,7 +26,7 @@ pub use entry::{
     run_with_args_env_and_stdin,
 };
 pub use output::CommandOutput;
-pub use plan::{ApiRequestPlan, Hint, HttpMethod, View};
+pub use plan::{ApiRequestPlan, ConversationAction, Hint, HttpMethod, View};
 
 pub const EXIT_GENERAL_FAILURE: i32 = 1;
 pub const EXIT_USAGE_ERROR: i32 = 2;

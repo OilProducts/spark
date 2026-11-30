@@ -1,8 +1,339 @@
-//! Conversation list and transcript text.
+//! Conversation list and transcript text, starting conversations, and
+//! commands that act on a conversation by handle.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use serde_json::Value;
+use serde_json::{json, Value};
+
+use crate::client::{failure_output, request_json, submit_answer_once, Failure, Tokens};
+use crate::output::{failure, json_error, success_json, CommandOutput};
+use crate::plan::{encode, query};
+use crate::{ApiRequestPlan, ConversationAction, HttpMethod, EXIT_GENERAL_FAILURE};
+
+/// A new conversation's id, in the browser's `conversation-<project>-<hex>`
+/// form.
+pub(crate) fn new_conversation_id(project_path: Option<&str>) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let slug = project_path
+        .unwrap_or_default()
+        .to_lowercase()
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    // `RandomState` is seeded from the OS; the clock keeps two ids in one
+    // process apart.
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos(),
+    );
+    let slug = if slug.is_empty() { "project" } else { &slug };
+    format!("conversation-{slug}-{:08x}", hasher.finish() as u32)
+}
+
+/// Reads the conversation by handle at the plan's path for its id, project
+/// and latest turns, then sends the action there.
+pub(crate) fn conversation_action(
+    plan: &ApiRequestPlan,
+    action: &ConversationAction,
+    token: &Tokens,
+) -> CommandOutput {
+    let read = ApiRequestPlan {
+        method: HttpMethod::Get,
+        body: None,
+        ..plan.clone()
+    };
+    let page = match request_json(&read, token) {
+        Ok(page) => page,
+        Err(error) => return failure_output(&read, error, token),
+    };
+    let rows = page["rows"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let conversation = rows.iter().find(|row| row["kind"] == "conversation");
+    let resolved = conversation.and_then(|row| {
+        Some((
+            text_of(&row["id"])?,
+            text_of(&row["payload"]["project_path"])?,
+        ))
+    });
+    let (Some(conversation), Some((conversation_id, project_path))) = (conversation, resolved)
+    else {
+        return failure(
+            format!(
+                "The server answered with JSON this command cannot read: {}",
+                page.to_string().chars().take(200).collect::<String>()
+            ),
+            EXIT_GENERAL_FAILURE,
+            None,
+            Some((&plan.base_url, plan.target_source)),
+        );
+    };
+    let handle = text_of(&conversation["payload"]["handle"]).unwrap_or(conversation_id);
+    let base = format!("/workspace/api/conversations/{}", encode(conversation_id));
+    if matches!(action, ConversationAction::Settings) && plan.body.is_none() {
+        let payload = &conversation["payload"];
+        return success_json(&json!({
+            "conversation_id": conversation_id,
+            "handle": handle,
+            "project_path": project_path,
+            "chat_mode": payload["metadata"]["chat_mode"],
+            "settings": payload["settings"],
+            "effective": payload["effective"],
+        }));
+    }
+    let mut body = plan.body.clone().unwrap_or_else(|| json!({}));
+    body["project_path"] = json!(project_path);
+    let (path, body) = match action {
+        ConversationAction::Interrupt => (format!("{base}/interrupt"), Some(body)),
+        ConversationAction::Retry { turn_id } => {
+            let turn_id = match turn_id {
+                Some(turn_id) => turn_id.clone(),
+                None => {
+                    let rows = match read_back(&read, &page, token, |rows| {
+                        rows.iter().any(is_failed_turn)
+                    }) {
+                        Ok(rows) => rows,
+                        Err((plan, error)) => return failure_output(&plan, error, token),
+                    };
+                    // Older pages hold lower positions, so the newest is the max.
+                    let newest = rows
+                        .iter()
+                        .filter(|row| is_failed_turn(row))
+                        .max_by_key(|row| {
+                            row["position"]
+                                .as_str()
+                                .and_then(|position| position.parse::<i64>().ok())
+                        });
+                    match newest.and_then(|row| text_of(&row["id"])) {
+                        Some(turn_id) => turn_id.to_string(),
+                        None => {
+                            return json_error(
+                                format!("Conversation {handle} has no failed turn to retry."),
+                                EXIT_GENERAL_FAILURE,
+                            )
+                        }
+                    }
+                }
+            };
+            (
+                format!("{base}/turns/{}/retry", encode(&turn_id)),
+                Some(body),
+            )
+        }
+        ConversationAction::Delete => (
+            format!(
+                "{base}{}",
+                query(&[("project_path", Some(project_path.to_string()))])
+            ),
+            None,
+        ),
+        ConversationAction::Settings => {
+            // The revision just read, unless --json names one.
+            if body.get("expected_revision").is_none() {
+                body["expected_revision"] =
+                    conversation["payload"]["settings"]["models"]["revision"].clone();
+            }
+            (format!("{base}/settings"), Some(body))
+        }
+        ConversationAction::Answer { request_id, value } => {
+            // Pages are read back until the named request turns up, else
+            // until two pending ones do or history ends.
+            let rows = match read_back(&read, &page, token, |rows| {
+                let mut requests = user_input_requests(rows);
+                match request_id {
+                    Some(id) => requests.any(|request| request["request_id"] == id.as_str()),
+                    None => {
+                        requests
+                            .filter(|request| request["status"] == "pending")
+                            .count()
+                            > 1
+                    }
+                }
+            }) {
+                Ok(rows) => rows,
+                Err((plan, error)) => return failure_output(&plan, error, token),
+            };
+            let request = match user_input_request(&rows, request_id.as_deref(), handle) {
+                Ok(request) => request,
+                Err(output) => return output,
+            };
+            let request_id = request_id
+                .clone()
+                .or_else(|| text_of(&request["request_id"]).map(str::to_string))
+                .unwrap_or_default();
+            if let Some(value) = value {
+                let questions = request["questions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|question| text_of(&question["id"]))
+                    .collect::<Vec<_>>();
+                let &[question] = questions.as_slice() else {
+                    let every: serde_json::Map<String, Value> = questions
+                        .iter()
+                        .map(|id| (id.to_string(), json!("...")))
+                        .collect();
+                    return json_error(
+                        format!(
+                            "Request {request_id} asks {} questions ({}); answer every one with --answers '{}'.",
+                            questions.len(),
+                            questions.join(", "),
+                            Value::Object(every)
+                        ),
+                        EXIT_GENERAL_FAILURE,
+                    );
+                };
+                body["answers"] = json!({ question: value });
+            }
+            let send = ApiRequestPlan {
+                path: format!("{base}/request-user-input/{}/answer", encode(&request_id)),
+                body: Some(body),
+                ..plan.clone()
+            };
+            return submit_answer_once(
+                &send,
+                token,
+                &format!("spark conversation read {handle} --text"),
+            );
+        }
+    };
+    let send = ApiRequestPlan {
+        path,
+        body,
+        ..plan.clone()
+    };
+    match request_json(&send, token) {
+        Ok(payload) => success_json(&payload),
+        Err(error) => failure_output(&send, error, token),
+    }
+}
+
+fn is_failed_turn(row: &Value) -> bool {
+    row["kind"] == "turn"
+        && row["deleted"] != true
+        && row["payload"]["role"] == "assistant"
+        && row["payload"]["status"] == "failed"
+}
+
+/// The rows of `page` and of the older pages of `read` behind it, read until
+/// `settled` holds for the rows so far or history ends.
+fn read_back(
+    read: &ApiRequestPlan,
+    page: &Value,
+    token: &Tokens,
+    settled: impl Fn(&[Value]) -> bool,
+) -> Result<Vec<Value>, (ApiRequestPlan, Failure)> {
+    let mut rows = Vec::new();
+    let mut page = page.clone();
+    loop {
+        rows.extend(page["rows"].as_array().into_iter().flatten().cloned());
+        let Some(cursor) = text_of(&page["older_cursor"]).filter(|_| !settled(&rows)) else {
+            return Ok(rows);
+        };
+        let older = ApiRequestPlan {
+            path: format!(
+                "{}{}",
+                read.path,
+                query(&[("before", Some(cursor.to_string()))])
+            ),
+            ..read.clone()
+        };
+        page = request_json(&older, token).map_err(|error| (older, error))?;
+    }
+}
+
+fn user_input_requests(rows: &[Value]) -> impl Iterator<Item = &Value> {
+    rows.iter()
+        .filter(|row| row["kind"] == "segment" && row["deleted"] != true)
+        .map(|row| &row["payload"]["request_user_input"])
+        .filter(|request| request.is_object())
+}
+
+/// The named request for user input, else the only pending one.
+fn user_input_request(
+    rows: &[Value],
+    request_id: Option<&str>,
+    handle: &str,
+) -> Result<Value, CommandOutput> {
+    let mut requests = user_input_requests(rows);
+    if let Some(request_id) = request_id {
+        return requests
+            .find(|request| request["request_id"] == request_id)
+            .cloned()
+            .ok_or_else(|| {
+                json_error(
+                    format!("Conversation {handle} has no request {request_id}."),
+                    EXIT_GENERAL_FAILURE,
+                )
+            });
+    }
+    let pending = requests
+        .filter(|request| request["status"] == "pending")
+        .collect::<Vec<_>>();
+    match pending.as_slice() {
+        [only] => Ok((*only).clone()),
+        [] => Err(json_error(
+            format!("Conversation {handle} has no pending request for user input."),
+            EXIT_GENERAL_FAILURE,
+        )),
+        many => Err(json_error(
+            format!(
+                "Conversation {handle} has {} pending requests ({}); pass --request with one of them, from spark conversation read {handle} --text.",
+                many.len(),
+                many.iter()
+                    .filter_map(|request| text_of(&request["request_id"]))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            EXIT_GENERAL_FAILURE,
+        )),
+    }
+}
+
+/// A node execution's transcript: its turn and segment upserts, latest
+/// first-seen order kept, rendered as a conversation's turns.
+pub(crate) fn transcript_text(payload: &Value) -> String {
+    let mut rows: Vec<Value> = Vec::new();
+    let mut seen = HashMap::new();
+    for record in payload["records"].as_array().into_iter().flatten() {
+        let (kind, item) = match record["type"].as_str() {
+            Some("turn_upsert") => ("turn", &record["turn"]),
+            Some("segment_upsert") => ("segment", &record["segment"]),
+            _ => continue,
+        };
+        // The runtime records the prompt as a turn but not the response its
+        // segments belong to; that turn starts at its first segment.
+        if let Some(turn_id) = item["turn_id"].as_str().filter(|_| kind == "segment") {
+            seen.entry(("turn", json!(turn_id).to_string()))
+                .or_insert_with(|| {
+                    let role = item["role"].as_str().unwrap_or("assistant");
+                    rows.push(json!({"kind": "turn", "id": turn_id,
+                        "payload": {"id": turn_id, "role": role}}));
+                    rows.len() - 1
+                });
+        }
+        let row = json!({"kind": kind, "id": item["id"], "payload": item});
+        match seen.get(&(kind, item["id"].to_string())) {
+            Some(&index) => rows[index] = row,
+            None => {
+                seen.insert((kind, item["id"].to_string()), rows.len());
+                rows.push(row);
+            }
+        }
+    }
+    let mut text = format!(
+        "Run {} node {} (stage {}, attempt {})\n\n",
+        payload["run_id"].as_str().unwrap_or("?"),
+        payload["node_id"].as_str().unwrap_or("?"),
+        payload["stage_index"],
+        payload["attempt"]
+    );
+    text.push_str(&conversation_read_text(&json!({ "rows": rows })));
+    text
+}
 
 pub(crate) fn conversation_list_text(payload: &Value) -> String {
     let rows = payload["rows"].as_array().map(Vec::as_slice).unwrap_or(&[]);
@@ -189,17 +520,41 @@ pub(crate) fn conversation_read_text(payload: &Value) -> String {
 
         let mut printed_text = false;
         if let Some(segments) = segments_by_turn.get(turn_id) {
+            let subagents = segments
+                .iter()
+                .filter_map(|(_, _, segment)| {
+                    let call = &segment["tool_call"];
+                    if call["kind"] != "subagent" {
+                        return None;
+                    }
+                    let label = text_of(&call["title"]).or_else(|| text_of(&call["subagent_type"]));
+                    Some((text_of(&call["id"])?, label?))
+                })
+                .collect::<HashMap<_, _>>();
             for (_, _, segment) in segments {
-                let seg_kind = segment["kind"].as_str().unwrap_or("segment").trim();
-                let seg_content = segment["content"].as_str().unwrap_or_default().trim();
-                if seg_kind == "assistant_message" {
-                    if !seg_content.is_empty() {
+                // A subagent's own segments sit under the call that spawned it.
+                let parent = text_of(&segment["parent_call_id"])
+                    .or_else(|| text_of(&segment["tool_call"]["parent_call_id"]));
+                if segment["kind"] == "assistant_message" && parent.is_none() {
+                    if let Some(seg_content) = text_of(&segment["content"]) {
                         writeln!(&mut text, "{seg_content}")
                             .expect("writing to String cannot fail");
                         printed_text = true;
                     }
-                } else {
-                    writeln!(&mut text, "  {}", summarize_segment(segment))
+                    continue;
+                }
+                let mut lines = segment_lines(segment);
+                let indent = match parent {
+                    Some(parent) => {
+                        let label = subagents.get(parent).copied().unwrap_or(parent);
+                        lines[0] = format!("↳ {label}: {}", lines[0]);
+                        "    "
+                    }
+                    None => "  ",
+                };
+                for (index, line) in lines.iter().enumerate() {
+                    let nested = if index == 0 { "" } else { "  " };
+                    writeln!(&mut text, "{indent}{nested}{line}")
                         .expect("writing to String cannot fail");
                 }
             }
@@ -227,64 +582,247 @@ pub(crate) fn conversation_read_text(payload: &Value) -> String {
     text
 }
 
-fn summarize_segment(segment: &Value) -> String {
-    let kind = segment["kind"].as_str().unwrap_or("segment").trim();
-    let status = segment["status"].as_str().unwrap_or_default().trim();
-    let mut summary = match kind {
-        "tool_call" | "model_tool_call" => {
-            let tool = &segment["tool_call"];
-            let label = tool["title"]
-                .as_str()
-                .or_else(|| tool["name"].as_str())
-                .or_else(|| tool["kind"].as_str())
-                .map(str::trim)
-                .filter(|value| !value.is_empty());
-            let tool_status = tool["status"]
-                .as_str()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or(status);
-            match (label, tool_status.is_empty()) {
-                (Some(label), false) => format!("[{kind}: {label} ({tool_status})]"),
-                (Some(label), true) => format!("[{kind}: {label}]"),
-                (None, false) => format!("[{kind} ({tool_status})]"),
-                (None, true) => format!("[{kind}]"),
-            }
-        }
-        "plan" => {
-            let preview = segment["content"]
-                .as_str()
-                .and_then(|content| content.lines().find(|line| !line.trim().is_empty()))
-                .map(|line| {
-                    let trimmed = line.trim();
-                    let truncated: String = trimmed.chars().take(80).collect();
-                    if trimmed.chars().count() > 80 {
-                        format!("{truncated}...")
-                    } else {
-                        truncated
-                    }
-                });
-            match (preview, status.is_empty()) {
-                (Some(preview), false) => format!("[plan ({status}): {preview}]"),
-                (Some(preview), true) => format!("[plan: {preview}]"),
-                (None, false) => format!("[plan ({status})]"),
-                (None, true) => "[plan]".to_string(),
-            }
-        }
-        _ => {
-            if status.is_empty() || status == "complete" {
-                format!("[{kind}]")
-            } else {
-                format!("[{kind} ({status})]")
-            }
-        }
+/// A segment's summary line, then any detail lines.
+fn segment_lines(segment: &Value) -> Vec<String> {
+    let kind = text_of(&segment["kind"]).unwrap_or("segment");
+    let status = text_of(&segment["status"]).filter(|status| *status != "complete");
+    let mut lines = match kind {
+        "tool_call" | "model_tool_call" => tool_call_lines(kind, &segment["tool_call"], status),
+        "request_user_input" => request_user_input_lines(&segment["request_user_input"]),
+        _ => vec![bracket(
+            kind,
+            text_of(&segment["content"]).map(preview),
+            status,
+        )],
     };
-    if let Some(error) = segment["error"]
+    if let Some(error) = text_of(&segment["error"]) {
+        let _ = write!(lines[0], " — {error}");
+    }
+    lines
+}
+
+fn tool_call_lines(kind: &str, call: &Value, status: Option<&str>) -> Vec<String> {
+    let status = text_of(&call["status"]).or(status);
+    let title = text_of(&call["title"]).or_else(|| text_of(&call["name"]));
+    let call_kind = text_of(&call["kind"]);
+    let subagent = call_kind == Some("subagent");
+    let mut lines = vec![match call_kind {
+        Some("command_execution") => bracket(
+            "command",
+            text_of(&call["command"])
+                .map(|command| format!("$ {}", command_preview(command)))
+                .or(title.map(str::to_string)),
+            status,
+        ),
+        Some("file_change") => bracket(
+            "file_change",
+            file_summary(call).or(title.map(str::to_string)),
+            status,
+        ),
+        Some("subagent") => {
+            let head = match text_of(&call["subagent_type"]) {
+                Some(agent_type) => format!("sub-agent {agent_type}"),
+                None => "sub-agent".to_string(),
+            };
+            bracket(&head, title.map(str::to_string), status)
+        }
+        other => bracket(kind, title.or(other).map(str::to_string), status),
+    }];
+    if subagent {
+        if let Some(prompt) = text_of(&call["prompt"]) {
+            lines.push(format!("prompt: {}", preview(prompt)));
+        }
+        let mut stats = Vec::new();
+        if let Some(uses) = call["tool_uses"].as_u64() {
+            stats.push(format!("{uses} tool uses"));
+        }
+        if let Some(model) = text_of(&call["model"]) {
+            stats.push(format!("model {model}"));
+        }
+        if !stats.is_empty() {
+            lines.push(stats.join(", "));
+        }
+        if let Some(summary) = text_of(&call["summary"]) {
+            lines.push(format!("summary: {}", preview(summary)));
+        }
+    }
+    // Calls other than file_change, such as ACP tools, may report files too.
+    if call_kind != Some("file_change") {
+        if let Some(files) = file_summary(call) {
+            lines.push(format!("files: {files}"));
+        }
+    }
+    if let Some(output) = text_of(&call["output"]) {
+        let mut line = format!("output: {}", preview(output));
+        if call["output_truncated"] == true {
+            match text_of(&call["output_artifact"]) {
+                Some(artifact) => {
+                    let _ = write!(line, " (truncated; full output in {artifact})");
+                }
+                None => line.push_str(" (truncated)"),
+            }
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+/// `N files: path (kind, +added -removed), ...`: the call's changes, with
+/// line counts where a diff came, then its paths that have no change. A
+/// truncated diff's counts are left out.
+fn file_summary(call: &Value) -> Option<String> {
+    let mut files = Vec::new();
+    let mut changed = Vec::new();
+    for change in call["file_changes"].as_array().into_iter().flatten() {
+        let Some(path) = text_of(&change["path"]) else {
+            continue;
+        };
+        let mut detail: Vec<String> = text_of(&change["kind"])
+            .map(str::to_string)
+            .into_iter()
+            .collect();
+        if change["truncated"] == true {
+            detail.push("diff truncated".to_string());
+        } else if let Some(diff) = change["diff"].as_str() {
+            let (added, removed) = diff_counts(diff);
+            detail.push(format!("+{added} -{removed}"));
+        }
+        files.push(match detail.is_empty() {
+            true => path.to_string(),
+            false => format!("{path} ({})", detail.join(", ")),
+        });
+        changed.push(path);
+    }
+    for path in call["file_paths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(text_of)
+    {
+        if !changed.contains(&path) {
+            files.push(path.to_string());
+        }
+    }
+    const SHOWN: usize = 5;
+    let mut summary = match files.len() {
+        0 => return None,
+        1 => "1 file: ".to_string(),
+        count => format!("{count} files: "),
+    };
+    summary.push_str(&files[..files.len().min(SHOWN)].join(", "));
+    if files.len() > SHOWN {
+        let _ = write!(summary, ", +{} more", files.len() - SHOWN);
+    }
+    Some(summary)
+}
+
+/// Added and removed lines in a diff. As the browser shows diffs, lines
+/// before the first `@@` hunk are headers when there is one; otherwise every
+/// line is content, so `+++x` counts as an added `++x`.
+fn diff_counts(diff: &str) -> (usize, usize) {
+    let mut in_hunk = !diff.lines().any(|line| line.starts_with("@@"));
+    let (mut added, mut removed) = (0, 0);
+    for line in diff.lines() {
+        if line.starts_with("@@") {
+            in_hunk = true;
+        } else if in_hunk && line.starts_with('+') {
+            added += 1;
+        } else if in_hunk && line.starts_with('-') {
+            removed += 1;
+        }
+    }
+    (added, removed)
+}
+
+/// The request's status, then each question with its options and answer.
+fn request_user_input_lines(request: &Value) -> Vec<String> {
+    let mut lines = vec![bracket(
+        "request_user_input",
+        text_of(&request["request_id"]).map(str::to_string),
+        text_of(&request["status"]),
+    )];
+    for question in request["questions"].as_array().into_iter().flatten() {
+        let id = text_of(&question["id"]).unwrap_or("?");
+        let mut line = format!("{id}: ");
+        if let Some(header) = text_of(&question["header"]) {
+            let _ = write!(line, "{} — ", one_line(header));
+        }
+        line.push_str(&one_line(
+            text_of(&question["question"]).unwrap_or_default(),
+        ));
+        let mut options = question["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|option| text_of(&option["label"]))
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        if !options.is_empty() {
+            if question["allow_other"] == true {
+                options.push("other".to_string());
+            }
+            let _ = write!(line, " [options: {}]", options.join(", "));
+        }
+        lines.push(line);
+        if let Some(answer) = text_of(&request["answers"][id]) {
+            let answer = if question["is_secret"] == true {
+                "(secret)".to_string()
+            } else {
+                one_line(answer)
+            };
+            lines.push(format!("  answer: {answer}"));
+        }
+    }
+    if let Some(message) = text_of(&request["form"]["message"]) {
+        lines.push(format!("form: {}", one_line(message)));
+    }
+    if let Some(action) = text_of(&request["reply"]["action"]) {
+        lines.push(format!("reply: {action}"));
+    }
+    lines
+}
+
+/// `[head: detail (status)]`.
+fn bracket(head: &str, detail: Option<String>, status: Option<&str>) -> String {
+    let mut text = format!("[{head}");
+    if let Some(detail) = detail {
+        let _ = write!(text, ": {detail}");
+    }
+    if let Some(status) = status {
+        let _ = write!(text, " ({status})");
+    }
+    text.push(']');
+    text
+}
+
+fn text_of(value: &Value) -> Option<&str> {
+    value
         .as_str()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-    {
-        let _ = write!(summary, " — {error}");
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A command as given, its whitespace kept and line breaks shown as `\n`,
+/// cut to 120 characters.
+fn command_preview(command: &str) -> String {
+    cut(&command.replace("\r\n", "\\n").replace('\n', "\\n"))
+}
+
+/// The text on one line, cut to 120 characters.
+fn preview(text: &str) -> String {
+    cut(&one_line(text))
+}
+
+fn cut(line: &str) -> String {
+    const LIMIT: usize = 120;
+    if line.chars().count() <= LIMIT {
+        return line.to_string();
     }
-    summary
+    let mut cut = line.chars().take(LIMIT).collect::<String>();
+    cut.push('…');
+    cut
 }

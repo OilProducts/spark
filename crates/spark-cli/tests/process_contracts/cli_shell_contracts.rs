@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 use spark_cli::{
     request_plan_with_args_env_and_stdin, run_with_args_and_env, run_with_args_env_and_stdin,
-    HttpMethod,
+    ConversationAction, HttpMethod, View,
 };
 
 /// The one JSON object a failure writes to stderr.
@@ -396,7 +396,7 @@ fn flow_get_prints_the_files_response_and_text_prints_each_file_exactly() {
         "path": "/project/.spark/definitions/flows/software-development/implement-change-request",
         "files": [
             {"name": "flow.md", "content": "---\nid: implement_change_request\n---\nGoal.\n"},
-            {"name": "start.md", "content": "---\nkind: start\n---"},
+            {"name": "start.md", "content": "---\r\nkind: start\r\n---"},
         ],
     });
     let (text_base_url, text_requests) = serve_once(HttpResponse::json(200, files.to_string()));
@@ -420,7 +420,7 @@ fn flow_get_prints_the_files_response_and_text_prints_each_file_exactly() {
         "Layer: project\n\
 Path: /project/.spark/definitions/flows/software-development/implement-change-request\n\
 \n==> flow.md <==\n---\nid: implement_change_request\n---\nGoal.\n\
-\n==> start.md <==\n---\nkind: start\n---\n"
+\n==> start.md <==\n---\r\nkind: start\r\n---\n"
     );
     let request = text_requests
         .recv_timeout(Duration::from_secs(2))
@@ -2477,7 +2477,7 @@ fn conversation_list_and_read_routes_flags_and_text_rendering() {
                         "tool_call": {
                             "title": "Run tests",
                             "status": "completed",
-                            "output": "huge raw payload"
+                            "output": format!("first line\n{}tail-marker", "x".repeat(200))
                         }
                     }
                 },
@@ -2542,11 +2542,13 @@ fn conversation_list_and_read_routes_flags_and_text_rendering() {
         "{}",
         output.stdout
     );
+    // Tool output is a one-line preview, never the whole payload.
     assert!(
-        !output.stdout.contains("huge raw payload"),
+        output.stdout.contains("    output: first line xxx"),
         "{}",
         output.stdout
     );
+    assert!(!output.stdout.contains("tail-marker"), "{}", output.stdout);
     assert!(
         output.stdout.contains("Everything is green."),
         "{}",
@@ -3410,4 +3412,766 @@ fn run_start_and_delegation_start_input_parsing_merging_stdin_and_collisions() {
             "expected {expected_needle:?} in {message:?}"
         );
     }
+}
+
+#[test]
+fn run_steer_transcript_result_and_checkpoint_default_to_spark_run_id() {
+    let env = BTreeMap::from([
+        (
+            "SPARK_API_BASE_URL".to_string(),
+            "http://127.0.0.1:9".to_string(),
+        ),
+        (
+            spark_common::project::RUN_ID_ENV.to_string(),
+            "run-env".to_string(),
+        ),
+    ]);
+    let plan = |args: &[&str], env: &BTreeMap<String, String>| {
+        request_plan_with_args_env_and_stdin([&["spark", "run"], args].concat(), env, "")
+    };
+    let steer = plan(&["steer", "--message", "-stop now", "--node", "impl"], &env).unwrap();
+    assert_eq!(
+        (steer.method, steer.path.as_str()),
+        (HttpMethod::Post, "/attractor/pipelines/run-env/steer")
+    );
+    assert_eq!(
+        steer.body,
+        Some(serde_json::json!({"message": "-stop now", "target_node_id": "impl"}))
+    );
+    let transcript = plan(
+        &[
+            "transcript",
+            "run-1",
+            "--node",
+            "a/b",
+            "--stage",
+            "3",
+            "--attempt",
+            "2",
+            "--text",
+        ],
+        &env,
+    )
+    .unwrap();
+    assert_eq!(
+        (transcript.method, transcript.path.as_str()),
+        (
+            HttpMethod::Get,
+            "/attractor/pipelines/run-1/executions/a%2Fb/3-2/transcript"
+        )
+    );
+    assert_eq!(transcript.view, View::RunTranscriptText);
+    for (leaf, path) in [
+        ("result", "/attractor/pipelines/run-env/result"),
+        ("checkpoint", "/attractor/pipelines/run-env/checkpoint"),
+    ] {
+        let read = plan(&[leaf], &env).unwrap();
+        assert_eq!((read.method, read.path.as_str()), (HttpMethod::Get, path));
+    }
+
+    let no_run = BTreeMap::from([(
+        "SPARK_API_BASE_URL".to_string(),
+        "http://127.0.0.1:9".to_string(),
+    )]);
+    for leaf in ["steer", "transcript", "result", "checkpoint"] {
+        let args: &[&str] = match leaf {
+            "steer" => &["steer", "--message", "hi"],
+            "transcript" => &[
+                "transcript",
+                "--node",
+                "n",
+                "--stage",
+                "1",
+                "--attempt",
+                "1",
+            ],
+            _ => &[leaf],
+        };
+        let error = plan(args, &no_run).expect_err("needs a run id");
+        assert_eq!(error.exit_code, 2, "{leaf}");
+        assert!(
+            stderr_json(&error)["error"]
+                .as_str()
+                .unwrap()
+                .contains("SPARK_RUN_ID"),
+            "{leaf}: {}",
+            error.stderr
+        );
+    }
+    let error = plan(
+        &["transcript", "run-1", "--node", "n", "--stage", "1"],
+        &env,
+    )
+    .expect_err("needs an attempt");
+    assert_eq!(error.exit_code, 2);
+
+    // --text views
+    let (base, _) = serve_sequence(vec![
+        HttpResponse::json(
+            200,
+            serde_json::json!({
+                "run_id": "run-1", "node_id": "implement", "stage_index": 3, "attempt": 1,
+                "records": [
+                    // The records the runtime writes: the prompt as a turn,
+                    // the response only as segments of turn "response".
+                    {"type": "turn_upsert", "revision": 1, "committed_at": "t0", "source_event_sequence": 1,
+                        "turn": {"id": "prompt", "role": "user", "kind": "message", "content": "Run the tests.", "status": "complete"}},
+                    {"type": "segment_upsert", "revision": 2, "committed_at": "t1", "source_event_sequence": 2,
+                        "segment": {"id": "segment-tool-call-1", "turn_id": "response", "order": 0, "kind": "tool_call",
+                        "role": "assistant", "status": "running",
+                        "tool_call": {"id": "call-1", "kind": "command_execution", "status": "running", "command": "cargo test"}}},
+                    {"type": "segment_upsert", "revision": 3, "committed_at": "t2", "source_event_sequence": 3,
+                        "segment": {"id": "segment-tool-call-1", "turn_id": "response", "order": 0, "kind": "tool_call",
+                        "role": "assistant", "status": "complete",
+                        "tool_call": {"id": "call-1", "kind": "command_execution", "status": "completed", "command": "cargo test", "output": "ok"}}},
+                    {"type": "segment_upsert", "revision": 4, "committed_at": "t3", "source_event_sequence": 4,
+                        "segment": {"id": "final-response", "turn_id": "response", "order": 4, "kind": "assistant_message",
+                        "role": "assistant", "status": "complete", "content": "Tests pass."}}
+                ]
+            })
+            .to_string(),
+        ),
+        HttpResponse::json(
+            200,
+            r##"{"run_id":"run-1","status":"failed","state":"ready","error":"node failed","body_markdown":"# Summary\nIt broke."}"##,
+        ),
+    ]);
+    let output = run_with_args_and_env(
+        [
+            "spark",
+            "run",
+            "transcript",
+            "run-1",
+            "--node",
+            "implement",
+            "--stage",
+            "3",
+            "--attempt",
+            "1",
+            "--text",
+            "--base-url",
+            &base,
+        ],
+        &env,
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "Run run-1 node implement (stage 3, attempt 1)\n\n\
+         user (message):\nRun the tests.\n\n\
+         assistant (message):\n  [command: $ cargo test (completed)]\n    output: ok\nTests pass.\n"
+    );
+    let output = run_with_args_and_env(
+        [
+            "spark",
+            "run",
+            "result",
+            "run-1",
+            "--text",
+            "--base-url",
+            &base,
+        ],
+        &env,
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "Run run-1: failed (result ready)\n[error: node failed]\n\n# Summary\nIt broke.\n"
+    );
+}
+
+#[test]
+fn conversation_commands_plan_their_requests_and_defaults() {
+    let env = BTreeMap::from([
+        (
+            "SPARK_API_BASE_URL".to_string(),
+            "http://127.0.0.1:9".to_string(),
+        ),
+        (
+            spark_common::project::PROJECT_PATH_ENV.to_string(),
+            "/Repo/X".to_string(),
+        ),
+        (
+            spark_common::project::CONVERSATION_HANDLE_ENV.to_string(),
+            "amber-owl".to_string(),
+        ),
+    ]);
+    let plan = |args: &[&str], env: &BTreeMap<String, String>| {
+        request_plan_with_args_env_and_stdin([&["spark", "conversation"], args].concat(), env, "")
+    };
+
+    let create = plan(
+        &[
+            "create",
+            "--message",
+            "Hi",
+            "--provider",
+            "Codex",
+            "--model",
+            "m",
+            "--effort",
+            "high",
+            "--mode",
+            "plan",
+            "--llm-profile",
+            "fast",
+        ],
+        &env,
+    )
+    .unwrap();
+    assert_eq!(create.method, HttpMethod::Post);
+    let id = create
+        .path
+        .strip_prefix("/workspace/api/conversations/conversation-repo-x-")
+        .and_then(|rest| rest.strip_suffix("/turns"))
+        .unwrap_or_else(|| panic!("{}", create.path));
+    assert!(
+        id.len() == 8 && id.chars().all(|ch| ch.is_ascii_hexdigit()),
+        "{id}"
+    );
+    assert_eq!(
+        create.body,
+        Some(serde_json::json!({
+            "message": "Hi", "project_path": "/Repo/X", "provider": "codex", "model": "m",
+            "reasoning_effort": "high", "chat_mode": "plan", "llm_profile": "fast",
+        }))
+    );
+    let other = plan(&["create", "--message", "Hi"], &env).unwrap();
+    assert_ne!(
+        other.path, create.path,
+        "each create names a new conversation"
+    );
+
+    // settings reads by handle, defaulting to SPARK_CONVERSATION_HANDLE, and
+    // updates through the handle's conversation.
+    let shown = plan(&["settings"], &env).unwrap();
+    assert_eq!(
+        (shown.method, shown.path.as_str(), shown.body),
+        (
+            HttpMethod::Get,
+            "/workspace/api/conversations/by-handle/amber-owl",
+            None
+        )
+    );
+    assert_eq!(shown.view, View::Conversation(ConversationAction::Settings));
+    let update = plan(
+        &["settings", "calm-fox", "--model", "m2", "--mode", "chat"],
+        &env,
+    )
+    .unwrap();
+    assert_eq!(
+        (update.method, update.path.as_str()),
+        (
+            HttpMethod::Put,
+            "/workspace/api/conversations/by-handle/calm-fox"
+        )
+    );
+    assert_eq!(
+        update.view,
+        View::Conversation(ConversationAction::Settings)
+    );
+    assert_eq!(
+        update.body,
+        Some(serde_json::json!({"model": "m2", "chat_mode": "chat"}))
+    );
+
+    for (args, method, action) in [
+        (
+            &["interrupt", "h"][..],
+            HttpMethod::Post,
+            ConversationAction::Interrupt,
+        ),
+        (
+            &["retry", "h", "--turn", "t-9"],
+            HttpMethod::Post,
+            ConversationAction::Retry {
+                turn_id: Some("t-9".to_string()),
+            },
+        ),
+        (
+            &["delete", "h"],
+            HttpMethod::Delete,
+            ConversationAction::Delete,
+        ),
+        (
+            &["answer", "h", "--text", "-later"],
+            HttpMethod::Post,
+            ConversationAction::Answer {
+                request_id: None,
+                value: Some("-later".to_string()),
+            },
+        ),
+    ] {
+        let planned = plan(args, &env).unwrap();
+        assert_eq!(planned.method, method, "{args:?}");
+        assert_eq!(
+            planned.path, "/workspace/api/conversations/by-handle/h",
+            "{args:?}"
+        );
+        assert_eq!(planned.view, View::Conversation(action), "{args:?}");
+    }
+
+    let no_handle = BTreeMap::from([(
+        "SPARK_API_BASE_URL".to_string(),
+        "http://127.0.0.1:9".to_string(),
+    )]);
+    let error = plan(&["settings"], &no_handle).expect_err("needs a handle");
+    assert!(stderr_json(&error)["error"]
+        .as_str()
+        .unwrap()
+        .contains("SPARK_CONVERSATION_HANDLE"));
+    for args in [
+        &["interrupt"][..],
+        &["delete"],
+        &["create"],
+        &["answer", "h"],
+        &["answer", "h", "--option", "a", "--text", "b"],
+        &["settings", "h", "--json", "{}", "--model", "m"],
+        &["create", "--message", "Hi", "--mode", "loud"],
+    ] {
+        let error = plan(args, &env).expect_err("usage error");
+        assert_eq!(error.exit_code, 2, "{args:?}: {}", error.stderr);
+    }
+}
+
+/// A by-handle read page for conversation `c/1` in `/repo`.
+fn conversation_page(rows: Vec<Value>) -> HttpResponse {
+    let mut all = vec![serde_json::json!({
+        "kind": "conversation", "id": "c/1", "deleted": false,
+        "payload": {"handle": "amber-owl", "project_path": "/repo",
+            "settings": {"models": {"revision": "7"}}}
+    })];
+    all.extend(rows);
+    HttpResponse::json(200, serde_json::json!({ "rows": all }).to_string())
+}
+
+fn turn_row(id: &str, position: &str, status: &str) -> Value {
+    serde_json::json!({
+        "kind": "turn", "id": id, "position": position, "deleted": false,
+        "payload": {"id": id, "role": "assistant", "status": status}
+    })
+}
+
+fn request_row(request_id: &str, status: &str, questions: &[&str]) -> Value {
+    serde_json::json!({
+        "kind": "segment", "id": format!("seg-{request_id}"), "turn_id": "t-1", "deleted": false,
+        "payload": {"kind": "request_user_input", "request_user_input": {
+            "request_id": request_id, "status": status,
+            "questions": questions.iter().map(|id| serde_json::json!({"id": id})).collect::<Vec<_>>(),
+        }}
+    })
+}
+
+#[test]
+fn conversation_commands_resolve_the_handle_then_act_on_its_conversation() {
+    let env = BTreeMap::new();
+    let run = |args: &[&str], responses: Vec<HttpResponse>| {
+        let count = responses.len();
+        let (base, requests) = serve_sequence(responses);
+        let output = run_with_args_and_env(
+            [&["spark", "conversation"], args, &["--base-url", &base]].concat(),
+            &env,
+        );
+        let requests = (0..count)
+            .filter_map(|_| requests.recv_timeout(Duration::from_secs(2)).ok())
+            .map(|request| {
+                let body = serde_json::from_str::<Value>(&request.body).unwrap_or(Value::Null);
+                (request.method, request.path, body)
+            })
+            .collect::<Vec<_>>();
+        (output, requests)
+    };
+    let acked = || HttpResponse::json(200, r#"{"ok":true}"#);
+    let read = (
+        "GET".to_string(),
+        "/workspace/api/conversations/by-handle/amber-owl".to_string(),
+        Value::Null,
+    );
+
+    // retry defaults to the latest failed assistant turn.
+    let (output, requests) = run(
+        &["retry", "amber-owl"],
+        vec![
+            conversation_page(vec![
+                turn_row("t-1", "1", "failed"),
+                turn_row("t-3", "3", "failed"),
+                turn_row("t-4", "4", "complete"),
+            ]),
+            acked(),
+        ],
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    assert_eq!(
+        requests,
+        [
+            read.clone(),
+            (
+                "POST".to_string(),
+                "/workspace/api/conversations/c%2F1/turns/t-3/retry".to_string(),
+                serde_json::json!({"project_path": "/repo"}),
+            )
+        ]
+    );
+
+    // retry reads older pages until one has a failed turn; --turn reads one.
+    let (output, requests) = run(
+        &["retry", "amber-owl"],
+        vec![
+            HttpResponse::json(
+                200,
+                serde_json::json!({"rows": [
+                    {"kind": "conversation", "id": "c/1", "deleted": false,
+                        "payload": {"handle": "amber-owl", "project_path": "/repo"}},
+                    turn_row("t-9", "9", "complete")
+                ], "older_cursor": "cur/1"})
+                .to_string(),
+            ),
+            conversation_page(vec![
+                turn_row("t-2", "2", "failed"),
+                turn_row("t-5", "5", "failed"),
+            ]),
+            acked(),
+        ],
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    assert_eq!(
+        requests,
+        [
+            read.clone(),
+            (
+                "GET".to_string(),
+                "/workspace/api/conversations/by-handle/amber-owl?before=cur%2F1".to_string(),
+                Value::Null,
+            ),
+            (
+                "POST".to_string(),
+                "/workspace/api/conversations/c%2F1/turns/t-5/retry".to_string(),
+                serde_json::json!({"project_path": "/repo"}),
+            )
+        ]
+    );
+    let (output, requests) = run(
+        &["retry", "amber-owl", "--turn", "t-1"],
+        vec![conversation_page(vec![]), acked()],
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    assert_eq!(
+        requests[1].1,
+        "/workspace/api/conversations/c%2F1/turns/t-1/retry"
+    );
+
+    // settings without changes prints them with the chat mode, from one read.
+    let (output, requests) = run(
+        &["settings", "amber-owl"],
+        vec![HttpResponse::json(
+            200,
+            serde_json::json!({"rows": [{"kind": "conversation", "id": "c/1", "deleted": false,
+                "payload": {"handle": "amber-owl", "project_path": "/repo",
+                    "metadata": {"chat_mode": "plan"},
+                    "settings": {"models": {"revision": "7"}},
+                    "effective": {"model": "m"}}}]})
+            .to_string(),
+        )],
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    assert_eq!(requests, [read.clone()]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&output.stdout).unwrap(),
+        serde_json::json!({
+            "conversation_id": "c/1", "handle": "amber-owl", "project_path": "/repo",
+            "chat_mode": "plan", "settings": {"models": {"revision": "7"}},
+            "effective": {"model": "m"},
+        })
+    );
+
+    // interrupt, delete and settings send the conversation's id and project.
+    for (args, method, path, body) in [
+        (
+            &["interrupt", "amber-owl"][..],
+            "POST",
+            "/workspace/api/conversations/c%2F1/interrupt",
+            serde_json::json!({"project_path": "/repo"}),
+        ),
+        (
+            &["delete", "amber-owl"],
+            "DELETE",
+            "/workspace/api/conversations/c%2F1?project_path=%2Frepo",
+            Value::Null,
+        ),
+        (
+            &["settings", "amber-owl", "--effort", "low"],
+            "PUT",
+            "/workspace/api/conversations/c%2F1/settings",
+            serde_json::json!({"project_path": "/repo", "reasoning_effort": "low", "expected_revision": "7"}),
+        ),
+        (
+            &[
+                "settings",
+                "amber-owl",
+                "--json",
+                r#"{"expected_revision":"6","model":"m"}"#,
+            ],
+            "PUT",
+            "/workspace/api/conversations/c%2F1/settings",
+            serde_json::json!({"project_path": "/repo", "model": "m", "expected_revision": "6"}),
+        ),
+    ] {
+        let (output, requests) = run(args, vec![conversation_page(vec![]), acked()]);
+        assert_eq!(output.exit_code, 0, "{args:?}: {}", output.stderr);
+        assert_eq!(output.stdout, "{\n  \"ok\": true\n}\n", "{args:?}");
+        assert_eq!(
+            requests,
+            [read.clone(), (method.to_string(), path.to_string(), body)],
+            "{args:?}"
+        );
+    }
+
+    // answer picks the only pending request and its only question.
+    let (output, requests) = run(
+        &["answer", "amber-owl", "--option", "Approve"],
+        vec![
+            conversation_page(vec![
+                request_row("r-0", "answered", &["q0"]),
+                request_row("r-1", "pending", &["q1"]),
+            ]),
+            acked(),
+        ],
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    assert_eq!(
+        requests[1],
+        (
+            "POST".to_string(),
+            "/workspace/api/conversations/c%2F1/request-user-input/r-1/answer".to_string(),
+            serde_json::json!({"project_path": "/repo", "answers": {"q1": "Approve"}}),
+        )
+    );
+    // Answers look back through older pages: --request until it is found,
+    // else until the only pending request is established.
+    let paged = |rows: Vec<Value>| {
+        let mut all = vec![
+            serde_json::json!({"kind": "conversation", "id": "c/1", "deleted": false,
+            "payload": {"handle": "amber-owl", "project_path": "/repo"}}),
+        ];
+        all.extend(rows);
+        HttpResponse::json(
+            200,
+            serde_json::json!({"rows": all, "older_cursor": "cur-1"}).to_string(),
+        )
+    };
+    let older = (
+        "GET".to_string(),
+        "/workspace/api/conversations/by-handle/amber-owl?before=cur-1".to_string(),
+        Value::Null,
+    );
+    let (output, requests) = run(
+        &["answer", "amber-owl", "--request", "r-old", "--text", "yes"],
+        vec![
+            paged(vec![request_row("r-new", "pending", &["q9"])]),
+            conversation_page(vec![request_row("r-old", "pending", &["q1"])]),
+            acked(),
+        ],
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    assert_eq!(
+        requests,
+        [
+            read.clone(),
+            older.clone(),
+            (
+                "POST".to_string(),
+                "/workspace/api/conversations/c%2F1/request-user-input/r-old/answer".to_string(),
+                serde_json::json!({"project_path": "/repo", "answers": {"q1": "yes"}}),
+            )
+        ]
+    );
+    let (output, requests) = run(
+        &["answer", "amber-owl", "--option", "Approve"],
+        vec![
+            paged(vec![request_row("r-1", "pending", &["q1"])]),
+            conversation_page(vec![request_row("r-0", "answered", &["q0"])]),
+            acked(),
+        ],
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    assert_eq!(requests.len(), 3, "{requests:?}");
+    assert_eq!(
+        (&requests[1], &requests[2].1),
+        (
+            &older,
+            &"/workspace/api/conversations/c%2F1/request-user-input/r-1/answer".to_string()
+        )
+    );
+    let (output, requests) = run(
+        &["answer", "amber-owl", "--option", "Approve"],
+        vec![
+            paged(vec![request_row("r-1", "pending", &["q1"])]),
+            conversation_page(vec![request_row("r-0", "pending", &["q0"])]),
+        ],
+    );
+    assert_eq!(output.exit_code, 1, "{}", output.stdout);
+    assert_eq!(requests, [read.clone(), older.clone()]);
+    assert!(
+        output.stderr.contains("2 pending requests (r-1, r-0)"),
+        "{}",
+        output.stderr
+    );
+
+    // Ambiguity and absence fail after the read, sending nothing more.
+    for (args, rows, expected) in [
+        (
+            &["retry", "amber-owl"][..],
+            vec![turn_row("t-1", "1", "complete")],
+            "has no failed turn to retry",
+        ),
+        (
+            &["answer", "amber-owl", "--text", "x"],
+            vec![request_row("r-0", "answered", &["q0"])],
+            "has no pending request",
+        ),
+        (
+            &["answer", "amber-owl", "--request", "r-9", "--text", "x"],
+            vec![request_row("r-1", "pending", &["q1"])],
+            "has no request r-9",
+        ),
+        (
+            &["answer", "amber-owl", "--text", "x"],
+            vec![
+                request_row("r-1", "pending", &["q1"]),
+                request_row("r-2", "pending", &["q2"]),
+            ],
+            "2 pending requests (r-1, r-2); pass --request",
+        ),
+        (
+            &["answer", "amber-owl", "--text", "x"],
+            vec![request_row("r-1", "pending", &["q1", "q2"])],
+            r#"asks 2 questions (q1, q2); answer every one with --answers '{"q1":"...","q2":"..."}'."#,
+        ),
+    ] {
+        let (output, requests) = run(args, vec![conversation_page(rows)]);
+        assert_eq!(output.exit_code, 1, "{args:?}");
+        assert!(
+            stderr_json(&output)["error"]
+                .as_str()
+                .unwrap()
+                .contains(expected),
+            "{args:?}: {}",
+            output.stderr
+        );
+        assert_eq!(requests, [read.clone()], "{args:?}");
+    }
+
+    // An unknown handle is the read's 404.
+    let (output, requests) = run(
+        &["interrupt", "amber-owl"],
+        vec![HttpResponse::json(
+            404,
+            r#"{"detail":"Unknown conversation handle: amber-owl"}"#,
+        )],
+    );
+    assert_eq!(output.exit_code, 3, "{}", output.stderr);
+    assert_eq!(requests.len(), 1);
+}
+
+#[test]
+fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
+    let segment = |id: &str, order: &str, payload: Value| serde_json::json!({"kind": "segment", "id": id, "turn_id": "t-1", "order": order, "deleted": false, "payload": payload});
+    let diff = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1,2 @@\n+one\n+two\n-three\n";
+    let (base, _) = serve_once(HttpResponse::json(
+        200,
+        serde_json::json!({"rows": [
+            {"kind": "conversation", "id": "c-1", "deleted": false, "payload": {"handle": "amber-owl"}},
+            {"kind": "turn", "id": "t-1", "position": "1", "deleted": false,
+                "payload": {"id": "t-1", "role": "assistant", "status": "complete"}},
+            segment("s-1", "1", serde_json::json!({"kind": "reasoning", "status": "complete",
+                "content": "Thinking about\n\nthe plan"})),
+            segment("s-2", "2", serde_json::json!({"kind": "tool_call", "status": "complete", "tool_call": {
+                "id": "call-cmd", "kind": "command_execution", "status": "failed", "title": "Run",
+                "command": "cargo test -p x", "output": "error: \u{1b}[31mboom\u{1b}]0;pwned\u{7}", "output_truncated": true,
+                "output_artifact": "tool-output/call-cmd.txt"}})),
+            segment("s-3", "3", serde_json::json!({"kind": "tool_call", "tool_call": {
+                "id": "call-edit", "kind": "file_change", "status": "completed",
+                "file_paths": ["src/a.rs", "src/b.rs"],
+                "file_changes": [
+                    {"path": "src/a.rs", "kind": "update", "diff": diff},
+                    {"path": "src/b.rs", "kind": "add", "diff": "+x\n"}
+                ]}})),
+            segment("s-4", "4", serde_json::json!({"kind": "tool_call", "tool_call": {
+                "id": "call-agent", "kind": "subagent", "status": "running", "title": "Find callers",
+                "subagent_type": "Explore", "prompt": "Look for callers\nof foo", "tool_uses": 4,
+                "model": "small", "summary": "Found 3 callers", "output": "foo is called from a.rs, b.rs and c.rs",
+                "file_paths": []}})),
+            segment("s-5", "5", serde_json::json!({"kind": "tool_call", "parent_call_id": "call-agent",
+                "tool_call": {"id": "call-rg", "kind": "command_execution", "status": "completed",
+                "command": "rg foo", "file_paths": [], "parent_call_id": "call-agent"}})),
+            segment("s-6", "6", serde_json::json!({"kind": "assistant_message", "parent_call_id": "call-agent",
+                "content": "Sub-agent says hi"})),
+            segment("s-7", "7", serde_json::json!({"kind": "request_user_input", "status": "complete",
+                "request_user_input": {"request_id": "r-1", "status": "answered",
+                    "questions": [
+                        {"id": "q1", "header": "Branch", "question": "Which branch?",
+                            "options": [{"label": "main"}, {"label": "dev"}], "allow_other": true},
+                        {"id": "q2", "header": "Token", "question": "Token?", "options": [], "is_secret": true}
+                    ],
+                    "answers": {"q1": "dev", "q2": "s3cret"}}})),
+            segment("s-8", "8", serde_json::json!({"kind": "tool_call", "tool_call": {
+                "id": "call-acp", "kind": "dynamic_tool", "status": "completed", "title": "Edit config",
+                "file_paths": ["cfg.toml", "notes.md"],
+                "file_changes": [
+                    {"path": "cfg.toml", "diff": "@@ -1 +1 @@\n-a = 1\n+a = 2\n"},
+                    {"path": "notes.md", "kind": "update", "diff": "+x\n", "truncated": true}
+                ]}})),
+            segment("s-9", "9", serde_json::json!({"kind": "tool_call", "tool_call": {
+                "id": "call-quoted", "kind": "command_execution", "status": "completed",
+                "command": "printf '%s\n' 'a  b'\necho done", "file_paths": []}})),
+            segment("s-10", "10", serde_json::json!({"kind": "tool_call", "tool_call": {
+                "id": "call-signs", "kind": "file_change", "status": "completed",
+                "file_paths": ["md.md", "img.png"],
+                "file_changes": [{"path": "md.md", "diff": "+++ heading\n--- rule\n-old\n"}]}})),
+            segment("s-11", "11", serde_json::json!({"kind": "assistant_message", "content": "All done."}))
+        ]})
+        .to_string(),
+    ));
+    let output = run_with_args_and_env(
+        [
+            "spark",
+            "conversation",
+            "read",
+            "amber-owl",
+            "--text",
+            "--base-url",
+            &base,
+        ],
+        &BTreeMap::new(),
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    // Terminal escapes in provider output print as inert text.
+    assert!(!output.stdout.contains(['\u{1b}', '\u{7}']));
+    assert_eq!(
+        output.stdout,
+        "Conversation: amber-owl\n\
+         \n\
+         [#1] assistant (message):\n\
+         \x20 [reasoning: Thinking about the plan]\n\
+         \x20 [command: $ cargo test -p x (failed)]\n\
+         \x20   output: error: \\u{1b}[31mboom\\u{1b}]0;pwned\\u{7} (truncated; full output in tool-output/call-cmd.txt)\n\
+         \x20 [file_change: 2 files: src/a.rs (update, +2 -1), src/b.rs (add, +1 -0) (completed)]\n\
+         \x20 [sub-agent Explore: Find callers (running)]\n\
+         \x20   prompt: Look for callers of foo\n\
+         \x20   4 tool uses, model small\n\
+         \x20   summary: Found 3 callers\n\
+         \x20   output: foo is called from a.rs, b.rs and c.rs\n\
+         \x20   ↳ Find callers: [command: $ rg foo (completed)]\n\
+         \x20   ↳ Find callers: [assistant_message: Sub-agent says hi]\n\
+         \x20 [request_user_input: r-1 (answered)]\n\
+         \x20   q1: Branch — Which branch? [options: main, dev, other]\n\
+         \x20     answer: dev\n\
+         \x20   q2: Token — Token?\n\
+         \x20     answer: (secret)\n\
+         \x20 [tool_call: Edit config (completed)]\n\
+         \x20   files: 2 files: cfg.toml (+1 -1), notes.md (update, diff truncated)\n\
+         \x20 [command: $ printf '%s\\n' 'a  b'\\necho done (completed)]\n\
+         \x20 [file_change: 2 files: md.md (+1 -2), img.png (completed)]\n\
+         All done.\n"
+    );
 }

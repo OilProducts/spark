@@ -155,6 +155,10 @@ spark run journal <run_id> --limit 50 --before 1200
 spark run context <run_id>
 spark run artifacts <run_id>
 spark run artifacts <run_id> path/to/file.txt
+spark run result <run_id> --text
+spark run checkpoint <run_id>
+spark run transcript <run_id> --node implement --stage 3 --attempt 1 --text
+spark run steer <run_id> --message "Stop refactoring; fix only the failing test."
 spark run cancel <run_id>
 ```
 
@@ -164,8 +168,12 @@ spark run cancel <run_id>
 - `spark run journal` reads durable journal entries newest first; `--limit` caps the count and `--before <seq>` loads older history.
 - `spark run context` prints the run's current context.
 - `spark run artifacts` lists a run's artifacts; pass an artifact `<path>` to read that file's contents.
+- `spark run result` prints the run's result: `pending` while it runs, then its status, error and result body (`--text` prints them readably). `spark run checkpoint` prints the run's checkpoint.
+- `spark run transcript` reads one node execution's agent transcript; take `node_id`, `stage_index` and `attempt` from an entry of the `executions` array in `spark run get <run_id>`. `--text` prints the prompt, then the response's tool calls and messages, like `spark conversation read <handle> --text`.
+- `spark run steer` delivers a message to the run's live agent session, or its descendants'; pass `--node <node>` when several agents are live.
+- `spark run result`, `checkpoint`, `transcript` and `steer` default `<run_id>` to `SPARK_RUN_ID`.
 - `GET /workspace/api/live/events` is the browser/operator live delivery stream. It multiplexes observed resources: conversations use `conversation_id` with required `conversation_project_path`, runs overview uses optional active-project `runs_project_path` and omits it for all-project runs, triggers use `triggers_project_path`, and selected-run tailing uses `run_id` only after selected-run detail plus durable journal hydration establish a cursor. `run_sequence` and `conversation_revision` are reconnect/catch-up cursors, not steady-state stream identity.
-- For operator-only checkpoint or graph-preview snapshots, query `GET /attractor/pipelines/<pipeline_id>/checkpoint` or `GET /attractor/pipelines/<pipeline_id>/graph-preview`.
+- For operator-only graph-preview snapshots, query `GET /attractor/pipelines/<pipeline_id>/graph-preview`.
 
 ## Answer Pending Human Gates
 
@@ -208,8 +216,25 @@ spark settings get --workspace
 spark settings get --conversation <handle>
 ```
 
+Start and control conversations:
+
+```bash
+spark conversation create --message "Summarize the open issues." --provider codex --model gpt-5.4 --effort high --mode plan
+spark conversation interrupt <handle>
+spark conversation retry <handle>
+spark conversation retry <handle> --turn <turn_id>
+spark conversation delete <handle>
+spark conversation settings <handle>
+spark conversation settings <handle> --model gpt-5.4 --effort high
+spark conversation answer <handle> --option Approve
+spark conversation answer <handle> --request <request_id> --answers '{"q1":"Approve","q2":"Use default"}'
+```
+
 - `spark conversation list` defaults to `SPARK_PROJECT_PATH`; pass `--project <path>` for another project or `--all-projects` to list conversations across all registered projects.
-- `spark conversation read <handle>` reads a conversation's turns by handle (`--last <n>` for the most recent `1..=100` turns, `--before <cursor>` with an earlier response's `older_cursor`, `--text` for a readable transcript).
+- `spark conversation read <handle>` reads a conversation's turns by handle (`--last <n>` for the most recent `1..=100` turns, `--before <cursor>` with an earlier response's `older_cursor`, `--text` for a readable transcript, with terminal control characters escaped). The transcript shows each tool call's command, changed files with line counts (or `diff truncated`), and an output preview; each sub-agent's type, title, status, prompt, summary and output, with its own calls marked `↳ <sub-agent>` under it; reasoning previews; and each request for user input with its questions, options and answers.
+- `spark conversation create` starts a new conversation in `--project` (default `SPARK_PROJECT_PATH`, else Home) and sends its first message; `--provider`, `--model`, `--effort`, `--mode chat|plan` and `--llm-profile` set its model and mode. It prints the send's acceptance, whose changed conversation row holds the new handle.
+- `spark conversation interrupt`, `retry`, `delete` and `answer` take the conversation's handle and look up its id and project. `retry` retries `--turn <turn_id>`, else the newest failed turn, reading older pages until it finds one. `answer` answers `--request <request_id>`, else the only pending request, reading older pages as needed: `--option` or `--text` answers a request that asks one question; for several, `--answers` takes an answer for every question, keyed by question id; `--form` takes a form question's reply. An answer is sent once; if its outcome is lost, check with `spark conversation read <handle> --text`.
+- `spark conversation settings` prints a conversation's settings and chat mode, defaulting `<handle>` to `SPARK_CONVERSATION_HANDLE`; with `--provider`, `--model`, `--effort`, `--mode`, `--llm-profile` or `--json` it changes them.
 - `spark models` lists available chat models, providers, and profiles (`--project` defaults to `SPARK_PROJECT_PATH`; `--refresh` re-probes harnesses instead of reusing cached results).
 - `spark project list` lists registered projects.
 - `spark settings get` prints a project's effective settings when `--project` or `SPARK_PROJECT_PATH` names one, and otherwise the workspace settings (runtime, providers, agents, `llm_profiles`). Pass `--workspace` to read workspace settings even when `SPARK_PROJECT_PATH` is set. `--conversation <handle>` or `--client <id>` reads that conversation's or client's settings and ignores `SPARK_PROJECT_PATH`; `--conversation-id <id>` takes the conversation's project from `--project` or `SPARK_PROJECT_PATH`, which the server requires. `settings get` never reads `SPARK_CONVERSATION_HANDLE`. To update a setting, pass as `expected_revision` the `revision` of its section read at the same scope: `runtime.revision` from `--workspace` for `runtime`, or `models.revision` from `--project` for `project_models`. Run `spark settings validate --help` and `spark settings set --help` for JSON payload examples.
