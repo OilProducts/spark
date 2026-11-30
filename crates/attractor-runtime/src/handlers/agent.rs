@@ -135,6 +135,9 @@ impl Projection {
                 if segment.parent_call_id.is_none() {
                     segment.parent_call_id = parent_call_id;
                 }
+                if let Some(parent_call_id) = &segment.parent_call_id {
+                    tool_call["parent_call_id"] = json!(parent_call_id);
+                }
                 segment
             }
             // A subagent's text, kept even if it never completes.

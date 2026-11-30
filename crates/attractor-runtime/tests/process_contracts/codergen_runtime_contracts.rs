@@ -1404,14 +1404,20 @@ fn node_transcripts_keep_streamed_subagent_text_and_tool_output() {
             bash.as_ref().map(|bash| bash.status.clone()),
             bash.as_ref()
                 .map(|bash| bash.tool_call.as_ref().unwrap()["output"].clone()),
-            bash.and_then(|bash| bash.parent_call_id),
+            // The segment and the call it shows both name the subagent.
+            bash.map(|bash| {
+                (
+                    bash.parent_call_id,
+                    bash.tool_call.unwrap()["parent_call_id"].clone(),
+                )
+            }),
             subagent_texts(activity),
         )
     };
     let expected_live = (
         Some("running".to_string()),
         Some(json!("line 1\n")),
-        Some("toolu_agent".to_string()),
+        Some((Some("toolu_agent".to_string()), json!("toolu_agent"))),
         vec![
             pair("reasoning", "Thinking"),
             pair("assistant_message", "Checking "),
@@ -1478,7 +1484,7 @@ fn node_transcripts_keep_streamed_subagent_text_and_tool_output() {
         (
             Some("running".to_string()),
             Some(json!("line 1\nline 2\n")),
-            Some("toolu_agent".to_string()),
+            Some((Some("toolu_agent".to_string()), json!("toolu_agent"))),
             vec![
                 pair("reasoning", "Thinking"),
                 pair("assistant_message", "Checking the config.")

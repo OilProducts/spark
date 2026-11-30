@@ -853,7 +853,9 @@ impl Worker {
         }
         // A subagent's own thread runs its own turns, shown under its call
         // as the turn's; its turn's end never ends this one.
-        if let Some(events) = process_subagent_thread_message(&message, &mut turn.state) {
+        if let Some(events) =
+            process_subagent_thread_message(&message, &turn.thread_id, &mut turn.state)
+        {
             for mut event in events {
                 event.source.app_thread_id = Some(turn.thread_id.clone());
                 event.source.app_turn_id = Some(expected_turn_id.clone());

@@ -1089,6 +1089,10 @@ impl Op<'_> {
                 }
                 self.materialize(turn_id, &event, None)?;
             }
+            // A subagent's error is its own; the turn goes on.
+            TurnStreamEventKind::Error if event_parent_call_id(event).is_some() => {
+                self.materialize(turn_id, event, None)?;
+            }
             TurnStreamEventKind::Error => {
                 // The error ends the turn's open output, which may name no
                 // item: each open segment fails with the text held for it.
