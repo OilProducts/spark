@@ -3836,6 +3836,8 @@ struct Translate {
     /// The call that spawned each subagent conversation an agent such as
     /// Antigravity reports; that subagent's calls are `<conversation>:<call>`.
     subagent_conversations: BTreeMap<String, String>,
+    /// Calls once recognized as subagents, whatever a later title says.
+    subagent_calls: HashSet<String>,
     items: u64,
     logs: Vec<AgentRawLogLine>,
 }
@@ -3856,6 +3858,7 @@ impl Translate {
             last_assistant: None,
             tool_calls: BTreeMap::new(),
             subagent_conversations: BTreeMap::new(),
+            subagent_calls: HashSet::new(),
             items: 0,
             logs: Vec::new(),
         }
@@ -3884,12 +3887,37 @@ impl Translate {
             .as_ref()
             .is_some_and(|call| call["kind"] == "subagent");
         if is_subagent {
+            self.subagent_calls.insert(id.to_string());
             if let Some(conversation) = reported_conversation_id(&self.tool_calls[id]) {
                 self.subagent_conversations
                     .insert(conversation, id.to_string());
             }
         }
         event
+    }
+
+    /// A `<uuid>:<call>` call whose conversation nothing names yet belongs
+    /// to the turn's one subagent call no conversation names, if there is
+    /// exactly one; with several it stays unparented rather than guessed.
+    fn bind_conversation(&mut self, id: &str) {
+        let (Some((conversation, _)), Some(raw)) = (id.split_once(':'), self.tool_calls.get(id))
+        else {
+            return;
+        };
+        if uuid::Uuid::try_parse(conversation).is_err() || self.parent_call_id(id, raw).is_some() {
+            return;
+        }
+        let mut unmapped = self.subagent_calls.iter().filter(|call| {
+            self.tool_calls.contains_key(*call)
+                && !self
+                    .subagent_conversations
+                    .values()
+                    .any(|bound| bound == *call)
+        });
+        if let (Some(call), None) = (unmapped.next(), unmapped.next()) {
+            self.subagent_conversations
+                .insert(conversation.to_string(), call.clone());
+        }
     }
 
     /// Resets per-turn state before another prompt on the same live session,
@@ -3899,6 +3927,8 @@ impl Translate {
         self.last_assistant = None;
         self.logs.clear();
         self.tool_calls.retain(|_, raw| is_in_progress_tool(raw));
+        let tool_calls = &self.tool_calls;
+        self.subagent_calls.retain(|id| tool_calls.contains_key(id));
     }
 
     /// Whether any non-daemon, non-denied tool call is still `in_progress`.
@@ -3976,8 +4006,10 @@ impl Translate {
             SessionUpdate::ToolCall(call) => {
                 let id = call.tool_call_id.0.to_string();
                 let raw = serde_json::to_value(&call).unwrap_or_default();
-                let mut events = self.interrupt(&self.parent_call_id(&id, &raw));
                 self.tool_calls.insert(id.clone(), raw);
+                self.bind_conversation(&id);
+                let parent = self.parent_call_id(&id, &self.tool_calls[&id]);
+                let mut events = self.interrupt(&parent);
                 events.push(self.tool_call_event(&id, true));
                 events
             }
@@ -4000,6 +4032,11 @@ impl Translate {
                             Some(known) if key == "_meta" || key == "rawInput" => {
                                 merge_json(known, value)
                             }
+                            // An empty result never hides one already reported.
+                            Some(known)
+                                if (key == "rawOutput" || key == "content")
+                                    && is_empty_output(value)
+                                    && !is_empty_output(known) => {}
                             _ => {
                                 raw.insert(key.clone(), value.clone());
                             }
@@ -4007,6 +4044,7 @@ impl Translate {
                     }
                 }
                 let ended = matches!(raw["status"].as_str(), Some("completed" | "failed"));
+                self.bind_conversation(&id);
                 let parent = self.parent_call_id(&id, &self.tool_calls[&id]);
                 let mut events = self.interrupt(&parent);
                 // A finished subagent call ends its agent's message.
@@ -4178,7 +4216,8 @@ impl Translate {
         .find_map(Value::as_str)
         .unwrap_or(&title)
         .to_string();
-        let is_subagent = matches!(name.as_str(), "Agent" | "Task" | "invoke_subagent");
+        let is_subagent = matches!(name.as_str(), "Agent" | "Task" | "invoke_subagent")
+            || self.subagent_calls.contains(id);
         let input_text = |key: &str| {
             raw["rawInput"][key]
                 .as_str()
@@ -4241,7 +4280,7 @@ impl Translate {
             .filter_map(|item| item["content"]["text"].as_str())
             .collect::<Vec<_>>();
         let raw_output = &raw["rawOutput"];
-        if !(raw_output.is_null() || *raw_output == json!({}) || *raw_output == "") {
+        if !is_empty_output(raw_output) {
             tool_call["output"] = json!(raw_output_text(raw_output));
         } else if !content.is_empty() {
             tool_call["output"] = json!(content.join("\n"));
@@ -4275,6 +4314,11 @@ impl Translate {
             event.source.parent_call_id = parent;
         })
     }
+}
+
+/// Whether a tool's `rawOutput` or `content` reports nothing.
+fn is_empty_output(value: &Value) -> bool {
+    value.is_null() || *value == json!({}) || *value == "" || *value == json!([])
 }
 
 /// The subagent call an update's `_meta` places it under.
@@ -4342,15 +4386,27 @@ fn raw_output_text(output: &Value) -> String {
 }
 
 /// The subagent conversation a call reports in its output or text content:
-/// a `conversationId` field anywhere in it, including in JSON text.
+/// a `conversationId` field anywhere in it, including in JSON text, alone or
+/// within prose.
 fn reported_conversation_id(raw: &Value) -> Option<String> {
     fn find(value: &Value) -> Option<String> {
         match value {
-            Value::String(text) => serde_json::from_str::<Value>(text)
-                .ok()
-                .filter(|parsed| !parsed.is_string())
-                .as_ref()
-                .and_then(find),
+            Value::String(text) => match serde_json::from_str::<Value>(text) {
+                Ok(parsed) => (!parsed.is_string()).then(|| find(&parsed)).flatten(),
+                // ponytail: tries each `{` in turn; only text naming a
+                // conversationId is scanned, so the quadratic case stays rare.
+                Err(_) if text.contains("\"conversationId\"") => {
+                    text.match_indices('{').find_map(|(start, _)| {
+                        serde_json::Deserializer::from_str(&text[start..])
+                            .into_iter::<Value>()
+                            .next()?
+                            .ok()
+                            .as_ref()
+                            .and_then(find)
+                    })
+                }
+                Err(_) => None,
+            },
             Value::Array(items) => items.iter().find_map(find),
             Value::Object(object) => object
                 .get("conversationId")
