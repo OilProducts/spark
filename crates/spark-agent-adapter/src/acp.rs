@@ -3833,6 +3833,9 @@ struct Translate {
     open: BTreeMap<Option<String>, Open>,
     last_assistant: Option<String>,
     tool_calls: BTreeMap<String, Value>,
+    /// The call that spawned each subagent conversation an agent such as
+    /// Antigravity reports; that subagent's calls are `<conversation>:<call>`.
+    subagent_conversations: BTreeMap<String, String>,
     items: u64,
     logs: Vec<AgentRawLogLine>,
 }
@@ -3852,9 +3855,41 @@ impl Translate {
             open: BTreeMap::new(),
             last_assistant: None,
             tool_calls: BTreeMap::new(),
+            subagent_conversations: BTreeMap::new(),
             items: 0,
             logs: Vec::new(),
         }
+    }
+
+    /// The subagent call a tool call runs under: from its `_meta`, or from
+    /// the subagent conversation its id is scoped to.
+    fn parent_call_id(&self, id: &str, raw: &Value) -> Option<String> {
+        meta_parent_call_id(&raw["_meta"]).or_else(|| {
+            self.subagent_conversations
+                .iter()
+                .find(|(conversation, _)| {
+                    id.strip_prefix(conversation.as_str())
+                        .is_some_and(|rest| rest.starts_with(':'))
+                })
+                .map(|(_, call_id)| call_id.clone())
+        })
+    }
+
+    /// A tool call's event; a subagent call that reports its conversation
+    /// becomes the parent of that conversation's calls.
+    fn tool_call_event(&mut self, id: &str, started: bool) -> TurnStreamEvent {
+        let event = self.tool_event(id, started);
+        let is_subagent = event
+            .tool_call
+            .as_ref()
+            .is_some_and(|call| call["kind"] == "subagent");
+        if is_subagent {
+            if let Some(conversation) = reported_conversation_id(&self.tool_calls[id]) {
+                self.subagent_conversations
+                    .insert(conversation, id.to_string());
+            }
+        }
+        event
     }
 
     /// Resets per-turn state before another prompt on the same live session,
@@ -3941,9 +3976,9 @@ impl Translate {
             SessionUpdate::ToolCall(call) => {
                 let id = call.tool_call_id.0.to_string();
                 let raw = serde_json::to_value(&call).unwrap_or_default();
-                let mut events = self.interrupt(&meta_parent_call_id(&raw["_meta"]));
+                let mut events = self.interrupt(&self.parent_call_id(&id, &raw));
                 self.tool_calls.insert(id.clone(), raw);
-                events.push(self.tool_event(&id, true));
+                events.push(self.tool_call_event(&id, true));
                 events
             }
             SessionUpdate::ToolCallUpdate(update) => {
@@ -3959,23 +3994,26 @@ impl Translate {
                     for (key, value) in fields {
                         match raw.get_mut(key) {
                             _ if value.is_null() => {}
-                            // Metadata patches what is known, so an update
-                            // never drops the call's name or parent.
-                            Some(meta) if key == "_meta" => merge_json(meta, value),
+                            // Metadata and input patch what is known, so an
+                            // update never drops the call's name, parent or
+                            // arguments.
+                            Some(known) if key == "_meta" || key == "rawInput" => {
+                                merge_json(known, value)
+                            }
                             _ => {
                                 raw.insert(key.clone(), value.clone());
                             }
                         }
                     }
                 }
-                let parent = meta_parent_call_id(&raw["_meta"]);
                 let ended = matches!(raw["status"].as_str(), Some("completed" | "failed"));
+                let parent = self.parent_call_id(&id, &self.tool_calls[&id]);
                 let mut events = self.interrupt(&parent);
                 // A finished subagent call ends its agent's message.
                 if ended {
                     events.extend(self.close_open(&Some(id.clone()), false));
                 }
-                events.push(self.tool_event(&id, started));
+                events.push(self.tool_call_event(&id, started));
                 events
             }
             SessionUpdate::Plan(plan) => {
@@ -4157,18 +4195,30 @@ impl Translate {
             "input": raw["rawInput"],
         });
         if is_subagent {
-            if let Some(description) = input_text("description") {
-                tool_call["title"] = json!(description);
-            }
-            for key in ["subagent_type", "prompt", "model"] {
-                if let Some(value) = input_text(key) {
-                    tool_call[key] = json!(value);
+            // Agents name a subagent's fields differently, such as
+            // Antigravity's `Role`, `TypeName` and `Task`.
+            let fields: [(&str, &[&str]); 4] = [
+                (
+                    "title",
+                    &["description", "Role", "role", "Description", "toolSummary"],
+                ),
+                (
+                    "subagent_type",
+                    &["subagent_type", "TypeName", "SubagentType", "agent_type"],
+                ),
+                ("prompt", &["prompt", "Prompt", "task", "Task"]),
+                ("model", &["model", "Model"]),
+            ];
+            for (field, keys) in fields {
+                if let Some(value) = keys.iter().find_map(|key| input_text(key)) {
+                    tool_call[field] = json!(value);
                 }
             }
         } else if let Some(command) = command {
             tool_call["command"] = json!(command);
         }
-        if let Some(parent) = meta_parent_call_id(meta) {
+        let parent = self.parent_call_id(id, raw);
+        if let Some(parent) = &parent {
             tool_call["parent_call_id"] = json!(parent);
         }
         let paths = raw["locations"]
@@ -4190,8 +4240,9 @@ impl Translate {
             .flatten()
             .filter_map(|item| item["content"]["text"].as_str())
             .collect::<Vec<_>>();
-        if !raw["rawOutput"].is_null() {
-            tool_call["output"] = json!(raw_output_text(&raw["rawOutput"]));
+        let raw_output = &raw["rawOutput"];
+        if !(raw_output.is_null() || *raw_output == json!({}) || *raw_output == "") {
+            tool_call["output"] = json!(raw_output_text(raw_output));
         } else if !content.is_empty() {
             tool_call["output"] = json!(content.join("\n"));
         }
@@ -4221,6 +4272,7 @@ impl Translate {
             event.tool_call = Some(tool_call);
             event.status = Some(status);
             event.source.item_id = Some(id.to_string());
+            event.source.parent_call_id = parent;
         })
     }
 }
@@ -4252,26 +4304,56 @@ fn merge_json(target: &mut Value, patch: &Value) {
     }
 }
 
-/// A tool's `rawOutput` as text: a string as it is, text content blocks
-/// (alone or under `content`) joined, anything else as indented JSON.
+/// A tool's `rawOutput` as text: a string as it is, the text blocks of a
+/// content array (alone or under `content`) joined, a lone `output`,
+/// `result` or `response` wrapper's text, anything else as indented JSON.
 fn raw_output_text(output: &Value) -> String {
+    output_text(output).unwrap_or_else(|| serde_json::to_string_pretty(output).unwrap_or_default())
+}
+
+fn output_text(output: &Value) -> Option<String> {
     if let Some(text) = output.as_str() {
-        return text.to_string();
+        return Some(text.to_string());
     }
-    let blocks = output
-        .as_array()
-        .or_else(|| output["content"].as_array())
-        .filter(|blocks| {
-            !blocks.is_empty() && blocks.iter().all(|block| block["text"].is_string())
-        });
-    match blocks {
-        Some(blocks) => blocks
+    if let Some(blocks) = output.as_array().or_else(|| output["content"].as_array()) {
+        let texts = blocks
             .iter()
-            .filter_map(|block| block["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        None => serde_json::to_string_pretty(output).unwrap_or_default(),
+            .filter_map(|block| block["text"].as_str().or(block["content"]["text"].as_str()))
+            .collect::<Vec<_>>();
+        if !texts.is_empty() {
+            return Some(texts.join("\n"));
+        }
     }
+    // A wrapper beside other fields, such as an exit code, shows them all.
+    match output.as_object()?.iter().collect::<Vec<_>>().as_slice() {
+        [(key, inner)] if matches!(key.as_str(), "output" | "result" | "response") => {
+            output_text(inner)
+        }
+        _ => None,
+    }
+}
+
+/// The subagent conversation a call reports in its output or text content:
+/// a `conversationId` field anywhere in it, including in JSON text.
+fn reported_conversation_id(raw: &Value) -> Option<String> {
+    fn find(value: &Value) -> Option<String> {
+        match value {
+            Value::String(text) => serde_json::from_str::<Value>(text)
+                .ok()
+                .filter(|parsed| !parsed.is_string())
+                .as_ref()
+                .and_then(find),
+            Value::Array(items) => items.iter().find_map(find),
+            Value::Object(object) => object
+                .get("conversationId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| object.values().find_map(find)),
+            _ => None,
+        }
+    }
+    find(&raw["rawOutput"]).or_else(|| find(&raw["content"]))
 }
 
 /// How long `agy -p /usage --output-format json` may take before Spark stops it.

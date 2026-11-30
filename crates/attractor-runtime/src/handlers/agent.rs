@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use spark_agent_adapter::codergen::CodergenEvent;
 use spark_common::debug::{agent_trace_enabled, AGENT_TRACE_FILE_NAME};
 use spark_common::events::TurnStreamEvent;
-use spark_common::segments::event_parent_call_id;
+use spark_common::segments::{event_parent_call_id, normalize_tool_call_payload};
 use spark_storage::append_jsonl;
 use spark_storage::conversation::TranscriptSegment;
 
@@ -340,7 +340,8 @@ fn project_execution_event(
             "status": status,
             "timestamp": stored.committed_at, "updated_at": stored.committed_at,
             "content": unit.get("message").or_else(|| unit.get("content")).and_then(Value::as_str).unwrap_or_default(),
-            "tool_call": unit.get("tool_call"), "request_user_input": unit.get("request_user_input"),
+            "tool_call": unit.get("tool_call").map(normalize_tool_call_payload),
+            "request_user_input": unit.get("request_user_input"),
             "source": unit.get("source"),
         });
         if status != "running" {
@@ -361,6 +362,17 @@ fn project_execution_event(
                 segment["tool_call"]["output"] = streamed.clone();
             }
         }
+        // A completion without text keeps what its deltas streamed.
+        if segment["content"] == "" {
+            if let Some(streamed) = projection
+                .open
+                .get(&id)
+                .map(|open| open.content.as_str())
+                .filter(|content| !content.is_empty())
+            {
+                segment["content"] = json!(streamed);
+            }
+        }
         // A subagent's text and calls nest under the call that spawned it,
         // as known from this event or the segment's earlier record.
         if let Some(parent_call_id) = event.as_ref().and_then(event_parent_call_id).or_else(|| {
@@ -369,6 +381,9 @@ fn project_execution_event(
                 .get(&id)
                 .and_then(|open| open.parent_call_id.clone())
         }) {
+            if segment["tool_call"].is_object() {
+                segment["tool_call"]["parent_call_id"] = json!(parent_call_id);
+            }
             segment["parent_call_id"] = json!(parent_call_id);
         }
         serde_json::from_value(segment).map_err(|source| {

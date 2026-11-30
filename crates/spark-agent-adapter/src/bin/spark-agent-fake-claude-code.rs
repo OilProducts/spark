@@ -399,6 +399,16 @@ fn main() {
             }
             json!({"type": "system", "subtype": "background_tasks_changed", "session_id": session_id, "tasks": tasks})
         };
+        if mode == "background" {
+            emit(
+                &mut out,
+                json!({"type": "assistant", "session_id": session_id, "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_build", "name": "Bash", "input": {"command": "cargo build", "run_in_background": true}}]}}),
+            );
+            emit(
+                &mut out,
+                json!({"type": "user", "session_id": session_id, "parent_tool_use_id": null, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_build", "content": "Command running in background with ID: build"}]}}),
+            );
+        }
         emit(&mut out, tasks(true));
         emit(
             &mut out,
@@ -412,7 +422,7 @@ fn main() {
         if mode == "background" {
             emit(
                 &mut out,
-                json!({"type": "system", "subtype": "task_notification", "session_id": session_id, "task_id": "build", "status": "completed"}),
+                json!({"type": "system", "subtype": "task_notification", "session_id": session_id, "task_id": "build", "tool_use_id": "toolu_build", "status": "completed", "summary": "Build done"}),
             );
             emit(&mut out, tasks(false));
             emit(

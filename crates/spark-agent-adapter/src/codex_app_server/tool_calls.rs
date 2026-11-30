@@ -44,6 +44,7 @@ pub(super) fn tool_call_payload_from_codex_item(
         Some("commandExecution") => command_execution_tool_call_payload(item, default_status),
         Some("fileChange") => file_change_tool_call_payload(item, default_status),
         Some("collabAgentToolCall") => subagent_tool_call_payload(item, default_status),
+        Some("subAgentActivity" | "SubAgentActivity") => subagent_activity_payload(item),
         _ => Value::Object(item.clone()),
     }
 }
@@ -85,11 +86,12 @@ pub(super) fn command_execution_tool_call_payload(
     Value::Object(tool_call)
 }
 
-/// A collab agent call, shown like any backend's subagent call. Items from
-/// the child thread arrive on their own thread and are not nested here; the
-/// call reports each child agent's status and last message.
+/// A collab agent call. Spawning one is shown like any backend's subagent
+/// call; waiting on, messaging, resuming or closing agents is a plain tool
+/// call that reports each agent's status and last message.
 fn subagent_tool_call_payload(item: &Map<String, Value>, default_status: &str) -> Value {
-    let title = match object_text(item, &["tool"]).as_deref() {
+    let tool = object_text(item, &["tool"]);
+    let title = match tool.as_deref() {
         Some("spawnAgent") => "Spawn agent".to_string(),
         Some("wait") => "Wait for agents".to_string(),
         Some("sendInput") => "Message agent".to_string(),
@@ -103,7 +105,14 @@ fn subagent_tool_call_payload(item: &Map<String, Value>, default_status: &str) -
             "id".to_string(),
             json!(object_text(item, &["id"]).unwrap_or_else(|| "subagent".to_string())),
         ),
-        ("kind".to_string(), json!("subagent")),
+        (
+            "kind".to_string(),
+            json!(if tool.as_deref() == Some("spawnAgent") {
+                "subagent"
+            } else {
+                "dynamic_tool"
+            }),
+        ),
         (
             "status".to_string(),
             json!(normalize_tool_status(item, default_status)),
@@ -116,17 +125,7 @@ fn subagent_tool_call_payload(item: &Map<String, Value>, default_status: &str) -
             tool_call.insert(key.to_string(), json!(value));
         }
     }
-    let agents = item
-        .get("agentsStates")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .map(|(thread_id, state)| {
-            let status = state["status"].as_str().unwrap_or("unknown");
-            let message = sent_text(&state["message"]);
-            (thread_id, status, message)
-        })
-        .collect::<Vec<_>>();
+    let agents = agent_states(item);
     if !agents.is_empty() {
         let summary = agents
             .iter()
@@ -138,9 +137,11 @@ fn subagent_tool_call_payload(item: &Map<String, Value>, default_status: &str) -
             .iter()
             .filter_map(|(thread_id, status, message)| Some((thread_id, status, (*message)?)))
             .collect::<Vec<_>>();
-        let output = match replies.as_slice() {
-            [] => None,
-            [(_, _, message)] => Some(message.to_string()),
+        // One agent's reply is its message; several agents' keep their
+        // headings, even when only one has replied.
+        let output = match (agents.len(), replies.as_slice()) {
+            (_, []) => None,
+            (1, [(_, _, message)]) => Some(message.to_string()),
             _ => Some(
                 replies
                     .iter()
@@ -156,6 +157,74 @@ fn subagent_tool_call_payload(item: &Map<String, Value>, default_status: &str) -
         }
     }
     Value::Object(tool_call)
+}
+
+/// Each agent a collab call reports on: its thread id, status and last
+/// message.
+pub(super) fn agent_states(item: &Map<String, Value>) -> Vec<(&String, &str, Option<&str>)> {
+    ["agentsStates", "agents_states"]
+        .iter()
+        .find_map(|key| item.get(*key).and_then(Value::as_object))
+        .into_iter()
+        .flatten()
+        .map(|(thread_id, state)| {
+            let status = state["status"].as_str().unwrap_or("unknown");
+            let message = sent_text(&state["message"]);
+            (thread_id, status, message)
+        })
+        .collect()
+}
+
+/// A subagent's activity: it started, was messaged, or finished. Every
+/// activity of one agent thread is the same call, titled by the agent's
+/// name, the last segment of its path.
+fn subagent_activity_payload(item: &Map<String, Value>) -> Value {
+    let text = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| item.get(*key).and_then(sent_text))
+    };
+    let thread_id = text(&["agent_thread_id", "agentThreadId", "id"]).unwrap_or("subagent");
+    let path = text(&["agent_path", "agentPath"]);
+    let title = path
+        .and_then(|path| path.rsplit('/').find(|segment| !segment.trim().is_empty()))
+        .unwrap_or("Subagent");
+    let status = match text(&["kind"]).map(str::to_ascii_lowercase).as_deref() {
+        Some("completed") => "completed",
+        Some("failed" | "errored") => "failed",
+        _ => "running",
+    };
+    let mut tool_call = json!({
+        "id": thread_id,
+        "kind": "subagent",
+        "status": status,
+        "title": title,
+        "agent_thread_id": thread_id,
+    });
+    let fields: [(&str, &[&str]); 3] = [
+        ("agent_path", &["agent_path", "agentPath"]),
+        ("model", &["model"]),
+        ("reasoning_effort", &["reasoning_effort", "reasoningEffort"]),
+    ];
+    for (field, keys) in fields {
+        if let Some(value) = text(keys) {
+            tool_call[field] = json!(value);
+        }
+    }
+    tool_call
+}
+
+/// A tool status as reported, in Spark's terms.
+pub(super) fn status_text(raw_status: &str, default_status: &str) -> String {
+    match raw_status.to_ascii_lowercase().as_str() {
+        "running" | "in_progress" | "inprogress" | "started" | "pending" | "pendinginit" => {
+            "running"
+        }
+        "failed" | "failure" | "error" | "errored" | "cancelled" | "canceled" | "declined"
+        | "notfound" | "not_found" => "failed",
+        "completed" | "complete" | "succeeded" | "success" | "done" | "shutdown" => "completed",
+        _ => default_status,
+    }
+    .to_string()
 }
 
 /// A string field as sent, when it has any text.
@@ -233,18 +302,10 @@ fn codex_file_changes(payload: &Map<String, Value>) -> Vec<FileChange> {
 }
 
 fn normalize_tool_status(payload: &Map<String, Value>, default_status: &str) -> String {
-    let raw_status = object_text(payload, &["status", "state"])
-        .unwrap_or_else(|| default_status.to_string())
-        .to_ascii_lowercase();
-    match raw_status.as_str() {
-        "running" | "in_progress" | "inprogress" | "started" | "pending" => "running",
-        "failed" | "failure" | "error" | "errored" | "cancelled" | "canceled" | "declined" => {
-            "failed"
-        }
-        "completed" | "complete" | "succeeded" | "success" | "done" => "completed",
-        _ => default_status,
-    }
-    .to_string()
+    object_text(payload, &["status", "state"]).map_or_else(
+        || default_status.to_string(),
+        |raw| status_text(&raw, default_status),
+    )
 }
 
 fn extract_file_paths(payload: &Map<String, Value>) -> Vec<String> {

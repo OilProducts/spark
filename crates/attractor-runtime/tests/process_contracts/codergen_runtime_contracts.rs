@@ -1300,6 +1300,76 @@ fn pair(kind: &str, text: &str) -> (String, String) {
     (kind.to_string(), text.to_string())
 }
 
+/// A harness's raw tool statuses show as running; a subagent's call keeps
+/// its parent in the call each record shows, and its message keeps the text
+/// it streamed when its completion carries none.
+#[test]
+fn node_transcripts_normalize_acp_statuses_and_keep_subagent_parents_and_text() {
+    let temp = tempdir().unwrap();
+    let paths = run_paths(&temp);
+    let read = |kind: &str, status: &str, source: Value| {
+        json!({"kind": kind, "status": status, "source": source,
+            "tool_call": {"id": "read-1", "kind": "dynamic_tool", "title": "Read", "status": status}})
+    };
+    let activity = run_events_node(
+        &paths,
+        vec![
+            json!({"kind": "tool_call_started", "status": "running",
+                "tool_call": {"id": "toolu_agent", "kind": "subagent", "title": "Find the loader"}}),
+            read(
+                "tool_call_started",
+                "pending",
+                json!({"item_id": "read-1", "parent_call_id": "toolu_agent"}),
+            ),
+            read(
+                "tool_call_updated",
+                "in_progress",
+                json!({"item_id": "read-1"}),
+            ),
+            subagent_text("assistant", "block-1", "Checking "),
+            subagent_text("assistant", "block-1", "the config."),
+            json!({"kind": "content_completed", "channel": "assistant",
+                "source": {"item_id": "block-1", "parent_call_id": "toolu_agent"}}),
+            read(
+                "tool_call_completed",
+                "completed",
+                json!({"item_id": "read-1"}),
+            ),
+        ],
+    );
+
+    let reads = activity
+        .read_transcript_records()
+        .unwrap()
+        .into_iter()
+        .filter_map(|record| match record {
+            spark_storage::TranscriptRecord::SegmentUpsert { segment, .. }
+                if segment.id == "segment-tool-read-1" =>
+            {
+                let call = segment.tool_call.unwrap();
+                Some((
+                    segment.status,
+                    call["status"].clone(),
+                    call["parent_call_id"].clone(),
+                ))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        reads,
+        [
+            ("running".into(), json!("running"), json!("toolu_agent")),
+            ("running".into(), json!("running"), json!("toolu_agent")),
+            ("complete".into(), json!("completed"), json!("toolu_agent")),
+        ]
+    );
+    assert_eq!(
+        subagent_texts(&activity),
+        [pair("assistant_message", "Checking the config.")]
+    );
+}
+
 /// Streamed subagent text and tool output show while the backend still
 /// runs, even when only deltas were sent, and are kept when the stream ends
 /// without completing them.

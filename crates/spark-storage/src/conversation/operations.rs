@@ -1485,6 +1485,7 @@ impl Op<'_> {
             .find(|segment| {
                 matches!(segment["kind"].as_str(), Some("assistant_message" | "plan"))
                     && segment["status"] == "failed"
+                    && !is_subagent_segment(segment)
             })
             .map(state))
     }
