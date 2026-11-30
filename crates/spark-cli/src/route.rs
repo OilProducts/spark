@@ -488,15 +488,8 @@ pub(crate) fn route(
             }
         }
         ["inbox"] => ApiRequestPlan {
-            // The server lists every project's items; they carry the
-            // normalized project path the filter must match.
             view: View::Inbox {
-                project: explicit_project.clone().map(|project| {
-                    match spark_common::project::normalize_project_path(&project) {
-                        Ok(Some(path)) => path.to_string_lossy().into_owned(),
-                        _ => project,
-                    }
-                }),
+                project: explicit_project.clone(),
                 text,
             },
             ..request(Get, "/workspace/api/attention".to_string())

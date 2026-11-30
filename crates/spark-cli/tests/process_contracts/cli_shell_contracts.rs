@@ -4482,6 +4482,36 @@ fn inbox_trigger_issues_usage_connection_project_and_role_text_views() {
         serde_json::from_str(&ok(run(&["inbox", "--project", "/repo/other"], &base))).unwrap();
     assert_eq!(other["items"].as_array().unwrap().len(), 1);
     assert_eq!(other["items"][0]["conversation_handle"], "amber-owl");
+
+    // A path copied from the server's inbox matches as the server spells it,
+    // even when a symlink here resolves it to another spelling.
+    #[cfg(unix)]
+    {
+        let root = temp_dir("inbox-symlink");
+        fs::create_dir_all(root.join("real/app")).unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
+        let served = root.join("link/app").to_string_lossy().into_owned();
+        let local = spark_common::project::normalize_project_path(&served)
+            .unwrap()
+            .unwrap();
+        assert_ne!(
+            local.to_string_lossy(),
+            served,
+            "the symlink must respell it"
+        );
+        let (base, _) = serve_once(HttpResponse::json(
+            200,
+            serde_json::json!({"items": [
+                {"kind": "mission", "id": "m-2", "mission_id": "m-2", "title": "Linked",
+                 "project_path": served, "updated_at": "2026-11-30T06:00:00Z"}
+            ]})
+            .to_string(),
+        ));
+        let linked: Value =
+            serde_json::from_str(&ok(run(&["inbox", "--project", &served], &base))).unwrap();
+        assert_eq!(linked["items"][0]["mission_id"], "m-2", "{linked}");
+        fs::remove_dir_all(&root).unwrap();
+    }
     let (base, _) = serve_once(HttpResponse::json(200, r#"{"items":[]}"#));
     assert_eq!(
         ok(run(&["inbox", "--text"], &base)),
@@ -4537,17 +4567,55 @@ fn inbox_trigger_issues_usage_connection_project_and_role_text_views() {
         serde_json::json!({"error": "Codex is not signed in.", "status_code": 503})
     );
     assert_eq!(summary["antigravity"]["registered"], false);
-    // When every provider read fails, the command does.
+    // When every provider read fails, the command fails, and its summary
+    // and error still name each provider's failure.
     let (base, _) = serve_once(HttpResponse::json(
         503,
         r#"{"detail":"Codex is not signed in."}"#,
     ));
     let failed = run(&["usage", "--provider", "codex"], &base);
     assert_eq!(failed.exit_code, 1, "{}", failed.stdout);
-    assert_eq!(failed.stdout, "");
+    assert_eq!(
+        serde_json::from_str::<Value>(&failed.stdout).unwrap(),
+        serde_json::json!({"codex": {"error": "Codex is not signed in.", "status_code": 503}})
+    );
     let error = stderr_json(&failed);
-    assert_eq!(error["error"], "Codex is not signed in.");
+    assert_eq!(error["error"], "codex: Codex is not signed in.");
     assert_eq!(error["status_code"], 503);
+    let all_fail = || {
+        serve_sequence(vec![
+            HttpResponse::json(503, r#"{"detail":"Claude Code is not signed in."}"#),
+            HttpResponse::json(404, r#"{"detail":"Codex is not installed."}"#),
+        ])
+    };
+    let (base, _) = all_fail();
+    let failed = run(&["connection"], &base);
+    assert_eq!(failed.exit_code, 1, "{}", failed.stderr);
+    assert_eq!(
+        serde_json::from_str::<Value>(&failed.stdout).unwrap(),
+        serde_json::json!({
+            "claude": {"error": "Claude Code is not signed in.", "status_code": 503},
+            "codex": {"error": "Codex is not installed.", "status_code": 404}
+        })
+    );
+    let error = stderr_json(&failed);
+    assert_eq!(
+        error["error"],
+        "claude: Claude Code is not signed in.; codex: Codex is not installed."
+    );
+    // The providers disagree on a status, so none is reported.
+    assert!(error.get("status_code").is_none(), "{error}");
+    let (base, _) = all_fail();
+    let failed = run(&["connection", "--text"], &base);
+    assert_eq!(failed.exit_code, 1, "{}", failed.stderr);
+    assert_eq!(
+        failed.stdout,
+        "claude: error: Claude Code is not signed in.\ncodex: error: Codex is not installed.\n"
+    );
+    assert_eq!(
+        stderr_json(&failed)["error"],
+        "claude: Claude Code is not signed in.; codex: Codex is not installed."
+    );
 
     let (base, requests) = serve_sequence(vec![
         HttpResponse::json(
