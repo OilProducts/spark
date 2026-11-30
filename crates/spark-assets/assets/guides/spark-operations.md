@@ -184,7 +184,7 @@ spark inbox --text
 spark inbox --project /absolute/path/to/project --text
 ```
 
-`spark inbox` lists runs parked at a gate (answer with `spark run answer`), missions that need you, chat questions (answer with `spark conversation answer`) and pending flow-run requests, newest first. It never reads `SPARK_PROJECT_PATH`; `--project` keeps only the items whose project path is that path as the server spells it (or as this machine resolves it). The same list is `GET /workspace/api/attention`.
+`spark inbox` lists runs parked at a gate (answer with `spark run answer`), missions that need you, chat questions (answer with `spark conversation answer`) and pending flow-run requests, newest first. It never reads `SPARK_PROJECT_PATH`; `--project` keeps only the items of the project with exactly that absolute path, as `spark project list` shows it. The same list is `GET /workspace/api/attention`.
 
 ```bash
 spark run questions <run_id>
@@ -248,7 +248,7 @@ spark conversation answer <handle> --request <request_id> --answers '{"q1":"Appr
 - `spark conversation interrupt`, `retry`, `delete` and `answer` take the conversation's handle and look up its id and project. `retry` retries `--turn <turn_id>`, else the newest failed turn, reading older pages until it finds one. `answer` answers `--request <request_id>`, else the only pending request, reading older pages as needed: `--option` or `--text` answers a request that asks one question; for several, `--answers` takes an answer for every question, keyed by question id; `--form` takes a form question's reply. An answer is sent once; if its outcome is lost, check with `spark conversation read <handle> --text`.
 - `spark conversation settings` prints a conversation's settings and chat mode, defaulting `<handle>` to `SPARK_CONVERSATION_HANDLE`; with `--provider`, `--model`, `--effort`, `--mode`, `--llm-profile` or `--json` it changes them.
 - `spark models` lists available chat models, providers, and profiles (`--project` defaults to `SPARK_PROJECT_PATH`; `--refresh` re-probes harnesses instead of reusing cached results).
-- `spark project list` lists registered projects. `spark project metadata [<path>]` prints a directory's name, Git branch and commit (`<path>` defaults to `SPARK_PROJECT_PATH`).
+- `spark project list` lists registered projects. `spark project metadata` prints a directory's name, Git branch and commit; its path defaults to `SPARK_PROJECT_PATH`.
 - `spark usage` prints each provider's usage windows (`claude`, `codex`, `antigravity`) and `spark connection` each provider's sign-in status (`claude`, `codex`); `--provider <name>` reads one. A provider that cannot answer keeps its error in its entry, so the others still print. When every provider it reads fails, it still prints each one's error and exits nonzero, naming each failure on stderr. Both only read; sign in from the app's settings.
 
 Register, change and remove projects:
@@ -262,6 +262,7 @@ spark project state /absolute/path/to/project --clear-execution-profile --expect
 spark project delete /absolute/path/to/project
 ```
 
+- These commands take the project's absolute path on the server, as `spark project list` shows it; a relative path is refused, since the server would resolve it against its own working directory.
 - `spark project register` registers an existing directory; `--execution-profile` applies only to a project not yet registered.
 - `spark project state` changes a registered project's favorite flag or execution profile. Changing the profile needs `--expected-revision`, the `execution.revision` from `spark settings get --project <path>`.
 - `spark project delete` removes the project and its conversations from Spark, interrupting their running turns. Its directory, role memory, work area and runs stay. The Home project cannot be removed.

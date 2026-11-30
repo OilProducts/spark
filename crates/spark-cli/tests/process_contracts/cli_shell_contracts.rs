@@ -4312,6 +4312,20 @@ fn inbox_trigger_issues_usage_connection_project_and_role_commands_plan_their_re
     // Deleting and registering never fall back to SPARK_PROJECT_PATH.
     usage_error(&["project", "delete"], &ambient);
     usage_error(&["project", "register"], &ambient);
+    // The server would resolve a relative path against its own working
+    // directory, so every project path must be absolute.
+    for args in [
+        &["project", "delete", "app"][..],
+        &["project", "register", "./app"],
+        &["project", "state", "app", "--favorite", "true"],
+        &["project", "metadata", "app"],
+        &["inbox", "--project", "app"],
+    ] {
+        assert!(
+            usage_error(args, &ambient).contains("absolute path"),
+            "{args:?}"
+        );
+    }
     assert_eq!(
         route(&["project", "delete", "/repo/a b"]),
         (
@@ -4499,17 +4513,24 @@ fn inbox_trigger_issues_usage_connection_project_and_role_text_views() {
             served,
             "the symlink must respell it"
         );
-        let (base, _) = serve_once(HttpResponse::json(
-            200,
-            serde_json::json!({"items": [
-                {"kind": "mission", "id": "m-2", "mission_id": "m-2", "title": "Linked",
-                 "project_path": served, "updated_at": "2026-11-30T06:00:00Z"}
-            ]})
-            .to_string(),
-        ));
-        let linked: Value =
-            serde_json::from_str(&ok(run(&["inbox", "--project", &served], &base))).unwrap();
-        assert_eq!(linked["items"][0]["mission_id"], "m-2", "{linked}");
+        // Both spellings are server projects; --project selects exactly one.
+        let both = serde_json::json!({"items": [
+            {"kind": "mission", "id": "m-2", "mission_id": "m-2", "title": "Linked",
+             "project_path": served, "updated_at": "2026-11-30T06:00:00Z"},
+            {"kind": "mission", "id": "m-3", "mission_id": "m-3", "title": "Real",
+             "project_path": local, "updated_at": "2026-11-30T05:00:00Z"}
+        ]})
+        .to_string();
+        for (project, mission) in [
+            (served.clone(), "m-2"),
+            (local.to_string_lossy().into_owned(), "m-3"),
+        ] {
+            let (base, _) = serve_once(HttpResponse::json(200, both.clone()));
+            let selected: Value =
+                serde_json::from_str(&ok(run(&["inbox", "--project", &project], &base))).unwrap();
+            assert_eq!(selected["items"].as_array().unwrap().len(), 1, "{selected}");
+            assert_eq!(selected["items"][0]["mission_id"], mission, "{selected}");
+        }
         fs::remove_dir_all(&root).unwrap();
     }
     let (base, _) = serve_once(HttpResponse::json(200, r#"{"items":[]}"#));
