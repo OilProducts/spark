@@ -1206,6 +1206,21 @@ impl Op<'_> {
             if segment.get("completed_at").is_some() {
                 return Ok(None);
             }
+            if is_tool
+                && event
+                    .source
+                    .parent_call_id
+                    .as_deref()
+                    .is_some_and(|id| !id.trim().is_empty())
+                && segment
+                    .get("parent_call_id")
+                    .and_then(Value::as_str)
+                    .is_none_or(|id| id.trim().is_empty())
+            {
+                let mut shell = event.clone();
+                shell.content_delta = None;
+                self.materialize(turn_id, &shell, None)?;
+            }
             return Ok(Some((segment_id, committed(&segment))));
         }
         if is_tool {

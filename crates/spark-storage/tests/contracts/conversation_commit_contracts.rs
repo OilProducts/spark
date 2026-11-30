@@ -2655,3 +2655,43 @@ fn racing_inbox_drains_take_each_event_once() {
     assert!(admitted[0].message.contains("[event e1") && admitted[0].message.contains("[event e2"));
     assert_eq!(pending_ids(&repo, "inbox-race"), vec!["e3"]);
 }
+
+#[test]
+fn output_only_tool_update_adopts_parent_call_id_into_the_existing_segment() {
+    let project_path = "/projects/tool-parent";
+    let (_temp, repo) = setup(project_path);
+    start(&repo, "conversation-p", project_path, "Work");
+    let event = |value: Value| {
+        repo.record_provider_event(
+            "conversation-p",
+            project_path,
+            "turn-assistant",
+            &serde_json::from_value(value).expect("provider event"),
+            &BTreeMap::new(),
+        )
+        .expect("record event")
+    };
+    event(json!({
+        "kind": "tool_call_started",
+        "tool_call": {"id": "call-sub", "kind": "command_execution", "title": "Run command"},
+    }));
+    let opened = event(json!({
+        "kind": "tool_call_updated",
+        "content_delta": "partial",
+        "source": {"item_id": "call-sub", "parent_call_id": "toolu_agent"},
+    }))
+    .opened;
+    assert_eq!(opened, Some((tool_segment_id("call-sub"), String::new())));
+    let persisted = snapshot(&repo, "conversation-p");
+    let segment = persisted["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|segment| segment["id"] == tool_segment_id("call-sub"))
+        .expect("tool segment");
+    assert_eq!(segment["parent_call_id"], "toolu_agent", "{segment}");
+    assert_eq!(
+        segment["tool_call"]["parent_call_id"], "toolu_agent",
+        "{segment}"
+    );
+}

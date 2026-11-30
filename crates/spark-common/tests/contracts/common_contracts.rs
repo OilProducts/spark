@@ -618,6 +618,34 @@ fn subagent_segments_nest_under_their_call_without_colliding_with_the_turns() {
             .count(),
         2
     );
+
+    // Output-only tool_call_updated adopts source.parent_call_id onto the existing tool segment.
+    let mut tool_snapshot = json!({"segments": []});
+    for event in [
+        json!({
+            "kind": "tool_call_started",
+            "status": "running",
+            "tool_call": {"id": "toolu_bash", "kind": "command_execution", "title": "Run command"},
+        }),
+        json!({
+            "kind": "tool_call_updated",
+            "content_delta": "partial",
+            "source": {"item_id": "toolu_bash", "parent_call_id": "toolu_agent"},
+        }),
+    ] {
+        let event: TurnStreamEvent = serde_json::from_value(event).unwrap();
+        materialize_segment_for_event(
+            &mut tool_snapshot,
+            "turn-1",
+            &event,
+            "2026-06-01T00:00:00Z",
+            None,
+        );
+    }
+    let bash = &tool_snapshot["segments"][0];
+    assert_eq!(bash["parent_call_id"], "toolu_agent");
+    assert_eq!(bash["tool_call"]["parent_call_id"], "toolu_agent");
+    assert_eq!(bash["tool_call"]["output"], "partial");
 }
 
 #[test]
