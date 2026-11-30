@@ -880,7 +880,7 @@ impl Worker {
             }
         }
         // What subagent threads sent before this named them.
-        for mut event in release_held_subagent_messages(&mut turn.state) {
+        for mut event in release_held_subagent_messages(&turn.thread_id, &mut turn.state) {
             event.source.app_thread_id = Some(turn.thread_id.clone());
             event.source.app_turn_id = Some(expected_turn_id.clone());
             normalized.push(event);

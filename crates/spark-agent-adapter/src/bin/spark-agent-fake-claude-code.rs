@@ -408,6 +408,18 @@ fn main() {
                 &mut out,
                 json!({"type": "user", "session_id": session_id, "parent_tool_use_id": null, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_build", "content": "Command running in background with ID: build"}]}}),
             );
+            // A background Agent, as CLI 2.1.296 launches one: a blank
+            // parent id is the turn's own, and its tool_result only says it
+            // launched.
+            emit(
+                &mut out,
+                json!({"type": "assistant", "session_id": session_id, "parent_tool_use_id": "", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_bg_agent", "name": "Agent", "input": {"description": "Review the backend", "prompt": "Review it.", "run_in_background": true}}]}}),
+            );
+            emit(
+                &mut out,
+                json!({"type": "user", "session_id": session_id, "parent_tool_use_id": "", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_bg_agent", "content": [{"type": "text", "text": "Async agent launched successfully. (This tool result is internal metadata, not the agent's reply.)"}]}]},
+                    "tool_use_result": {"isAsync": true, "status": "async_launched", "agentId": "agent-bg"}}),
+            );
         }
         emit(&mut out, tasks(true));
         emit(
@@ -423,6 +435,10 @@ fn main() {
             emit(
                 &mut out,
                 json!({"type": "system", "subtype": "task_notification", "session_id": session_id, "task_id": "build", "tool_use_id": "toolu_build", "status": "completed", "summary": "Build done"}),
+            );
+            emit(
+                &mut out,
+                json!({"type": "system", "subtype": "task_notification", "session_id": session_id, "task_id": "agent-bg", "tool_use_id": "toolu_bg_agent", "status": "completed", "summary": "Backend looks fine."}),
             );
             emit(&mut out, tasks(false));
             emit(
