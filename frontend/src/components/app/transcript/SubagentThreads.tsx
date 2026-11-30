@@ -196,7 +196,7 @@ export function SubagentThreads({
         // it (the page, on a phone), so a subagent read in the same scroller cannot move it.
         const main = mainRef.current
         if (mainShown.current && main) {
-            const scrollers = new Set([...mainScrollers.current.keys()].filter((scroller) => scroller.isConnected))
+            const scrollers = new Set([...mainScrollers.current.keys()].filter((scroller) => scroller.isConnected && scrolls(scroller)))
             for (let element = main.parentElement; element; element = element.parentElement) if (scrolls(element)) scrollers.add(element)
             const reading = readingOf(main, barRef.current)
             mainPlace.current = { scope, restore: [...scrollers].map((scroller) => placeOf(scroller, reading)) }
@@ -229,7 +229,12 @@ export function SubagentThreads({
         const seen = (event: Event) => {
             const target = event.target === document ? document.scrollingElement : event.target
             if (!(target instanceof HTMLElement) || !(main.contains(target) || target.contains(main)) || !scrolls(target)) return
-            if (mainShown.current && laidOut(main)) mainScrollers.current.set(target, placeOf(target, readingOf(main, barRef.current)))
+            if (mainShown.current && laidOut(main)) {
+                // Drop snapshots from layouts that no longer scroll, and keep the newest scroll last.
+                for (const scroller of mainScrollers.current.keys()) if (!scroller.isConnected || !scrolls(scroller)) mainScrollers.current.delete(scroller)
+                mainScrollers.current.delete(target)
+                mainScrollers.current.set(target, placeOf(target, readingOf(main, barRef.current)))
+            }
         }
         document.addEventListener('scroll', seen, { capture: true, passive: true })
         return () => document.removeEventListener('scroll', seen, { capture: true })
