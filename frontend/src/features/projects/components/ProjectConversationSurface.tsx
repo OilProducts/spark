@@ -190,6 +190,7 @@ export function ProjectConversationSurface({
     return (
         <div
             data-testid="project-ai-conversation-surface"
+            data-escape-pane
             onKeyDown={(event) => {
                 if (
                     !event.defaultPrevented

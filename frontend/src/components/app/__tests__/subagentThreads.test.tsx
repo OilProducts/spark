@@ -261,8 +261,9 @@ describe('SubagentThreads', () => {
         const entries = [...ENTRIES, agent('deep', { parentCallId: 'one', summary: 'Deep dive done.' })]
         render(<Threads entries={entries} />)
         const main = screen.getByTestId('t-main-thread')
-        // Where it was delegated: its reply or live step in a line, never its brief, narration, calls or full reply.
-        expect(screen.getByTestId('t-subagent-note-one')).toHaveTextContent('Reply **one**.')
+        // Where it was delegated: its live step or own summary in a line, never its brief, narration, calls or reply.
+        expect(screen.queryByTestId('t-subagent-note-one')).toBeNull()
+        expect(within(main).queryByText(/Reply/)).toBeNull()
         expect(screen.getByTestId('t-subagent-note-two')).toHaveTextContent('Reading files')
         expect(screen.getByTestId('t-subagent-two')).toHaveClass('before:animate-pulse')
         expect(within(main).queryByText('Brief for one.')).toBeNull()
@@ -319,16 +320,47 @@ describe('SubagentThreads', () => {
         scroller.scrollTop = 250
         fireEvent.scroll(scroller)
         page.scrollTop = 900
-        fireEvent.scroll(page)
         fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
         // Hidden, the browser drops its position, and the page clamps to the shorter subagent.
         scroller.scrollTop = 0
-        fireEvent.scroll(scroller)
         page.scrollTop = 120
-        fireEvent.scroll(page)
+        fireEvent.click(screen.getByTestId('t-subagent-tab-two'))
         fireEvent.click(screen.getByTestId('t-subagent-tab-main'))
         expect(scroller.scrollTop).toBe(250)
         expect(page.scrollTop).toBe(900)
+
+        // Untouched at the top, Main returns to the top, wherever a subagent was read down the page.
+        page.scrollTop = 0
+        scroller.scrollTop = 0
+        fireEvent.click(screen.getByTestId('t-subagent-open-one'))
+        page.scrollTop = 650
+        fireEvent.click(screen.getByTestId('t-subagent-tab-main'))
+        expect(page.scrollTop).toBe(0)
+    })
+
+    it('never puts another chat or visit at the place Main was left in the last one', () => {
+        const { rerender } = render(<div data-testid="page" className="overflow-y-auto"><Threads entries={ENTRIES} scope="a" /></div>)
+        const page = screen.getByTestId('page')
+        page.scrollTop = 300
+        fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+        page.scrollTop = 50
+        rerender(<div data-testid="page" className="overflow-y-auto"><Threads entries={ENTRIES} scope="b" /></div>)
+        expect(screen.queryByTestId('t-subagent-view')).toBeNull()
+        expect(page.scrollTop).toBe(50)
+    })
+
+    it('keeps the reader\'s place in an open subagent when Split toggles', () => {
+        render(<Threads entries={ENTRIES} />)
+        fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+        const view = screen.getByTestId('t-subagent-view')
+        view.scrollTop = 240
+        fireEvent.scroll(view)
+        // Read on; the scroll event has not arrived when Split is pressed.
+        view.scrollTop = 420
+        fireEvent.click(screen.getByTestId('t-subagent-split-toggle'))
+        expect(screen.getByTestId('t-subagent-view')).toBe(view)
+        expect(view).toHaveAttribute('data-split', 'true')
+        expect(view.scrollTop).toBe(420)
     })
 
     it('opens another chat or visit on Main, and does not bring back the old selection on return', () => {
@@ -346,7 +378,7 @@ describe('SubagentThreads', () => {
         // The pane dismisses itself on an Escape no one handled, as a mission's details do.
         const dismissed = vi.fn()
         render(
-            <section onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) dismissed() }}>
+            <section data-escape-pane onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) dismissed() }}>
                 <button type="button">Pane header</button>
                 <Threads entries={ENTRIES} />
             </section>,
@@ -376,7 +408,7 @@ describe('SubagentThreads', () => {
     })
 
     it('leaves Escape from outside its pane, such as a portaled menu, alone', () => {
-        render(<><button type="button">Elsewhere</button><section><Threads entries={ENTRIES} /></section></>)
+        render(<><button type="button">Elsewhere</button><section data-escape-pane><Threads entries={ENTRIES} /></section></>)
         fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
         fireEvent.keyDown(screen.getByRole('button', { name: 'Elsewhere' }), { key: 'Escape' })
         expect(screen.getByTestId('t-subagent-view')).toBeInTheDocument()

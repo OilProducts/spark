@@ -1479,21 +1479,34 @@ test('mobile run visit puts the page back where Main was read after a look at su
   await expect(page.getByTestId('run-subagent-view')).toHaveCount(0)
   await expect.poll(() => pageScroll().then((top) => Math.abs(top - read))).toBeLessThanOrEqual(2)
   await expect(anchor).toBeInViewport()
+
+  // Main untouched at its top stays there, however far down a subagent was read.
+  await pageScroll(0)
+  await page.getByTestId('run-subagent-bar').getByTestId('run-subagent-tab-sub-beta').click()
+  await expect(page.getByTestId('run-subagent-view')).toContainText('Long work note 40')
+  expect(await pageScroll(650)).toBeGreaterThan(600)
+  await page.getByTestId('run-subagent-bar').getByTestId('run-subagent-tab-main').click()
+  await expect(page.getByTestId('run-subagent-view')).toHaveCount(0)
+  await expect.poll(() => pageScroll()).toBe(0)
 })
 
-test('Escape from the steps rail closes an open subagent before it leaves the step', async ({ page }) => {
+test('Escape from the run header or steps rail closes an open subagent before it leaves the step', async ({ page }) => {
   await openSubagentRun(page, 'subagent-escape', null, [
     subagentRunCall('sub-alpha', 1, 'running', 'Audit config loader'),
     runNote(2),
   ])
   const row = page.locator('[data-testid="run-visit-row"][data-node-id="work"]')
-  await expect(row).toHaveAttribute('data-node-selected', 'true')
-  await page.getByTestId('run-subagent-bar').getByTestId('run-subagent-tab-sub-alpha').click()
-  await expect(page.getByTestId('run-subagent-view')).toBeVisible()
-  await row.focus()
-  await page.keyboard.press('Escape')
-  await expect(page.getByTestId('run-subagent-view')).toHaveCount(0)
-  await expect(row).toHaveAttribute('data-node-selected', 'true')
-  await page.keyboard.press('Escape')
-  await expect(row).not.toHaveAttribute('data-node-selected', 'true')
+  const view = page.getByTestId('run-subagent-view')
+  for (const control of [page.getByTestId('run-summary-cancel-button'), row]) {
+    await row.click()
+    await expect(row).toHaveAttribute('data-node-selected', 'true')
+    await page.getByTestId('run-subagent-bar').getByTestId('run-subagent-tab-sub-alpha').click()
+    await expect(view).toBeVisible()
+    await control.focus()
+    await page.keyboard.press('Escape')
+    await expect(view).toHaveCount(0)
+    await expect(row).toHaveAttribute('data-node-selected', 'true')
+    await page.keyboard.press('Escape')
+    await expect(row).not.toHaveAttribute('data-node-selected', 'true')
+  }
 })

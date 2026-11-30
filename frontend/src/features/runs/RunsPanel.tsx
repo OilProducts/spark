@@ -540,6 +540,8 @@ export function RunsPanel() {
         <section
             ref={runDetailRef}
             data-testid="runs-panel"
+            // An open subagent in the step's threads claims Escape here before the step does.
+            data-escape-pane
             data-responsive-layout={isNarrowViewport ? 'stacked' : 'split'}
             // On a phone the run grows past the sheet's screen height; it paints the sheet's white as it goes.
             className={isNarrowViewport ? 'min-h-full bg-background' : 'flex h-full min-h-0 flex-1 flex-col overflow-hidden'}
