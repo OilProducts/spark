@@ -1300,6 +1300,76 @@ fn pair(kind: &str, text: &str) -> (String, String) {
     (kind.to_string(), text.to_string())
 }
 
+/// A harness's raw tool statuses show as running; a subagent's call keeps
+/// its parent in the call each record shows, and its message keeps the text
+/// it streamed when its completion carries none.
+#[test]
+fn node_transcripts_normalize_acp_statuses_and_keep_subagent_parents_and_text() {
+    let temp = tempdir().unwrap();
+    let paths = run_paths(&temp);
+    let read = |kind: &str, status: &str, source: Value| {
+        json!({"kind": kind, "status": status, "source": source,
+            "tool_call": {"id": "read-1", "kind": "dynamic_tool", "title": "Read", "status": status}})
+    };
+    let activity = run_events_node(
+        &paths,
+        vec![
+            json!({"kind": "tool_call_started", "status": "running",
+                "tool_call": {"id": "toolu_agent", "kind": "subagent", "title": "Find the loader"}}),
+            read(
+                "tool_call_started",
+                "pending",
+                json!({"item_id": "read-1", "parent_call_id": "toolu_agent"}),
+            ),
+            read(
+                "tool_call_updated",
+                "in_progress",
+                json!({"item_id": "read-1"}),
+            ),
+            subagent_text("assistant", "block-1", "Checking "),
+            subagent_text("assistant", "block-1", "the config."),
+            json!({"kind": "content_completed", "channel": "assistant",
+                "source": {"item_id": "block-1", "parent_call_id": "toolu_agent"}}),
+            read(
+                "tool_call_completed",
+                "completed",
+                json!({"item_id": "read-1"}),
+            ),
+        ],
+    );
+
+    let reads = activity
+        .read_transcript_records()
+        .unwrap()
+        .into_iter()
+        .filter_map(|record| match record {
+            spark_storage::TranscriptRecord::SegmentUpsert { segment, .. }
+                if segment.id == "segment-tool-read-1" =>
+            {
+                let call = segment.tool_call.unwrap();
+                Some((
+                    segment.status,
+                    call["status"].clone(),
+                    call["parent_call_id"].clone(),
+                ))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        reads,
+        [
+            ("running".into(), json!("running"), json!("toolu_agent")),
+            ("running".into(), json!("running"), json!("toolu_agent")),
+            ("complete".into(), json!("completed"), json!("toolu_agent")),
+        ]
+    );
+    assert_eq!(
+        subagent_texts(&activity),
+        [pair("assistant_message", "Checking the config.")]
+    );
+}
+
 /// Streamed subagent text and tool output show while the backend still
 /// runs, even when only deltas were sent, and are kept when the stream ends
 /// without completing them.
@@ -1334,14 +1404,20 @@ fn node_transcripts_keep_streamed_subagent_text_and_tool_output() {
             bash.as_ref().map(|bash| bash.status.clone()),
             bash.as_ref()
                 .map(|bash| bash.tool_call.as_ref().unwrap()["output"].clone()),
-            bash.and_then(|bash| bash.parent_call_id),
+            // The segment and the call it shows both name the subagent.
+            bash.map(|bash| {
+                (
+                    bash.parent_call_id,
+                    bash.tool_call.unwrap()["parent_call_id"].clone(),
+                )
+            }),
             subagent_texts(activity),
         )
     };
     let expected_live = (
         Some("running".to_string()),
         Some(json!("line 1\n")),
-        Some("toolu_agent".to_string()),
+        Some((Some("toolu_agent".to_string()), json!("toolu_agent"))),
         vec![
             pair("reasoning", "Thinking"),
             pair("assistant_message", "Checking "),
@@ -1408,7 +1484,7 @@ fn node_transcripts_keep_streamed_subagent_text_and_tool_output() {
         (
             Some("running".to_string()),
             Some(json!("line 1\nline 2\n")),
-            Some("toolu_agent".to_string()),
+            Some((Some("toolu_agent".to_string()), json!("toolu_agent"))),
             vec![
                 pair("reasoning", "Thinking"),
                 pair("assistant_message", "Checking the config.")

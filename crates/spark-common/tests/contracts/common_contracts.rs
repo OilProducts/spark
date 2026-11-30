@@ -648,6 +648,66 @@ fn subagent_segments_nest_under_their_call_without_colliding_with_the_turns() {
     assert_eq!(bash["tool_call"]["output"], "partial");
 }
 
+/// A subagent's call keeps its parent in the call each update shows, its
+/// error is its own, and a message the user sends the turn does not split
+/// the subagent's streaming text.
+#[test]
+fn subagent_segments_keep_their_parent_and_continue_across_delivered_messages() {
+    use spark_common::segments::{is_subagent_segment, materialize_segment_for_event};
+    let mut snapshot = json!({"turns": [{"id": "turn-1", "content": ""}]});
+    for event in [
+        // The parent is named only by the source; the call's own payload,
+        // and a later one naming no parent, still carry it.
+        json!({"kind": "tool_call_started", "status": "running",
+            "source": {"item_id": "read-1", "parent_call_id": "toolu_agent"},
+            "tool_call": {"id": "read-1", "kind": "dynamic_tool", "title": "Read"}}),
+        json!({"kind": "tool_call_completed", "status": "completed",
+            "tool_call": {"id": "read-1", "kind": "dynamic_tool", "title": "Read", "output": "ok"}}),
+        json!({"kind": "content_delta", "channel": "assistant", "content_delta": "Checking ",
+            "source": {"item_id": "block-1", "parent_call_id": "toolu_agent"}}),
+        json!({"kind": "content_delta", "channel": "assistant", "content_delta": "Turn text ",
+            "source": {"item_id": "block-0"}}),
+        json!({"kind": "user_message_delivered", "message": "Also check tests.",
+            "source": {"item_id": "msg-1"}}),
+        json!({"kind": "content_delta", "channel": "assistant", "content_delta": "the config.",
+            "source": {"item_id": "block-1", "parent_call_id": "toolu_agent"}}),
+        json!({"kind": "content_completed", "channel": "assistant", "message": "Checking the config.",
+            "source": {"item_id": "block-1", "parent_call_id": "toolu_agent"}}),
+        json!({"kind": "content_delta", "channel": "assistant", "content_delta": "continues.",
+            "source": {"item_id": "block-0"}}),
+        json!({"kind": "error", "error": "Subagent crashed.",
+            "source": {"item_id": "block-2", "parent_call_id": "toolu_agent"}}),
+    ] {
+        let event: TurnStreamEvent = serde_json::from_value(event).unwrap();
+        materialize_segment_for_event(&mut snapshot, "turn-1", &event, "t", None);
+    }
+    let segments = snapshot["segments"].as_array().unwrap();
+    let read = &segments[0];
+    assert_eq!(read["tool_call"]["parent_call_id"], "toolu_agent");
+    assert_eq!(read["tool_call"]["output"], "ok");
+    let subagent = segments
+        .iter()
+        .filter(|segment| is_subagent_segment(segment) && segment["kind"] == "assistant_message")
+        .map(|segment| {
+            (
+                segment["content"].as_str().unwrap(),
+                segment["status"].as_str().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        subagent,
+        [("Checking the config.", "complete"), ("", "failed")]
+    );
+    // The turn's own text still continues after the message.
+    let turn = segments
+        .iter()
+        .filter(|segment| !is_subagent_segment(segment) && segment["kind"] == "assistant_message")
+        .map(|segment| segment["content"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(turn, ["Turn text ", "continues."]);
+}
+
 #[test]
 fn compaction_segment_says_what_it_freed_when_the_backend_reports_it() {
     let content = |message: Option<&str>| {

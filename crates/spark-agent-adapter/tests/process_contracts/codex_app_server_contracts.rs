@@ -3206,7 +3206,8 @@ fn app_server_collab_agent_calls_become_subagent_tool_calls() {
     );
     for (event, status) in events.iter().zip(["running", "completed"]) {
         let call = event.tool_call.as_ref().unwrap();
-        assert_eq!(call["id"], "collab-1");
+        // The call is its agent thread's, whatever reports it.
+        assert_eq!(call["id"], "thread-child");
         assert_eq!(call["kind"], "subagent");
         assert_eq!(call["title"], "Spawn agent");
         assert_eq!(call["prompt"], "Find the config loader.");
@@ -3252,6 +3253,470 @@ fn app_server_collab_agent_states_become_the_subagent_reply() {
     assert_eq!(
         two["output"],
         "### thread-a (completed)\n\nLoader in src/config.rs.\n\n### thread-b (errored)\n\nTimed out."
+    );
+    // Of several agents, a lone reply still names its agent.
+    let lone = tool_call(json!({
+        "thread-a": {"status": "completed", "message": "Loader in src/config.rs."},
+        "thread-b": {"status": "running", "message": null},
+    }));
+    assert_eq!(
+        lone["output"],
+        "### thread-a (completed)\n\nLoader in src/config.rs."
+    );
+    // Waiting is not a subagent of its own.
+    assert_eq!(lone["kind"], "dynamic_tool");
+}
+
+#[test]
+fn app_server_subagent_activity_is_one_subagent_call_and_collab_waits_are_not() {
+    let mut state = CodexAppServerTurnState::default();
+    let item = |method: &str, item: Value| json!({"method": method, "params": {"threadId": "thread-parent", "turnId": "turn-1", "item": item}});
+    let messages = [
+        item(
+            "item/completed",
+            json!({"id": "act-1", "type": "subAgentActivity", "kind": "started",
+            "agent_thread_id": "thread-review", "agent_path": "/root/frontend_review",
+            "model": "gpt-5.5", "reasoning_effort": "high"}),
+        ),
+        item(
+            "item/completed",
+            json!({"id": "act-2", "type": "SubAgentActivity", "kind": "interacted",
+            "agentThreadId": "thread-review", "agentPath": "/root/frontend_review"}),
+        ),
+        // A bare wait on no known agent is a plain call.
+        item(
+            "item/completed",
+            json!({"id": "wait-0", "type": "collabAgentToolCall", "tool": "wait",
+            "status": "completed", "agentsStates": {}}),
+        ),
+        // A wait's reply reaches the subagent it came from.
+        item(
+            "item/completed",
+            json!({"id": "wait-1", "type": "collabAgentToolCall", "tool": "wait",
+            "status": "completed", "agents_states": {"thread-review": {"status": "completed", "message": "Looks fine."}}}),
+        ),
+        item(
+            "item/completed",
+            json!({"id": "close-1", "type": "collabAgentToolCall", "tool": "closeAgent",
+            "status": "completed", "agentsStates": {}}),
+        ),
+        item(
+            "item/completed",
+            json!({"id": "act-3", "type": "subAgentActivity", "kind": "completed",
+            "agentThreadId": "thread-review", "agentPath": "/root/frontend_review"}),
+        ),
+    ];
+    let calls = messages
+        .iter()
+        .flat_map(|message| process_codex_app_server_message(message, &mut state))
+        .filter_map(|event| Some((event.kind, event.tool_call?)))
+        .collect::<Vec<_>>();
+
+    let subagent = calls
+        .iter()
+        .filter(|(_, call)| call["kind"] == "subagent")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        subagent
+            .iter()
+            .map(|(kind, call)| (kind.clone(), call["status"].as_str().unwrap()))
+            .collect::<Vec<_>>(),
+        [
+            (TurnStreamEventKind::ToolCallUpdated, "running"),
+            (TurnStreamEventKind::ToolCallUpdated, "running"),
+            (TurnStreamEventKind::ToolCallCompleted, "completed"),
+            (TurnStreamEventKind::ToolCallCompleted, "completed"),
+        ]
+    );
+    for (_, call) in &subagent {
+        assert_eq!(call["id"], "thread-review");
+        assert_eq!(call["title"], "frontend_review");
+        assert_eq!(call["model"], "gpt-5.5");
+        assert_eq!(call["reasoning_effort"], "high");
+    }
+    assert_eq!(subagent[2].1["output"], "Looks fine.");
+    assert_eq!(subagent[3].1["output"], "Looks fine.");
+
+    let plain = calls
+        .iter()
+        .filter(|(_, call)| call["kind"] != "subagent")
+        .map(|(_, call)| (call["id"].as_str().unwrap(), call["kind"].as_str().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        plain,
+        [
+            ("wait-0", "dynamic_tool"),
+            ("wait-1", "dynamic_tool"),
+            ("close-1", "dynamic_tool")
+        ]
+    );
+}
+
+/// A spawn and its agent's activities are one call keyed by the agent
+/// thread, in either order; the activity's name and status stand.
+#[test]
+fn app_server_spawn_and_activity_are_one_subagent_call_in_either_order() {
+    let item = |method: &str, item: Value| json!({"method": method, "params": {"threadId": "thread-parent", "turnId": "turn-1", "item": item}});
+    let spawn = |status: &str, receivers: Value| {
+        json!({"id": "collab-1", "type": "collabAgentToolCall", "tool": "spawnAgent", "status": status,
+            "prompt": "Review the frontend.", "model": "gpt-5.5", "receiverThreadIds": receivers, "agentsStates": {}})
+    };
+    let activity = json!({"id": "act-1", "type": "subAgentActivity", "kind": "started",
+        "agentThreadId": "thread-x", "agentPath": "/root/frontend_review"});
+    let orders = [
+        // The spawn starts before its thread exists; the activity comes
+        // before the spawn completes.
+        vec![
+            item("item/started", spawn("inProgress", json!([]))),
+            item("item/completed", activity.clone()),
+            item("item/completed", spawn("completed", json!(["thread-x"]))),
+        ],
+        // The spawn names its thread from the start.
+        vec![
+            item("item/started", spawn("inProgress", json!(["thread-x"]))),
+            item("item/completed", activity.clone()),
+            item("item/completed", spawn("completed", json!(["thread-x"]))),
+        ],
+    ];
+    for messages in orders {
+        let mut state = CodexAppServerTurnState::default();
+        let calls = messages
+            .iter()
+            .flat_map(|message| process_codex_app_server_message(message, &mut state))
+            .filter_map(|event| event.tool_call)
+            .collect::<Vec<_>>();
+        assert!(
+            calls.iter().all(|call| call["id"] == "thread-x"),
+            "{calls:?}"
+        );
+        let last = calls.last().unwrap();
+        assert_eq!(last["kind"], "subagent");
+        assert_eq!(last["title"], "frontend_review");
+        assert_eq!(last["status"], "running");
+        assert_eq!(last["prompt"], "Review the frontend.");
+        assert_eq!(last["model"], "gpt-5.5");
+    }
+}
+
+/// One agent turn of the fake app-server replaying `messages` on thread
+/// `thread-test`, turn `turn-test`, before it answers "Ack".
+fn run_fixture_turn(messages: &[Value]) -> AgentTurnOutput {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let fixture = temp.path().join("fixture.jsonl");
+    fs::write(
+        &fixture,
+        messages
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    let _bin_guard = EnvVarGuard::set("SPARK_CODEX_APP_SERVER_BIN", fake_codex_app_server_bin());
+    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_MODE", "tool-calls");
+    let _trace_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_TOOL_TRACE", &fixture);
+    let _runtime_guard = EnvVarGuard::set(
+        "ATTRACTOR_CODEX_RUNTIME_ROOT",
+        temp.path().join("codex-runtime"),
+    );
+    CodexAppServerBackend::new()
+        .run_agent_turn(AgentTurnRequest {
+            conversation_id: "conversation-fixture".to_string(),
+            project_path: temp.path().to_string_lossy().into_owned(),
+            prompt: "Review it".to_string(),
+            history: Vec::new(),
+            provider: Some("codex".to_string()),
+            model: Some("gpt-codex-test".to_string()),
+            llm_profile: None,
+            reasoning_effort: None,
+            chat_mode: Some("agent".to_string()),
+            metadata: BTreeMap::new(),
+        })
+        .expect("fixture turn")
+}
+
+#[test]
+fn app_server_subagent_thread_items_nest_under_its_call_without_ending_the_turn() {
+    let parent = |method: &str, item: Value| json!({"method": method, "params": {"threadId": "thread-test", "turnId": "turn-test", "item": item}});
+    let child = |method: &str, params: Value| {
+        let mut params = params;
+        params["threadId"] = json!("thread-child");
+        params["turnId"] = json!("turn-child");
+        json!({"method": method, "params": params})
+    };
+    let messages = [
+        // The subagent's thread reports before its parent says it started.
+        child(
+            "item/started",
+            json!({"item": {"id": "child-prompt", "type": "userMessage",
+            "content": [{"type": "text", "text": "Review the frontend."}]}}),
+        ),
+        child(
+            "item/agentMessage/delta",
+            json!({"itemId": "child-msg", "delta": "Frontend "}),
+        ),
+        child(
+            "item/started",
+            json!({"item": {"id": "child-cmd", "type": "commandExecution", "command": "npm test", "status": "inProgress"}}),
+        ),
+        parent(
+            "item/started",
+            json!({"id": "act-1", "type": "subAgentActivity", "kind": "started",
+            "agentThreadId": "thread-child", "agentPath": "/root/frontend_review", "model": "gpt-5.5"}),
+        ),
+        child(
+            "item/completed",
+            json!({"item": {"id": "child-cmd", "type": "commandExecution", "command": "npm test",
+            "status": "completed", "aggregatedOutput": "ok"}}),
+        ),
+        child(
+            "item/completed",
+            json!({"item": {"id": "child-msg", "type": "agentMessage", "text": "Frontend looks fine.", "phase": "final_answer"}}),
+        ),
+        // The subagent's own turn ending, even failed, does not end the turn.
+        json!({"method": "turn/completed", "params": {"threadId": "thread-child", "turn": {"id": "turn-child", "status": "failed"}}}),
+        json!({"method": "error", "params": {"threadId": "thread-child", "turnId": "turn-child", "message": "child broke"}}),
+        parent(
+            "item/completed",
+            json!({"id": "parent-note", "type": "agentMessage", "text": "Review is back.", "phase": "commentary"}),
+        ),
+        parent(
+            "item/completed",
+            json!({"id": "act-2", "type": "subAgentActivity", "kind": "completed",
+            "agentThreadId": "thread-child", "agentPath": "/root/frontend_review"}),
+        ),
+        // An unknown thread's output is not the turn's.
+        json!({"method": "item/agentMessage/delta", "params": {"threadId": "thread-other", "turnId": "turn-other", "itemId": "other", "delta": "Stray."}}),
+    ];
+    let output = run_fixture_turn(&messages);
+
+    assert_eq!(output.final_assistant_text.as_deref(), Some("Ack"));
+    // Every event stays the turn's own thread and turn.
+    assert!(output.events.iter().all(|event| {
+        event.source.app_thread_id.as_deref() == Some("thread-test")
+            && event.source.app_turn_id.as_deref() == Some("turn-test")
+    }));
+    let calls = |id: &str| {
+        output
+            .events
+            .iter()
+            .filter_map(|event| event.tool_call.as_ref())
+            .filter(|call| call["id"] == id)
+            .collect::<Vec<_>>()
+    };
+    let subagent = calls("thread-child");
+    // Its thread's prompt fills the call once the call is known.
+    assert_eq!(
+        subagent
+            .iter()
+            .map(|call| (call["status"].as_str().unwrap(), call["prompt"].as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("running", None),
+            ("running", Some("Review the frontend.")),
+            ("completed", Some("Review the frontend."))
+        ]
+    );
+    assert!(subagent
+        .iter()
+        .all(|call| call["title"] == "frontend_review" && call["model"] == "gpt-5.5"));
+    // The turn ran on after the subagent's turn ended.
+    assert!(output.events.iter().any(|event| {
+        event.source.parent_call_id.is_none()
+            && event.content_delta.as_deref() == Some("Review is back.")
+    }));
+    let command = calls("child-cmd");
+    assert_eq!(command.len(), 2);
+    assert!(command
+        .iter()
+        .all(|call| call["parent_call_id"] == "thread-child"));
+    let child_text = output
+        .events
+        .iter()
+        .filter(|event| event.channel == Some(TurnStreamChannel::Assistant))
+        .filter(|event| event.source.parent_call_id.as_deref() == Some("thread-child"))
+        .map(|event| (event.kind.clone(), event.content_delta.clone().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        child_text,
+        [
+            (TurnStreamEventKind::ContentDelta, "Frontend ".to_string()),
+            (
+                TurnStreamEventKind::ContentCompleted,
+                "Frontend looks fine.".to_string()
+            ),
+        ]
+    );
+    assert!(!output.events.iter().any(|event| {
+        event.content_delta.as_deref() == Some("Stray.")
+            || event.error.as_deref() == Some("child broke")
+    }));
+}
+
+/// A subagent's own subagents nest under the thread that started them, at
+/// any depth, with their tools and replies, even when their thread reports
+/// before its parent names it.
+#[test]
+fn app_server_nested_subagents_nest_under_the_thread_that_started_them() {
+    let on = |thread: &str, method: &str, params: Value| {
+        let mut params = params;
+        params["threadId"] = json!(thread);
+        params["turnId"] = json!(thread.replace("thread", "turn"));
+        json!({"method": method, "params": params})
+    };
+    let activity = |id: &str, kind: &str, thread: &str, path: &str| {
+        json!({"item": {"id": id, "type": "subAgentActivity", "kind": kind,
+            "agentThreadId": thread, "agentPath": path}})
+    };
+    let command = |status: &str| {
+        json!({"item": {"id": "grand-cmd", "type": "commandExecution", "command": "npm run lint:css",
+            "status": status, "aggregatedOutput": "ok"}})
+    };
+    let reply = |id: &str, text: &str| json!({"item": {"id": id, "type": "agentMessage", "text": text, "phase": "final_answer"}});
+    let messages = [
+        on(
+            "thread-test",
+            "item/started",
+            activity("act-1", "started", "thread-child", "/root/frontend_review"),
+        ),
+        // The grandchild reports before its parent names it.
+        on("thread-grand", "item/started", command("inProgress")),
+        on(
+            "thread-child",
+            "item/started",
+            activity(
+                "act-2",
+                "started",
+                "thread-grand",
+                "/root/frontend_review/css",
+            ),
+        ),
+        on("thread-grand", "item/completed", command("completed")),
+        on(
+            "thread-grand",
+            "item/started",
+            activity(
+                "act-3",
+                "started",
+                "thread-deep",
+                "/root/frontend_review/css/colors",
+            ),
+        ),
+        on(
+            "thread-deep",
+            "item/completed",
+            reply("deep-msg", "Colors fine."),
+        ),
+        on(
+            "thread-grand",
+            "item/completed",
+            reply("grand-msg", "CSS fine."),
+        ),
+        on(
+            "thread-child",
+            "item/completed",
+            activity(
+                "act-4",
+                "completed",
+                "thread-grand",
+                "/root/frontend_review/css",
+            ),
+        ),
+        on(
+            "thread-test",
+            "item/completed",
+            activity(
+                "act-5",
+                "completed",
+                "thread-child",
+                "/root/frontend_review",
+            ),
+        ),
+    ];
+    let output = run_fixture_turn(&messages);
+
+    assert_eq!(output.final_assistant_text.as_deref(), Some("Ack"));
+    assert!(output.events.iter().all(|event| {
+        event.source.app_thread_id.as_deref() == Some("thread-test")
+            && event.source.app_turn_id.as_deref() == Some("turn-test")
+    }));
+    // Each call's events, as (status, its parent on the event and the call).
+    let calls = |id: &str| {
+        output
+            .events
+            .iter()
+            .filter(|event| {
+                event
+                    .tool_call
+                    .as_ref()
+                    .is_some_and(|call| call["id"] == id)
+            })
+            .map(|event| {
+                let call = event.tool_call.as_ref().unwrap();
+                assert_eq!(
+                    event.source.parent_call_id.as_deref(),
+                    call["parent_call_id"].as_str()
+                );
+                (
+                    call["status"].as_str().unwrap().to_string(),
+                    call["parent_call_id"].as_str().map(str::to_string),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let under = |parent: &str, statuses: &[&str]| {
+        statuses
+            .iter()
+            .map(|status| (status.to_string(), Some(parent.to_string())))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        calls("thread-child"),
+        [
+            ("running".to_string(), None),
+            ("completed".to_string(), None)
+        ]
+    );
+    assert_eq!(
+        calls("thread-grand"),
+        under("thread-child", &["running", "completed"])
+    );
+    assert_eq!(
+        calls("grand-cmd"),
+        under("thread-grand", &["running", "completed"])
+    );
+    assert_eq!(calls("thread-deep"), under("thread-grand", &["running"]));
+    let grand = output
+        .events
+        .iter()
+        .find_map(|event| {
+            event
+                .tool_call
+                .as_ref()
+                .filter(|call| call["id"] == "thread-grand")
+        })
+        .unwrap();
+    assert_eq!(grand["title"], "css");
+    let replies = output
+        .events
+        .iter()
+        .filter(|event| event.kind == TurnStreamEventKind::ContentCompleted)
+        .filter_map(|event| {
+            Some((
+                event.source.parent_call_id.as_deref()?,
+                event.content_delta.as_deref()?,
+            ))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        replies,
+        [
+            ("thread-deep", "Colors fine."),
+            ("thread-grand", "CSS fine.")
+        ]
     );
 }
 

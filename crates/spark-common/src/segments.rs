@@ -452,7 +452,6 @@ pub fn materialize_segment_for_event<S: SegmentStore + ?Sized>(
                     build_segment_source(event, tool_call_id(&tool_call).as_deref()),
                 )
             });
-            stamp_parent_call_id(&mut segment, event);
             set_string_value(&mut segment, "status", &status);
             set_string_value(&mut segment, "updated_at", now);
             set_value(
@@ -461,6 +460,7 @@ pub fn materialize_segment_for_event<S: SegmentStore + ?Sized>(
                 build_segment_source(event, tool_call_id(&tool_call).as_deref()),
             );
             set_value(&mut segment, "tool_call", tool_call);
+            stamp_parent_call_id(&mut segment, event);
             if status == "complete" || status == "failed" {
                 set_string_value(&mut segment, "completed_at", now);
             }
@@ -502,10 +502,12 @@ pub fn materialize_segment_for_event<S: SegmentStore + ?Sized>(
                     build_segment_source(event, tool_call_id(&tool_call).as_deref()),
                 )
             });
-            stamp_parent_call_id(&mut segment, event);
             set_string_value(&mut segment, "status", &status);
             set_string_value(&mut segment, "updated_at", now);
             set_value(&mut segment, "tool_call", tool_call);
+            // After the payload replaces the segment's call, so the call
+            // keeps the subagent it runs under.
+            stamp_parent_call_id(&mut segment, event);
             if status != "running" {
                 set_string_value(&mut segment, "completed_at", now);
             }
@@ -618,6 +620,7 @@ pub fn materialize_segment_for_event<S: SegmentStore + ?Sized>(
                 .clone()
                 .or_else(|| event.message.clone())
                 .unwrap_or_else(|| "Conversation turn failed.".to_string());
+            stamp_parent_call_id(&mut segment, event);
             if let Some(text) = event_text(event) {
                 set_string_value(&mut segment, "content", &text);
             }
@@ -765,14 +768,18 @@ pub fn agent_event_segment_shell(
 
 /// Output for an item that was already streaming when a user message was
 /// delivered continues in a segment after that message, so the transcript
-/// keeps the order things happened in.
+/// keeps the order things happened in. A subagent's item is not split: the
+/// message goes to the turn's own agent, not the subagent.
 pub fn continued_segment_id<S: SegmentStore + ?Sized>(
     snapshot: &S,
     turn_id: &str,
     item_segment_id: &str,
 ) -> String {
     let order = |segment: &Value| segment.get("order").and_then(Value::as_i64).unwrap_or(0);
-    let Some(item) = snapshot.segment(item_segment_id) else {
+    let Some(item) = snapshot
+        .segment(item_segment_id)
+        .filter(|item| !is_subagent_segment(item))
+    else {
         return item_segment_id.to_string();
     };
     match snapshot.latest_user_message(turn_id) {
@@ -953,18 +960,25 @@ pub fn event_parent_call_id(event: &TurnStreamEvent) -> Option<String> {
 }
 
 /// Marks a segment as a subagent's, so the turn's own reply never reads it.
+/// A segment already marked stays its subagent's when a later event omits it.
 fn stamp_parent_call_id(segment: &mut Value, event: &TurnStreamEvent) {
-    if let Some(parent_call_id) = event_parent_call_id(event) {
-        set_string_value(segment, "parent_call_id", &parent_call_id);
-        if let Some(tool_call) = segment.get_mut("tool_call").and_then(Value::as_object_mut) {
-            if tool_call
-                .get("parent_call_id")
-                .and_then(Value::as_str)
-                .and_then(non_empty_string)
-                .is_none()
-            {
-                tool_call.insert("parent_call_id".to_string(), Value::String(parent_call_id));
-            }
+    let Some(parent_call_id) = event_parent_call_id(event).or_else(|| {
+        segment
+            .get("parent_call_id")
+            .and_then(Value::as_str)
+            .and_then(non_empty_string)
+    }) else {
+        return;
+    };
+    set_string_value(segment, "parent_call_id", &parent_call_id);
+    if let Some(tool_call) = segment.get_mut("tool_call").and_then(Value::as_object_mut) {
+        if tool_call
+            .get("parent_call_id")
+            .and_then(Value::as_str)
+            .and_then(non_empty_string)
+            .is_none()
+        {
+            tool_call.insert("parent_call_id".to_string(), Value::String(parent_call_id));
         }
     }
 }

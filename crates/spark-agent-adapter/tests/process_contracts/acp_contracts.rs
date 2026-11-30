@@ -547,6 +547,89 @@ fn acp_subagent_calls_nest_their_tools_and_report_text_output() {
 }
 
 #[test]
+fn acp_antigravity_subagent_names_its_fields_and_owns_its_conversation_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = |text: &str| json!([{"type": "content", "content": {"type": "text", "text": text}}]);
+    let script = json!({
+        "updates": [
+            {"sessionUpdate": "tool_call", "toolCallId": "sub-1", "title": "invoke_subagent", "kind": "other",
+             "status": "in_progress",
+             "rawInput": {"Role": "Reviewer", "TypeName": "browser", "Task": "Check the page.", "Model": "gemini-3"}},
+            // An empty input keeps what is known; an empty output shows the
+            // text content, which names the subagent's conversation.
+            {"sessionUpdate": "tool_call_update", "toolCallId": "sub-1", "status": "in_progress",
+             "rawInput": {}, "rawOutput": {}, "content": text("{\"conversationId\": \"conv-9\"}")},
+            // A structured result shows unwrapped.
+            {"sessionUpdate": "tool_call_update", "toolCallId": "sub-1", "status": "in_progress",
+             "rawOutput": {"result": {"conversationId": "conv-9"}}},
+            // The subagent's calls are scoped to its conversation.
+            {"sessionUpdate": "tool_call", "toolCallId": "conv-9:call-1", "title": "Read file", "kind": "read",
+             "status": "pending",
+             "rawOutput": {"result": [{"type": "text", "text": "file body"}, {"type": "image", "data": "aGk=", "mimeType": "image/png"}]}},
+            {"sessionUpdate": "tool_call_update", "toolCallId": "conv-9:call-1", "status": "completed"},
+            // Another conversation's calls are not this subagent's.
+            {"sessionUpdate": "tool_call", "toolCallId": "conv-90:call-1", "title": "Other", "kind": "read",
+             "status": "completed"},
+            {"sessionUpdate": "tool_call_update", "toolCallId": "sub-1", "status": "completed",
+             "rawOutput": {"response": "All good."}},
+            chunk("agent_message_chunk", "Done."),
+        ],
+    });
+    let turn = run(&request(dir.path(), script, json!({})), |_| {})
+        .0
+        .expect("turn");
+
+    let calls = turn
+        .output
+        .events
+        .iter()
+        .filter_map(|event| {
+            Some((
+                event.source.parent_call_id.clone(),
+                event.tool_call.clone()?,
+            ))
+        })
+        .collect::<Vec<_>>();
+    let subagent = calls
+        .iter()
+        .filter(|(_, call)| call["id"] == "sub-1")
+        .map(|(_, call)| call)
+        .collect::<Vec<_>>();
+    assert_eq!(subagent.len(), 4);
+    for call in &subagent {
+        assert_eq!(call["kind"], "subagent");
+        assert_eq!(call["title"], "Reviewer");
+        assert_eq!(call["subagent_type"], "browser");
+        assert_eq!(call["prompt"], "Check the page.");
+        assert_eq!(call["model"], "gemini-3");
+    }
+    assert_eq!(subagent[1]["output"], "{\"conversationId\": \"conv-9\"}");
+    // A lone wrapper's text is the output.
+    assert_eq!(
+        subagent[2]["output"],
+        "{\n  \"conversationId\": \"conv-9\"\n}"
+    );
+    assert_eq!(subagent[3]["output"], "All good.");
+
+    let child = calls
+        .iter()
+        .filter(|(_, call)| call["id"] == "conv-9:call-1")
+        .collect::<Vec<_>>();
+    assert_eq!(child.len(), 2);
+    for (parent, call) in &child {
+        assert_eq!(parent.as_deref(), Some("sub-1"));
+        assert_eq!(call["parent_call_id"], "sub-1");
+        // Of mixed content, the text is shown.
+        assert_eq!(call["output"], "file body");
+    }
+    let (parent, other) = calls
+        .iter()
+        .find(|(_, call)| call["id"] == "conv-90:call-1")
+        .unwrap();
+    assert!(parent.is_none() && other.get("parent_call_id").is_none());
+}
+
+#[test]
 fn acp_diff_content_becomes_file_changes_beside_output_and_locations() {
     let dir = tempfile::tempdir().unwrap();
     let old = (1..=8).map(|n| format!("line {n}\n")).collect::<String>();
