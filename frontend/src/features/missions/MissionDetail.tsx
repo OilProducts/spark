@@ -174,7 +174,7 @@ export function MissionDetail({ mission, project, busy, error, narrow, focusRequ
     const modelLabel = [stored?.model || stored?.llm_profile || stored?.provider, stored?.reasoning_effort].filter(Boolean).join(' · ') || 'Project default'
     const objective = mission.fields.description || 'No objective'
     const closedActor = mission.closed?.actor ? closedActors[mission.closed.actor] ?? mission.closed.actor : ''
-    return <section aria-label="Mission details" className="flex min-h-0 min-w-0 flex-1 flex-col" onKeyDown={e => {
+    return <section aria-label="Mission details" data-escape-pane className="flex min-h-0 min-w-0 flex-1 flex-col" onKeyDown={e => {
         // Menu keys arrive through the portal; only the pane's own Escape dismisses it.
         if (e.key === 'Escape' && !e.defaultPrevented && !e.nativeEvent.isComposing && !busy && e.currentTarget.contains(e.target as Node)) { e.stopPropagation(); close() }
     }}>

@@ -159,11 +159,12 @@ describe('RunTranscript subagents', () => {
     expect(block).not.toHaveClass('rounded-lg')
     expect(block).toHaveClass('border-l-2')
 
-    // Its type, task and stats, and its reply in one line; never its brief, narration, thinking or calls.
+    // Its type, task and stats; never its brief, narration, thinking, calls or reply (here without a summary, no line at all).
     expect(block).toHaveTextContent('Explore')
     expect(block).toHaveTextContent('Find the config loader')
     expect(block).toHaveTextContent('2 tool calls · 1m 05s · 12.3k tokens · haiku')
-    expect(screen.getByTestId('run-subagent-note-agent')).toHaveTextContent('It loads in **config.rs**.')
+    expect(screen.queryByTestId('run-subagent-note-agent')).toBeNull()
+    expect(block).not.toHaveTextContent('config.rs')
     expect(screen.queryByText('Find where config loads.')).toBeNull()
     expect(screen.queryByText('src', { selector: 'em' })).toBeNull()
     expect(screen.queryByText('Scanning the tree')).toBeNull()

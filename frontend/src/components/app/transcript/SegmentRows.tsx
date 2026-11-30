@@ -492,7 +492,7 @@ export function SubagentReply({
 /**
  * A subagent where its parent delegated to it: a compact anchor, not its conversation, which
  * reads in full in its own thread. A hairline spine (pulsing while it runs), its status, type,
- * task and stats, and one line: its latest step while it runs, else its summary. A click opens
+ * task and stats, and one line: its latest step while it runs, else its own summary, if any. A click opens
  * its thread (`onOpen`); `onSplit` opens it beside this one on a wide enough surface.
  */
 export function SubagentRow({
@@ -513,8 +513,8 @@ export function SubagentRow({
     const running = toolCall.status === 'running'
     const status = getToolCallStatusPresentation(toolCall.status)
     const stats = subagentStats(toolCall, toolCount)
-    // ponytail: the reply's opening, whitespace folded, when it has no summary; the row truncates it.
-    const note = running ? subagentLiveStatus(toolCall) : (toolCall.summary || subagentReply(toolCall))?.replace(/\s+/g, ' ').trim().slice(0, 240)
+    // Done, only its own summary: a reply (raw JSON, Markdown) reads in its thread, not here.
+    const note = running ? subagentLiveStatus(toolCall) : toolCall.summary?.replace(/\s+/g, ' ').trim()
     const body = (
         <>
             <span className="flex min-w-0 items-center gap-2">
