@@ -484,19 +484,34 @@ fn reasoning_settings_are_nullable_backward_compatible_and_field_validated() {
 #[test]
 fn subagent_segments_nest_under_their_call_without_colliding_with_the_turns() {
     use spark_common::segments::{is_subagent_segment, materialize_segment_for_event};
-    let content = |kind, channel, text: &str, parent: Option<&str>| {
+    let content_in = |kind, channel, text: &str, parent: Option<&str>, item: &str| {
         let mut event = TurnStreamEvent::content_delta(channel, text);
         event.kind = kind;
         event.source.app_turn_id = Some("app-turn".to_string());
-        event.source.item_id = Some("block-1".to_string());
+        event.source.item_id = Some(item.to_string());
         event.source.parent_call_id = parent.map(str::to_string);
         event
+    };
+    let content = |kind, channel, text: &str, parent: Option<&str>| {
+        content_in(kind, channel, text, parent, "block-1")
     };
     let mut tool = TurnStreamEvent::new(TurnStreamEventKind::ToolCallStarted).unwrap();
     tool.tool_call = Some(
         json!({"id": "toolu_grep", "kind": "dynamic_tool", "title": "Grep",
         "parent_call_id": "toolu_agent"}),
     );
+    // Without an app turn id, a subagent's distinct items stay distinct.
+    let unscoped = |text: &str, item: &str| {
+        let mut event = content_in(
+            TurnStreamEventKind::ContentCompleted,
+            TurnStreamChannel::Assistant,
+            text,
+            Some("toolu_agent"),
+            item,
+        );
+        event.source.app_turn_id = None;
+        event
+    };
     let events = [
         content(
             TurnStreamEventKind::ContentCompleted,
@@ -523,6 +538,16 @@ fn subagent_segments_nest_under_their_call_without_colliding_with_the_turns() {
             Some("toolu_agent"),
         ),
         tool,
+        // A turn item named like a scoped subagent item never aliases it.
+        content_in(
+            TurnStreamEventKind::ContentCompleted,
+            TurnStreamChannel::Assistant,
+            "Turn item.",
+            None,
+            "subagent-toolu_agent-block-1",
+        ),
+        unscoped("First item.", "block-a"),
+        unscoped("Second item.", "block-b"),
     ];
     let mut container = json!({"turns": [{"id": "turn-1", "content": "Turn reply."}]});
     for event in &events {
@@ -554,18 +579,33 @@ fn subagent_segments_nest_under_their_call_without_colliding_with_the_turns() {
         [
             ("segment-assistant-app-turn-block-1", "Delegating.", None),
             (
-                "segment-reasoning-app-turn-subagent-toolu_agent-block-1-0",
+                "segment-subagent-11-toolu_agent-reasoning-app-turn-block-1-0",
                 "Subagent thinking",
                 Some("toolu_agent")
             ),
             (
-                "segment-assistant-app-turn-subagent-toolu_agent-block-1",
+                "segment-subagent-11-toolu_agent-assistant-app-turn-block-1",
                 "Subagent narration",
                 Some("toolu_agent")
             ),
             ("segment-tool-turn-1-toolu_grep", "", Some("toolu_agent")),
             (
-                "segment-assistant-app-turn-subagent-toolu_other-block-1",
+                "segment-assistant-app-turn-subagent-toolu_agent-block-1",
+                "Turn item.",
+                None
+            ),
+            (
+                "segment-subagent-11-toolu_agent-assistant-turn-1-block-a",
+                "First item.",
+                Some("toolu_agent")
+            ),
+            (
+                "segment-subagent-11-toolu_agent-assistant-turn-1-block-b",
+                "Second item.",
+                Some("toolu_agent")
+            ),
+            (
+                "segment-subagent-11-toolu_other-assistant-app-turn-block-1",
                 "",
                 Some("toolu_other")
             ),
@@ -576,7 +616,7 @@ fn subagent_segments_nest_under_their_call_without_colliding_with_the_turns() {
             .iter()
             .filter(|segment| !is_subagent_segment(segment))
             .count(),
-        1
+        2
     );
 }
 

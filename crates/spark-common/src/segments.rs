@@ -966,15 +966,34 @@ pub fn is_subagent_segment(segment: &Value) -> bool {
         .is_some_and(|id| !id.trim().is_empty())
 }
 
-/// A subagent's text segments are scoped under its call, so its item ids
-/// never collide with the turn's own.
-fn subagent_scope(event: &TurnStreamEvent) -> String {
-    event_parent_call_id(event)
-        .map(|parent_call_id| format!("-subagent-{parent_call_id}"))
-        .unwrap_or_default()
+/// A subagent's text segment id, in its own `segment-subagent-` namespace so
+/// no turn item id can alias it; the parent call id is length-prefixed so
+/// two calls' ids never run into each other.
+fn subagent_segment_id(kind: &str, turn_id: &str, event: &TurnStreamEvent) -> Option<String> {
+    let parent_call_id = event_parent_call_id(event)?;
+    let scope = event
+        .source
+        .app_turn_id
+        .as_deref()
+        .and_then(non_empty_string)
+        .unwrap_or_else(|| turn_id.to_string());
+    let item_id = event
+        .source
+        .item_id
+        .as_deref()
+        .and_then(non_empty_string)
+        .unwrap_or_else(|| kind.to_string());
+    Some(format!(
+        "segment-subagent-{}-{parent_call_id}-{kind}-{scope}-{item_id}",
+        parent_call_id.len()
+    ))
 }
 
 pub fn reasoning_segment_id(turn_id: &str, event: &TurnStreamEvent) -> String {
+    let summary_index = event.source.summary_index.unwrap_or(0);
+    if let Some(id) = subagent_segment_id("reasoning", turn_id, event) {
+        return format!("{id}-{summary_index}");
+    }
     let app_turn_id = event
         .source
         .app_turn_id
@@ -987,13 +1006,13 @@ pub fn reasoning_segment_id(turn_id: &str, event: &TurnStreamEvent) -> String {
         .as_deref()
         .and_then(non_empty_string)
         .unwrap_or_else(|| "reasoning".to_string());
-    let summary_index = event.source.summary_index.unwrap_or(0);
-    let scope = subagent_scope(event);
-    format!("segment-reasoning-{app_turn_id}{scope}-{item_id}-{summary_index}")
+    format!("segment-reasoning-{app_turn_id}-{item_id}-{summary_index}")
 }
 
 pub fn assistant_segment_id(turn_id: &str, event: &TurnStreamEvent) -> String {
-    let scope = subagent_scope(event);
+    if let Some(id) = subagent_segment_id("assistant", turn_id, event) {
+        return id;
+    }
     match (
         event
             .source
@@ -1003,14 +1022,16 @@ pub fn assistant_segment_id(turn_id: &str, event: &TurnStreamEvent) -> String {
         event.source.item_id.as_deref().and_then(non_empty_string),
     ) {
         (Some(app_turn_id), Some(item_id)) => {
-            format!("segment-assistant-{app_turn_id}{scope}-{item_id}")
+            format!("segment-assistant-{app_turn_id}-{item_id}")
         }
-        _ => format!("segment-assistant-{turn_id}{scope}"),
+        _ => format!("segment-assistant-{turn_id}"),
     }
 }
 
 pub fn plan_segment_id(turn_id: &str, event: &TurnStreamEvent) -> String {
-    let scope = subagent_scope(event);
+    if let Some(id) = subagent_segment_id("plan", turn_id, event) {
+        return id;
+    }
     match (
         event
             .source
@@ -1020,9 +1041,9 @@ pub fn plan_segment_id(turn_id: &str, event: &TurnStreamEvent) -> String {
         event.source.item_id.as_deref().and_then(non_empty_string),
     ) {
         (Some(app_turn_id), Some(item_id)) => {
-            format!("segment-plan-{app_turn_id}{scope}-{item_id}")
+            format!("segment-plan-{app_turn_id}-{item_id}")
         }
-        _ => format!("segment-plan-{turn_id}{scope}"),
+        _ => format!("segment-plan-{turn_id}"),
     }
 }
 
