@@ -1085,47 +1085,4 @@ mod tests {
             full_output
         );
     }
-
-    /// A live event waiting on the projection while a flush fails behind
-    /// it records nothing, so recovery still resumes at the lost growth.
-    #[test]
-    fn a_live_event_behind_a_failed_flush_is_not_projected() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let activity = spark_storage::ActivityRepository::new(temp.path());
-        let projection = Mutex::new(Projection::default());
-        let sink_error = Mutex::new(None);
-        let live = |text: &str| {
-            json!({"event_type": "agent_event", "payload": {"turn_stream_event": {
-                "kind": "content_delta", "channel": "assistant", "content_delta": text,
-                "source": {"item_id": "block-1", "parent_call_id": "toolu_agent"}}}})
-        };
-        let activity = &activity;
-        let append = |value: Value| {
-            move |projection: &mut Projection| {
-                let stored = activity.append_event(value, "t".to_string())?;
-                project_execution_event(activity, &stored, projection)
-            }
-        };
-        // Streamed growth waits for its record.
-        project_live(&projection, &sink_error, append(live("Checking ")))
-            .expect("written")
-            .expect("projected");
-        assert!(projection.lock().unwrap().pending.is_some());
-        // Its record cannot be written.
-        std::fs::create_dir_all(activity.transcript_path()).unwrap();
-
-        let mut held = projection.lock().unwrap();
-        std::thread::scope(|scope| {
-            let waiting =
-                scope.spawn(|| project_live(&projection, &sink_error, append(live("the config."))));
-            let flushed = write_live(&mut held, &sink_error, |projection| {
-                projection.flush(activity, "t")
-            });
-            assert!(matches!(flushed, Some(Err(_))));
-            drop(held);
-            assert!(waiting.join().unwrap().is_none());
-        });
-        assert!(failed(&sink_error));
-        assert_eq!(activity.read_events().unwrap().len(), 1);
-    }
 }

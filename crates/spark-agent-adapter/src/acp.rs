@@ -3906,15 +3906,26 @@ impl Translate {
     }
 
     /// A `<uuid>:<call>` call whose conversation nothing names yet belongs
-    /// to the turn's one `invoke_subagent` call outside it no conversation names,
-    /// if there is exactly one; with several it stays unparented rather than
-    /// guessed.
+    /// to the subagent call its metadata names, or else to the turn's one
+    /// `invoke_subagent` call outside it no conversation names, if there is
+    /// exactly one; with several it stays unparented rather than guessed.
     fn bind_conversation(&mut self, id: &str) {
         let (Some((conversation, _)), Some(raw)) = (id.split_once(':'), self.tool_calls.get(id))
         else {
             return;
         };
-        if uuid::Uuid::try_parse(conversation).is_err() || self.parent_call_id(id, raw).is_some() {
+        if uuid::Uuid::try_parse(conversation).is_err()
+            || self.subagent_conversations.contains_key(conversation)
+        {
+            return;
+        }
+        if let Some(parent) = meta_parent_call_id(&raw["_meta"]) {
+            if self.subagent_calls.contains_key(&parent)
+                && !parent.starts_with(&format!("{conversation}:"))
+            {
+                self.subagent_conversations
+                    .insert(conversation.to_string(), parent);
+            }
             return;
         }
         let mut unmapped = self.subagent_calls.iter().filter_map(|(call, name)| {
