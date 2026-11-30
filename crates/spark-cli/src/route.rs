@@ -6,6 +6,7 @@ use clap::ArgMatches;
 use serde_json::{json, Map, Value};
 use spark_common::paths::Environment;
 
+use crate::cli::{CONNECTION_PROVIDERS, USAGE_PROVIDERS};
 use crate::conversations::new_conversation_id;
 use crate::input::{
     env_conversation_handle, env_mission_id, env_project_path, env_run_id, json_input, launch_body,
@@ -86,6 +87,17 @@ pub(crate) fn route(
     };
     let by_handle =
         |handle: &str| format!("/workspace/api/conversations/by-handle/{}", encode(handle));
+    let text_or_json = |view: View| if text { view } else { View::Json };
+    let providers = |endpoint: &'static str, all: &[&str]| ApiRequestPlan {
+        view: View::Providers {
+            providers: value_of(m, "provider")
+                .map(|provider| vec![provider])
+                .unwrap_or_else(|| all.iter().map(|provider| provider.to_string()).collect()),
+            endpoint,
+            text,
+        },
+        ..request(Get, "/workspace/api".to_string())
+    };
     let plan = match names {
         ["flow", "list"] => {
             let path = match value_of(m, "environment") {
@@ -475,6 +487,77 @@ pub(crate) fn route(
                 ..request(Get, format!("/workspace/api/projects/chat-models{q}"))
             }
         }
+        ["inbox"] => ApiRequestPlan {
+            view: View::Inbox {
+                project: explicit_project.clone(),
+                text,
+            },
+            ..request(Get, "/workspace/api/attention".to_string())
+        },
+        ["usage"] => providers("usage", USAGE_PROVIDERS),
+        ["connection"] => providers("connection", CONNECTION_PROVIDERS),
+        ["project", "register"] => {
+            let mut project = Map::new();
+            put(&mut project, "project_path", Some(id.clone()));
+            put(
+                &mut project,
+                "execution_profile_id",
+                value_of(m, "execution-profile"),
+            );
+            ApiRequestPlan {
+                body: body(project),
+                ..request(Post, "/workspace/api/projects/register".to_string())
+            }
+        }
+        ["project", "delete"] => request(
+            Delete,
+            format!(
+                "/workspace/api/projects{}",
+                query(&[("project_path", Some(id.clone()))])
+            ),
+        ),
+        ["project", "metadata"] => {
+            let Some(directory) = value_of(m, "id").or_else(|| env_project_path(env)) else {
+                return Err(usage_error(format!(
+                    "spark project metadata requires <PATH> (or {}).",
+                    spark_common::project::PROJECT_PATH_ENV
+                )));
+            };
+            ApiRequestPlan {
+                view: text_or_json(View::ProjectMetadataText),
+                ..request(
+                    Get,
+                    format!(
+                        "/workspace/api/projects/metadata{}",
+                        query(&[("directory", Some(directory))])
+                    ),
+                )
+            }
+        }
+        ["project", "state"] => {
+            let mut state = Map::new();
+            put(&mut state, "project_path", Some(id.clone()));
+            if let Some(favorite) = m.try_get_one::<bool>("favorite").ok().flatten() {
+                state.insert("is_favorite".to_string(), Value::Bool(*favorite));
+            }
+            if switch_of(m, "clear-execution-profile") {
+                state.insert("execution_profile_id".to_string(), Value::Null);
+            }
+            put(
+                &mut state,
+                "execution_profile_id",
+                value_of(m, "execution-profile"),
+            );
+            put(
+                &mut state,
+                "expected_revision",
+                value_of(m, "expected-revision"),
+            );
+            ApiRequestPlan {
+                body: body(state),
+                ..request(Patch, "/workspace/api/projects/state".to_string())
+            }
+        }
         ["project", "list"] => ApiRequestPlan {
             view: if text {
                 View::ProjectListText
@@ -615,6 +698,21 @@ pub(crate) fn route(
                 ),
             )
         }
+        ["role", leaf @ ("get" | "memory")] => {
+            let role_project = require_project(&format!("spark role {leaf}"))?;
+            let (route, view) = match *leaf {
+                "get" => ("file", View::RoleFileText),
+                _ => ("memory", View::RoleMemoryText),
+            };
+            let q = query(&[
+                ("project_path", Some(role_project)),
+                ("file", value_of(m, "file")),
+            ]);
+            ApiRequestPlan {
+                view: text_or_json(view),
+                ..request(Get, format!("/workspace/api/roles/{enc_id}/{route}{q}"))
+            }
+        }
         ["role", verb] => {
             let role_project = require_project(&format!("spark role {verb}"))?;
             ApiRequestPlan {
@@ -643,6 +741,13 @@ pub(crate) fn route(
                 View::Json
             },
             ..request(Get, format!("/workspace/api/triggers{in_listed_project}"))
+        },
+        ["trigger", "issues"] => ApiRequestPlan {
+            view: text_or_json(View::TriggerIssuesText),
+            ..request(
+                Get,
+                format!("/workspace/api/trigger-issues{in_listed_project}"),
+            )
         },
         ["trigger", "get"] => {
             let trigger_project = require_project("spark trigger get")?;
