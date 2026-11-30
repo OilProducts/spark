@@ -22,17 +22,22 @@ pub(crate) fn new_conversation_id(project_path: Option<&str>) -> String {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("-");
-    // `RandomState` is seeded from the OS; the clock keeps two ids in one
-    // process apart.
-    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-    hasher.write_u128(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos(),
-    );
+    // Two OS-seeded `RandomState` hashes give a 128-bit suffix; the clock
+    // keeps calls within the same process apart.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let mut hi = std::collections::hash_map::RandomState::new().build_hasher();
+    let mut lo = std::collections::hash_map::RandomState::new().build_hasher();
+    hi.write_u128(now);
+    lo.write_u128(now.wrapping_add(1));
     let slug = if slug.is_empty() { "project" } else { &slug };
-    format!("conversation-{slug}-{:08x}", hasher.finish() as u32)
+    format!(
+        "conversation-{slug}-{:016x}{:016x}",
+        hi.finish(),
+        lo.finish()
+    )
 }
 
 /// Reads the conversation by handle at the plan's path for its id, project
@@ -246,10 +251,20 @@ fn read_back(
 }
 
 fn user_input_requests(rows: &[Value]) -> impl Iterator<Item = &Value> {
+    let mut seen_segments = std::collections::HashSet::new();
+    let mut seen_requests = std::collections::HashSet::new();
     rows.iter()
         .filter(|row| row["kind"] == "segment" && row["deleted"] != true)
+        .filter(move |row| {
+            text_of(&row["id"])
+                .or_else(|| text_of(&row["payload"]["id"]))
+                .is_none_or(|id| seen_segments.insert(id))
+        })
         .map(|row| &row["payload"]["request_user_input"])
         .filter(|request| request.is_object())
+        .filter(move |request| {
+            text_of(&request["request_id"]).is_none_or(|id| seen_requests.insert(id))
+        })
 }
 
 /// The named request for user input, else the only pending one.

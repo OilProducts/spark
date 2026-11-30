@@ -3626,7 +3626,7 @@ fn conversation_commands_plan_their_requests_and_defaults() {
         .and_then(|rest| rest.strip_suffix("/turns"))
         .unwrap_or_else(|| panic!("{}", create.path));
     assert!(
-        id.len() == 8 && id.chars().all(|ch| ch.is_ascii_hexdigit()),
+        id.len() == 32 && id.chars().all(|ch| ch.is_ascii_hexdigit()),
         "{id}"
     );
     assert_eq!(
@@ -4001,6 +4001,28 @@ fn conversation_commands_resolve_the_handle_then_act_on_its_conversation() {
             &older,
             &"/workspace/api/conversations/c%2F1/request-user-input/r-1/answer".to_string()
         )
+    );
+    // A single pending request pinned onto an older page counts once, not as two pending requests.
+    let (output, requests) = run(
+        &["answer", "amber-owl", "--text", "yes"],
+        vec![
+            paged(vec![request_row("r-1", "pending", &["q1"])]),
+            conversation_page(vec![request_row("r-1", "pending", &["q1"])]),
+            acked(),
+        ],
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    assert_eq!(
+        requests,
+        [
+            read.clone(),
+            older.clone(),
+            (
+                "POST".to_string(),
+                "/workspace/api/conversations/c%2F1/request-user-input/r-1/answer".to_string(),
+                serde_json::json!({"project_path": "/repo", "answers": {"q1": "yes"}}),
+            )
+        ]
     );
     let (output, requests) = run(
         &["answer", "amber-owl", "--option", "Approve"],
