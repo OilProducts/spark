@@ -427,8 +427,7 @@ fn inbox_command() -> Command {
         "List what waits on a human: run gates, missions, chat questions and flow-run requests.",
     )
     .args([
-        project("Only items in this project, by its absolute path as spark project list shows it; every project's when omitted")
-            .value_parser(server_path),
+        project("Only items in this project, by its path exactly as spark project list shows it; every project's when omitted"),
         switch("text", "Print a readable list instead of JSON"),
     ])
 }
@@ -1041,10 +1040,18 @@ fn non_blank(value: &str) -> Result<String, String> {
 
 /// An absolute path, which names one directory on the server: the server
 /// would resolve a relative one against its own working directory, not this
-/// shell's.
+/// shell's. The server may run another OS, so this accepts either syntax
+/// (`/srv/app`, `C:\Work\app`, `\\host\share`) rather than this machine's.
 fn server_path(value: &str) -> Result<String, String> {
     let value = non_blank(value)?;
-    if !std::path::Path::new(&value).is_absolute() {
+    let drive = value.as_bytes();
+    let absolute = value.starts_with('/')
+        || value.starts_with(r"\\")
+        || (drive.len() > 2
+            && drive[0].is_ascii_alphabetic()
+            && drive[1] == b':'
+            && matches!(drive[2], b'/' | b'\\'));
+    if !absolute {
         return Err(
             "must be an absolute path; the server cannot resolve a path relative to this shell"
                 .to_string(),

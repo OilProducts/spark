@@ -4319,11 +4319,28 @@ fn inbox_trigger_issues_usage_connection_project_and_role_commands_plan_their_re
         &["project", "register", "./app"],
         &["project", "state", "app", "--favorite", "true"],
         &["project", "metadata", "app"],
-        &["inbox", "--project", "app"],
+        &["project", "delete", r"Work\app"],
+        &["project", "delete", "C:app"],
     ] {
         assert!(
             usage_error(args, &ambient).contains("absolute path"),
             "{args:?}"
+        );
+    }
+    // The server's OS sets the syntax, so a Windows server's paths pass a
+    // client on any OS.
+    for (path, encoded) in [
+        (r"C:\Work\app", "C%3A%5CWork%5Capp"),
+        ("D:/work/app", "D%3A%2Fwork%2Fapp"),
+        (r"\\host\share\app", "%5C%5Chost%5Cshare%5Capp"),
+    ] {
+        assert_eq!(
+            route(&["project", "delete", path]).1,
+            format!("/workspace/api/projects?project_path={encoded}")
+        );
+        assert_eq!(
+            route(&["project", "metadata", path]).1,
+            format!("/workspace/api/projects/metadata?directory={encoded}")
         );
     }
     assert_eq!(
@@ -4496,6 +4513,18 @@ fn inbox_trigger_issues_usage_connection_project_and_role_text_views() {
         serde_json::from_str(&ok(run(&["inbox", "--project", "/repo/other"], &base))).unwrap();
     assert_eq!(other["items"].as_array().unwrap().len(), 1);
     assert_eq!(other["items"][0]["conversation_handle"], "amber-owl");
+    // --project is a key the server gave, in the server's syntax.
+    let (base, _) = serve_once(HttpResponse::json(
+        200,
+        serde_json::json!({"items": [
+            {"kind": "mission", "id": "m-9", "mission_id": "m-9", "title": "Windows",
+             "project_path": r"C:\Work\app", "updated_at": "2026-11-30T06:00:00Z"}
+        ]})
+        .to_string(),
+    ));
+    let windows: Value =
+        serde_json::from_str(&ok(run(&["inbox", "--project", r"C:\Work\app"], &base))).unwrap();
+    assert_eq!(windows["items"][0]["mission_id"], "m-9", "{windows}");
 
     // A path copied from the server's inbox matches as the server spells it,
     // even when a symlink here resolves it to another spelling.

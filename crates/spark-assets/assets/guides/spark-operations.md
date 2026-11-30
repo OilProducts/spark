@@ -184,7 +184,7 @@ spark inbox --text
 spark inbox --project /absolute/path/to/project --text
 ```
 
-`spark inbox` lists runs parked at a gate (answer with `spark run answer`), missions that need you, chat questions (answer with `spark conversation answer`) and pending flow-run requests, newest first. It never reads `SPARK_PROJECT_PATH`; `--project` keeps only the items of the project with exactly that absolute path, as `spark project list` shows it. The same list is `GET /workspace/api/attention`.
+`spark inbox` lists runs parked at a gate (answer with `spark run answer`), missions that need you, chat questions (answer with `spark conversation answer`) and pending flow-run requests, newest first. It never reads `SPARK_PROJECT_PATH`; `--project` keeps only the items of the project with exactly that path, as `spark project list` shows it. The same list is `GET /workspace/api/attention`.
 
 ```bash
 spark run questions <run_id>
@@ -262,7 +262,7 @@ spark project state /absolute/path/to/project --clear-execution-profile --expect
 spark project delete /absolute/path/to/project
 ```
 
-- These commands take the project's absolute path on the server, as `spark project list` shows it; a relative path is refused, since the server would resolve it against its own working directory.
+- These commands take the project's absolute path on the server, as `spark project list` shows it, in the server's syntax (`/srv/app` or `C:\Work\app`); a relative path is refused, since the server would resolve it against its own working directory.
 - `spark project register` registers an existing directory; `--execution-profile` applies only to a project not yet registered.
 - `spark project state` changes a registered project's favorite flag or execution profile. Changing the profile needs `--expected-revision`, the `execution.revision` from `spark settings get --project <path>`.
 - `spark project delete` removes the project and its conversations from Spark, interrupting their running turns. Its directory, role memory, work area and runs stay. The Home project cannot be removed.
