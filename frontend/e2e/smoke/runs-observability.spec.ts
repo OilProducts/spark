@@ -1490,6 +1490,35 @@ test('mobile run visit puts the page back where Main was read after a look at su
   await expect.poll(() => pageScroll()).toBe(0)
 })
 
+test('on a phone layout a subagent Split that narrows past Main and closes there puts the page back where Main was read', async ({ page }) => {
+  await openSubagentRun(page, 'subagent-split-stacked', 900, [
+    ...range(1, 15).map((order) => runNote(order)),
+    subagentRunCall('sub-alpha', 16, 'completed', 'Audit config loader'),
+    ...range(17, 60).map((order) => runNote(order)),
+  ])
+  await expect(page.getByTestId('run-visits-panel')).toHaveAttribute('data-responsive-layout', 'stacked')
+  const main = page.getByTestId('run-main-thread')
+  const view = page.getByTestId('runs-view')
+  await page.getByRole('button', { name: 'Split view: Audit config loader, subagent 1', exact: true }).click()
+  await expect(page.getByTestId('run-subagent-view')).toHaveAttribute('data-split', 'true')
+  await expect(main).toBeVisible()
+  // Read on down the page, past the anchor, beside the subagent.
+  const read = await view.evaluate((scroller) => { scroller.scrollTop += 600; return scroller.scrollTop })
+  // The note being read: the first in Main's view below the bar.
+  const reading = await main.evaluate((root) => [...root.querySelectorAll('li')]
+    .find((li) => li.textContent?.includes('Long work note') && li.getBoundingClientRect().top > 120)?.textContent?.match(/Long work note \d+/)?.[0])
+  expect(reading).toBeTruthy()
+  const note = main.locator('li').filter({ hasText: new RegExp(`${reading} `) }).first()
+  await expect(note).toBeInViewport()
+
+  await page.setViewportSize({ width: 720, height: 750 })
+  await expect(main).toBeHidden()
+  await page.getByTestId('run-subagent-close').click()
+  await expect(main).toBeVisible()
+  await expect.poll(() => view.evaluate((scroller) => scroller.scrollTop)).toBe(read)
+  await expect(note).toBeInViewport()
+})
+
 test('Escape from the runs sidebar, run header, or steps rail closes an open subagent before it leaves the step', async ({ page }) => {
   await openSubagentRun(page, 'subagent-escape', null, [
     subagentRunCall('sub-alpha', 1, 'running', 'Audit config loader'),

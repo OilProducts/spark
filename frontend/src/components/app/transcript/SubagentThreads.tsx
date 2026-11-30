@@ -158,7 +158,11 @@ export function SubagentThreads({
     const viewScroll = useRef<Record<string, number>>({})
     /** Whether Main is in view, as last committed. */
     const mainShown = useRef(true)
-    /** Scrollers inside Main seen scrolling, each with its place as it last scrolled; one never scrolled is at its top, where showing it again leaves it. */
+    /**
+     * Scrollers seen scrolling Main, its own and those around it (the page, on a phone), each with its
+     * place as it last scrolled while Main was laid out; one never scrolled is at its top, where
+     * showing Main again leaves it.
+     */
     const mainScrollers = useRef(new Map<HTMLElement, () => void>())
     /** Main's place as it was hidden, and which transcript it belongs to. */
     const mainPlace = useRef<{ scope: string | null; restore: (() => void)[] } | null>(null)
@@ -170,17 +174,23 @@ export function SubagentThreads({
         // it (the page, on a phone), so a subagent read in the same scroller cannot move it.
         const main = mainRef.current
         if (mainShown.current && main) {
-            const scrollers = [...mainScrollers.current.keys()].filter((scroller) => scroller.isConnected)
-            for (let element = main.parentElement; element; element = element.parentElement) if (scrolls(element)) scrollers.push(element)
-            mainPlace.current = { scope, restore: scrollers.map(placeOf) }
+            const scrollers = new Set([...mainScrollers.current.keys()].filter((scroller) => scroller.isConnected))
+            for (let element = main.parentElement; element; element = element.parentElement) if (scrolls(element)) scrollers.add(element)
+            mainPlace.current = { scope, restore: [...scrollers].map(placeOf) }
         }
         setSelection((current) => ({ ...current, id, split: id !== null && (nextSplit ?? current.split) }))
     }, [scope])
-    const threads = useMemo(() => ({ open: select }), [select])
+    const { childrenOf, subagents, names } = useMemo(() => {
+        const { topLevel, childrenOf } = subagentTree(entries, classifyTranscriptEntry)
+        const subagents = shownSubagents(entries, topLevel, childrenOf)
+        // Named by title and place among them all, "Explore the code, subagent 2", so no two anchors
+        // in view, Main's or a subagent's own, share a name, whatever their titles.
+        const names = new Map(subagents.map((entry, index) => [entry.toolCall.id, `${entry.toolCall.title}, subagent ${index + 1}`]))
+        return { childrenOf, subagents, names }
+    }, [entries])
+    const threads = useMemo(() => ({ open: select, name: (toolCallId: string) => names.get(toolCallId) }), [select, names])
 
     const { outputs, load: loadFullOutput } = useToolOutputs(toolOutput)
-    const { topLevel, childrenOf } = subagentTree(entries, classifyTranscriptEntry)
-    const subagents = shownSubagents(entries, topLevel, childrenOf)
     // A subagent no longer in the transcript, such as one of another chat, is not shown.
     const selected = subagents.find((entry) => entry.toolCall.id === selectedId) ?? null
     const selectedIndex = selected ? subagents.indexOf(selected) : -1
@@ -192,11 +202,14 @@ export function SubagentThreads({
     useEffect(() => {
         const main = mainRef.current
         if (!main) return
+        // Not while Main is hidden: the page around it then scrolls a subagent, or clamps to one.
         const seen = (event: Event) => {
-            if (event.target instanceof HTMLElement && scrolls(event.target)) mainScrollers.current.set(event.target, placeOf(event.target))
+            const target = event.target === document ? document.scrollingElement : event.target
+            if (!(target instanceof HTMLElement) || !(main.contains(target) || target.contains(main)) || !scrolls(target)) return
+            if (mainShown.current && laidOut(main)) mainScrollers.current.set(target, placeOf(target))
         }
-        main.addEventListener('scroll', seen, { capture: true, passive: true })
-        return () => main.removeEventListener('scroll', seen, { capture: true })
+        document.addEventListener('scroll', seen, { capture: true, passive: true })
+        return () => document.removeEventListener('scroll', seen, { capture: true })
     }, [])
 
     // Another transcript's subagents start at their tops.

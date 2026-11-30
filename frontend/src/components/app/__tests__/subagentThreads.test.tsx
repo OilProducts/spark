@@ -268,6 +268,13 @@ describe('SubagentThreads', () => {
         expect(new Set(names).size).toBe(names.length)
     })
 
+    it('tells apart a subagent\'s Split beside Main from a nested one of the same title in its view', () => {
+        render(<Threads entries={[user('u1', 'Go.'), agent('parent', { title: 'Same' }), agent('nested', { title: 'Same', parentCallId: 'parent' })]} />)
+        fireEvent.click(screen.getByTestId('t-subagent-split-parent'))
+        expect(within(screen.getByTestId('t-main-thread')).getByTestId('t-subagent-split-parent')).toHaveAccessibleName('Split view: Same, subagent 1')
+        expect(within(screen.getByTestId('t-subagent-view')).getByTestId('t-subagent-subagent-split-nested')).toHaveAccessibleName('Split view: Same, subagent 2')
+    })
+
     it('keeps focus on Next while stepping through subagents, and in the view once Next runs out', () => {
         render(<Threads entries={[...ENTRIES, agent('three')]} />)
         fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
@@ -465,6 +472,24 @@ describe('SubagentThreads', () => {
         main.style.display = ''
         fireEvent.click(screen.getByTestId('t-subagent-close'))
         expect(scroller.scrollTop).toBe(250)
+    })
+
+    it('keeps the page\'s place around Main when a Split narrows past showing it, not where the page clamps to after', () => {
+        const notify = (target: Element) => act(() => (ResizeObserver as unknown as { notify: (target: Element) => void }).notify(target))
+        render(<div data-testid="page" style={{ overflowY: 'auto' }}><Threads entries={ENTRIES} /></div>)
+        const page = screen.getByTestId('page')
+        const main = screen.getByTestId('t-main-thread')
+        fireEvent.click(screen.getByTestId('t-subagent-split-one'))
+        page.scrollTop = 400
+        fireEvent.scroll(page)
+        main.style.display = 'none'
+        notify(main)
+        // The page, now showing the subagent alone, clamps; that is not Main's place.
+        page.scrollTop = 50
+        fireEvent.scroll(page)
+        main.style.display = ''
+        fireEvent.click(screen.getByTestId('t-subagent-close'))
+        expect(page.scrollTop).toBe(400)
     })
 
     it('never puts another chat or visit at the place Main was left in the last one', () => {
