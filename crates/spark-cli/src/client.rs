@@ -7,7 +7,9 @@ use std::time::Duration;
 use serde_json::Value;
 use spark_common::paths::Environment;
 
-use crate::conversations::{conversation_list_text, conversation_read_text};
+use crate::conversations::{
+    conversation_action, conversation_list_text, conversation_read_text, transcript_text,
+};
 use crate::delegations::{answer_open_delegation_question, wait_for_delegation};
 use crate::flows::{flow_files_text, flow_inputs_output, flow_list_text, flow_validation_output};
 use crate::input::env_value;
@@ -16,7 +18,7 @@ use crate::models::models_text;
 use crate::output::{failure, success_json, CommandOutput};
 use crate::plan::query;
 use crate::projects::project_list_text;
-use crate::runs::{answer_open_run_question, stream_events};
+use crate::runs::{answer_open_run_question, run_result_text, stream_events};
 use crate::target::origin_url;
 use crate::triggers::{trigger_list_text, trigger_text};
 use crate::{http_status_exit_code, ApiRequestPlan, Hint, HttpMethod, View, EXIT_GENERAL_FAILURE};
@@ -61,6 +63,7 @@ pub(crate) fn execute(
             return answer_open_run_question(plan, run_id, token)
         }
         View::MissionCreateAndStart => return create_and_start_mission(plan, token),
+        View::Conversation(action) => return conversation_action(plan, action, token),
         _ => request_json(plan, token),
     };
     let payload = match payload {
@@ -72,6 +75,8 @@ pub(crate) fn execute(
         View::FlowFilesText | View::FlowInputs => payload["files"].is_array(),
         View::ConversationListText | View::ConversationReadText => payload["rows"].is_array(),
         View::ModelsText => payload.is_object() && payload["models"].is_array(),
+        View::RunTranscriptText => payload["records"].is_array(),
+        View::RunResultText => payload.is_object(),
         _ => true,
     };
     if !shaped {
@@ -95,6 +100,8 @@ pub(crate) fn execute(
         View::ProjectListText => CommandOutput::stdout(0, project_list_text(&payload)),
         View::TriggerListText => CommandOutput::stdout(0, trigger_list_text(&payload)),
         View::TriggerText => CommandOutput::stdout(0, trigger_text(&payload)),
+        View::RunTranscriptText => CommandOutput::stdout(0, transcript_text(&payload)),
+        View::RunResultText => CommandOutput::stdout(0, run_result_text(&payload)),
         View::Validation { text } => flow_validation_output(&payload, text),
         _ => success_json(&payload),
     }
@@ -141,6 +148,7 @@ pub(crate) fn send(
         HttpMethod::Get => client.get(&url),
         HttpMethod::Post => client.post(&url),
         HttpMethod::Patch => client.patch(&url),
+        HttpMethod::Put => client.put(&url),
         HttpMethod::Delete => client.delete(&url),
     };
     if let Some(body) = &plan.body {

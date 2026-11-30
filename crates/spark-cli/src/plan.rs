@@ -11,6 +11,7 @@ pub enum HttpMethod {
     Get,
     Post,
     Patch,
+    Put,
     Delete,
 }
 
@@ -73,6 +74,33 @@ pub enum View {
     },
     /// Creates a mission, then immediately starts it using the created id and project_path.
     MissionCreateAndStart,
+    /// A node execution's transcript records as readable turns.
+    RunTranscriptText,
+    RunResultText,
+    /// Reads the conversation at `path` by handle, then sends the action to
+    /// its conversation id and project with the plan's body.
+    Conversation(ConversationAction),
+}
+
+/// What a conversation command does once its handle is resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConversationAction {
+    Interrupt,
+    /// Retries this failed turn, else the latest failed one.
+    Retry {
+        turn_id: Option<String>,
+    },
+    Delete,
+    /// Updates the conversation's settings with the plan's body.
+    Settings,
+    /// Answers this request, else the only pending one. With `value`, the
+    /// body's answers are `{question: value}`, for this question or the
+    /// request's only one.
+    Answer {
+        request_id: Option<String>,
+        question: Option<String>,
+        value: Option<String>,
+    },
 }
 
 /// What a failed request adds to its error to name the next step.

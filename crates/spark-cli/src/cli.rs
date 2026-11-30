@@ -238,11 +238,73 @@ fn run_command() -> Command {
                  spark run answer <RUN_ID> --question <QUESTION_ID> --text \"Use the existing retry policy.\"\n  \
                  spark run answer <RUN_ID> --form '{\"action\":\"accept\",\"content\":{\"branch\":\"main\"}}'",
             ),
+        leaf("steer", "Send a message to a run's live agent session.").args([
+            env_run_id(),
+            text_value("message", "TEXT", "Message for the agent").required(true),
+            value(
+                "node",
+                "NODE",
+                "Steer the agent of this node when several are live",
+            ),
+        ]),
+        leaf("transcript", "Read one node execution's agent transcript.").args([
+            env_run_id(),
+            value("node", "NODE", "Node id").required(true),
+            Arg::new("stage")
+                .long("stage")
+                .value_name("N")
+                .value_parser(clap::value_parser!(u64))
+                .required(true)
+                .help("Stage index, from the node's entries in spark run journal"),
+            Arg::new("attempt")
+                .long("attempt")
+                .value_name("N")
+                .value_parser(clap::value_parser!(u64))
+                .required(true)
+                .help("Attempt number, from the node's entries in spark run journal"),
+            switch("text", "Print a readable transcript instead of JSON"),
+        ]),
+        leaf("result", "Print a run's result.").args([
+            env_run_id(),
+            switch("text", "Print the result as text instead of JSON"),
+        ]),
+        leaf("checkpoint", "Print a run's checkpoint.").arg(env_run_id()),
     ])
 }
 
+/// A run id that defaults to SPARK_RUN_ID.
+fn env_run_id() -> Arg {
+    Arg::new("id")
+        .value_name("RUN_ID")
+        .help("Run id, from spark run list; defaults to SPARK_RUN_ID")
+        .value_parser(non_blank)
+}
+
+/// Model and mode flags a conversation's turn or settings take.
+fn conversation_model_args() -> [Arg; 5] {
+    [
+        value("provider", "PROVIDER", "LLM provider, e.g. codex"),
+        value("model", "MODEL", "Model"),
+        value("effort", "EFFORT", "Reasoning effort, e.g. high"),
+        Arg::new("mode")
+            .long("mode")
+            .value_name("MODE")
+            .value_parser(["chat", "plan"])
+            .help("Chat mode"),
+        value("llm-profile", "PROFILE", "LLM profile"),
+    ]
+}
+
 fn conversation_command() -> Command {
-    domain("conversation", "List and read conversations.").subcommands([
+    // ponytail: only settings defaults to SPARK_CONVERSATION_HANDLE; acting on
+    // your own live conversation's turns, questions or record needs its handle.
+    let handle = || {
+        primary(
+            "HANDLE",
+            "Conversation handle, from spark conversation list",
+        )
+    };
+    domain("conversation", "List, read, start and control conversations.").subcommands([
         leaf("list", "List conversations.").args([
             project(
                 "Only this project's conversations; defaults to SPARK_PROJECT_PATH unless --all-projects is set",
@@ -264,6 +326,77 @@ fn conversation_command() -> Command {
             ),
             switch("text", "Print a readable transcript instead of JSON"),
         ]),
+        leaf("create", "Start a new conversation with its first message.")
+            .args([
+                text_value("message", "TEXT", "First message").required(true),
+                project("The conversation's project; defaults to SPARK_PROJECT_PATH, else Home"),
+            ])
+            .args(conversation_model_args()),
+        leaf("interrupt", "Stop a conversation's running turn.").arg(handle()),
+        leaf("retry", "Retry a conversation's failed turn.").args([
+            handle(),
+            value(
+                "turn",
+                "TURN_ID",
+                "Failed assistant turn to retry; defaults to the latest failed turn",
+            ),
+        ]),
+        leaf("delete", "Delete a conversation.").arg(handle()),
+        leaf(
+            "settings",
+            "Print a conversation's settings, or change its model and mode.",
+        )
+        .args([
+            Arg::new("id")
+                .value_name("HANDLE")
+                .help("Conversation handle; defaults to SPARK_CONVERSATION_HANDLE")
+                .value_parser(non_blank),
+            value(
+                "json",
+                "JSON",
+                "Settings to change: inline JSON, a file path, or - for stdin",
+            )
+            .conflicts_with_all(["provider", "model", "effort", "mode", "llm-profile"]),
+        ])
+        .args(conversation_model_args())
+        .after_help(
+            "Examples:\n  \
+             spark conversation settings amber-owl --provider codex --model gpt-5.4 --effort high\n  \
+             spark conversation settings amber-owl --json '{\"model_settings\":{\"provider\":\"codex\",\"model\":\"gpt-5.4\"}}'",
+        ),
+        leaf("answer", "Answer a conversation's request for user input.")
+            .args([
+                handle(),
+                value(
+                    "request",
+                    "REQUEST_ID",
+                    "Request id, from spark conversation read; optional when only one request is pending",
+                ),
+                value(
+                    "question",
+                    "QUESTION_ID",
+                    "Question id, for --option or --text; optional when the request asks one question",
+                ),
+                value("option", "VALUE", "Label of the option to choose"),
+                text_value("text", "TEXT", "Free-text answer"),
+                value(
+                    "answers",
+                    "JSON",
+                    "Answers keyed by question id: inline JSON, a file path, or - for stdin",
+                ),
+                form_arg(),
+            ])
+            .group(
+                ArgGroup::new("answer")
+                    .args(["option", "text", "answers", "form"])
+                    .required(true),
+            )
+            .after_help(
+                "Examples:\n  \
+                 spark conversation answer amber-owl --option Approve\n  \
+                 spark conversation answer amber-owl --request <REQUEST_ID> --answers '{\"q1\":\"Approve\",\"q2\":\"Use default\"}'\n  \
+                 spark conversation answer amber-owl --form '{\"action\":\"accept\",\"content\":{\"branch\":\"main\"}}'",
+            ),
     ])
 }
 
