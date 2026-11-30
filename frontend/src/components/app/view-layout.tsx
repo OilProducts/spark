@@ -62,6 +62,7 @@ export function ViewLayout({
     actions,
     panel,
     selected,
+    escapePane = false,
     children,
 }: {
     view: string
@@ -70,6 +71,8 @@ export function ViewLayout({
     panel: ReactNode
     /** The key of what the sheet shows; null when nothing is picked. */
     selected?: string | null
+    /** Marks the whole view (side panel and sheet) as a pane that claims Escape before its own handlers. */
+    escapePane?: boolean
     children: ReactNode
 }) {
     const isNarrowViewport = useNarrowViewport()
@@ -126,6 +129,7 @@ export function ViewLayout({
     return (
         <div
             data-testid={`${view}-view`}
+            data-escape-pane={escapePane ? '' : undefined}
             data-responsive-layout={isNarrowViewport ? 'stacked' : 'split'}
             // Stacked, the view scrolls and its sheet is at least the view's height (`cqh`), whatever sits above the view, such as a notice.
             className={`flex h-full min-h-0 ${isNarrowViewport ? 'flex-col overflow-y-auto [container-type:size]' : 'flex-row'}`}

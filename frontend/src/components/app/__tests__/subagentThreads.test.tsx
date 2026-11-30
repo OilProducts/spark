@@ -302,6 +302,21 @@ describe('SubagentThreads', () => {
         expect(screen.queryByText(empty)).toBeNull()
     })
 
+    it('renders a duplicate JSON reply once as a fenced JSON code block', () => {
+        const entries = [
+            user('u1', 'Go.'),
+            agent('dup-json', { prompt: null, output: QUIET_JSON }),
+            said('dup-json-msg', QUIET_JSON, 'dup-json'),
+        ]
+        render(<Threads entries={entries} />)
+        fireEvent.click(screen.getByTestId('t-subagent-open-dup-json'))
+        const view = screen.getByTestId('t-subagent-view')
+        expect(screen.queryByTestId('t-subagent-view-reply')).toBeNull()
+        const pres = view.querySelectorAll('pre')
+        expect(pres).toHaveLength(1)
+        expect(pres[0].textContent).toContain(QUIET_JSON)
+    })
+
     it('leaves the reader where they are in a subagent while it streams', () => {
         const { rerender } = render(<Threads entries={ENTRIES} />)
         fireEvent.click(screen.getByTestId('t-subagent-tab-one'))

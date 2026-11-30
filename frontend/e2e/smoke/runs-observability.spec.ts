@@ -1490,14 +1490,15 @@ test('mobile run visit puts the page back where Main was read after a look at su
   await expect.poll(() => pageScroll()).toBe(0)
 })
 
-test('Escape from the run header or steps rail closes an open subagent before it leaves the step', async ({ page }) => {
+test('Escape from the runs sidebar, run header, or steps rail closes an open subagent before it leaves the step', async ({ page }) => {
   await openSubagentRun(page, 'subagent-escape', null, [
     subagentRunCall('sub-alpha', 1, 'running', 'Audit config loader'),
     runNote(2),
   ])
   const row = page.locator('[data-testid="run-visit-row"][data-node-id="work"]')
+  const sidebarRow = page.getByTestId('run-history-row').first()
   const view = page.getByTestId('run-subagent-view')
-  for (const control of [page.getByTestId('run-summary-cancel-button'), row]) {
+  for (const control of [sidebarRow, page.getByTestId('run-summary-cancel-button'), row]) {
     await row.click()
     await expect(row).toHaveAttribute('data-node-selected', 'true')
     await page.getByTestId('run-subagent-bar').getByTestId('run-subagent-tab-sub-alpha').click()
