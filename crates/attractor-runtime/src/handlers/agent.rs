@@ -9,12 +9,17 @@ use attractor_core::{FailureKind, Outcome};
 use serde_json::{json, Value};
 use spark_agent_adapter::codergen::CodergenEvent;
 use spark_common::debug::{agent_trace_enabled, AGENT_TRACE_FILE_NAME};
+use spark_common::events::TurnStreamEvent;
+use spark_common::segments::event_parent_call_id;
 use spark_storage::append_jsonl;
 use spark_storage::conversation::TranscriptSegment;
 
 use super::{HandlerRuntime, RuntimeHandlerRunner};
 use crate::codergen::{codergen_outcome, RuntimeCodergen};
 use crate::executor::RuntimeNodeError;
+
+/// How long streamed growth may wait for its record while the backend runs.
+const LIVE_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// What an execution's transcript projection carries between events.
 #[derive(Default)]
@@ -24,9 +29,11 @@ struct Projection {
     orders: BTreeMap<String, i64>,
     /// Each still-open segment's latest record, which streamed deltas grow.
     open: BTreeMap<String, TranscriptSegment>,
-    /// Segments streamed deltas grew since their last record, with the
-    /// sequences of the first and last delta.
-    pending: BTreeMap<String, (TranscriptSegment, u64, u64)>,
+    /// The segment streamed deltas grew since its last record, with the
+    /// sequence of its last delta. Only one is held, so every record covers
+    /// all events through its sequence and recovery resumes exactly after
+    /// the last one.
+    pending: Option<(TranscriptSegment, u64)>,
 }
 
 impl Projection {
@@ -39,14 +46,6 @@ impl Projection {
             self.open.insert(segment.id.clone(), segment.clone());
         } else {
             self.open.remove(&segment.id);
-        }
-    }
-
-    /// The segment a delta grows: its unrecorded growth or its last record.
-    fn growing(&mut self, id: &str, sequence: u64) -> Option<(TranscriptSegment, u64)> {
-        match self.pending.remove(id) {
-            Some((segment, first, _)) => Some((segment, first)),
-            None => Some((self.open.get(id)?.clone(), sequence)),
         }
     }
 
@@ -72,86 +71,119 @@ impl Projection {
     }
 
     /// Records what streamed deltas grew, such as a subagent's partial text
-    /// or a running tool's output.
+    /// or a running tool's output. Returns whether anything was recorded.
     fn flush(
         &mut self,
         activity: &spark_storage::ActivityRepository,
         committed_at: &str,
-    ) -> spark_storage::Result<()> {
-        let mut pending = std::mem::take(&mut self.pending)
-            .into_values()
-            .collect::<Vec<_>>();
-        // Segments are placed in the order they started streaming.
-        pending.sort_by_key(|(_, first, _)| *first);
-        for (segment, _, last) in pending {
-            self.append(activity, committed_at, last, segment)?;
+    ) -> spark_storage::Result<bool> {
+        let Some((segment, last)) = self.pending.take() else {
+            return Ok(false);
+        };
+        self.append(activity, committed_at, last, segment)?;
+        Ok(true)
+    }
+
+    /// The segment a delta grows: its unrecorded growth or its last record.
+    /// Another segment's growth is recorded first.
+    fn growing(
+        &mut self,
+        activity: &spark_storage::ActivityRepository,
+        id: &str,
+        committed_at: &str,
+    ) -> spark_storage::Result<Option<TranscriptSegment>> {
+        match self.pending.take() {
+            Some((segment, _)) if segment.id == id => return Ok(Some(segment)),
+            Some((segment, last)) => self.append(activity, committed_at, last, segment)?,
+            None => {}
         }
-        Ok(())
+        Ok(self.open.get(id).cloned())
     }
 
     /// Grows a segment by one streamed delta without recording it, and
     /// reports whether the event was such a delta.
-    // ponytail: deltas are recorded at the next event or the stream's end, not
-    // each one, as rewriting the growing text per delta in the append-only
-    // transcript is quadratic.
-    fn grow(&mut self, unit: &Value, sequence: u64, committed_at: &str) -> bool {
+    // ponytail: growth is recorded at the next event, a switch to another
+    // segment, the live interval or the stream's end, not per delta, as
+    // rewriting the growing text per delta in the append-only transcript is
+    // quadratic. Tightly interleaved streams still record about once per switch.
+    fn grow(
+        &mut self,
+        activity: &spark_storage::ActivityRepository,
+        unit: &Value,
+        event: Option<&TurnStreamEvent>,
+        stored: &spark_storage::ActivityEvent,
+    ) -> spark_storage::Result<bool> {
         let Some(delta) = unit["content_delta"].as_str() else {
-            return false;
+            return Ok(false);
         };
-        match unit["kind"].as_str() {
+        let committed_at = stored.committed_at.as_str();
+        let parent_call_id = event.and_then(event_parent_call_id);
+        let segment = match unit["kind"].as_str() {
             // A running tool's output, naming its call only by item ID.
             Some("tool_call_updated") if unit["tool_call"].is_null() => {
                 let Some(item_id) = unit["source"]["item_id"].as_str() else {
-                    return true;
+                    return Ok(true);
                 };
                 let id = format!("segment-tool-{item_id}");
-                let Some((mut segment, first)) = self.growing(&id, sequence) else {
-                    return true;
+                let Some(mut segment) = self.growing(activity, &id, committed_at)? else {
+                    return Ok(true);
                 };
                 let tool_call = segment.tool_call.get_or_insert_with(|| json!({}));
                 let mut output = tool_call["output"].as_str().unwrap_or_default().to_string();
                 spark_common::segments::append_bounded_tool_output(&mut output, delta);
                 tool_call["output"] = json!(output);
-                segment.updated_at = committed_at.to_string();
-                self.pending.insert(id, (segment, first, sequence));
-                true
+                if segment.parent_call_id.is_none() {
+                    segment.parent_call_id = parent_call_id;
+                }
+                segment
             }
             // A subagent's text, kept even if it never completes.
-            Some("content_delta") if unit["source"]["parent_call_id"].is_string() => {
-                let Some((id, kind)) = subagent_content_segment(unit) else {
-                    return true;
+            Some("content_delta") if parent_call_id.is_some() => {
+                let Some((id, kind)) = event.and_then(subagent_content_segment) else {
+                    return Ok(true);
                 };
-                let Some((mut segment, first)) = self
-                    .growing(&id, sequence)
-                    .or_else(|| Some((content_segment(&id, kind, unit, committed_at)?, sequence)))
-                else {
-                    return true;
+                let mut segment = match self.growing(activity, &id, committed_at)? {
+                    Some(segment) => segment,
+                    None => match content_segment(&id, kind, unit, parent_call_id, committed_at) {
+                        Some(segment) => segment,
+                        None => return Ok(true),
+                    },
                 };
                 segment.content.push_str(delta);
-                segment.updated_at = committed_at.to_string();
-                self.pending.insert(id, (segment, first, sequence));
-                true
+                segment
             }
-            _ => false,
-        }
+            _ => return Ok(false),
+        };
+        let mut segment = segment;
+        segment.updated_at = committed_at.to_string();
+        self.pending = Some((segment, stored.sequence));
+        Ok(true)
     }
+}
+
+/// Whether a live transcript write failed; nothing is recorded after one.
+fn failed(sink_error: &Mutex<Option<String>>) -> bool {
+    sink_error
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .is_some()
+}
+
+/// A unit as the turn stream event it serializes, when it is one.
+fn unit_event(unit: &Value) -> Option<TurnStreamEvent> {
+    serde_json::from_value(unit.clone()).ok()
 }
 
 /// A subagent's text segment ID and kind, shared by its deltas and its
 /// completion.
-fn subagent_content_segment(unit: &Value) -> Option<(String, &'static str)> {
-    let event =
-        serde_json::from_value::<spark_common::events::TurnStreamEvent>(unit.clone()).ok()?;
-    event.source.parent_call_id.as_ref()?;
+fn subagent_content_segment(event: &TurnStreamEvent) -> Option<(String, &'static str)> {
     use spark_common::events::TurnStreamChannel;
     use spark_common::segments::{assistant_segment_id, plan_segment_id, reasoning_segment_id};
+    event_parent_call_id(event)?;
     Some(match event.channel.clone()? {
-        TurnStreamChannel::Reasoning => (reasoning_segment_id("response", &event), "reasoning"),
-        TurnStreamChannel::Plan => (plan_segment_id("response", &event), "plan"),
-        _ => (
-            assistant_segment_id("response", &event),
-            "assistant_message",
-        ),
+        TurnStreamChannel::Reasoning => (reasoning_segment_id("response", event), "reasoning"),
+        TurnStreamChannel::Plan => (plan_segment_id("response", event), "plan"),
+        _ => (assistant_segment_id("response", event), "assistant_message"),
     })
 }
 
@@ -159,12 +191,13 @@ fn content_segment(
     id: &str,
     kind: &str,
     unit: &Value,
+    parent_call_id: Option<String>,
     committed_at: &str,
 ) -> Option<TranscriptSegment> {
     serde_json::from_value(json!({
         "id": id, "turn_id": "response", "kind": kind, "role": "assistant",
         "status": "streaming", "timestamp": committed_at, "updated_at": committed_at,
-        "source": unit.get("source"), "parent_call_id": unit["source"]["parent_call_id"],
+        "source": unit.get("source"), "parent_call_id": parent_call_id,
     }))
     .ok()
 }
@@ -180,8 +213,11 @@ fn project_execution_event(
         .event
         .get("payload")
         .and_then(|payload| payload.get("turn_stream_event"));
-    if unit.is_some_and(|unit| projection.grow(unit, stored.sequence, &stored.committed_at)) {
-        return Ok(());
+    let event = unit.and_then(unit_event);
+    if let Some(unit) = unit {
+        if projection.grow(activity, unit, event.as_ref(), stored)? {
+            return Ok(());
+        }
     }
     projection.flush(activity, &stored.committed_at)?;
     if stored.event.get("type").and_then(Value::as_str) == Some("prompt_resolved") {
@@ -257,7 +293,7 @@ fn project_execution_event(
         )
     } else if let Some(call_id) = tool_call_id.filter(|_| segment_kind == "tool_call") {
         format!("segment-tool-{call_id}")
-    } else if let Some((id, _)) = subagent_content_segment(unit) {
+    } else if let Some((id, _)) = event.as_ref().and_then(subagent_content_segment) {
         id
     } else {
         unit.get("id")
@@ -325,14 +361,14 @@ fn project_execution_event(
                 segment["tool_call"]["output"] = streamed.clone();
             }
         }
-        // A subagent's text and calls nest under the call that spawned it.
-        if let Some(parent_call_id) = [
-            &unit["source"]["parent_call_id"],
-            &unit["tool_call"]["parent_call_id"],
-        ]
-        .into_iter()
-        .find_map(Value::as_str)
-        {
+        // A subagent's text and calls nest under the call that spawned it,
+        // as known from this event or the segment's earlier record.
+        if let Some(parent_call_id) = event.as_ref().and_then(event_parent_call_id).or_else(|| {
+            projection
+                .open
+                .get(&id)
+                .and_then(|open| open.parent_call_id.clone())
+        }) {
             segment["parent_call_id"] = json!(parent_call_id);
         }
         serde_json::from_value(segment).map_err(|source| {
@@ -742,11 +778,7 @@ impl RuntimeHandlerRunner {
                 write_agent_trace_event(trace_path.as_deref(), &event);
                 // After a failed write, a later record would move the recovery
                 // point past the event that was missed.
-                if sink_error
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner())
-                    .is_some()
-                {
+                if failed(&sink_error) {
                     return;
                 }
                 if let Some(activity) = activity.as_ref() {
@@ -821,10 +853,51 @@ impl RuntimeHandlerRunner {
                 }
             }) as spark_agent_adapter::CodergenEventSink
         });
+        // Streamed growth shows within the live interval while the backend
+        // runs, even when no other event follows it.
+        let flusher = activity.clone().map(|activity| {
+            let projection = Arc::clone(&projection);
+            let sink_error = Arc::clone(&live_sink_error);
+            let observer = self.run_event_observer.clone();
+            let run_id = runtime.run_id.clone();
+            let (stop, stopped) = std::sync::mpsc::channel::<()>();
+            let handle = std::thread::spawn(move || {
+                while stopped.recv_timeout(LIVE_FLUSH_INTERVAL)
+                    == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                {
+                    if failed(&sink_error) {
+                        continue;
+                    }
+                    let flushed = projection
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .flush(&activity, &crate::events::utc_timestamp());
+                    match flushed {
+                        Ok(true) => {
+                            if let Some(observer) = &observer {
+                                observer(&run_id);
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            sink_error
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .get_or_insert(error.to_string());
+                        }
+                    }
+                }
+            });
+            (stop, handle)
+        });
         let execution =
             codergen.execute_with_event_sink(&runtime.node_id, runtime.context.clone(), live_sink);
+        if let Some((stop, handle)) = flusher {
+            drop(stop);
+            let _ = handle.join();
+        }
         // What the stream grew last is kept, even when it ends incomplete.
-        if let Some(activity) = activity.as_ref() {
+        if let Some(activity) = activity.as_ref().filter(|_| !failed(&live_sink_error)) {
             projection
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
@@ -850,13 +923,15 @@ impl RuntimeHandlerRunner {
         // transcript. Journal a synthetic completion for those.
         // A subagent's text is not the node's.
         let streamed_assistant_content = execution.events.iter().any(|event| {
-            event
-                .payload
-                .get("turn_stream_event")
-                .filter(|value| value["source"]["parent_call_id"].is_null())
-                .and_then(|value| value.get("kind"))
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|kind| matches!(kind, "content_delta" | "content_completed"))
+            event.payload.get("turn_stream_event").is_some_and(|unit| {
+                matches!(
+                    unit["kind"].as_str(),
+                    Some("content_delta" | "content_completed")
+                ) && unit_event(unit)
+                    .as_ref()
+                    .and_then(event_parent_call_id)
+                    .is_none()
+            })
         });
         if has_event_destination
             && !streamed_assistant_content

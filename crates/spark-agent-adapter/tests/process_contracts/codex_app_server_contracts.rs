@@ -3224,19 +3224,21 @@ fn app_server_collab_agent_states_become_the_subagent_reply() {
         let mut state = CodexAppServerTurnState::default();
         let message = json!({"method": "item/completed", "params": {"threadId": "thread-parent", "turnId": "turn-1",
             "item": {"id": "collab-2", "type": "collabAgentToolCall", "tool": "wait", "status": "completed",
-                "senderThreadId": "thread-parent", "receiverThreadIds": ["thread-a", "thread-b"], "agentsStates": states}}});
+                "senderThreadId": "thread-parent", "receiverThreadIds": ["thread-a", "thread-b"], "model": null, "agentsStates": states}}});
         process_codex_app_server_message(&message, &mut state)
             .into_iter()
             .find_map(|event| event.tool_call)
             .expect("collab call")
     };
 
-    let one = tool_call(
-        json!({"thread-a": {"status": "completed", "message": "## Found\n\nsrc/config.rs"}}),
-    );
+    // A reply keeps its Markdown as sent, such as an indented code block;
+    // a null model is absent.
+    let reply = "    fn load() {}\n\nIn src/config.rs.";
+    let one = tool_call(json!({"thread-a": {"status": "completed", "message": reply}}));
     assert_eq!(one["title"], "Wait for agents");
     assert_eq!(one["summary"], "thread-a: completed");
-    assert_eq!(one["output"], "## Found\n\nsrc/config.rs");
+    assert_eq!(one["output"], reply);
+    assert!(one.get("model").is_none(), "{one}");
 
     let two = tool_call(json!({
         "thread-a": {"status": "completed", "message": "Loader in src/config.rs."},

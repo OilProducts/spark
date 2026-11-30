@@ -1115,8 +1115,9 @@ fn node_transcripts_show_running_subagents_live_and_nest_their_work() {
             json!({"kind": "tool_call_updated", "content_delta": "src/", "source": {"item_id": "toolu_grep"}}),
             json!({"kind": "tool_call_completed", "tool_call": {"id": "toolu_grep", "kind": "dynamic_tool",
                 "title": "Grep", "output": "src/config.rs", "parent_call_id": "toolu_agent"}}),
+            // Tagged only through its tool call, it is still the subagent's.
             json!({"kind": "content_completed", "channel": "assistant", "message": "Config is in src/config.rs.",
-                "source": {"item_id": "block-3", "parent_call_id": "toolu_agent"}}),
+                "source": {"item_id": "block-3"}, "tool_call": {"parent_call_id": "toolu_agent"}}),
             agent("completed", json!({"summary": "Found it"})),
             agent("done", json!({"output": "## Found\n\nsrc/config.rs"})),
         ],
@@ -1236,65 +1237,13 @@ impl spark_agent_adapter::CodergenBackend for CutOffStreamBackend {
     }
 }
 
-/// Streamed subagent text and tool output show while the node runs and are
-/// kept when the stream ends without completing them.
-#[test]
-fn node_transcripts_keep_streamed_subagent_text_and_tool_output() {
-    let temp = tempdir().unwrap();
-    let paths = RunRootPaths::new(
-        attractor_runtime::RunsRoot::External(temp.path().into()),
-        "project",
-        "run-1",
-    )
-    .unwrap();
-    std::fs::create_dir_all(paths.logs_dir()).unwrap();
-    let bash = json!({"id": "toolu_bash", "kind": "command_execution", "title": "Run command",
-        "parent_call_id": "toolu_agent"});
-    let output = |text: &str| {
-        json!({"kind": "tool_call_updated", "content_delta": text,
-            "source": {"item_id": "toolu_bash"}})
-    };
-    let text = |channel: &str, item: &str, text: &str| {
-        json!({"kind": "content_delta", "channel": channel, "content_delta": text,
-            "source": {"item_id": item, "parent_call_id": "toolu_agent"}})
-    };
-    let before = vec![
-        json!({"kind": "tool_call_started", "status": "running",
-            "tool_call": {"id": "toolu_agent", "kind": "subagent", "title": "Find the loader"}}),
-        json!({"kind": "tool_call_started", "status": "running", "tool_call": bash}),
-        output("line 1\n"),
-        text("reasoning", "block-0", "Thinking"),
-        text("assistant", "block-1", "Checking "),
-        // An update without output keeps what the call streamed.
-        json!({"kind": "tool_call_updated", "status": "running", "tool_call": bash}),
-    ];
-    let after = vec![
-        output("line 2\n"),
-        text("assistant", "block-1", "the config."),
-    ];
-    let shown = |activity: &spark_storage::ActivityRepository| {
-        let transcript = activity.hydrate_transcript().unwrap();
-        let bash = transcript.find_segment("segment-tool-toolu_bash").unwrap();
-        let texts = transcript
-            .segments
-            .iter()
-            .filter(|segment| segment.kind != "tool_call")
-            .filter(|segment| segment.parent_call_id.as_deref() == Some("toolu_agent"))
-            .map(|segment| (segment.kind.clone(), segment.content.clone()))
-            .collect::<Vec<_>>();
-        (
-            bash.status.clone(),
-            bash.tool_call.as_ref().unwrap()["output"].clone(),
-            texts,
-        )
-    };
-    let live = Arc::new(Mutex::new(None));
-    let probe = {
-        let live = live.clone();
-        let paths = paths.clone();
-        Arc::new(move || *live.lock().unwrap() = Some(shown(&task_activity(&paths))))
-    };
-    let result = run_task_node(&paths, move || {
+fn cut_off_node(
+    paths: &RunRootPaths,
+    before: Vec<Value>,
+    after: Vec<Value>,
+    probe: Arc<dyn Fn() + Send + Sync>,
+) {
+    let result = run_task_node(paths, move || {
         Box::new(CutOffStreamBackend {
             before: before.clone(),
             after: after.clone(),
@@ -1305,30 +1254,169 @@ fn node_transcripts_keep_streamed_subagent_text_and_tool_output() {
         result.is_err() || result.as_ref().is_ok_and(|outcome| outcome.is_error()),
         "{result:?}"
     );
+}
 
-    let pair = |kind: &str, text: &str| (kind.to_string(), text.to_string());
+fn run_paths(temp: &tempfile::TempDir) -> RunRootPaths {
+    let paths = RunRootPaths::new(
+        attractor_runtime::RunsRoot::External(temp.path().into()),
+        "project",
+        "run-1",
+    )
+    .unwrap();
+    std::fs::create_dir_all(paths.logs_dir()).unwrap();
+    paths
+}
+
+fn subagent_text(channel: &str, item: &str, text: &str) -> Value {
+    json!({"kind": "content_delta", "channel": channel, "content_delta": text,
+        "source": {"item_id": item, "parent_call_id": "toolu_agent"}})
+}
+
+/// Each subagent text segment's kind and content, in transcript order.
+fn subagent_texts(activity: &spark_storage::ActivityRepository) -> Vec<(String, String)> {
+    activity
+        .hydrate_transcript()
+        .unwrap()
+        .segments
+        .iter()
+        .filter(|segment| segment.kind != "tool_call")
+        .filter(|segment| segment.parent_call_id.as_deref() == Some("toolu_agent"))
+        .map(|segment| (segment.kind.clone(), segment.content.clone()))
+        .collect()
+}
+
+fn pair(kind: &str, text: &str) -> (String, String) {
+    (kind.to_string(), text.to_string())
+}
+
+/// Streamed subagent text and tool output show while the backend still
+/// runs, even when only deltas were sent, and are kept when the stream ends
+/// without completing them.
+#[test]
+fn node_transcripts_keep_streamed_subagent_text_and_tool_output() {
+    let temp = tempdir().unwrap();
+    let paths = run_paths(&temp);
+    // The call starts unparented; its output names the subagent it runs in.
+    let bash = json!({"id": "toolu_bash", "kind": "command_execution", "title": "Run command"});
+    let output = |text: &str| {
+        json!({"kind": "tool_call_updated", "content_delta": text,
+            "source": {"item_id": "toolu_bash", "parent_call_id": "toolu_agent"}})
+    };
+    let before = vec![
+        json!({"kind": "tool_call_started", "status": "running",
+            "tool_call": {"id": "toolu_agent", "kind": "subagent", "title": "Find the loader"}}),
+        json!({"kind": "tool_call_started", "status": "running", "tool_call": bash}),
+        output("line 1\n"),
+        subagent_text("reasoning", "block-0", "Thinking"),
+        subagent_text("assistant", "block-1", "Checking "),
+    ];
+    let after = vec![
+        // An update without output or parent keeps what the call has.
+        json!({"kind": "tool_call_updated", "status": "running", "tool_call": bash}),
+        output("line 2\n"),
+        subagent_text("assistant", "block-1", "the config."),
+    ];
+    let shown = |activity: &spark_storage::ActivityRepository| {
+        let transcript = activity.hydrate_transcript().unwrap();
+        let bash = transcript.find_segment("segment-tool-toolu_bash").cloned();
+        (
+            bash.as_ref().map(|bash| bash.status.clone()),
+            bash.as_ref()
+                .map(|bash| bash.tool_call.as_ref().unwrap()["output"].clone()),
+            bash.and_then(|bash| bash.parent_call_id),
+            subagent_texts(activity),
+        )
+    };
+    let expected_live = (
+        Some("running".to_string()),
+        Some(json!("line 1\n")),
+        Some("toolu_agent".to_string()),
+        vec![
+            pair("reasoning", "Thinking"),
+            pair("assistant_message", "Checking "),
+        ],
+    );
+    let live = Arc::new(Mutex::new(None));
+    let probe = {
+        let live = live.clone();
+        let paths = paths.clone();
+        let expected = expected_live.clone();
+        // The backend waits, sending nothing more, until its deltas show.
+        Arc::new(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let mut seen = shown(&task_activity(&paths));
+            while seen != expected && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                seen = shown(&task_activity(&paths));
+            }
+            *live.lock().unwrap() = Some(seen);
+        })
+    };
+    cut_off_node(&paths, before, after, probe);
+
     assert_eq!(
         live.lock().unwrap().take().expect("probed while running"),
-        (
-            "running".to_string(),
-            json!("line 1\n"),
-            vec![
-                pair("reasoning", "Thinking"),
-                pair("assistant_message", "Checking ")
-            ]
-        )
+        expected_live
     );
     assert_eq!(
         shown(&task_activity(&paths)),
         (
-            "running".to_string(),
-            json!("line 1\nline 2\n"),
+            Some("running".to_string()),
+            Some(json!("line 1\nline 2\n")),
+            Some("toolu_agent".to_string()),
             vec![
                 pair("reasoning", "Thinking"),
                 pair("assistant_message", "Checking the config.")
             ]
         )
     );
+}
+
+/// A node restarted after any transcript record resumes interleaved
+/// subagent text exactly once.
+#[test]
+fn node_transcripts_resume_interleaved_subagent_text_exactly_once() {
+    let temp = tempdir().unwrap();
+    let paths = run_paths(&temp);
+    let noop: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    cut_off_node(
+        &paths,
+        vec![
+            subagent_text("assistant", "a", "A1 "),
+            subagent_text("assistant", "b", "B1"),
+            subagent_text("assistant", "a", "A2"),
+        ],
+        Vec::new(),
+        noop.clone(),
+    );
+    let expected = vec![
+        pair("assistant_message", "A1 A2"),
+        pair("assistant_message", "B1"),
+    ];
+    let activity = task_activity(&paths);
+    assert_eq!(subagent_texts(&activity), expected);
+
+    let transcript = activity.transcript_path();
+    let events = activity.events_path();
+    let full_transcript = std::fs::read_to_string(&transcript).unwrap();
+    let full_events = std::fs::read_to_string(&events).unwrap();
+    let lines = full_transcript.lines().collect::<Vec<_>>();
+    assert!(lines.len() >= 3, "{full_transcript}");
+    for kept in 0..=lines.len() {
+        // A crash after `kept` records: the events are all there.
+        std::fs::write(&events, &full_events).unwrap();
+        let text = lines[..kept]
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        std::fs::write(&transcript, text).unwrap();
+        cut_off_node(&paths, Vec::new(), Vec::new(), noop.clone());
+        assert_eq!(
+            subagent_texts(&task_activity(&paths)),
+            expected,
+            "resumed after {kept} records"
+        );
+    }
 }
 
 #[test]
