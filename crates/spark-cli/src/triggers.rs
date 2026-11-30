@@ -1,4 +1,4 @@
-//! Trigger list and detail text.
+//! Trigger list, detail and issue text.
 
 use std::fmt::Write as _;
 
@@ -154,6 +154,26 @@ pub(crate) fn trigger_text(payload: &Value) -> String {
     {
         writeln!(&mut text, "Webhook Secret: {webhook_secret}")
             .expect("writing to String cannot fail");
+    }
+    text
+}
+
+/// One line per definition that cannot run.
+pub(crate) fn trigger_issues_text(payload: &Value) -> String {
+    let rows = payload.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if rows.is_empty() {
+        return "No trigger issues.\n".to_string();
+    }
+    let mut text = String::new();
+    for row in rows {
+        let trigger = row["trigger_id"].as_str().unwrap_or("(unknown trigger)");
+        writeln!(
+            &mut text,
+            "{}: {trigger}: {}",
+            row["project_path"].as_str().unwrap_or_default(),
+            row["error"].as_str().unwrap_or_default()
+        )
+        .expect("writing to String cannot fail");
     }
     text
 }
