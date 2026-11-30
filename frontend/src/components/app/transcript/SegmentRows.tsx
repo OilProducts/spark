@@ -434,6 +434,12 @@ const jsonText = (text: string): string | null => {
     }
 }
 
+/** Formats raw JSON object/array text as a fenced JSON code block so its lines survive Markdown rendering. */
+const markdownOrJson = (text: string): string => {
+    const json = jsonText(text)
+    return json === null ? text : `\`\`\`json\n${json}\n\`\`\``
+}
+
 /**
  * A finished subagent's reply as Markdown, or JSON as a code block so its lines survive, with a copy button. A preview of a longer output
  * offers the rest; a reply that repeats its last message shows once, though a preview keeps
@@ -458,7 +464,6 @@ export function SubagentReply({
 }) {
     const reply = fullOutput ?? subagentReply(toolCall)
     if (!reply) return null
-    const json = jsonText(reply)
     const isPreview = toolCall.outputTruncated === true && fullOutput === null && reply === toolCall.output
     const repeats = reply.trim() === lastMessage?.trim()
     if (repeats && !isPreview) return null
@@ -469,7 +474,7 @@ export function SubagentReply({
                     <div className="absolute -top-1 right-0 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                         <TranscriptCopyButton label="Copy subagent reply" text={reply} />
                     </div>
-                    <ProjectConversationMarkdown content={json === null ? reply : `\`\`\`json\n${json}\n\`\`\``} enableCodeCopy />
+                    <ProjectConversationMarkdown content={markdownOrJson(reply)} enableCodeCopy />
                 </>
             )}
             {isPreview ? (
@@ -791,7 +796,7 @@ export const MessageRow = memo(function MessageRow({
                 ) : null}
                 <span className="sr-only">{entry.role === 'user' ? 'You' : entry.presentation === 'thinking' ? 'Thinking' : 'Spark'}: </span>
                 {shouldRenderAssistantMarkdown ? (
-                    <ProjectConversationMarkdown content={entry.content} enableCodeCopy={enableCopy && entry.status === 'complete'} />
+                    <ProjectConversationMarkdown content={markdownOrJson(entry.content)} enableCodeCopy={enableCopy && entry.status === 'complete'} />
                 ) : entry.role === 'user' && entry.content.trim() ? (
                     // As typed: every character, line and indent kept, its code and math formatted, flush with the bubble's edges.
                     <div className="[&_.conversation-markdown>:first-child]:mt-0 [&_.conversation-markdown>:last-child]:mb-0">
