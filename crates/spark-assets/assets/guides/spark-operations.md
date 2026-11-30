@@ -262,7 +262,7 @@ spark project state /absolute/path/to/project --clear-execution-profile --expect
 spark project delete /absolute/path/to/project
 ```
 
-- These commands take the project's absolute path on the server, as `spark project list` shows it, in the server's syntax (`/srv/app` or `C:\Work\app`); a relative path is refused, since the server would resolve it against its own working directory.
+- These commands take the project's absolute path on the server, as `spark project list` shows it, in the server's syntax (`/srv/app` or `C:\Work\app`); the server refuses a path that is not absolute by its own rules, since it would otherwise resolve against the server's working directory.
 - `spark project register` registers an existing directory; `--execution-profile` applies only to a project not yet registered.
 - `spark project state` changes a registered project's favorite flag or execution profile. Changing the profile needs `--expected-revision`, the `execution.revision` from `spark settings get --project <path>`.
 - `spark project delete` removes the project and its conversations from Spark, interrupting their running turns. Its directory, role memory, work area and runs stay. The Home project cannot be removed.

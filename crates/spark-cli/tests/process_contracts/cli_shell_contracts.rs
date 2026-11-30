@@ -4312,23 +4312,8 @@ fn inbox_trigger_issues_usage_connection_project_and_role_commands_plan_their_re
     // Deleting and registering never fall back to SPARK_PROJECT_PATH.
     usage_error(&["project", "delete"], &ambient);
     usage_error(&["project", "register"], &ambient);
-    // The server would resolve a relative path against its own working
-    // directory, so every project path must be absolute.
-    for args in [
-        &["project", "delete", "app"][..],
-        &["project", "register", "./app"],
-        &["project", "state", "app", "--favorite", "true"],
-        &["project", "metadata", "app"],
-        &["project", "delete", r"Work\app"],
-        &["project", "delete", "C:app"],
-    ] {
-        assert!(
-            usage_error(args, &ambient).contains("absolute path"),
-            "{args:?}"
-        );
-    }
-    // The server's OS sets the syntax, so a Windows server's paths pass a
-    // client on any OS.
+    // The server judges a path by its own OS's rules, so the CLI passes a
+    // Windows server's paths through from a client on any OS.
     for (path, encoded) in [
         (r"C:\Work\app", "C%3A%5CWork%5Capp"),
         ("D:/work/app", "D%3A%2Fwork%2Fapp"),

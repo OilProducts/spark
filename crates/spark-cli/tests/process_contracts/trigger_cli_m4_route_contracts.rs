@@ -1813,11 +1813,21 @@ async fn project_inbox_trigger_issue_and_role_cli_use_the_real_routes() {
 
     // The CLI runs where `project` is a relative path to the project; the
     // server runs elsewhere and would resolve it against its own directory.
+    // On a POSIX server a Windows drive path is relative by the server's own
+    // rules too, so the server refuses both before touching a registration.
     assert_ne!(std::env::current_dir().unwrap(), temp.path());
+    let foreign = if cfg!(windows) {
+        "srv/app"
+    } else {
+        r"C:\Work\app"
+    };
     for args in [
         &["project", "delete", "project"][..],
         &["project", "state", "project", "--favorite", "false"],
         &["project", "register", "project"],
+        &["project", "delete", foreign],
+        &["project", "state", foreign, "--favorite", "false"],
+        &["project", "register", foreign],
     ] {
         let mut argv = args.to_vec();
         argv.extend_from_slice(&["--base-url", &server.base_url]);
@@ -1828,9 +1838,9 @@ async fn project_inbox_trigger_issue_and_role_cli_use_the_real_routes() {
             .env("HOME", temp.path())
             .output()
             .unwrap();
-        assert_eq!(refused.status.code(), Some(2), "{args:?}");
+        assert_eq!(refused.status.code(), Some(1), "{args:?}");
         assert!(
-            stderr(&refused).contains("absolute path"),
+            stderr(&refused).contains("Project path must be absolute"),
             "{}",
             stderr(&refused)
         );
