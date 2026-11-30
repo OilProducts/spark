@@ -331,6 +331,41 @@ test('missions split view keeps the conversation and the subagent readable, the 
   await page.screenshot({ animations: 'disabled', path: test.info().outputPath('split.png') })
 })
 
+test('missions Escape closes an open subagent first, then the mission, from its view or its header', async ({ page }) => {
+  await stubMissions(page)
+  await stubSubagents(page, [
+    subagentCall('alpha', 1),
+    subagentSegment('seg-answer', 2, 'assistant_message', { content: 'The scout found the ranking code.' }),
+  ])
+  await gotoWithRegisteredProject(page, project)
+  await page.getByTestId('activity-missions').click()
+  const missionRow = page.getByRole('button', { name: /^Ship search ranking/ })
+  const detail = page.getByRole('region', { name: 'Mission details' })
+  const view = detail.getByTestId('mission-subagent-view')
+
+  // Opened from its anchor in Main, which goes out of view with Main.
+  await missionRow.click()
+  await detail.getByTestId('mission-subagent-open-alpha').click()
+  await expect(view).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(view).toHaveCount(0)
+  await expect(detail).toBeVisible()
+  await expect(detail.getByTestId('mission-subagent-tab-main')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(detail).toHaveCount(0)
+
+  // From the mission's header, outside the threads.
+  await missionRow.click()
+  await detail.getByTestId('mission-subagent-tab-alpha').click()
+  await expect(view).toBeVisible()
+  await detail.getByRole('button', { name: 'Mission actions' }).focus()
+  await page.keyboard.press('Escape')
+  await expect(view).toHaveCount(0)
+  await expect(detail).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(detail).toHaveCount(0)
+})
+
 test('missions subagent bar keeps its labels readable on a phone, the rest under All', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 800 })
   await stubMissions(page)

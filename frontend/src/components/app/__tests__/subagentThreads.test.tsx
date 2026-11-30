@@ -37,6 +37,8 @@ function Threads({ entries, showThinking = false, toolOutput, scope, insetClassN
     )
 }
 
+const QUIET_JSON = '{\n    "ratio": 1.50,\n    "id": 12345678901234567890,\n    "notes": ["a", "b"]\n}'
+
 const ENTRIES = [
     user('u1', 'Look around.'),
     agent('one'),
@@ -278,7 +280,7 @@ describe('SubagentThreads', () => {
     it('shows the empty state only for a subagent with nothing at all, and a JSON reply as a code block', () => {
         const entries = [
             user('u1', 'Go.'),
-            agent('quiet', { prompt: null, output: '{"decision":"done","notes":["a","b"]}' }),
+            agent('quiet', { prompt: null, output: `  ${QUIET_JSON}\n` }),
             agent('busy', { prompt: null, output: null, status: 'running' }),
             agent('none', { prompt: null, output: null }),
             agent('bad', { status: 'failed', output: null }),
@@ -287,7 +289,8 @@ describe('SubagentThreads', () => {
         const empty = 'This subagent has not said anything yet.'
         fireEvent.click(screen.getByTestId('t-subagent-open-quiet'))
         expect(screen.queryByText(empty)).toBeNull()
-        expect(screen.getByTestId('t-subagent-view-reply').querySelector('pre')).toHaveTextContent('"decision": "done"')
+        // As written: its own numbers and line breaks, not a reserialization.
+        expect(screen.getByTestId('t-subagent-view-reply').querySelector('pre')?.textContent).toContain(QUIET_JSON)
         fireEvent.click(screen.getByTestId('t-subagent-tab-busy'))
         expect(screen.queryByText(empty)).toBeNull()
         expect(screen.getByTestId('t-subagent-view-live')).toHaveTextContent('Working…')
@@ -309,17 +312,23 @@ describe('SubagentThreads', () => {
         expect(view.scrollTop).toBe(300)
     })
 
-    it('puts Main back where it was left after a look at a subagent', () => {
-        render(<Threads entries={ENTRIES} />)
+    it('puts Main back where it was left after a look at a subagent, inside it and in the page around it', () => {
+        render(<div data-testid="page" className="overflow-y-auto"><Threads entries={ENTRIES} /></div>)
         const scroller = screen.getByTestId('main-scroller')
+        const page = screen.getByTestId('page')
         scroller.scrollTop = 250
         fireEvent.scroll(scroller)
+        page.scrollTop = 900
+        fireEvent.scroll(page)
         fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
-        // Hidden, the browser drops its position.
+        // Hidden, the browser drops its position, and the page clamps to the shorter subagent.
         scroller.scrollTop = 0
         fireEvent.scroll(scroller)
+        page.scrollTop = 120
+        fireEvent.scroll(page)
         fireEvent.click(screen.getByTestId('t-subagent-tab-main'))
         expect(scroller.scrollTop).toBe(250)
+        expect(page.scrollTop).toBe(900)
     })
 
     it('opens another chat or visit on Main, and does not bring back the old selection on return', () => {
@@ -333,18 +342,44 @@ describe('SubagentThreads', () => {
         expect(screen.getByTestId('t-subagent-view')).not.toHaveAttribute('data-split')
     })
 
-    it('closes the subagent on Escape before the surface sees it', () => {
-        const surface = vi.fn()
-        render(<div onKeyDown={(event) => surface(event.key)}><Threads entries={ENTRIES} /></div>)
+    it('closes the subagent on Escape from anywhere in its pane before the pane closes', () => {
+        // The pane dismisses itself on an Escape no one handled, as a mission's details do.
+        const dismissed = vi.fn()
+        render(
+            <section onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) dismissed() }}>
+                <button type="button">Pane header</button>
+                <Threads entries={ENTRIES} />
+            </section>,
+        )
         fireEvent.click(screen.getByTestId('t-subagent-open-one'))
         const view = screen.getByTestId('t-subagent-view')
         // The row that opened it went out of view with Main; focus stays where Escape can reach.
         expect(view).toHaveFocus()
         fireEvent.keyDown(view, { key: 'Escape' })
         expect(screen.queryByTestId('t-subagent-view')).toBeNull()
-        expect(surface).not.toHaveBeenCalled()
-        fireEvent.keyDown(screen.getByTestId('t-main-thread'), { key: 'Escape' })
-        expect(surface).toHaveBeenCalledWith('Escape')
+        expect(dismissed).not.toHaveBeenCalled()
+        // The focused view went with it; Main's tab holds focus so the next Escape reaches the pane.
+        expect(screen.getByTestId('t-subagent-tab-main')).toHaveFocus()
+        fireEvent.keyDown(screen.getByTestId('t-subagent-tab-main'), { key: 'Escape' })
+        expect(dismissed).toHaveBeenCalledTimes(1)
+
+        // From the pane's own controls outside the threads, too.
+        fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+        const header = screen.getByRole('button', { name: 'Pane header' })
+        header.focus()
+        fireEvent.keyDown(header, { key: 'Escape' })
+        expect(screen.queryByTestId('t-subagent-view')).toBeNull()
+        expect(header).toHaveFocus()
+        expect(dismissed).toHaveBeenCalledTimes(1)
+        fireEvent.keyDown(header, { key: 'Escape' })
+        expect(dismissed).toHaveBeenCalledTimes(2)
+    })
+
+    it('leaves Escape from outside its pane, such as a portaled menu, alone', () => {
+        render(<><button type="button">Elsewhere</button><section><Threads entries={ENTRIES} /></section></>)
+        fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+        fireEvent.keyDown(screen.getByRole('button', { name: 'Elsewhere' }), { key: 'Escape' })
+        expect(screen.getByTestId('t-subagent-view')).toBeInTheDocument()
     })
 
     it('spaces a split evenly either side of its divider, with or without the surface\'s own inset', () => {

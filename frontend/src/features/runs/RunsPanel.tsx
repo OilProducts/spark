@@ -401,9 +401,9 @@ export function RunsPanel() {
             return
         }
         const onKeyDown = (event: KeyboardEvent) => {
-            // Escape in a dialog (the file viewer) closes the dialog, not the selection.
+            // Escape in a dialog (the file viewer) closes the dialog, not the selection; one already handled (an open subagent closing) is not this one.
             const target = event.target instanceof Element ? event.target : null
-            if (event.key === 'Escape' && !target?.closest('[role="dialog"]')) {
+            if (event.key === 'Escape' && !event.defaultPrevented && !target?.closest('[role="dialog"]')) {
                 selectNode(null)
             }
         }

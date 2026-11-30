@@ -1347,10 +1347,11 @@ test('a step opened from the status shows in Steps, and a running step keeps its
   expect(await details.evaluate((element) => element.scrollTop)).toBe(0)
 })
 
-test('mobile run visit keeps the subagent thread bar pinned when Graph is open and scrolled to the bottom', async ({ page }) => {
-  const projectPath = `/tmp/ui-smoke-project-runs-mobile-subagent-${Date.now()}`
+/** A running Work step on a run, open, with these transcript segments streamed into it. */
+async function openSubagentRun(page: Page, name: string, width: number | null, segments: Record<string, unknown>[]) {
+  const projectPath = `/tmp/ui-smoke-project-runs-${name}-${Date.now()}`
   const run = buildSmokeRun(projectPath, {
-    run_id: `run-mobile-subagent-${Date.now()}`,
+    run_id: `run-${name}-${Date.now()}`,
     flow_name: 'MobileSubagentFlow',
     status: 'running',
     outcome: null,
@@ -1394,36 +1395,34 @@ test('mobile run visit keeps the subagent thread bar pinned when Graph is open a
     diagnostics: [],
     errors: [],
   })
-  await page.setViewportSize({ width: 390, height: 750 })
+  if (width) await page.setViewportSize({ width, height: 750 })
   await openRunsForSmokeTest(page, projectPath)
-
-  // Open the active visit and push a subagent call plus enough transcript content to require scrolling.
   await page.locator('[data-testid="run-visit-row"][data-node-id="work"]').click()
-  await page.evaluate(({ runId }) => {
-    window.dispatchEvent(new CustomEvent('spark:run-segment-upsert', {
-      detail: {
-        runId,
-        segment: {
-          id: 'seg-sub-alpha', turn_id: 'response', order: 1, kind: 'tool_call', role: 'system', status: 'running',
-          timestamp: '2026-03-03T12:00:05Z', updated_at: '2026-03-03T12:00:05Z', content: '',
-          tool_call: { id: 'sub-alpha', kind: 'subagent', status: 'running', title: 'Audit config loader', subagent_type: 'Explore', prompt: 'Check config.', file_paths: [] },
-          source_run_id: runId, node_id: 'work', stage_index: 1, attempt: 0,
-        },
-      },
-    }))
-    for (let order = 2; order <= 20; order += 1) {
+  await page.evaluate(({ runId, segments }) => {
+    for (const segment of segments) {
       window.dispatchEvent(new CustomEvent('spark:run-segment-upsert', {
-        detail: {
-          runId,
-          segment: {
-            id: `seg-note-${order}`, turn_id: 'response', order, kind: 'assistant_message', role: 'assistant', status: 'complete',
-            timestamp: '2026-03-03T12:00:10Z', updated_at: '2026-03-03T12:00:10Z', content: `Long work note ${order} `.repeat(8),
-            source_run_id: runId, node_id: 'work', stage_index: 1, attempt: 0,
-          },
-        },
+        detail: { runId, segment: { turn_id: 'response', timestamp: '2026-03-03T12:00:05Z', updated_at: '2026-03-03T12:00:05Z', content: '', source_run_id: runId, node_id: 'work', stage_index: 1, attempt: 0, ...segment } },
       }))
     }
-  }, { runId: run.run_id })
+  }, { runId: run.run_id, segments })
+}
+
+const subagentRunCall = (id: string, order: number, status: string, title: string) => ({
+  id: `seg-${id}`, order, kind: 'tool_call', role: 'system', status,
+  tool_call: { id, kind: 'subagent', status, title, subagent_type: 'Explore', prompt: `Brief for ${title}.`, file_paths: [], output: status === 'running' ? null : 'Done.' },
+})
+const runNote = (order: number, parent?: string) => ({
+  id: `seg-note-${order}`, order, kind: 'assistant_message', role: 'assistant', status: 'complete',
+  content: `Long work note ${order} `.repeat(8), ...(parent ? { parent_call_id: parent } : {}),
+})
+const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => from + index)
+
+test('mobile run visit keeps the subagent thread bar pinned when Graph is open and scrolled to the bottom', async ({ page }) => {
+  // A subagent call plus enough transcript content to require scrolling.
+  await openSubagentRun(page, 'mobile-subagent', 390, [
+    subagentRunCall('sub-alpha', 1, 'running', 'Audit config loader'),
+    ...range(2, 20).map((order) => runNote(order)),
+  ])
 
   const bar = page.getByTestId('run-subagent-bar')
   await expect(bar).toBeVisible()
@@ -1440,4 +1439,61 @@ test('mobile run visit keeps the subagent thread bar pinned when Graph is open a
   await expect(bar.getByTestId('run-subagent-tab-sub-alpha')).toBeInViewport()
   await bar.getByTestId('run-subagent-tab-sub-alpha').click()
   await expect(page.getByTestId('run-subagent-view')).toBeVisible()
+})
+
+test('mobile run visit puts the page back where Main was read after a look at subagents, each opening at its top', async ({ page }) => {
+  await openSubagentRun(page, 'mobile-subagent-scroll', 390, [
+    ...range(1, 15).map((order) => runNote(order)),
+    subagentRunCall('sub-alpha', 16, 'completed', 'Audit config loader'),
+    subagentRunCall('sub-beta', 17, 'running', 'Trace the cache'),
+    ...range(18, 40).map((order) => runNote(order, 'sub-beta')),
+    ...range(41, 50).map((order) => runNote(order)),
+  ])
+  // The page scrolls here, not the view: whichever element around the threads does.
+  const pageScroll = (to?: number) => page.evaluate((to) => {
+    let scroller: Element | null = document.querySelector('[data-testid="run-subagent-bar"]')
+    while (scroller && !(/auto|scroll/.test(getComputedStyle(scroller).overflowY) && scroller.scrollHeight > scroller.clientHeight)) scroller = scroller.parentElement
+    const outer = scroller ?? document.scrollingElement!
+    if (to !== undefined) outer.scrollTop = to
+    return outer.scrollTop
+  }, to)
+
+  const anchor = page.getByTestId('run-subagent-open-sub-alpha')
+  await anchor.scrollIntoViewIfNeeded()
+  const read = await pageScroll()
+  expect(read).toBeGreaterThan(200)
+  await anchor.click()
+  await expect(page.getByTestId('run-subagent-view-prompt')).toBeInViewport()
+
+  // Read far down one subagent; the next opens at its own top. A phone's bar names only the open one.
+  await page.getByRole('button', { name: 'Next subagent' }).click()
+  await expect(page.getByTestId('run-subagent-view')).toContainText('Long work note 40')
+  await pageScroll(1e6)
+  await expect(page.getByTestId('run-subagent-view-prompt')).not.toBeInViewport()
+  await page.getByRole('button', { name: 'Previous subagent' }).click()
+  await expect(page.getByTestId('run-subagent-view-prompt')).toContainText('Brief for Audit config loader.')
+  await expect(page.getByTestId('run-subagent-view-prompt')).toBeInViewport()
+
+  // Main returns where it was read.
+  await page.getByTestId('run-subagent-bar').getByTestId('run-subagent-tab-main').click()
+  await expect(page.getByTestId('run-subagent-view')).toHaveCount(0)
+  await expect.poll(() => pageScroll().then((top) => Math.abs(top - read))).toBeLessThanOrEqual(2)
+  await expect(anchor).toBeInViewport()
+})
+
+test('Escape from the steps rail closes an open subagent before it leaves the step', async ({ page }) => {
+  await openSubagentRun(page, 'subagent-escape', null, [
+    subagentRunCall('sub-alpha', 1, 'running', 'Audit config loader'),
+    runNote(2),
+  ])
+  const row = page.locator('[data-testid="run-visit-row"][data-node-id="work"]')
+  await expect(row).toHaveAttribute('data-node-selected', 'true')
+  await page.getByTestId('run-subagent-bar').getByTestId('run-subagent-tab-sub-alpha').click()
+  await expect(page.getByTestId('run-subagent-view')).toBeVisible()
+  await row.focus()
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('run-subagent-view')).toHaveCount(0)
+  await expect(row).toHaveAttribute('data-node-selected', 'true')
+  await page.keyboard.press('Escape')
+  await expect(row).not.toHaveAttribute('data-node-selected', 'true')
 })
