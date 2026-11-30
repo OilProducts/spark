@@ -421,20 +421,15 @@ pub(crate) fn route(
             };
             let mut update = json_input(m, "json", stdin)?.unwrap_or_default();
             conversation_fields(&mut update);
-            if update.is_empty() {
-                request(
-                    Get,
-                    format!(
-                        "/workspace/api/settings{}",
-                        query(&[("conversation_handle", Some(handle))])
-                    ),
-                )
-            } else {
-                ApiRequestPlan {
-                    body: body(update),
-                    view: View::Conversation(ConversationAction::Settings),
-                    ..request(Put, by_handle(&handle))
-                }
+            // Without changes it reads the settings from the handle's page.
+            let (method, update) = match update.is_empty() {
+                true => (Get, None),
+                false => (Put, body(update)),
+            };
+            ApiRequestPlan {
+                body: update,
+                view: View::Conversation(ConversationAction::Settings),
+                ..request(method, by_handle(&handle))
             }
         }
         ["conversation", "interrupt"] => ApiRequestPlan {

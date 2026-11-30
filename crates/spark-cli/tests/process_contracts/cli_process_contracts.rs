@@ -1670,26 +1670,58 @@ fn process_run_events_and_run_retry_take_the_same_run_id() {
 
 #[test]
 fn process_run_list_get_and_cancel_call_their_routes() {
+    let steered = r#"{"run_id":"run-1","accepted":true}"#;
+    let checkpoint = r#"{"run_id":"run-1","checkpoint":{"current_node":"plan"}}"#;
     let (base_url, requests) = serve_sequence(vec![
         HttpResponse::json(200, r#"{"runs":[]}"#),
         HttpResponse::json(200, r#"{"run_id":"run-1","status":"running"}"#),
         HttpResponse::json(200, r#"{"status":"cancel_requested"}"#),
+        HttpResponse::json(200, steered),
+        HttpResponse::json(200, checkpoint),
     ]);
-    for (command, method, path) in [
+    for (command, method, path, body, response) in [
         (
             &["run", "list", "--project", "/repo"][..],
             "GET",
             "/attractor/runs?project_path=%2Frepo",
+            Value::Null,
+            None,
         ),
         (
             &["run", "get", "run-1"],
             "GET",
             "/attractor/pipelines/run-1",
+            Value::Null,
+            None,
         ),
         (
             &["run", "cancel", "run-1"],
             "POST",
             "/attractor/pipelines/run-1/cancel",
+            Value::Null,
+            None,
+        ),
+        (
+            &[
+                "run",
+                "steer",
+                "run-1",
+                "--message",
+                "-use main",
+                "--node",
+                "plan",
+            ],
+            "POST",
+            "/attractor/pipelines/run-1/steer",
+            serde_json::json!({"message": "-use main", "target_node_id": "plan"}),
+            Some(steered),
+        ),
+        (
+            &["run", "checkpoint", "run-1"],
+            "GET",
+            "/attractor/pipelines/run-1/checkpoint",
+            Value::Null,
+            Some(checkpoint),
         ),
     ] {
         let output = spark_with_stdin(&[command, &["--base-url", &base_url]].concat(), "");
@@ -1701,6 +1733,15 @@ fn process_run_list_get_and_cancel_call_their_routes() {
             (request.method.as_str(), request.path.as_str()),
             (method, path)
         );
+        if !body.is_null() {
+            assert_eq!(serde_json::from_str::<Value>(&request.body).unwrap(), body);
+        }
+        if let Some(response) = response {
+            assert_eq!(
+                serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+                serde_json::from_str::<Value>(response).unwrap()
+            );
+        }
     }
 }
 

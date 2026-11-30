@@ -3635,12 +3635,14 @@ fn conversation_commands_plan_their_requests_and_defaults() {
     // updates through the handle's conversation.
     let shown = plan(&["settings"], &env).unwrap();
     assert_eq!(
-        (shown.method, shown.path.as_str()),
+        (shown.method, shown.path.as_str(), shown.body),
         (
             HttpMethod::Get,
-            "/workspace/api/settings?conversation_handle=amber-owl"
+            "/workspace/api/conversations/by-handle/amber-owl",
+            None
         )
     );
+    assert_eq!(shown.view, View::Conversation(ConversationAction::Settings));
     let update = plan(
         &["settings", "calm-fox", "--model", "m2", "--mode", "chat"],
         &env,
@@ -3801,6 +3803,77 @@ fn conversation_commands_resolve_the_handle_then_act_on_its_conversation() {
         ]
     );
 
+    // retry reads older pages until one has a failed turn; --turn reads one.
+    let (output, requests) = run(
+        &["retry", "amber-owl"],
+        vec![
+            HttpResponse::json(
+                200,
+                serde_json::json!({"rows": [
+                    {"kind": "conversation", "id": "c/1", "deleted": false,
+                        "payload": {"handle": "amber-owl", "project_path": "/repo"}},
+                    turn_row("t-9", "9", "complete")
+                ], "older_cursor": "cur/1"})
+                .to_string(),
+            ),
+            conversation_page(vec![
+                turn_row("t-2", "2", "failed"),
+                turn_row("t-5", "5", "failed"),
+            ]),
+            acked(),
+        ],
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    assert_eq!(
+        requests,
+        [
+            read.clone(),
+            (
+                "GET".to_string(),
+                "/workspace/api/conversations/by-handle/amber-owl?before=cur%2F1".to_string(),
+                Value::Null,
+            ),
+            (
+                "POST".to_string(),
+                "/workspace/api/conversations/c%2F1/turns/t-5/retry".to_string(),
+                serde_json::json!({"project_path": "/repo"}),
+            )
+        ]
+    );
+    let (output, requests) = run(
+        &["retry", "amber-owl", "--turn", "t-1"],
+        vec![conversation_page(vec![]), acked()],
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    assert_eq!(
+        requests[1].1,
+        "/workspace/api/conversations/c%2F1/turns/t-1/retry"
+    );
+
+    // settings without changes prints them with the chat mode, from one read.
+    let (output, requests) = run(
+        &["settings", "amber-owl"],
+        vec![HttpResponse::json(
+            200,
+            serde_json::json!({"rows": [{"kind": "conversation", "id": "c/1", "deleted": false,
+                "payload": {"handle": "amber-owl", "project_path": "/repo",
+                    "metadata": {"chat_mode": "plan"},
+                    "settings": {"models": {"revision": "7"}},
+                    "effective": {"model": "m"}}}]})
+            .to_string(),
+        )],
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    assert_eq!(requests, [read.clone()]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&output.stdout).unwrap(),
+        serde_json::json!({
+            "conversation_id": "c/1", "handle": "amber-owl", "project_path": "/repo",
+            "chat_mode": "plan", "settings": {"models": {"revision": "7"}},
+            "effective": {"model": "m"},
+        })
+    );
+
     // interrupt, delete and settings send the conversation's id and project.
     for (args, method, path, body) in [
         (
@@ -3889,7 +3962,7 @@ fn conversation_commands_resolve_the_handle_then_act_on_its_conversation() {
         (
             &["retry", "amber-owl"][..],
             vec![turn_row("t-1", "1", "complete")],
-            "has no failed turn",
+            "has no failed turn to retry",
         ),
         (
             &["answer", "amber-owl", "--text", "x"],
@@ -3938,7 +4011,7 @@ fn conversation_commands_resolve_the_handle_then_act_on_its_conversation() {
 #[test]
 fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
     let segment = |id: &str, order: &str, payload: Value| serde_json::json!({"kind": "segment", "id": id, "turn_id": "t-1", "order": order, "deleted": false, "payload": payload});
-    let diff = "--- a/src/a.rs\n+++ b/src/a.rs\n+one\n+two\n-three\n";
+    let diff = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1,2 @@\n+one\n+two\n-three\n";
     let (base, _) = serve_once(HttpResponse::json(
         200,
         serde_json::json!({"rows": [
@@ -3961,7 +4034,8 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
             segment("s-4", "4", serde_json::json!({"kind": "tool_call", "tool_call": {
                 "id": "call-agent", "kind": "subagent", "status": "running", "title": "Find callers",
                 "subagent_type": "Explore", "prompt": "Look for callers\nof foo", "tool_uses": 4,
-                "model": "small", "summary": "Found 3 callers", "file_paths": []}})),
+                "model": "small", "summary": "Found 3 callers", "output": "foo is called from a.rs, b.rs and c.rs",
+                "file_paths": []}})),
             segment("s-5", "5", serde_json::json!({"kind": "tool_call", "parent_call_id": "call-agent",
                 "tool_call": {"id": "call-rg", "kind": "command_execution", "status": "completed",
                 "command": "rg foo", "file_paths": [], "parent_call_id": "call-agent"}})),
@@ -3975,7 +4049,21 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
                         {"id": "q2", "header": "Token", "question": "Token?", "options": [], "is_secret": true}
                     ],
                     "answers": {"q1": "dev", "q2": "s3cret"}}})),
-            segment("s-8", "8", serde_json::json!({"kind": "assistant_message", "content": "All done."}))
+            segment("s-8", "8", serde_json::json!({"kind": "tool_call", "tool_call": {
+                "id": "call-acp", "kind": "dynamic_tool", "status": "completed", "title": "Edit config",
+                "file_paths": ["cfg.toml", "notes.md"],
+                "file_changes": [
+                    {"path": "cfg.toml", "diff": "@@ -1 +1 @@\n-a = 1\n+a = 2\n"},
+                    {"path": "notes.md", "kind": "update", "diff": "+x\n", "truncated": true}
+                ]}})),
+            segment("s-9", "9", serde_json::json!({"kind": "tool_call", "tool_call": {
+                "id": "call-quoted", "kind": "command_execution", "status": "completed",
+                "command": "printf '%s\n' 'a  b'\necho done", "file_paths": []}})),
+            segment("s-10", "10", serde_json::json!({"kind": "tool_call", "tool_call": {
+                "id": "call-signs", "kind": "file_change", "status": "completed",
+                "file_paths": ["md.md"],
+                "file_changes": [{"path": "md.md", "diff": "+++ heading\n--- rule\n-old\n"}]}})),
+            segment("s-11", "11", serde_json::json!({"kind": "assistant_message", "content": "All done."}))
         ]})
         .to_string(),
     ));
@@ -4004,7 +4092,8 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
          \x20 [sub-agent Explore: Find callers (running)]\n\
          \x20   prompt: Look for callers of foo\n\
          \x20   4 tool uses, model small\n\
-         \x20   output: Found 3 callers\n\
+         \x20   summary: Found 3 callers\n\
+         \x20   output: foo is called from a.rs, b.rs and c.rs\n\
          \x20   ↳ Find callers: [command: $ rg foo (completed)]\n\
          \x20   ↳ Find callers: [assistant_message: Sub-agent says hi]\n\
          \x20 [request_user_input: r-1 (answered)]\n\
@@ -4012,6 +4101,10 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
          \x20     answer: dev\n\
          \x20   q2: Token — Token?\n\
          \x20     answer: (secret)\n\
+         \x20 [tool_call: Edit config (completed)]\n\
+         \x20   files: 2 files: cfg.toml (+1 -1), notes.md (update, diff truncated)\n\
+         \x20 [command: $ printf '%s\\n' 'a  b'\\necho done (completed)]\n\
+         \x20 [file_change: 1 file: md.md (+1 -2) (completed)]\n\
          All done.\n"
     );
 }

@@ -1627,7 +1627,7 @@ async fn conversation_cli_creates_controls_and_deletes_through_the_real_routes()
     assert!(transcript.contains("Understood."), "{transcript}");
 
     let changed = spark(words(&format!(
-        "conversation settings {handle} --model other-model --effort low"
+        "conversation settings {handle} --model other-model --effort low --mode plan"
     )))
     .await;
     assert_eq!(changed.status.code(), Some(0), "{}", stderr(&changed));
@@ -1635,6 +1635,8 @@ async fn conversation_cli_creates_controls_and_deletes_through_the_real_routes()
     assert_eq!(shown.status.code(), Some(0), "{}", stderr(&shown));
     let shown = stdout(&shown);
     assert!(shown.contains("other-model"), "{shown}");
+    let shown: serde_json::Value = serde_json::from_str(&shown).expect("settings JSON");
+    assert_eq!(shown["chat_mode"], "plan", "{shown}");
 
     let retry = spark(words(&format!("conversation retry {handle}"))).await;
     assert_eq!(retry.status.code(), Some(1), "{}", stdout(&retry));

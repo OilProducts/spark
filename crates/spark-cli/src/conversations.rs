@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use serde_json::{json, Value};
 
-use crate::client::{failure_output, request_json, submit_answer_once, Tokens};
+use crate::client::{failure_output, request_json, submit_answer_once, Failure, Tokens};
 use crate::output::{failure, json_error, success_json, CommandOutput};
 use crate::plan::{encode, query};
 use crate::{ApiRequestPlan, ConversationAction, HttpMethod, EXIT_GENERAL_FAILURE};
@@ -73,18 +73,34 @@ pub(crate) fn conversation_action(
     };
     let handle = text_of(&conversation["payload"]["handle"]).unwrap_or(conversation_id);
     let base = format!("/workspace/api/conversations/{}", encode(conversation_id));
+    if matches!(action, ConversationAction::Settings) && plan.body.is_none() {
+        let payload = &conversation["payload"];
+        return success_json(&json!({
+            "conversation_id": conversation_id,
+            "handle": handle,
+            "project_path": project_path,
+            "chat_mode": payload["metadata"]["chat_mode"],
+            "settings": payload["settings"],
+            "effective": payload["effective"],
+        }));
+    }
     let mut body = plan.body.clone().unwrap_or_else(|| json!({}));
     body["project_path"] = json!(project_path);
     let (path, body) = match action {
         ConversationAction::Interrupt => (format!("{base}/interrupt"), Some(body)),
         ConversationAction::Retry { turn_id } => {
-            let Some(turn_id) = turn_id.clone().or_else(|| latest_failed_turn(rows)) else {
-                return json_error(
-                    format!(
-                        "Conversation {handle} has no failed turn among its latest turns; pass --turn <TURN_ID> from spark conversation read {handle}."
-                    ),
-                    EXIT_GENERAL_FAILURE,
-                );
+            let turn_id = match turn_id {
+                Some(turn_id) => turn_id.clone(),
+                None => match latest_failed_turn(&read, &page, token) {
+                    Ok(Some(turn_id)) => turn_id,
+                    Ok(None) => {
+                        return json_error(
+                            format!("Conversation {handle} has no failed turn to retry."),
+                            EXIT_GENERAL_FAILURE,
+                        )
+                    }
+                    Err((plan, error)) => return failure_output(&plan, error, token),
+                },
             };
             (
                 format!("{base}/turns/{}/retry", encode(&turn_id)),
@@ -165,21 +181,44 @@ pub(crate) fn conversation_action(
     }
 }
 
-/// The newest failed assistant turn in the page.
-fn latest_failed_turn(rows: &[Value]) -> Option<String> {
-    rows.iter()
-        .filter(|row| {
-            row["kind"] == "turn"
-                && row["deleted"] != true
-                && row["payload"]["role"] == "assistant"
-                && row["payload"]["status"] == "failed"
-        })
-        .max_by_key(|row| {
-            row["position"]
-                .as_str()
-                .and_then(|position| position.parse::<i64>().ok())
-        })
-        .and_then(|row| text_of(&row["id"]).map(str::to_string))
+/// The newest failed assistant turn, reading older pages of `read` from
+/// `page` on until one has a failed turn or history ends.
+fn latest_failed_turn(
+    read: &ApiRequestPlan,
+    page: &Value,
+    token: &Tokens,
+) -> Result<Option<String>, (ApiRequestPlan, Failure)> {
+    let mut page = page.clone();
+    loop {
+        let failed = page["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| {
+                row["kind"] == "turn"
+                    && row["deleted"] != true
+                    && row["payload"]["role"] == "assistant"
+                    && row["payload"]["status"] == "failed"
+            })
+            .max_by_key(|row| {
+                row["position"]
+                    .as_str()
+                    .and_then(|position| position.parse::<i64>().ok())
+            })
+            .and_then(|row| text_of(&row["id"]).map(str::to_string));
+        let Some(cursor) = text_of(&page["older_cursor"]).filter(|_| failed.is_none()) else {
+            return Ok(failed);
+        };
+        let older = ApiRequestPlan {
+            path: format!(
+                "{}{}",
+                read.path,
+                query(&[("before", Some(cursor.to_string()))])
+            ),
+            ..read.clone()
+        };
+        page = request_json(&older, token).map_err(|error| (older, error))?;
+    }
 }
 
 /// The named request for user input, else the only pending one. A named
@@ -530,7 +569,7 @@ fn tool_call_lines(kind: &str, call: &Value, status: Option<&str>) -> Vec<String
         Some("command_execution") => bracket(
             "command",
             text_of(&call["command"])
-                .map(|command| format!("$ {}", preview(command)))
+                .map(|command| format!("$ {}", command_preview(command)))
                 .or(title.map(str::to_string)),
             status,
         ),
@@ -562,13 +601,17 @@ fn tool_call_lines(kind: &str, call: &Value, status: Option<&str>) -> Vec<String
         if !stats.is_empty() {
             lines.push(stats.join(", "));
         }
+        if let Some(summary) = text_of(&call["summary"]) {
+            lines.push(format!("summary: {}", preview(summary)));
+        }
     }
-    let output = if subagent {
-        text_of(&call["summary"]).or_else(|| text_of(&call["output"]))
-    } else {
-        text_of(&call["output"])
-    };
-    if let Some(output) = output {
+    // Calls other than file_change, such as ACP tools, may report files too.
+    if call_kind != Some("file_change") {
+        if let Some(files) = file_summary(call) {
+            lines.push(format!("files: {files}"));
+        }
+    }
+    if let Some(output) = text_of(&call["output"]) {
         let mut line = format!("output: {}", preview(output));
         if call["output_truncated"] == true {
             match text_of(&call["output_artifact"]) {
@@ -584,7 +627,7 @@ fn tool_call_lines(kind: &str, call: &Value, status: Option<&str>) -> Vec<String
 }
 
 /// `N files: path (kind, +added -removed), ...`, from the call's diffs, else
-/// its paths.
+/// its paths. A truncated diff's counts are left out.
 fn file_summary(call: &Value) -> Option<String> {
     let changes = call["file_changes"]
         .as_array()
@@ -594,21 +637,13 @@ fn file_summary(call: &Value) -> Option<String> {
             .iter()
             .filter_map(|change| {
                 let path = text_of(&change["path"])?;
-                let (added, removed) = change["diff"].as_str().unwrap_or_default().lines().fold(
-                    (0, 0),
-                    |(added, removed), line| {
-                        if line.starts_with('+') && !line.starts_with("+++") {
-                            (added + 1, removed)
-                        } else if line.starts_with('-') && !line.starts_with("---") {
-                            (added, removed + 1)
-                        } else {
-                            (added, removed)
-                        }
-                    },
-                );
+                let counts = match diff_counts(change["diff"].as_str().unwrap_or_default()) {
+                    _ if change["truncated"] == true => "diff truncated".to_string(),
+                    (added, removed) => format!("+{added} -{removed}"),
+                };
                 Some(match text_of(&change["kind"]) {
-                    Some(kind) => format!("{path} ({kind}, +{added} -{removed})"),
-                    None => format!("{path} (+{added} -{removed})"),
+                    Some(kind) => format!("{path} ({kind}, {counts})"),
+                    None => format!("{path} ({counts})"),
                 })
             })
             .collect::<Vec<_>>(),
@@ -631,6 +666,24 @@ fn file_summary(call: &Value) -> Option<String> {
         let _ = write!(summary, ", +{} more", files.len() - SHOWN);
     }
     Some(summary)
+}
+
+/// Added and removed lines in a diff. As the browser shows diffs, lines
+/// before the first `@@` hunk are headers when there is one; otherwise every
+/// line is content, so `+++x` counts as an added `++x`.
+fn diff_counts(diff: &str) -> (usize, usize) {
+    let mut in_hunk = !diff.lines().any(|line| line.starts_with("@@"));
+    let (mut added, mut removed) = (0, 0);
+    for line in diff.lines() {
+        if line.starts_with("@@") {
+            in_hunk = true;
+        } else if in_hunk && line.starts_with('+') {
+            added += 1;
+        } else if in_hunk && line.starts_with('-') {
+            removed += 1;
+        }
+    }
+    (added, removed)
 }
 
 /// The request's status, then each question with its options and answer.
@@ -705,12 +758,21 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// A command as given, its whitespace kept and line breaks shown as `\n`,
+/// cut to 120 characters.
+fn command_preview(command: &str) -> String {
+    cut(&command.replace("\r\n", "\\n").replace('\n', "\\n"))
+}
+
 /// The text on one line, cut to 120 characters.
 fn preview(text: &str) -> String {
+    cut(&one_line(text))
+}
+
+fn cut(line: &str) -> String {
     const LIMIT: usize = 120;
-    let line = one_line(text);
     if line.chars().count() <= LIMIT {
-        return line;
+        return line.to_string();
     }
     let mut cut = line.chars().take(LIMIT).collect::<String>();
     cut.push('…');

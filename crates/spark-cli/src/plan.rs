@@ -86,12 +86,13 @@ pub enum View {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConversationAction {
     Interrupt,
-    /// Retries this failed turn, else the latest failed one.
+    /// Retries this failed turn, else the latest failed one in its history.
     Retry {
         turn_id: Option<String>,
     },
     Delete,
-    /// Updates the conversation's settings with the plan's body.
+    /// Updates the conversation's settings with the plan's body, or without
+    /// one prints them with the chat mode.
     Settings,
     /// Answers this request, else the only pending one. With `value`, the
     /// body's answers are `{question: value}`, for this question or the
