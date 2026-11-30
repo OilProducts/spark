@@ -1090,7 +1090,12 @@ impl Op<'_> {
                 self.materialize(turn_id, &event, None)?;
             }
             // A subagent's error is its own; the turn goes on.
+            // Its item keeps the text it streamed; other streams stay open.
             TurnStreamEventKind::Error if event_parent_call_id(event).is_some() => {
+                let item = assistant_segment_id(turn_id, event);
+                if let Some(text) = held.get(&item) {
+                    self.store_held(&BTreeMap::from([(item, text.clone())]), false)?;
+                }
                 self.materialize(turn_id, event, None)?;
             }
             TurnStreamEventKind::Error => {

@@ -708,7 +708,7 @@ fn tool_call_event(tool_call: Value, started: bool, item_id: Option<String>) -> 
 /// A subagent's spawn or activity as the one call of the agent thread it
 /// runs, whichever arrives first: its id is the thread's. A spawn whose
 /// thread is not known yet waits for it. What an activity reported, a spawn
-/// only fills in. Output the thread sent before it was known follows.
+/// only fills in.
 fn subagent_events(
     item: &Map<String, Value>,
     tool_call: Value,
@@ -764,21 +764,18 @@ fn subagent_events(
         }
     }
     call["id"] = json!(thread_id);
-    state.subagents.insert(thread_id.clone(), call.clone());
-    let mut events = vec![tool_call_event(call, started, item_id)];
-    for message in state.held_threads.remove(&thread_id).unwrap_or_default() {
-        events.extend(subagent_thread_events(&message, &thread_id, state));
-    }
-    events
+    state.subagents.insert(thread_id, call.clone());
+    vec![tool_call_event(call, started, item_id)]
 }
 
 /// How many notifications from threads no activity names yet a turn holds.
 const HELD_THREAD_MESSAGES: usize = 2048;
 
 /// A notification from a subagent's own thread, translated as that
-/// subagent's work under its call; None for the turn's own thread. One
-/// from a thread not known yet is held until a spawn or activity names it,
-/// as a subagent's thread may report before its parent says it started.
+/// subagent's work under its call by the thread that started it, at any
+/// depth; None for the turn's own thread. One from a thread not known yet
+/// is held until a spawn or activity names it, as a subagent's thread may
+/// report before its parent says it started.
 pub(super) fn process_subagent_thread_message(
     message: &Value,
     turn_thread_id: &str,
@@ -788,7 +785,7 @@ pub(super) fn process_subagent_thread_message(
     if thread_id == turn_thread_id {
         return None;
     }
-    if !state.subagents.contains_key(thread_id) {
+    let Some(owner) = thread_owner(state, thread_id) else {
         // ponytail: past the bound a never-named thread's output is dropped,
         // as any other thread's always was.
         let held = state.held_threads.values().map(Vec::len).sum::<usize>();
@@ -800,8 +797,48 @@ pub(super) fn process_subagent_thread_message(
                 .push(message.clone());
         }
         return Some(Vec::new());
+    };
+    let mut events = subagent_thread_events(message, thread_id, owner);
+    events.extend(release_held_subagent_messages(state));
+    Some(events)
+}
+
+/// The translator whose subagents include `thread_id`: the turn's, or a
+/// subagent thread's, at any depth.
+fn thread_owner<'a>(
+    state: &'a mut CodexAppServerTurnState,
+    thread_id: &str,
+) -> Option<&'a mut CodexAppServerTurnState> {
+    if state.subagents.contains_key(thread_id) {
+        return Some(state);
     }
-    Some(subagent_thread_events(message, thread_id, state))
+    state
+        .subagent_threads
+        .values_mut()
+        .find_map(|thread| thread_owner(thread, thread_id))
+}
+
+/// The held output of threads now named, translated by their owners; what
+/// it names in turn follows.
+pub(super) fn release_held_subagent_messages(
+    state: &mut CodexAppServerTurnState,
+) -> Vec<TurnStreamEvent> {
+    let mut events = Vec::new();
+    loop {
+        let held: Vec<String> = state.held_threads.keys().cloned().collect();
+        let Some(thread_id) = held
+            .into_iter()
+            .find(|thread_id| thread_owner(state, thread_id).is_some())
+        else {
+            return events;
+        };
+        let messages = state.held_threads.remove(&thread_id).unwrap_or_default();
+        for message in messages {
+            if let Some(owner) = thread_owner(state, &thread_id) {
+                events.extend(subagent_thread_events(&message, &thread_id, owner));
+            }
+        }
+    }
 }
 
 /// A known subagent thread's notification as its work: its prompt fills
