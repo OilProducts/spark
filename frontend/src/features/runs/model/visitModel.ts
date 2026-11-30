@@ -1,9 +1,11 @@
-import type {
-    ChildRunActivityResponse,
-    NodeExecutionResponse,
-    RunExecutionPrompt,
-    RunTranscriptSegment,
+import {
+    fetchPipelineArtifactPreviewValidated,
+    type ChildRunActivityResponse,
+    type NodeExecutionResponse,
+    type RunExecutionPrompt,
+    type RunTranscriptSegment,
 } from '@/lib/api/attractorApi'
+import type { ToolOutputSource } from '@/components/app/transcript/Transcript'
 import { formatElapsed, runHasEnded, type TimelineEventEntry } from './shared'
 import { segmentTimelineEntry } from '@/features/projects/model/conversationTimeline'
 import type { ConversationTimelineEntry } from '@/features/projects/model/types'
@@ -675,7 +677,8 @@ export function visitTranscriptEntries(visit: RunVisit, segments: RunTranscriptS
                 || entry.kind === 'flow_run_request'
                 || entry.kind === 'flow_launch'
                 || entry.kind === 'run_recovery'
-                || ((entry.kind === 'message' || entry.kind === 'plan') && isStatusEnvelope(entry.content))
+                // The node's own decision envelope is its result; a subagent's structured reply is its words.
+                || ((entry.kind === 'message' || entry.kind === 'plan') && !entry.parentCallId && isStatusEnvelope(entry.content))
             ) {
                 return []
             }
@@ -705,4 +708,15 @@ export function visitFlowNodesFromSnapshot(flow: Record<string, unknown> | null 
             })),
         }]
     }))
+}
+
+/** Where an execution's files are, relative to its run. */
+export const executionDir = (visit: RunVisit) => `logs/${visit.nodeId}/executions/${visit.stageIndex}-${visit.attempt}/`
+
+/** A visit's truncated tool outputs, read in full from the file its execution stored each in. */
+export const visitToolOutput = (visit: RunVisit): ToolOutputSource | undefined => visit.executionIdentity === null ? undefined : {
+    scope: visit.key,
+    load: (entry) => entry.toolCall.outputArtifact
+        ? fetchPipelineArtifactPreviewValidated(visit.runId, executionDir(visit) + entry.toolCall.outputArtifact)
+        : Promise.reject(new Error('No full output was stored.')),
 }

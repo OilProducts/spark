@@ -1,5 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
 
 import { useRunTranscriptStore } from '../../state/runTranscriptStore'
 
@@ -7,7 +7,13 @@ import type { RunTranscriptSegment } from '@/lib/api/attractorApi'
 import { Transcript } from '@/components/app/transcript/Transcript'
 import type { ConversationTimelineEntry } from '@/features/projects/model/types'
 import { formatTimestamp } from '../shared'
-import { visitTranscriptEntries, type RunVisit } from '../visitModel'
+import { visitToolOutput, visitTranscriptEntries, type RunVisit } from '../visitModel'
+
+const fetchArtifact = vi.hoisted(() => vi.fn(async (_runId: string, _path: string) => 'whole output'))
+vi.mock('@/lib/api/attractorApi', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/api/attractorApi')>(),
+  fetchPipelineArtifactPreviewValidated: fetchArtifact,
+}))
 
 const segment = (overrides: Partial<RunTranscriptSegment>): RunTranscriptSegment => ({
   id: 'segment-1',
@@ -40,8 +46,8 @@ const segment = (overrides: Partial<RunTranscriptSegment>): RunTranscriptSegment
 // The visit only scopes segments to its execution (node, visit, attempt, run).
 const visit = { nodeId: 'implement', stageIndex: 0, attempt: 0, runId: 'run-1', parentKey: null } as RunVisit
 const entriesOf = (segments: RunTranscriptSegment[]) => visitTranscriptEntries(visit, segments.map((entry, order) => ({ ...entry, order, source_run_id: 'run-1' })))
-const RunTranscript = ({ entries }: { entries: ConversationTimelineEntry[] }) => (
-  <Transcript testIdPrefix="run" turns={false} entries={entries} showThinking={false} formatTimestamp={formatTimestamp} />
+const RunTranscript = ({ entries, showThinking = false }: { entries: ConversationTimelineEntry[]; showThinking?: boolean }) => (
+  <Transcript testIdPrefix="run" turns={false} entries={entries} showThinking={showThinking} formatTimestamp={formatTimestamp} />
 )
 
 describe('visitTranscriptEntries', () => {
@@ -117,52 +123,94 @@ describe('visitTranscriptEntries', () => {
   })
 })
 
-describe('RunTranscript subagent nesting', () => {
-  const toolSegment = (id: string, toolCall: Partial<NonNullable<RunTranscriptSegment['tool_call']>>) => segment({
+describe('RunTranscript subagents', () => {
+  const toolSegment = (id: string, toolCall: Partial<NonNullable<RunTranscriptSegment['tool_call']>>, extra: Partial<RunTranscriptSegment> = {}) => segment({
     id: `s-${id}`,
     kind: 'tool_call',
     role: 'system',
     tool_call: { id, kind: 'command_execution', status: 'completed', title: id, command: `run ${id}`, file_paths: [], ...toolCall },
+    ...extra,
+  })
+  const child = (id: string, kind: 'reasoning' | 'assistant_message', content: string) => segment({ id, kind, content, parent_call_id: 'agent' })
+  const agent = (overrides: Partial<NonNullable<RunTranscriptSegment['tool_call']>> = {}) => toolSegment('agent', {
+    kind: 'subagent', title: 'Find the config loader', command: null, subagent_type: 'Explore',
+    prompt: 'Find where config loads.', output: 'It loads in **config.rs**.', model: 'haiku', duration_ms: 65_000, total_tokens: 12_300, ...overrides,
   })
 
-  it('renders a subagent\'s calls nested under its row, collapsed behind a count', () => {
+  it('renders a subagent as its own open conversation with its thinking, narration, tool calls and Markdown reply', () => {
     const rows = [
-      toolSegment('agent', { kind: 'subagent', title: 'Find the config loader', command: null, subagent_type: 'Explore', summary: 'Found it' }),
-      toolSegment('grep', { kind: 'dynamic_tool', title: 'Grep', command: null, file_paths: ['/src'], parent_call_id: 'agent' }),
+      toolSegment('before', {}),
+      agent(),
+      child('s-thought', 'reasoning', '**Scanning the tree**\n\nsrc first'),
+      child('s-note', 'assistant_message', 'Checking *src* now.'),
+      // The parent may be named on the segment instead of the payload.
+      toolSegment('grep', { kind: 'dynamic_tool', title: 'Grep', command: null, file_paths: ['/src'] }, { parent_call_id: 'agent' }),
       toolSegment('read', { kind: 'dynamic_tool', title: 'Read', command: null, file_paths: ['/src/config.rs'], parent_call_id: 'agent' }),
       toolSegment('top', {}),
+      toolSegment('top2', {}),
     ]
-    render(<RunTranscript entries={entriesOf(rows)} />)
+    const { rerender } = render(<RunTranscript entries={entriesOf(rows)} />)
 
-    // Top-level calls still fold into one group; nested calls are not counted there.
-    const group = screen.getByTestId('run-tool-group-agent')
-    expect(group).toHaveTextContent('Ran 1 command, used 1 tool')
-    fireEvent.click(group)
-    const agent = screen.getByTestId('run-tool-call-toggle-agent')
-    expect(agent).toHaveTextContent('Find the config loader')
-    expect(agent).toHaveTextContent('Explore')
-    expect(agent).toHaveTextContent('Found it')
-    expect(screen.getByTestId('run-tool-call-toggle-top')).toBeInTheDocument()
+    // Never folded into "Used N tools": the calls around it group on their own.
+    expect(screen.queryByTestId('run-tool-group-before')).toBeNull()
+    expect(screen.getByTestId('run-tool-call-toggle-before')).toBeInTheDocument()
+    expect(screen.getByTestId('run-tool-group-top')).toHaveTextContent('Ran 2 commands')
+    const block = screen.getByTestId('run-subagent-agent')
+    expect(block).not.toHaveClass('rounded-lg')
+    expect(block).toHaveClass('border-l-2')
 
-    const nested = screen.getByTestId('run-tool-call-children-agent')
-    expect(nested).toHaveTextContent('2 tool calls')
-    expect(nested).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByTestId('run-tool-call-toggle-grep')).toBeNull()
-    fireEvent.click(nested)
-    expect(nested.closest('li')).toContainElement(screen.getByTestId('run-tool-call-toggle-grep'))
-    expect(screen.getByTestId('run-tool-call-toggle-read')).toHaveTextContent('/src/config.rs')
+    // Open by default: header, brief, narration, its own grouped calls and the reply, nothing behind a click.
+    const toggle = screen.getByTestId('run-subagent-toggle-agent')
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(toggle).toHaveTextContent('Explore')
+    expect(toggle).toHaveTextContent('Find the config loader')
+    expect(toggle).toHaveTextContent('2 tool calls · 1m 05s · 12.3k tokens · haiku')
+    expect(screen.getByTestId('run-subagent-prompt-agent')).toHaveTextContent('Find where config loads.')
+    expect(within(block).getByText('src', { selector: 'em' })).toBeVisible()
+    expect(within(block).getByTestId('run-tool-group-grep')).toHaveTextContent('Used 2 tools')
+    expect(within(screen.getByTestId('run-subagent-reply-agent')).getByText('config.rs', { selector: 'strong' })).toBeVisible()
+    expect(screen.queryByText('Scanning the tree')).toBeNull()
+
+    rerender(<RunTranscript entries={entriesOf(rows)} showThinking />)
+    expect(within(block).getByText('Scanning the tree')).toBeVisible()
+
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByTestId('run-subagent-reply-agent')).toBeNull()
   })
 
-  it('shows the subagent\'s reported tool count when fewer calls arrived', () => {
-    const rows = [
-      toolSegment('agent', { kind: 'subagent', title: 'Explore', command: null, tool_uses: 3 }),
+  it('shows a running subagent\'s live step and reported tool count, and a reply only once', () => {
+    const { rerender } = render(<RunTranscript entries={entriesOf([
+      agent({ status: 'running', output: null, tool_uses: 3, last_tool_name: 'Grep' }),
       toolSegment('grep', { kind: 'dynamic_tool', title: 'Grep', command: null, parent_call_id: 'agent' }),
-      toolSegment('solo', { kind: 'subagent', title: 'Background', command: null, tool_uses: 2 }),
-    ]
-    render(<RunTranscript entries={entriesOf(rows)} />)
-    fireEvent.click(screen.getByTestId('run-tool-group-agent'))
-    expect(screen.getByTestId('run-tool-call-children-agent')).toHaveTextContent('3 tool calls')
-    expect(screen.getByTestId('run-tool-call-children-solo')).toHaveTextContent('2 tool calls')
+    ])} />)
+    expect(screen.getByTestId('run-subagent-agent')).toHaveClass('border-info/50')
+    expect(screen.getByTestId('run-subagent-toggle-agent')).toHaveTextContent('3 tool calls')
+    expect(screen.getByTestId('run-subagent-live-agent')).toHaveTextContent('Using Grep')
+    expect(screen.queryByTestId('run-subagent-reply-agent')).toBeNull()
+
+    rerender(<RunTranscript entries={entriesOf([agent({ output: 'Same words.' }), child('s-last', 'assistant_message', 'Same words.')])} />)
+    expect(screen.getAllByText('Same words.')).toHaveLength(1)
+    expect(screen.queryByTestId('run-subagent-reply-agent')).toBeNull()
+  })
+
+  it('drops a decision envelope from the main thread only, keeping a subagent\'s structured reply', () => {
+    const envelope = '{"decision": "ready_for_review"}'
+    const entries = entriesOf([agent(), child('s-structured', 'assistant_message', envelope), segment({ id: 's-envelope', content: envelope })])
+    expect(entries.map((entry) => entry.id)).toEqual(['s-agent', 's-structured'])
+  })
+
+  it('reads a truncated output in full from the file the visit\'s execution stored it in', async () => {
+    const stored = { ...visit, key: 'implement:0:0', executionIdentity: { stageIndex: 2, attempt: 1 }, stageIndex: 2, attempt: 1 } as RunVisit
+    const [entry] = entriesOf([toolSegment('big', { output: 'pre', output_truncated: true, output_artifact: 'tool-output/big.txt' })])
+    if (entry.kind !== 'tool_call') throw new Error('expected a tool call')
+    const source = visitToolOutput(stored)!
+    expect(source.scope).toBe('implement:0:0')
+    await expect(source.load(entry)).resolves.toBe('whole output')
+    expect(fetchArtifact).toHaveBeenCalledWith('run-1', 'logs/implement/executions/2-1/tool-output/big.txt')
+    await expect(source.load({ ...entry, toolCall: { ...entry.toolCall, outputArtifact: null } })).rejects.toThrow('No full output was stored.')
+    // A visit sharing its execution with others cannot name the file.
+    expect(visitToolOutput({ ...stored, executionIdentity: null })).toBeUndefined()
   })
 })
 

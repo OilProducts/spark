@@ -44,11 +44,18 @@ function entryStatus(status: ConversationSegmentResponse['status']) {
     return status === 'running' ? 'streaming' : status === 'delivery_pending' ? 'pending' : status
 }
 
+/** The subagent call a segment belongs to, named on the segment or on its tool call. */
+const segmentParentCallId = (segment: ConversationSegmentResponse) => segment.parent_call_id || segment.tool_call?.parent_call_id || null
+
 /**
  * One segment as its timeline entry, or null for kinds the transcript does not show. Shared by
  * conversations and run nodes; `turnId` marks an assistant message as its turn's, for retry.
  */
 export function segmentTimelineEntry(segment: ConversationSegmentResponse, turnId?: string): ConversationTimelineEntry | null {
+    // A subagent's thoughts and messages are its own: they carry its call and never the turn's retry.
+    const parentCallId = segmentParentCallId(segment)
+    const parent = parentCallId ? { parentCallId } : null
+    if (parent) turnId = undefined
     if (segment.kind === 'plan') {
         return {
             id: segment.id,
@@ -58,6 +65,7 @@ export function segmentTimelineEntry(segment: ConversationSegmentResponse, turnI
             timestamp: segment.timestamp,
             status: entryStatus(segment.status),
             error: segment.error ?? null,
+            ...parent,
         }
     }
     if (segment.kind === 'assistant_message') {
@@ -70,6 +78,7 @@ export function segmentTimelineEntry(segment: ConversationSegmentResponse, turnI
             timestamp: segment.timestamp,
             status: entryStatus(segment.status),
             error: segment.error ?? null,
+            ...parent,
         }
     }
     if (segment.kind === 'user_message') {
@@ -94,6 +103,7 @@ export function segmentTimelineEntry(segment: ConversationSegmentResponse, turnI
             status: entryStatus(segment.status),
             error: segment.error ?? null,
             presentation: 'thinking',
+            ...parent,
         }
     }
     if (segment.kind === 'context_compaction') {
@@ -151,7 +161,8 @@ export function segmentTimelineEntry(segment: ConversationSegmentResponse, turnI
             kind: 'tool_call',
             role: 'system',
             timestamp: segment.timestamp,
-            toolCall: toTranscriptToolCall(segment.tool_call),
+            // Its subagent, whether the call or its segment names it.
+            toolCall: { ...toTranscriptToolCall(segment.tool_call), parentCallId: segmentParentCallId(segment) },
         }
     }
     if (segment.kind === 'flow_run_request' && segment.artifact_id) {
@@ -187,11 +198,12 @@ function buildAssistantTimelineEntries(
     // last user-visible segment; only non-rendered lifecycle markers
     // (agent_event) and run recoveries, which `spark run continue|retry` anchor
     // to the latest finished turn, may follow it. Trust that order instead of
-    // scanning backwards past visible work rows.
+    // scanning backwards past visible work rows. A subagent's segments are its
+    // own conversation, never the turn's answer.
     let finalAssistantIndex = -1
     for (let index = sortedSegments.length - 1; index >= 0; index -= 1) {
         const kind: string = sortedSegments[index].kind
-        if (kind === 'agent_event' || kind === 'run_recovery') {
+        if (kind === 'agent_event' || kind === 'run_recovery' || segmentParentCallId(sortedSegments[index])) {
             continue
         }
         if (kind === 'assistant_message' || kind === 'plan') {
@@ -200,9 +212,11 @@ function buildAssistantTimelineEntries(
         break
     }
 
+    // Only the turn's own work counts toward its "Worked" separator and how long it took.
+    const ownSegments = turnSegments.filter((segment) => !segmentParentCallId(segment))
     sortedSegments.forEach((segment, index) => {
         if (!insertedFinalSeparator && hadWorkActivity && index === finalAssistantIndex) {
-            const elapsedSeconds = resolveWorkedElapsedSeconds(turn, turnSegments, segment.timestamp)
+            const elapsedSeconds = resolveWorkedElapsedSeconds(turn, ownSegments, segment.timestamp)
             const label = elapsedSeconds === null
                 ? 'Worked'
                 : `Worked for ${formatWorkedDuration(elapsedSeconds)}`
@@ -218,7 +232,7 @@ function buildAssistantTimelineEntries(
         const entry = segmentTimelineEntry(segment, turn.id)
         if (!entry) return
         entries.push(entry)
-        if (entry.kind === 'tool_call') hadWorkActivity = true
+        if (entry.kind === 'tool_call' && !segmentParentCallId(segment)) hadWorkActivity = true
     })
 
     if (entries.length === 0) {
@@ -309,4 +323,22 @@ export function buildConversationTimelineEntriesForTurn(
         }]
     }
     return []
+}
+
+/** The subagent call an entry belongs to, or null for the turn's own. */
+export const entryParentCallId = (entry: ConversationTimelineEntry): string | null => (
+    entry.kind === 'tool_call' ? entry.toolCall.parentCallId ?? null
+        : entry.kind === 'message' || entry.kind === 'plan' ? entry.parentCallId ?? null
+            : null
+)
+
+/** What a subagent said last, which its reply may only repeat. */
+export function lastSubagentMessage(entries: readonly ConversationTimelineEntry[], toolCallId: string): string | null {
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+        const entry = entries[index]
+        if (entry.kind === 'message' && entry.role === 'assistant' && entry.presentation !== 'thinking' && entry.parentCallId === toolCallId) {
+            return entry.content
+        }
+    }
+    return null
 }

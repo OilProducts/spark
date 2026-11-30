@@ -19,7 +19,7 @@ import type { ConversationTimelineEntry } from '@/features/projects/model/types'
 import { describeRunRecovery, getRunRecoveryStatusPresentation } from '@/features/projects/model/presentation'
 import { describeFailure, flowTitle, formatRunDate, isCancelReason, runStatusKind } from '@/features/runs/model/runOverviewModel'
 import { STATUS_LABELS } from '@/features/runs/model/shared'
-import { retryConversationTurn, submitConversationRequestUserInput } from '@/features/projects/services/conversationArtifacts'
+import { conversationToolOutput, retryConversationTurn, submitConversationRequestUserInput } from '@/features/projects/services/conversationArtifacts'
 import type { FormReply } from '@/lib/forms'
 import { cn } from '@/lib/utils'
 import { parseTurn, runKinds, runStatusLabel, type MissionRun } from './model/missionModel'
@@ -162,6 +162,6 @@ export function MissionTranscript({ conversation, project, runs, closed = false 
         <OlderMessagesControl testId="mission-load-older-messages" hasOlderMessages={conversation.hasOlderMessages ?? false}
             isLoading={conversation.isLoadingOlderMessages ?? false} error={conversation.olderMessagesError ?? null} onLoad={conversation.loadOlderMessages} />
         <Transcript testIdPrefix="mission" entries={entries} showThinking={showThinking} formatTimestamp={formatTime} loading={loading}
-            conversation={{ id: conversationId, projectPath: project }} onRetryTurn={closed ? undefined : retryTurn} renderEntry={renderEntry} />
+            toolOutput={conversationToolOutput(conversationId, project)} onRetryTurn={closed ? undefined : retryTurn} renderEntry={renderEntry} />
     </>
 }

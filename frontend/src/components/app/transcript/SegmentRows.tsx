@@ -1,4 +1,4 @@
-import { memo, useState, type ComponentProps, type ReactNode } from 'react'
+import { memo, type ComponentProps, type ReactNode } from 'react'
 import { ClaudeCodeReconnect } from '@/features/settings/ClaudeCodeConnectionSettings'
 import { CodexReconnect } from '@/features/settings/CodexConnectionSettings'
 import { isClaudeCodeAuthError } from '@/features/settings/services/claudeCodeConnection'
@@ -10,9 +10,11 @@ import { Button } from '@/components/ui/button'
 import { DiffBlock } from '@/components/app/diff-block'
 import type { ToolCallFileChange } from '@/lib/api/conversationsApi'
 import { cn } from '@/lib/utils'
+import { formatCompactCount } from '@/features/runs/model/runOverviewModel'
+import { formatElapsed } from '@/features/runs/model/shared'
 import { StatusDot, statusTextClassName, type StatusTone } from '../status'
 import { stripShellWrapper } from './displayCommand'
-import { plural, type ToolGroupSummary } from './groupTranscript'
+import { plural, subagentReply, type ToolGroupSummary } from './groupTranscript'
 import { TranscriptCopyButton } from './TranscriptCopyButton'
 
 // Shared presentational rows for agent transcripts. A chat turn, a mission log and a
@@ -42,6 +44,8 @@ export interface TranscriptToolCall {
     output?: string | null
     outputSize?: number | null
     outputTruncated?: boolean
+    /** Where a truncated output is stored in full, relative to its transcript's store. */
+    outputArtifact?: string | null
     filePaths: string[]
     fileChanges?: ToolCallFileChange[]
     /** The subagent call this call was made under; it renders nested there. */
@@ -50,8 +54,16 @@ export interface TranscriptToolCall {
     prompt?: string | null
     /** A subagent's latest progress, or its final summary. */
     progress?: string | null
+    /** A finished subagent's own summary of its work. */
+    summary?: string | null
     /** The subagent's own count of its tool calls, which may exceed the calls received. */
     toolUses?: number | null
+    model?: string | null
+    durationMs?: number | null
+    totalTokens?: number | null
+    /** The tool a running subagent used last. */
+    lastToolName?: string | null
+    runInBackground?: boolean
 }
 
 
@@ -249,37 +261,12 @@ function ToolCallDetails({
     )
 }
 
-/** A subagent call's own calls: "3 tool calls", collapsed until opened, then indented below. */
-function NestedToolCalls({ parentId, testIdPrefix, count, children }: { parentId: string; testIdPrefix: string; count: number; children: ReactNode[] }) {
-    const [isExpanded, setIsExpanded] = useState(false)
-    if (children.length === 0) {
-        return <p data-testid={`${testIdPrefix}-tool-call-children-${parentId}`} className="ml-5 text-xs text-muted-foreground">{plural(count, 'tool call')}</p>
-    }
-    return (
-        <div className="ml-5 min-w-0">
-            <button
-                type="button"
-                data-testid={`${testIdPrefix}-tool-call-children-${parentId}`}
-                aria-expanded={isExpanded}
-                onClick={() => setIsExpanded((current) => !current)}
-                className="inline-flex items-center gap-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-            >
-                <ChevronRight aria-hidden="true" className={cn('size-3 shrink-0 transition-transform', isExpanded && 'rotate-90')} />
-                {plural(count, 'tool call')}
-            </button>
-            {isExpanded ? (
-                <ul className="mt-1 flex min-w-0 flex-col gap-0.5 border-l border-border pl-3">{children}</ul>
-            ) : null}
-        </div>
-    )
-}
-
 /**
  * One tool call. `variant="row"` (default) is the standalone chevron row; `variant="line"`
  * is the compact monospace line inside an expanded ToolCallGroupRow. Both show the
  * command without its shell wrapper, keep the full command in the tooltip and the
- * expanded body, and mark anything that did not simply complete. A subagent call shows
- * its type and lists the calls it made (`childCalls`, rendered by the surface) beneath.
+ * expanded body, and mark anything that did not simply complete. A subagent call renders
+ * as a SubagentRow instead.
  */
 export const ToolCallRow = memo(function ToolCallRow({
     entry,
@@ -290,7 +277,6 @@ export const ToolCallRow = memo(function ToolCallRow({
     onToggleToolCallExpanded,
     testIdPrefix = 'project',
     variant = 'row',
-    childCalls,
 }: {
     entry: TranscriptToolCallEntry
     fullOutput?: string | null
@@ -300,7 +286,6 @@ export const ToolCallRow = memo(function ToolCallRow({
     onToggleToolCallExpanded: (toolCallId: string) => void
     testIdPrefix?: string
     variant?: 'row' | 'line'
-    childCalls?: ReactNode[]
 }) {
     const statusPresentation = getToolCallStatusPresentation(entry.toolCall.status)
     const command = entry.toolCall.command
@@ -323,13 +308,6 @@ export const ToolCallRow = memo(function ToolCallRow({
             className={variant === 'row' ? 'pl-5' : undefined}
         />
     ) : null
-    const subagentType = entry.toolCall.subagentType ? (
-        <span className="shrink-0 font-sans text-muted-foreground/70">{entry.toolCall.subagentType}</span>
-    ) : null
-    const nestedCount = Math.max(childCalls?.length ?? 0, entry.toolCall.toolUses ?? 0)
-    const nested = nestedCount > 0 ? (
-        <NestedToolCalls parentId={entry.toolCall.id} testIdPrefix={testIdPrefix} count={nestedCount}>{childCalls ?? []}</NestedToolCalls>
-    ) : null
 
     if (variant === 'line') {
         return (
@@ -345,14 +323,12 @@ export const ToolCallRow = memo(function ToolCallRow({
                     {isCommand ? null : (
                         <span className="min-w-0 max-w-[60%] truncate font-sans text-muted-foreground">{entry.toolCall.title}</span>
                     )}
-                    {subagentType}
                     <span className="min-w-0 flex-1 truncate">
                         {summaryDetail ?? (entry.toolCall.status === 'running' ? '' : 'No additional details')}
                     </span>
                     {statusMark}
                 </button>
                 {details}
-                {nested}
             </li>
         )
     }
@@ -371,14 +347,12 @@ export const ToolCallRow = memo(function ToolCallRow({
                 {isCommand ? null : (
                     <span className="min-w-0 max-w-[60%] truncate text-muted-foreground">{entry.toolCall.title}</span>
                 )}
-                {subagentType}
                 <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground group-hover:text-foreground">
                     {summaryDetail ?? (entry.toolCall.status === 'running' ? '' : 'No additional details')}
                 </span>
                 {statusMark}
             </button>
             {details}
-            {nested}
         </li>
     )
 })
@@ -420,6 +394,182 @@ export function ToolCallGroupRow({
             </button>
             {isExpanded ? (
                 <ul className="mt-2 flex min-w-0 flex-col gap-0.5 rounded-lg bg-muted px-3 py-2">{children}</ul>
+            ) : null}
+        </li>
+    )
+}
+
+/** A subagent's facts for its header: "4 tool calls · 1m 05s · 12k tokens · haiku · background". */
+export const subagentStats = (toolCall: TranscriptToolCall, toolCount: number): string[] => [
+    toolCount > 0 ? plural(toolCount, 'tool call') : null,
+    toolCall.durationMs ? formatElapsed(toolCall.durationMs) : null,
+    toolCall.totalTokens ? `${formatCompactCount(toolCall.totalTokens)} tokens` : null,
+    toolCall.model || null,
+    toolCall.runInBackground ? 'background' : null,
+].filter((part): part is string => part !== null)
+
+/** A running subagent's latest step. */
+export const subagentLiveStatus = (toolCall: TranscriptToolCall): string => (
+    toolCall.progress || (toolCall.lastToolName ? `Using ${toolCall.lastToolName}` : 'Working…')
+)
+
+/** The subagent's status dot: pulsing while it runs. */
+export function SubagentStatusDot({ status }: { status: TranscriptToolCall['status'] }) {
+    return <StatusDot tone={getToolCallStatusPresentation(status).tone} className={status === 'running' ? 'animate-pulse' : undefined} />
+}
+
+/**
+ * A finished subagent's reply as Markdown with a copy button. A preview of a longer output
+ * offers the rest; a reply that repeats its last message shows once, though a preview keeps
+ * its control until the full reply can be compared.
+ */
+export function SubagentReply({
+    toolCall,
+    lastMessage = null,
+    fullOutput = null,
+    isLoadingFullOutput = false,
+    loadFullOutputError = null,
+    onLoadFullOutput,
+    testId,
+}: {
+    toolCall: TranscriptToolCall
+    lastMessage?: string | null
+    fullOutput?: string | null
+    isLoadingFullOutput?: boolean
+    loadFullOutputError?: string | null
+    onLoadFullOutput?: () => void
+    testId?: string
+}) {
+    const reply = fullOutput ?? subagentReply(toolCall)
+    if (!reply) return null
+    const isPreview = toolCall.outputTruncated === true && fullOutput === null && reply === toolCall.output
+    const repeats = reply.trim() === lastMessage?.trim()
+    if (repeats && !isPreview) return null
+    return (
+        <div data-testid={testId} className="group relative min-w-0 max-w-[72ch] text-foreground">
+            {repeats ? null : (
+                <>
+                    <div className="absolute -top-1 right-0 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                        <TranscriptCopyButton label="Copy subagent reply" text={reply} />
+                    </div>
+                    <ProjectConversationMarkdown content={reply} enableCodeCopy />
+                </>
+            )}
+            {isPreview ? (
+                <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    {isLoadingFullOutput
+                        ? 'Loading full output...'
+                        : loadFullOutputError
+                            ?? `Showing preview${toolCall.outputSize ? ` of ${toolCall.outputSize.toLocaleString()} bytes` : ''}.`}
+                    {onLoadFullOutput && !isLoadingFullOutput ? (
+                        <Button type="button" variant="link" size="xs" className="h-auto p-0" onClick={onLoadFullOutput}>
+                            {loadFullOutputError ? 'Retry' : 'Show full output'}
+                        </Button>
+                    ) : null}
+                </p>
+            ) : null}
+        </div>
+    )
+}
+
+/**
+ * A subagent as an open conversation inline in the transcript: no card, a hairline spine on
+ * the left, a compact header, its delegated prompt as a quiet brief, its own entries
+ * (`children`, rendered by the transcript) and its final reply as Markdown. Open by default;
+ * the chevron folds it. `onOpen`/`onSplit` show it as a full conversation beside or instead of the main one.
+ */
+export function SubagentRow({
+    entry,
+    toolCount,
+    isOpen,
+    onToggle,
+    lastMessage = null,
+    fullOutput = null,
+    isLoadingFullOutput = false,
+    loadFullOutputError = null,
+    onLoadFullOutput,
+    onOpen,
+    onSplit,
+    testIdPrefix = 'project',
+    children,
+}: {
+    entry: TranscriptToolCallEntry
+    /** Its tool calls: the reported count or the calls received, whichever is more. */
+    toolCount: number
+    isOpen: boolean
+    onToggle: () => void
+    /** Its last message; a reply that only repeats it is not shown twice. */
+    lastMessage?: string | null
+    fullOutput?: string | null
+    isLoadingFullOutput?: boolean
+    loadFullOutputError?: string | null
+    onLoadFullOutput?: () => void
+    onOpen?: () => void
+    onSplit?: () => void
+    testIdPrefix?: string
+    children?: ReactNode
+}) {
+    const { toolCall } = entry
+    const running = toolCall.status === 'running'
+    const status = getToolCallStatusPresentation(toolCall.status)
+    const stats = subagentStats(toolCall, toolCount)
+    const hasChildren = Array.isArray(children) ? children.length > 0 : Boolean(children)
+    return (
+        <li
+            data-testid={`${testIdPrefix}-subagent-${toolCall.id}`}
+            data-status={toolCall.status}
+            className={cn('min-w-0 border-l-2 pl-3', running ? 'border-info/50' : 'border-border')}
+        >
+            <div className="flex min-w-0 items-center gap-2 text-xs">
+                <button
+                    type="button"
+                    data-testid={`${testIdPrefix}-subagent-toggle-${toolCall.id}`}
+                    aria-expanded={isOpen}
+                    aria-label={`${isOpen ? 'Fold' : 'Unfold'} subagent ${toolCall.title}`}
+                    onClick={onToggle}
+                    className="flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                    <SubagentStatusDot status={toolCall.status} />
+                    {toolCall.subagentType ? <span className="shrink-0 font-medium text-foreground">{toolCall.subagentType}</span> : null}
+                    <span className="min-w-0 truncate text-foreground/80" title={toolCall.title}>{toolCall.title}</span>
+                    {stats.length > 0 ? <span className="min-w-0 shrink truncate text-muted-foreground">{stats.join(' · ')}</span> : null}
+                    {toolCall.status === 'completed' || running ? null : (
+                        <span className={cn('shrink-0', statusTextClassName(status.tone))}>{status.label}</span>
+                    )}
+                    <ChevronRight aria-hidden="true" className={cn('size-3 shrink-0 text-muted-foreground/60 transition-transform', isOpen && 'rotate-90')} />
+                </button>
+                {onOpen ? (
+                    <Button type="button" variant="ghost" size="xs" data-testid={`${testIdPrefix}-subagent-open-${toolCall.id}`} onClick={onOpen} className="shrink-0 text-muted-foreground">
+                        Open
+                    </Button>
+                ) : null}
+                {onSplit ? (
+                    <Button type="button" variant="ghost" size="xs" data-testid={`${testIdPrefix}-subagent-split-${toolCall.id}`} onClick={onSplit} className="hidden shrink-0 text-muted-foreground @3xl/threads:inline-flex">
+                        Split
+                    </Button>
+                ) : null}
+            </div>
+            {isOpen ? (
+                <div className="mt-2 flex min-w-0 flex-col gap-3">
+                    {toolCall.prompt ? (
+                        <div data-testid={`${testIdPrefix}-subagent-prompt-${toolCall.id}`} className="max-w-[72ch] text-sm text-muted-foreground">
+                            <ProjectConversationMarkdown content={toolCall.prompt} />
+                        </div>
+                    ) : null}
+                    {hasChildren ? <ol className="flex min-w-0 flex-col gap-3">{children}</ol> : null}
+                    {running ? (
+                        <p data-testid={`${testIdPrefix}-subagent-live-${toolCall.id}`} className="text-xs italic text-muted-foreground">{subagentLiveStatus(toolCall)}</p>
+                    ) : null}
+                    <SubagentReply
+                        toolCall={toolCall}
+                        lastMessage={lastMessage}
+                        fullOutput={fullOutput}
+                        isLoadingFullOutput={isLoadingFullOutput}
+                        loadFullOutputError={loadFullOutputError}
+                        onLoadFullOutput={onLoadFullOutput}
+                        testId={`${testIdPrefix}-subagent-reply-${toolCall.id}`}
+                    />
+                </div>
             ) : null}
         </li>
     )
