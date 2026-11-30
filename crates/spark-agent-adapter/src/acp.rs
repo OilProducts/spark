@@ -3828,7 +3828,9 @@ struct Open {
 struct Translate {
     harness: String,
     session_id: Option<String>,
-    open: Option<Open>,
+    /// The message each agent is streaming: the turn's own under `None`, a
+    /// subagent's under its call id.
+    open: BTreeMap<Option<String>, Open>,
     last_assistant: Option<String>,
     tool_calls: BTreeMap<String, Value>,
     items: u64,
@@ -3847,7 +3849,7 @@ impl Translate {
         Self {
             harness: harness.to_string(),
             session_id: None,
-            open: None,
+            open: BTreeMap::new(),
             last_assistant: None,
             tool_calls: BTreeMap::new(),
             items: 0,
@@ -3858,7 +3860,7 @@ impl Translate {
     /// Resets per-turn state before another prompt on the same live session,
     /// keeping only still-open tool calls (such as long-lived daemons).
     fn begin_turn(&mut self) {
-        self.open = None;
+        self.open.clear();
         self.last_assistant = None;
         self.logs.clear();
         self.tool_calls.retain(|_, raw| is_in_progress_tool(raw));
@@ -3876,7 +3878,7 @@ impl Translate {
     /// Whether an assistant answer message is currently open and uninterrupted.
     fn has_open_assistant(&self) -> bool {
         self.open
-            .as_ref()
+            .get(&None)
             .is_some_and(|open| open.channel == TurnStreamChannel::Assistant)
     }
 
@@ -3937,15 +3939,14 @@ impl Translate {
                 self.chunk(TurnStreamChannel::Reasoning, chunk)
             }
             SessionUpdate::ToolCall(call) => {
-                let mut events = self.interrupt();
                 let id = call.tool_call_id.0.to_string();
                 let raw = serde_json::to_value(&call).unwrap_or_default();
+                let mut events = self.interrupt(&meta_parent_call_id(&raw["_meta"]));
                 self.tool_calls.insert(id.clone(), raw);
                 events.push(self.tool_event(&id, true));
                 events
             }
             SessionUpdate::ToolCallUpdate(update) => {
-                let mut events = self.interrupt();
                 let id = update.tool_call_id.0.to_string();
                 // The update's fields and its `_meta`.
                 let fields = serde_json::to_value(&update).unwrap_or_default();
@@ -3956,16 +3957,29 @@ impl Translate {
                     .or_insert_with(|| json!({"toolCallId": id}));
                 if let (Some(raw), Some(fields)) = (raw.as_object_mut(), fields.as_object()) {
                     for (key, value) in fields {
-                        if !value.is_null() {
-                            raw.insert(key.clone(), value.clone());
+                        match raw.get_mut(key) {
+                            _ if value.is_null() => {}
+                            // Metadata patches what is known, so an update
+                            // never drops the call's name or parent.
+                            Some(meta) if key == "_meta" => merge_json(meta, value),
+                            _ => {
+                                raw.insert(key.clone(), value.clone());
+                            }
                         }
                     }
+                }
+                let parent = meta_parent_call_id(&raw["_meta"]);
+                let ended = matches!(raw["status"].as_str(), Some("completed" | "failed"));
+                let mut events = self.interrupt(&parent);
+                // A finished subagent call ends its agent's message.
+                if ended {
+                    events.extend(self.close_open(&Some(id.clone()), false));
                 }
                 events.push(self.tool_event(&id, started));
                 events
             }
             SessionUpdate::Plan(plan) => {
-                let mut events = self.interrupt();
+                let mut events = self.interrupt(&None);
                 let entries = serde_json::to_value(&plan.entries).unwrap_or_default();
                 events.push(self.event(
                     TurnStreamEventKind::Other("plan_updated".into()),
@@ -3997,17 +4011,21 @@ impl Translate {
             return Vec::new();
         };
         let message_id = chunk.message_id.map(|id| id.0.to_string());
+        let parent = chunk
+            .meta
+            .map(Value::Object)
+            .and_then(|meta| meta_parent_call_id(&meta));
         let mut events = Vec::new();
         // A new channel or a new message id starts a new message.
-        if self.open.as_ref().is_some_and(|open| {
+        if self.open.get(&parent).is_some_and(|open| {
             open.channel != channel
                 || message_id
                     .as_ref()
                     .is_some_and(|id| !open.named || *id != open.item_id)
         }) {
-            events = self.close(false);
+            events = self.close_open(&parent, false);
         }
-        let open = self.open.get_or_insert_with(|| {
+        let open = self.open.entry(parent.clone()).or_insert_with(|| {
             self.items += 1;
             Open {
                 channel: channel.clone(),
@@ -4025,28 +4043,39 @@ impl Translate {
                 event.channel = Some(channel);
                 event.content_delta = Some(text.text.clone());
                 event.source.item_id = Some(item_id);
+                event.source.parent_call_id = parent;
             },
         ));
         events
     }
 
-    /// Completes the open message a tool call or plan interrupts. A message
-    /// the agent named continues around them until its id changes.
-    fn interrupt(&mut self) -> Vec<TurnStreamEvent> {
-        match &self.open {
+    /// Completes the agent's open message a tool call or plan interrupts. A
+    /// message the agent named continues around them until its id changes.
+    fn interrupt(&mut self, parent: &Option<String>) -> Vec<TurnStreamEvent> {
+        match self.open.get(parent) {
             Some(open) if open.named => Vec::new(),
-            _ => self.close(false),
+            _ => self.close_open(parent, false),
         }
     }
 
-    /// Completes the open message; an assistant message that ends the turn
-    /// is its final answer.
+    /// Completes every open message; the turn's own assistant message that
+    /// ends the turn is its final answer.
     fn close(&mut self, final_answer: bool) -> Vec<TurnStreamEvent> {
-        let Some(open) = self.open.take() else {
+        let parents = self.open.keys().cloned().collect::<Vec<_>>();
+        parents
+            .iter()
+            .flat_map(|parent| self.close_open(parent, final_answer && parent.is_none()))
+            .collect()
+    }
+
+    /// Completes one agent's open message. Only the turn's own assistant
+    /// text can become its reply.
+    fn close_open(&mut self, parent: &Option<String>, final_answer: bool) -> Vec<TurnStreamEvent> {
+        let Some(open) = self.open.remove(parent) else {
             return Vec::new();
         };
         let is_assistant = open.channel == TurnStreamChannel::Assistant;
-        if is_assistant {
+        if is_assistant && parent.is_none() {
             self.last_assistant = Some(open.text.clone());
         }
         vec![
@@ -4054,6 +4083,7 @@ impl Translate {
                 event.content_delta = Some(open.text.clone());
                 event.message = Some(open.text);
                 event.source.item_id = Some(open.item_id);
+                event.source.parent_call_id = parent.clone();
                 if is_assistant {
                     event.phase = Some(
                         if final_answer {
@@ -4138,11 +4168,7 @@ impl Translate {
         } else if let Some(command) = command {
             tool_call["command"] = json!(command);
         }
-        if let Some(parent) = [&meta["parent_tool_call_id"], &meta["parentToolUseId"]]
-            .into_iter()
-            .find_map(Value::as_str)
-            .filter(|parent| !parent.trim().is_empty())
-        {
+        if let Some(parent) = meta_parent_call_id(meta) {
             tool_call["parent_call_id"] = json!(parent);
         }
         let paths = raw["locations"]
@@ -4196,6 +4222,33 @@ impl Translate {
             event.status = Some(status);
             event.source.item_id = Some(id.to_string());
         })
+    }
+}
+
+/// The subagent call an update's `_meta` places it under.
+fn meta_parent_call_id(meta: &Value) -> Option<String> {
+    [&meta["parent_tool_call_id"], &meta["parentToolUseId"]]
+        .into_iter()
+        .find_map(Value::as_str)
+        .filter(|parent| !parent.trim().is_empty())
+        .map(str::to_string)
+}
+
+/// Merges `patch` into `target` key by key through nested objects; a null
+/// leaves the known value.
+fn merge_json(target: &mut Value, patch: &Value) {
+    match (target.as_object_mut(), patch.as_object()) {
+        (Some(target), Some(patch)) => {
+            for (key, value) in patch.iter().filter(|(_, value)| !value.is_null()) {
+                match target.get_mut(key) {
+                    Some(existing) => merge_json(existing, value),
+                    None => {
+                        target.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        _ => *target = patch.clone(),
     }
 }
 

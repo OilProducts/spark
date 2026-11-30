@@ -33,6 +33,7 @@ pub fn latest_assistant_text(events: &[TurnStreamEvent]) -> Option<(TurnStreamSo
             .rev()
             .filter(|event| {
                 event.channel == Some(TurnStreamChannel::Assistant)
+                    && event.source.parent_call_id.is_none()
                     && event.source.item_id == latest.source.item_id
             })
             .take_while(|event| event.kind != TurnStreamEventKind::ContentCompleted)

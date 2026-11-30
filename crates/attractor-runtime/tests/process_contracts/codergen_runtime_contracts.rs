@@ -866,6 +866,20 @@ fn run_status_events_node(paths: &RunRootPaths) -> spark_storage::ActivityReposi
 
 /// Runs one `task` node streaming `events` and returns its execution activity.
 fn run_events_node(paths: &RunRootPaths, events: Vec<Value>) -> spark_storage::ActivityRepository {
+    run_task_node(paths, move || Box::new(StatusEventsBackend(events.clone())))
+        .expect("codergen executes");
+    task_activity(paths)
+}
+
+fn task_activity(paths: &RunRootPaths) -> spark_storage::ActivityRepository {
+    spark_storage::ActivityRepository::new(paths.logs_dir().join("task/executions/0-0"))
+}
+
+/// Runs one `task` node on the backend `factory` makes.
+fn run_task_node(
+    paths: &RunRootPaths,
+    factory: impl Fn() -> Box<dyn spark_agent_adapter::CodergenBackend> + Send + Sync + 'static,
+) -> Result<attractor_core::Outcome, attractor_runtime::RuntimeNodeError> {
     let flow = serde_json::from_value::<FlowDefinition>(json!({
         "schema_version": "2",
         "id": "g",
@@ -879,7 +893,7 @@ fn run_events_node(paths: &RunRootPaths, events: Vec<Value>) -> spark_storage::A
     .expect("flow parses");
     let node = flow.nodes.get("task").expect("task").clone();
     RuntimeHandlerRunner::new()
-        .with_codergen_backend_factory(move || Box::new(StatusEventsBackend(events.clone())))
+        .with_codergen_backend_factory(factory)
         .with_external_event_sink(|_| Ok(()))
         .execute(NodeExecutionRequest {
             node_id: "task".to_string(),
@@ -896,8 +910,6 @@ fn run_events_node(paths: &RunRootPaths, events: Vec<Value>) -> spark_storage::A
             run_id: "run-1".to_string(),
             agent_settings: launch_settings(&flow),
         })
-        .expect("codergen executes");
-    spark_storage::ActivityRepository::new(paths.logs_dir().join("task/executions/0-0"))
 }
 
 /// A completion persisted before a crash, but not yet in the transcript, is
@@ -1181,6 +1193,142 @@ fn node_transcripts_show_running_subagents_live_and_nest_their_work() {
         .segments
         .iter()
         .any(|segment| segment.id == "final-response" && segment.content == "done"));
+}
+
+/// Streams `before`, runs `probe`, streams `after`, then fails without a
+/// response, as a turn whose stream is cut off does.
+struct CutOffStreamBackend {
+    before: Vec<Value>,
+    after: Vec<Value>,
+    probe: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl spark_agent_adapter::CodergenBackend for CutOffStreamBackend {
+    fn run(
+        &mut self,
+        request: spark_agent_adapter::CodergenBackendRequest,
+    ) -> Result<spark_agent_adapter::CodergenBackendOutput, spark_agent_adapter::CodergenError>
+    {
+        self.run_with_event_sink(request, None)
+    }
+
+    fn run_with_event_sink(
+        &mut self,
+        _request: spark_agent_adapter::CodergenBackendRequest,
+        event_sink: Option<spark_agent_adapter::CodergenEventSink>,
+    ) -> Result<spark_agent_adapter::CodergenBackendOutput, spark_agent_adapter::CodergenError>
+    {
+        let sink = event_sink.expect("event sink");
+        let send = |events: &[Value]| {
+            for event in events {
+                sink(spark_agent_adapter::CodergenEvent::new(
+                    "turn_stream_event",
+                    BTreeMap::from([("turn_stream_event".to_string(), event.clone())]),
+                ));
+            }
+        };
+        send(&self.before);
+        (self.probe)();
+        send(&self.after);
+        Err(spark_agent_adapter::CodergenError::Backend(
+            "stream ended".to_string(),
+        ))
+    }
+}
+
+/// Streamed subagent text and tool output show while the node runs and are
+/// kept when the stream ends without completing them.
+#[test]
+fn node_transcripts_keep_streamed_subagent_text_and_tool_output() {
+    let temp = tempdir().unwrap();
+    let paths = RunRootPaths::new(
+        attractor_runtime::RunsRoot::External(temp.path().into()),
+        "project",
+        "run-1",
+    )
+    .unwrap();
+    std::fs::create_dir_all(paths.logs_dir()).unwrap();
+    let bash = json!({"id": "toolu_bash", "kind": "command_execution", "title": "Run command",
+        "parent_call_id": "toolu_agent"});
+    let output = |text: &str| {
+        json!({"kind": "tool_call_updated", "content_delta": text,
+            "source": {"item_id": "toolu_bash"}})
+    };
+    let text = |channel: &str, item: &str, text: &str| {
+        json!({"kind": "content_delta", "channel": channel, "content_delta": text,
+            "source": {"item_id": item, "parent_call_id": "toolu_agent"}})
+    };
+    let before = vec![
+        json!({"kind": "tool_call_started", "status": "running",
+            "tool_call": {"id": "toolu_agent", "kind": "subagent", "title": "Find the loader"}}),
+        json!({"kind": "tool_call_started", "status": "running", "tool_call": bash}),
+        output("line 1\n"),
+        text("reasoning", "block-0", "Thinking"),
+        text("assistant", "block-1", "Checking "),
+        // An update without output keeps what the call streamed.
+        json!({"kind": "tool_call_updated", "status": "running", "tool_call": bash}),
+    ];
+    let after = vec![
+        output("line 2\n"),
+        text("assistant", "block-1", "the config."),
+    ];
+    let shown = |activity: &spark_storage::ActivityRepository| {
+        let transcript = activity.hydrate_transcript().unwrap();
+        let bash = transcript.find_segment("segment-tool-toolu_bash").unwrap();
+        let texts = transcript
+            .segments
+            .iter()
+            .filter(|segment| segment.kind != "tool_call")
+            .filter(|segment| segment.parent_call_id.as_deref() == Some("toolu_agent"))
+            .map(|segment| (segment.kind.clone(), segment.content.clone()))
+            .collect::<Vec<_>>();
+        (
+            bash.status.clone(),
+            bash.tool_call.as_ref().unwrap()["output"].clone(),
+            texts,
+        )
+    };
+    let live = Arc::new(Mutex::new(None));
+    let probe = {
+        let live = live.clone();
+        let paths = paths.clone();
+        Arc::new(move || *live.lock().unwrap() = Some(shown(&task_activity(&paths))))
+    };
+    let result = run_task_node(&paths, move || {
+        Box::new(CutOffStreamBackend {
+            before: before.clone(),
+            after: after.clone(),
+            probe: probe.clone(),
+        })
+    });
+    assert!(
+        result.is_err() || result.as_ref().is_ok_and(|outcome| outcome.is_error()),
+        "{result:?}"
+    );
+
+    let pair = |kind: &str, text: &str| (kind.to_string(), text.to_string());
+    assert_eq!(
+        live.lock().unwrap().take().expect("probed while running"),
+        (
+            "running".to_string(),
+            json!("line 1\n"),
+            vec![
+                pair("reasoning", "Thinking"),
+                pair("assistant_message", "Checking ")
+            ]
+        )
+    );
+    assert_eq!(
+        shown(&task_activity(&paths)),
+        (
+            "running".to_string(),
+            json!("line 1\nline 2\n"),
+            vec![
+                pair("reasoning", "Thinking"),
+                pair("assistant_message", "Checking the config.")
+            ]
+        )
+    );
 }
 
 #[test]

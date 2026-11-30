@@ -349,7 +349,7 @@ fn subagent_segments_stay_out_of_the_turns_final_answer() {
     assert_eq!(report["parent_call_id"], "toolu_agent");
     assert_eq!(
         report["id"],
-        "segment-assistant-turn-assistant-subagent-toolu_agent"
+        "segment-subagent-11-toolu_agent-assistant-turn-assistant-block-1"
     );
 }
 

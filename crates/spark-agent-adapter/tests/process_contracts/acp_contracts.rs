@@ -455,18 +455,32 @@ fn acp_turn_streams_updates_while_the_prompt_is_open_and_returns_them_once() {
 #[test]
 fn acp_subagent_calls_nest_their_tools_and_report_text_output() {
     let dir = tempfile::tempdir().unwrap();
+    let child = |kind: &str, text: &str| {
+        let mut update = chunk(kind, text);
+        update["_meta"] = json!({"parentToolUseId": "task-1"});
+        update
+    };
     let script = json!({
         "updates": [
-            {"sessionUpdate": "tool_call", "toolCallId": "task-1", "title": "Task", "kind": "think",
+            {"sessionUpdate": "tool_call", "toolCallId": "task-1", "title": "Find the loader", "kind": "think",
              "status": "in_progress", "_meta": {"claudeCode": {"toolName": "Task"}},
              "rawInput": {"description": "Find the loader", "prompt": "Locate the config loader.",
                           "subagent_type": "Explore"}},
+            child("agent_thought_chunk", "Searching."),
+            child("agent_message_chunk", "Looking for "),
             {"sessionUpdate": "tool_call", "toolCallId": "grep-1", "title": "grep load_config",
              "kind": "search", "status": "completed", "_meta": {"parentToolUseId": "task-1"},
              "rawOutput": {"matches": 1}},
+            child("agent_message_chunk", "the loader."),
+            // Unrelated metadata on the completion keeps the call's name.
             {"sessionUpdate": "tool_call_update", "toolCallId": "task-1", "status": "completed",
+             "_meta": {"claudeCode": {"toolResponse": {"ok": true}}},
              "rawOutput": [{"type": "text", "text": "## Found\n\nsrc/config.rs"}]},
-            chunk("agent_message_chunk", "Done."),
+            chunk("agent_message_chunk", "Do"),
+            // A subagent's text interleaved with the turn's never splits or
+            // replaces the turn's reply.
+            child("agent_message_chunk", "Late note."),
+            chunk("agent_message_chunk", "ne."),
         ],
     });
     let turn = run(&request(dir.path(), script, json!({})), |_| {})
@@ -492,8 +506,44 @@ fn acp_subagent_calls_nest_their_tools_and_report_text_output() {
     assert_eq!(calls[1]["output"], "{\n  \"matches\": 1\n}");
     // The subagent's reply is its text content, not a JSON array.
     assert_eq!(calls[2]["kind"], "subagent");
+    assert_eq!(calls[2]["name"], "Task");
     assert_eq!(calls[2]["output"], "## Found\n\nsrc/config.rs");
     assert_eq!(turn.output.final_assistant_text.as_deref(), Some("Done."));
+
+    // Each agent's messages complete under it; the subagent's text
+    // continues around its own tool call and is never the turn's answer.
+    let completed = turn
+        .output
+        .events
+        .iter()
+        .filter(|event| event.kind == TurnStreamEventKind::ContentCompleted)
+        .map(|event| {
+            (
+                event.source.parent_call_id.as_deref(),
+                event.message.as_deref().unwrap(),
+                event.phase.as_deref(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        completed,
+        [
+            (Some("task-1"), "Searching.", None),
+            (Some("task-1"), "Looking for ", Some("commentary")),
+            (Some("task-1"), "the loader.", Some("commentary")),
+            (None, "Done.", Some("final_answer")),
+            (Some("task-1"), "Late note.", Some("commentary")),
+        ]
+    );
+    assert!(turn
+        .output
+        .events
+        .iter()
+        .filter(|event| event.kind == TurnStreamEventKind::ContentDelta)
+        .all(|event| event.source.parent_call_id.is_some()
+            == event.content_delta.as_deref().is_some_and(|text| {
+                ["Searching.", "Looking for ", "the loader.", "Late note."].contains(&text)
+            })));
 }
 
 #[test]

@@ -124,3 +124,24 @@ fn session_warning_lifecycle_and_processing_events_map_to_turn_stream_events() {
     );
     assert_eq!(session_end.status.as_deref(), Some("closed"));
 }
+
+/// A subagent's streamed text never joins the turn's reply, even when its
+/// item id matches the reply's.
+#[test]
+fn latest_assistant_text_ignores_subagent_deltas_sharing_the_reply_item() {
+    let delta = |text: &str, parent: Option<&str>| {
+        let mut event = TurnStreamEvent::content_delta(TurnStreamChannel::Assistant, text);
+        event.source.item_id = Some("block-1".to_string());
+        event.source.parent_call_id = parent.map(str::to_string);
+        event
+    };
+    let events = [
+        delta("Turn ", None),
+        delta("child text ", Some("toolu_agent")),
+        delta("reply.", None),
+        delta(" more child", Some("toolu_agent")),
+    ];
+    let (source, text) = spark_agent_adapter::events::latest_assistant_text(&events).unwrap();
+    assert_eq!(text, "Turn reply.");
+    assert_eq!(source.parent_call_id, None);
+}
