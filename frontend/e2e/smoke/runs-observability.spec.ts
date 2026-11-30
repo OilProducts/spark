@@ -1346,3 +1346,98 @@ test('a step opened from the status shows in Steps, and a running step keeps its
   await expect(page.getByTestId('run-visit-view-title')).toHaveText('Review')
   expect(await details.evaluate((element) => element.scrollTop)).toBe(0)
 })
+
+test('mobile run visit keeps the subagent thread bar pinned when Graph is open and scrolled to the bottom', async ({ page }) => {
+  const projectPath = `/tmp/ui-smoke-project-runs-mobile-subagent-${Date.now()}`
+  const run = buildSmokeRun(projectPath, {
+    run_id: `run-mobile-subagent-${Date.now()}`,
+    flow_name: 'MobileSubagentFlow',
+    status: 'running',
+    outcome: null,
+    ended_at: null,
+    current_node: 'work',
+  })
+  await installMockEventSource(page)
+  await stubRunSummary(page, run)
+  await stubJson(page, `**/attractor/pipelines/${run.run_id}/journal**`, {
+    pipeline_id: run.run_id,
+    entries: [
+      buildSmokeJournalEntry(1, {
+        kind: 'stage',
+        raw_type: 'StageStarted',
+        summary: 'StageStarted work',
+        node_id: 'work',
+        stage_index: 1,
+        emitted_at: '2026-03-03T12:00:00Z',
+        payload: { node_id: 'work', index: 1 },
+      }),
+    ],
+    oldest_sequence: 1,
+    newest_sequence: 1,
+    has_older: false,
+  })
+  await stubJson(page, `**/attractor/pipelines/${run.run_id}/graph-preview**`, {
+    status: 'ok',
+    flow: {
+      nodes: {
+        start: { label: 'Start', kind: 'start' },
+        work: { label: 'Work', kind: 'agent_task' },
+      },
+    },
+    graph: {
+      nodes: [
+        { id: 'start', label: 'Start', kind: 'start' },
+        { id: 'work', label: 'Work', kind: 'agent_task' },
+      ],
+      edges: [{ from: 'start', to: 'work', source: 'start', target: 'work' }],
+    },
+    diagnostics: [],
+    errors: [],
+  })
+  await page.setViewportSize({ width: 390, height: 750 })
+  await openRunsForSmokeTest(page, projectPath)
+
+  // Open the active visit and push a subagent call plus enough transcript content to require scrolling.
+  await page.locator('[data-testid="run-visit-row"][data-node-id="work"]').click()
+  await page.evaluate(({ runId }) => {
+    window.dispatchEvent(new CustomEvent('spark:run-segment-upsert', {
+      detail: {
+        runId,
+        segment: {
+          id: 'seg-sub-alpha', turn_id: 'response', order: 1, kind: 'tool_call', role: 'system', status: 'running',
+          timestamp: '2026-03-03T12:00:05Z', updated_at: '2026-03-03T12:00:05Z', content: '',
+          tool_call: { id: 'sub-alpha', kind: 'subagent', status: 'running', title: 'Audit config loader', subagent_type: 'Explore', prompt: 'Check config.', file_paths: [] },
+          source_run_id: runId, node_id: 'work', stage_index: 1, attempt: 0,
+        },
+      },
+    }))
+    for (let order = 2; order <= 20; order += 1) {
+      window.dispatchEvent(new CustomEvent('spark:run-segment-upsert', {
+        detail: {
+          runId,
+          segment: {
+            id: `seg-note-${order}`, turn_id: 'response', order, kind: 'assistant_message', role: 'assistant', status: 'complete',
+            timestamp: '2026-03-03T12:00:10Z', updated_at: '2026-03-03T12:00:10Z', content: `Long work note ${order} `.repeat(8),
+            source_run_id: runId, node_id: 'work', stage_index: 1, attempt: 0,
+          },
+        },
+      }))
+    }
+  }, { runId: run.run_id })
+
+  const bar = page.getByTestId('run-subagent-bar')
+  await expect(bar).toBeVisible()
+  // Turn on Graph and scroll the outer scroller all the way to the bottom.
+  await page.getByTestId('run-graph-toggle').click()
+  await page.evaluate(() => {
+    const scroller = document.querySelector('[data-testid="runs-panel"]')?.parentElement
+    if (scroller) scroller.scrollTop = scroller.scrollHeight
+    window.scrollTo(0, document.body.scrollHeight)
+  })
+  // Main and the subagent tab must still sit inside the viewport and be clickable.
+  await expect(bar).toBeInViewport()
+  await expect(bar.getByTestId('run-subagent-tab-main')).toBeInViewport()
+  await expect(bar.getByTestId('run-subagent-tab-sub-alpha')).toBeInViewport()
+  await bar.getByTestId('run-subagent-tab-sub-alpha').click()
+  await expect(page.getByTestId('run-subagent-view')).toBeVisible()
+})

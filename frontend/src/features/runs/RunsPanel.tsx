@@ -674,6 +674,7 @@ export function RunsPanel() {
                                 onViewArtifact={openArtifact}
                                 graph={{ shown: showGraph, onToggle: () => setShowGraph((current) => !current) }}
                                 graphPane={graphColumn ? undefined : graphCard}
+                                narrowGraph={isNarrowViewport ? graphColumn : undefined}
                                 statusRow={{
                                     ...STATUS_ROWS[statusKind],
                                     detail: formatDuration(selectedRun.started_at, selectedRun.ended_at, selectedRun.status, now, selectedRun.idle_ms),
@@ -752,8 +753,8 @@ export function RunsPanel() {
                         {/* After the details, so on a phone a question to answer comes first and the
                             rail's Graph toggle sits just above the graph; beside them it never moves the
                             Steps rail. A continuation picks its restart node on it. */}
-                        {graphColumn ? (
-                        <div className={isNarrowViewport ? undefined : 'flex min-h-0 min-w-0 flex-[1_1_0%] flex-col'}>
+                        {graphColumn && !isNarrowViewport ? (
+                        <div className="flex min-h-0 min-w-0 flex-[1_1_0%] flex-col">
                             {graphColumn}
                         </div>
                         ) : null}

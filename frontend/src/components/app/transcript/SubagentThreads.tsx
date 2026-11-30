@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { DropdownMenu } from 'radix-ui'
 import { ChevronDown, ChevronLeft, ChevronRight, Columns2, X } from 'lucide-react'
 
@@ -111,6 +111,7 @@ export function SubagentThreads({
 }) {
     const [selectedId, setSelectedId] = useState<string | null>(null)
     const [split, setSplit] = useState(false)
+    const scrollPositionsRef = useRef<Record<string, number>>({})
     const threads = useMemo(() => ({
         open: (toolCallId: string, nextSplit: boolean) => {
             setSelectedId(toolCallId)
@@ -225,6 +226,15 @@ export function SubagentThreads({
                     </div>
                     {selected && focused ? (
                         <section
+                            key={selected.toolCall.id}
+                            ref={(node) => {
+                                if (node) {
+                                    node.scrollTop = scrollPositionsRef.current[selected.toolCall.id] ?? 0
+                                }
+                            }}
+                            onScroll={(event) => {
+                                scrollPositionsRef.current[selected.toolCall.id] = event.currentTarget.scrollTop
+                            }}
                             aria-label={`Subagent: ${selected.toolCall.title}`}
                             data-testid={`${testIdPrefix}-subagent-view`}
                             data-split={split ? 'true' : undefined}

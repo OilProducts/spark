@@ -206,4 +206,30 @@ describe('SubagentThreads', () => {
         expect(screen.queryByTestId('t-subagent-view')).toBeNull()
         expect(screen.getByTestId('t-main-thread')).not.toHaveClass('hidden')
     })
+
+    it('gives each subagent its own scroll position across focused and split switches', () => {
+        render(<Threads entries={ENTRIES} />)
+        for (const enableSplit of [false, true]) {
+            fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+            if (enableSplit && screen.getByTestId('t-subagent-split-toggle').getAttribute('aria-pressed') !== 'true') {
+                fireEvent.click(screen.getByTestId('t-subagent-split-toggle'))
+            }
+            const firstView = screen.getByTestId('t-subagent-view')
+            firstView.scrollTop = 420
+            fireEvent.scroll(firstView)
+            fireEvent.click(screen.getByTestId('t-subagent-tab-two'))
+            const secondView = screen.getByTestId('t-subagent-view')
+            expect(secondView).not.toBe(firstView)
+            expect(secondView.scrollTop).toBe(0)
+            secondView.scrollTop = 180
+            fireEvent.scroll(secondView)
+            fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+            expect(screen.getByTestId('t-subagent-view').scrollTop).toBe(420)
+            // Reset back to 0 so the split iteration exercises a fresh second subagent start too.
+            fireEvent.click(screen.getByTestId('t-subagent-tab-two'))
+            const reset = screen.getByTestId('t-subagent-view')
+            reset.scrollTop = 0
+            fireEvent.scroll(reset)
+        }
+    })
 })
