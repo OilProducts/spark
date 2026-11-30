@@ -1546,3 +1546,123 @@ fn page_handle(page: &Value) -> String {
         .expect("conversation handle")
         .to_string()
 }
+
+/// `conversation create`, `settings`, `retry`, `answer`, `interrupt` and
+/// `delete` reach the real routes, resolving the handle to its id and project.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn conversation_cli_creates_controls_and_deletes_through_the_real_routes() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let project = registered_project(&settings, &temp.path().join("project"));
+    let server = serve(
+        spark_http::build_app_with_agent_turn_backend(
+            settings.clone(),
+            std::sync::Arc::new(QuietAgent),
+        )
+        .expect("app"),
+    )
+    .await;
+    let base_url = server.base_url.clone();
+    let home = temp.path().to_path_buf();
+    let spark = move |args: Vec<String>| {
+        let home = home.clone();
+        let base_url = base_url.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let args = args
+                    .iter()
+                    .map(String::as_str)
+                    .chain(["--base-url", &base_url])
+                    .collect::<Vec<_>>();
+                run_spark(&home, args)
+            })
+            .await
+            .expect("spark")
+        }
+    };
+    let words = |text: &str| text.split(' ').map(str::to_string).collect::<Vec<_>>();
+
+    let created = spark(
+        [
+            words("conversation create --message"),
+            vec!["Hello there".to_string()],
+            words("--model test-model --effort high --mode plan --project"),
+            vec![project.clone()],
+        ]
+        .concat(),
+    )
+    .await;
+    assert_eq!(created.status.code(), Some(0), "{}", stderr(&created));
+    let accepted: Value = serde_json::from_slice(&created.stdout).unwrap();
+    let conversation = accepted["changes"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "conversation")
+        .expect("conversation row")
+        .clone();
+    let conversation_id = conversation["id"].as_str().unwrap();
+    assert!(
+        conversation_id.starts_with("conversation-"),
+        "{conversation_id}"
+    );
+    assert_eq!(conversation["payload"]["project_path"], project.as_str());
+    let handle = conversation["payload"]["handle"]
+        .as_str()
+        .expect("handle")
+        .to_string();
+
+    // Wait for the quiet agent's turn to finish before changing settings.
+    let mut transcript = String::new();
+    for _ in 0..50 {
+        let read = spark(words(&format!("conversation read {handle} --text"))).await;
+        assert_eq!(read.status.code(), Some(0), "{}", stderr(&read));
+        transcript = stdout(&read);
+        if transcript.contains("Understood.") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(transcript.contains("Hello there"), "{transcript}");
+    assert!(transcript.contains("Understood."), "{transcript}");
+
+    let changed = spark(words(&format!(
+        "conversation settings {handle} --model other-model --effort low"
+    )))
+    .await;
+    assert_eq!(changed.status.code(), Some(0), "{}", stderr(&changed));
+    let shown = spark(words(&format!("conversation settings {handle}"))).await;
+    assert_eq!(shown.status.code(), Some(0), "{}", stderr(&shown));
+    let shown = stdout(&shown);
+    assert!(shown.contains("other-model"), "{shown}");
+
+    let retry = spark(words(&format!("conversation retry {handle}"))).await;
+    assert_eq!(retry.status.code(), Some(1), "{}", stdout(&retry));
+    assert!(
+        stderr(&retry).contains("no failed turn"),
+        "{}",
+        stderr(&retry)
+    );
+    let answer = spark(words(&format!("conversation answer {handle} --text yes"))).await;
+    assert_eq!(answer.status.code(), Some(1), "{}", stdout(&answer));
+    assert!(
+        stderr(&answer).contains("no pending request"),
+        "{}",
+        stderr(&answer)
+    );
+
+    let interrupted = spark(words(&format!("conversation interrupt {handle}"))).await;
+    assert_eq!(
+        interrupted.status.code(),
+        Some(0),
+        "{}",
+        stderr(&interrupted)
+    );
+    let interrupted: Value = serde_json::from_slice(&interrupted.stdout).unwrap();
+    assert_eq!(interrupted["interrupted"], false);
+
+    let deleted = spark(words(&format!("conversation delete {handle}"))).await;
+    assert_eq!(deleted.status.code(), Some(0), "{}", stderr(&deleted));
+    let gone = spark(words(&format!("conversation read {handle}"))).await;
+    assert_eq!(gone.status.code(), Some(3), "{}", stderr(&gone));
+}

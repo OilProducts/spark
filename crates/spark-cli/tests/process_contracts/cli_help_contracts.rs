@@ -38,9 +38,25 @@ const TREE: &[(&str, &[&str])] = &[
             "artifacts",
             "questions",
             "answer",
+            "steer",
+            "transcript",
+            "result",
+            "checkpoint",
         ],
     ),
-    ("conversation", &["list", "read"]),
+    (
+        "conversation",
+        &[
+            "list",
+            "read",
+            "create",
+            "interrupt",
+            "retry",
+            "delete",
+            "settings",
+            "answer",
+        ],
+    ),
     ("project", &["list"]),
     (
         "mission",
@@ -149,6 +165,56 @@ fn domains_list_their_commands_and_help_exits_zero() {
             &["conversation", "read", "--help"][..],
             &["--last", "--before", "--text"][..],
         ),
+        (
+            &["conversation", "create", "--help"][..],
+            &[
+                "--message",
+                "--provider",
+                "--model",
+                "--effort",
+                "--mode",
+                "--llm-profile",
+                "SPARK_PROJECT_PATH",
+            ][..],
+        ),
+        (
+            &["conversation", "retry", "--help"][..],
+            &["--turn", "latest failed turn"][..],
+        ),
+        (
+            &["conversation", "settings", "--help"][..],
+            &[
+                "SPARK_CONVERSATION_HANDLE",
+                "--json",
+                "--effort",
+                "Examples:",
+            ][..],
+        ),
+        (
+            &["conversation", "answer", "--help"][..],
+            &[
+                "--request",
+                "--question",
+                "--option",
+                "--text",
+                "--answers",
+                "--form",
+                "Examples:",
+            ][..],
+        ),
+        (
+            &["run", "steer", "--help"][..],
+            &["SPARK_RUN_ID", "--message", "--node"][..],
+        ),
+        (
+            &["run", "transcript", "--help"][..],
+            &["SPARK_RUN_ID", "--node", "--stage", "--attempt", "--text"][..],
+        ),
+        (
+            &["run", "result", "--help"][..],
+            &["SPARK_RUN_ID", "--text"][..],
+        ),
+        (&["run", "checkpoint", "--help"][..], &["SPARK_RUN_ID"][..]),
         (
             &["models", "--help"][..],
             &["--project", "--refresh", "--text"][..],
@@ -292,6 +358,8 @@ fn help_examples_build_valid_request_plans() {
         &["run", "start", "--help"],
         &["run", "answer", "--help"],
         &["delegation", "answer", "--help"],
+        &["conversation", "settings", "--help"],
+        &["conversation", "answer", "--help"],
     ];
     let mut checked = 0usize;
     for args in commands {
@@ -310,8 +378,8 @@ fn help_examples_build_valid_request_plans() {
         }
     }
     assert!(
-        checked >= 13,
-        "expected at least 13 examples, got {checked}"
+        checked >= 18,
+        "expected at least 18 examples, got {checked}"
     );
 }
 
