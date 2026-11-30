@@ -33,8 +33,11 @@ pub struct CodexAppServerTurnState {
     pending_spawns: BTreeMap<String, Value>,
     /// Each subagent thread's own translation, apart from the turn's.
     subagent_threads: BTreeMap<String, CodexAppServerTurnState>,
-    /// Notifications from threads no spawn or activity has named yet.
-    held_threads: BTreeMap<String, Vec<Value>>,
+    /// Notifications from threads no spawn or activity has named yet, with
+    /// each message's retained byte estimate.
+    held_threads: BTreeMap<String, Vec<(Value, usize)>>,
+    /// Retained payload bytes across `held_threads`.
+    held_thread_bytes: usize,
 }
 
 impl CodexAppServerTurnState {
@@ -674,7 +677,8 @@ fn tool_item_events(
             let Some(subagent) = state.subagents.get_mut(thread_id) else {
                 continue;
             };
-            subagent["status"] = json!(status_text(status, "running"));
+            let current_status = subagent["status"].as_str().unwrap_or("running").to_string();
+            subagent["status"] = json!(status_text(status, &current_status));
             if let Some(message) = message {
                 subagent["output"] = json!(message);
             }
@@ -748,6 +752,7 @@ fn subagent_events(
         .as_ref()
         .filter(|_| !activity)
         .and_then(|item_id| state.pending_spawns.remove(item_id));
+    let existed = state.subagents.contains_key(&thread_id);
     let mut call = state
         .subagents
         .remove(&thread_id)
@@ -763,13 +768,56 @@ fn subagent_events(
             }
         }
     }
+    if call.get("status").is_none() {
+        call["status"] = json!("running");
+    }
     call["id"] = json!(thread_id);
     state.subagents.insert(thread_id, call.clone());
+    let started = started && !existed && call["status"] == "running";
     vec![tool_call_event(call, started, item_id)]
 }
 
-/// How many notifications from threads no activity names yet a turn holds.
+/// How many notifications and retained bytes from unidentified threads a turn
+/// holds, matching the transport's queue byte budget.
 const HELD_THREAD_MESSAGES: usize = 2048;
+const HELD_THREAD_BYTES: usize = crate::stdio_transport::LIMITS.queue_bytes;
+
+/// Approximate retained bytes of a JSON value, for bounding buffered messages.
+fn json_value_bytes(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Bool(_) => 8,
+        Value::Number(_) => 16,
+        Value::String(text) => text.len().saturating_add(24),
+        Value::Array(items) => items.iter().fold(24usize, |sum, item| {
+            sum.saturating_add(json_value_bytes(item))
+        }),
+        Value::Object(entries) => entries.iter().fold(32usize, |sum, (key, val)| {
+            sum.saturating_add(key.len())
+                .saturating_add(24)
+                .saturating_add(json_value_bytes(val))
+        }),
+    }
+}
+
+fn hold_thread_message(
+    state: &mut CodexAppServerTurnState,
+    thread_id: &str,
+    message: &Value,
+    max_bytes: usize,
+) -> bool {
+    let held = state.held_threads.values().map(Vec::len).sum::<usize>();
+    let bytes = json_value_bytes(message);
+    if held >= HELD_THREAD_MESSAGES || state.held_thread_bytes.saturating_add(bytes) > max_bytes {
+        return false;
+    }
+    state.held_thread_bytes += bytes;
+    state
+        .held_threads
+        .entry(thread_id.to_string())
+        .or_default()
+        .push((message.clone(), bytes));
+    true
+}
 
 /// A notification from a subagent's own thread, translated as that
 /// subagent's work under its call by the thread that started it, at any
@@ -788,14 +836,7 @@ pub(super) fn process_subagent_thread_message(
     let Some(owner) = thread_owner(state, thread_id) else {
         // ponytail: past the bound a never-named thread's output is dropped,
         // as any other thread's always was.
-        let held = state.held_threads.values().map(Vec::len).sum::<usize>();
-        if held < HELD_THREAD_MESSAGES {
-            state
-                .held_threads
-                .entry(thread_id.to_string())
-                .or_default()
-                .push(message.clone());
-        }
+        hold_thread_message(state, thread_id, message, HELD_THREAD_BYTES);
         return Some(Vec::new());
     };
     let mut events = subagent_thread_events(message, thread_id, owner);
@@ -833,7 +874,9 @@ pub(super) fn release_held_subagent_messages(
             return events;
         };
         let messages = state.held_threads.remove(&thread_id).unwrap_or_default();
-        for message in messages {
+        let released: usize = messages.iter().map(|(_, bytes)| *bytes).sum();
+        state.held_thread_bytes = state.held_thread_bytes.saturating_sub(released);
+        for (message, _) in messages {
             if let Some(owner) = thread_owner(state, &thread_id) {
                 events.extend(subagent_thread_events(&message, &thread_id, owner));
             }
@@ -936,4 +979,52 @@ fn remember_agent_message_phase(
 
 fn agent_message_phase(item: &Map<String, Value>) -> Option<String> {
     object_text(item, &["phase"]).map(|phase| phase.to_ascii_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn held_thread_buffer_enforces_byte_budget_and_releases_on_replay() {
+        let mut state = CodexAppServerTurnState::default();
+        let delta = |thread: &str, text: &str| {
+            json!({
+                "method": "item/agentMessage/delta",
+                "params": {"threadId": thread, "turnId": "turn-child", "itemId": "msg-1", "delta": text}
+            })
+        };
+        let first = delta("thread-a", &"a".repeat(200));
+        let budget = json_value_bytes(&first) + 32;
+
+        assert!(hold_thread_message(&mut state, "thread-a", &first, budget));
+        assert!(!hold_thread_message(
+            &mut state,
+            "thread-b",
+            &delta("thread-b", &"b".repeat(200)),
+            budget
+        ));
+        assert_eq!(state.held_thread_bytes, json_value_bytes(&first));
+
+        // Naming thread-a replays its held message and releases its byte budget.
+        let started = json!({
+            "method": "item/started",
+            "params": {"threadId": "thread-parent", "turnId": "turn-1", "item": {
+                "id": "act-1", "type": "subAgentActivity", "kind": "started",
+                "agentThreadId": "thread-a", "agentPath": "/root/worker"
+            }}
+        });
+        process_codex_app_server_message(&started, &mut state);
+        let replayed = release_held_subagent_messages(&mut state);
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(state.held_thread_bytes, 0);
+
+        // With the budget released, another thread's message fits again.
+        assert!(hold_thread_message(
+            &mut state,
+            "thread-b",
+            &delta("thread-b", &"b".repeat(200)),
+            budget
+        ));
+    }
 }

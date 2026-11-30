@@ -188,18 +188,22 @@ fn subagent_activity_payload(item: &Map<String, Value>) -> Value {
     let title = path
         .and_then(|path| path.rsplit('/').find(|segment| !segment.trim().is_empty()))
         .unwrap_or("Subagent");
+    // Interaction carries no liveness transition; leave any known status alone.
     let status = match text(&["kind"]).map(str::to_ascii_lowercase).as_deref() {
-        Some("completed") => "completed",
-        Some("failed" | "errored") => "failed",
-        _ => "running",
+        Some("completed") => Some("completed"),
+        Some("failed" | "errored" | "interrupted") => Some("failed"),
+        Some("interacted") => None,
+        _ => Some("running"),
     };
     let mut tool_call = json!({
         "id": thread_id,
         "kind": "subagent",
-        "status": status,
         "title": title,
         "agent_thread_id": thread_id,
     });
+    if let Some(status) = status {
+        tool_call["status"] = json!(status);
+    }
     let fields: [(&str, &[&str]); 3] = [
         ("agent_path", &["agent_path", "agentPath"]),
         ("model", &["model"]),
@@ -220,7 +224,7 @@ pub(super) fn status_text(raw_status: &str, default_status: &str) -> String {
             "running"
         }
         "failed" | "failure" | "error" | "errored" | "cancelled" | "canceled" | "declined"
-        | "notfound" | "not_found" => "failed",
+        | "interrupted" | "notfound" | "not_found" => "failed",
         "completed" | "complete" | "succeeded" | "success" | "done" | "shutdown" => "completed",
         _ => default_status,
     }
