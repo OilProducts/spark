@@ -6,13 +6,14 @@ use clap::ArgMatches;
 use serde_json::{json, Map, Value};
 use spark_common::paths::Environment;
 
+use crate::conversations::new_conversation_id;
 use crate::input::{
     env_conversation_handle, env_mission_id, env_project_path, env_run_id, json_input, launch_body,
     model_fields, put, switch_of, value_of, RuntimeStdin,
 };
 use crate::output::{usage_error, CommandOutput};
 use crate::plan::{encode, encode_path_segments, query};
-use crate::{ApiRequestPlan, Hint, HttpMethod, View};
+use crate::{ApiRequestPlan, ConversationAction, Hint, HttpMethod, View};
 
 pub(crate) enum Route {
     Api(ApiRequestPlan),
@@ -43,7 +44,7 @@ pub(crate) fn route(
     env: &impl Environment,
     stdin: &mut RuntimeStdin,
 ) -> Result<Route, CommandOutput> {
-    use HttpMethod::{Delete, Get, Patch, Post};
+    use HttpMethod::{Delete, Get, Patch, Post, Put};
     let id = value_of(m, "id").unwrap_or_default();
     let enc_id = encode(&id);
     let explicit_project = value_of(m, "project");
@@ -72,6 +73,19 @@ pub(crate) fn route(
         })
     };
     let body = |body: Map<String, Value>| Some(Value::Object(body));
+    let conversation_fields = |body: &mut Map<String, Value>| {
+        put(
+            body,
+            "provider",
+            value_of(m, "provider").map(|provider| provider.to_lowercase()),
+        );
+        put(body, "model", value_of(m, "model"));
+        put(body, "reasoning_effort", value_of(m, "effort"));
+        put(body, "chat_mode", value_of(m, "mode"));
+        put(body, "llm_profile", value_of(m, "llm-profile"));
+    };
+    let by_handle =
+        |handle: &str| format!("/workspace/api/conversations/by-handle/{}", encode(handle));
     let plan = match names {
         ["flow", "list"] => {
             let path = match value_of(m, "environment") {
@@ -302,6 +316,54 @@ pub(crate) fn route(
                 },
             }
         }
+        ["run", leaf @ ("steer" | "transcript" | "result" | "checkpoint")] => {
+            let Some(run_id) = value_of(m, "id").or_else(|| env_run_id(env)) else {
+                return Err(usage_error(format!(
+                    "spark run {leaf} requires <RUN_ID> (or {}).",
+                    spark_common::project::RUN_ID_ENV
+                )));
+            };
+            let path = format!("/attractor/pipelines/{}", encode(&run_id));
+            match *leaf {
+                "steer" => {
+                    let mut steer = Map::new();
+                    put(&mut steer, "message", value_of(m, "message"));
+                    put(&mut steer, "target_node_id", value_of(m, "node"));
+                    ApiRequestPlan {
+                        body: body(steer),
+                        ..request(Post, format!("{path}/steer"))
+                    }
+                }
+                "transcript" => {
+                    let number = |id: &str| m.try_get_one::<u64>(id).ok().flatten().copied();
+                    ApiRequestPlan {
+                        view: if text {
+                            View::RunTranscriptText
+                        } else {
+                            View::Json
+                        },
+                        ..request(
+                            Get,
+                            format!(
+                                "{path}/executions/{}/{}-{}/transcript",
+                                encode(&value_of(m, "node").unwrap_or_default()),
+                                number("stage").unwrap_or_default(),
+                                number("attempt").unwrap_or_default()
+                            ),
+                        )
+                    }
+                }
+                "result" => ApiRequestPlan {
+                    view: if text {
+                        View::RunResultText
+                    } else {
+                        View::Json
+                    },
+                    ..request(Get, format!("{path}/result"))
+                },
+                _ => request(Get, format!("{path}/checkpoint")),
+            }
+        }
         ["conversation", "list"] => ApiRequestPlan {
             view: if text {
                 View::ConversationListText
@@ -330,10 +392,74 @@ pub(crate) fn route(
                 } else {
                     View::Json
                 },
+                ..request(Get, format!("{}{q}", by_handle(&id)))
+            }
+        }
+        ["conversation", "create"] => {
+            let mut turn = Map::new();
+            put(&mut turn, "message", value_of(m, "message"));
+            put(&mut turn, "project_path", defaulted_project.clone());
+            conversation_fields(&mut turn);
+            let conversation_id = new_conversation_id(defaulted_project.as_deref());
+            ApiRequestPlan {
+                body: body(turn),
                 ..request(
-                    Get,
-                    format!("/workspace/api/conversations/by-handle/{enc_id}{q}"),
+                    Post,
+                    format!(
+                        "/workspace/api/conversations/{}/turns",
+                        encode(&conversation_id)
+                    ),
                 )
+            }
+        }
+        ["conversation", "settings"] => {
+            let Some(handle) = value_of(m, "id").or_else(|| env_conversation_handle(env)) else {
+                return Err(usage_error(format!(
+                    "spark conversation settings requires <HANDLE> (or {}).",
+                    spark_common::project::CONVERSATION_HANDLE_ENV
+                )));
+            };
+            let mut update = json_input(m, "json", stdin)?.unwrap_or_default();
+            conversation_fields(&mut update);
+            // Without changes it reads the settings from the handle's page.
+            let (method, update) = match update.is_empty() {
+                true => (Get, None),
+                false => (Put, body(update)),
+            };
+            ApiRequestPlan {
+                body: update,
+                view: View::Conversation(ConversationAction::Settings),
+                ..request(method, by_handle(&handle))
+            }
+        }
+        ["conversation", "interrupt"] => ApiRequestPlan {
+            view: View::Conversation(ConversationAction::Interrupt),
+            ..request(Post, by_handle(&id))
+        },
+        ["conversation", "retry"] => ApiRequestPlan {
+            view: View::Conversation(ConversationAction::Retry {
+                turn_id: value_of(m, "turn"),
+            }),
+            ..request(Post, by_handle(&id))
+        },
+        ["conversation", "delete"] => ApiRequestPlan {
+            view: View::Conversation(ConversationAction::Delete),
+            ..request(Delete, by_handle(&id))
+        },
+        ["conversation", "answer"] => {
+            let mut answer = Map::new();
+            if let Some(answers) = json_input(m, "answers", stdin)? {
+                answer.insert("answers".to_string(), Value::Object(answers));
+            } else if let Some(form) = json_input(m, "form", stdin)? {
+                answer.insert("form".to_string(), Value::Object(form));
+            }
+            ApiRequestPlan {
+                body: body(answer),
+                view: View::Conversation(ConversationAction::Answer {
+                    request_id: value_of(m, "request"),
+                    value: value_of(m, "option").or_else(|| value_of(m, "text")),
+                }),
+                ..request(Post, by_handle(&id))
             }
         }
         ["models"] => {
