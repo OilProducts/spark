@@ -233,13 +233,37 @@ describe('SubagentThreads', () => {
         expect(screen.getByTestId('t-subagent-view').scrollTop).toBe(0)
     })
 
-    it('names a subagent whose call id repeats once, even one naming itself its parent', () => {
+    it('shows a subagent whose call id repeats once, in the bar and in Main, and never inside its own thread', () => {
         const again = { ...agent('one', { parentCallId: 'one' }), id: 's-one-again' }
         render(<Threads entries={[user('u1', 'Go.'), agent('one'), again, { ...agent('one'), id: 's-one-third' }]} />)
         expect(screen.getAllByTestId('t-subagent-tab-one')).toHaveLength(1)
         expect(screen.queryByTestId('t-subagent-all')).toBeNull()
+        expect(within(screen.getByTestId('t-main-thread')).getAllByTestId('t-subagent-one')).toHaveLength(1)
         fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
-        expect(screen.getByTestId('t-subagent-view')).toBeInTheDocument()
+        const view = screen.getByTestId('t-subagent-view')
+        expect(within(view).queryByTestId('t-subagent-subagent-one')).toBeNull()
+        expect(within(view).getByText('Brief for one.')).toBeVisible()
+    })
+
+    it('starts each subagent\'s reply afresh when stepping to the next, its copy feedback included', async () => {
+        const writeText = vi.fn(async () => undefined)
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+        render(<Threads entries={[user('u1', 'Go.'), agent('one'), agent('two')]} />)
+        fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+        fireEvent.click(within(screen.getByTestId('t-subagent-view-reply')).getByRole('button', { name: 'Copy subagent reply' }))
+        expect(await screen.findByRole('button', { name: 'Copy subagent reply copied' })).toBeInTheDocument()
+        expect(writeText).toHaveBeenCalledWith('Reply **one**.')
+        fireEvent.click(screen.getByRole('button', { name: 'Next subagent' }))
+        expect(screen.getByTestId('t-subagent-position')).toHaveTextContent('2 of 2')
+        expect(within(screen.getByTestId('t-subagent-view-reply')).getByRole('button', { name: 'Copy subagent reply' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Copy subagent reply copied' })).toBeNull()
+    })
+
+    it('tells apart the Split of subagents that share a title', () => {
+        render(<Threads entries={[user('u1', 'Go.'), agent('a', { title: 'Same' }), agent('b', { title: 'Same' }), agent('c', { title: 'Other' })]} />)
+        expect(screen.getByTestId('t-subagent-split-a')).toHaveAccessibleName('Split view: Same')
+        expect(screen.getByTestId('t-subagent-split-b')).toHaveAccessibleName('Split view: Same (2)')
+        expect(screen.getByTestId('t-subagent-split-c')).toHaveAccessibleName('Split view: Other')
     })
 
     it('keeps focus on Next while stepping through subagents, and in the view once Next runs out', () => {

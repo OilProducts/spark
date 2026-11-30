@@ -1560,4 +1560,20 @@ test('stepping through subagents keeps focus on Next, and Main keeps its place w
   await page.getByTestId('run-subagent-close').click()
   await expect(main).toBeVisible()
   await expect.poll(() => mainScroll()).toBe(300)
+
+  // Across the phone layout's breakpoint the Split stays open, and Main comes back where it was read.
+  await page.setViewportSize({ width: 1800, height: 750 })
+  await page.getByRole('button', { name: 'Split view: Trace the cache' }).click()
+  await expect(page.getByTestId('run-subagent-view')).toHaveAttribute('data-split', 'true')
+  // Clicking the anchor brought it into view, so Main is read further down now.
+  const read = await mainScroll()
+  expect(read).toBeGreaterThan(300)
+  await page.setViewportSize({ width: 900, height: 750 })
+  await expect(page.getByTestId('run-visits-panel')).toHaveAttribute('data-responsive-layout', 'stacked')
+  await expect(page.getByTestId('run-subagent-view')).toContainText('Brief for Trace the cache.')
+  await page.setViewportSize({ width: 1800, height: 750 })
+  await expect(page.getByTestId('run-visits-panel')).toHaveAttribute('data-responsive-layout', 'split')
+  await expect(page.getByTestId('run-subagent-view')).toHaveAttribute('data-split', 'true')
+  await expect(main).toBeVisible()
+  await expect.poll(() => mainScroll()).toBe(read)
 })

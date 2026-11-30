@@ -56,9 +56,11 @@ describe('groupTranscript', () => {
         ])).toEqual(['m1'])
     })
 
-    it('groups a subagent whose id repeats as its own child without descending into it', () => {
-        const blocks = groupTranscript([call('a', { kind: 'subagent' }), call('a', { kind: 'subagent', parentCallId: 'a' }), message('m1')], classify)
-        expect(blocks.map((block) => block.kind === 'subagent' ? `${block.id}:${block.children.length}` : block.kind)).toEqual(['a:1', 'item'])
+    it('keeps a subagent\'s first call per id, dropping a repeat, even one naming itself its parent', () => {
+        const items = [call('a', { kind: 'subagent' }), call('a', { kind: 'subagent', parentCallId: 'a' }), message('note', 'a'), call('a', { kind: 'subagent' }), message('m1')]
+        const blocks = groupTranscript(items, classify)
+        expect(blocks.map((block) => block.kind === 'subagent' ? `${block.id}:${block.children.map(id).join(',')}` : block.kind)).toEqual(['a:note', 'item'])
+        expect(blocks[0].kind === 'subagent' && blocks[0].item).toBe(items[0])
     })
 
     it('folds only directly consecutive tool calls; a message or thinking ends the group', () => {
