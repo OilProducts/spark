@@ -454,7 +454,6 @@ fn project_command() -> Command {
             "PATH",
             "Absolute project directory on the server, as spark project list shows it",
         )
-        .value_parser(server_path)
     };
     domain("project", "Register, inspect and remove projects.").subcommands([
         leaf("list", "List registered projects.")
@@ -480,7 +479,7 @@ fn project_command() -> Command {
             Arg::new("id")
                 .value_name("PATH")
                 .help("Absolute project directory on the server; defaults to SPARK_PROJECT_PATH")
-                .value_parser(server_path),
+                .value_parser(non_blank),
             switch("text", "Print a readable summary instead of JSON"),
         ]),
         leaf("state", "Change a registered project's favorite flag or execution profile.")
@@ -1036,28 +1035,6 @@ fn non_blank(value: &str) -> Result<String, String> {
         return Err("must not be empty".to_string());
     }
     Ok(value.to_string())
-}
-
-/// An absolute path, which names one directory on the server: the server
-/// would resolve a relative one against its own working directory, not this
-/// shell's. The server may run another OS, so this accepts either syntax
-/// (`/srv/app`, `C:\Work\app`, `\\host\share`) rather than this machine's.
-fn server_path(value: &str) -> Result<String, String> {
-    let value = non_blank(value)?;
-    let drive = value.as_bytes();
-    let absolute = value.starts_with('/')
-        || value.starts_with(r"\\")
-        || (drive.len() > 2
-            && drive[0].is_ascii_alphabetic()
-            && drive[1] == b':'
-            && matches!(drive[2], b'/' | b'\\'));
-    if !absolute {
-        return Err(
-            "must be an absolute path; the server cannot resolve a path relative to this shell"
-                .to_string(),
-        );
-    }
-    Ok(value)
 }
 
 fn seconds(value: &str) -> Result<Duration, String> {
