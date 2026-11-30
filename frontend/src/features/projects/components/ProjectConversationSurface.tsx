@@ -190,6 +190,7 @@ export function ProjectConversationSurface({
     return (
         <div
             data-testid="project-ai-conversation-surface"
+            data-escape-pane
             onKeyDown={(event) => {
                 if (
                     !event.defaultPrevented
@@ -283,6 +284,7 @@ export function ProjectConversationSurface({
                         showThinking={showThinking}
                         formatTimestamp={formatConversationTimestamp}
                         testIdPrefix="project"
+                        scope={activeConversationId}
                         toolOutput={activeConversationId ? conversationToolOutput(activeConversationId, activeProjectPath) : undefined}
                         className="min-h-0 flex-1"
                         insetClassName="px-6"

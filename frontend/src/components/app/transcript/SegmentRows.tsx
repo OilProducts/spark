@@ -3,7 +3,7 @@ import { ClaudeCodeReconnect } from '@/features/settings/ClaudeCodeConnectionSet
 import { CodexReconnect } from '@/features/settings/CodexConnectionSettings'
 import { isClaudeCodeAuthError } from '@/features/settings/services/claudeCodeConnection'
 import { isCodexAuthError } from '@/features/settings/services/codexConnection'
-import { ChevronRight, FileText, Play, Terminal } from 'lucide-react'
+import { ChevronRight, Columns2, FileText, Play, Terminal } from 'lucide-react'
 import { ProjectConversationMarkdown } from '@/features/projects/components/ProjectConversationMarkdown'
 import { formatAttachmentSize } from '@/features/projects/hooks/useComposerAttachments'
 import { Button } from '@/components/ui/button'
@@ -419,7 +419,23 @@ export function SubagentStatusDot({ status }: { status: TranscriptToolCall['stat
 }
 
 /**
- * A finished subagent's reply as Markdown with a copy button. A preview of a longer output
+ * Text that is a JSON object or array, as written (trimmed); null for anything else. Parsing only
+ * checks the shape, so numbers and line breaks stay the reply's own. No line of valid JSON starts
+ * with a backtick (a string cannot hold a raw line break), so it fences safely.
+ */
+const jsonText = (text: string): string | null => {
+    const trimmed = text.trim()
+    if (!/^[[{]/.test(trimmed)) return null
+    try {
+        JSON.parse(trimmed)
+        return trimmed
+    } catch {
+        return null
+    }
+}
+
+/**
+ * A finished subagent's reply as Markdown, or JSON as a code block so its lines survive, with a copy button. A preview of a longer output
  * offers the rest; a reply that repeats its last message shows once, though a preview keeps
  * its control until the full reply can be compared.
  */
@@ -442,6 +458,7 @@ export function SubagentReply({
 }) {
     const reply = fullOutput ?? subagentReply(toolCall)
     if (!reply) return null
+    const json = jsonText(reply)
     const isPreview = toolCall.outputTruncated === true && fullOutput === null && reply === toolCall.output
     const repeats = reply.trim() === lastMessage?.trim()
     if (repeats && !isPreview) return null
@@ -452,7 +469,7 @@ export function SubagentReply({
                     <div className="absolute -top-1 right-0 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                         <TranscriptCopyButton label="Copy subagent reply" text={reply} />
                     </div>
-                    <ProjectConversationMarkdown content={reply} enableCodeCopy />
+                    <ProjectConversationMarkdown content={json === null ? reply : `\`\`\`json\n${json}\n\`\`\``} enableCodeCopy />
                 </>
             )}
             {isPreview ? (
@@ -473,103 +490,74 @@ export function SubagentReply({
 }
 
 /**
- * A subagent as an open conversation inline in the transcript: no card, a hairline spine on
- * the left, a compact header, its delegated prompt as a quiet brief, its own entries
- * (`children`, rendered by the transcript) and its final reply as Markdown. Open by default;
- * the chevron folds it. `onOpen`/`onSplit` show it as a full conversation beside or instead of the main one.
+ * A subagent where its parent delegated to it: a compact anchor, not its conversation, which
+ * reads in full in its own thread. A hairline spine (pulsing while it runs), its status, type,
+ * task and stats, and one line: its latest step while it runs, else its own summary, if any. A click opens
+ * its thread (`onOpen`); `onSplit` opens it beside this one on a wide enough surface.
  */
 export function SubagentRow({
     entry,
     toolCount,
-    isOpen,
-    onToggle,
-    lastMessage = null,
-    fullOutput = null,
-    isLoadingFullOutput = false,
-    loadFullOutputError = null,
-    onLoadFullOutput,
     onOpen,
     onSplit,
     testIdPrefix = 'project',
-    children,
 }: {
     entry: TranscriptToolCallEntry
     /** Its tool calls: the reported count or the calls received, whichever is more. */
     toolCount: number
-    isOpen: boolean
-    onToggle: () => void
-    /** Its last message; a reply that only repeats it is not shown twice. */
-    lastMessage?: string | null
-    fullOutput?: string | null
-    isLoadingFullOutput?: boolean
-    loadFullOutputError?: string | null
-    onLoadFullOutput?: () => void
     onOpen?: () => void
     onSplit?: () => void
     testIdPrefix?: string
-    children?: ReactNode
 }) {
     const { toolCall } = entry
     const running = toolCall.status === 'running'
     const status = getToolCallStatusPresentation(toolCall.status)
     const stats = subagentStats(toolCall, toolCount)
-    const hasChildren = Array.isArray(children) ? children.length > 0 : Boolean(children)
+    // Done, only its own summary: a reply (raw JSON, Markdown) reads in its thread, not here.
+    const note = running ? subagentLiveStatus(toolCall) : toolCall.summary?.replace(/\s+/g, ' ').trim()
+    const body = (
+        <>
+            <span className="flex min-w-0 items-center gap-2">
+                <SubagentStatusDot status={toolCall.status} />
+                {toolCall.subagentType ? <span className="shrink-0 font-medium text-foreground">{toolCall.subagentType}</span> : null}
+                <span className="min-w-0 truncate text-foreground/80">{toolCall.title}</span>
+                {stats.length > 0 ? <span className="min-w-0 shrink truncate text-muted-foreground">{stats.join(' · ')}</span> : null}
+                {toolCall.status === 'completed' || running ? null : (
+                    <span className={cn('shrink-0', statusTextClassName(status.tone))}>{status.label}</span>
+                )}
+            </span>
+            {note ? (
+                <span data-testid={`${testIdPrefix}-subagent-note-${toolCall.id}`} className={cn('block truncate pl-[15px] text-muted-foreground', running && 'italic')}>{note}</span>
+            ) : null}
+        </>
+    )
     return (
         <li
             data-testid={`${testIdPrefix}-subagent-${toolCall.id}`}
             data-status={toolCall.status}
-            className={cn('min-w-0 border-l-2 pl-3', running ? 'border-info/50' : 'border-border')}
+            className={cn(
+                'relative flex min-w-0 items-center gap-1 border-l-2 pl-1.5 text-xs',
+                running ? 'border-info/30 before:absolute before:inset-y-0 before:-left-0.5 before:w-0.5 before:animate-pulse before:bg-info' : 'border-border',
+            )}
         >
-            <div className="flex min-w-0 items-center gap-2 text-xs">
+            {onOpen ? (
                 <button
                     type="button"
-                    data-testid={`${testIdPrefix}-subagent-toggle-${toolCall.id}`}
-                    aria-expanded={isOpen}
-                    aria-label={`${isOpen ? 'Fold' : 'Unfold'} subagent ${toolCall.title}`}
-                    onClick={onToggle}
-                    className="flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    data-testid={`${testIdPrefix}-subagent-open-${toolCall.id}`}
+                    title={`Open ${toolCall.title}`}
+                    onClick={onOpen}
+                    className="flex min-w-0 flex-1 flex-col gap-0.5 rounded-md px-1.5 py-1 text-left outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                    <SubagentStatusDot status={toolCall.status} />
-                    {toolCall.subagentType ? <span className="shrink-0 font-medium text-foreground">{toolCall.subagentType}</span> : null}
-                    <span className="min-w-0 truncate text-foreground/80" title={toolCall.title}>{toolCall.title}</span>
-                    {stats.length > 0 ? <span className="min-w-0 shrink truncate text-muted-foreground">{stats.join(' · ')}</span> : null}
-                    {toolCall.status === 'completed' || running ? null : (
-                        <span className={cn('shrink-0', statusTextClassName(status.tone))}>{status.label}</span>
-                    )}
-                    <ChevronRight aria-hidden="true" className={cn('size-3 shrink-0 text-muted-foreground/60 transition-transform', isOpen && 'rotate-90')} />
+                    {body}
                 </button>
-                {onOpen ? (
-                    <Button type="button" variant="ghost" size="xs" data-testid={`${testIdPrefix}-subagent-open-${toolCall.id}`} onClick={onOpen} className="shrink-0 text-muted-foreground">
-                        Open
-                    </Button>
-                ) : null}
-                {onSplit ? (
-                    <Button type="button" variant="ghost" size="xs" data-testid={`${testIdPrefix}-subagent-split-${toolCall.id}`} onClick={onSplit} className="hidden shrink-0 text-muted-foreground @3xl/threads:inline-flex">
-                        Split
-                    </Button>
-                ) : null}
-            </div>
-            {isOpen ? (
-                <div className="mt-2 flex min-w-0 flex-col gap-3">
-                    {toolCall.prompt ? (
-                        <div data-testid={`${testIdPrefix}-subagent-prompt-${toolCall.id}`} className="max-w-[72ch] text-sm text-muted-foreground">
-                            <ProjectConversationMarkdown content={toolCall.prompt} />
-                        </div>
-                    ) : null}
-                    {hasChildren ? <ol className="flex min-w-0 flex-col gap-3">{children}</ol> : null}
-                    {running ? (
-                        <p data-testid={`${testIdPrefix}-subagent-live-${toolCall.id}`} className="text-xs italic text-muted-foreground">{subagentLiveStatus(toolCall)}</p>
-                    ) : null}
-                    <SubagentReply
-                        toolCall={toolCall}
-                        lastMessage={lastMessage}
-                        fullOutput={fullOutput}
-                        isLoadingFullOutput={isLoadingFullOutput}
-                        loadFullOutputError={loadFullOutputError}
-                        onLoadFullOutput={onLoadFullOutput}
-                        testId={`${testIdPrefix}-subagent-reply-${toolCall.id}`}
-                    />
-                </div>
+            ) : (
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5 px-1.5 py-1">{body}</div>
+            )}
+            {onSplit ? (
+                <Button type="button" variant="ghost" size="xs" data-testid={`${testIdPrefix}-subagent-split-${toolCall.id}`} onClick={onSplit} className="hidden shrink-0 text-muted-foreground @3xl/threads:inline-flex">
+                    <Columns2 aria-hidden="true" />
+                    Split
+                </Button>
             ) : null}
         </li>
     )
