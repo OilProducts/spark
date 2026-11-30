@@ -27,6 +27,9 @@ struct Projection {
     /// Each projected segment's order, by segment ID, so a segment updated
     /// in place keeps the place it was first shown.
     orders: BTreeMap<String, i64>,
+    /// The subagent call each recorded segment runs under, open or closed,
+    /// so a late update to a closed segment stays nested.
+    parents: BTreeMap<String, String>,
     /// Each still-open segment's latest record, which streamed deltas grow.
     open: BTreeMap<String, TranscriptSegment>,
     /// The segment streamed deltas grew since its last record, with the
@@ -42,6 +45,10 @@ impl Projection {
         self.orders
             .entry(segment.id.clone())
             .or_insert(segment.order);
+        if let Some(parent_call_id) = &segment.parent_call_id {
+            self.parents
+                .insert(segment.id.clone(), parent_call_id.clone());
+        }
         if spark_common::segments::is_open_segment_status(&segment.status) {
             self.open.insert(segment.id.clone(), segment.clone());
         } else {
@@ -336,13 +343,18 @@ fn project_execution_event(
             ("tool_call_started" | "tool_call_updated", _) => "running",
             _ => "complete",
         };
+        // A completion's text, as its message or, failing that, its delta.
+        let content = ["message", "content", "content_delta"]
+            .iter()
+            .find_map(|key| unit[*key].as_str().filter(|text| !text.is_empty()))
+            .unwrap_or_default();
         let mut segment = json!({
             "id": id, "turn_id": "response",
             "kind": segment_kind,
             "role": if segment_kind == "user_message" { "user" } else { "assistant" },
             "status": status,
             "timestamp": stored.committed_at, "updated_at": stored.committed_at,
-            "content": unit.get("message").or_else(|| unit.get("content")).and_then(Value::as_str).unwrap_or_default(),
+            "content": content,
             "tool_call": unit.get("tool_call").map(normalize_tool_call_payload),
             "request_user_input": unit.get("request_user_input"),
             "source": unit.get("source"),
@@ -378,12 +390,11 @@ fn project_execution_event(
         }
         // A subagent's text and calls nest under the call that spawned it,
         // as known from this event or the segment's earlier record.
-        if let Some(parent_call_id) = event.as_ref().and_then(event_parent_call_id).or_else(|| {
-            projection
-                .open
-                .get(&id)
-                .and_then(|open| open.parent_call_id.clone())
-        }) {
+        if let Some(parent_call_id) = event
+            .as_ref()
+            .and_then(event_parent_call_id)
+            .or_else(|| projection.parents.get(&id).cloned())
+        {
             if segment["tool_call"].is_object() {
                 segment["tool_call"]["parent_call_id"] = json!(parent_call_id);
             }
@@ -888,10 +899,19 @@ impl RuntimeHandlerRunner {
                     if failed(&sink_error) {
                         continue;
                     }
-                    let flushed = projection
+                    let mut held = projection
                         .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
-                        .flush(&activity, &crate::events::utc_timestamp());
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    let flushed = held.flush(&activity, &crate::events::utc_timestamp());
+                    // Failed before the projection is released, so no later
+                    // record moves the recovery point past the lost growth.
+                    if let Err(error) = &flushed {
+                        sink_error
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .get_or_insert(error.to_string());
+                    }
+                    drop(held);
                     match flushed {
                         Ok(true) => {
                             if let Some(sink) = &external_event_sink {
@@ -912,13 +932,7 @@ impl RuntimeHandlerRunner {
                                 observer(&run_id);
                             }
                         }
-                        Ok(false) => {}
-                        Err(error) => {
-                            sink_error
-                                .lock()
-                                .unwrap_or_else(|poison| poison.into_inner())
-                                .get_or_insert(error.to_string());
-                        }
+                        Ok(false) | Err(_) => {}
                     }
                 }
             });

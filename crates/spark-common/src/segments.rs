@@ -508,7 +508,9 @@ pub fn materialize_segment_for_event<S: SegmentStore + ?Sized>(
             // After the payload replaces the segment's call, so the call
             // keeps the subagent it runs under.
             stamp_parent_call_id(&mut segment, event);
-            if status != "running" {
+            if status == "running" {
+                remove_key(&mut segment, "completed_at");
+            } else {
                 set_string_value(&mut segment, "completed_at", now);
             }
             snapshot.put_segment(segment.clone());
@@ -621,7 +623,8 @@ pub fn materialize_segment_for_event<S: SegmentStore + ?Sized>(
                 .or_else(|| event.message.clone())
                 .unwrap_or_else(|| "Conversation turn failed.".to_string());
             stamp_parent_call_id(&mut segment, event);
-            if let Some(text) = event_text(event) {
+            // The error goes in `error`; text streamed before it stays.
+            if let Some(text) = event.content_delta.as_deref().and_then(non_empty_string) {
                 set_string_value(&mut segment, "content", &text);
             }
             set_string_value(&mut segment, "status", "failed");

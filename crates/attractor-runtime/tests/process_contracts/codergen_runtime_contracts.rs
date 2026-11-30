@@ -1335,6 +1335,15 @@ fn node_transcripts_normalize_acp_statuses_and_keep_subagent_parents_and_text() 
                 "completed",
                 json!({"item_id": "read-1"}),
             ),
+            // A late update to the closed call stays under its subagent.
+            read(
+                "tool_call_updated",
+                "completed",
+                json!({"item_id": "read-1"}),
+            ),
+            // A completion carrying its text only as its delta keeps it.
+            json!({"kind": "content_completed", "channel": "assistant", "content_delta": "Found it.",
+                "source": {"item_id": "block-2", "parent_call_id": "toolu_agent"}}),
         ],
     );
 
@@ -1362,11 +1371,15 @@ fn node_transcripts_normalize_acp_statuses_and_keep_subagent_parents_and_text() 
             ("running".into(), json!("running"), json!("toolu_agent")),
             ("running".into(), json!("running"), json!("toolu_agent")),
             ("complete".into(), json!("completed"), json!("toolu_agent")),
+            ("complete".into(), json!("completed"), json!("toolu_agent")),
         ]
     );
     assert_eq!(
         subagent_texts(&activity),
-        [pair("assistant_message", "Checking the config.")]
+        [
+            pair("assistant_message", "Checking the config."),
+            pair("assistant_message", "Found it.")
+        ]
     );
 }
 

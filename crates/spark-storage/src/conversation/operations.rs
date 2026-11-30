@@ -1521,8 +1521,10 @@ impl Op<'_> {
         for mut segment in self.turn_segments(turn_id, None)? {
             // A message that finished before the failure was delivered as it shows; the turn
             // carries the error, which the transcript shows in a row of its own.
+            // A subagent that failed keeps its own error.
             if !matches!(segment["kind"].as_str(), Some("assistant_message" | "plan"))
                 || segment["status"] == "complete"
+                || (segment["status"] == "failed" && is_subagent_segment(&segment))
             {
                 continue;
             }
