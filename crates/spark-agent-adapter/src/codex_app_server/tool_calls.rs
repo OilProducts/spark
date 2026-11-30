@@ -110,8 +110,9 @@ fn subagent_tool_call_payload(item: &Map<String, Value>, default_status: &str) -
         ),
         ("title".to_string(), json!(title)),
     ]);
+    // Text fields as sent: a null is absent, and a reply keeps its Markdown.
     for key in ["prompt", "model"] {
-        if let Some(value) = object_text(item, &[key]) {
+        if let Some(value) = item.get(key).and_then(sent_text) {
             tool_call.insert(key.to_string(), json!(value));
         }
     }
@@ -122,7 +123,7 @@ fn subagent_tool_call_payload(item: &Map<String, Value>, default_status: &str) -
         .flatten()
         .map(|(thread_id, state)| {
             let status = state["status"].as_str().unwrap_or("unknown");
-            let message = state["message"].as_str().and_then(non_empty);
+            let message = sent_text(&state["message"]);
             (thread_id, status, message)
         })
         .collect::<Vec<_>>();
@@ -155,6 +156,11 @@ fn subagent_tool_call_payload(item: &Map<String, Value>, default_status: &str) -
         }
     }
     Value::Object(tool_call)
+}
+
+/// A string field as sent, when it has any text.
+fn sent_text(value: &Value) -> Option<&str> {
+    value.as_str().filter(|text| !text.trim().is_empty())
 }
 
 pub(super) fn file_change_tool_call_payload(
