@@ -155,48 +155,75 @@ export function SubagentThreads({
     const selectedIndex = selected ? subagents.indexOf(selected) : -1
     const openId = selected?.toolCall.id ?? null
 
+    const threadsRef = useRef<HTMLDivElement>(null)
     const barRef = useRef<HTMLElement>(null)
     const mainRef = useRef<HTMLDivElement>(null)
     const viewRef = useRef<HTMLElement>(null)
     const viewScroll = useRef<Record<string, number>>({})
-    /** Each of Main's scrollers, and how to put it back where its reader left it. */
+    /** Whether Main is in view; scrolls seen while it is not (a hidden scroller reset to 0, the page clamped or moved to a subagent) are not Main's. */
+    const mainShown = useRef(true)
+    /** Each scroller holding Main's place, inside it or around it (the page, on a phone), and how to put it back. */
     const mainScroll = useRef(new Map<HTMLElement, () => void>())
+    const wasOpen = useRef(false)
 
-    // Main's scrollers as last seen in view. Hidden, a scroller reads 0, which is not where its reader left it.
     useEffect(() => {
-        const main = mainRef.current
-        if (!main) return
         const record = (event: Event) => {
-            const scroller = event.target
-            if (!(scroller instanceof HTMLElement) || (scroller.clientHeight === 0 && scroller.scrollTop === 0)) return
+            const main = mainRef.current
+            const scroller = event.target === document ? document.scrollingElement : event.target
+            if (!mainShown.current || !main || !(scroller instanceof HTMLElement) || !(main.contains(scroller) || scroller.contains(main))) return
             const top = scroller.scrollTop
             // One at its end follows what arrived while it was away.
             const atBottom = Math.abs(scroller.scrollHeight - scroller.clientHeight - top) <= 4
             mainScroll.current.set(scroller, () => { scroller.scrollTop = atBottom ? scroller.scrollHeight : top })
         }
-        main.addEventListener('scroll', record, { capture: true, passive: true })
-        return () => main.removeEventListener('scroll', record, { capture: true })
+        document.addEventListener('scroll', record, { capture: true, passive: true })
+        return () => document.removeEventListener('scroll', record, { capture: true })
     }, [])
 
     // Only when the open subagent changes, so streaming and timers never move a reader mid-scroll.
     useLayoutEffect(() => {
+        mainShown.current = !openId || split
         // Main back in view picks up where it was left.
-        for (const [scroller, restore] of mainScroll.current) {
-            if (scroller.isConnected) restore()
-            else mainScroll.current.delete(scroller)
+        if (mainShown.current) {
+            for (const [scroller, restore] of mainScroll.current) {
+                if (scroller.isConnected) restore()
+                else mainScroll.current.delete(scroller)
+            }
         }
+        const closed = wasOpen.current && !openId
+        wasOpen.current = openId !== null
+        const active = document.activeElement
+        const focusLost = !active || active === document.body
+        // Closing took the focused control with it; Main's tab keeps focus in the pane so a second Escape reaches it.
+        if (closed && focusLost) barRef.current?.querySelector<HTMLElement>('[aria-current="true"]')?.focus({ preventScroll: true })
         const view = viewRef.current
         if (!openId || !view) return
         view.scrollTop = viewScroll.current[openId] ?? 0
         // Where the page scrolls rather than the view (a phone), the bar is pinned past the top of
         // the threads; the subagent opens at its own top instead of wherever the last one was read.
+        const threads = threadsRef.current
         const bar = barRef.current
-        const threadsTop = bar?.parentElement
-        if (bar && threadsTop && threadsTop.getBoundingClientRect().top < bar.getBoundingClientRect().top) threadsTop.scrollIntoView({ block: 'start' })
+        if (threads && bar && threads.getBoundingClientRect().top < bar.getBoundingClientRect().top) threads.scrollIntoView({ block: 'start' })
         // Focus left with the row or view that opened it; keep it here so Escape reaches this view.
-        const active = document.activeElement
-        if (!active || active === document.body || mainRef.current?.contains(active)) view.focus({ preventScroll: true })
+        if (focusLost || mainRef.current?.contains(active)) view.focus({ preventScroll: true })
     }, [openId, split])
+
+    // Escape anywhere in the pane holding the threads (a mission's header, a run's step rail) closes
+    // the subagent first. Captured ahead of the pane's own handlers, which see it handled (defaultPrevented);
+    // overlays portaled outside the pane (menus, dialogs) keep their Escape.
+    useEffect(() => {
+        if (!openId) return
+        const onKeyDown = (event: KeyboardEvent) => {
+            const pane = threadsRef.current?.parentElement
+            const target = event.target instanceof Node ? event.target : null
+            const fromPane = target === document.body ? Boolean(pane?.getClientRects().length) : Boolean(target && pane?.contains(target))
+            if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !fromPane) return
+            event.preventDefault()
+            select(null)
+        }
+        window.addEventListener('keydown', onKeyDown, true)
+        return () => window.removeEventListener('keydown', onKeyDown, true)
+    }, [openId, select])
 
     // The bar leads with the selected one, then running ones, then the latest turn's newest, then
     // the newest of all, in transcript order; the rest wait under "All".
@@ -227,15 +254,9 @@ export function SubagentThreads({
         <SubagentThreadsContext.Provider value={threads}>
             {/* `data-split` lets the surface's own side content step aside while a subagent shares its width. */}
             <div
+                ref={threadsRef}
                 data-split={selected && split ? 'true' : undefined}
                 className={cn('group/threads @container/threads flex min-w-0 flex-col', className)}
-                onKeyDown={(event) => {
-                    // Escape closes the subagent before it reaches the surface (closing a mission, leaving a step).
-                    if (!selected || event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
-                    event.preventDefault()
-                    event.stopPropagation()
-                    select(null)
-                }}
             >
                 {subagents.length > 0 ? (
                     <nav

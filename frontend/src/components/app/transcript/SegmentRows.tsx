@@ -418,13 +418,17 @@ export function SubagentStatusDot({ status }: { status: TranscriptToolCall['stat
     return <StatusDot tone={getToolCallStatusPresentation(status).tone} className={status === 'running' ? 'animate-pulse' : undefined} />
 }
 
-/** Text that is a JSON object or array, pretty-printed; null for anything else. */
+/**
+ * Text that is a JSON object or array, as written (trimmed); null for anything else. Parsing only
+ * checks the shape, so numbers and line breaks stay the reply's own. No line of valid JSON starts
+ * with a backtick (a string cannot hold a raw line break), so it fences safely.
+ */
 const jsonText = (text: string): string | null => {
     const trimmed = text.trim()
     if (!/^[[{]/.test(trimmed)) return null
     try {
-        const value: unknown = JSON.parse(trimmed)
-        return typeof value === 'object' && value !== null ? JSON.stringify(value, null, 2) : null
+        JSON.parse(trimmed)
+        return trimmed
     } catch {
         return null
     }
