@@ -3836,8 +3836,9 @@ struct Translate {
     /// The call that spawned each subagent conversation an agent such as
     /// Antigravity reports; that subagent's calls are `<conversation>:<call>`.
     subagent_conversations: BTreeMap<String, String>,
-    /// Calls once recognized as subagents, whatever a later title says.
-    subagent_calls: HashSet<String>,
+    /// The tool each call recognized as a subagent invoked, such as
+    /// `invoke_subagent`, whatever a later title says.
+    subagent_calls: HashMap<String, String>,
     items: u64,
     logs: Vec<AgentRawLogLine>,
 }
@@ -3858,7 +3859,7 @@ impl Translate {
             last_assistant: None,
             tool_calls: BTreeMap::new(),
             subagent_conversations: BTreeMap::new(),
-            subagent_calls: HashSet::new(),
+            subagent_calls: HashMap::new(),
             items: 0,
             logs: Vec::new(),
         }
@@ -3887,7 +3888,15 @@ impl Translate {
             .as_ref()
             .is_some_and(|call| call["kind"] == "subagent");
         if is_subagent {
-            self.subagent_calls.insert(id.to_string());
+            if let Some(name) = event
+                .tool_call
+                .as_ref()
+                .and_then(|call| call["name"].as_str())
+            {
+                self.subagent_calls
+                    .entry(id.to_string())
+                    .or_insert_with(|| name.to_string());
+            }
             if let Some(conversation) = reported_conversation_id(&self.tool_calls[id]) {
                 self.subagent_conversations
                     .insert(conversation, id.to_string());
@@ -3897,8 +3906,9 @@ impl Translate {
     }
 
     /// A `<uuid>:<call>` call whose conversation nothing names yet belongs
-    /// to the turn's one subagent call no conversation names, if there is
-    /// exactly one; with several it stays unparented rather than guessed.
+    /// to the turn's one `invoke_subagent` call outside it no conversation names,
+    /// if there is exactly one; with several it stays unparented rather than
+    /// guessed.
     fn bind_conversation(&mut self, id: &str) {
         let (Some((conversation, _)), Some(raw)) = (id.split_once(':'), self.tool_calls.get(id))
         else {
@@ -3907,12 +3917,16 @@ impl Translate {
         if uuid::Uuid::try_parse(conversation).is_err() || self.parent_call_id(id, raw).is_some() {
             return;
         }
-        let mut unmapped = self.subagent_calls.iter().filter(|call| {
-            self.tool_calls.contains_key(*call)
+        let mut unmapped = self.subagent_calls.iter().filter_map(|(call, name)| {
+            // A call in the conversation cannot be the call that runs it.
+            (name == "invoke_subagent"
+                && !call.starts_with(&format!("{conversation}:"))
+                && self.tool_calls.contains_key(call)
                 && !self
                     .subagent_conversations
                     .values()
-                    .any(|bound| bound == *call)
+                    .any(|bound| bound == call))
+            .then_some(call)
         });
         if let (Some(call), None) = (unmapped.next(), unmapped.next()) {
             self.subagent_conversations
@@ -3928,7 +3942,8 @@ impl Translate {
         self.logs.clear();
         self.tool_calls.retain(|_, raw| is_in_progress_tool(raw));
         let tool_calls = &self.tool_calls;
-        self.subagent_calls.retain(|id| tool_calls.contains_key(id));
+        self.subagent_calls
+            .retain(|id, _| tool_calls.contains_key(id));
     }
 
     /// Whether any non-daemon, non-denied tool call is still `in_progress`.
@@ -4207,17 +4222,19 @@ impl Translate {
         };
         let meta = &raw["_meta"];
         // A subagent call names its tool only in metadata for some agents.
-        let name = [
-            &raw["name"],
-            &meta["claudeCode"]["toolName"],
-            &meta["toolName"],
-        ]
-        .into_iter()
-        .find_map(Value::as_str)
-        .unwrap_or(&title)
-        .to_string();
-        let is_subagent = matches!(name.as_str(), "Agent" | "Task" | "invoke_subagent")
-            || self.subagent_calls.contains(id);
+        let name = match self.subagent_calls.get(id) {
+            Some(name) => name.clone(),
+            None => [
+                &raw["name"],
+                &meta["claudeCode"]["toolName"],
+                &meta["toolName"],
+            ]
+            .into_iter()
+            .find_map(Value::as_str)
+            .unwrap_or(&title)
+            .to_string(),
+        };
+        let is_subagent = matches!(name.as_str(), "Agent" | "Task" | "invoke_subagent");
         let input_text = |key: &str| {
             raw["rawInput"][key]
                 .as_str()
