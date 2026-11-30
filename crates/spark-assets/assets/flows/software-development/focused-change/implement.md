@@ -5,7 +5,7 @@ role: author
 runtime:
   session: implementer
   workdir_from: context.workspace.path
-  max_visits: 3
+  max_visits: 5
 contracts:
   reads_context:
   - context.request.objective
