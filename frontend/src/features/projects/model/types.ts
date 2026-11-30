@@ -69,6 +69,8 @@ export type ConversationTimelineEntry =
         error?: string | null
         presentation?: 'default' | 'thinking'
         attachments?: ConversationAttachmentResponse[]
+        /** The subagent call this thought or message is from; absent for the turn's own. */
+        parentCallId?: string | null
     }
     | {
         id: string
@@ -78,6 +80,7 @@ export type ConversationTimelineEntry =
         timestamp: string
         status: ConversationTurnStatus
         error?: string | null
+        parentCallId?: string | null
     }
     | {
         id: string

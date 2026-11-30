@@ -156,6 +156,73 @@ describe('conversation timeline normalization', () => {
       .toBeLessThan(timeline.map((entry) => entry.id).indexOf('assistant-segment'))
   })
 
+  it('keeps a subagent\'s thinking, messages and calls its own, never the turn\'s answer', () => {
+    const subagent = {
+      ...baseSnapshot.segments[0],
+      id: 'agent-segment',
+      tool_call: {
+        id: 'agent', kind: 'subagent', status: 'completed', title: 'Find the loader', file_paths: [],
+        subagent_type: 'Explore', prompt: 'Find it.', output: 'Found it.', model: 'haiku', duration_ms: 1500,
+        total_tokens: 1200, last_tool_name: 'Grep', run_in_background: true,
+      },
+    } as unknown as Snapshot['segments'][number]
+    const child = (id: string, order: number, kind: 'reasoning' | 'assistant_message', content: string) => ({
+      ...baseSnapshot.segments[1], id, order, kind, content, parent_call_id: 'agent',
+    })
+    const childTool = {
+      ...baseSnapshot.segments[0], id: 'child-tool-segment', order: 1.3, parent_call_id: 'agent',
+      tool_call: { ...baseSnapshot.segments[0].tool_call!, id: 'grep' },
+    }
+    const segments = [
+      { ...subagent, order: 1 }, child('child-thought', 1.1, 'reasoning', '**Looking**'), child('child-note', 1.2, 'assistant_message', 'Checking src.'),
+      childTool, { ...baseSnapshot.segments[1], order: 2, content: 'Done.' },
+    ]
+
+    const timeline = buildTimeline({ ...baseSnapshot, segments })
+    expect(timeline.map((entry) => entry.id)).toEqual([
+      'turn-user', 'agent-segment', 'child-thought', 'child-note', 'child-tool-segment', expect.stringContaining('final-separator'), 'assistant-segment',
+    ])
+    expect(timeline[2]).toMatchObject({ presentation: 'thinking', parentCallId: 'agent' })
+    expect(timeline[3]).toMatchObject({ content: 'Checking src.', parentCallId: 'agent', turnId: undefined })
+    expect(timeline[4]).toMatchObject({ toolCall: { id: 'grep', parentCallId: 'agent' } })
+    expect(timeline[1]).toMatchObject({ toolCall: {
+      kind: 'subagent', model: 'haiku', durationMs: 1500, totalTokens: 1200, lastToolName: 'Grep', runInBackground: true, parentCallId: null,
+    } })
+    expect(timeline[6]).toMatchObject({ content: 'Done.', turnId: 'turn-assistant' })
+    expect(timeline[6]).not.toHaveProperty('parentCallId')
+
+    // A subagent still talking after the turn's last own row is not the turn's answer.
+    const running = buildTimeline({ ...baseSnapshot, segments: segments.slice(0, 3) })
+    expect(running.some((entry) => entry.kind === 'final_separator')).toBe(false)
+  })
+
+  it('counts only the turn\'s own work toward its Worked separator and timing', () => {
+    const childNote = { ...baseSnapshot.segments[1], id: 'child-note', order: 1, content: 'Looking.', parent_call_id: 'agent' }
+    const childTool = {
+      ...baseSnapshot.segments[0], id: 'child-tool', order: 1.5, timestamp: '2026-03-10T10:00:01Z',
+      tool_call: { ...baseSnapshot.segments[0].tool_call!, id: 'grep', parent_call_id: 'agent' },
+    }
+    const answer = baseSnapshot.segments[1]
+    // A subagent's narration and call, its call not yet loaded, then the turn's own reply: no work of the turn's own.
+    const childOnly = buildTimeline({ ...baseSnapshot, segments: [childNote, childTool, answer] })
+    expect(childOnly.some((entry) => entry.kind === 'final_separator')).toBe(false)
+    expect(childOnly.find((entry) => entry.id === 'assistant-segment')).toMatchObject({ turnId: 'turn-assistant' })
+    // With its own call too, the timing still runs from the turn, not from the subagent's earlier row.
+    const both = buildTimeline({ ...baseSnapshot, segments: [childTool, { ...baseSnapshot.segments[0], order: 1.7 }, answer] })
+    expect(both.find((entry) => entry.kind === 'final_separator')).toMatchObject({ label: 'Worked for 10s' })
+  })
+
+  it('still finds the turn\'s answer past a subagent call named its own only on the tool call', () => {
+    const trailing = {
+      ...baseSnapshot.segments[0], id: 'trailing-child', order: 3,
+      tool_call: { ...baseSnapshot.segments[0].tool_call!, id: 'late-grep', parent_call_id: 'agent' },
+    }
+    const timeline = buildTimeline({ ...baseSnapshot, segments: [baseSnapshot.segments[0], { ...baseSnapshot.segments[1], order: 2, content: 'Done.' }, trailing] })
+    expect(timeline.map((entry) => entry.id))
+      .toEqual(['turn-user', 'tool-segment', expect.stringContaining('final-separator'), 'assistant-segment', 'trailing-child'])
+    expect(timeline[4]).toMatchObject({ toolCall: { parentCallId: 'agent' } })
+  })
+
   it('places the worked separator immediately before the last assistant segment', () => {
     const narration = {
       ...baseSnapshot.segments[1],

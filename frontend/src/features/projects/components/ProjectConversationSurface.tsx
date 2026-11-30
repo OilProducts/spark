@@ -14,6 +14,8 @@ import {
 } from '@/components/ui/empty'
 import { ModelChooser } from '@/components/model-chooser/ModelChooser'
 import { ShowThinkingToggle } from '@/components/app/transcript/SegmentRows'
+import { SubagentThreads } from '@/components/app/transcript/SubagentThreads'
+import { conversationToolOutput } from '../services/conversationArtifacts'
 import type { ModelSettings } from '@/lib/api/settingsApi'
 import type { ConversationChatMode } from '@/lib/api/workspaceApi'
 import { useStore } from '@/store'
@@ -22,7 +24,7 @@ import { cn } from '@/lib/utils'
 import { formatConversationAgeShort, formatConversationTimestamp } from '../model/projectsHomeState'
 import { isModelComposerCommand } from '../hooks/useConversationComposer'
 import type { useScrollFollow } from '../hooks/useScrollFollow'
-import type { ComposerAttachment } from '../model/types'
+import type { ComposerAttachment, ConversationTimelineEntry } from '../model/types'
 import { ChatPane } from './ChatPane'
 import { ProjectPicker } from './ProjectPicker'
 import { ContextMeter, type ContextUsage } from './ContextMeter'
@@ -34,6 +36,9 @@ interface ProjectConversationSurfaceProps {
     activeProjectPath: string | null
     /** A chat is open; otherwise the first message starts one in the project. */
     hasOpenChat?: boolean
+    activeConversationId?: string | null
+    /** The chat's transcript, for its subagent threads. */
+    transcriptEntries?: ConversationTimelineEntry[]
     activeConversationTitle?: string | null
     activeConversationHandle?: string | null
     activeConversationUpdatedAt?: string | null
@@ -130,6 +135,8 @@ export function ProjectConversationSurface({
     activeProjectLabel,
     activeProjectPath,
     hasOpenChat = true,
+    activeConversationId = null,
+    transcriptEntries = [],
     activeConversationTitle = null,
     activeConversationHandle = null,
     activeConversationUpdatedAt = null,
@@ -271,150 +278,160 @@ export function ProjectConversationSurface({
                         </Empty>
                     </div>
                 ) : (
-                    <ChatPane
-                        follow={follow}
-                        scrolls
-                        hasContent={hasRenderableConversationHistory}
-                        notice={chatModelAvailabilityMessage ? (
-                            <InlineError data-testid="project-chat-model-availability" dense>{chatModelAvailabilityMessage}</InlineError>
-                        ) : null}
-                        composer={{
-                            placeholder: hasOpenChat ? 'Reply, or describe a change to work on' : `Start a new chat in ${activeProjectLabel}`,
-                            draft: chatDraft,
-                            onDraftChange: onChatDraftChange,
-                            onSubmit: onChatComposerSubmit,
-                            inputDisabled: false,
-                            sendDisabled: isModelComposerCommand(chatDraft)
-                                ? (!activeProjectPath || isModelSettingsLocked)
-                                : isChatSendDisabled,
-                            allowSubmitWhileUploadBlocking: isModelComposerCommand(chatDraft),
-                            sendLabel: chatSendButtonLabel,
-                            attachments: onAddAttachments ? {
-                                items: attachments,
-                                onAdd: onAddAttachments,
-                                onRetry: onRetryAttachment,
-                                onRemove: onRemoveAttachment,
-                                isSending: isAttachmentSendPending,
-                                isUploadBlocking,
-                                disabled: controlsDisabled,
-                            } : undefined,
-                            tone: activeChatMode === 'plan' ? 'accent' : 'default',
-                            footer: <ContextMeter usage={contextUsage} />,
-                            action: onStopTurn ? (
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="icon-sm"
-                                    onClick={onStopTurn}
-                                    data-testid="project-chat-stop"
-                                    aria-label="Stop"
-                                    title="Stop"
-                                >
-                                    <Square aria-hidden="true" className="size-3.5 fill-current" />
-                                </Button>
-                            ) : undefined,
-                            controls: (
-                                <>
-                                    {(planModeSupported || activeChatMode === 'plan') ? (
-                                        <DropdownMenu.Root>
-                                            <DropdownMenu.Trigger asChild>
-                                                <Button
-                                                    type="button"
-                                                    variant="ghost"
-                                                    size="sm"
-                                                    data-testid="project-active-chat-mode-badge"
-                                                    data-mode={activeChatMode}
-                                                    aria-label={`Mode: ${activeChatMode === 'plan' ? 'Plan' : 'Chat'}`}
-                                                    // Same guard as the /plan command: no switching mid-turn or before the model list is ready.
-                                                    disabled={controlsDisabled || isChatSendDisabled || !onChatModeChange}
-                                                    className={cn(
-                                                        'h-7 px-2 text-xs font-medium has-[>svg]:px-2',
-                                                        activeChatMode === 'plan'
-                                                            ? 'bg-accent text-accent-foreground hover:bg-accent/80'
-                                                            : 'text-foreground hover:bg-muted',
-                                                    )}
-                                                >
-                                                    {activeChatMode === 'plan'
-                                                        ? <ListTodo aria-hidden="true" className="size-3.5" />
-                                                        : <MessageSquare aria-hidden="true" className="size-3.5" />}
-                                                    <span>{activeChatMode === 'plan' ? 'Plan' : 'Chat'}</span>
-                                                    <ChevronDown aria-hidden="true" className="size-3.5 text-muted-foreground opacity-60" />
-                                                </Button>
-                                            </DropdownMenu.Trigger>
-                                            <DropdownMenu.Portal>
-                                                <DropdownMenu.Content
-                                                    side="top"
-                                                    align="start"
-                                                    sideOffset={6}
-                                                    collisionPadding={8}
-                                                    aria-label="Mode"
-                                                    aria-labelledby={undefined}
-                                                    className="z-50 w-64 max-w-[calc(100vw-1rem)] rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
-                                                >
-                                                    <DropdownMenu.Label className="px-2 pb-1 pt-1.5 text-xs font-semibold text-muted-foreground">
-                                                        Mode
-                                                    </DropdownMenu.Label>
-                                                    <DropdownMenu.RadioGroup
-                                                        value={activeChatMode}
-                                                        onValueChange={(next) => {
-                                                            const nextMode: ConversationChatMode = next === 'plan' ? 'plan' : 'chat'
-                                                            if (nextMode !== activeChatMode) {
-                                                                onChatModeChange?.(nextMode)
-                                                            }
-                                                        }}
-                                                    >
-                                                        <DropdownMenu.RadioItem
-                                                            value="chat"
-                                                            aria-label="Chat"
-                                                            aria-description="Discuss and make changes directly"
-                                                            className={modeMenuItem}
-                                                        >
-                                                            <span className="flex min-w-0 flex-1 flex-col">
-                                                                <span className="font-medium text-foreground">Chat</span>
-                                                                <span className="text-xs text-muted-foreground">Discuss and make changes directly</span>
-                                                            </span>
-                                                            <DropdownMenu.ItemIndicator className="shrink-0 text-foreground">
-                                                                <Check aria-hidden="true" className="size-3.5" />
-                                                            </DropdownMenu.ItemIndicator>
-                                                        </DropdownMenu.RadioItem>
-                                                        <DropdownMenu.RadioItem
-                                                            value="plan"
-                                                            disabled={!planModeSupported}
-                                                            aria-label={planModeSupported ? 'Plan' : 'Plan (unsupported)'}
-                                                            aria-description={planModeSupported ? 'Read-only planning before editing' : 'Not supported by this harness'}
-                                                            className={modeMenuItem}
-                                                        >
-                                                            <span className="flex min-w-0 flex-1 flex-col">
-                                                                <span className="font-medium text-foreground">{planModeSupported ? 'Plan' : 'Plan (unsupported)'}</span>
-                                                                <span className="text-xs text-muted-foreground">
-                                                                    {planModeSupported ? 'Read-only planning before editing' : 'Not supported by this harness'}
-                                                                </span>
-                                                            </span>
-                                                            <DropdownMenu.ItemIndicator className="shrink-0 text-foreground">
-                                                                <Check aria-hidden="true" className="size-3.5" />
-                                                            </DropdownMenu.ItemIndicator>
-                                                        </DropdownMenu.RadioItem>
-                                                    </DropdownMenu.RadioGroup>
-                                                </DropdownMenu.Content>
-                                            </DropdownMenu.Portal>
-                                        </DropdownMenu.Root>
-                                    ) : null}
-                                    {/* Compact model + effort controls; tooltips and aria-labels name the inheritance source. */}
-                                    <ModelChooser inherited={inheritedModelSettings} value={modelSettings} onChange={onModelSettingsChange}
-                                        projectPath={activeProjectPath}
-                                        // A chosen harness without a model runs its own default; otherwise the choice is the inherited one.
-                                        inheritLabel={modelSettings.provider || modelSettings.llm_profile ? 'Provider default' : modelDefaultLabel}
-                                        defaultLabel={modelDefaultLabel}
-                                        defaultPrefix={modelSettingsSource ? MODEL_SOURCES[modelSettingsSource].prefix : undefined}
-                                        title={modelTriggerTitle}
-                                        open={isModelPickerOpen} onOpenChange={setModelPickerOpen}
-                                        layout="compact" disabled={!activeProjectPath || isModelSettingsLocked} />
-                                </>
-                            ),
-                        }}
+                    <SubagentThreads
+                        entries={transcriptEntries}
+                        showThinking={showThinking}
+                        formatTimestamp={formatConversationTimestamp}
+                        testIdPrefix="project"
+                        toolOutput={activeConversationId ? conversationToolOutput(activeConversationId, activeProjectPath) : undefined}
+                        className="min-h-0 flex-1"
+                        insetClassName="px-6"
                     >
-                        {historyContent}
-                    </ChatPane>
+                        <ChatPane
+                            follow={follow}
+                            scrolls
+                            hasContent={hasRenderableConversationHistory}
+                            notice={chatModelAvailabilityMessage ? (
+                                <InlineError data-testid="project-chat-model-availability" dense>{chatModelAvailabilityMessage}</InlineError>
+                            ) : null}
+                            composer={{
+                                placeholder: hasOpenChat ? 'Reply, or describe a change to work on' : `Start a new chat in ${activeProjectLabel}`,
+                                draft: chatDraft,
+                                onDraftChange: onChatDraftChange,
+                                onSubmit: onChatComposerSubmit,
+                                inputDisabled: false,
+                                sendDisabled: isModelComposerCommand(chatDraft)
+                                    ? (!activeProjectPath || isModelSettingsLocked)
+                                    : isChatSendDisabled,
+                                allowSubmitWhileUploadBlocking: isModelComposerCommand(chatDraft),
+                                sendLabel: chatSendButtonLabel,
+                                attachments: onAddAttachments ? {
+                                    items: attachments,
+                                    onAdd: onAddAttachments,
+                                    onRetry: onRetryAttachment,
+                                    onRemove: onRemoveAttachment,
+                                    isSending: isAttachmentSendPending,
+                                    isUploadBlocking,
+                                    disabled: controlsDisabled,
+                                } : undefined,
+                                tone: activeChatMode === 'plan' ? 'accent' : 'default',
+                                footer: <ContextMeter usage={contextUsage} />,
+                                action: onStopTurn ? (
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="icon-sm"
+                                        onClick={onStopTurn}
+                                        data-testid="project-chat-stop"
+                                        aria-label="Stop"
+                                        title="Stop"
+                                    >
+                                        <Square aria-hidden="true" className="size-3.5 fill-current" />
+                                    </Button>
+                                ) : undefined,
+                                controls: (
+                                    <>
+                                        {(planModeSupported || activeChatMode === 'plan') ? (
+                                            <DropdownMenu.Root>
+                                                <DropdownMenu.Trigger asChild>
+                                                    <Button
+                                                        type="button"
+                                                        variant="ghost"
+                                                        size="sm"
+                                                        data-testid="project-active-chat-mode-badge"
+                                                        data-mode={activeChatMode}
+                                                        aria-label={`Mode: ${activeChatMode === 'plan' ? 'Plan' : 'Chat'}`}
+                                                        // Same guard as the /plan command: no switching mid-turn or before the model list is ready.
+                                                        disabled={controlsDisabled || isChatSendDisabled || !onChatModeChange}
+                                                        className={cn(
+                                                            'h-7 px-2 text-xs font-medium has-[>svg]:px-2',
+                                                            activeChatMode === 'plan'
+                                                                ? 'bg-accent text-accent-foreground hover:bg-accent/80'
+                                                                : 'text-foreground hover:bg-muted',
+                                                        )}
+                                                    >
+                                                        {activeChatMode === 'plan'
+                                                            ? <ListTodo aria-hidden="true" className="size-3.5" />
+                                                            : <MessageSquare aria-hidden="true" className="size-3.5" />}
+                                                        <span>{activeChatMode === 'plan' ? 'Plan' : 'Chat'}</span>
+                                                        <ChevronDown aria-hidden="true" className="size-3.5 text-muted-foreground opacity-60" />
+                                                    </Button>
+                                                </DropdownMenu.Trigger>
+                                                <DropdownMenu.Portal>
+                                                    <DropdownMenu.Content
+                                                        side="top"
+                                                        align="start"
+                                                        sideOffset={6}
+                                                        collisionPadding={8}
+                                                        aria-label="Mode"
+                                                        aria-labelledby={undefined}
+                                                        className="z-50 w-64 max-w-[calc(100vw-1rem)] rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
+                                                    >
+                                                        <DropdownMenu.Label className="px-2 pb-1 pt-1.5 text-xs font-semibold text-muted-foreground">
+                                                            Mode
+                                                        </DropdownMenu.Label>
+                                                        <DropdownMenu.RadioGroup
+                                                            value={activeChatMode}
+                                                            onValueChange={(next) => {
+                                                                const nextMode: ConversationChatMode = next === 'plan' ? 'plan' : 'chat'
+                                                                if (nextMode !== activeChatMode) {
+                                                                    onChatModeChange?.(nextMode)
+                                                                }
+                                                            }}
+                                                        >
+                                                            <DropdownMenu.RadioItem
+                                                                value="chat"
+                                                                aria-label="Chat"
+                                                                aria-description="Discuss and make changes directly"
+                                                                className={modeMenuItem}
+                                                            >
+                                                                <span className="flex min-w-0 flex-1 flex-col">
+                                                                    <span className="font-medium text-foreground">Chat</span>
+                                                                    <span className="text-xs text-muted-foreground">Discuss and make changes directly</span>
+                                                                </span>
+                                                                <DropdownMenu.ItemIndicator className="shrink-0 text-foreground">
+                                                                    <Check aria-hidden="true" className="size-3.5" />
+                                                                </DropdownMenu.ItemIndicator>
+                                                            </DropdownMenu.RadioItem>
+                                                            <DropdownMenu.RadioItem
+                                                                value="plan"
+                                                                disabled={!planModeSupported}
+                                                                aria-label={planModeSupported ? 'Plan' : 'Plan (unsupported)'}
+                                                                aria-description={planModeSupported ? 'Read-only planning before editing' : 'Not supported by this harness'}
+                                                                className={modeMenuItem}
+                                                            >
+                                                                <span className="flex min-w-0 flex-1 flex-col">
+                                                                    <span className="font-medium text-foreground">{planModeSupported ? 'Plan' : 'Plan (unsupported)'}</span>
+                                                                    <span className="text-xs text-muted-foreground">
+                                                                        {planModeSupported ? 'Read-only planning before editing' : 'Not supported by this harness'}
+                                                                    </span>
+                                                                </span>
+                                                                <DropdownMenu.ItemIndicator className="shrink-0 text-foreground">
+                                                                    <Check aria-hidden="true" className="size-3.5" />
+                                                                </DropdownMenu.ItemIndicator>
+                                                            </DropdownMenu.RadioItem>
+                                                        </DropdownMenu.RadioGroup>
+                                                    </DropdownMenu.Content>
+                                                </DropdownMenu.Portal>
+                                            </DropdownMenu.Root>
+                                        ) : null}
+                                        {/* Compact model + effort controls; tooltips and aria-labels name the inheritance source. */}
+                                        <ModelChooser inherited={inheritedModelSettings} value={modelSettings} onChange={onModelSettingsChange}
+                                            projectPath={activeProjectPath}
+                                            // A chosen harness without a model runs its own default; otherwise the choice is the inherited one.
+                                            inheritLabel={modelSettings.provider || modelSettings.llm_profile ? 'Provider default' : modelDefaultLabel}
+                                            defaultLabel={modelDefaultLabel}
+                                            defaultPrefix={modelSettingsSource ? MODEL_SOURCES[modelSettingsSource].prefix : undefined}
+                                            title={modelTriggerTitle}
+                                            open={isModelPickerOpen} onOpenChange={setModelPickerOpen}
+                                            layout="compact" disabled={!activeProjectPath || isModelSettingsLocked} />
+                                    </>
+                                ),
+                            }}
+                        >
+                            {historyContent}
+                        </ChatPane>
+                    </SubagentThreads>
                 )}
             </div>
         </div>

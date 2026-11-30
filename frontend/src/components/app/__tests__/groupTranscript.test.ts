@@ -1,39 +1,55 @@
 import { describe, expect, it } from 'vitest'
 
-import { groupTranscript, summarizeToolGroup, type TranscriptItemClass } from '@/components/app/transcript/groupTranscript'
+import { groupTranscript, summarizeToolGroup, type TranscriptBlock, type TranscriptItemClass } from '@/components/app/transcript/groupTranscript'
 import type { TranscriptToolCall } from '@/components/app/transcript/SegmentRows'
 
 type Item =
     | { kind: 'tool'; toolCall: TranscriptToolCall }
-    | { kind: 'thinking'; id: string }
-    | { kind: 'message'; id: string }
+    | { kind: 'thinking'; id: string; parentCallId?: string }
+    | { kind: 'message'; id: string; parentCallId?: string }
 
 const call = (id: string, overrides: Partial<TranscriptToolCall> = {}): Item => ({
     kind: 'tool',
     toolCall: { id, kind: 'command_execution', status: 'completed', title: 'Ran command', command: `cmd ${id}`, filePaths: [], ...overrides },
 })
-const thinking = (id: string): Item => ({ kind: 'thinking', id })
-const message = (id: string): Item => ({ kind: 'message', id })
+const thinking = (id: string, parentCallId?: string): Item => ({ kind: 'thinking', id, parentCallId })
+const message = (id: string, parentCallId?: string): Item => ({ kind: 'message', id, parentCallId })
+const id = (item: Item) => item.kind === 'tool' ? item.toolCall.id : item.id
 
 const classify = (item: Item): TranscriptItemClass =>
-    item.kind === 'tool' ? { kind: 'tool_call', toolCall: item.toolCall } : { kind: 'other' }
+    item.kind === 'tool' ? { kind: 'tool_call', toolCall: item.toolCall } : { kind: 'other', parentCallId: item.parentCallId }
 
-const shape = (items: Item[]) => groupTranscript(items, classify).map((block) =>
-    block.kind === 'item'
-        ? (block.item.kind === 'tool' ? block.item.toolCall.id : block.item.id)
-        : `[${block.members.map((member) => member.toolCall.id).join(' ')}]`)
+const shapeBlocks = (blocks: TranscriptBlock<Item>[]): string[] => blocks.map((block) =>
+    block.kind === 'item' ? id(block.item)
+        : block.kind === 'subagent' ? `${block.id}{${shapeBlocks(block.blocks).join(' ')}}`
+            : `[${block.members.map((member) => member.toolCall.id).join(' ')}]`)
+const shape = (items: Item[]) => shapeBlocks(groupTranscript(items, classify))
 
 describe('groupTranscript', () => {
-    it('nests a subagent\'s calls under the call that spawned it and keeps top-level folding', () => {
+    it('never folds a subagent: it is its own block holding all its own entries, recursively', () => {
         const items = [
-            message('m1'), call('agent', { kind: 'subagent' }), call('c1', { parentCallId: 'agent' }), call('c2', { parentCallId: 'agent' }),
+            message('m1'), call('a'), call('agent', { kind: 'subagent' }),
+            thinking('t1', 'agent'), call('c1', { parentCallId: 'agent' }), call('c2', { parentCallId: 'agent' }), message('note', 'agent'),
+            call('inner', { kind: 'subagent', parentCallId: 'agent' }), call('deep', { parentCallId: 'inner' }),
             call('b'), call('orphan', { parentCallId: 'missing' }), message('m2'),
         ]
-        expect(shape(items)).toEqual(['m1', '[agent b orphan]', 'm2'])
-        const group = groupTranscript(items, classify)[1]
-        const agent = group.kind === 'tool_group' ? group.members[0] : null
-        expect(agent?.children.map((child) => child.toolCall.id)).toEqual(['c1', 'c2'])
-        expect(group.kind === 'tool_group' ? group.summary.label : null).toBe('Ran 2 commands, used 1 tool')
+        expect(shape(items)).toEqual(['m1', '[a]', 'agent{t1 [c1 c2] note inner{[deep]}}', '[b]', 'm2'])
+        const agent = groupTranscript(items, classify)[2]
+        expect(agent.kind === 'subagent' ? agent.children.map(id) : null).toEqual(['t1', 'c1', 'c2', 'note', 'inner'])
+    })
+
+    it('attaches an entry to its subagent wherever either sits, and keeps one whose subagent is not loaded out of the main thread', () => {
+        const items = [
+            call('early', { parentCallId: 'agent' }), message('inbetween'), call('agent', { kind: 'subagent' }),
+            call('deep', { parentCallId: 'inner' }), call('inner', { kind: 'subagent', parentCallId: 'agent' }),
+        ]
+        expect(shape(items)).toEqual(['inbetween', 'agent{[early] inner{[deep]}}'])
+        // Before its subagent arrives, or past the loaded history, a child waits out of view; so does a malformed cycle.
+        expect(shape([message('note', 'agent'), call('early', { parentCallId: 'agent' }), message('m1')])).toEqual(['m1'])
+        expect(shape([
+            call('self', { kind: 'subagent', parentCallId: 'self' }),
+            call('x', { kind: 'subagent', parentCallId: 'y' }), call('y', { kind: 'subagent', parentCallId: 'x' }), message('m1'),
+        ])).toEqual(['m1'])
     })
 
     it('folds only directly consecutive tool calls; a message or thinking ends the group', () => {

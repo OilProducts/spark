@@ -17,6 +17,7 @@ import {
     getFlowRunRequestStatusPresentation,
 } from '../model/presentation'
 import { Transcript, type TranscriptExpansionState } from '@/components/app/transcript/Transcript'
+import { conversationToolOutput } from '../services/conversationArtifacts'
 import { SheetEmpty } from '@/components/app/view-layout'
 import { Check, CircleHelp, Inbox, MessageSquare, X, Zap } from 'lucide-react'
 import { EventDetail, EventLine, MessageRow, messageDelivery } from '@/components/app/transcript/SegmentRows'
@@ -308,8 +309,8 @@ export function ProjectConversationHistory({
         onToggleToolCall: onToggleToolCallExpanded,
         onToggleThinking: onToggleThinkingEntryExpanded,
     }), [expandedToolCalls, expandedThinkingEntries, onToggleToolCallExpanded, onToggleThinkingEntryExpanded])
-    const conversation = useMemo(() => (
-        activeConversationId && activeProjectPath ? { id: activeConversationId, projectPath: activeProjectPath } : undefined
+    const toolOutput = useMemo(() => (
+        activeConversationId && activeProjectPath ? conversationToolOutput(activeConversationId, activeProjectPath) : undefined
     ), [activeConversationId, activeProjectPath])
 
     // The rows only the chat acts on: plans, flow requests, launches and run recoveries, and questions.
@@ -397,7 +398,7 @@ export function ProjectConversationHistory({
                 empty={isConversationUnavailable
                     ? 'This chat is no longer available.'
                     : undefined}
-                conversation={conversation}
+                toolOutput={toolOutput}
                 expansion={expansion}
                 attachmentUrl={attachmentUrl}
                 onRetryTurn={onRetryTurn}

@@ -66,6 +66,8 @@ export interface ConversationSegmentResponse {
     error?: string | null
     artifact_id?: string | null
     phase?: string | null
+    /** The subagent call this segment belongs to: its thinking, messages and tool calls are that subagent's, not the turn's. */
+    parent_call_id?: string | null
     tool_call?: {
         kind: 'command_execution' | 'file_change' | 'dynamic_tool' | 'subagent'
         status: 'running' | 'completed' | 'failed' | 'yielded'
@@ -76,6 +78,8 @@ export interface ConversationSegmentResponse {
         output?: string | null
         output_size?: number | null
         output_truncated?: boolean
+        /** The full output's file when `output` is a preview. */
+        output_artifact?: string | null
         file_paths: string[]
         /** Per-file diffs the call reported, in the order reported. */
         file_changes?: ToolCallFileChange[]
@@ -87,6 +91,12 @@ export interface ConversationSegmentResponse {
         summary?: string | null
         /** How many tool calls a subagent reported making. */
         tool_uses?: number | null
+        /** A subagent's model, run time, token spend and latest tool. */
+        model?: string | null
+        duration_ms?: number | null
+        total_tokens?: number | null
+        last_tool_name?: string | null
+        run_in_background?: boolean
     } | null
     request_user_input?: {
         request_id: string
@@ -514,6 +524,7 @@ export function parseConversationSegmentResponse(value: unknown): ConversationSe
         artifact_id: asOptionalNullableString(record.artifact_id),
         phase: asOptionalNullableString(record.phase),
         category: asOptionalNullableString(record.category),
+        parent_call_id: asOptionalNullableString(record.parent_call_id),
         tool_call: toolCall && typeof toolCall.title === 'string' && typeof toolCall.id === 'string'
             ? {
                 id: toolCall.id,
@@ -532,6 +543,7 @@ export function parseConversationSegmentResponse(value: unknown): ConversationSe
                 output: asOptionalNullableString(toolCall.output),
                 output_size: typeof toolCall.output_size === 'number' ? toolCall.output_size : null,
                 output_truncated: toolCall.output_truncated === true,
+                output_artifact: asOptionalNullableString(toolCall.output_artifact),
                 file_paths: Array.isArray(toolCall.file_paths) ? toolCall.file_paths.map((entry) => String(entry)) : [],
                 file_changes: parseToolCallFileChanges(toolCall.file_changes),
                 parent_call_id: asOptionalNullableString(toolCall.parent_call_id),
@@ -540,6 +552,11 @@ export function parseConversationSegmentResponse(value: unknown): ConversationSe
                 progress: asOptionalNullableString(toolCall.progress),
                 summary: asOptionalNullableString(toolCall.summary),
                 tool_uses: typeof toolCall.tool_uses === 'number' ? toolCall.tool_uses : null,
+                model: asOptionalNullableString(toolCall.model),
+                duration_ms: typeof toolCall.duration_ms === 'number' ? toolCall.duration_ms : null,
+                total_tokens: typeof toolCall.total_tokens === 'number' ? toolCall.total_tokens : null,
+                last_tool_name: asOptionalNullableString(toolCall.last_tool_name),
+                run_in_background: toolCall.run_in_background === true,
             }
             : null,
         request_user_input: requestUserInput && typeof requestUserInput.request_id === 'string'
