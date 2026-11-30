@@ -35,6 +35,7 @@ fn main() {
                 mode.as_str(),
                 "request-user-input"
                     | "subagent-question"
+                    | "subagent-questions"
                     | "interruptible-question"
                     | "interruptible-questions"
                     | "question-then-exit"
@@ -55,7 +56,7 @@ fn run_default(
     let stdin = io::stdin();
     // Unlocked, so a gated turn's thread can write while this loop answers requests.
     let mut stdout = io::stdout();
-    let mut awaiting_request_user_input_response = false;
+    let mut awaiting_request_user_input_responses: usize = 0;
     // server-requests: thread/start waits until both server requests are answered.
     let mut server_request_replies = 0;
     let mut withheld_thread_start = None;
@@ -65,16 +66,18 @@ fn run_default(
     for raw in stdin.lock().lines().map_while(Result::ok) {
         let message = serde_json::from_str::<Value>(&raw).expect("json-rpc request");
         log_message(log_path.as_ref(), &message);
-        if awaiting_request_user_input_response && message.get("method").is_none() {
-            awaiting_request_user_input_response = false;
-            emit_turn_completion(
-                &mut stdout,
-                "thread-test",
-                "turn-test",
-                "msg-test",
-                "Ack",
-                true,
-            );
+        if awaiting_request_user_input_responses > 0 && message.get("method").is_none() {
+            awaiting_request_user_input_responses -= 1;
+            if awaiting_request_user_input_responses == 0 {
+                emit_turn_completion(
+                    &mut stdout,
+                    "thread-test",
+                    "turn-test",
+                    "msg-test",
+                    "Ack",
+                    true,
+                );
+            }
             continue;
         }
 
@@ -225,6 +228,56 @@ fn run_default(
                             "options": null
                         }));
                     }
+                    if mode == "subagent-questions" {
+                        for (act_id, thread_id, turn_id, path, req_id, item_id, q_id) in [
+                            (
+                                "act-a",
+                                "thread-child-a",
+                                "turn-child-a",
+                                "/root/reviewer_a",
+                                "server-request-a",
+                                "input-a",
+                                "choice-a",
+                            ),
+                            (
+                                "act-b",
+                                "thread-child-b",
+                                "turn-child-b",
+                                "/root/reviewer_b",
+                                "server-request-b",
+                                "input-b",
+                                "choice-b",
+                            ),
+                        ] {
+                            write_json(
+                                &mut stdout,
+                                json!({"method": "item/started", "params": {"threadId": "thread-test", "turnId": "turn-test",
+                                    "item": {"id": act_id, "type": "subAgentActivity", "kind": "started",
+                                        "agentThreadId": thread_id, "agentPath": path}}}),
+                            );
+                            write_json(
+                                &mut stdout,
+                                json!({
+                                    "id": req_id,
+                                    "method": "item/tool/requestUserInput",
+                                    "params": {
+                                        "threadId": thread_id,
+                                        "turnId": turn_id,
+                                        "itemId": item_id,
+                                        "questions": [{
+                                            "id": q_id,
+                                            "header": "Choice",
+                                            "question": format!("Pick for {q_id}"),
+                                            "options": [{"label": "A", "description": "Use A"}]
+                                        }],
+                                        "autoResolutionMs": null
+                                    }
+                                }),
+                            );
+                        }
+                        awaiting_request_user_input_responses = 2;
+                        continue;
+                    }
                     // A subagent's own thread asks instead of the turn's.
                     let (thread, turn) = if mode == "subagent-question" {
                         write_json(
@@ -251,7 +304,7 @@ fn run_default(
                             }
                         }),
                     );
-                    awaiting_request_user_input_response = true;
+                    awaiting_request_user_input_responses = 1;
                     if mode == "question-then-orphan" {
                         let descendant =
                             std::process::Command::new(env::current_exe().expect("current exe"))

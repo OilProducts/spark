@@ -1744,6 +1744,108 @@ fn app_server_subagent_question_is_shown_answered_and_completes_the_turn() {
 }
 
 #[test]
+fn app_server_parallel_subagent_questions_both_receive_their_answers_and_complete_the_turn() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let log_path = temp.path().join("codex-rpc.jsonl");
+    let _bin_guard = EnvVarGuard::set("SPARK_CODEX_APP_SERVER_BIN", fake_codex_app_server_bin());
+    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_MODE", "subagent-questions");
+    let _log_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_LOG", log_path.as_os_str());
+    let _runtime_guard = EnvVarGuard::set(
+        "ATTRACTOR_CODEX_RUNTIME_ROOT",
+        temp.path().join("codex-runtime"),
+    );
+    let project_path = temp.path().to_string_lossy().into_owned();
+    let (event_sender, event_receiver) = mpsc::channel();
+    let request = AgentTurnRequest {
+        conversation_id: "conversation-parallel-subagent-input".to_string(),
+        project_path: project_path.clone(),
+        prompt: "Delegate two".to_string(),
+        history: Vec::new(),
+        provider: Some("codex".to_string()),
+        model: Some("gpt-codex-test".to_string()),
+        llm_profile: None,
+        reasoning_effort: None,
+        chat_mode: Some("agent".to_string()),
+        metadata: BTreeMap::new(),
+    };
+    let run_handle = thread::spawn(move || {
+        CodexAppServerBackend::new().run_agent_turn_with_event_sink(
+            request,
+            Some(Arc::new(move |event| {
+                if event.kind == TurnStreamEventKind::RequestUserInputRequested {
+                    let _ = event_sender.send(event);
+                }
+            })),
+        )
+    });
+
+    let first = event_receiver
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first child question");
+    let second = event_receiver
+        .recv_timeout(Duration::from_secs(5))
+        .expect("second child question");
+    let parents: Vec<_> = [&first, &second]
+        .iter()
+        .map(|event| event.source.parent_call_id.as_deref())
+        .collect();
+    assert_eq!(parents, [Some("thread-child-a"), Some("thread-child-b")]);
+
+    for (q_id, answer) in [("choice-a", "A1"), ("choice-b", "B2")] {
+        CodexAppServerBackend::new()
+            .answer_request_user_input(AgentRequestUserInputAnswerRequest {
+                form: None,
+                conversation_id: "conversation-parallel-subagent-input".to_string(),
+                project_path: project_path.clone(),
+                request_id: q_id.to_string(),
+                assistant_turn_id: "assistant-turn-1".to_string(),
+                answers: BTreeMap::from([(q_id.to_string(), answer.to_string())]),
+                request_user_input: None,
+                history: Vec::new(),
+                provider: Some("codex".to_string()),
+                model: Some("gpt-codex-test".to_string()),
+                llm_profile: None,
+                reasoning_effort: None,
+                chat_mode: Some("agent".to_string()),
+                metadata: BTreeMap::from([
+                    (
+                        "spark.runtime.codex_app_server.thread_id".to_string(),
+                        json!("thread-test"),
+                    ),
+                    (
+                        "spark.runtime.codex_app_server.turn_id".to_string(),
+                        json!("turn-test"),
+                    ),
+                ]),
+            })
+            .expect("parallel answer delivery");
+    }
+
+    let output = run_handle
+        .join()
+        .expect("turn thread")
+        .expect("turn output");
+    assert_eq!(output.final_assistant_text.as_deref(), Some("Ack"));
+    let log = read_jsonrpc_log(&log_path);
+    for (rpc_id, q_id, answer) in [
+        ("server-request-a", "choice-a", "A1"),
+        ("server-request-b", "choice-b", "B2"),
+    ] {
+        let reply = log
+            .iter()
+            .find(|message| message["id"] == json!(rpc_id) && message.get("result").is_some())
+            .unwrap_or_else(|| panic!("missing reply for {rpc_id}"));
+        assert_eq!(
+            reply["result"],
+            json!({"answers": {q_id: {"answers": [answer]}}})
+        );
+    }
+}
+
+#[test]
 fn app_server_request_user_input_blocks_until_backend_answer_is_submitted() {
     let _lock = ENV_LOCK
         .lock()
@@ -3582,6 +3684,68 @@ fn app_server_spawn_and_activity_are_one_subagent_call_in_either_order() {
         assert_eq!(last["status"], "running");
         assert_eq!(last["prompt"], "Review the frontend.");
         assert_eq!(last["model"], "gpt-5.5");
+    }
+}
+
+#[test]
+fn app_server_stale_spawn_or_start_activity_does_not_reopen_terminal_subagent() {
+    let item = |method: &str, item: Value| json!({"method": method, "params": {"threadId": "thread-parent", "turnId": "turn-1", "item": item}});
+    let spawn = |agents_states: Value| {
+        json!({"id": "collab-1", "type": "collabAgentToolCall", "tool": "spawnAgent", "status": "completed",
+            "prompt": "Review.", "receiverThreadIds": ["thread-x"], "agentsStates": agents_states})
+    };
+    let wait = |status: &str| {
+        json!({"id": "wait-1", "type": "collabAgentToolCall", "tool": "wait", "status": "completed",
+            "agentsStates": {"thread-x": {"status": status, "message": "Done."}}})
+    };
+    let started = json!({"id": "act-1", "type": "subAgentActivity", "kind": "started",
+        "agentThreadId": "thread-x", "agentPath": "/root/reviewer"});
+
+    let cases: [(&str, Vec<Value>, &str); 3] = [
+        (
+            "late empty spawn after wait completed",
+            vec![
+                item("item/started", started.clone()),
+                item("item/completed", wait("completed")),
+                item("item/completed", spawn(json!({}))),
+            ],
+            "completed",
+        ),
+        (
+            "late pendingInit spawn after wait failed",
+            vec![
+                item("item/started", started.clone()),
+                item("item/completed", wait("errored")),
+                item(
+                    "item/completed",
+                    spawn(json!({"thread-x": {"status": "pendingInit", "message": null}})),
+                ),
+            ],
+            "failed",
+        ),
+        (
+            "late started activity after completed spawn",
+            vec![
+                item(
+                    "item/completed",
+                    spawn(json!({"thread-x": {"status": "completed", "message": "Done."}})),
+                ),
+                item("item/completed", started),
+            ],
+            "completed",
+        ),
+    ];
+
+    for (label, messages, expected_status) in cases {
+        let mut state = CodexAppServerTurnState::default();
+        let last = messages
+            .iter()
+            .flat_map(|message| process_codex_app_server_message(message, &mut state))
+            .filter_map(|event| event.tool_call)
+            .filter(|call| call["kind"] == "subagent" && call["id"] == "thread-x")
+            .last()
+            .unwrap_or_else(|| panic!("missing subagent call for {label}"));
+        assert_eq!(last["status"], expected_status, "{label}");
     }
 }
 

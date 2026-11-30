@@ -217,7 +217,7 @@ pub(super) struct Worker {
     backlog_budget: Budget,
     turn: Option<Turn>,
     waiter: Option<(Instant, mpsc::Sender<Result<Option<Value>, Ended>>)>,
-    chat_question: Option<PendingRequestUserInputResponse>,
+    chat_questions: Vec<PendingRequestUserInputResponse>,
     flow_questions: Vec<FlowQuestion>,
     flow_due: Option<Instant>,
     next_question: u64,
@@ -246,7 +246,7 @@ impl Worker {
             backlog_budget: Budget::new(&LIMITS),
             turn: None,
             waiter: None,
-            chat_question: None,
+            chat_questions: Vec::new(),
             flow_questions: Vec::new(),
             flow_due: None,
             next_question: 0,
@@ -460,10 +460,16 @@ impl Worker {
 
     async fn ask(&mut self, io: &Io, message: &Value) {
         if self.clarification.is_none() {
-            self.chat_question = Some(register_request_user_input_response(
-                message,
-                Arc::clone(&self.controls.wake),
-            ));
+            if self.chat_questions.len() >= PENDING_LIMIT {
+                return self
+                    .end(io, Ended::Failed(overloaded("its question list")))
+                    .await;
+            }
+            self.chat_questions
+                .push(register_request_user_input_response(
+                    message,
+                    Arc::clone(&self.controls.wake),
+                ));
             return;
         }
         if self.flow_questions.len() >= PENDING_LIMIT {
@@ -600,7 +606,7 @@ impl Worker {
         // Process death expires questions at once, though a descendant may
         // hold stdout open; a late answer cannot revive them.
         if status.exited.is_some() {
-            self.chat_question = None;
+            self.chat_questions.clear();
             self.flow_questions.clear();
             for steer in self.stalled.drain(..) {
                 let _ = steer.accepted.send(false);
@@ -657,7 +663,7 @@ impl Worker {
         }
         if self.ended.is_none() {
             self.control_turn(io, now).await;
-            self.answer_chat_question(io).await;
+            self.answer_chat_questions(io).await;
             self.poll_flow_questions(io, now).await;
             self.take_steers(io).await;
         }
@@ -677,13 +683,13 @@ impl Worker {
             self.request(io, "turn/interrupt", Some(params), Call::Interrupt)
                 .await;
         }
-        let asking = self.chat_question.is_some() || !self.flow_questions.is_empty();
+        let asking = !self.chat_questions.is_empty() || !self.flow_questions.is_empty();
         let Some(turn) = self.turn.as_mut().filter(|turn| turn.result.is_none()) else {
             return;
         };
         if turn.stopping {
             // A stopped turn leaves its question unanswered and takes no messages.
-            self.chat_question = None;
+            self.chat_questions.clear();
             let messages = self
                 .controls
                 .messages
@@ -708,20 +714,22 @@ impl Worker {
         }
     }
 
-    async fn answer_chat_question(&mut self, io: &mut Io) {
-        let Some(question) = self.chat_question.as_ref() else {
-            return;
-        };
-        let Some(answers) = question.pending.take_answers() else {
-            return;
-        };
-        let id = question.jsonrpc_request_id.clone();
-        self.chat_question = None;
-        self.respond(
-            io,
-            json!({"jsonrpc": "2.0", "id": id, "result": request_user_input_response_payload(&answers)}),
-        )
-        .await;
+    async fn answer_chat_questions(&mut self, io: &mut Io) {
+        let mut answered = Vec::new();
+        self.chat_questions.retain(|question| {
+            let Some(answers) = question.pending.take_answers() else {
+                return true;
+            };
+            answered.push((question.jsonrpc_request_id.clone(), answers));
+            false
+        });
+        for (id, answers) in answered {
+            self.respond(
+                io,
+                json!({"jsonrpc": "2.0", "id": id, "result": request_user_input_response_payload(&answers)}),
+            )
+            .await;
+        }
     }
 
     /// ponytail: a flow question's answer and its run's status live in the
@@ -806,7 +814,7 @@ impl Worker {
                     // Its questions end with it, and so do its live messages,
                     // before its sink takes the rest: one it never took was
                     // not delivered, and a sink may be waiting on one.
-                    self.chat_question = None;
+                    self.chat_questions.clear();
                     self.flow_questions.clear();
                     self.controls.close();
                     let (messages, result) = (turn.messages, turn.result.expect("result"));
@@ -1034,7 +1042,7 @@ impl Worker {
                 deliver(failure.clone());
             }
         }
-        self.chat_question = None;
+        self.chat_questions.clear();
         self.flow_questions.clear();
         for (_, pending) in std::mem::take(&mut self.pending) {
             self.settle(pending.call, cause.error(REQUEST_EXITED)).await;
