@@ -103,6 +103,8 @@ export function ProjectsPanel() {
                 ) : (
                     <ProjectConversationSurface
                         {...surfaceProps}
+                        activeConversationId={historyProps.activeConversationId}
+                        transcriptEntries={historyProps.activeConversationHistory}
                         panelError={registryBootstrapError || surfaceProps.panelError}
                         historyContent={<ProjectConversationHistory {...historyProps} />}
                     />

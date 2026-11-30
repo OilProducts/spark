@@ -9,6 +9,7 @@ import { SegmentedControl } from '@/components/app/segmented-control'
 import { StatusDot, StatusPill, statusTextClassName, type StatusTone } from '@/components/app/status'
 import { LiveThinkingIndicator } from '@/components/app/transcript/liveThinking'
 import { ShowThinkingToggle } from '@/components/app/transcript/SegmentRows'
+import { SubagentThreads } from '@/components/app/transcript/SubagentThreads'
 import { Transcript } from '@/components/app/transcript/Transcript'
 import { isThinkingEntry } from '@/features/projects/model/conversationTimeline'
 import { Well } from '@/components/app/well'
@@ -739,16 +740,18 @@ function RunVisitView({
                         <p className="text-sm text-muted-foreground">No child run was recorded for this visit.</p>
                     )
                 ) : (
-                    <Transcript
-                        data-testid="run-visit-transcript"
-                        testIdPrefix="run"
-                        turns={false}
-                        entries={entries}
-                        showThinking={showThinking}
-                        formatTimestamp={formatTimestamp}
-                        empty="No transcript was recorded for this visit."
-                        className="max-w-[80ch]"
-                    />
+                    <SubagentThreads testIdPrefix="run" entries={entries} showThinking={showThinking} formatTimestamp={formatTimestamp}>
+                        <Transcript
+                            data-testid="run-visit-transcript"
+                            testIdPrefix="run"
+                            turns={false}
+                            entries={entries}
+                            showThinking={showThinking}
+                            formatTimestamp={formatTimestamp}
+                            empty="No transcript was recorded for this visit."
+                            className="max-w-[80ch]"
+                        />
+                    </SubagentThreads>
                 )}
                 {visit.kind === 'agent_task' && visit.outcome === 'running' && visit.executionIdentity !== null ? (
                     <LiveThinkingIndicator
