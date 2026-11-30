@@ -748,6 +748,16 @@ fn subagent_events(
             return vec![tool_call_event(tool_call, started, item_id)];
         }
     };
+    // A spawn completes once its thread launched; the agent runs on until
+    // its state says it ended.
+    let mut tool_call = tool_call;
+    if !activity && tool_call["status"] == "completed" {
+        let state = agent_states(item)
+            .into_iter()
+            .find(|(id, _, _)| **id == thread_id)
+            .map_or("running", |(_, status, _)| status);
+        tool_call["status"] = json!(status_text(state, "running"));
+    }
     let spawn = item_id
         .as_ref()
         .filter(|_| !activity)
@@ -833,35 +843,71 @@ pub(super) fn process_subagent_thread_message(
     if thread_id == turn_thread_id {
         return None;
     }
-    let Some(owner) = thread_owner(state, thread_id) else {
+    if thread_owner(state, thread_id).is_none() {
         // ponytail: past the bound a never-named thread's output is dropped,
         // as any other thread's always was.
         hold_thread_message(state, thread_id, message, HELD_THREAD_BYTES);
         return Some(Vec::new());
-    };
-    let mut events = subagent_thread_events(message, thread_id, owner);
-    events.extend(release_held_subagent_messages(state));
+    }
+    let mut events = owned_thread_events(message, thread_id, turn_thread_id, state);
+    events.extend(release_held_subagent_messages(turn_thread_id, state));
     Some(events)
 }
 
-/// The translator whose subagents include `thread_id`: the turn's, or a
-/// subagent thread's, at any depth.
+/// The translator whose subagents include `thread_id`, with the thread it
+/// translates: the turn's (None), or a subagent thread's, at any depth.
 fn thread_owner<'a>(
     state: &'a mut CodexAppServerTurnState,
     thread_id: &str,
-) -> Option<&'a mut CodexAppServerTurnState> {
+) -> Option<(Option<String>, &'a mut CodexAppServerTurnState)> {
     if state.subagents.contains_key(thread_id) {
-        return Some(state);
+        return Some((None, state));
     }
-    state
-        .subagent_threads
-        .values_mut()
-        .find_map(|thread| thread_owner(thread, thread_id))
+    state.subagent_threads.iter_mut().find_map(|(id, thread)| {
+        thread_owner(thread, thread_id)
+            .map(|(owner, thread)| (owner.or_else(|| Some(id.clone())), thread))
+    })
+}
+
+/// A named thread's notification, translated by its owner. A subagent's
+/// activity toward the turn's thread, itself, or a thread another owns,
+/// such as an ancestor, is it messaging that agent, not a subagent of its own.
+fn owned_thread_events(
+    message: &Value,
+    thread_id: &str,
+    turn_thread_id: &str,
+    state: &mut CodexAppServerTurnState,
+) -> Vec<TurnStreamEvent> {
+    let item = message.pointer("/params/item").unwrap_or(&Value::Null);
+    let target = matches!(
+        item["type"].as_str(),
+        Some("subAgentActivity" | "SubAgentActivity")
+    )
+    .then(|| {
+        ["agent_thread_id", "agentThreadId"]
+            .iter()
+            .find_map(|key| item[*key].as_str())
+    })
+    .flatten();
+    if let Some(target) = target {
+        if target == turn_thread_id
+            || target == thread_id
+            || thread_owner(state, target)
+                .is_some_and(|(owner, _)| owner.as_deref() != Some(thread_id))
+        {
+            return Vec::new();
+        }
+    }
+    match thread_owner(state, thread_id) {
+        Some((owner_id, owner)) => subagent_thread_events(message, thread_id, owner_id, owner),
+        None => Vec::new(),
+    }
 }
 
 /// The held output of threads now named, translated by their owners; what
 /// it names in turn follows.
 pub(super) fn release_held_subagent_messages(
+    turn_thread_id: &str,
     state: &mut CodexAppServerTurnState,
 ) -> Vec<TurnStreamEvent> {
     let mut events = Vec::new();
@@ -877,19 +923,24 @@ pub(super) fn release_held_subagent_messages(
         let released: usize = messages.iter().map(|(_, bytes)| *bytes).sum();
         state.held_thread_bytes = state.held_thread_bytes.saturating_sub(released);
         for (message, _) in messages {
-            if let Some(owner) = thread_owner(state, &thread_id) {
-                events.extend(subagent_thread_events(&message, &thread_id, owner));
-            }
+            events.extend(owned_thread_events(
+                &message,
+                &thread_id,
+                turn_thread_id,
+                state,
+            ));
         }
     }
 }
 
 /// A known subagent thread's notification as its work: its prompt fills
-/// the call, its text and tool calls nest under it. Its turn's end, errors
-/// and usage are not the turn's.
+/// the call, which nests under `owner_id`'s when a subagent started it; its
+/// text, tool calls and questions nest under it. Its turn's end, errors and
+/// usage are not the turn's.
 fn subagent_thread_events(
     message: &Value,
     thread_id: &str,
+    owner_id: Option<String>,
     state: &mut CodexAppServerTurnState,
 ) -> Vec<TurnStreamEvent> {
     let mut events = Vec::new();
@@ -904,11 +955,14 @@ fn subagent_thread_events(
             .filter(|call| call.get("prompt").is_none())
         {
             call["prompt"] = json!(prompt);
-            events.push(tool_call_event(
-                call.clone(),
-                false,
-                Some(thread_id.to_string()),
-            ));
+            let mut event = tool_call_event(call.clone(), false, Some(thread_id.to_string()));
+            if let Some(owner_id) = owner_id {
+                event.source.parent_call_id = Some(owner_id.clone());
+                if let Some(tool_call) = event.tool_call.as_mut() {
+                    tool_call["parent_call_id"] = json!(owner_id);
+                }
+            }
+            events.push(event);
         }
     }
     let thread = state
@@ -927,6 +981,7 @@ fn subagent_thread_events(
                         | TurnStreamEventKind::ToolCallUpdated
                         | TurnStreamEventKind::ToolCallCompleted
                         | TurnStreamEventKind::ToolCallFailed
+                        | TurnStreamEventKind::RequestUserInputRequested
                 )
             })
             .map(|mut event| {
@@ -1015,9 +1070,24 @@ mod tests {
             }}
         });
         process_codex_app_server_message(&started, &mut state);
-        let replayed = release_held_subagent_messages(&mut state);
+        let replayed = release_held_subagent_messages("thread-parent", &mut state);
         assert_eq!(replayed.len(), 1);
         assert_eq!(state.held_thread_bytes, 0);
+
+        // A subagent's question reaches the turn under its call.
+        let question = json!({
+            "method": "item/tool/requestUserInput",
+            "params": {"threadId": "thread-a", "turnId": "turn-child", "itemId": "ask-1",
+                "questions": [{"id": "choice", "question": "Pick one"}]}
+        });
+        let events = process_subagent_thread_message(&question, "thread-parent", &mut state)
+            .expect("subagent thread");
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].kind,
+            TurnStreamEventKind::RequestUserInputRequested
+        );
+        assert_eq!(events[0].source.parent_call_id.as_deref(), Some("thread-a"));
 
         // With the budget released, another thread's message fits again.
         assert!(hold_thread_message(

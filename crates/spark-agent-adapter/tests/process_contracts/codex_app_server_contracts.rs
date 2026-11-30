@@ -3180,14 +3180,16 @@ fn turn_input_sends_images_as_local_images_and_other_files_as_references() {
 #[test]
 fn app_server_collab_agent_calls_become_subagent_tool_calls() {
     let mut state = CodexAppServerTurnState::default();
-    let item = |status: &str| {
+    let item = |status: &str, states: Value| {
         json!({"id": "collab-1", "type": "collabAgentToolCall", "tool": "spawnAgent",
             "prompt": "Find the config loader.", "model": "gpt-5.5", "status": status,
-            "senderThreadId": "thread-parent", "receiverThreadIds": ["thread-child"], "agentsStates": {}})
+            "senderThreadId": "thread-parent", "receiverThreadIds": ["thread-child"], "agentsStates": states})
     };
     let events = [
-        json!({"method": "item/started", "params": {"threadId": "thread-parent", "turnId": "turn-1", "item": item("inProgress")}}),
-        json!({"method": "item/completed", "params": {"threadId": "thread-parent", "turnId": "turn-1", "item": item("completed")}}),
+        json!({"method": "item/started", "params": {"threadId": "thread-parent", "turnId": "turn-1", "item": item("inProgress", json!({}))}}),
+        // A completed spawn only launched its agent, which runs on.
+        json!({"method": "item/completed", "params": {"threadId": "thread-parent", "turnId": "turn-1",
+            "item": item("completed", json!({"thread-child": {"status": "pendingInit", "message": null}}))}}),
     ]
     .iter()
     .flat_map(|message| process_codex_app_server_message(message, &mut state))
@@ -3201,10 +3203,10 @@ fn app_server_collab_agent_calls_become_subagent_tool_calls() {
         kinds,
         [
             TurnStreamEventKind::ToolCallStarted,
-            TurnStreamEventKind::ToolCallCompleted
+            TurnStreamEventKind::ToolCallUpdated
         ]
     );
-    for (event, status) in events.iter().zip(["running", "completed"]) {
+    for (event, status) in events.iter().zip(["running", "running"]) {
         let call = event.tool_call.as_ref().unwrap();
         // The call is its agent thread's, whatever reports it.
         assert_eq!(call["id"], "thread-child");
@@ -3214,9 +3216,36 @@ fn app_server_collab_agent_calls_become_subagent_tool_calls() {
         assert_eq!(call["model"], "gpt-5.5");
         assert_eq!(call["status"], status);
         assert_eq!(event.source.item_id.as_deref(), Some("collab-1"));
-        // No child agent has reported yet.
-        assert!(call.get("summary").is_none() && call.get("output").is_none());
+        // No child agent has replied yet.
+        assert!(call.get("output").is_none());
     }
+
+    // A spawn ends its agent's call only when its agent state is terminal,
+    // or it failed itself.
+    let ended = |status: &str, states: Value| {
+        let mut state = CodexAppServerTurnState::default();
+        let message = json!({"method": "item/completed", "params": {"threadId": "thread-parent",
+            "turnId": "turn-1", "item": item(status, states)}});
+        let event = process_codex_app_server_message(&message, &mut state)
+            .pop()
+            .unwrap();
+        (event.kind, event.tool_call.unwrap()["status"].clone())
+    };
+    assert_eq!(
+        ended(
+            "completed",
+            json!({"thread-child": {"status": "completed", "message": "Found it."}})
+        ),
+        (TurnStreamEventKind::ToolCallCompleted, json!("completed"))
+    );
+    assert_eq!(
+        ended("completed", json!({"thread-child": {"status": "errored"}})),
+        (TurnStreamEventKind::ToolCallFailed, json!("failed"))
+    );
+    assert_eq!(
+        ended("failed", json!({})),
+        (TurnStreamEventKind::ToolCallFailed, json!("failed"))
+    );
 }
 
 #[test]
@@ -3632,6 +3661,30 @@ fn app_server_nested_subagents_nest_under_the_thread_that_started_them() {
                 "/root/frontend_review/css",
             ),
         ),
+        // The grandchild's prompt fills its call under the child.
+        on(
+            "thread-grand",
+            "item/started",
+            json!({"item": {"id": "grand-prompt", "type": "userMessage",
+                "content": [{"type": "text", "text": "Check the CSS."}]}}),
+        ),
+        // A subagent messaging the turn's thread or an ancestor is not a
+        // subagent of its own.
+        on(
+            "thread-child",
+            "item/completed",
+            activity("act-root", "interacted", "thread-test", "/root"),
+        ),
+        on(
+            "thread-grand",
+            "item/completed",
+            activity(
+                "act-up",
+                "interacted",
+                "thread-child",
+                "/root/frontend_review",
+            ),
+        ),
         on("thread-grand", "item/completed", command("completed")),
         on(
             "thread-grand",
@@ -3720,8 +3773,13 @@ fn app_server_nested_subagents_nest_under_the_thread_that_started_them() {
     );
     assert_eq!(
         calls("thread-grand"),
-        under("thread-child", &["running", "completed"])
+        under("thread-child", &["running", "running", "completed"])
     );
+    assert!(calls("thread-test").is_empty());
+    assert!(!output.events.iter().any(|event| event
+        .tool_call
+        .as_ref()
+        .is_some_and(|call| call["title"] == "root")));
     assert_eq!(
         calls("grand-cmd"),
         under("thread-grand", &["running", "completed"])
@@ -3738,6 +3796,12 @@ fn app_server_nested_subagents_nest_under_the_thread_that_started_them() {
         })
         .unwrap();
     assert_eq!(grand["title"], "css");
+    assert!(output
+        .events
+        .iter()
+        .any(|event| event.tool_call.as_ref().is_some_and(
+            |call| call["id"] == "thread-grand" && call["prompt"] == "Check the CSS."
+        )));
     let replies = output
         .events
         .iter()
