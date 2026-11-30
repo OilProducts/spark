@@ -768,6 +768,38 @@ fn acp_subagent_calls_stay_subagents_keep_results_and_own_their_conversations() 
     assert!(parent(format!("{uuid}:c1")).iter().all(|p| p == "sub-b"));
     assert!(parent(format!("{uuid}:c2")).iter().all(|p| p == "sub-b"));
     assert!(parent(format!("{other}:c3")).iter().all(|p| p == "sub-a"));
+
+    // Metadata arriving after the sole-subagent inference replaces it: the
+    // conversation's later calls follow the named parent, and the inferred
+    // one owns another conversation again.
+    let calls = run_updates(vec![
+        subagent("sub-a", "One"),
+        json!({"sessionUpdate": "tool_call", "toolCallId": format!("{uuid}:d1"), "title": "Read file",
+            "kind": "read", "status": "in_progress"}),
+        subagent("sub-b", "Two"),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": format!("{uuid}:d1"),
+            "status": "completed", "_meta": {"parentToolUseId": "sub-b"}}),
+        scoped_call(format!("{uuid}:d2"), json!({})),
+        scoped_call(format!("{other}:d3"), json!({})),
+        done("sub-a"),
+        done("sub-b"),
+        chunk("agent_message_chunk", "Done."),
+    ]);
+    let parent = |id: String| {
+        calls
+            .iter()
+            .filter(|call| call["id"] == id)
+            .map(|call| {
+                call["parent_call_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(parent(format!("{uuid}:d1")), ["sub-a", "sub-b"]);
+    assert_eq!(parent(format!("{uuid}:d2")), ["sub-b"]);
+    assert_eq!(parent(format!("{other}:d3")), ["sub-a"]);
 }
 
 #[test]
