@@ -770,6 +770,10 @@ fn subagent_events(
         .subagents
         .remove(&thread_id)
         .unwrap_or_else(|| json!({}));
+    let prior_terminal = call
+        .get("status")
+        .filter(|status| *status == "completed" || *status == "failed")
+        .cloned();
     let reported = call.get("agent_thread_id").is_some();
     for update in spawn.into_iter().chain([tool_call]) {
         let Value::Object(update) = update else {
@@ -783,6 +787,11 @@ fn subagent_events(
     }
     if let Some(status) = ended {
         call["status"] = status;
+    } else if call["status"] == "running" {
+        // Stale spawn acknowledgements or late start activity must not reopen a terminal subagent.
+        if let Some(status) = prior_terminal {
+            call["status"] = status;
+        }
     }
     if call.get("status").is_none() {
         call["status"] = json!("running");
