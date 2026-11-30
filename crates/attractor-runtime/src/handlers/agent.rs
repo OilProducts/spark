@@ -15,11 +15,16 @@ use super::{HandlerRuntime, RuntimeHandlerRunner};
 use crate::codergen::{codergen_outcome, RuntimeCodergen};
 use crate::executor::RuntimeNodeError;
 
+/// Each projected segment's order, by segment ID, so a segment updated in
+/// place keeps the place it was first shown.
+type SegmentOrders = BTreeMap<String, i64>;
+
 /// Append the transcript record one persisted execution event produces, if
 /// any. Streaming deltas produce none and cost no reads.
 fn project_execution_event(
     activity: &spark_storage::ActivityRepository,
     stored: &spark_storage::ActivityEvent,
+    orders: &mut SegmentOrders,
 ) -> spark_storage::Result<()> {
     if stored.event.get("type").and_then(Value::as_str) == Some("prompt_resolved") {
         let prompt = stored
@@ -50,9 +55,19 @@ fn project_execution_event(
         return Ok(());
     };
     let kind = unit.get("kind").and_then(Value::as_str).unwrap_or_default();
+    // A running tool, such as a subagent reporting progress, is shown live;
+    // an output delta without its call adds nothing.
+    let tool_call_id = unit
+        .get("tool_call")
+        .and_then(spark_common::segments::tool_call_id);
+    if matches!(kind, "tool_call_started" | "tool_call_updated") && tool_call_id.is_none() {
+        return Ok(());
+    }
     if !matches!(
         kind,
         "content_completed"
+            | "tool_call_started"
+            | "tool_call_updated"
             | "tool_call_completed"
             | "tool_call_failed"
             | "request_user_input_requested"
@@ -68,7 +83,9 @@ fn project_execution_event(
         .and_then(Value::as_str)
         .unwrap_or("assistant");
     let segment_kind = match kind {
-        "tool_call_completed" | "tool_call_failed" => "tool_call",
+        "tool_call_started" | "tool_call_updated" | "tool_call_completed" | "tool_call_failed" => {
+            "tool_call"
+        }
         "request_user_input_requested" => "request_user_input",
         "context_compaction_completed" => "context_compaction",
         "warning" => "agent_event",
@@ -84,6 +101,8 @@ fn project_execution_event(
             "segment-user-message-{}",
             unit["source"]["item_id"].as_str().unwrap_or_default()
         )
+    } else if let Some(call_id) = tool_call_id.filter(|_| segment_kind == "tool_call") {
+        format!("segment-tool-{call_id}")
     } else {
         unit.get("id")
             .and_then(Value::as_str)
@@ -117,19 +136,38 @@ fn project_execution_event(
         segment.updated_at = stored.committed_at.clone();
         segment
     } else {
+        let status = match (kind, unit.get("status").and_then(Value::as_str)) {
+            ("tool_call_failed", _) | (_, Some("failed")) => "failed",
+            ("tool_call_started" | "tool_call_updated", Some("completed")) => "complete",
+            ("tool_call_started" | "tool_call_updated", _) => "running",
+            _ => "complete",
+        };
+        let order = *orders.entry(id.clone()).or_insert(revision as i64 - 2);
         let mut segment = json!({
-            "id": id, "turn_id": "response", "order": revision as i64 - 2,
+            "id": id, "turn_id": "response", "order": order,
             "kind": segment_kind,
             "role": if segment_kind == "user_message" { "user" } else { "assistant" },
-            "status": if kind == "tool_call_failed" { "failed" } else { "complete" },
+            "status": status,
             "timestamp": stored.committed_at, "updated_at": stored.committed_at,
-            "completed_at": stored.committed_at,
             "content": unit.get("message").or_else(|| unit.get("content")).and_then(Value::as_str).unwrap_or_default(),
             "tool_call": unit.get("tool_call"), "request_user_input": unit.get("request_user_input"),
             "source": unit.get("source"),
         });
+        if status != "running" {
+            segment["completed_at"] = json!(stored.committed_at);
+        }
         if kind == "warning" {
             segment["category"] = json!("warning");
+        }
+        // A subagent's text and calls nest under the call that spawned it.
+        if let Some(parent_call_id) = [
+            &unit["source"]["parent_call_id"],
+            &unit["tool_call"]["parent_call_id"],
+        ]
+        .into_iter()
+        .find_map(Value::as_str)
+        {
+            segment["parent_call_id"] = json!(parent_call_id);
         }
         serde_json::from_value(segment).map_err(|source| {
             spark_storage::StorageError::JsonWrite {
@@ -277,12 +315,19 @@ impl RuntimeHandlerRunner {
         let activity = execution_root
             .as_ref()
             .map(spark_storage::ActivityRepository::new);
+        let orders = Arc::new(Mutex::new(SegmentOrders::new()));
         if let Some(activity) = activity.as_ref() {
             // Events a crash left after the last transcript record are
             // projected here, once; the live sink never rereads history.
+            let mut orders = orders.lock().unwrap_or_else(|poison| poison.into_inner());
             (|| {
-                let committed = activity
-                    .read_transcript_records()?
+                let records = activity.read_transcript_records()?;
+                for record in &records {
+                    if let spark_storage::TranscriptRecord::SegmentUpsert { segment, .. } = record {
+                        orders.entry(segment.id.clone()).or_insert(segment.order);
+                    }
+                }
+                let committed = records
                     .last()
                     .map_or(0, |record| record.source_event_sequence());
                 let mut events = activity.read_events()?;
@@ -295,7 +340,7 @@ impl RuntimeHandlerRunner {
                 events
                     .iter()
                     .filter(|stored| stored.sequence > committed)
-                    .try_for_each(|stored| project_execution_event(activity, stored))
+                    .try_for_each(|stored| project_execution_event(activity, stored, &mut orders))
             })()
             .map_err(|error: spark_storage::StorageError| {
                 RuntimeNodeError::runtime(error.to_string())
@@ -506,6 +551,7 @@ impl RuntimeHandlerRunner {
             let sink_error = Arc::clone(&live_sink_error);
             let trace_path = trace_path.clone();
             let activity = activity.clone();
+            let orders = Arc::clone(&orders);
             let sink_runtime = runtime.clone();
             Arc::new(move |mut event: spark_agent_adapter::CodergenEvent| {
                 if let Some((active, estimated_tokens)) = event.thinking_state() {
@@ -553,7 +599,13 @@ impl RuntimeHandlerRunner {
                 let append_result = if let Some(activity) = activity.as_ref() {
                     activity
                         .append_event(value, crate::events::utc_timestamp())
-                        .and_then(|stored| project_execution_event(activity, &stored))
+                        .and_then(|stored| {
+                            project_execution_event(
+                                activity,
+                                &stored,
+                                &mut orders.lock().unwrap_or_else(|poison| poison.into_inner()),
+                            )
+                        })
                         .map_err(
                             |error| crate::error::RuntimeStorageError::InvalidRuntimeGraph {
                                 reason: error.to_string(),
@@ -621,10 +673,12 @@ impl RuntimeHandlerRunner {
         // Text-only completions never stream a content event, so the final
         // response text would otherwise be invisible to the execution
         // transcript. Journal a synthetic completion for those.
+        // A subagent's text is not the node's.
         let streamed_assistant_content = execution.events.iter().any(|event| {
             event
                 .payload
                 .get("turn_stream_event")
+                .filter(|value| value["source"]["parent_call_id"].is_null())
                 .and_then(|value| value.get("kind"))
                 .and_then(serde_json::Value::as_str)
                 .is_some_and(|kind| matches!(kind, "content_delta" | "content_completed"))

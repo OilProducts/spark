@@ -710,15 +710,24 @@ struct ClaudeCodeTurnState {
     /// The final result has been reported; earlier results are commentary.
     completed: bool,
     block_counter: usize,
-    partial_block_ids: BTreeMap<usize, String>,
-    pending_text_block_ids: VecDeque<String>,
-    pending_reasoning_block_ids: VecDeque<String>,
+    /// Each agent's streamed blocks, keyed by the subagent call it runs
+    /// under; None is the turn's own agent.
+    blocks: BTreeMap<Option<String>, AgentBlocks>,
     last_text_item_id: Option<String>,
     /// The item the latest result's text was reported under.
     result_item_id: Option<String>,
     tool_calls: BTreeMap<String, Value>,
     /// The thinking block in progress, as the live indicator reports it.
     thinking_block: Option<ThinkingBlockProgress>,
+}
+
+/// The item ids of one agent's blocks: those streaming, by content index,
+/// and those streamed but not yet completed, oldest first.
+#[derive(Debug, Default)]
+struct AgentBlocks {
+    partial: BTreeMap<usize, String>,
+    pending_text: VecDeque<String>,
+    pending_reasoning: VecDeque<String>,
 }
 
 #[derive(Debug)]
@@ -938,11 +947,20 @@ impl ClaudeCodeTurnState {
                 _ => "failed",
             }
         };
-        if let Some(tool_uses) = message
-            .pointer("/usage/tool_uses")
-            .filter(|value| value.is_u64())
+        for (key, pointer) in [
+            ("tool_uses", "/usage/tool_uses"),
+            ("total_tokens", "/usage/total_tokens"),
+            ("duration_ms", "/usage/duration_ms"),
+        ] {
+            if let Some(value) = message.pointer(pointer).filter(|value| value.is_u64()) {
+                tool_call.insert(key.to_string(), value.clone());
+            }
+        }
+        if let Some(name) = message
+            .get("last_tool_name")
+            .filter(|value| value.is_string())
         {
-            tool_call.insert("tool_uses".to_string(), tool_uses.clone());
+            tool_call.insert("last_tool_name".to_string(), name.clone());
         }
         let tool_call = Value::Object(tool_call.clone());
         // ToolCallStarted re-upserts the segment live; the tool_result stays
@@ -959,9 +977,10 @@ impl ClaudeCodeTurnState {
     }
 
     fn ingest_assistant(&mut self, message: &Value) -> Vec<TurnStreamEvent> {
-        // A subagent's text and thinking stay out of the main turn; its tool
-        // calls nest under the call that spawned it.
+        // A subagent's text, thinking and tool calls nest under the call that
+        // spawned it; only the turn's own text is its reply.
         let parent_call_id = message.get("parent_tool_use_id").and_then(Value::as_str);
+        let parent = parent_call_id.map(str::to_string);
         let mut events = Vec::new();
         let blocks = message
             .pointer("/message/content")
@@ -970,15 +989,16 @@ impl ClaudeCodeTurnState {
             .unwrap_or_default();
         for block in blocks {
             match block.get("type").and_then(Value::as_str).unwrap_or("") {
-                "text" | "thinking" if parent_call_id.is_some() => {}
                 "text" => {
                     let text = block.get("text").and_then(Value::as_str).unwrap_or("");
                     if text.trim().is_empty() {
                         continue;
                     }
-                    let item_id = self.completed_item_id(TurnStreamChannel::Assistant);
-                    self.last_text_item_id = Some(item_id.clone());
-                    self.assistant_texts.push(text.to_string());
+                    let item_id = self.completed_item_id(&parent, TurnStreamChannel::Assistant);
+                    if parent.is_none() {
+                        self.last_text_item_id = Some(item_id.clone());
+                        self.assistant_texts.push(text.to_string());
+                    }
                     events.push(stream_event(
                         TurnStreamEventKind::ContentCompleted,
                         self.session_id.as_deref(),
@@ -988,6 +1008,7 @@ impl ClaudeCodeTurnState {
                             event.content_delta = Some(text.to_string());
                             event.message = Some(text.to_string());
                             event.source.item_id = Some(item_id);
+                            event.source.parent_call_id = parent.clone();
                             event.phase = Some("commentary".to_string());
                         },
                     ));
@@ -997,7 +1018,7 @@ impl ClaudeCodeTurnState {
                     if thinking.trim().is_empty() {
                         continue;
                     }
-                    let item_id = self.completed_item_id(TurnStreamChannel::Reasoning);
+                    let item_id = self.completed_item_id(&parent, TurnStreamChannel::Reasoning);
                     events.push(stream_event(
                         TurnStreamEventKind::ContentCompleted,
                         self.session_id.as_deref(),
@@ -1007,6 +1028,7 @@ impl ClaudeCodeTurnState {
                             event.content_delta = Some(thinking.to_string());
                             event.message = Some(thinking.to_string());
                             event.source.item_id = Some(item_id);
+                            event.source.parent_call_id = parent.clone();
                             event.phase = Some("commentary".to_string());
                         },
                     ));
@@ -1036,15 +1058,17 @@ impl ClaudeCodeTurnState {
     }
 
     fn ingest_stream_event(&mut self, message: &Value) -> Vec<TurnStreamEvent> {
-        if !message["parent_tool_use_id"].is_null() {
-            return Vec::new();
-        }
+        // A subagent streams its own blocks; the thinking indicator is the
+        // turn's own agent's.
+        let parent = message["parent_tool_use_id"].as_str().map(str::to_string);
         let event = message.get("event").unwrap_or(message);
         match event.get("type").and_then(Value::as_str) {
             Some("message_start") => {
-                self.partial_block_ids.clear();
+                self.blocks.entry(parent).or_default().partial.clear();
                 return Vec::new();
             }
+            Some("content_block_delta") => {}
+            _ if parent.is_some() => return Vec::new(),
             Some("content_block_start") => {
                 let thinking = matches!(
                     event.pointer("/content_block/type").and_then(Value::as_str),
@@ -1058,7 +1082,6 @@ impl ClaudeCodeTurnState {
                 };
             }
             Some("content_block_stop" | "message_stop") => return self.end_thinking(),
-            Some("content_block_delta") => {}
             _ => return Vec::new(),
         }
         let Some(index) = event
@@ -1084,7 +1107,7 @@ impl ClaudeCodeTurnState {
         };
         // A withheld thought's deltas carry only this estimate, with empty text.
         let mut events = match delta.get("estimated_tokens").and_then(Value::as_u64) {
-            Some(tokens) if channel == TurnStreamChannel::Reasoning => {
+            Some(tokens) if channel == TurnStreamChannel::Reasoning && parent.is_none() => {
                 self.thinking_tokens(Some(tokens))
             }
             _ => Vec::new(),
@@ -1092,15 +1115,12 @@ impl ClaudeCodeTurnState {
         let Some(text) = text.filter(|text| !text.is_empty()) else {
             return events;
         };
-        let (item_id, is_new) = self.item_id_for_partial(index);
+        let (item_id, is_new) = self.item_id_for_partial(&parent, index);
         if is_new {
+            let blocks = self.blocks.entry(parent.clone()).or_default();
             match channel {
-                TurnStreamChannel::Assistant => {
-                    self.pending_text_block_ids.push_back(item_id.clone())
-                }
-                TurnStreamChannel::Reasoning => {
-                    self.pending_reasoning_block_ids.push_back(item_id.clone())
-                }
+                TurnStreamChannel::Assistant => blocks.pending_text.push_back(item_id.clone()),
+                TurnStreamChannel::Reasoning => blocks.pending_reasoning.push_back(item_id.clone()),
                 _ => {}
             }
         }
@@ -1113,26 +1133,29 @@ impl ClaudeCodeTurnState {
                 stream_event.content_delta = Some(text.to_string());
                 stream_event.message = Some(text.to_string());
                 stream_event.source.item_id = Some(item_id);
+                stream_event.source.parent_call_id = parent;
                 stream_event.phase = Some("commentary".to_string());
             },
         ));
         events
     }
 
-    fn item_id_for_partial(&mut self, index: usize) -> (String, bool) {
-        if let Some(item_id) = self.partial_block_ids.get(&index) {
+    fn item_id_for_partial(&mut self, parent: &Option<String>, index: usize) -> (String, bool) {
+        let blocks = self.blocks.entry(parent.clone()).or_default();
+        if let Some(item_id) = blocks.partial.get(&index) {
             return (item_id.clone(), false);
         }
         self.block_counter += 1;
         let item_id = format!("block-{}", self.block_counter);
-        self.partial_block_ids.insert(index, item_id.clone());
+        blocks.partial.insert(index, item_id.clone());
         (item_id, true)
     }
 
-    fn completed_item_id(&mut self, channel: TurnStreamChannel) -> String {
+    fn completed_item_id(&mut self, parent: &Option<String>, channel: TurnStreamChannel) -> String {
+        let blocks = self.blocks.entry(parent.clone()).or_default();
         let pending = match channel {
-            TurnStreamChannel::Assistant => self.pending_text_block_ids.pop_front(),
-            TurnStreamChannel::Reasoning => self.pending_reasoning_block_ids.pop_front(),
+            TurnStreamChannel::Assistant => blocks.pending_text.pop_front(),
+            TurnStreamChannel::Reasoning => blocks.pending_reasoning.pop_front(),
             _ => None,
         };
         pending.unwrap_or_else(|| {
@@ -1171,9 +1194,27 @@ impl ClaudeCodeTurnState {
             let changes = (!is_error)
                 .then(|| file_changes::payload(edit_file_changes(&tool_call, structured)))
                 .flatten();
+            let is_subagent = tool_call["kind"] == "subagent";
             if let Some(payload) = tool_call.as_object_mut() {
-                payload.insert("output".to_string(), tool_result_preview(&block));
+                payload.insert(
+                    "output".to_string(),
+                    tool_result_output(&block, !is_subagent),
+                );
                 payload.insert("is_error".to_string(), Value::Bool(is_error));
+                // A subagent's run totals, as its structured result reports them.
+                for (key, field) in [
+                    ("duration_ms", "totalDurationMs"),
+                    ("total_tokens", "totalTokens"),
+                    ("tool_uses", "totalToolUseCount"),
+                ] {
+                    if let Some(value) = structured
+                        .filter(|_| is_subagent)
+                        .and_then(|result| result.get(field))
+                        .filter(|value| value.is_u64())
+                    {
+                        payload.insert(key.to_string(), value.clone());
+                    }
+                }
                 if let Some(changes) = changes {
                     payload.insert("file_changes".to_string(), changes);
                 }
@@ -1342,10 +1383,13 @@ fn canonical_tool_call(block: &Value) -> Value {
                 "title".to_string(),
                 json!(input_string("description").unwrap_or(name)),
             );
-            for key in ["subagent_type", "prompt"] {
+            for key in ["subagent_type", "prompt", "model"] {
                 if let Some(value) = input_string(key) {
                     payload.insert(key.to_string(), json!(value));
                 }
+            }
+            if let Some(background) = input.get("run_in_background").filter(|v| v.is_boolean()) {
+                payload.insert("run_in_background".to_string(), background.clone());
             }
         }
         _ => {
@@ -1460,7 +1504,10 @@ fn stream_event(
     event
 }
 
-fn tool_result_preview(block: &Value) -> Value {
+/// A tool result's text, cut to a preview unless `bounded` is false: a
+/// subagent's reply is kept whole, and storage keeps its full text beside
+/// the transcript's preview.
+fn tool_result_output(block: &Value, bounded: bool) -> Value {
     let text = match block.get("content") {
         Some(Value::String(text)) => text.clone(),
         Some(Value::Array(items)) => items
@@ -1470,7 +1517,7 @@ fn tool_result_preview(block: &Value) -> Value {
             .join("\n"),
         _ => String::new(),
     };
-    if text.chars().count() > TOOL_RESULT_PREVIEW_LIMIT {
+    if bounded && text.chars().count() > TOOL_RESULT_PREVIEW_LIMIT {
         let truncated: String = text.chars().take(TOOL_RESULT_PREVIEW_LIMIT).collect();
         json!(format!("{truncated}\n… [truncated]"))
     } else {

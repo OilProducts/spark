@@ -147,6 +147,10 @@ pub struct TranscriptSegment {
     pub request_user_input: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Value>,
+    /// The subagent call this segment's agent runs under; absent for the
+    /// turn's own agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_call_id: Option<String>,
     /// Run-scope boundary metadata; present only on `boundary` segments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boundary: Option<BoundaryMeta>,

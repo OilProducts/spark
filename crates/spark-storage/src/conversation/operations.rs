@@ -18,9 +18,9 @@ use spark_common::agent_settings::HarnessIdentity;
 use spark_common::events::{TurnStreamChannel, TurnStreamEvent, TurnStreamEventKind};
 use spark_common::forms::FormReply;
 use spark_common::segments::{
-    assistant_segment_id, continued_segment_id, event_text, finalize_segment,
-    materialize_segment_for_event, non_empty_string, normalize_assistant_text, plan_segment_id,
-    reasoning_segment_id, request_user_input_answer_summary, tool_segment_id,
+    assistant_segment_id, continued_segment_id, event_parent_call_id, event_text, finalize_segment,
+    is_subagent_segment, materialize_segment_for_event, non_empty_string, normalize_assistant_text,
+    plan_segment_id, reasoning_segment_id, request_user_input_answer_summary, tool_segment_id,
 };
 
 use crate::error::{Result, StorageError};
@@ -1056,6 +1056,7 @@ impl Op<'_> {
                 if event.channel == Some(TurnStreamChannel::Assistant)
                     && !plan_mode
                     && is_final_answer_phase(event.phase.as_deref())
+                    && event_parent_call_id(&event).is_none()
                 {
                     let content = event_text(&event).or_else(|| {
                         segment
@@ -1603,14 +1604,18 @@ impl Op<'_> {
     /// The existing finalization rules for a returned execution. Returns
     /// false when it only waits for a question's answer (never when
     /// `terminal`).
-    /// The turn's completed final answer and plan segments.
+    /// The turn's own completed final answer and plan segments; a
+    /// subagent's are never the turn's.
     fn results(&self, turn_id: &str) -> Result<(Option<Value>, Option<Value>)> {
         let segments = self.turn_segments(turn_id, None)?;
         let complete = |kind: &str, accept: &dyn Fn(&Value) -> bool| {
             segments
                 .iter()
                 .find(|segment| {
-                    segment["kind"] == kind && segment["status"] == "complete" && accept(segment)
+                    segment["kind"] == kind
+                        && segment["status"] == "complete"
+                        && !is_subagent_segment(segment)
+                        && accept(segment)
                 })
                 .cloned()
         };

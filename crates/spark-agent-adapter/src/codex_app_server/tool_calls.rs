@@ -86,8 +86,18 @@ pub(super) fn command_execution_tool_call_payload(
 }
 
 /// A collab agent call, shown like any backend's subagent call. Items from
-/// the child thread arrive on their own thread and are not nested here.
+/// the child thread arrive on their own thread and are not nested here; the
+/// call reports each child agent's status and last message.
 fn subagent_tool_call_payload(item: &Map<String, Value>, default_status: &str) -> Value {
+    let title = match object_text(item, &["tool"]).as_deref() {
+        Some("spawnAgent") => "Spawn agent".to_string(),
+        Some("wait") => "Wait for agents".to_string(),
+        Some("sendInput") => "Message agent".to_string(),
+        Some("closeAgent") => "Close agent".to_string(),
+        Some("resumeAgent") => "Resume agent".to_string(),
+        Some(other) => other.to_string(),
+        None => "Subagent".to_string(),
+    };
     let mut tool_call = Map::from_iter([
         (
             "id".to_string(),
@@ -98,13 +108,51 @@ fn subagent_tool_call_payload(item: &Map<String, Value>, default_status: &str) -
             "status".to_string(),
             json!(normalize_tool_status(item, default_status)),
         ),
-        (
-            "title".to_string(),
-            json!(object_text(item, &["tool"]).unwrap_or_else(|| "Subagent".to_string())),
-        ),
+        ("title".to_string(), json!(title)),
     ]);
-    if let Some(prompt) = object_text(item, &["prompt"]) {
-        tool_call.insert("prompt".to_string(), json!(prompt));
+    for key in ["prompt", "model"] {
+        if let Some(value) = object_text(item, &[key]) {
+            tool_call.insert(key.to_string(), json!(value));
+        }
+    }
+    let agents = item
+        .get("agentsStates")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .map(|(thread_id, state)| {
+            let status = state["status"].as_str().unwrap_or("unknown");
+            let message = state["message"].as_str().and_then(non_empty);
+            (thread_id, status, message)
+        })
+        .collect::<Vec<_>>();
+    if !agents.is_empty() {
+        let summary = agents
+            .iter()
+            .map(|(thread_id, status, _)| format!("{thread_id}: {status}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        tool_call.insert("summary".to_string(), json!(summary));
+        let replies = agents
+            .iter()
+            .filter_map(|(thread_id, status, message)| Some((thread_id, status, (*message)?)))
+            .collect::<Vec<_>>();
+        let output = match replies.as_slice() {
+            [] => None,
+            [(_, _, message)] => Some(message.to_string()),
+            _ => Some(
+                replies
+                    .iter()
+                    .map(|(thread_id, status, message)| {
+                        format!("### {thread_id} ({status})\n\n{message}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            ),
+        };
+        if let Some(output) = output {
+            tool_call.insert("output".to_string(), json!(output));
+        }
     }
     Value::Object(tool_call)
 }

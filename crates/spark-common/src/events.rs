@@ -162,6 +162,10 @@ pub struct TurnStreamSource {
     pub summary_index: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_kind: Option<String>,
+    /// The subagent call this event's agent runs under; absent for the turn's
+    /// own agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_call_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
