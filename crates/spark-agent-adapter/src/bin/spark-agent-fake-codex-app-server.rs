@@ -34,6 +34,7 @@ fn main() {
             matches!(
                 mode.as_str(),
                 "request-user-input"
+                    | "subagent-question"
                     | "interruptible-question"
                     | "interruptible-questions"
                     | "question-then-exit"
@@ -224,14 +225,26 @@ fn run_default(
                             "options": null
                         }));
                     }
+                    // A subagent's own thread asks instead of the turn's.
+                    let (thread, turn) = if mode == "subagent-question" {
+                        write_json(
+                            &mut stdout,
+                            json!({"method": "item/started", "params": {"threadId": "thread-test", "turnId": "turn-test",
+                                "item": {"id": "act-1", "type": "subAgentActivity", "kind": "started",
+                                    "agentThreadId": "thread-child", "agentPath": "/root/reviewer"}}}),
+                        );
+                        ("thread-child", "turn-child")
+                    } else {
+                        ("thread-test", "turn-test")
+                    };
                     write_json(
                         &mut stdout,
                         json!({
                             "id": "server-request-1",
                             "method": "item/tool/requestUserInput",
                             "params": {
-                                "threadId": "thread-test",
-                                "turnId": "turn-test",
+                                "threadId": thread,
+                                "turnId": turn,
                                 "itemId": "input-test",
                                 "questions": questions,
                                 "autoResolutionMs": null

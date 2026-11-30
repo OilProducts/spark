@@ -474,6 +474,7 @@ pub fn materialize_segment_for_event<S: SegmentStore + ?Sized>(
             append_tool_call_output(&mut segment, event.content_delta.as_deref().unwrap_or(""));
             stamp_parent_call_id(&mut segment, event);
             set_string_value(&mut segment, "status", "running");
+            remove_key(&mut segment, "completed_at");
             set_string_value(&mut segment, "updated_at", now);
             set_value(
                 &mut segment,

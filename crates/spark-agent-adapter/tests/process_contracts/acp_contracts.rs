@@ -669,10 +669,13 @@ fn acp_subagent_calls_stay_subagents_keep_results_and_own_their_conversations() 
             "content": text("Created the following subagent:\n{\"conversationId\": \"conv-p\"}")}),
         json!({"sessionUpdate": "tool_call", "toolCallId": "conv-p:call-1", "title": "Read file",
             "kind": "read", "status": "completed"}),
-        // The one subagent no conversation names owns a call scoped to an
-        // unknown conversation.
+        // The one invoke_subagent no conversation names owns a call scoped
+        // to an unknown conversation; another agent's Task does not count.
         subagent("sub-b", "Fixer"),
+        json!({"sessionUpdate": "tool_call", "toolCallId": "task-1", "title": "Explore", "kind": "think",
+            "status": "in_progress", "_meta": {"claudeCode": {"toolName": "Task"}}}),
         unscoped.clone(),
+        done("task-1"),
         json!({"sessionUpdate": "tool_call_update", "toolCallId": "sub-a", "status": "completed",
             "rawOutput": {"response": "All good."}}),
         // Empty results never hide what was reported.
@@ -689,7 +692,9 @@ fn acp_subagent_calls_stay_subagents_keep_results_and_own_their_conversations() 
     };
     let sub_a = of("sub-a");
     assert_eq!(sub_a.len(), 4);
-    assert!(sub_a.iter().all(|call| call["kind"] == "subagent"));
+    assert!(sub_a
+        .iter()
+        .all(|call| call["kind"] == "subagent" && call["name"] == "invoke_subagent"));
     assert_eq!(sub_a[3]["output"], "All good.");
     assert!(of("conv-p:call-1")
         .iter()
@@ -716,6 +721,23 @@ fn acp_subagent_calls_stay_subagents_keep_results_and_own_their_conversations() 
                 .iter()
                 .all(|call| call.get("parent_call_id").is_none())
     );
+
+    // A subagent call scoped to a conversation never runs under itself.
+    let nested = format!("{uuid}:sub-n");
+    let calls = run_updates(vec![
+        json!({"sessionUpdate": "tool_call", "toolCallId": nested, "title": "invoke_subagent",
+            "kind": "other", "status": "in_progress", "rawInput": {"Role": "Nested"}}),
+        done(&nested),
+        chunk("agent_message_chunk", "Done."),
+    ]);
+    let nested_calls = calls
+        .iter()
+        .filter(|call| call["id"] == nested)
+        .collect::<Vec<_>>();
+    assert_eq!(nested_calls.len(), 2);
+    assert!(nested_calls
+        .iter()
+        .all(|call| call["kind"] == "subagent" && call.get("parent_call_id").is_none()));
 }
 
 #[test]

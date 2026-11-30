@@ -666,6 +666,12 @@ fn reopened_tool_calls_clear_completion_and_errors_keep_streamed_text() {
         by_kind(json!({"kind": "tool_call_updated", "status": "running", "tool_call": call}));
     assert_eq!(running["status"], "running");
     assert!(running.get("completed_at").is_none(), "{running}");
+    // So does one whose late output names it only by item id.
+    by_kind(json!({"kind": "tool_call_completed", "status": "completed", "tool_call": call}));
+    let output = by_kind(json!({"kind": "tool_call_updated", "content_delta": "late",
+        "source": {"item_id": "toolu_agent"}}));
+    assert_eq!(output["status"], "running");
+    assert!(output.get("completed_at").is_none(), "{output}");
 
     by_kind(
         json!({"kind": "content_delta", "channel": "assistant", "content_delta": "Half an answer",

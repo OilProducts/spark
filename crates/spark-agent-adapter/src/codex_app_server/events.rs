@@ -758,6 +758,9 @@ fn subagent_events(
             .map_or("running", |(_, status, _)| status);
         tool_call["status"] = json!(status_text(state, "running"));
     }
+    // An end the spawn reports stands over the running an activity reported.
+    let ended = Some(tool_call["status"].clone())
+        .filter(|status| !activity && (status == "completed" || status == "failed"));
     let spawn = item_id
         .as_ref()
         .filter(|_| !activity)
@@ -777,6 +780,9 @@ fn subagent_events(
                 call[key] = value;
             }
         }
+    }
+    if let Some(status) = ended {
+        call["status"] = status;
     }
     if call.get("status").is_none() {
         call["status"] = json!("running");
@@ -870,8 +876,9 @@ fn thread_owner<'a>(
 }
 
 /// A named thread's notification, translated by its owner. A subagent's
-/// activity toward the turn's thread, itself, or a thread another owns,
-/// such as an ancestor, is it messaging that agent, not a subagent of its own.
+/// activity toward the turn's thread, itself, or a thread another owns, or
+/// whose path is the root's or an ancestor's, is it messaging that agent,
+/// not a subagent of its own.
 fn owned_thread_events(
     message: &Value,
     thread_id: &str,
@@ -879,17 +886,16 @@ fn owned_thread_events(
     state: &mut CodexAppServerTurnState,
 ) -> Vec<TurnStreamEvent> {
     let item = message.pointer("/params/item").unwrap_or(&Value::Null);
-    let target = matches!(
+    let activity = matches!(
         item["type"].as_str(),
         Some("subAgentActivity" | "SubAgentActivity")
-    )
-    .then(|| {
-        ["agent_thread_id", "agentThreadId"]
-            .iter()
+    );
+    let field = |keys: [&str; 2]| {
+        keys.iter()
             .find_map(|key| item[*key].as_str())
-    })
-    .flatten();
-    if let Some(target) = target {
+            .filter(|_| activity)
+    };
+    if let Some(target) = field(["agent_thread_id", "agentThreadId"]) {
         if target == turn_thread_id
             || target == thread_id
             || thread_owner(state, target)
@@ -898,10 +904,26 @@ fn owned_thread_events(
             return Vec::new();
         }
     }
-    match thread_owner(state, thread_id) {
-        Some((owner_id, owner)) => subagent_thread_events(message, thread_id, owner_id, owner),
-        None => Vec::new(),
+    let Some((owner_id, owner)) = thread_owner(state, thread_id) else {
+        return Vec::new();
+    };
+    if let Some(path) = field(["agent_path", "agentPath"]) {
+        let segments = |path: &str| {
+            path.split('/')
+                .filter(|segment| !segment.trim().is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let target = segments(path);
+        let own = owner.subagents[thread_id]["agent_path"]
+            .as_str()
+            .map(segments)
+            .unwrap_or_default();
+        if target.len() <= 1 || own.starts_with(&target) {
+            return Vec::new();
+        }
     }
+    subagent_thread_events(message, thread_id, owner_id, owner)
 }
 
 /// The held output of threads now named, translated by their owners; what
@@ -1073,21 +1095,6 @@ mod tests {
         let replayed = release_held_subagent_messages("thread-parent", &mut state);
         assert_eq!(replayed.len(), 1);
         assert_eq!(state.held_thread_bytes, 0);
-
-        // A subagent's question reaches the turn under its call.
-        let question = json!({
-            "method": "item/tool/requestUserInput",
-            "params": {"threadId": "thread-a", "turnId": "turn-child", "itemId": "ask-1",
-                "questions": [{"id": "choice", "question": "Pick one"}]}
-        });
-        let events = process_subagent_thread_message(&question, "thread-parent", &mut state)
-            .expect("subagent thread");
-        assert_eq!(events.len(), 1);
-        assert_eq!(
-            events[0].kind,
-            TurnStreamEventKind::RequestUserInputRequested
-        );
-        assert_eq!(events[0].source.parent_call_id.as_deref(), Some("thread-a"));
 
         // With the budget released, another thread's message fits again.
         assert!(hold_thread_message(

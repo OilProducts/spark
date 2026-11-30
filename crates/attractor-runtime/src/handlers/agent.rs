@@ -179,6 +179,43 @@ fn failed(sink_error: &Mutex<Option<String>>) -> bool {
         .is_some()
 }
 
+/// Runs one transcript write on the held projection unless a live write
+/// already failed, and records its failure before the projection is
+/// released: a later record would move the recovery point past what was
+/// lost. None when it was skipped.
+fn write_live<T>(
+    projection: &mut Projection,
+    sink_error: &Mutex<Option<String>>,
+    write: impl FnOnce(&mut Projection) -> spark_storage::Result<T>,
+) -> Option<spark_storage::Result<T>> {
+    if failed(sink_error) {
+        return None;
+    }
+    let written = write(projection);
+    if let Err(error) = &written {
+        sink_error
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get_or_insert(error.to_string());
+    }
+    Some(written)
+}
+
+/// [`write_live`] on the shared projection, waiting for any write in progress.
+fn project_live<T>(
+    projection: &Mutex<Projection>,
+    sink_error: &Mutex<Option<String>>,
+    write: impl FnOnce(&mut Projection) -> spark_storage::Result<T>,
+) -> Option<spark_storage::Result<T>> {
+    write_live(
+        &mut projection
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()),
+        sink_error,
+        write,
+    )
+}
+
 /// A unit as the turn stream event it serializes, when it is one.
 fn unit_event(unit: &Value) -> Option<TurnStreamEvent> {
     serde_json::from_value(unit.clone()).ok()
@@ -823,22 +860,18 @@ impl RuntimeHandlerRunner {
                 }
                 let value = serde_json::to_value(&event).unwrap_or_else(|_| json!({}));
                 let append_result = if let Some(activity) = activity.as_ref() {
-                    activity
-                        .append_event(value, crate::events::utc_timestamp())
-                        .and_then(|stored| {
-                            project_execution_event(
-                                activity,
-                                &stored,
-                                &mut projection
-                                    .lock()
-                                    .unwrap_or_else(|poison| poison.into_inner()),
-                            )
-                        })
-                        .map_err(
-                            |error| crate::error::RuntimeStorageError::InvalidRuntimeGraph {
-                                reason: error.to_string(),
-                            },
-                        )
+                    let Some(appended) = project_live(&projection, &sink_error, |projection| {
+                        let stored =
+                            activity.append_event(value, crate::events::utc_timestamp())?;
+                        project_execution_event(activity, &stored, projection)
+                    }) else {
+                        return;
+                    };
+                    appended.map_err(|error| {
+                        crate::error::RuntimeStorageError::InvalidRuntimeGraph {
+                            reason: error.to_string(),
+                        }
+                    })
                 } else {
                     let raw_event = crate::events::codergen_adapter_event(
                         &run_id,
@@ -896,24 +929,11 @@ impl RuntimeHandlerRunner {
                 while stopped.recv_timeout(LIVE_FLUSH_INTERVAL)
                     == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
                 {
-                    if failed(&sink_error) {
-                        continue;
-                    }
-                    let mut held = projection
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner());
-                    let flushed = held.flush(&activity, &crate::events::utc_timestamp());
-                    // Failed before the projection is released, so no later
-                    // record moves the recovery point past the lost growth.
-                    if let Err(error) = &flushed {
-                        sink_error
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner())
-                            .get_or_insert(error.to_string());
-                    }
-                    drop(held);
+                    let flushed = project_live(&projection, &sink_error, |projection| {
+                        projection.flush(&activity, &crate::events::utc_timestamp())
+                    });
                     match flushed {
-                        Ok(true) => {
+                        Some(Ok(true)) => {
                             if let Some(sink) = &external_event_sink {
                                 if let Err(error) = sink(crate::events::codergen_adapter_event(
                                     &run_id,
@@ -932,7 +952,7 @@ impl RuntimeHandlerRunner {
                                 observer(&run_id);
                             }
                         }
-                        Ok(false) | Err(_) => {}
+                        _ => {}
                     }
                 }
             });
@@ -945,12 +965,12 @@ impl RuntimeHandlerRunner {
             let _ = handle.join();
         }
         // What the stream grew last is kept, even when it ends incomplete.
-        if let Some(activity) = activity.as_ref().filter(|_| !failed(&live_sink_error)) {
-            projection
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .flush(activity, &crate::events::utc_timestamp())
-                .map_err(|error| RuntimeNodeError::runtime(error.to_string()))?;
+        if let Some(activity) = activity.as_ref() {
+            if let Some(Err(error)) = project_live(&projection, &live_sink_error, |projection| {
+                projection.flush(activity, &crate::events::utc_timestamp())
+            }) {
+                return Err(RuntimeNodeError::runtime(error.to_string()));
+            }
         }
         let execution = execution.map_err(|error| {
             if clarification_interrupted.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1064,5 +1084,48 @@ mod tests {
             std::fs::read_to_string(temp.path().join("tool-output/call-1.txt")).expect("artifact"),
             full_output
         );
+    }
+
+    /// A live event waiting on the projection while a flush fails behind
+    /// it records nothing, so recovery still resumes at the lost growth.
+    #[test]
+    fn a_live_event_behind_a_failed_flush_is_not_projected() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let activity = spark_storage::ActivityRepository::new(temp.path());
+        let projection = Mutex::new(Projection::default());
+        let sink_error = Mutex::new(None);
+        let live = |text: &str| {
+            json!({"event_type": "agent_event", "payload": {"turn_stream_event": {
+                "kind": "content_delta", "channel": "assistant", "content_delta": text,
+                "source": {"item_id": "block-1", "parent_call_id": "toolu_agent"}}}})
+        };
+        let activity = &activity;
+        let append = |value: Value| {
+            move |projection: &mut Projection| {
+                let stored = activity.append_event(value, "t".to_string())?;
+                project_execution_event(activity, &stored, projection)
+            }
+        };
+        // Streamed growth waits for its record.
+        project_live(&projection, &sink_error, append(live("Checking ")))
+            .expect("written")
+            .expect("projected");
+        assert!(projection.lock().unwrap().pending.is_some());
+        // Its record cannot be written.
+        std::fs::create_dir_all(activity.transcript_path()).unwrap();
+
+        let mut held = projection.lock().unwrap();
+        std::thread::scope(|scope| {
+            let waiting =
+                scope.spawn(|| project_live(&projection, &sink_error, append(live("the config."))));
+            let flushed = write_live(&mut held, &sink_error, |projection| {
+                projection.flush(activity, "t")
+            });
+            assert!(matches!(flushed, Some(Err(_))));
+            drop(held);
+            assert!(waiting.join().unwrap().is_none());
+        });
+        assert!(failed(&sink_error));
+        assert_eq!(activity.read_events().unwrap().len(), 1);
     }
 }
