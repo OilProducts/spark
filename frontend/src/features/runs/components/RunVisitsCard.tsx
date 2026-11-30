@@ -103,15 +103,18 @@ function useFollowOutput(ref: RefObject<HTMLElement | null>, active: boolean) {
     const gap = (scroller: HTMLElement, node: HTMLElement) => node.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom
     useEffect(() => {
         const node = ref.current
-        const scroller = scrollParent(node)
-        if (!active || !node || !scroller) return
-        const update = () => {
+        if (!active || !node) return
+        // Whichever element scrolls the work now: it changes as the layout crosses its breakpoint.
+        const update = (event?: Event) => {
+            if (event && event.target !== document && !(event.target instanceof Node && event.target.contains(node))) return
+            const scroller = scrollParent(node)
+            if (!scroller) return
             const below = gap(scroller, node)
             pinned.current = below <= FOLLOW_THRESHOLD_PX && (below >= -FOLLOW_THRESHOLD_PX || scroller.scrollHeight <= scroller.clientHeight)
         }
         update()
-        scroller.addEventListener('scroll', update, { passive: true })
-        return () => scroller.removeEventListener('scroll', update)
+        document.addEventListener('scroll', update, { capture: true, passive: true })
+        return () => document.removeEventListener('scroll', update, { capture: true })
     }, [ref, active])
     useLayoutEffect(() => {
         const node = ref.current
@@ -486,8 +489,9 @@ export function RunVisitsCard({
 
     // One SubagentThreads in both layouts, so an open subagent and its Split outlast a resize across
     // them. ponytail: what scrolls the details changes across the breakpoint (the details themselves
-    // beside the steps, the view on a phone), so the reading position does not carry across it, with
-    // or without a subagent open; anchor on the content in view if that comes to matter. On a phone the details lead, the steps and graph follow; beside the steps,
+    // beside the steps, the view on a phone), so with Main in view throughout, the reading position does
+    // not carry across it (a Split that hid Main brings it back as Main shows again); anchor on the
+    // content in view if that comes to matter. On a phone the details lead, the steps and graph follow; beside the steps,
     // the details sit under any graph pane. Above whichever element scrolls, so the visit's subagent
     // threads stay in view; one opened in place stands in for the details, steering included.
     return (

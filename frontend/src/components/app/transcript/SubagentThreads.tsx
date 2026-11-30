@@ -89,11 +89,33 @@ function shownSubagents(entries: readonly Entry[], topLevel: readonly Entry[], c
 /** Whether an element scrolls vertically: the page, or a box that lets its content scroll rather than clipping it. */
 const scrolls = (element: Element) => element === document.scrollingElement || ['auto', 'scroll'].includes(getComputedStyle(element).overflowY)
 
-/** How to put a scroller back where it is now; one scrolled down to its end follows what arrives meanwhile. */
-const placeOf = (scroller: HTMLElement) => {
+/** What of Main is being read, at the top of its view below the bar, and where on screen it stands. */
+type Reading = { element: Element; top: number } | null
+const readingOf = (main: HTMLElement, bar: HTMLElement | null): Reading => {
+    const box = main.getBoundingClientRect()
+    const below = Math.max(box.top, bar?.getBoundingClientRect().bottom ?? 0, 0)
+    const hit = document.elementFromPoint?.(box.left + box.width / 2, below + 1)
+    return hit && main.contains(hit) ? { element: hit, top: hit.getBoundingClientRect().top } : null
+}
+
+/**
+ * How to put a scroller back where it is now; one scrolled down to its end follows what arrives
+ * meanwhile. One that no longer scrolls, its place taken by another past a layout breakpoint (a run's
+ * details beside its steps, the page on a phone), instead brings what was read back to where it stood.
+ */
+const placeOf = (scroller: HTMLElement, reading: Reading) => {
     const top = scroller.scrollTop
     const atEnd = top > 0 && scroller.scrollHeight > scroller.clientHeight && scroller.scrollHeight - scroller.clientHeight - top <= 4
-    return () => { scroller.scrollTop = atEnd ? scroller.scrollHeight : top }
+    return () => {
+        if (scrolls(scroller)) {
+            scroller.scrollTop = atEnd ? scroller.scrollHeight : top
+            return
+        }
+        if (!reading?.element.isConnected) return
+        let parent = reading.element.parentElement
+        while (parent && !(scrolls(parent) && parent.scrollHeight > parent.clientHeight)) parent = parent.parentElement
+        if (parent) parent.scrollTop += reading.element.getBoundingClientRect().top - reading.top
+    }
 }
 
 /** Whether Main is laid out: a Split on a surface too narrow for it hides Main all the same. */
@@ -176,7 +198,8 @@ export function SubagentThreads({
         if (mainShown.current && main) {
             const scrollers = new Set([...mainScrollers.current.keys()].filter((scroller) => scroller.isConnected))
             for (let element = main.parentElement; element; element = element.parentElement) if (scrolls(element)) scrollers.add(element)
-            mainPlace.current = { scope, restore: [...scrollers].map(placeOf) }
+            const reading = readingOf(main, barRef.current)
+            mainPlace.current = { scope, restore: [...scrollers].map((scroller) => placeOf(scroller, reading)) }
         }
         setSelection((current) => ({ ...current, id, split: id !== null && (nextSplit ?? current.split) }))
     }, [scope])
@@ -206,7 +229,7 @@ export function SubagentThreads({
         const seen = (event: Event) => {
             const target = event.target === document ? document.scrollingElement : event.target
             if (!(target instanceof HTMLElement) || !(main.contains(target) || target.contains(main)) || !scrolls(target)) return
-            if (mainShown.current && laidOut(main)) mainScrollers.current.set(target, placeOf(target))
+            if (mainShown.current && laidOut(main)) mainScrollers.current.set(target, placeOf(target, readingOf(main, barRef.current)))
         }
         document.addEventListener('scroll', seen, { capture: true, passive: true })
         return () => document.removeEventListener('scroll', seen, { capture: true })
