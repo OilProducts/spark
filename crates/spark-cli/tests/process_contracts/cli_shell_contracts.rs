@@ -3512,11 +3512,21 @@ fn run_steer_transcript_result_and_checkpoint_default_to_spark_run_id() {
             serde_json::json!({
                 "run_id": "run-1", "node_id": "implement", "stage_index": 3, "attempt": 1,
                 "records": [
-                    {"type": "turn_upsert", "turn": {"id": "t-1", "role": "assistant", "status": "streaming"}},
-                    {"type": "segment_upsert", "segment": {"id": "s-1", "turn_id": "t-1", "order": 1, "kind": "tool_call",
+                    // The records the runtime writes: the prompt as a turn,
+                    // the response only as segments of turn "response".
+                    {"type": "turn_upsert", "revision": 1, "committed_at": "t0", "source_event_sequence": 1,
+                        "turn": {"id": "prompt", "role": "user", "kind": "message", "content": "Run the tests.", "status": "complete"}},
+                    {"type": "segment_upsert", "revision": 2, "committed_at": "t1", "source_event_sequence": 2,
+                        "segment": {"id": "segment-tool-call-1", "turn_id": "response", "order": 0, "kind": "tool_call",
+                        "role": "assistant", "status": "running",
+                        "tool_call": {"id": "call-1", "kind": "command_execution", "status": "running", "command": "cargo test"}}},
+                    {"type": "segment_upsert", "revision": 3, "committed_at": "t2", "source_event_sequence": 3,
+                        "segment": {"id": "segment-tool-call-1", "turn_id": "response", "order": 0, "kind": "tool_call",
+                        "role": "assistant", "status": "complete",
                         "tool_call": {"id": "call-1", "kind": "command_execution", "status": "completed", "command": "cargo test", "output": "ok"}}},
-                    {"type": "segment_upsert", "segment": {"id": "s-2", "turn_id": "t-1", "order": 2, "kind": "assistant_message", "content": "Tests pass."}},
-                    {"type": "turn_upsert", "turn": {"id": "t-1", "role": "assistant", "status": "complete"}}
+                    {"type": "segment_upsert", "revision": 4, "committed_at": "t3", "source_event_sequence": 4,
+                        "segment": {"id": "final-response", "turn_id": "response", "order": 4, "kind": "assistant_message",
+                        "role": "assistant", "status": "complete", "content": "Tests pass."}}
                 ]
             })
             .to_string(),
@@ -3548,6 +3558,7 @@ fn run_steer_transcript_result_and_checkpoint_default_to_spark_run_id() {
     assert_eq!(
         output.stdout,
         "Run run-1 node implement (stage 3, attempt 1)\n\n\
+         user (message):\nRun the tests.\n\n\
          assistant (message):\n  [command: $ cargo test (completed)]\n    output: ok\nTests pass.\n"
     );
     let output = run_with_args_and_env(
@@ -3935,25 +3946,75 @@ fn conversation_commands_resolve_the_handle_then_act_on_its_conversation() {
             serde_json::json!({"project_path": "/repo", "answers": {"q1": "Approve"}}),
         )
     );
+    // Answers look back through older pages: --request until it is found,
+    // else until the only pending request is established.
+    let paged = |rows: Vec<Value>| {
+        let mut all = vec![
+            serde_json::json!({"kind": "conversation", "id": "c/1", "deleted": false,
+            "payload": {"handle": "amber-owl", "project_path": "/repo"}}),
+        ];
+        all.extend(rows);
+        HttpResponse::json(
+            200,
+            serde_json::json!({"rows": all, "older_cursor": "cur-1"}).to_string(),
+        )
+    };
+    let older = (
+        "GET".to_string(),
+        "/workspace/api/conversations/by-handle/amber-owl?before=cur-1".to_string(),
+        Value::Null,
+    );
     let (output, requests) = run(
-        &[
-            "answer",
-            "amber-owl",
-            "--request",
-            "r-old",
-            "--form",
-            r#"{"action":"decline"}"#,
+        &["answer", "amber-owl", "--request", "r-old", "--text", "yes"],
+        vec![
+            paged(vec![request_row("r-new", "pending", &["q9"])]),
+            conversation_page(vec![request_row("r-old", "pending", &["q1"])]),
+            acked(),
         ],
-        vec![conversation_page(vec![]), acked()],
     );
     assert_eq!(output.exit_code, 0, "{}", output.stderr);
     assert_eq!(
-        requests[1],
+        requests,
+        [
+            read.clone(),
+            older.clone(),
+            (
+                "POST".to_string(),
+                "/workspace/api/conversations/c%2F1/request-user-input/r-old/answer".to_string(),
+                serde_json::json!({"project_path": "/repo", "answers": {"q1": "yes"}}),
+            )
+        ]
+    );
+    let (output, requests) = run(
+        &["answer", "amber-owl", "--option", "Approve"],
+        vec![
+            paged(vec![request_row("r-1", "pending", &["q1"])]),
+            conversation_page(vec![request_row("r-0", "answered", &["q0"])]),
+            acked(),
+        ],
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    assert_eq!(requests.len(), 3, "{requests:?}");
+    assert_eq!(
+        (&requests[1], &requests[2].1),
         (
-            "POST".to_string(),
-            "/workspace/api/conversations/c%2F1/request-user-input/r-old/answer".to_string(),
-            serde_json::json!({"project_path": "/repo", "form": {"action": "decline"}}),
+            &older,
+            &"/workspace/api/conversations/c%2F1/request-user-input/r-1/answer".to_string()
         )
+    );
+    let (output, requests) = run(
+        &["answer", "amber-owl", "--option", "Approve"],
+        vec![
+            paged(vec![request_row("r-1", "pending", &["q1"])]),
+            conversation_page(vec![request_row("r-0", "pending", &["q0"])]),
+        ],
+    );
+    assert_eq!(output.exit_code, 1, "{}", output.stdout);
+    assert_eq!(requests, [read.clone(), older.clone()]);
+    assert!(
+        output.stderr.contains("2 pending requests (r-1, r-0)"),
+        "{}",
+        output.stderr
     );
 
     // Ambiguity and absence fail after the read, sending nothing more.
@@ -3967,6 +4028,11 @@ fn conversation_commands_resolve_the_handle_then_act_on_its_conversation() {
             &["answer", "amber-owl", "--text", "x"],
             vec![request_row("r-0", "answered", &["q0"])],
             "has no pending request",
+        ),
+        (
+            &["answer", "amber-owl", "--request", "r-9", "--text", "x"],
+            vec![request_row("r-1", "pending", &["q1"])],
+            "has no request r-9",
         ),
         (
             &["answer", "amber-owl", "--text", "x"],
