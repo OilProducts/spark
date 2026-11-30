@@ -16,7 +16,7 @@ use super::controls::{SteerMessage, TurnStop};
 use super::error::{overloaded, rpc_error, CodexAppServerError};
 use super::events::{
     event, extract_turn_id, parse_jsonrpc_line, process_codex_app_server_message,
-    process_subagent_thread_message, CodexAppServerTurnState,
+    process_subagent_thread_message, release_held_subagent_messages, CodexAppServerTurnState,
 };
 use super::json::{id_key, json_len, non_empty};
 use super::trace::{lock, Trace};
@@ -878,6 +878,12 @@ impl Worker {
             if event.source.app_turn_id.is_none() {
                 event.source.app_turn_id = Some(expected_turn_id.clone());
             }
+        }
+        // What subagent threads sent before this named them.
+        for mut event in release_held_subagent_messages(&mut turn.state) {
+            event.source.app_thread_id = Some(turn.thread_id.clone());
+            event.source.app_turn_id = Some(expected_turn_id.clone());
+            normalized.push(event);
         }
         let completed = normalized
             .iter()
