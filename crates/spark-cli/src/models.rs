@@ -4,9 +4,9 @@ use std::fmt::Write as _;
 
 use serde_json::{json, Map, Value};
 
-use crate::client::{failure_output, inert, request_json, Failure, Tokens};
-use crate::output::{success_json, CommandOutput};
-use crate::ApiRequestPlan;
+use crate::client::{inert, request_json, Failure, Tokens};
+use crate::output::{failure, success_json, CommandOutput};
+use crate::{http_status_exit_code, ApiRequestPlan, EXIT_GENERAL_FAILURE};
 
 pub(crate) fn models_text(payload: &Value) -> String {
     let mut text = String::new();
@@ -156,7 +156,8 @@ fn write_model_line(text: &mut String, model: &Value, is_profile: bool) {
 
 /// Each provider's `<plan.path>/<provider>/<endpoint>`, keyed by provider. A
 /// provider that fails keeps its error in its entry, so one unavailable
-/// provider does not hide the others; the command fails when all do.
+/// provider does not hide the others. When all fail, the summary still
+/// prints every provider's error and the command fails, naming each.
 pub(crate) fn provider_statuses(
     plan: &ApiRequestPlan,
     providers: &[String],
@@ -173,39 +174,56 @@ pub(crate) fn provider_statuses(
         };
         let status = match request_json(&request, token) {
             Ok(payload) => payload,
-            Err(error) => {
-                let entry = match &error {
-                    Failure::Transport(message) => json!({ "error": message }),
-                    Failure::Http(status, message) => {
-                        json!({ "error": message, "status_code": status })
-                    }
-                };
-                failures.push((request, error));
-                entry
+            Err(Failure::Transport(message)) => {
+                failures.push((format!("{provider}: {message}"), None));
+                json!({ "error": message })
+            }
+            Err(Failure::Http(status, message)) => {
+                failures.push((format!("{provider}: {message}"), Some(status)));
+                json!({ "error": message, "status_code": status })
             }
         };
         statuses.insert(provider.clone(), status);
     }
-    if failures.len() == providers.len() {
-        if let Some((request, error)) = failures.into_iter().next() {
-            return failure_output(&request, error, token);
+    let output = if text {
+        let mut text = String::new();
+        for (provider, status) in &statuses {
+            let _ = write!(text, "{provider}:");
+            if let Some(error) = status["error"].as_str() {
+                let _ = writeln!(text, " error: {error}");
+            } else if endpoint == "usage" {
+                usage_text(&mut text, status);
+            } else {
+                connection_text(&mut text, status);
+            }
         }
+        CommandOutput::stdout(0, inert(&text))
+    } else {
+        success_json(&Value::Object(statuses))
+    };
+    if failures.is_empty() || failures.len() < providers.len() {
+        return output;
     }
-    if !text {
-        return success_json(&Value::Object(statuses));
+    // The status every provider answered, when they agree.
+    let status = failures
+        .iter()
+        .all(|(_, status)| *status == failures[0].1)
+        .then_some(failures[0].1)
+        .flatten();
+    let message = failures
+        .into_iter()
+        .map(|(message, _)| message)
+        .collect::<Vec<_>>()
+        .join("; ");
+    CommandOutput {
+        stdout: output.stdout,
+        ..failure(
+            message,
+            status.map_or(EXIT_GENERAL_FAILURE, http_status_exit_code),
+            status,
+            Some((&plan.base_url, plan.target_source)),
+        )
     }
-    let mut text = String::new();
-    for (provider, status) in &statuses {
-        let _ = write!(text, "{provider}:");
-        if let Some(error) = status["error"].as_str() {
-            let _ = writeln!(text, " error: {error}");
-        } else if endpoint == "usage" {
-            usage_text(&mut text, status);
-        } else {
-            connection_text(&mut text, status);
-        }
-    }
-    CommandOutput::stdout(0, inert(&text))
 }
 
 fn usage_text(text: &mut String, usage: &Value) {

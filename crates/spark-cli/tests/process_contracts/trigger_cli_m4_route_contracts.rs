@@ -1729,8 +1729,7 @@ async fn project_inbox_trigger_issue_and_role_cli_use_the_real_routes() {
         stderr(&refused)
     );
 
-    // ponytail: only Antigravity's route answers without a provider binary;
-    // the shell contracts cover Claude and Codex against a fake server.
+    // Without a registered harness, Antigravity's route answers at once.
     assert_eq!(
         json_of(spark(&["usage", "--provider", "antigravity"])),
         json!({"antigravity": {"registered": false, "windows": []}})
@@ -1818,4 +1817,93 @@ async fn project_inbox_trigger_issue_and_role_cli_use_the_real_routes() {
     assert!(!ok(spark(&["project", "list", "--text"])).contains(project));
     let missing = spark(&["project", "delete", project]);
     assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+}
+
+/// `connection` and `usage` read Claude and Codex through the real routes,
+/// which run the fake provider binaries the workspace build provides.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connection_and_usage_cli_read_claude_and_codex_through_the_real_routes() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut settings = settings(temp.path());
+    let binaries = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .to_owned();
+    let binary = |name: &str| {
+        let path = binaries.join(name);
+        assert!(
+            path.exists(),
+            "{} is missing; run the full gate's `cargo test --workspace`, which builds it",
+            path.display()
+        );
+        path.to_string_lossy().into_owned()
+    };
+    // A signed-in Claude Code; Codex has never signed in.
+    let claude_config = temp.path().join("claude");
+    fs::create_dir_all(&claude_config).unwrap();
+    fs::write(claude_config.join("fake-signed-in"), "").unwrap();
+    let config = settings.config_dir.join("spark.toml");
+    let mut toml = fs::read_to_string(&config).unwrap();
+    toml.push_str(&format!(
+        "\n[agents.native]\nclaude_binary = {:?}\ncodex_binary = {:?}\n",
+        binary("spark-agent-fake-claude-code"),
+        binary("spark-agent-fake-codex-app-server"),
+    ));
+    fs::write(&config, toml).unwrap();
+    // Spark takes these homes from its startup settings, not spark.toml.
+    settings.agents.native.codex_runtime_root =
+        Some(temp.path().join("codex-runtime").to_string_lossy().into());
+    settings.agents.native.claude_config_dir = Some(claude_config.to_string_lossy().into());
+    let server = spawn_server(settings).await;
+    let spark = |args: &[&str]| {
+        let mut argv = args.to_vec();
+        argv.extend_from_slice(&["--base-url", &server.base_url]);
+        run_spark(temp.path(), argv)
+    };
+    let ok = |output: Output| {
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        stdout(&output)
+    };
+
+    let connection: Value = serde_json::from_str(&ok(spark(&["connection"]))).unwrap();
+    assert_eq!(connection["claude"]["status"], "connected", "{connection}");
+    assert_eq!(
+        connection["claude"]["account"]["email"],
+        "spark@example.test"
+    );
+    assert_eq!(
+        connection["codex"]["status"], "disconnected",
+        "{connection}"
+    );
+    let text = ok(spark(&["connection", "--text"]));
+    assert!(
+        text.starts_with("claude: connected (spark@example.test"),
+        "{text}"
+    );
+    assert!(text.contains("\ncodex: disconnected"), "{text}");
+
+    let usage: Value =
+        serde_json::from_str(&ok(spark(&["usage", "--provider", "claude"]))).unwrap();
+    assert_eq!(
+        usage["claude"]["windows"][0]["used_percent"], 33.0,
+        "{usage}"
+    );
+    let usage: Value = serde_json::from_str(&ok(spark(&["usage", "--provider", "codex"]))).unwrap();
+    assert_eq!(
+        usage["codex"]["windows"][0]["used_percent"], 41.0,
+        "{usage}"
+    );
+    let text = ok(spark(&["usage", "--text"]));
+    assert_eq!(
+        text,
+        "claude:\n  \
+         - Weekly: 33% used, resets 2026-11-23T23:59:59.830429+00:00\n  \
+         - Weekly · Fable: 8% used, resets 2026-11-23T23:59:59.830575+00:00\n\
+         codex:\n  \
+         - 5-hour: 41% used, resets 2026-11-27T13:04:25Z\n  \
+         - Weekly: 1% used\n\
+         antigravity: not registered\n"
+    );
 }

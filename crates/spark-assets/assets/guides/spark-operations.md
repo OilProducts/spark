@@ -184,7 +184,7 @@ spark inbox --text
 spark inbox --project /absolute/path/to/project --text
 ```
 
-`spark inbox` lists runs parked at a gate (answer with `spark run answer`), missions that need you, chat questions (answer with `spark conversation answer`) and pending flow-run requests, newest first. It never reads `SPARK_PROJECT_PATH`; `--project` keeps only that project's items. The same list is `GET /workspace/api/attention`.
+`spark inbox` lists runs parked at a gate (answer with `spark run answer`), missions that need you, chat questions (answer with `spark conversation answer`) and pending flow-run requests, newest first. It never reads `SPARK_PROJECT_PATH`; `--project` keeps only the items whose project path is that path as the server spells it (or as this machine resolves it). The same list is `GET /workspace/api/attention`.
 
 ```bash
 spark run questions <run_id>
@@ -249,7 +249,7 @@ spark conversation answer <handle> --request <request_id> --answers '{"q1":"Appr
 - `spark conversation settings` prints a conversation's settings and chat mode, defaulting `<handle>` to `SPARK_CONVERSATION_HANDLE`; with `--provider`, `--model`, `--effort`, `--mode`, `--llm-profile` or `--json` it changes them.
 - `spark models` lists available chat models, providers, and profiles (`--project` defaults to `SPARK_PROJECT_PATH`; `--refresh` re-probes harnesses instead of reusing cached results).
 - `spark project list` lists registered projects. `spark project metadata [<path>]` prints a directory's name, Git branch and commit (`<path>` defaults to `SPARK_PROJECT_PATH`).
-- `spark usage` prints each provider's usage windows (`claude`, `codex`, `antigravity`) and `spark connection` each provider's sign-in status (`claude`, `codex`); `--provider <name>` reads one. A provider that cannot answer keeps its error in its entry, so the others still print; the command fails only when every provider it reads does. Both only read; sign in from the app's settings.
+- `spark usage` prints each provider's usage windows (`claude`, `codex`, `antigravity`) and `spark connection` each provider's sign-in status (`claude`, `codex`); `--provider <name>` reads one. A provider that cannot answer keeps its error in its entry, so the others still print. When every provider it reads fails, it still prints each one's error and exits nonzero, naming each failure on stderr. Both only read; sign in from the app's settings.
 
 Register, change and remove projects:
 
