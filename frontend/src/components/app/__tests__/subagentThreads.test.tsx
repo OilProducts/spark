@@ -154,6 +154,51 @@ describe('SubagentThreads', () => {
         expect(load).toHaveBeenCalledTimes(1)
     })
 
+    it('keeps a subagent\'s rows out of Main until it loads, then attaches them', () => {
+        const children = [said('early-note', 'Early *note*.', 'late'), call('early-grep', { kind: 'dynamic_tool', title: 'Grep', command: null, parentCallId: 'late' })]
+        const { rerender } = render(<Threads entries={[user('u1', 'Go.'), ...children, said('main', 'Main reply.')]} />)
+        expect(screen.queryByText('note', { selector: 'em' })).toBeNull()
+        expect(screen.queryByTestId('t-tool-call-toggle-early-grep')).toBeNull()
+        expect(screen.getByText('Main reply.')).toBeVisible()
+        rerender(<Threads entries={[user('u1', 'Go.'), agent('late'), ...children, said('main', 'Main reply.')]} />)
+        const block = screen.getByTestId('t-subagent-late')
+        expect(within(block).getByText('note', { selector: 'em' })).toBeVisible()
+        expect(within(block).getByTestId('t-tool-call-toggle-early-grep')).toBeInTheDocument()
+    })
+
+    it('names fewer subagents as the bar narrows, the selected first, and always offers the rest under All', () => {
+        const running = ['a', 'b', 'c', 'd'].map((id) => agent(id, { status: 'running', output: null }))
+        render(<Threads entries={[user('u1', 'Go.'), ...running]} />)
+        const tab = (id: string) => screen.getByTestId(`t-subagent-tab-${id}`)
+        // Newest running leads; each next one waits for a wider bar, so a phone shows one readable label.
+        expect(tab('d')).not.toHaveClass('@max-md/threads:hidden')
+        expect(tab('c')).toHaveClass('@max-md/threads:hidden')
+        expect(tab('b')).toHaveClass('@max-xl/threads:hidden')
+        expect(tab('a')).toHaveClass('@max-2xl/threads:hidden')
+        // All lists every thread until the bar can name them all.
+        const all = screen.getByTestId('t-subagent-all')
+        expect(all).toHaveTextContent('All (4)')
+        expect(all).toHaveClass('@2xl/threads:hidden')
+        fireEvent.click(tab('a'))
+        expect(tab('a').className).not.toMatch(/hidden/)
+        expect(tab('d')).toHaveClass('@max-md/threads:hidden')
+    })
+
+    it('offers its own Show thinking in the focused view when given the preference', () => {
+        const toggle = vi.fn()
+        render(
+            <SubagentThreads testIdPrefix="t" entries={ENTRIES} showThinking={false} onShowThinkingChange={toggle} formatTimestamp={() => ''}>
+                <Transcript testIdPrefix="t" entries={ENTRIES} showThinking={false} formatTimestamp={() => ''} />
+            </SubagentThreads>,
+        )
+        fireEvent.click(screen.getByTestId('t-subagent-tab-two'))
+        // Nothing to reveal in one without thinking.
+        expect(screen.queryByTestId('t-subagent-thinking')).toBeNull()
+        fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+        fireEvent.click(screen.getByTestId('t-subagent-thinking'))
+        expect(toggle).toHaveBeenCalledWith(true)
+    })
+
     it('drops a selection whose subagent left the transcript', () => {
         const { rerender } = render(<Threads entries={ENTRIES} />)
         fireEvent.click(screen.getByTestId('t-subagent-tab-one'))

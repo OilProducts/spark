@@ -278,6 +278,7 @@ export function RunVisitsCard({
     }
 
     const showThinking = useStore((state) => state.preferredShowThinking)
+    const setShowThinking = useStore((state) => state.setPreferredShowThinking)
     const selectedVisit = showJournal || typeof selected === 'string' ? null : selected
     const visitEntries = useMemo(() => selectedVisit ? visitTranscriptEntries(selectedVisit, segments) : [], [selectedVisit, segments])
     const visitOutput = selectedVisit ? visitToolOutput(selectedVisit) : undefined
@@ -484,7 +485,7 @@ export function RunVisitsCard({
                 </div>
             </Well>
             {/* Above whichever element scrolls, so the visit's subagent threads stay in view; one opened in place stands in for the details, steering included. */}
-            <SubagentThreads testIdPrefix="run" entries={visitEntries} showThinking={showThinking} formatTimestamp={formatTimestamp} toolOutput={visitOutput}
+            <SubagentThreads testIdPrefix="run" entries={visitEntries} showThinking={showThinking} onShowThinkingChange={setShowThinking} formatTimestamp={formatTimestamp} toolOutput={visitOutput}
                 className={cn('min-w-0 flex-1', isNarrowViewport ? 'order-first' : 'min-h-0')}>
                 {graphPane ? (
                     <div ref={columnRef} className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto">

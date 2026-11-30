@@ -196,6 +196,22 @@ describe('conversation timeline normalization', () => {
     expect(running.some((entry) => entry.kind === 'final_separator')).toBe(false)
   })
 
+  it('counts only the turn\'s own work toward its Worked separator and timing', () => {
+    const childNote = { ...baseSnapshot.segments[1], id: 'child-note', order: 1, content: 'Looking.', parent_call_id: 'agent' }
+    const childTool = {
+      ...baseSnapshot.segments[0], id: 'child-tool', order: 1.5, timestamp: '2026-03-10T10:00:01Z',
+      tool_call: { ...baseSnapshot.segments[0].tool_call!, id: 'grep', parent_call_id: 'agent' },
+    }
+    const answer = baseSnapshot.segments[1]
+    // A subagent's narration and call, its call not yet loaded, then the turn's own reply: no work of the turn's own.
+    const childOnly = buildTimeline({ ...baseSnapshot, segments: [childNote, childTool, answer] })
+    expect(childOnly.some((entry) => entry.kind === 'final_separator')).toBe(false)
+    expect(childOnly.find((entry) => entry.id === 'assistant-segment')).toMatchObject({ turnId: 'turn-assistant' })
+    // With its own call too, the timing still runs from the turn, not from the subagent's earlier row.
+    const both = buildTimeline({ ...baseSnapshot, segments: [childTool, { ...baseSnapshot.segments[0], order: 1.7 }, answer] })
+    expect(both.find((entry) => entry.kind === 'final_separator')).toMatchObject({ label: 'Worked for 10s' })
+  })
+
   it('still finds the turn\'s answer past a subagent call named its own only on the tool call', () => {
     const trailing = {
       ...baseSnapshot.segments[0], id: 'trailing-child', order: 3,

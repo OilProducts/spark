@@ -4,7 +4,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, Columns2, X } from 'lucide-reac
 
 import { Button } from '@/components/ui/button'
 import { subagentTree } from '@/components/app/transcript/groupTranscript'
-import { SubagentReply, SubagentStatusDot, subagentLiveStatus, subagentStats } from '@/components/app/transcript/SegmentRows'
+import { ShowThinkingToggle, SubagentReply, SubagentStatusDot, subagentLiveStatus, subagentStats } from '@/components/app/transcript/SegmentRows'
 import {
     classifyTranscriptEntry,
     fullOutputProps,
@@ -13,7 +13,7 @@ import {
     useToolOutputs,
     type ToolOutputSource,
 } from '@/components/app/transcript/Transcript'
-import { lastSubagentMessage } from '@/features/projects/model/conversationTimeline'
+import { isThinkingEntry, lastSubagentMessage } from '@/features/projects/model/conversationTimeline'
 import type { ConversationTimelineEntry } from '@/features/projects/model/types'
 import { cn } from '@/lib/utils'
 
@@ -25,9 +25,14 @@ import { cn } from '@/lib/utils'
 type Entry = ConversationTimelineEntry
 type SubagentEntry = Extract<Entry, { kind: 'tool_call' }>
 
-/** How many subagents the bar names before the rest go under "All". */
-// ponytail: a fixed count; measure the bar if titles routinely overflow it.
-const UPFRONT = 4
+/**
+ * The bar names up to four subagents, fewer as it narrows: the n-th most wanted shows once the
+ * bar is this wide, so every label it shows stays readable and the rest wait under "All".
+ */
+// ponytail: fixed widths for typical labels; measure the bar if titles routinely overflow it.
+const SHOWN_FROM = ['', '@max-md/threads:hidden', '@max-xl/threads:hidden', '@max-2xl/threads:hidden']
+/** Where "All" can go, once every named subagent shows, by how many it names. */
+const ALL_UNTIL = ['', '', '@md/threads:hidden', '@xl/threads:hidden', '@2xl/threads:hidden']
 
 const isSubagent = (entry: Entry): entry is SubagentEntry => entry.kind === 'tool_call' && entry.toolCall.kind === 'subagent'
 
@@ -37,24 +42,31 @@ const subagentLabel = (entry: SubagentEntry) => (
 
 /**
  * A subagent's conversation as a transcript: its prompt as the opening message, then every entry
- * it, or a subagent of its own, made, in transcript order. Its reply follows outside the list.
+ * it, or a subagent of its own, made, in transcript order; its own entries are this transcript's
+ * main thread. Its reply follows outside the list.
  */
 export function subagentConversation(entries: readonly Entry[], childrenOf: ReadonlyMap<string, readonly Entry[]>, subagent: SubagentEntry): Entry[] {
     const own = new Set<Entry>()
     const collect = (id: string) => {
         for (const child of childrenOf.get(id) ?? []) {
+            // A chain of subagents leading back to one already taken stops there.
+            if (own.has(child)) continue
             own.add(child)
             if (isSubagent(child)) collect(child.toolCall.id)
         }
     }
     collect(subagent.toolCall.id)
+    const direct = new Set(childrenOf.get(subagent.toolCall.id))
+    const asOwn = (entry: Entry): Entry => !direct.has(entry) ? entry
+        : entry.kind === 'tool_call' ? { ...entry, toolCall: { ...entry.toolCall, parentCallId: null } }
+            : 'parentCallId' in entry ? { ...entry, parentCallId: undefined } : entry
     const prompt: Entry[] = subagent.toolCall.prompt
         ? [{ id: `${subagent.toolCall.id}:prompt`, kind: 'message', role: 'user', content: subagent.toolCall.prompt, timestamp: subagent.timestamp, status: 'complete' }]
         : []
-    return [...prompt, ...entries.filter((entry) => own.has(entry))]
+    return [...prompt, ...entries.filter((entry) => own.has(entry)).map(asOwn)]
 }
 
-function ThreadTab({ selected, onClick, title, testId, children }: { selected: boolean; onClick: () => void; title?: string; testId: string; children: ReactNode }) {
+function ThreadTab({ selected, onClick, title, testId, className, children }: { selected: boolean; onClick: () => void; title?: string; testId: string; className?: string; children: ReactNode }) {
     return (
         <button
             type="button"
@@ -65,6 +77,7 @@ function ThreadTab({ selected, onClick, title, testId, children }: { selected: b
             className={cn(
                 'inline-flex h-6 min-w-0 shrink items-center gap-1.5 rounded-md px-2 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
                 selected ? 'bg-muted text-foreground' : 'text-muted-foreground hover:text-foreground',
+                className,
             )}
         >
             {children}
@@ -78,6 +91,7 @@ export function SubagentThreads({
     formatTimestamp,
     testIdPrefix,
     toolOutput,
+    onShowThinkingChange,
     className,
     insetClassName,
     children,
@@ -87,6 +101,8 @@ export function SubagentThreads({
     formatTimestamp: (value: string) => string
     testIdPrefix: string
     toolOutput?: ToolOutputSource
+    /** For a surface whose own "Show thinking" sits in the main thread, a copy in the subagent's view. */
+    onShowThinkingChange?: (next: boolean) => void
     className?: string
     /** The surface's side padding, for the bar and the subagent's view. */
     insetClassName?: string
@@ -109,18 +125,19 @@ export function SubagentThreads({
     const selected = subagents.find((entry) => entry.toolCall.id === selectedId) ?? null
     const selectedIndex = selected ? subagents.indexOf(selected) : -1
 
-    // The bar leads with running ones, then the latest turn's newest, then the newest of all;
-    // the rest wait under "All". The selected one always shows.
+    // The bar leads with the selected one, then running ones, then the latest turn's newest, then
+    // the newest of all, in transcript order; the rest wait under "All".
     let latestTurnStart = -1
     entries.forEach((entry, index) => { if (entry.kind === 'message' && entry.role === 'user' && !entry.parentCallId) latestTurnStart = index })
     const newestFirst = [...subagents].reverse()
-    const leading = new Set([...new Set([
+    const wanted = [...new Set([
+        ...(selected ? [selected] : []),
         ...newestFirst.filter((entry) => entry.toolCall.status === 'running'),
         ...newestFirst.filter((entry) => entries.indexOf(entry) > latestTurnStart),
         ...newestFirst,
-    ])].slice(0, UPFRONT))
-    if (selected) leading.add(selected)
-    const upfront = subagents.filter((entry) => leading.has(entry))
+    ])].slice(0, SHOWN_FROM.length)
+    const upfront = subagents.filter((entry) => wanted.includes(entry))
+    const allClassName = subagents.length > wanted.length ? '' : ALL_UNTIL[wanted.length]
 
     const toolCount = (entry: SubagentEntry) => Math.max(
         (childrenOf.get(entry.toolCall.id) ?? []).filter((child) => child.kind === 'tool_call').length,
@@ -131,7 +148,8 @@ export function SubagentThreads({
 
     return (
         <SubagentThreadsContext.Provider value={threads}>
-            <div className={cn('@container/threads flex min-w-0 flex-col', className)}>
+            {/* `data-split` lets the surface's own side content step aside while a subagent shares its width. */}
+            <div data-split={selected && split ? 'true' : undefined} className={cn('group/threads @container/threads flex min-w-0 flex-col', className)}>
                 {subagents.length > 0 ? (
                     <nav
                         aria-label="Subagents"
@@ -146,6 +164,7 @@ export function SubagentThreads({
                                 key={entry.toolCall.id}
                                 testId={`${testIdPrefix}-subagent-tab-${entry.toolCall.id}`}
                                 selected={entry === selected}
+                                className={SHOWN_FROM[wanted.indexOf(entry)]}
                                 title={subagentLabel(entry)}
                                 onClick={() => setSelectedId(entry.toolCall.id)}
                             >
@@ -156,10 +175,10 @@ export function SubagentThreads({
                                 ) : null}
                             </ThreadTab>
                         ))}
-                        {subagents.length > upfront.length ? (
+                        {subagents.length > 1 ? (
                             <DropdownMenu.Root>
                                 <DropdownMenu.Trigger asChild>
-                                    <Button type="button" variant="ghost" size="xs" data-testid={`${testIdPrefix}-subagent-all`} className="shrink-0 text-muted-foreground">
+                                    <Button type="button" variant="ghost" size="xs" data-testid={`${testIdPrefix}-subagent-all`} className={cn('shrink-0 text-muted-foreground', allClassName)}>
                                         All ({subagents.length})
                                         <ChevronDown aria-hidden="true" />
                                     </Button>
@@ -217,6 +236,9 @@ export function SubagentThreads({
                                 <span className="min-w-0 truncate text-foreground/80" title={selected.toolCall.title}>{selected.toolCall.title}</span>
                                 {stats.length > 0 ? <span className="min-w-0 shrink truncate text-muted-foreground">{stats.join(' · ')}</span> : null}
                                 <span className="ml-auto flex shrink-0 items-center gap-0.5 text-muted-foreground">
+                                    {onShowThinkingChange && focused.some(isThinkingEntry) ? (
+                                        <ShowThinkingToggle pressed={showThinking} onPressedChange={onShowThinkingChange} data-testid={`${testIdPrefix}-subagent-thinking`} />
+                                    ) : null}
                                     {subagents.length > 1 ? (
                                         <>
                                             <Button type="button" variant="ghost" size="icon-xs" aria-label="Previous subagent" disabled={selectedIndex <= 0}

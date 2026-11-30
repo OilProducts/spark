@@ -33,18 +33,23 @@ describe('groupTranscript', () => {
             call('inner', { kind: 'subagent', parentCallId: 'agent' }), call('deep', { parentCallId: 'inner' }),
             call('b'), call('orphan', { parentCallId: 'missing' }), message('m2'),
         ]
-        expect(shape(items)).toEqual(['m1', '[a]', 'agent{t1 [c1 c2] note inner{[deep]}}', '[b orphan]', 'm2'])
+        expect(shape(items)).toEqual(['m1', '[a]', 'agent{t1 [c1 c2] note inner{[deep]}}', '[b]', 'm2'])
         const agent = groupTranscript(items, classify)[2]
         expect(agent.kind === 'subagent' ? agent.children.map(id) : null).toEqual(['t1', 'c1', 'c2', 'note', 'inner'])
     })
 
-    it('attaches an entry to its subagent wherever either sits, and keeps a cycle top-level', () => {
-        expect(shape([
+    it('attaches an entry to its subagent wherever either sits, and keeps one whose subagent is not loaded out of the main thread', () => {
+        const items = [
             call('early', { parentCallId: 'agent' }), message('inbetween'), call('agent', { kind: 'subagent' }),
             call('deep', { parentCallId: 'inner' }), call('inner', { kind: 'subagent', parentCallId: 'agent' }),
+        ]
+        expect(shape(items)).toEqual(['inbetween', 'agent{[early] inner{[deep]}}'])
+        // Before its subagent arrives, or past the loaded history, a child waits out of view; so does a malformed cycle.
+        expect(shape([message('note', 'agent'), call('early', { parentCallId: 'agent' }), message('m1')])).toEqual(['m1'])
+        expect(shape([
             call('self', { kind: 'subagent', parentCallId: 'self' }),
-            call('x', { kind: 'subagent', parentCallId: 'y' }), call('y', { kind: 'subagent', parentCallId: 'x' }),
-        ])).toEqual(['inbetween', 'agent{[early] inner{[deep]}}', 'self{}', 'x{}', 'y{}'])
+            call('x', { kind: 'subagent', parentCallId: 'y' }), call('y', { kind: 'subagent', parentCallId: 'x' }), message('m1'),
+        ])).toEqual(['m1'])
     })
 
     it('folds only directly consecutive tool calls; a message or thinking ends the group', () => {

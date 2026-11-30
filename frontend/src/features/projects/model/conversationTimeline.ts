@@ -212,9 +212,11 @@ function buildAssistantTimelineEntries(
         break
     }
 
+    // Only the turn's own work counts toward its "Worked" separator and how long it took.
+    const ownSegments = turnSegments.filter((segment) => !segmentParentCallId(segment))
     sortedSegments.forEach((segment, index) => {
         if (!insertedFinalSeparator && hadWorkActivity && index === finalAssistantIndex) {
-            const elapsedSeconds = resolveWorkedElapsedSeconds(turn, turnSegments, segment.timestamp)
+            const elapsedSeconds = resolveWorkedElapsedSeconds(turn, ownSegments, segment.timestamp)
             const label = elapsedSeconds === null
                 ? 'Worked'
                 : `Worked for ${formatWorkedDuration(elapsedSeconds)}`
@@ -230,7 +232,7 @@ function buildAssistantTimelineEntries(
         const entry = segmentTimelineEntry(segment, turn.id)
         if (!entry) return
         entries.push(entry)
-        if (entry.kind === 'tool_call') hadWorkActivity = true
+        if (entry.kind === 'tool_call' && !segmentParentCallId(segment)) hadWorkActivity = true
     })
 
     if (entries.length === 0) {
