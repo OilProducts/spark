@@ -401,9 +401,9 @@ export function RunsPanel() {
             return
         }
         const onKeyDown = (event: KeyboardEvent) => {
-            // Escape in a dialog (the file viewer) closes the dialog, not the selection.
+            // Escape in a dialog (the file viewer) closes the dialog, not the selection; one already handled (an open subagent closing) is not this one.
             const target = event.target instanceof Element ? event.target : null
-            if (event.key === 'Escape' && !target?.closest('[role="dialog"]')) {
+            if (event.key === 'Escape' && !event.defaultPrevented && !target?.closest('[role="dialog"]')) {
                 selectNode(null)
             }
         }
@@ -540,6 +540,8 @@ export function RunsPanel() {
         <section
             ref={runDetailRef}
             data-testid="runs-panel"
+            // An open subagent in the step's threads claims Escape here before the step does.
+            data-escape-pane
             data-responsive-layout={isNarrowViewport ? 'stacked' : 'split'}
             // On a phone the run grows past the sheet's screen height; it paints the sheet's white as it goes.
             className={isNarrowViewport ? 'min-h-full bg-background' : 'flex h-full min-h-0 flex-1 flex-col overflow-hidden'}

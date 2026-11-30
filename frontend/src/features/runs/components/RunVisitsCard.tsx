@@ -493,6 +493,7 @@ export function RunVisitsCard({
             >
                 <SubagentThreads
                     testIdPrefix="run"
+                    scope={selectedVisit?.key ?? null}
                     entries={visitEntries}
                     showThinking={showThinking}
                     onShowThinkingChange={setShowThinking}
@@ -518,7 +519,7 @@ export function RunVisitsCard({
         >
             {stepsRail}
             {/* Above whichever element scrolls, so the visit's subagent threads stay in view; one opened in place stands in for the details, steering included. */}
-            <SubagentThreads testIdPrefix="run" entries={visitEntries} showThinking={showThinking} onShowThinkingChange={setShowThinking} formatTimestamp={formatTimestamp} toolOutput={visitOutput}
+            <SubagentThreads testIdPrefix="run" scope={selectedVisit?.key ?? null} entries={visitEntries} showThinking={showThinking} onShowThinkingChange={setShowThinking} formatTimestamp={formatTimestamp} toolOutput={visitOutput}
                 className="min-h-0 min-w-0 flex-1">
                 {graphPane ? (
                     <div ref={columnRef} className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto">

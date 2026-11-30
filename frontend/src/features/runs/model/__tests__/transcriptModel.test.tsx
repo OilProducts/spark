@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { useRunTranscriptStore } from '../../state/runTranscriptStore'
@@ -137,7 +137,7 @@ describe('RunTranscript subagents', () => {
     prompt: 'Find where config loads.', output: 'It loads in **config.rs**.', model: 'haiku', duration_ms: 65_000, total_tokens: 12_300, ...overrides,
   })
 
-  it('renders a subagent as its own open conversation with its thinking, narration, tool calls and Markdown reply', () => {
+  it('anchors a subagent where it was delegated, its own conversation kept out of the main thread', () => {
     const rows = [
       toolSegment('before', {}),
       agent(),
@@ -149,7 +149,7 @@ describe('RunTranscript subagents', () => {
       toolSegment('top', {}),
       toolSegment('top2', {}),
     ]
-    const { rerender } = render(<RunTranscript entries={entriesOf(rows)} />)
+    render(<RunTranscript entries={entriesOf(rows)} showThinking />)
 
     // Never folded into "Used N tools": the calls around it group on their own.
     expect(screen.queryByTestId('run-tool-group-before')).toBeNull()
@@ -159,39 +159,31 @@ describe('RunTranscript subagents', () => {
     expect(block).not.toHaveClass('rounded-lg')
     expect(block).toHaveClass('border-l-2')
 
-    // Open by default: header, brief, narration, its own grouped calls and the reply, nothing behind a click.
-    const toggle = screen.getByTestId('run-subagent-toggle-agent')
-    expect(toggle).toHaveAttribute('aria-expanded', 'true')
-    expect(toggle).toHaveTextContent('Explore')
-    expect(toggle).toHaveTextContent('Find the config loader')
-    expect(toggle).toHaveTextContent('2 tool calls · 1m 05s · 12.3k tokens · haiku')
-    expect(screen.getByTestId('run-subagent-prompt-agent')).toHaveTextContent('Find where config loads.')
-    expect(within(block).getByText('src', { selector: 'em' })).toBeVisible()
-    expect(within(block).getByTestId('run-tool-group-grep')).toHaveTextContent('Used 2 tools')
-    expect(within(screen.getByTestId('run-subagent-reply-agent')).getByText('config.rs', { selector: 'strong' })).toBeVisible()
+    // Its type, task and stats; never its brief, narration, thinking, calls or reply (here without a summary, no line at all).
+    expect(block).toHaveTextContent('Explore')
+    expect(block).toHaveTextContent('Find the config loader')
+    expect(block).toHaveTextContent('2 tool calls · 1m 05s · 12.3k tokens · haiku')
+    expect(screen.queryByTestId('run-subagent-note-agent')).toBeNull()
+    expect(block).not.toHaveTextContent('config.rs')
+    expect(screen.queryByText('Find where config loads.')).toBeNull()
+    expect(screen.queryByText('src', { selector: 'em' })).toBeNull()
     expect(screen.queryByText('Scanning the tree')).toBeNull()
-
-    rerender(<RunTranscript entries={entriesOf(rows)} showThinking />)
-    expect(within(block).getByText('Scanning the tree')).toBeVisible()
-
-    fireEvent.click(toggle)
-    expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByTestId('run-subagent-reply-agent')).toBeNull()
+    expect(screen.queryByTestId('run-tool-group-grep')).toBeNull()
   })
 
-  it('shows a running subagent\'s live step and reported tool count, and a reply only once', () => {
+  it('shows a running subagent\'s live step and reported tool count, and how one that did not complete ended', () => {
     const { rerender } = render(<RunTranscript entries={entriesOf([
       agent({ status: 'running', output: null, tool_uses: 3, last_tool_name: 'Grep' }),
       toolSegment('grep', { kind: 'dynamic_tool', title: 'Grep', command: null, parent_call_id: 'agent' }),
     ])} />)
-    expect(screen.getByTestId('run-subagent-agent')).toHaveClass('border-info/50')
-    expect(screen.getByTestId('run-subagent-toggle-agent')).toHaveTextContent('3 tool calls')
-    expect(screen.getByTestId('run-subagent-live-agent')).toHaveTextContent('Using Grep')
-    expect(screen.queryByTestId('run-subagent-reply-agent')).toBeNull()
+    expect(screen.getByTestId('run-subagent-agent')).toHaveClass('border-info/30', 'before:animate-pulse')
+    expect(screen.getByTestId('run-subagent-agent')).toHaveTextContent('3 tool calls')
+    expect(screen.getByTestId('run-subagent-note-agent')).toHaveTextContent('Using Grep')
 
-    rerender(<RunTranscript entries={entriesOf([agent({ output: 'Same words.' }), child('s-last', 'assistant_message', 'Same words.')])} />)
-    expect(screen.getAllByText('Same words.')).toHaveLength(1)
-    expect(screen.queryByTestId('run-subagent-reply-agent')).toBeNull()
+    rerender(<RunTranscript entries={entriesOf([agent({ status: 'failed', output: null, summary: 'Gave up:\n\nno config found.' })])} />)
+    expect(screen.getByTestId('run-subagent-agent')).not.toHaveClass('before:animate-pulse')
+    expect(screen.getByTestId('run-subagent-agent')).toHaveTextContent('Failed')
+    expect(screen.getByTestId('run-subagent-note-agent')).toHaveTextContent(/^Gave up: no config found\.$/)
   })
 
   it('drops a decision envelope from the main thread only, keeping a subagent\'s structured reply', () => {

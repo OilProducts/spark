@@ -13,7 +13,7 @@ import {
     ToolCallRow,
 } from '@/components/app/transcript/SegmentRows'
 import { Empty, EmptyDescription, EmptyHeader } from '@/components/ui/empty'
-import { entryParentCallId, isThinkingEntry, lastSubagentMessage } from '@/features/projects/model/conversationTimeline'
+import { entryParentCallId, isThinkingEntry } from '@/features/projects/model/conversationTimeline'
 import type { ConversationTimelineEntry } from '@/features/projects/model/types'
 import { formatRunDate } from '@/features/runs/model/runOverviewModel'
 import { cn } from '@/lib/utils'
@@ -21,15 +21,15 @@ import { cn } from '@/lib/utils'
 // The one transcript list for chats, missions and run nodes, in the shared grammar:
 // assistant turns open with a header, consecutive tool calls fold into a group (a lone
 // call stays a plain row), and thinking is hidden until asked for. Surface-specific rows
-// (flow run requests, run cards, mission events) arrive through `renderEntry`. A subagent is
-// its own open conversation inline (SubagentRow), never folded into a tool group.
+// (flow run requests, run cards, mission events) arrive through `renderEntry`. A subagent is a
+// compact anchor (SubagentRow), never folded into a tool group; its conversation reads in its own thread.
 
 type Entry = ConversationTimelineEntry
 type MessageEntry = Extract<Entry, { kind: 'message' }>
 type ToolCallEntry = Extract<Entry, { kind: 'tool_call' }>
 
-/** Shows a subagent as a full conversation, in place of the main one or beside it; provided by SubagentThreads. */
-export const SubagentThreadsContext = createContext<{ open: (toolCallId: string, split: boolean) => void } | null>(null)
+/** Shows a subagent as a full conversation, in place of the main one or beside it (`split`; omitted: as it is now); provided by SubagentThreads. */
+export const SubagentThreadsContext = createContext<{ open: (toolCallId: string, split?: boolean) => void } | null>(null)
 
 export interface TranscriptExpansionState {
     expandedToolCalls: Record<string, boolean>
@@ -183,7 +183,6 @@ export function Transcript({
     const localExpansion = useTranscriptExpansion()
     const expansion = controlledExpansion ?? localExpansion
     const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
-    const [foldedSubagents, setFoldedSubagents] = useState<Record<string, boolean>>({})
     const threads = useContext(SubagentThreadsContext)
     const { outputs, load: loadFullOutput } = useToolOutputs(toolOutput)
     // eslint-disable-next-line react-hooks/purity -- render-time clock for turn dates; the transcript re-renders on every stream update
@@ -232,7 +231,7 @@ export function Transcript({
         )
     }
 
-    /** A subagent and its own conversation, grouped like the main one, open until folded. */
+    /** A subagent as an anchor where it was delegated to; its own entries read in its thread. */
     const renderSubagent = (block: Extract<TranscriptBlock<Entry>, { kind: 'subagent' }>): ReactNode => {
         const entry = block.item
         if (entry.kind !== 'tool_call') return null
@@ -245,16 +244,9 @@ export function Transcript({
                 entry={entry}
                 testIdPrefix={testIdPrefix}
                 toolCount={Math.max(block.children.filter((child) => child.kind === 'tool_call').length, block.toolCall.toolUses ?? 0)}
-                isOpen={foldedSubagents[id] !== true}
-                onToggle={() => setFoldedSubagents((current) => ({ ...current, [id]: !current[id] }))}
-                lastMessage={lastSubagentMessage(block.children, id)}
-                {...fullOutputProps(outputs[entry.id])}
-                onLoadFullOutput={loadFullOutput && block.toolCall.outputTruncated ? () => loadFullOutput(entry) : undefined}
-                onOpen={threads ? () => threads.open(id, false) : undefined}
+                onOpen={threads ? () => threads.open(id) : undefined}
                 onSplit={threads ? () => threads.open(id, true) : undefined}
-            >
-                {renderBlocks(block.blocks)}
-            </SubagentRow>
+            />
         )
     }
 

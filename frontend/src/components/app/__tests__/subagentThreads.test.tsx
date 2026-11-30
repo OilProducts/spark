@@ -21,13 +21,23 @@ const agent = (id: string, extra: Partial<TranscriptToolCall> = {}) => call(id, 
     kind: 'subagent', title: `Task ${id}`, command: null, subagentType: 'Explore', prompt: `Brief for ${id}.`, output: `Reply **${id}**.`, ...extra,
 })
 
-function Threads({ entries, showThinking = false, toolOutput }: { entries: Entry[]; showThinking?: boolean; toolOutput?: ToolOutputSource }) {
+function Threads({ entries, showThinking = false, toolOutput, scope, insetClassName }: {
+    entries: Entry[]
+    showThinking?: boolean
+    toolOutput?: ToolOutputSource
+    scope?: string
+    insetClassName?: string
+}) {
     return (
-        <SubagentThreads testIdPrefix="t" entries={entries} showThinking={showThinking} formatTimestamp={() => ''} toolOutput={toolOutput}>
-            <Transcript testIdPrefix="t" entries={entries} showThinking={showThinking} formatTimestamp={() => ''} toolOutput={toolOutput} />
+        <SubagentThreads testIdPrefix="t" entries={entries} showThinking={showThinking} formatTimestamp={() => ''} toolOutput={toolOutput} scope={scope} insetClassName={insetClassName}>
+            <div data-testid="main-scroller" className="overflow-y-auto">
+                <Transcript testIdPrefix="t" entries={entries} showThinking={showThinking} formatTimestamp={() => ''} toolOutput={toolOutput} />
+            </div>
         </SubagentThreads>
     )
 }
+
+const QUIET_JSON = '{\n    "ratio": 1.50,\n    "id": 12345678901234567890,\n    "notes": ["a", "b"]\n}'
 
 const ENTRIES = [
     user('u1', 'Look around.'),
@@ -51,8 +61,11 @@ describe('SubagentThreads', () => {
     it('pins a bar naming Main and each subagent, and opens one as a full conversation in place', () => {
         const { rerender } = render(<Threads entries={ENTRIES} />)
         const bar = screen.getByTestId('t-subagent-bar')
-        expect(bar).toHaveClass('sticky', 'border-b')
+        expect(bar).toHaveClass('sticky', 'border-b', 'bg-background', 'from-muted/60', 'py-2')
+        // The current thread stands raised; Main never gives up its width.
         expect(screen.getByTestId('t-subagent-tab-main')).toHaveAttribute('aria-current', 'true')
+        expect(screen.getByTestId('t-subagent-tab-main')).toHaveClass('shrink-0', 'bg-background', 'shadow-xs', 'font-medium')
+        expect(screen.getByTestId('t-subagent-tab-one')).toHaveClass('border-transparent', 'hover:text-foreground')
         expect(screen.getByTestId('t-subagent-tab-one')).toHaveTextContent('Explore · Task one')
         const running = screen.getByTestId('t-subagent-tab-two')
         expect(running).toHaveTextContent('2')
@@ -62,8 +75,10 @@ describe('SubagentThreads', () => {
         const view = screen.getByTestId('t-subagent-view')
         expect(screen.getByTestId('t-main-thread')).toHaveClass('hidden')
         expect(screen.getByTestId('t-subagent-tab-one')).toHaveAttribute('aria-current', 'true')
-        // Its prompt opens it as the user's message; its narration, calls and Markdown reply follow; the main answer does not.
-        expect(within(view).getByText('Brief for one.').closest('li')).toHaveClass('justify-end')
+        // Its prompt leads as a formatted brief, not a message of the user's; its narration, calls and Markdown reply follow; the main answer does not.
+        expect(within(screen.getByTestId('t-subagent-view-prompt')).getByText('Brief for one.')).toBeVisible()
+        expect(within(view).getByText('Brief for one.').closest('li')).toBeNull()
+        expect(view.firstElementChild).toHaveClass('mx-auto', 'max-w-3xl')
         expect(within(view).getByText('src', { selector: 'em' })).toBeVisible()
         expect(within(view).getByTestId('t-subagent-tool-call-toggle-grep')).toBeInTheDocument()
         expect(within(view).getByText('one', { selector: 'strong' })).toBeVisible()
@@ -119,38 +134,31 @@ describe('SubagentThreads', () => {
         expect(labels).toEqual(['Main', 'Explore · Task slow', 'Explore · Task new1', 'Explore · Task new2', 'Explore · Task new3', 'All (5)'])
     })
 
-    it('keeps a subagent with its entries when a user message lands mid-turn, inline and focused', () => {
+    it('keeps a subagent with its entries when a user message lands mid-turn', () => {
         const entries = [user('u1', 'Go.'), agent('one'), user('u2', 'Also this.'), said('late', 'Late *finding*.', 'one'), said('after', 'Main again.')]
         render(<Threads entries={entries} />)
         const main = screen.getByTestId('t-main-thread')
-        expect(within(main).getByTestId('t-subagent-one')).toHaveTextContent('Late finding.')
-        expect(within(main).getAllByText(/Late/)).toHaveLength(1)
+        expect(within(main).getByTestId('t-subagent-one')).toBeInTheDocument()
+        expect(within(main).queryByText(/Late/)).toBeNull()
         fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
         expect(within(screen.getByTestId('t-subagent-view')).getByText('finding', { selector: 'em' })).toBeVisible()
     })
 
-    it('keeps the full-output control for a truncated reply inline and focused, even when the last message repeats the preview', async () => {
+    it('keeps the full-output control for a truncated reply, even when the last message repeats the preview', async () => {
         const load = vi.fn(async () => 'The **whole** reply.')
         const entries = [
             user('u1', 'Go.'),
             agent('big', { output: 'The preview.', outputTruncated: true, outputSize: 9000 }),
             said('big-last', 'The preview.', 'big'),
         ]
-        const { unmount } = render(<Threads entries={entries} toolOutput={{ scope: 'c', load }} />)
-        const inline = screen.getByTestId('t-subagent-reply-big')
-        expect(inline).toHaveTextContent('Showing preview of 9,000 bytes.')
-        expect(within(inline).queryByText('The preview.')).toBeNull()
-        fireEvent.click(within(inline).getByRole('button', { name: 'Show full output' }))
-        expect(await within(screen.getByTestId('t-subagent-reply-big')).findByText('whole', { selector: 'strong' })).toBeVisible()
-        expect(load).toHaveBeenCalledWith(expect.objectContaining({ id: 's-big' }))
-        unmount()
-
-        load.mockClear()
         render(<Threads entries={entries} toolOutput={{ scope: 'c2', load }} />)
         fireEvent.click(screen.getByTestId('t-subagent-tab-big'))
         const focused = screen.getByTestId('t-subagent-view-reply')
+        expect(focused).toHaveTextContent('Showing preview of 9,000 bytes.')
+        expect(within(focused).queryByText('The preview.')).toBeNull()
         fireEvent.click(within(focused).getByRole('button', { name: 'Show full output' }))
         expect(await within(screen.getByTestId('t-subagent-view-reply')).findByText('whole', { selector: 'strong' })).toBeVisible()
+        expect(load).toHaveBeenCalledWith(expect.objectContaining({ id: 's-big' }))
         expect(load).toHaveBeenCalledTimes(1)
     })
 
@@ -161,9 +169,11 @@ describe('SubagentThreads', () => {
         expect(screen.queryByTestId('t-tool-call-toggle-early-grep')).toBeNull()
         expect(screen.getByText('Main reply.')).toBeVisible()
         rerender(<Threads entries={[user('u1', 'Go.'), agent('late'), ...children, said('main', 'Main reply.')]} />)
-        const block = screen.getByTestId('t-subagent-late')
-        expect(within(block).getByText('note', { selector: 'em' })).toBeVisible()
-        expect(within(block).getByTestId('t-tool-call-toggle-early-grep')).toBeInTheDocument()
+        expect(screen.getByTestId('t-subagent-late')).toHaveTextContent('1 tool call')
+        fireEvent.click(screen.getByTestId('t-subagent-open-late'))
+        const view = screen.getByTestId('t-subagent-view')
+        expect(within(view).getByText('note', { selector: 'em' })).toBeVisible()
+        expect(within(view).getByTestId('t-subagent-tool-call-toggle-early-grep')).toBeInTheDocument()
     })
 
     it('names fewer subagents as the bar narrows, the selected first, and always offers the rest under All', () => {
@@ -231,5 +241,189 @@ describe('SubagentThreads', () => {
             reset.scrollTop = 0
             fireEvent.scroll(reset)
         }
+    })
+    it('names only the subagents the transcript shows, never one whose parent never loaded or that leads back to itself', () => {
+        render(<Threads entries={[
+            user('u1', 'Go.'),
+            agent('one'),
+            agent('child', { parentCallId: 'one' }),
+            agent('orphan', { parentCallId: 'missing' }),
+            agent('x', { parentCallId: 'y' }),
+            agent('y', { parentCallId: 'x' }),
+        ]} />)
+        expect(screen.getByTestId('t-subagent-tab-one')).toBeInTheDocument()
+        expect(screen.getByTestId('t-subagent-tab-child')).toBeInTheDocument()
+        expect(screen.getByTestId('t-subagent-all')).toHaveTextContent('All (2)')
+        for (const id of ['orphan', 'x', 'y']) expect(screen.queryByTestId(`t-subagent-tab-${id}`)).toBeNull()
+    })
+
+    it('anchors each subagent in Main in one line, and opens a nested one from its view the same way', () => {
+        const entries = [...ENTRIES, agent('deep', { parentCallId: 'one', summary: 'Deep dive done.' })]
+        render(<Threads entries={entries} />)
+        const main = screen.getByTestId('t-main-thread')
+        // Where it was delegated: its live step or own summary in a line, never its brief, narration, calls or reply.
+        expect(screen.queryByTestId('t-subagent-note-one')).toBeNull()
+        expect(within(main).queryByText(/Reply/)).toBeNull()
+        expect(screen.getByTestId('t-subagent-note-two')).toHaveTextContent('Reading files')
+        expect(screen.getByTestId('t-subagent-two')).toHaveClass('before:animate-pulse')
+        expect(within(main).queryByText('Brief for one.')).toBeNull()
+        expect(within(main).queryByText('src', { selector: 'em' })).toBeNull()
+        expect(within(main).queryByTestId('t-tool-call-toggle-grep')).toBeNull()
+        expect(within(main).queryByTestId('t-subagent-deep')).toBeNull()
+
+        fireEvent.click(screen.getByTestId('t-subagent-split-one'))
+        const view = screen.getByTestId('t-subagent-view')
+        expect(within(view).getByTestId('t-subagent-subagent-note-deep')).toHaveTextContent('Deep dive done.')
+        fireEvent.click(within(view).getByTestId('t-subagent-subagent-open-deep'))
+        expect(screen.getByRole('region', { name: 'Subagent: Task deep' })).toHaveAttribute('data-split', 'true')
+    })
+
+    it('shows the empty state only for a subagent with nothing at all, and a JSON reply as a code block', () => {
+        const entries = [
+            user('u1', 'Go.'),
+            agent('quiet', { prompt: null, output: `  ${QUIET_JSON}\n` }),
+            agent('busy', { prompt: null, output: null, status: 'running' }),
+            agent('none', { prompt: null, output: null }),
+            agent('bad', { status: 'failed', output: null }),
+        ]
+        render(<Threads entries={entries} />)
+        const empty = 'This subagent has not said anything yet.'
+        fireEvent.click(screen.getByTestId('t-subagent-open-quiet'))
+        expect(screen.queryByText(empty)).toBeNull()
+        // As written: its own numbers and line breaks, not a reserialization.
+        expect(screen.getByTestId('t-subagent-view-reply').querySelector('pre')?.textContent).toContain(QUIET_JSON)
+        fireEvent.click(screen.getByTestId('t-subagent-tab-busy'))
+        expect(screen.queryByText(empty)).toBeNull()
+        expect(screen.getByTestId('t-subagent-view-live')).toHaveTextContent('Working…')
+        fireEvent.click(screen.getByTestId('t-subagent-tab-none'))
+        expect(screen.getByText(empty)).toBeVisible()
+        fireEvent.click(screen.getByTestId('t-subagent-tab-bad'))
+        expect(screen.getByTestId('t-subagent-view-status')).toHaveTextContent('Failed')
+        expect(screen.queryByText(empty)).toBeNull()
+    })
+
+    it('leaves the reader where they are in a subagent while it streams', () => {
+        const { rerender } = render(<Threads entries={ENTRIES} />)
+        fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+        const view = screen.getByTestId('t-subagent-view')
+        // Mid-scroll: the browser has moved it, its scroll event not yet seen.
+        view.scrollTop = 300
+        rerender(<Threads entries={[...ENTRIES, said('one-more', 'More.', 'one')]} />)
+        expect(screen.getByTestId('t-subagent-view')).toBe(view)
+        expect(view.scrollTop).toBe(300)
+    })
+
+    it('puts Main back where it was left after a look at a subagent, inside it and in the page around it', () => {
+        render(<div data-testid="page" className="overflow-y-auto"><Threads entries={ENTRIES} /></div>)
+        const scroller = screen.getByTestId('main-scroller')
+        const page = screen.getByTestId('page')
+        scroller.scrollTop = 250
+        fireEvent.scroll(scroller)
+        page.scrollTop = 900
+        fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+        // Hidden, the browser drops its position, and the page clamps to the shorter subagent.
+        scroller.scrollTop = 0
+        page.scrollTop = 120
+        fireEvent.click(screen.getByTestId('t-subagent-tab-two'))
+        fireEvent.click(screen.getByTestId('t-subagent-tab-main'))
+        expect(scroller.scrollTop).toBe(250)
+        expect(page.scrollTop).toBe(900)
+
+        // Untouched at the top, Main returns to the top, wherever a subagent was read down the page.
+        page.scrollTop = 0
+        scroller.scrollTop = 0
+        fireEvent.click(screen.getByTestId('t-subagent-open-one'))
+        page.scrollTop = 650
+        fireEvent.click(screen.getByTestId('t-subagent-tab-main'))
+        expect(page.scrollTop).toBe(0)
+    })
+
+    it('never puts another chat or visit at the place Main was left in the last one', () => {
+        const { rerender } = render(<div data-testid="page" className="overflow-y-auto"><Threads entries={ENTRIES} scope="a" /></div>)
+        const page = screen.getByTestId('page')
+        page.scrollTop = 300
+        fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+        page.scrollTop = 50
+        rerender(<div data-testid="page" className="overflow-y-auto"><Threads entries={ENTRIES} scope="b" /></div>)
+        expect(screen.queryByTestId('t-subagent-view')).toBeNull()
+        expect(page.scrollTop).toBe(50)
+    })
+
+    it('keeps the reader\'s place in an open subagent when Split toggles', () => {
+        render(<Threads entries={ENTRIES} />)
+        fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+        const view = screen.getByTestId('t-subagent-view')
+        view.scrollTop = 240
+        fireEvent.scroll(view)
+        // Read on; the scroll event has not arrived when Split is pressed.
+        view.scrollTop = 420
+        fireEvent.click(screen.getByTestId('t-subagent-split-toggle'))
+        expect(screen.getByTestId('t-subagent-view')).toBe(view)
+        expect(view).toHaveAttribute('data-split', 'true')
+        expect(view.scrollTop).toBe(420)
+    })
+
+    it('opens another chat or visit on Main, and does not bring back the old selection on return', () => {
+        const { rerender } = render(<Threads entries={ENTRIES} scope="a" />)
+        fireEvent.click(screen.getByTestId('t-subagent-split-one'))
+        rerender(<Threads entries={ENTRIES} scope="b" />)
+        expect(screen.queryByTestId('t-subagent-view')).toBeNull()
+        rerender(<Threads entries={ENTRIES} scope="a" />)
+        expect(screen.queryByTestId('t-subagent-view')).toBeNull()
+        fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+        expect(screen.getByTestId('t-subagent-view')).not.toHaveAttribute('data-split')
+    })
+
+    it('closes the subagent on Escape from anywhere in its pane before the pane closes', () => {
+        // The pane dismisses itself on an Escape no one handled, as a mission's details do.
+        const dismissed = vi.fn()
+        render(
+            <section data-escape-pane onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) dismissed() }}>
+                <button type="button">Pane header</button>
+                <Threads entries={ENTRIES} />
+            </section>,
+        )
+        fireEvent.click(screen.getByTestId('t-subagent-open-one'))
+        const view = screen.getByTestId('t-subagent-view')
+        // The row that opened it went out of view with Main; focus stays where Escape can reach.
+        expect(view).toHaveFocus()
+        fireEvent.keyDown(view, { key: 'Escape' })
+        expect(screen.queryByTestId('t-subagent-view')).toBeNull()
+        expect(dismissed).not.toHaveBeenCalled()
+        // The focused view went with it; Main's tab holds focus so the next Escape reaches the pane.
+        expect(screen.getByTestId('t-subagent-tab-main')).toHaveFocus()
+        fireEvent.keyDown(screen.getByTestId('t-subagent-tab-main'), { key: 'Escape' })
+        expect(dismissed).toHaveBeenCalledTimes(1)
+
+        // From the pane's own controls outside the threads, too.
+        fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+        const header = screen.getByRole('button', { name: 'Pane header' })
+        header.focus()
+        fireEvent.keyDown(header, { key: 'Escape' })
+        expect(screen.queryByTestId('t-subagent-view')).toBeNull()
+        expect(header).toHaveFocus()
+        expect(dismissed).toHaveBeenCalledTimes(1)
+        fireEvent.keyDown(header, { key: 'Escape' })
+        expect(dismissed).toHaveBeenCalledTimes(2)
+    })
+
+    it('leaves Escape from outside its pane, such as a portaled menu, alone', () => {
+        render(<><button type="button">Elsewhere</button><section data-escape-pane><Threads entries={ENTRIES} /></section></>)
+        fireEvent.click(screen.getByTestId('t-subagent-tab-one'))
+        fireEvent.keyDown(screen.getByRole('button', { name: 'Elsewhere' }), { key: 'Escape' })
+        expect(screen.getByTestId('t-subagent-view')).toBeInTheDocument()
+    })
+
+    it('spaces a split evenly either side of its divider, with or without the surface\'s own inset', () => {
+        const { unmount } = render(<Threads entries={ENTRIES} />)
+        fireEvent.click(screen.getByTestId('t-subagent-split-one'))
+        const view = screen.getByTestId('t-subagent-view')
+        expect(view).toHaveClass('@3xl/threads:border-l', '@3xl/threads:pl-6')
+        expect(view.firstElementChild).not.toHaveClass('max-w-3xl')
+        expect(screen.getByTestId('t-main-thread').parentElement).toHaveClass('gap-6')
+        unmount()
+        // A main thread with its own inset already keeps its distance from the divider.
+        render(<Threads entries={ENTRIES} insetClassName="px-6" />)
+        expect(screen.getByTestId('t-main-thread').parentElement).not.toHaveClass('gap-6')
     })
 })
