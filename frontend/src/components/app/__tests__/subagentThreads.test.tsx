@@ -102,8 +102,8 @@ describe('SubagentThreads', () => {
     it('opens a subagent from its inline header in place or split beside the main thread', () => {
         render(<Threads entries={ENTRIES} />)
         // Each Split names its own subagent to assistive tech.
-        expect(screen.getByTestId('t-subagent-split-two')).toHaveAccessibleName('Split view: Task two')
-        fireEvent.click(screen.getByRole('button', { name: 'Split view: Task one' }))
+        expect(screen.getByTestId('t-subagent-split-two')).toHaveAccessibleName('Split view: Task two, subagent 2')
+        fireEvent.click(screen.getByRole('button', { name: 'Split view: Task one, subagent 1' }))
         const view = screen.getByTestId('t-subagent-view')
         expect(view).toHaveAttribute('data-split', 'true')
         // Side by side when wide; a narrow surface shows the subagent alone.
@@ -260,10 +260,12 @@ describe('SubagentThreads', () => {
     })
 
     it('tells apart the Split of subagents that share a title', () => {
-        render(<Threads entries={[user('u1', 'Go.'), agent('a', { title: 'Same' }), agent('b', { title: 'Same' }), agent('c', { title: 'Other' })]} />)
-        expect(screen.getByTestId('t-subagent-split-a')).toHaveAccessibleName('Split view: Same')
-        expect(screen.getByTestId('t-subagent-split-b')).toHaveAccessibleName('Split view: Same (2)')
-        expect(screen.getByTestId('t-subagent-split-c')).toHaveAccessibleName('Split view: Other')
+        // Even a title that reads like another's numbering.
+        const titles = { a: 'Same', b: 'Same', c: 'Same, subagent 2', d: 'Other' }
+        render(<Threads entries={[user('u1', 'Go.'), ...Object.entries(titles).map(([id, title]) => agent(id, { title }))]} />)
+        const names = Object.keys(titles).map((id) => screen.getByTestId(`t-subagent-split-${id}`).getAttribute('aria-label'))
+        expect(names).toEqual(['Split view: Same, subagent 1', 'Split view: Same, subagent 2', 'Split view: Same, subagent 2, subagent 3', 'Split view: Other, subagent 4'])
+        expect(new Set(names).size).toBe(names.length)
     })
 
     it('keeps focus on Next while stepping through subagents, and in the view once Next runs out', () => {

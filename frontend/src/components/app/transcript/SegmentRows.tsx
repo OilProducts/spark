@@ -509,7 +509,7 @@ export function SubagentRow({
     testIdPrefix = 'project',
 }: {
     entry: TranscriptToolCallEntry
-    /** What tells it apart from the transcript's other subagents; its title unless another shares it. */
+    /** What tells it apart from the transcript's other subagents, its title included; its title alone by default. */
     name?: string
     /** Its tool calls: the reported count or the calls received, whichever is more. */
     toolCount: number
