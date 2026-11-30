@@ -13,11 +13,12 @@ use unified_llm_adapter::{StreamEvent, StreamEventType, Usage};
 use uuid::Uuid;
 
 /// The latest visible assistant text in `events` and its block's source,
-/// including a block cut off mid-delta; reasoning never counts. A turn the
-/// user stopped settles with it.
+/// including a block cut off mid-delta; reasoning and subagents' text never
+/// count. A turn the user stopped settles with it.
 pub fn latest_assistant_text(events: &[TurnStreamEvent]) -> Option<(TurnStreamSource, String)> {
     let latest = events.iter().rev().find(|event| {
         event.channel == Some(TurnStreamChannel::Assistant)
+            && event.source.parent_call_id.is_none()
             && matches!(
                 event.kind,
                 TurnStreamEventKind::ContentDelta | TurnStreamEventKind::ContentCompleted
@@ -32,6 +33,7 @@ pub fn latest_assistant_text(events: &[TurnStreamEvent]) -> Option<(TurnStreamSo
             .rev()
             .filter(|event| {
                 event.channel == Some(TurnStreamChannel::Assistant)
+                    && event.source.parent_call_id.is_none()
                     && event.source.item_id == latest.source.item_id
             })
             .take_while(|event| event.kind != TurnStreamEventKind::ContentCompleted)
@@ -356,6 +358,7 @@ impl SessionEvent {
             response_id: data_string(&self.data, &["response_id"]),
             summary_index: self.data.get("summary_index").and_then(Value::as_u64),
             raw_kind: Some(self.kind.as_str().to_string()),
+            parent_call_id: data_string(&self.data, &["parent_call_id"]),
         }
     }
 

@@ -199,6 +199,7 @@ pub fn materialize_segment_for_event<S: SegmentStore + ?Sized>(
                     build_segment_source(event, None),
                 )
             });
+            stamp_parent_call_id(&mut segment, event);
             append_segment_content(&mut segment, event.content_delta.as_deref().unwrap_or(""));
             set_string_value(&mut segment, "status", "streaming");
             set_string_value(&mut segment, "updated_at", now);
@@ -229,6 +230,7 @@ pub fn materialize_segment_for_event<S: SegmentStore + ?Sized>(
                 }
                 segment
             });
+            stamp_parent_call_id(&mut segment, event);
             append_segment_content(&mut segment, event.content_delta.as_deref().unwrap_or(""));
             set_string_value(&mut segment, "status", "streaming");
             set_string_value(&mut segment, "updated_at", now);
@@ -255,6 +257,7 @@ pub fn materialize_segment_for_event<S: SegmentStore + ?Sized>(
                     build_segment_source(event, None),
                 )
             });
+            stamp_parent_call_id(&mut segment, event);
             append_segment_content(&mut segment, event.content_delta.as_deref().unwrap_or(""));
             set_string_value(&mut segment, "status", "streaming");
             set_string_value(&mut segment, "updated_at", now);
@@ -283,10 +286,13 @@ pub fn materialize_segment_for_event<S: SegmentStore + ?Sized>(
                     build_segment_source(event, None),
                 )
             });
+            stamp_parent_call_id(&mut segment, event);
             if let Some(text) = text {
                 set_string_value(&mut segment, "content", &text);
-            } else if let Some(turn_content) = snapshot
-                .turn_content(assistant_turn_id)
+            } else if let Some(turn_content) = event_parent_call_id(event)
+                .is_none()
+                .then(|| snapshot.turn_content(assistant_turn_id))
+                .flatten()
                 .as_deref()
                 .and_then(non_empty_string)
             {
@@ -325,6 +331,7 @@ pub fn materialize_segment_for_event<S: SegmentStore + ?Sized>(
                     build_segment_source(event, None),
                 )
             });
+            stamp_parent_call_id(&mut segment, event);
             if let Some(text) = text {
                 set_string_value(&mut segment, "content", &text);
             }
@@ -348,6 +355,7 @@ pub fn materialize_segment_for_event<S: SegmentStore + ?Sized>(
                     build_segment_source(event, None),
                 )
             });
+            stamp_parent_call_id(&mut segment, event);
             if let Some(text) = event_text(event) {
                 set_string_value(&mut segment, "content", &text);
             }
@@ -444,6 +452,7 @@ pub fn materialize_segment_for_event<S: SegmentStore + ?Sized>(
                     build_segment_source(event, tool_call_id(&tool_call).as_deref()),
                 )
             });
+            stamp_parent_call_id(&mut segment, event);
             set_string_value(&mut segment, "status", &status);
             set_string_value(&mut segment, "updated_at", now);
             set_value(
@@ -492,6 +501,7 @@ pub fn materialize_segment_for_event<S: SegmentStore + ?Sized>(
                     build_segment_source(event, tool_call_id(&tool_call).as_deref()),
                 )
             });
+            stamp_parent_call_id(&mut segment, event);
             set_string_value(&mut segment, "status", &status);
             set_string_value(&mut segment, "updated_at", now);
             set_value(&mut segment, "tool_call", tool_call);
@@ -923,7 +933,67 @@ pub fn build_segment_source(event: &TurnStreamEvent, call_id: Option<&str>) -> V
     Value::Object(source)
 }
 
+/// The subagent call an event's agent runs under, from its source or its
+/// tool call; None for the turn's own agent.
+pub fn event_parent_call_id(event: &TurnStreamEvent) -> Option<String> {
+    event
+        .source
+        .parent_call_id
+        .as_deref()
+        .and_then(non_empty_string)
+        .or_else(|| {
+            event
+                .tool_call
+                .as_ref()?
+                .get("parent_call_id")?
+                .as_str()
+                .and_then(non_empty_string)
+        })
+}
+
+/// Marks a segment as a subagent's, so the turn's own reply never reads it.
+fn stamp_parent_call_id(segment: &mut Value, event: &TurnStreamEvent) {
+    if let Some(parent_call_id) = event_parent_call_id(event) {
+        set_string_value(segment, "parent_call_id", &parent_call_id);
+    }
+}
+
+/// Whether a segment is a subagent's rather than the turn's own agent's.
+pub fn is_subagent_segment(segment: &Value) -> bool {
+    segment
+        .get("parent_call_id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.trim().is_empty())
+}
+
+/// A subagent's text segment id, in its own `segment-subagent-` namespace so
+/// no turn item id can alias it; the parent call id is length-prefixed so
+/// two calls' ids never run into each other.
+fn subagent_segment_id(kind: &str, turn_id: &str, event: &TurnStreamEvent) -> Option<String> {
+    let parent_call_id = event_parent_call_id(event)?;
+    let scope = event
+        .source
+        .app_turn_id
+        .as_deref()
+        .and_then(non_empty_string)
+        .unwrap_or_else(|| turn_id.to_string());
+    let item_id = event
+        .source
+        .item_id
+        .as_deref()
+        .and_then(non_empty_string)
+        .unwrap_or_else(|| kind.to_string());
+    Some(format!(
+        "segment-subagent-{}-{parent_call_id}-{kind}-{scope}-{item_id}",
+        parent_call_id.len()
+    ))
+}
+
 pub fn reasoning_segment_id(turn_id: &str, event: &TurnStreamEvent) -> String {
+    let summary_index = event.source.summary_index.unwrap_or(0);
+    if let Some(id) = subagent_segment_id("reasoning", turn_id, event) {
+        return format!("{id}-{summary_index}");
+    }
     let app_turn_id = event
         .source
         .app_turn_id
@@ -936,11 +1006,13 @@ pub fn reasoning_segment_id(turn_id: &str, event: &TurnStreamEvent) -> String {
         .as_deref()
         .and_then(non_empty_string)
         .unwrap_or_else(|| "reasoning".to_string());
-    let summary_index = event.source.summary_index.unwrap_or(0);
     format!("segment-reasoning-{app_turn_id}-{item_id}-{summary_index}")
 }
 
 pub fn assistant_segment_id(turn_id: &str, event: &TurnStreamEvent) -> String {
+    if let Some(id) = subagent_segment_id("assistant", turn_id, event) {
+        return id;
+    }
     match (
         event
             .source
@@ -949,12 +1021,17 @@ pub fn assistant_segment_id(turn_id: &str, event: &TurnStreamEvent) -> String {
             .and_then(non_empty_string),
         event.source.item_id.as_deref().and_then(non_empty_string),
     ) {
-        (Some(app_turn_id), Some(item_id)) => format!("segment-assistant-{app_turn_id}-{item_id}"),
+        (Some(app_turn_id), Some(item_id)) => {
+            format!("segment-assistant-{app_turn_id}-{item_id}")
+        }
         _ => format!("segment-assistant-{turn_id}"),
     }
 }
 
 pub fn plan_segment_id(turn_id: &str, event: &TurnStreamEvent) -> String {
+    if let Some(id) = subagent_segment_id("plan", turn_id, event) {
+        return id;
+    }
     match (
         event
             .source
@@ -963,7 +1040,9 @@ pub fn plan_segment_id(turn_id: &str, event: &TurnStreamEvent) -> String {
             .and_then(non_empty_string),
         event.source.item_id.as_deref().and_then(non_empty_string),
     ) {
-        (Some(app_turn_id), Some(item_id)) => format!("segment-plan-{app_turn_id}-{item_id}"),
+        (Some(app_turn_id), Some(item_id)) => {
+            format!("segment-plan-{app_turn_id}-{item_id}")
+        }
         _ => format!("segment-plan-{turn_id}"),
     }
 }

@@ -320,6 +320,39 @@ fn provider_events_keep_segment_orders_stable_for_late_updates() {
     assert_eq!(late.revision, started + 1);
 }
 
+/// A subagent's text, even one it calls final, is its own segment and never
+/// the turn's reply.
+#[test]
+fn subagent_segments_stay_out_of_the_turns_final_answer() {
+    let project_path = "/projects/commit-subagent";
+    let (_temp, repo) = setup(project_path);
+    start(&repo, "conversation-s", project_path, "Delegate");
+    record(
+        &repo,
+        "conversation-s",
+        project_path,
+        json!({"kind": "content_completed", "channel": "assistant", "phase": "final_answer",
+            "message": "Subagent report.", "source": {"item_id": "block-1", "parent_call_id": "toolu_agent"}}),
+    );
+    assert_eq!(snapshot(&repo, "conversation-s")["turns"][1]["content"], "");
+    settle(&repo, "conversation-s", project_path);
+
+    let persisted = snapshot(&repo, "conversation-s");
+    assert_eq!(persisted["turns"][1]["content"], "Done.");
+    assert_eq!(persisted["turns"][1]["status"], "complete");
+    let report = persisted["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|segment| segment["content"] == "Subagent report.")
+        .expect("subagent segment");
+    assert_eq!(report["parent_call_id"], "toolu_agent");
+    assert_eq!(
+        report["id"],
+        "segment-subagent-11-toolu_agent-assistant-turn-assistant-block-1"
+    );
+}
+
 /// Commit notices name the segments a commit ends and the executions it
 /// settles or removes, so a listener can retire their display text. A return
 /// that only waits for an answer settles nothing.

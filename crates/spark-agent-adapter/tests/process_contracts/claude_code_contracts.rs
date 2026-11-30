@@ -2400,21 +2400,41 @@ fn claude_code_subagent_frames_nest_under_the_spawning_call() {
         .run_agent_turn(agent_request(temp.path()))
         .unwrap();
 
-    // The subagent's text and thinking never reach the main turn.
-    let texts = output
+    // The subagent's text and thinking stream under its call, never as the
+    // main turn's.
+    let content = output
         .events
         .iter()
         .filter(|event| event.channel.is_some())
-        .filter_map(|event| event.message.as_deref())
+        .map(|event| {
+            (
+                event.kind.as_str(),
+                event.message.as_deref().unwrap_or(""),
+                event.source.parent_call_id.as_deref(),
+                event.source.item_id.clone(),
+            )
+        })
         .collect::<Vec<_>>();
-    assert!(
-        texts.iter().all(|text| !text.contains("Subagent")),
-        "{texts:?}"
+    let subagent = content
+        .iter()
+        .filter(|(_, _, parent, _)| *parent == Some("toolu_agent"))
+        .map(|(kind, text, _, _)| (*kind, *text))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        subagent,
+        [
+            ("content_delta", "Subagent partial"),
+            ("content_completed", "Subagent thinking"),
+            ("content_completed", "Subagent narration"),
+            ("content_completed", "Config loads in src/config.rs."),
+        ]
     );
-    assert!(
-        !texts.contains(&"Config loads in src/config.rs."),
-        "{texts:?}"
-    );
+    // The streamed block completes as the same item.
+    assert_eq!(content[1].3, content[3].3);
+    assert!(content
+        .iter()
+        .filter(|(_, _, parent, _)| parent.is_none())
+        .all(|(_, text, _, _)| !text.contains("Subagent") && !text.contains("config.rs")));
     assert_eq!(output.final_assistant_text.as_deref(), Some("Done."));
 
     let calls = |id: &str| {
@@ -2453,12 +2473,31 @@ fn claude_code_subagent_frames_nest_under_the_spawning_call() {
     assert_eq!(started["kind"], "subagent");
     assert_eq!(started["title"], "Find the config loader");
     assert_eq!(started["subagent_type"], "Explore");
+    assert_eq!(started["model"], "haiku");
+    assert_eq!(started["run_in_background"], false);
     assert!(started.get("parent_call_id").is_none());
-    assert_eq!(agent[1].2["progress"], "Running Grep");
-    assert_eq!(agent[1].2["tool_uses"], 1);
+    let progress = &agent[1].2;
+    assert_eq!(progress["progress"], "Running Grep");
+    assert_eq!(
+        (
+            &progress["tool_uses"],
+            &progress["total_tokens"],
+            &progress["duration_ms"],
+            &progress["last_tool_name"]
+        ),
+        (&json!(1), &json!(1200), &json!(900), &json!("Grep"))
+    );
+    assert_eq!(agent[2].2["duration_ms"], 1500);
     let completed = &agent[3].2;
     assert_eq!(completed["summary"], "Found the config loader");
-    assert_eq!(completed["output"], "Config loads in src/config.rs.");
+    // The subagent's whole reply is kept; storage keeps a preview inline.
+    let reply = completed["output"].as_str().unwrap();
+    assert!(reply.starts_with("Config loads in src/config.rs."));
+    assert_eq!(reply.matches("- detail").count(), 600);
+    assert_eq!(
+        (&completed["duration_ms"], &completed["total_tokens"]),
+        (&json!(1600), &json!(1500))
+    );
     assert!(!output
         .events
         .iter()
