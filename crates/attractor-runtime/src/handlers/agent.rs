@@ -27,6 +27,9 @@ struct Projection {
     /// Each projected segment's order, by segment ID, so a segment updated
     /// in place keeps the place it was first shown.
     orders: BTreeMap<String, i64>,
+    /// The subagent call each recorded segment runs under, open or closed,
+    /// so a late update to a closed segment stays nested.
+    parents: BTreeMap<String, String>,
     /// Each still-open segment's latest record, which streamed deltas grow.
     open: BTreeMap<String, TranscriptSegment>,
     /// The segment streamed deltas grew since its last record, with the
@@ -42,6 +45,10 @@ impl Projection {
         self.orders
             .entry(segment.id.clone())
             .or_insert(segment.order);
+        if let Some(parent_call_id) = &segment.parent_call_id {
+            self.parents
+                .insert(segment.id.clone(), parent_call_id.clone());
+        }
         if spark_common::segments::is_open_segment_status(&segment.status) {
             self.open.insert(segment.id.clone(), segment.clone());
         } else {
@@ -170,6 +177,43 @@ fn failed(sink_error: &Mutex<Option<String>>) -> bool {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .is_some()
+}
+
+/// Runs one transcript write on the held projection unless a live write
+/// already failed, and records its failure before the projection is
+/// released: a later record would move the recovery point past what was
+/// lost. None when it was skipped.
+fn write_live<T>(
+    projection: &mut Projection,
+    sink_error: &Mutex<Option<String>>,
+    write: impl FnOnce(&mut Projection) -> spark_storage::Result<T>,
+) -> Option<spark_storage::Result<T>> {
+    if failed(sink_error) {
+        return None;
+    }
+    let written = write(projection);
+    if let Err(error) = &written {
+        sink_error
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get_or_insert(error.to_string());
+    }
+    Some(written)
+}
+
+/// [`write_live`] on the shared projection, waiting for any write in progress.
+fn project_live<T>(
+    projection: &Mutex<Projection>,
+    sink_error: &Mutex<Option<String>>,
+    write: impl FnOnce(&mut Projection) -> spark_storage::Result<T>,
+) -> Option<spark_storage::Result<T>> {
+    write_live(
+        &mut projection
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()),
+        sink_error,
+        write,
+    )
 }
 
 /// A unit as the turn stream event it serializes, when it is one.
@@ -336,13 +380,18 @@ fn project_execution_event(
             ("tool_call_started" | "tool_call_updated", _) => "running",
             _ => "complete",
         };
+        // A completion's text, as its message or, failing that, its delta.
+        let content = ["message", "content", "content_delta"]
+            .iter()
+            .find_map(|key| unit[*key].as_str().filter(|text| !text.is_empty()))
+            .unwrap_or_default();
         let mut segment = json!({
             "id": id, "turn_id": "response",
             "kind": segment_kind,
             "role": if segment_kind == "user_message" { "user" } else { "assistant" },
             "status": status,
             "timestamp": stored.committed_at, "updated_at": stored.committed_at,
-            "content": unit.get("message").or_else(|| unit.get("content")).and_then(Value::as_str).unwrap_or_default(),
+            "content": content,
             "tool_call": unit.get("tool_call").map(normalize_tool_call_payload),
             "request_user_input": unit.get("request_user_input"),
             "source": unit.get("source"),
@@ -378,12 +427,11 @@ fn project_execution_event(
         }
         // A subagent's text and calls nest under the call that spawned it,
         // as known from this event or the segment's earlier record.
-        if let Some(parent_call_id) = event.as_ref().and_then(event_parent_call_id).or_else(|| {
-            projection
-                .open
-                .get(&id)
-                .and_then(|open| open.parent_call_id.clone())
-        }) {
+        if let Some(parent_call_id) = event
+            .as_ref()
+            .and_then(event_parent_call_id)
+            .or_else(|| projection.parents.get(&id).cloned())
+        {
             if segment["tool_call"].is_object() {
                 segment["tool_call"]["parent_call_id"] = json!(parent_call_id);
             }
@@ -812,22 +860,18 @@ impl RuntimeHandlerRunner {
                 }
                 let value = serde_json::to_value(&event).unwrap_or_else(|_| json!({}));
                 let append_result = if let Some(activity) = activity.as_ref() {
-                    activity
-                        .append_event(value, crate::events::utc_timestamp())
-                        .and_then(|stored| {
-                            project_execution_event(
-                                activity,
-                                &stored,
-                                &mut projection
-                                    .lock()
-                                    .unwrap_or_else(|poison| poison.into_inner()),
-                            )
-                        })
-                        .map_err(
-                            |error| crate::error::RuntimeStorageError::InvalidRuntimeGraph {
-                                reason: error.to_string(),
-                            },
-                        )
+                    let Some(appended) = project_live(&projection, &sink_error, |projection| {
+                        let stored =
+                            activity.append_event(value, crate::events::utc_timestamp())?;
+                        project_execution_event(activity, &stored, projection)
+                    }) else {
+                        return;
+                    };
+                    appended.map_err(|error| {
+                        crate::error::RuntimeStorageError::InvalidRuntimeGraph {
+                            reason: error.to_string(),
+                        }
+                    })
                 } else {
                     let raw_event = crate::events::codergen_adapter_event(
                         &run_id,
@@ -885,15 +929,11 @@ impl RuntimeHandlerRunner {
                 while stopped.recv_timeout(LIVE_FLUSH_INTERVAL)
                     == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
                 {
-                    if failed(&sink_error) {
-                        continue;
-                    }
-                    let flushed = projection
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
-                        .flush(&activity, &crate::events::utc_timestamp());
+                    let flushed = project_live(&projection, &sink_error, |projection| {
+                        projection.flush(&activity, &crate::events::utc_timestamp())
+                    });
                     match flushed {
-                        Ok(true) => {
+                        Some(Ok(true)) => {
                             if let Some(sink) = &external_event_sink {
                                 if let Err(error) = sink(crate::events::codergen_adapter_event(
                                     &run_id,
@@ -912,13 +952,7 @@ impl RuntimeHandlerRunner {
                                 observer(&run_id);
                             }
                         }
-                        Ok(false) => {}
-                        Err(error) => {
-                            sink_error
-                                .lock()
-                                .unwrap_or_else(|poison| poison.into_inner())
-                                .get_or_insert(error.to_string());
-                        }
+                        _ => {}
                     }
                 }
             });
@@ -931,12 +965,12 @@ impl RuntimeHandlerRunner {
             let _ = handle.join();
         }
         // What the stream grew last is kept, even when it ends incomplete.
-        if let Some(activity) = activity.as_ref().filter(|_| !failed(&live_sink_error)) {
-            projection
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .flush(activity, &crate::events::utc_timestamp())
-                .map_err(|error| RuntimeNodeError::runtime(error.to_string()))?;
+        if let Some(activity) = activity.as_ref() {
+            if let Some(Err(error)) = project_live(&projection, &live_sink_error, |projection| {
+                projection.flush(activity, &crate::events::utc_timestamp())
+            }) {
+                return Err(RuntimeNodeError::runtime(error.to_string()));
+            }
         }
         let execution = execution.map_err(|error| {
             if clarification_interrupted.load(std::sync::atomic::Ordering::Relaxed) {

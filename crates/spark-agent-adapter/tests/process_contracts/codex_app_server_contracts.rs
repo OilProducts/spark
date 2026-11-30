@@ -1646,6 +1646,103 @@ fn request_user_input_response_shape_matches_generated_schema() {
     assert_schema_valid(TOOL_REQUEST_USER_INPUT_RESPONSE_SCHEMA, &response);
 }
 
+/// A subagent's own question reaches the turn under its call, waits for
+/// its answer, and the turn completes once it is answered.
+#[test]
+fn app_server_subagent_question_is_shown_answered_and_completes_the_turn() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let log_path = temp.path().join("codex-rpc.jsonl");
+    let _bin_guard = EnvVarGuard::set("SPARK_CODEX_APP_SERVER_BIN", fake_codex_app_server_bin());
+    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_MODE", "subagent-question");
+    let _log_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_LOG", log_path.as_os_str());
+    let _runtime_guard = EnvVarGuard::set(
+        "ATTRACTOR_CODEX_RUNTIME_ROOT",
+        temp.path().join("codex-runtime"),
+    );
+    let project_path = temp.path().to_string_lossy().into_owned();
+    let (event_sender, event_receiver) = mpsc::channel();
+    let request = AgentTurnRequest {
+        conversation_id: "conversation-subagent-input".to_string(),
+        project_path: project_path.clone(),
+        prompt: "Delegate".to_string(),
+        history: Vec::new(),
+        provider: Some("codex".to_string()),
+        model: Some("gpt-codex-test".to_string()),
+        llm_profile: None,
+        reasoning_effort: None,
+        chat_mode: Some("agent".to_string()),
+        metadata: BTreeMap::new(),
+    };
+    let run_handle = thread::spawn(move || {
+        CodexAppServerBackend::new().run_agent_turn_with_event_sink(
+            request,
+            Some(Arc::new(move |event| {
+                if event.kind == TurnStreamEventKind::RequestUserInputRequested {
+                    let _ = event_sender.send(event);
+                }
+            })),
+        )
+    });
+
+    let question = event_receiver
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the subagent's question is shown");
+    assert_eq!(
+        question.source.parent_call_id.as_deref(),
+        Some("thread-child")
+    );
+    assert_eq!(
+        question.request_user_input.as_ref().unwrap()["questions"][0]["id"],
+        json!("choice")
+    );
+    CodexAppServerBackend::new()
+        .answer_request_user_input(AgentRequestUserInputAnswerRequest {
+            form: None,
+            conversation_id: "conversation-subagent-input".to_string(),
+            project_path,
+            request_id: "choice".to_string(),
+            assistant_turn_id: "assistant-turn-1".to_string(),
+            answers: BTreeMap::from([("choice".to_string(), "A".to_string())]),
+            request_user_input: None,
+            history: Vec::new(),
+            provider: Some("codex".to_string()),
+            model: Some("gpt-codex-test".to_string()),
+            llm_profile: None,
+            reasoning_effort: None,
+            chat_mode: Some("agent".to_string()),
+            metadata: BTreeMap::from([
+                (
+                    "spark.runtime.codex_app_server.thread_id".to_string(),
+                    json!("thread-test"),
+                ),
+                (
+                    "spark.runtime.codex_app_server.turn_id".to_string(),
+                    json!("turn-test"),
+                ),
+            ]),
+        })
+        .expect("answer delivery");
+
+    let output = run_handle
+        .join()
+        .expect("turn thread")
+        .expect("turn output");
+    assert_eq!(output.final_assistant_text.as_deref(), Some("Ack"));
+    let answered = read_jsonrpc_log(&log_path)
+        .into_iter()
+        .find(|message| {
+            message["id"] == json!("server-request-1") && message.get("result").is_some()
+        })
+        .expect("the subagent's question is answered");
+    assert_eq!(
+        answered["result"],
+        json!({"answers": {"choice": {"answers": ["A"]}}})
+    );
+}
+
 #[test]
 fn app_server_request_user_input_blocks_until_backend_answer_is_submitted() {
     let _lock = ENV_LOCK
@@ -3180,14 +3277,16 @@ fn turn_input_sends_images_as_local_images_and_other_files_as_references() {
 #[test]
 fn app_server_collab_agent_calls_become_subagent_tool_calls() {
     let mut state = CodexAppServerTurnState::default();
-    let item = |status: &str| {
+    let item = |status: &str, states: Value| {
         json!({"id": "collab-1", "type": "collabAgentToolCall", "tool": "spawnAgent",
             "prompt": "Find the config loader.", "model": "gpt-5.5", "status": status,
-            "senderThreadId": "thread-parent", "receiverThreadIds": ["thread-child"], "agentsStates": {}})
+            "senderThreadId": "thread-parent", "receiverThreadIds": ["thread-child"], "agentsStates": states})
     };
     let events = [
-        json!({"method": "item/started", "params": {"threadId": "thread-parent", "turnId": "turn-1", "item": item("inProgress")}}),
-        json!({"method": "item/completed", "params": {"threadId": "thread-parent", "turnId": "turn-1", "item": item("completed")}}),
+        json!({"method": "item/started", "params": {"threadId": "thread-parent", "turnId": "turn-1", "item": item("inProgress", json!({}))}}),
+        // A completed spawn only launched its agent, which runs on.
+        json!({"method": "item/completed", "params": {"threadId": "thread-parent", "turnId": "turn-1",
+            "item": item("completed", json!({"thread-child": {"status": "pendingInit", "message": null}}))}}),
     ]
     .iter()
     .flat_map(|message| process_codex_app_server_message(message, &mut state))
@@ -3201,10 +3300,10 @@ fn app_server_collab_agent_calls_become_subagent_tool_calls() {
         kinds,
         [
             TurnStreamEventKind::ToolCallStarted,
-            TurnStreamEventKind::ToolCallCompleted
+            TurnStreamEventKind::ToolCallUpdated
         ]
     );
-    for (event, status) in events.iter().zip(["running", "completed"]) {
+    for (event, status) in events.iter().zip(["running", "running"]) {
         let call = event.tool_call.as_ref().unwrap();
         // The call is its agent thread's, whatever reports it.
         assert_eq!(call["id"], "thread-child");
@@ -3214,8 +3313,58 @@ fn app_server_collab_agent_calls_become_subagent_tool_calls() {
         assert_eq!(call["model"], "gpt-5.5");
         assert_eq!(call["status"], status);
         assert_eq!(event.source.item_id.as_deref(), Some("collab-1"));
-        // No child agent has reported yet.
-        assert!(call.get("summary").is_none() && call.get("output").is_none());
+        // No child agent has replied yet.
+        assert!(call.get("output").is_none());
+    }
+
+    // A spawn ends its agent's call only when its agent state is terminal,
+    // or it failed itself.
+    // That holds whether or not the agent's started activity came first.
+    let ended = |status: &str, states: Value, after_activity: bool| {
+        let mut state = CodexAppServerTurnState::default();
+        let on = |item: Value| {
+            json!({"method": "item/completed", "params": {"threadId": "thread-parent",
+                "turnId": "turn-1", "item": item}})
+        };
+        if after_activity {
+            process_codex_app_server_message(
+                &on(
+                    json!({"id": "act-1", "type": "subAgentActivity", "kind": "started",
+                    "agentThreadId": "thread-child", "agentPath": "/root/finder"}),
+                ),
+                &mut state,
+            );
+        }
+        let event = process_codex_app_server_message(&on(item(status, states)), &mut state)
+            .pop()
+            .unwrap();
+        (event.kind, event.tool_call.unwrap()["status"].clone())
+    };
+    for after_activity in [false, true] {
+        assert_eq!(
+            ended(
+                "completed",
+                json!({"thread-child": {"status": "completed", "message": "Found it."}}),
+                after_activity
+            ),
+            (TurnStreamEventKind::ToolCallCompleted, json!("completed"))
+        );
+        assert_eq!(
+            ended(
+                "completed",
+                json!({"thread-child": {"status": "errored"}}),
+                after_activity
+            ),
+            (TurnStreamEventKind::ToolCallFailed, json!("failed"))
+        );
+        assert_eq!(
+            ended("failed", json!({}), after_activity),
+            (TurnStreamEventKind::ToolCallFailed, json!("failed"))
+        );
+        assert_eq!(
+            ended("completed", json!({}), after_activity),
+            (TurnStreamEventKind::ToolCallUpdated, json!("running"))
+        );
     }
 }
 
@@ -3632,6 +3781,52 @@ fn app_server_nested_subagents_nest_under_the_thread_that_started_them() {
                 "/root/frontend_review/css",
             ),
         ),
+        // The grandchild's prompt fills its call under the child.
+        on(
+            "thread-grand",
+            "item/started",
+            json!({"item": {"id": "grand-prompt", "type": "userMessage",
+                "content": [{"type": "text", "text": "Check the CSS."}]}}),
+        ),
+        // A subagent messaging the turn's thread or an ancestor is not a
+        // subagent of its own.
+        on(
+            "thread-child",
+            "item/completed",
+            activity("act-root", "interacted", "thread-test", "/root"),
+        ),
+        on(
+            "thread-grand",
+            "item/completed",
+            activity(
+                "act-up",
+                "interacted",
+                "thread-child",
+                "/root/frontend_review",
+            ),
+        ),
+        // So is one naming a thread no one has named, by the root's or an
+        // ancestor's path.
+        on(
+            "thread-child",
+            "item/completed",
+            activity(
+                "act-root-path",
+                "interacted",
+                "thread-unnamed-root",
+                "/root",
+            ),
+        ),
+        on(
+            "thread-grand",
+            "item/completed",
+            activity(
+                "act-up-path",
+                "interacted",
+                "thread-unnamed-parent",
+                "/root/frontend_review",
+            ),
+        ),
         on("thread-grand", "item/completed", command("completed")),
         on(
             "thread-grand",
@@ -3720,8 +3915,15 @@ fn app_server_nested_subagents_nest_under_the_thread_that_started_them() {
     );
     assert_eq!(
         calls("thread-grand"),
-        under("thread-child", &["running", "completed"])
+        under("thread-child", &["running", "running", "completed"])
     );
+    assert!(calls("thread-test").is_empty());
+    assert!(calls("thread-unnamed-root").is_empty());
+    assert!(calls("thread-unnamed-parent").is_empty());
+    assert!(!output.events.iter().any(|event| event
+        .tool_call
+        .as_ref()
+        .is_some_and(|call| call["title"] == "root")));
     assert_eq!(
         calls("grand-cmd"),
         under("thread-grand", &["running", "completed"])
@@ -3738,6 +3940,12 @@ fn app_server_nested_subagents_nest_under_the_thread_that_started_them() {
         })
         .unwrap();
     assert_eq!(grand["title"], "css");
+    assert!(output
+        .events
+        .iter()
+        .any(|event| event.tool_call.as_ref().is_some_and(
+            |call| call["id"] == "thread-grand" && call["prompt"] == "Check the CSS."
+        )));
     let replies = output
         .events
         .iter()

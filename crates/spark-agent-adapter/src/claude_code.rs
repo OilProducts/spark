@@ -2,7 +2,7 @@
 //! stream-json output. Authentication comes from the Claude Code login on the
 //! host (subscription or API key) — Spark never handles the credential.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -720,6 +720,9 @@ struct ClaudeCodeTurnState {
     /// Correlates Claude task lifecycle frames (`task_id`) back to the spawning
     /// `tool_use_id` when later progress/notification frames omit `tool_use_id`.
     task_tool_use_ids: BTreeMap<String, String>,
+    /// Background agent calls whose launch result left them running; only
+    /// their task_notification ends them.
+    background_agents: BTreeSet<String>,
     /// The thinking block in progress, as the live indicator reports it.
     thinking_block: Option<ThinkingBlockProgress>,
 }
@@ -847,7 +850,7 @@ impl ClaudeCodeTurnState {
                 return vec![self.warning("system_api_retry", text, message)];
             }
             "thinking_tokens" => {
-                return if message["parent_tool_use_id"].is_null() {
+                return if parent_tool_use_id(message).is_none() {
                     self.thinking_tokens(message["estimated_tokens"].as_u64())
                 } else {
                     Vec::new()
@@ -1002,10 +1005,18 @@ impl ClaudeCodeTurnState {
             tool_call.insert("last_tool_name".to_string(), name.clone());
         }
         let tool_call = Value::Object(tool_call.clone());
-        // ToolCallStarted re-upserts the segment live; the tool_result stays
-        // the call's one completion event.
+        // Progress re-upserts the running segment live, as does a foreground
+        // agent's notification, whose tool_result follows and ends it. A
+        // background agent's launch result did not end it, so its
+        // notification does.
+        let background = status != "updated" && self.background_agents.remove(&id);
+        let kind = match status {
+            "completed" if background => TurnStreamEventKind::ToolCallCompleted,
+            "failed" if background => TurnStreamEventKind::ToolCallFailed,
+            _ => TurnStreamEventKind::ToolCallStarted,
+        };
         Some(stream_event(
-            TurnStreamEventKind::ToolCallStarted,
+            kind,
             self.session_id.as_deref(),
             &format!("system_{subtype}"),
             |event| {
@@ -1018,7 +1029,7 @@ impl ClaudeCodeTurnState {
     fn ingest_assistant(&mut self, message: &Value) -> Vec<TurnStreamEvent> {
         // A subagent's text, thinking and tool calls nest under the call that
         // spawned it; only the turn's own text is its reply.
-        let parent_call_id = message.get("parent_tool_use_id").and_then(Value::as_str);
+        let parent_call_id = parent_tool_use_id(message);
         let parent = parent_call_id.map(str::to_string);
         let mut events = Vec::new();
         let blocks = message
@@ -1099,7 +1110,7 @@ impl ClaudeCodeTurnState {
     fn ingest_stream_event(&mut self, message: &Value) -> Vec<TurnStreamEvent> {
         // A subagent streams its own blocks; the thinking indicator is the
         // turn's own agent's.
-        let parent = message["parent_tool_use_id"].as_str().map(str::to_string);
+        let parent = parent_tool_use_id(message).map(str::to_string);
         let event = message.get("event").unwrap_or(message);
         match event.get("type").and_then(Value::as_str) {
             Some("message_start") => {
@@ -1234,11 +1245,20 @@ impl ClaudeCodeTurnState {
                 .then(|| file_changes::payload(edit_file_changes(&tool_call, structured)))
                 .flatten();
             let is_subagent = tool_call["kind"] == "subagent";
+            let output = tool_result_output(&block, !is_subagent);
+            // A background agent's launch result is internal metadata: the
+            // agent runs on until its task_notification ends it.
+            let launched = is_subagent
+                && !is_error
+                && (structured.is_some_and(|result| {
+                    result["isAsync"] == true || result["status"] == "async_launched"
+                }) || output
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("Async agent launched successfully.")));
             if let Some(payload) = tool_call.as_object_mut() {
-                payload.insert(
-                    "output".to_string(),
-                    tool_result_output(&block, !is_subagent),
-                );
+                if !launched {
+                    payload.insert("output".to_string(), output);
+                }
                 payload.insert("is_error".to_string(), Value::Bool(is_error));
                 // A subagent's run totals, as its structured result reports them.
                 for (key, field) in [
@@ -1257,27 +1277,30 @@ impl ClaudeCodeTurnState {
                 if let Some(changes) = changes {
                     payload.insert("file_changes".to_string(), changes);
                 }
-                if let Some(parent_call_id) = message
-                    .get("parent_tool_use_id")
-                    .filter(|id| id.is_string())
-                {
-                    payload.insert("parent_call_id".to_string(), parent_call_id.clone());
+                if let Some(parent_call_id) = parent_tool_use_id(message) {
+                    payload.insert("parent_call_id".to_string(), json!(parent_call_id));
                 }
             }
             if let Some(id) = id.as_str() {
                 self.tool_calls.insert(id.to_string(), tool_call.clone());
+                if launched {
+                    self.background_agents.insert(id.to_string());
+                }
             }
+            let (kind, status) = if is_error {
+                (TurnStreamEventKind::ToolCallFailed, "failed")
+            } else if launched {
+                (TurnStreamEventKind::ToolCallUpdated, "running")
+            } else {
+                (TurnStreamEventKind::ToolCallCompleted, "completed")
+            };
             events.push(stream_event(
-                if is_error {
-                    TurnStreamEventKind::ToolCallFailed
-                } else {
-                    TurnStreamEventKind::ToolCallCompleted
-                },
+                kind,
                 self.session_id.as_deref(),
                 "tool_result",
                 |event| {
                     event.tool_call = Some(tool_call);
-                    event.status = Some(if is_error { "failed" } else { "completed" }.to_string());
+                    event.status = Some(status.to_string());
                 },
             ));
         }
@@ -1546,6 +1569,13 @@ fn stream_event(
 /// A tool result's text, cut to a preview unless `bounded` is false: a
 /// subagent's reply is kept whole, and storage keeps its full text beside
 /// the transcript's preview.
+/// The subagent call a frame belongs to, if any; a blank id is the turn's own.
+fn parent_tool_use_id(message: &Value) -> Option<&str> {
+    message["parent_tool_use_id"]
+        .as_str()
+        .filter(|id| !id.trim().is_empty())
+}
+
 fn tool_result_output(block: &Value, bounded: bool) -> Value {
     let text = match block.get("content") {
         Some(Value::String(text)) => text.clone(),
