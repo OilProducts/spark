@@ -1,4 +1,4 @@
-//! `project list --text`.
+//! `project list --text` and `project metadata --text`.
 
 use std::fmt::Write as _;
 
@@ -67,4 +67,15 @@ pub(crate) fn project_list_text(payload: &Value) -> String {
         text.push('\n');
     }
     text
+}
+
+pub(crate) fn project_metadata_text(payload: &Value) -> String {
+    let field = |key: &str| payload[key].as_str().unwrap_or("(none)");
+    format!(
+        "Name: {}\nDirectory: {}\nBranch: {}\nCommit: {}\n",
+        field("name"),
+        field("directory"),
+        field("branch"),
+        field("commit")
+    )
 }

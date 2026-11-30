@@ -46,6 +46,23 @@ pub enum View {
     ProjectListText,
     TriggerListText,
     TriggerText,
+    TriggerIssuesText,
+    ProjectMetadataText,
+    RoleFileText,
+    RoleMemoryText,
+    /// The attention items in `project` (every project's when `None`).
+    Inbox {
+        project: Option<String>,
+        text: bool,
+    },
+    /// `<path>/<provider>/<endpoint>` for each provider, keyed by provider.
+    /// A provider's failure is kept as its entry's error; the command fails
+    /// only when every provider does.
+    Providers {
+        providers: Vec<String>,
+        endpoint: &'static str,
+        text: bool,
+    },
     /// A validation report, exiting 1 when it records an error.
     Validation {
         text: bool,

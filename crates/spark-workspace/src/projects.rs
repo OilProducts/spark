@@ -97,7 +97,7 @@ impl WorkspaceProjectService {
     ) -> WorkspaceResult<ProjectRecord> {
         let _references =
             spark_storage::settings::lock_profile_references(&self.settings.config_dir)?;
-        let project_path = normalize_project_path_or_400(&request.project_path)?;
+        let project_path = rooted_project_path_or_400(&request.project_path)?;
         store.register_project(&project_path, || {
             let registry = self.registry();
             if request.execution_profile_id.is_some()
@@ -131,7 +131,7 @@ impl WorkspaceProjectService {
     ) -> WorkspaceResult<ProjectRecord> {
         let _references =
             spark_storage::settings::lock_profile_references(&self.settings.config_dir)?;
-        let project_path = normalize_project_path_or_400(&request.project_path)?;
+        let project_path = rooted_project_path_or_400(&request.project_path)?;
         let execution_profile_id = match request.execution_profile_id {
             Some(value) => Some(self.validate_project_execution_profile_id(value.as_deref())?),
             None => None,
@@ -188,7 +188,7 @@ impl WorkspaceProjectService {
         conversations: &WorkspaceConversationService,
         project_path: &str,
     ) -> WorkspaceResult<DeletedProjectRecord> {
-        let project_path = normalize_project_path_or_400(project_path)?;
+        let project_path = rooted_project_path_or_400(project_path)?;
         let store = conversations.store();
         if let Some(pending) = store.pending_project_deletion(&project_path)? {
             store.finish_project_deletion(&project_path)?;
@@ -452,6 +452,20 @@ pub(crate) fn normalize_project_path_or_400(project_path: &str) -> WorkspaceResu
             Path::new(&path).display()
         ))
     })
+}
+
+/// [`normalize_project_path_or_400`] for a path that changes a registration.
+/// A path without a root would resolve against this server's working
+/// directory, which no client controls or sees, so it is refused by this
+/// server's own path rules rather than any client's.
+fn rooted_project_path_or_400(project_path: &str) -> WorkspaceResult<String> {
+    let trimmed = project_path.trim();
+    if !trimmed.is_empty() && !expand_tilde(Path::new(trimmed)).has_root() {
+        return Err(WorkspaceError::Validation(format!(
+            "Project path must be absolute: {trimmed}"
+        )));
+    }
+    normalize_project_path_or_400(project_path)
 }
 
 fn normalize_project_directory(directory: &str) -> WorkspaceResult<PathBuf> {

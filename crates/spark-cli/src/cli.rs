@@ -8,9 +8,14 @@ use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
 
 use crate::output::{usage_error, CommandOutput};
 
+/// The providers `usage` and `connection` read, each at
+/// `/workspace/api/<provider>/<command>`.
+pub(crate) const USAGE_PROVIDERS: &[&str] = &["claude", "codex", "antigravity"];
+pub(crate) const CONNECTION_PROVIDERS: &[&str] = &["claude", "codex"];
+
 fn cli() -> Command {
     Command::new("spark")
-        .about("Drive Spark from a shell: flows, runs, conversations, models, projects, missions, roles, triggers, settings and delegation.")
+        .about("Drive Spark from a shell: flows, runs, conversations, the inbox, models, provider usage and connections, projects, missions, roles, triggers, settings and delegation.")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .disable_help_subcommand(true)
@@ -23,7 +28,10 @@ fn cli() -> Command {
             run_command(),
             conversation_command(),
             send_command(),
+            inbox_command(),
             models_command(),
+            provider_command("usage", "Print providers' usage windows.", USAGE_PROVIDERS),
+            provider_command("connection", "Print providers' sign-in status.", CONNECTION_PROVIDERS),
             project_command(),
             mission_command(),
             role_command(),
@@ -413,12 +421,99 @@ fn models_command() -> Command {
     ])
 }
 
-fn project_command() -> Command {
-    domain("project", "Inspect registered projects.").subcommands([leaf(
-        "list",
-        "List registered projects.",
+fn inbox_command() -> Command {
+    leaf(
+        "inbox",
+        "List what waits on a human: run gates, missions, chat questions and flow-run requests.",
     )
-    .arg(switch("text", "Print a readable list instead of JSON"))])
+    .args([
+        project("Only items in this project, by its path exactly as spark project list shows it; every project's when omitted"),
+        switch("text", "Print a readable list instead of JSON"),
+    ])
+}
+
+/// `usage` or `connection`: one provider's, or each of `providers`'.
+fn provider_command(
+    name: &'static str,
+    about: &'static str,
+    providers: &'static [&'static str],
+) -> Command {
+    leaf(name, about).args([
+        Arg::new("provider")
+            .long("provider")
+            .value_name("PROVIDER")
+            .value_parser(providers.to_vec())
+            .help("Only this provider; every provider when omitted"),
+        switch("text", "Print a readable summary instead of JSON"),
+    ])
+}
+
+fn project_command() -> Command {
+    let path = || {
+        primary(
+            "PATH",
+            "Absolute project directory on the server, as spark project list shows it",
+        )
+    };
+    domain("project", "Register, inspect and remove projects.").subcommands([
+        leaf("list", "List registered projects.")
+            .arg(switch("text", "Print a readable list instead of JSON")),
+        leaf("register", "Register a project directory.").args([
+            path(),
+            value(
+                "execution-profile",
+                "ID",
+                "Execution profile for a newly registered project",
+            ),
+        ]),
+        leaf(
+            "delete",
+            "Remove a project and its conversations from Spark; its directory, memory and runs stay.",
+        )
+        .arg(path()),
+        leaf(
+            "metadata",
+            "Print a project directory's name, branch and commit.",
+        )
+        .args([
+            Arg::new("id")
+                .value_name("PATH")
+                .help("Absolute project directory on the server; defaults to SPARK_PROJECT_PATH")
+                .value_parser(non_blank),
+            switch("text", "Print a readable summary instead of JSON"),
+        ]),
+        leaf("state", "Change a registered project's favorite flag or execution profile.")
+            .args([
+                path(),
+                Arg::new("favorite")
+                    .long("favorite")
+                    .value_name("BOOL")
+                    .value_parser(clap::value_parser!(bool))
+                    .help("Mark the project a favorite (true) or not (false)"),
+                value("execution-profile", "ID", "Execution profile to run the project on"),
+                switch(
+                    "clear-execution-profile",
+                    "Remove the project's execution profile",
+                )
+                .conflicts_with("execution-profile"),
+                value(
+                    "expected-revision",
+                    "REVISION",
+                    "The project's execution settings revision, execution.revision from spark settings get --project; required to change the profile",
+                ),
+            ])
+            .group(
+                ArgGroup::new("change")
+                    .args(["favorite", "execution-profile", "clear-execution-profile"])
+                    .multiple(true)
+                    .required(true),
+            )
+            .after_help(
+                "Examples:\n  \
+                 spark project state /path/to/repo --favorite true\n  \
+                 spark project state /path/to/repo --execution-profile docker --expected-revision <REVISION>",
+            ),
+    ])
 }
 
 fn send_command() -> Command {
@@ -527,10 +622,22 @@ fn mission_command() -> Command {
 fn role_command() -> Command {
     let name = || primary("NAME", "Role name, from spark role list");
     let project = || project("The role's project; defaults to SPARK_PROJECT_PATH");
-    domain("role", "Start and stop a project's standing roles.").subcommands([
+    let text = |help| switch("text", help);
+    domain("role", "Start, stop and inspect a project's roles.").subcommands([
         leaf("list", "List a project's roles.").arg(project()),
         leaf("start", "Start a role.").args([name(), project()]),
         leaf("stop", "Stop a role.").args([name(), project()]),
+        leaf("get", "Print a role's file as the project resolves it.").args([
+            name(),
+            project(),
+            text("Print the files as text instead of JSON"),
+        ]),
+        leaf("memory", "List a role's memory files, or read one.").args([
+            name(),
+            project(),
+            value("file", "PATH", "Memory file to read, from the list"),
+            text("Print the list or file as text instead of JSON"),
+        ]),
     ])
 }
 
@@ -563,6 +670,17 @@ fn trigger_command() -> Command {
             trigger_id(),
             project(),
             switch("text", "Print a readable summary instead of JSON"),
+        ]),
+        leaf(
+            "issues",
+            "List trigger definitions that cannot be read or are invalid.",
+        )
+        .args([
+            self::project(
+                "Only this project's issues; defaults to SPARK_PROJECT_PATH unless --all-projects is set",
+            ),
+            all_projects("List issues across all projects, ignoring SPARK_PROJECT_PATH"),
+            switch("text", "Print a readable list instead of JSON"),
         ]),
         leaf("create", "Create a trigger.")
             .args([

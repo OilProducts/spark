@@ -12,15 +12,17 @@ use crate::conversations::{
 };
 use crate::delegations::{answer_open_delegation_question, wait_for_delegation};
 use crate::flows::{flow_files_text, flow_inputs_output, flow_list_text, flow_validation_output};
+use crate::inbox::{inbox, inbox_text};
 use crate::input::env_value;
 use crate::missions::create_and_start_mission;
-use crate::models::models_text;
+use crate::models::{models_text, provider_statuses};
 use crate::output::{failure, success_json, CommandOutput};
 use crate::plan::query;
-use crate::projects::project_list_text;
+use crate::projects::{project_list_text, project_metadata_text};
+use crate::roles::role_memory_text;
 use crate::runs::{answer_open_run_question, run_result_text, stream_events};
 use crate::target::origin_url;
-use crate::triggers::{trigger_list_text, trigger_text};
+use crate::triggers::{trigger_issues_text, trigger_list_text, trigger_text};
 use crate::{http_status_exit_code, ApiRequestPlan, Hint, HttpMethod, View, EXIT_GENERAL_FAILURE};
 
 /// The client's limit on one request, and so on a `run events` stream
@@ -64,6 +66,11 @@ pub(crate) fn execute(
         }
         View::MissionCreateAndStart => return create_and_start_mission(plan, token),
         View::Conversation(action) => return conversation_action(plan, action, token),
+        View::Providers {
+            providers,
+            endpoint,
+            text,
+        } => return provider_statuses(plan, providers, endpoint, *text, token),
         _ => request_json(plan, token),
     };
     let payload = match payload {
@@ -71,8 +78,10 @@ pub(crate) fn execute(
         Err(error) => return failure_output(plan, error, token),
     };
     let shaped = match plan.view {
-        View::FlowListText | View::ProjectListText => payload.is_array(),
-        View::FlowFilesText | View::FlowInputs => payload["files"].is_array(),
+        View::FlowListText | View::ProjectListText | View::TriggerIssuesText => payload.is_array(),
+        View::FlowFilesText | View::FlowInputs | View::RoleFileText => payload["files"].is_array(),
+        View::Inbox { .. } => payload["items"].is_array(),
+        View::ProjectMetadataText | View::RoleMemoryText => payload.is_object(),
         View::ConversationListText | View::ConversationReadText => payload["rows"].is_array(),
         View::ModelsText => payload.is_object() && payload["models"].is_array(),
         View::RunTranscriptText => payload["records"].is_array(),
@@ -90,8 +99,8 @@ pub(crate) fn execute(
             Some((&plan.base_url, plan.target_source)),
         );
     }
-    // Conversation and run text carries agent and tool output, so its
-    // control characters are escaped; flow files print exactly as authored.
+    // Text from agents, tools, project files and providers has its control
+    // characters escaped; flow files print exactly as authored.
     let inert_text = |text: String| CommandOutput::stdout(0, inert(&text));
     match plan.view {
         View::FlowListText => CommandOutput::stdout(0, flow_list_text(&payload)),
@@ -106,13 +115,24 @@ pub(crate) fn execute(
         View::RunTranscriptText => inert_text(transcript_text(&payload)),
         View::RunResultText => inert_text(run_result_text(&payload)),
         View::Validation { text } => flow_validation_output(&payload, text),
+        View::TriggerIssuesText => inert_text(trigger_issues_text(&payload)),
+        View::ProjectMetadataText => inert_text(project_metadata_text(&payload)),
+        View::RoleFileText => inert_text(flow_files_text(&payload)),
+        View::RoleMemoryText => inert_text(role_memory_text(&payload)),
+        View::Inbox { ref project, text } => {
+            let inbox = inbox(&payload, project.as_deref());
+            match text {
+                true => inert_text(inbox_text(&inbox)),
+                false => success_json(&inbox),
+            }
+        }
         _ => success_json(&payload),
     }
 }
 
 /// The text with control characters other than newline and tab escaped
 /// (`\u{1b}`), so server content cannot drive the terminal.
-fn inert(text: &str) -> String {
+pub(crate) fn inert(text: &str) -> String {
     let mut inert = String::with_capacity(text.len());
     for c in text.replace("\r\n", "\n").chars() {
         match c {

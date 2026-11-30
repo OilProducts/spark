@@ -4197,3 +4197,555 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
          All done.\n"
     );
 }
+
+#[test]
+fn inbox_trigger_issues_usage_connection_project_and_role_commands_plan_their_requests() {
+    let ambient = BTreeMap::from([
+        (
+            "SPARK_API_BASE_URL".to_string(),
+            "http://127.0.0.1:9".to_string(),
+        ),
+        (
+            spark_common::project::PROJECT_PATH_ENV.to_string(),
+            "/repo/ambient".to_string(),
+        ),
+    ]);
+    let bare = BTreeMap::from([(
+        "SPARK_API_BASE_URL".to_string(),
+        "http://127.0.0.1:9".to_string(),
+    )]);
+    let plan = |args: &[&str], env: &BTreeMap<String, String>| {
+        let mut argv = vec!["spark"];
+        argv.extend_from_slice(args);
+        request_plan_with_args_env_and_stdin(argv, env, "")
+    };
+    let route = |args: &[&str]| {
+        let plan = plan(args, &ambient).unwrap_or_else(|error| panic!("{args:?}: {error:?}"));
+        (plan.method, plan.path, plan.body, plan.view)
+    };
+    let usage_error = |args: &[&str], env: &BTreeMap<String, String>| {
+        let output = plan(args, env).expect_err("usage error");
+        assert_eq!(output.exit_code, 2, "{args:?}: {}", output.stderr);
+        output.stderr
+    };
+
+    // The inbox is every project's unless --project names one.
+    assert_eq!(
+        route(&["inbox"]),
+        (
+            HttpMethod::Get,
+            "/workspace/api/attention".to_string(),
+            None,
+            View::Inbox {
+                project: None,
+                text: false
+            }
+        )
+    );
+    assert_eq!(
+        route(&["inbox", "--project", "/repo/app", "--text"]).3,
+        View::Inbox {
+            project: Some("/repo/app".to_string()),
+            text: true
+        }
+    );
+
+    assert_eq!(
+        route(&["trigger", "issues", "--text"]),
+        (
+            HttpMethod::Get,
+            "/workspace/api/trigger-issues?project_path=%2Frepo%2Fambient".to_string(),
+            None,
+            View::TriggerIssuesText
+        )
+    );
+    assert_eq!(
+        route(&["trigger", "issues", "--all-projects"]).1,
+        "/workspace/api/trigger-issues"
+    );
+
+    let providers = |names: &[&str], endpoint, text| View::Providers {
+        providers: names.iter().map(|name| name.to_string()).collect(),
+        endpoint,
+        text,
+    };
+    assert_eq!(
+        route(&["usage"]),
+        (
+            HttpMethod::Get,
+            "/workspace/api".to_string(),
+            None,
+            providers(&["claude", "codex", "antigravity"], "usage", false)
+        )
+    );
+    assert_eq!(
+        route(&["usage", "--provider", "codex", "--text"]).3,
+        providers(&["codex"], "usage", true)
+    );
+    assert_eq!(
+        route(&["connection"]).3,
+        providers(&["claude", "codex"], "connection", false)
+    );
+    usage_error(&["connection", "--provider", "antigravity"], &ambient);
+
+    assert_eq!(
+        route(&[
+            "project",
+            "register",
+            "/repo/app",
+            "--execution-profile",
+            "docker"
+        ]),
+        (
+            HttpMethod::Post,
+            "/workspace/api/projects/register".to_string(),
+            Some(
+                serde_json::json!({"project_path": "/repo/app", "execution_profile_id": "docker"})
+            ),
+            View::Json
+        )
+    );
+    assert_eq!(
+        route(&["project", "register", "/repo/app"]).2,
+        Some(serde_json::json!({"project_path": "/repo/app"}))
+    );
+    // Deleting and registering never fall back to SPARK_PROJECT_PATH.
+    usage_error(&["project", "delete"], &ambient);
+    usage_error(&["project", "register"], &ambient);
+    // The server judges a path by its own OS's rules, so the CLI passes a
+    // Windows server's paths through from a client on any OS.
+    for (path, encoded) in [
+        (r"C:\Work\app", "C%3A%5CWork%5Capp"),
+        ("D:/work/app", "D%3A%2Fwork%2Fapp"),
+        (r"\\host\share\app", "%5C%5Chost%5Cshare%5Capp"),
+    ] {
+        assert_eq!(
+            route(&["project", "delete", path]).1,
+            format!("/workspace/api/projects?project_path={encoded}")
+        );
+        assert_eq!(
+            route(&["project", "metadata", path]).1,
+            format!("/workspace/api/projects/metadata?directory={encoded}")
+        );
+    }
+    assert_eq!(
+        route(&["project", "delete", "/repo/a b"]),
+        (
+            HttpMethod::Delete,
+            "/workspace/api/projects?project_path=%2Frepo%2Fa%20b".to_string(),
+            None,
+            View::Json
+        )
+    );
+    assert_eq!(
+        route(&["project", "metadata", "--text"]),
+        (
+            HttpMethod::Get,
+            "/workspace/api/projects/metadata?directory=%2Frepo%2Fambient".to_string(),
+            None,
+            View::ProjectMetadataText
+        )
+    );
+    assert_eq!(
+        route(&["project", "metadata", "/repo/app"]).1,
+        "/workspace/api/projects/metadata?directory=%2Frepo%2Fapp"
+    );
+    assert!(usage_error(&["project", "metadata"], &bare).contains("SPARK_PROJECT_PATH"));
+    assert_eq!(
+        route(&["project", "state", "/repo/app", "--favorite", "false"]),
+        (
+            HttpMethod::Patch,
+            "/workspace/api/projects/state".to_string(),
+            Some(serde_json::json!({"project_path": "/repo/app", "is_favorite": false})),
+            View::Json
+        )
+    );
+    assert_eq!(
+        route(&[
+            "project",
+            "state",
+            "/repo/app",
+            "--clear-execution-profile",
+            "--expected-revision",
+            "r-1"
+        ])
+        .2,
+        Some(serde_json::json!({
+            "project_path": "/repo/app",
+            "execution_profile_id": null,
+            "expected_revision": "r-1"
+        }))
+    );
+    assert_eq!(
+        route(&[
+            "project",
+            "state",
+            "/repo/app",
+            "--favorite",
+            "true",
+            "--execution-profile",
+            "docker",
+            "--expected-revision",
+            "r-1"
+        ])
+        .2,
+        Some(serde_json::json!({
+            "project_path": "/repo/app",
+            "is_favorite": true,
+            "execution_profile_id": "docker",
+            "expected_revision": "r-1"
+        }))
+    );
+    usage_error(&["project", "state", "/repo/app"], &ambient);
+    usage_error(
+        &["project", "state", "/repo/app", "--favorite", "maybe"],
+        &ambient,
+    );
+    usage_error(
+        &[
+            "project",
+            "state",
+            "/repo/app",
+            "--execution-profile",
+            "docker",
+            "--clear-execution-profile",
+        ],
+        &ambient,
+    );
+
+    assert_eq!(
+        route(&["role", "get", "coordinator", "--text"]),
+        (
+            HttpMethod::Get,
+            "/workspace/api/roles/coordinator/file?project_path=%2Frepo%2Fambient".to_string(),
+            None,
+            View::RoleFileText
+        )
+    );
+    assert_eq!(
+        route(&["role", "memory", "coordinator"]),
+        (
+            HttpMethod::Get,
+            "/workspace/api/roles/coordinator/memory?project_path=%2Frepo%2Fambient".to_string(),
+            None,
+            View::Json
+        )
+    );
+    assert_eq!(
+        route(&[
+            "role",
+            "memory",
+            "coordinator",
+            "--project",
+            "/repo/app",
+            "--file",
+            "notes/a b.md",
+            "--text"
+        ])
+        .1,
+        "/workspace/api/roles/coordinator/memory?project_path=%2Frepo%2Fapp&file=notes%2Fa%20b.md"
+    );
+    assert!(usage_error(&["role", "get", "coordinator"], &bare).contains("SPARK_PROJECT_PATH"));
+    assert!(usage_error(&["role", "memory", "coordinator"], &bare).contains("SPARK_PROJECT_PATH"));
+}
+
+#[test]
+fn inbox_trigger_issues_usage_connection_project_and_role_text_views() {
+    let env = BTreeMap::new();
+    let run = |args: &[&str], base: &str| {
+        let mut argv = vec!["spark"];
+        argv.extend_from_slice(args);
+        argv.extend_from_slice(&["--base-url", base]);
+        run_with_args_and_env(argv, &env)
+    };
+    let ok = |output: spark_cli::CommandOutput| {
+        assert_eq!(output.exit_code, 0, "{}", output.stderr);
+        assert_eq!(output.stderr, "");
+        output.stdout
+    };
+
+    // The inbox keeps only --project's items, and escapes their text.
+    let attention = serde_json::json!({"items": [
+        {"kind": "run_gate", "id": "run-1:q1", "run_id": "run-1", "title": "Ship \u{1b}[31mit",
+         "flow_name": "team/ship", "question": "Approve?", "project_path": "/repo/app",
+         "updated_at": "2026-11-30T10:00:00Z"},
+        {"kind": "chat_question", "id": "req-1", "title": "Planning", "question": "Which branch?",
+         "project_path": "/repo/other", "conversation_id": "c-1",
+         "conversation_handle": "amber-owl", "updated_at": "2026-11-30T09:00:00Z"},
+        {"kind": "mission", "id": "m-1", "mission_id": "m-1", "title": "Release",
+         "project_path": "/repo/app", "updated_at": "2026-11-30T08:00:00Z"},
+        {"kind": "flow_run_request", "id": "frr-1", "title": "Run checks",
+         "project_path": "/repo/app", "conversation_id": "c-2",
+         "conversation_handle": "brisk-fox", "updated_at": "2026-11-30T07:00:00Z"}
+    ]})
+    .to_string();
+    let (base, requests) = serve_once(HttpResponse::json(200, attention.clone()));
+    assert_eq!(
+        ok(run(&["inbox", "--project", "/repo/app", "--text"], &base)),
+        "[run_gate] Ship \\u{1b}[31mit: Approve?\n  run run-1 (team/ship) in /repo/app at 2026-11-30T10:00:00Z\n\
+         [mission] Release\n  mission m-1 in /repo/app at 2026-11-30T08:00:00Z\n\
+         [flow_run_request] Run checks\n  conversation brisk-fox, request frr-1 in /repo/app at 2026-11-30T07:00:00Z\n"
+    );
+    assert_eq!(
+        requests.recv_timeout(Duration::from_secs(2)).unwrap().path,
+        "/workspace/api/attention"
+    );
+    let (base, _) = serve_once(HttpResponse::json(200, attention.clone()));
+    let all: Value = serde_json::from_str(&ok(run(&["inbox"], &base))).unwrap();
+    assert_eq!(all["items"].as_array().unwrap().len(), 4);
+    let (base, _) = serve_once(HttpResponse::json(200, attention));
+    let other: Value =
+        serde_json::from_str(&ok(run(&["inbox", "--project", "/repo/other"], &base))).unwrap();
+    assert_eq!(other["items"].as_array().unwrap().len(), 1);
+    assert_eq!(other["items"][0]["conversation_handle"], "amber-owl");
+    // --project is a key the server gave, in the server's syntax.
+    let (base, _) = serve_once(HttpResponse::json(
+        200,
+        serde_json::json!({"items": [
+            {"kind": "mission", "id": "m-9", "mission_id": "m-9", "title": "Windows",
+             "project_path": r"C:\Work\app", "updated_at": "2026-11-30T06:00:00Z"}
+        ]})
+        .to_string(),
+    ));
+    let windows: Value =
+        serde_json::from_str(&ok(run(&["inbox", "--project", r"C:\Work\app"], &base))).unwrap();
+    assert_eq!(windows["items"][0]["mission_id"], "m-9", "{windows}");
+
+    // A path copied from the server's inbox matches as the server spells it,
+    // even when a symlink here resolves it to another spelling.
+    #[cfg(unix)]
+    {
+        let root = temp_dir("inbox-symlink");
+        fs::create_dir_all(root.join("real/app")).unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
+        let served = root.join("link/app").to_string_lossy().into_owned();
+        let local = spark_common::project::normalize_project_path(&served)
+            .unwrap()
+            .unwrap();
+        assert_ne!(
+            local.to_string_lossy(),
+            served,
+            "the symlink must respell it"
+        );
+        // Both spellings are server projects; --project selects exactly one.
+        let both = serde_json::json!({"items": [
+            {"kind": "mission", "id": "m-2", "mission_id": "m-2", "title": "Linked",
+             "project_path": served, "updated_at": "2026-11-30T06:00:00Z"},
+            {"kind": "mission", "id": "m-3", "mission_id": "m-3", "title": "Real",
+             "project_path": local, "updated_at": "2026-11-30T05:00:00Z"}
+        ]})
+        .to_string();
+        for (project, mission) in [
+            (served.clone(), "m-2"),
+            (local.to_string_lossy().into_owned(), "m-3"),
+        ] {
+            let (base, _) = serve_once(HttpResponse::json(200, both.clone()));
+            let selected: Value =
+                serde_json::from_str(&ok(run(&["inbox", "--project", &project], &base))).unwrap();
+            assert_eq!(selected["items"].as_array().unwrap().len(), 1, "{selected}");
+            assert_eq!(selected["items"][0]["mission_id"], mission, "{selected}");
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+    let (base, _) = serve_once(HttpResponse::json(200, r#"{"items":[]}"#));
+    assert_eq!(
+        ok(run(&["inbox", "--text"], &base)),
+        "Nothing is waiting on you.\n"
+    );
+
+    let (base, _) = serve_once(HttpResponse::json(
+        200,
+        r#"[{"project_path":"/repo/app","trigger_id":"nightly","error":"invalid source"},{"project_path":"/repo/app","trigger_id":null,"error":"unreadable"}]"#,
+    ));
+    assert_eq!(
+        ok(run(
+            &["trigger", "issues", "--all-projects", "--text"],
+            &base
+        )),
+        "/repo/app: nightly: invalid source\n/repo/app: (unknown trigger): unreadable\n"
+    );
+
+    // One provider's failure is its entry's error; the others still print.
+    let usage = || {
+        serve_sequence(vec![
+            HttpResponse::json(
+                200,
+                r#"{"windows":[{"label":"5h","used_percent":42.4,"resets_at":"2026-12-01T00:00:00Z"},{"label":"weekly","used_percent":3,"resets_at":null}]}"#,
+            ),
+            HttpResponse::json(503, r#"{"detail":"Codex is not signed in."}"#),
+            HttpResponse::json(200, r#"{"registered":false,"windows":[]}"#),
+        ])
+    };
+    let (base, requests) = usage();
+    assert_eq!(
+        ok(run(&["usage", "--text"], &base)),
+        "claude:\n  - 5h: 42% used, resets 2026-12-01T00:00:00Z\n  - weekly: 3% used\n\
+         codex: error: Codex is not signed in.\n\
+         antigravity: not registered\n"
+    );
+    let paths = (0..3)
+        .map(|_| requests.recv_timeout(Duration::from_secs(2)).unwrap().path)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paths,
+        [
+            "/workspace/api/claude/usage",
+            "/workspace/api/codex/usage",
+            "/workspace/api/antigravity/usage"
+        ]
+    );
+    let (base, _) = usage();
+    let summary: Value = serde_json::from_str(&ok(run(&["usage"], &base))).unwrap();
+    assert_eq!(summary["claude"]["windows"][0]["label"], "5h");
+    assert_eq!(
+        summary["codex"],
+        serde_json::json!({"error": "Codex is not signed in.", "status_code": 503})
+    );
+    assert_eq!(summary["antigravity"]["registered"], false);
+    // When every provider read fails, the command fails, and its summary
+    // and error still name each provider's failure.
+    let (base, _) = serve_once(HttpResponse::json(
+        503,
+        r#"{"detail":"Codex is not signed in."}"#,
+    ));
+    let failed = run(&["usage", "--provider", "codex"], &base);
+    assert_eq!(failed.exit_code, 1, "{}", failed.stdout);
+    assert_eq!(
+        serde_json::from_str::<Value>(&failed.stdout).unwrap(),
+        serde_json::json!({"codex": {"error": "Codex is not signed in.", "status_code": 503}})
+    );
+    let error = stderr_json(&failed);
+    assert_eq!(error["error"], "codex: Codex is not signed in.");
+    assert_eq!(error["status_code"], 503);
+    let all_fail = || {
+        serve_sequence(vec![
+            HttpResponse::json(503, r#"{"detail":"Claude Code is not signed in."}"#),
+            HttpResponse::json(404, r#"{"detail":"Codex is not installed."}"#),
+        ])
+    };
+    let (base, _) = all_fail();
+    let failed = run(&["connection"], &base);
+    assert_eq!(failed.exit_code, 1, "{}", failed.stderr);
+    assert_eq!(
+        serde_json::from_str::<Value>(&failed.stdout).unwrap(),
+        serde_json::json!({
+            "claude": {"error": "Claude Code is not signed in.", "status_code": 503},
+            "codex": {"error": "Codex is not installed.", "status_code": 404}
+        })
+    );
+    let error = stderr_json(&failed);
+    assert_eq!(
+        error["error"],
+        "claude: Claude Code is not signed in.; codex: Codex is not installed."
+    );
+    // The providers disagree on a status, so none is reported.
+    assert!(error.get("status_code").is_none(), "{error}");
+    let (base, _) = all_fail();
+    let failed = run(&["connection", "--text"], &base);
+    assert_eq!(failed.exit_code, 1, "{}", failed.stderr);
+    assert_eq!(
+        failed.stdout,
+        "claude: error: Claude Code is not signed in.\ncodex: error: Codex is not installed.\n"
+    );
+    assert_eq!(
+        stderr_json(&failed)["error"],
+        "claude: Claude Code is not signed in.; codex: Codex is not installed."
+    );
+
+    let (base, requests) = serve_sequence(vec![
+        HttpResponse::json(
+            200,
+            r#"{"status":"connected","account":{"kind":"subscription","email":"dev@example.com","plan":"max"},"login_url":null,"message":null}"#,
+        ),
+        HttpResponse::json(
+            200,
+            r#"{"status":"disconnected","account":null,"login_url":null,"user_code":null,"message":"Sign in\u001b[2J required"}"#,
+        ),
+    ]);
+    assert_eq!(
+        ok(run(&["connection", "--text"], &base)),
+        "claude: connected (dev@example.com, max, subscription)\n\
+         codex: disconnected — Sign in\\u{1b}[2J required\n"
+    );
+    assert_eq!(
+        requests.recv_timeout(Duration::from_secs(2)).unwrap().path,
+        "/workspace/api/claude/connection"
+    );
+
+    let (base, _) = serve_once(HttpResponse::json(
+        200,
+        r#"{"name":"app","directory":"/repo/app","branch":"main","commit":null}"#,
+    ));
+    assert_eq!(
+        ok(run(&["project", "metadata", "/repo/app", "--text"], &base)),
+        "Name: app\nDirectory: /repo/app\nBranch: main\nCommit: (none)\n"
+    );
+
+    let (base, _) = serve_once(HttpResponse::json(
+        200,
+        r#"{"kind":"role","name":"coordinator","layer":"project_copy","path":"roles/coordinator.md","files":[{"name":"coordinator.md","content":"---\nstanding: true\n---\nCoordinate\u001b]0;x\u0007."}],"bundled_diff":""}"#,
+    ));
+    assert_eq!(
+        ok(run(
+            &["role", "get", "coordinator", "--project", "/repo/app", "--text"],
+            &base
+        )),
+        "Layer: project_copy\nPath: roles/coordinator.md\n\n==> coordinator.md <==\n---\nstanding: true\n---\nCoordinate\\u{1b}]0;x\\u{7}.\n"
+    );
+    let (base, _) = serve_once(HttpResponse::json(
+        200,
+        r#"{"role":"coordinator","files":["index.md","log.md"]}"#,
+    ));
+    assert_eq!(
+        ok(run(
+            &[
+                "role",
+                "memory",
+                "coordinator",
+                "--project",
+                "/repo/app",
+                "--text"
+            ],
+            &base
+        )),
+        "index.md\nlog.md\n"
+    );
+    let (base, _) = serve_once(HttpResponse::json(
+        200,
+        r#"{"role":"coordinator","files":[]}"#,
+    ));
+    assert_eq!(
+        ok(run(
+            &[
+                "role",
+                "memory",
+                "coordinator",
+                "--project",
+                "/repo/app",
+                "--text"
+            ],
+            &base
+        )),
+        "No memory files.\n"
+    );
+    let (base, _) = serve_once(HttpResponse::json(
+        200,
+        r##"{"role":"coordinator","file":"index.md","content":"# Index"}"##,
+    ));
+    assert_eq!(
+        ok(run(
+            &[
+                "role",
+                "memory",
+                "coordinator",
+                "--project",
+                "/repo/app",
+                "--file",
+                "index.md",
+                "--text"
+            ],
+            &base
+        )),
+        "# Index\n"
+    );
+}

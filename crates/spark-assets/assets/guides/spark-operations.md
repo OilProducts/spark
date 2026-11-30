@@ -2,7 +2,7 @@
 
 This guide is the packaged control-surface reference for agents operating Spark through its CLI and HTTP API.
 
-Use it for launch, inspection, conversation, model, project, settings, human-gate, trigger, mission, standing-role, and delegation tasks. OpenAPI remains the exhaustive schema source:
+Use it for launch, inspection, conversation, inbox, model, provider usage and connection, project, settings, human-gate, trigger, mission, standing-role, and delegation tasks. OpenAPI remains the exhaustive schema source:
 
 - Attractor: `/attractor/docs`, `/attractor/openapi.json`
 - Workspace: `/workspace/docs`, `/workspace/openapi.json`
@@ -43,7 +43,7 @@ Operational rules:
 Inside an agent session (chat, mission, standing role, or flow run), Spark pre-configures the environment so session-scoped flags default automatically:
 
 - `SPARK_HOME` and `SPARK_API_BASE_URL`: the active Spark installation and server target.
-- `SPARK_PROJECT_PATH`: default `--project` for project-scoped commands (`flow`, `run list`, `conversation list`, `models`, `mission`, `role`, `playbook`, `trigger`, `settings get`, and detached `run start`).
+- `SPARK_PROJECT_PATH`: default `--project` for project-scoped commands (`flow`, `run list`, `conversation list`, `models`, `mission`, `role`, `playbook`, `trigger`, `settings get`, and detached `run start`), and the default `<PATH>` for `project metadata`.
 - `SPARK_PROJECT_WORK_DIR`: this project's private work area (`G/work`), shared by chats, missions, standing roles, and flow runs.
 - `SPARK_CONVERSATION_HANDLE`: default `--conversation` for `run start`, `run retry`, `run continue`, `mission create`, and `delegation start`, and default `--from` for `spark send`.
 - `SPARK_MISSION_ID`: set in mission conversations; default `<mission_id>` for `mission get`, `mission update`, `mission start`, `mission wait`, and `mission close`.
@@ -51,7 +51,7 @@ Inside an agent session (chat, mission, standing role, or flow run), Spark pre-c
 
 Override or opt out of ambient defaults explicitly when needed:
 
-- Pass `--all-projects` to `spark run list`, `spark conversation list`, `spark mission list`, or `spark trigger list` to ignore `SPARK_PROJECT_PATH` and list across every registered project.
+- Pass `--all-projects` to `spark run list`, `spark conversation list`, `spark mission list`, `spark trigger list`, or `spark trigger issues` to ignore `SPARK_PROJECT_PATH` and list across every registered project.
 - Pass `--detached` to `spark run start` or `spark run continue` to ignore `SPARK_CONVERSATION_HANDLE` and run without a conversation. Detached `run start` uses `--project` or `SPARK_PROJECT_PATH`; `run continue` sends a project only when `--project` is passed and never reads `SPARK_PROJECT_PATH`.
 - Pass `--workspace` to `spark settings get` to ignore `SPARK_PROJECT_PATH` and read workspace settings only.
 - Pass `--project /absolute/path/to/project`, `--conversation <handle>`, `--from <handle>`, or explicit IDs in a human shell or when targeting another project or conversation.
@@ -177,6 +177,15 @@ spark run cancel <run_id>
 
 ## Answer Pending Human Gates
 
+Find what waits on a human across every project, or one project's:
+
+```bash
+spark inbox --text
+spark inbox --project /absolute/path/to/project --text
+```
+
+`spark inbox` lists runs parked at a gate (answer with `spark run answer`), missions that need you, chat questions (answer with `spark conversation answer`) and pending flow-run requests, newest first. It never reads `SPARK_PROJECT_PATH`; `--project` keeps only the items of the project with exactly that path, as `spark project list` shows it. The same list is `GET /workspace/api/attention`.
+
 ```bash
 spark run questions <run_id>
 spark run answer <run_id> --option approve
@@ -211,6 +220,9 @@ spark conversation read <handle> --before <cursor>
 spark models --text
 spark models --refresh
 spark project list --text
+spark project metadata --text
+spark usage --text
+spark connection --text
 spark settings get
 spark settings get --workspace
 spark settings get --conversation <handle>
@@ -236,7 +248,24 @@ spark conversation answer <handle> --request <request_id> --answers '{"q1":"Appr
 - `spark conversation interrupt`, `retry`, `delete` and `answer` take the conversation's handle and look up its id and project. `retry` retries `--turn <turn_id>`, else the newest failed turn, reading older pages until it finds one. `answer` answers `--request <request_id>`, else the only pending request, reading older pages as needed: `--option` or `--text` answers a request that asks one question; for several, `--answers` takes an answer for every question, keyed by question id; `--form` takes a form question's reply. An answer is sent once; if its outcome is lost, check with `spark conversation read <handle> --text`.
 - `spark conversation settings` prints a conversation's settings and chat mode, defaulting `<handle>` to `SPARK_CONVERSATION_HANDLE`; with `--provider`, `--model`, `--effort`, `--mode`, `--llm-profile` or `--json` it changes them.
 - `spark models` lists available chat models, providers, and profiles (`--project` defaults to `SPARK_PROJECT_PATH`; `--refresh` re-probes harnesses instead of reusing cached results).
-- `spark project list` lists registered projects.
+- `spark project list` lists registered projects. `spark project metadata` prints a directory's name, Git branch and commit; its path defaults to `SPARK_PROJECT_PATH`.
+- `spark usage` prints each provider's usage windows (`claude`, `codex`, `antigravity`) and `spark connection` each provider's sign-in status (`claude`, `codex`); `--provider <name>` reads one. A provider that cannot answer keeps its error in its entry, so the others still print. When every provider it reads fails, it still prints each one's error and exits nonzero, naming each failure on stderr. Both only read; sign in from the app's settings.
+
+Register, change and remove projects:
+
+```bash
+spark project register /absolute/path/to/project
+spark project register /absolute/path/to/project --execution-profile <profile_id>
+spark project state /absolute/path/to/project --favorite true
+spark project state /absolute/path/to/project --execution-profile <profile_id> --expected-revision <revision>
+spark project state /absolute/path/to/project --clear-execution-profile --expected-revision <revision>
+spark project delete /absolute/path/to/project
+```
+
+- These commands take the project's absolute path on the server, as `spark project list` shows it, in the server's syntax (`/srv/app` or `C:\Work\app`); the server refuses a path that is not absolute by its own rules, since it would otherwise resolve against the server's working directory.
+- `spark project register` registers an existing directory; `--execution-profile` applies only to a project not yet registered.
+- `spark project state` changes a registered project's favorite flag or execution profile. Changing the profile needs `--expected-revision`, the `execution.revision` from `spark settings get --project <path>`.
+- `spark project delete` removes the project and its conversations from Spark, interrupting their running turns. Its directory, role memory, work area and runs stay. The Home project cannot be removed.
 - `spark settings get` prints a project's effective settings when `--project` or `SPARK_PROJECT_PATH` names one, and otherwise the workspace settings (runtime, providers, agents, `llm_profiles`). Pass `--workspace` to read workspace settings even when `SPARK_PROJECT_PATH` is set. `--conversation <handle>` or `--client <id>` reads that conversation's or client's settings and ignores `SPARK_PROJECT_PATH`; `--conversation-id <id>` takes the conversation's project from `--project` or `SPARK_PROJECT_PATH`, which the server requires. `settings get` never reads `SPARK_CONVERSATION_HANDLE`. To update a setting, pass as `expected_revision` the `revision` of its section read at the same scope: `runtime.revision` from `--workspace` for `runtime`, or `models.revision` from `--project` for `project_models`. Run `spark settings validate --help` and `spark settings set --help` for JSON payload examples.
 
 ## Manage Triggers
@@ -246,6 +275,7 @@ A trigger belongs to a project: its definition is `triggers/<id>.toml` in the pr
 ```bash
 spark trigger list --text
 spark trigger list --all-projects --text
+spark trigger issues --text
 spark trigger get <trigger_id> --text
 spark trigger create --json /absolute/path/to/trigger.json
 spark trigger update <trigger_id> --json /absolute/path/to/trigger-patch.json
@@ -258,7 +288,7 @@ Trigger operation notes:
 
 - Every create, update and delete writes the trigger's file in the project's definitions and Spark makes no Git commit. A definition edited by hand is picked up on the next tick.
 - A definition makes a trigger available; it fires only once this installation activates it. Creating or updating with `enabled: true` validates the action's target and execution profile, then activates; a failed activation leaves the trigger inactive with `state.activation_error`. Activation is private state and writes no definition. A definition added by hand or arriving with a clone starts inactive.
-- Changing a trigger's source or action, including its execution profile, deactivates it until it is activated again; descriptive edits do not. Deleting a definition, through Spark or on disk, removes its activation and secrets, and recreating it restores neither. An unreadable or invalid definition is reported, never treated as deleted, and never fires.
+- Changing a trigger's source or action, including its execution profile, deactivates it until it is activated again; descriptive edits do not. Deleting a definition, through Spark or on disk, removes its activation and secrets, and recreating it restores neither. An unreadable or invalid definition is reported by `spark trigger issues` (which takes `--project` and `--all-projects` like `trigger list`), never treated as deleted, and never fires.
 - A `mission` action's `mission_id` and a poll source's headers are private bindings: Spark keeps them with the activation, not in the definition.
 - Protected triggers reject edits and deletes through the same CLI and HTTP surfaces.
 - Webhook triggers use the shared Workspace webhook ingress route and validate their secret before dispatch. Their key and secret hash live only in Spark's runtime state, never in the project's definitions; a webhook definition copied from another project has no key until its secret is regenerated.
@@ -393,6 +423,9 @@ A standing role is a role file (`roles/<name>.md`, resolved from the project's d
 spark role list
 spark role start <name>
 spark role stop <name>
+spark role get <name> --text
+spark role memory <name> --text
+spark role memory <name> --file index.md --text
 ```
 
 `--project` defaults to `SPARK_PROJECT_PATH`; pass `--project /absolute/path/to/project` from outside a session or for another project.
@@ -407,7 +440,9 @@ budget:
 
 `budget` and its field are optional and default to the value shown; `budget` without `standing: true` is invalid. The budget is read from the role file as the project resolves it, so a project raises or lowers it by editing the role's file in its definitions. Spark's role record keeps only whether the role is stopped; its inbox and run roster belong to its conversation. `spark role list` shows each role's `conversation_handle` once its conversation exists; message a role with `spark send --to <that handle> --message <text>` (passing `--from <your handle>` outside a session).
 
-The same operations are `GET /workspace/api/roles?project_path=...` and `POST /workspace/api/roles/{name}/start|stop?project_path=...`.
+`spark role get` prints the role file as the project resolves it, with its layer (`bundled`, `project`, or `project_copy`) and, for a project copy, its diff from the bundled file. `spark role memory` lists the role's memory files, or with `--file` prints one.
+
+The same operations are `GET /workspace/api/roles?project_path=...`, `POST /workspace/api/roles/{name}/start|stop?project_path=...`, `GET /workspace/api/roles/{name}/file?project_path=...` and `GET /workspace/api/roles/{name}/memory?project_path=...[&file=...]`.
 
 A role wakes on a new turn when the user writes in its conversation, when a run launched from it reports back, when a `role`-mode trigger fires, when a mission created from its conversation closes, and when another conversation sends it a message. Launches count against the role file's `budget`; a refused launch names the limit it hit. A stopped role still records events and messages but delivers none until it starts again, when it takes everything held; its triggers stay enabled, and a `role` trigger skips runs the role launched itself and runs of other projects. A role file's `execution` settings apply to its conversation below the conversation's own model settings and above the project's.
 
