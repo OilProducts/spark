@@ -1,18 +1,19 @@
-import { Fragment, memo, useCallback, useState, type ComponentProps, type ReactNode } from 'react'
+import { createContext, Fragment, memo, useCallback, useContext, useState, type ComponentProps, type ReactNode } from 'react'
 import { TriangleAlert } from 'lucide-react'
 
 import { statusTextClassName } from '@/components/app/status'
-import { groupTranscript, type TranscriptItemClass, type TranscriptToolCallNode } from '@/components/app/transcript/groupTranscript'
+import { groupTranscript, type TranscriptBlock, type TranscriptItemClass } from '@/components/app/transcript/groupTranscript'
 import {
     AssistantTurnHeader,
     EventLine,
     MessageRow,
+    SubagentRow,
     ThinkingRow,
     ToolCallGroupRow,
     ToolCallRow,
 } from '@/components/app/transcript/SegmentRows'
 import { Empty, EmptyDescription, EmptyHeader } from '@/components/ui/empty'
-import { isThinkingEntry } from '@/features/projects/model/conversationTimeline'
+import { entryParentCallId, isThinkingEntry, lastSubagentMessage } from '@/features/projects/model/conversationTimeline'
 import type { ConversationTimelineEntry } from '@/features/projects/model/types'
 import { loadConversationSegmentToolOutput } from '@/features/projects/services/conversationArtifacts'
 import { formatRunDate } from '@/features/runs/model/runOverviewModel'
@@ -21,11 +22,15 @@ import { cn } from '@/lib/utils'
 // The one transcript list for chats, missions and run nodes, in the shared grammar:
 // assistant turns open with a header, consecutive tool calls fold into a group (a lone
 // call stays a plain row), and thinking is hidden until asked for. Surface-specific rows
-// (flow run requests, run cards, mission events) arrive through `renderEntry`.
+// (flow run requests, run cards, mission events) arrive through `renderEntry`. A subagent is
+// its own open conversation inline (SubagentRow), never folded into a tool group.
 
 type Entry = ConversationTimelineEntry
 type MessageEntry = Extract<Entry, { kind: 'message' }>
 type ToolCallEntry = Extract<Entry, { kind: 'tool_call' }>
+
+/** Shows a subagent as a full conversation, in place of the main one or beside it; provided by SubagentThreads. */
+export const SubagentThreadsContext = createContext<{ open: (toolCallId: string, split: boolean) => void } | null>(null)
 
 export interface TranscriptExpansionState {
     expandedToolCalls: Record<string, boolean>
@@ -85,7 +90,7 @@ function groupTurns(entries: readonly Entry[]): TranscriptTurn[] {
 }
 
 const classify = (entry: Entry): TranscriptItemClass => (
-    entry.kind === 'tool_call' ? { kind: 'tool_call', toolCall: entry.toolCall } : { kind: 'other' }
+    entry.kind === 'tool_call' ? { kind: 'tool_call', toolCall: entry.toolCall } : { kind: 'other', parentCallId: entryParentCallId(entry) }
 )
 
 /** A thought with no row while thinking is hidden, so the tool calls around it fold together. A thought still in progress (or a turn with nothing yet) keeps a marker so the agent never looks idle. */
@@ -149,6 +154,8 @@ export function Transcript({
     const localExpansion = useTranscriptExpansion()
     const expansion = controlledExpansion ?? localExpansion
     const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
+    const [foldedSubagents, setFoldedSubagents] = useState<Record<string, boolean>>({})
+    const threads = useContext(SubagentThreadsContext)
     // Held with its conversation id so a switched conversation reads none of the previous one's outputs.
     const [fullOutputs, setFullOutputs] = useState<{ conversationId: string | null; outputs: Record<string, FullOutput> }>({ conversationId: null, outputs: {} })
     const outputs = conversation && fullOutputs.conversationId === conversation.id ? fullOutputs.outputs : {}
@@ -174,10 +181,8 @@ export function Transcript({
         return rendered === undefined ? undefined : <Fragment key={entryKey(entry)}>{rendered}</Fragment>
     }
 
-    // A truncated output is fetched in full the first time its call opens.
-    const toggleTruncatedToolCall = (entry: ToolCallEntry) => {
-        expansion.onToggleToolCall(entry.toolCall.id)
-        if (!conversation || expansion.expandedToolCalls[entry.toolCall.id] || outputs[entry.id]) return
+    const loadFullOutput = (entry: ToolCallEntry) => {
+        if (!conversation) return
         const conversationId = conversation.id
         setFullOutputs((current) => ({
             conversationId,
@@ -191,8 +196,13 @@ export function Transcript({
             .catch(() => settle({ error: 'Unable to load full output.' }))
     }
 
-    /** A tool call with any subagent calls nested under it as lines. */
-    const renderToolCall = (entry: ToolCallEntry, variant: 'row' | 'line', children: TranscriptToolCallNode<Entry>[]): ReactNode => {
+    // A truncated output is fetched in full the first time its call opens.
+    const toggleTruncatedToolCall = (entry: ToolCallEntry) => {
+        expansion.onToggleToolCall(entry.toolCall.id)
+        if (!expansion.expandedToolCalls[entry.toolCall.id] && !outputs[entry.id]) loadFullOutput(entry)
+    }
+
+    const renderToolCall = (entry: ToolCallEntry, variant: 'row' | 'line'): ReactNode => {
         const rendered = custom(entry)
         if (rendered !== undefined) return rendered
         const output = outputs[entry.id]
@@ -208,8 +218,36 @@ export function Transcript({
                 fullOutput={output?.output ?? null}
                 isLoadingFullOutput={output !== undefined && output.output === undefined && output.error === undefined}
                 loadFullOutputError={output?.error ?? null}
-                childCalls={children.map((child) => child.item.kind === 'tool_call' ? renderToolCall(child.item, 'line', child.children) : null)}
             />
+        )
+    }
+
+    /** A subagent and its own conversation, grouped like the main one, open until folded. */
+    const renderSubagent = (block: Extract<TranscriptBlock<Entry>, { kind: 'subagent' }>): ReactNode => {
+        const entry = block.item
+        if (entry.kind !== 'tool_call') return null
+        const rendered = custom(entry)
+        if (rendered !== undefined) return rendered
+        const output = outputs[entry.id]
+        const id = block.toolCall.id
+        return (
+            <SubagentRow
+                key={entryKey(entry)}
+                entry={entry}
+                testIdPrefix={testIdPrefix}
+                toolCount={Math.max(block.children.filter((child) => child.kind === 'tool_call').length, block.toolCall.toolUses ?? 0)}
+                isOpen={foldedSubagents[id] !== true}
+                onToggle={() => setFoldedSubagents((current) => ({ ...current, [id]: !current[id] }))}
+                lastMessage={lastSubagentMessage(block.children, id)}
+                fullOutput={output?.output ?? null}
+                isLoadingFullOutput={output !== undefined && output.output === undefined && output.error === undefined}
+                loadFullOutputError={output?.error ?? null}
+                onLoadFullOutput={conversation && block.toolCall.outputTruncated ? () => loadFullOutput(entry) : undefined}
+                onOpen={threads ? () => threads.open(id, false) : undefined}
+                onSplit={threads ? () => threads.open(id, true) : undefined}
+            >
+                {renderBlocks(block.blocks)}
+            </SubagentRow>
         )
     }
 
@@ -247,7 +285,7 @@ export function Transcript({
         case 'plan':
             return <MessageRow key={key} entry={entry} formatConversationTimestamp={formatTimestamp} />
         case 'tool_call':
-            return renderToolCall(entry, 'row', [])
+            return renderToolCall(entry, 'row')
         case 'final_separator':
             return <li key={key}><EventLine data-testid={`${testIdPrefix}-notice-row-${entry.id}`}>{entry.label}</EventLine></li>
         case 'mode_change':
@@ -268,11 +306,12 @@ export function Transcript({
         }
     }
 
-    const renderBody = (items: Entry[]) => groupTranscript(items.filter((entry) => showThinking || !isFinishedThought(entry)), classify).map((block) => {
+    const renderBlocks = (blocks: TranscriptBlock<Entry>[]): ReactNode[] => blocks.map((block) => {
         if (block.kind === 'item') return renderRow(block.item)
+        if (block.kind === 'subagent') return renderSubagent(block)
         const [first] = block.members
         if (block.members.length === 1 && first.item.kind === 'tool_call') {
-            return renderToolCall(first.item, 'row', first.children)
+            return renderToolCall(first.item, 'row')
         }
         return (
             <ToolCallGroupRow
@@ -282,10 +321,12 @@ export function Transcript({
                 onToggle={() => setOpenGroups((current) => ({ ...current, [block.id]: !current[block.id] }))}
                 testId={`${testIdPrefix}-tool-group-${first.toolCall.id}`}
             >
-                {block.members.map((member) => member.item.kind === 'tool_call' ? renderToolCall(member.item, 'line', member.children) : null)}
+                {block.members.map((member) => member.item.kind === 'tool_call' ? renderToolCall(member.item, 'line') : null)}
             </ToolCallGroupRow>
         )
     })
+
+    const renderBody = (items: Entry[]) => renderBlocks(groupTranscript(items.filter((entry) => showThinking || !isFinishedThought(entry)), classify))
 
     return (
         <ol className={cn('flex min-w-0 flex-col', turns ? 'gap-5' : 'gap-3', className)} {...props}>
