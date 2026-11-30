@@ -44,6 +44,8 @@ export interface TranscriptToolCall {
     output?: string | null
     outputSize?: number | null
     outputTruncated?: boolean
+    /** Where a truncated output is stored in full, relative to its transcript's store. */
+    outputArtifact?: string | null
     filePaths: string[]
     fileChanges?: ToolCallFileChange[]
     /** The subagent call this call was made under; it renders nested there. */
@@ -417,6 +419,60 @@ export function SubagentStatusDot({ status }: { status: TranscriptToolCall['stat
 }
 
 /**
+ * A finished subagent's reply as Markdown with a copy button. A preview of a longer output
+ * offers the rest; a reply that repeats its last message shows once, though a preview keeps
+ * its control until the full reply can be compared.
+ */
+export function SubagentReply({
+    toolCall,
+    lastMessage = null,
+    fullOutput = null,
+    isLoadingFullOutput = false,
+    loadFullOutputError = null,
+    onLoadFullOutput,
+    testId,
+}: {
+    toolCall: TranscriptToolCall
+    lastMessage?: string | null
+    fullOutput?: string | null
+    isLoadingFullOutput?: boolean
+    loadFullOutputError?: string | null
+    onLoadFullOutput?: () => void
+    testId?: string
+}) {
+    const reply = fullOutput ?? subagentReply(toolCall)
+    if (!reply) return null
+    const isPreview = toolCall.outputTruncated === true && fullOutput === null && reply === toolCall.output
+    const repeats = reply.trim() === lastMessage?.trim()
+    if (repeats && !isPreview) return null
+    return (
+        <div data-testid={testId} className="group relative min-w-0 max-w-[72ch] text-foreground">
+            {repeats ? null : (
+                <>
+                    <div className="absolute -top-1 right-0 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                        <TranscriptCopyButton label="Copy subagent reply" text={reply} />
+                    </div>
+                    <ProjectConversationMarkdown content={reply} enableCodeCopy />
+                </>
+            )}
+            {isPreview ? (
+                <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    {isLoadingFullOutput
+                        ? 'Loading full output...'
+                        : loadFullOutputError
+                            ?? `Showing preview${toolCall.outputSize ? ` of ${toolCall.outputSize.toLocaleString()} bytes` : ''}.`}
+                    {onLoadFullOutput && !isLoadingFullOutput ? (
+                        <Button type="button" variant="link" size="xs" className="h-auto p-0" onClick={onLoadFullOutput}>
+                            {loadFullOutputError ? 'Retry' : 'Show full output'}
+                        </Button>
+                    ) : null}
+                </p>
+            ) : null}
+        </div>
+    )
+}
+
+/**
  * A subagent as an open conversation inline in the transcript: no card, a hairline spine on
  * the left, a compact header, its delegated prompt as a quiet brief, its own entries
  * (`children`, rendered by the transcript) and its final reply as Markdown. Open by default;
@@ -456,9 +512,6 @@ export function SubagentRow({
     const { toolCall } = entry
     const running = toolCall.status === 'running'
     const status = getToolCallStatusPresentation(toolCall.status)
-    const reply = fullOutput ?? subagentReply(toolCall)
-    const shownReply = reply && reply.trim() !== lastMessage?.trim() ? reply : null
-    const isPreview = toolCall.outputTruncated === true && fullOutput === null && reply === toolCall.output
     const stats = subagentStats(toolCall, toolCount)
     const hasChildren = Array.isArray(children) ? children.length > 0 : Boolean(children)
     return (
@@ -507,27 +560,15 @@ export function SubagentRow({
                     {running ? (
                         <p data-testid={`${testIdPrefix}-subagent-live-${toolCall.id}`} className="text-xs italic text-muted-foreground">{subagentLiveStatus(toolCall)}</p>
                     ) : null}
-                    {shownReply ? (
-                        <div data-testid={`${testIdPrefix}-subagent-reply-${toolCall.id}`} className="group relative min-w-0 max-w-[72ch] text-foreground">
-                            <div className="absolute -top-1 right-0 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                                <TranscriptCopyButton label="Copy subagent reply" text={shownReply} />
-                            </div>
-                            <ProjectConversationMarkdown content={shownReply} enableCodeCopy />
-                            {isPreview || isLoadingFullOutput || loadFullOutputError ? (
-                                <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                                    {isLoadingFullOutput
-                                        ? 'Loading full output...'
-                                        : loadFullOutputError
-                                            ?? `Showing preview${toolCall.outputSize ? ` of ${toolCall.outputSize.toLocaleString()} bytes` : ''}.`}
-                                    {onLoadFullOutput && !isLoadingFullOutput ? (
-                                        <Button type="button" variant="link" size="xs" className="h-auto p-0" onClick={onLoadFullOutput}>
-                                            {loadFullOutputError ? 'Retry' : 'Show full output'}
-                                        </Button>
-                                    ) : null}
-                                </p>
-                            ) : null}
-                        </div>
-                    ) : null}
+                    <SubagentReply
+                        toolCall={toolCall}
+                        lastMessage={lastMessage}
+                        fullOutput={fullOutput}
+                        isLoadingFullOutput={isLoadingFullOutput}
+                        loadFullOutputError={loadFullOutputError}
+                        onLoadFullOutput={onLoadFullOutput}
+                        testId={`${testIdPrefix}-subagent-reply-${toolCall.id}`}
+                    />
                 </div>
             ) : null}
         </li>

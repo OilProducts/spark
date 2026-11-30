@@ -7,7 +7,6 @@ import { InlineError } from '@/components/app/inline-error'
 import { SectionHeading } from '@/components/app/section-heading'
 import { statusTextClassName } from '@/components/app/status'
 import { EventDetail, EventLine, MessageRow, RunCard, ShowThinkingToggle } from '@/components/app/transcript/SegmentRows'
-import { SubagentThreads } from '@/components/app/transcript/SubagentThreads'
 import { Transcript } from '@/components/app/transcript/Transcript'
 import { OlderMessagesControl } from '@/features/projects/components/ProjectConversationHistory'
 import { ProjectConversationRequestUserInputCard } from '@/features/projects/components/ProjectConversationRequestUserInputCard'
@@ -20,7 +19,7 @@ import type { ConversationTimelineEntry } from '@/features/projects/model/types'
 import { describeRunRecovery, getRunRecoveryStatusPresentation } from '@/features/projects/model/presentation'
 import { describeFailure, flowTitle, formatRunDate, isCancelReason, runStatusKind } from '@/features/runs/model/runOverviewModel'
 import { STATUS_LABELS } from '@/features/runs/model/shared'
-import { retryConversationTurn, submitConversationRequestUserInput } from '@/features/projects/services/conversationArtifacts'
+import { conversationToolOutput, retryConversationTurn, submitConversationRequestUserInput } from '@/features/projects/services/conversationArtifacts'
 import type { FormReply } from '@/lib/forms'
 import { cn } from '@/lib/utils'
 import { parseTurn, runKinds, runStatusLabel, type MissionRun } from './model/missionModel'
@@ -162,9 +161,7 @@ export function MissionTranscript({ conversation, project, runs, closed = false 
         <SectionHeading as="h3" action={<ShowThinkingToggle pressed={showThinking} onPressedChange={setShowThinking} />}>Log</SectionHeading>
         <OlderMessagesControl testId="mission-load-older-messages" hasOlderMessages={conversation.hasOlderMessages ?? false}
             isLoading={conversation.isLoadingOlderMessages ?? false} error={conversation.olderMessagesError ?? null} onLoad={conversation.loadOlderMessages} />
-        <SubagentThreads testIdPrefix="mission" entries={entries} showThinking={showThinking} formatTimestamp={formatTime} conversation={{ id: conversationId, projectPath: project }}>
-            <Transcript testIdPrefix="mission" entries={entries} showThinking={showThinking} formatTimestamp={formatTime} loading={loading}
-                conversation={{ id: conversationId, projectPath: project }} onRetryTurn={closed ? undefined : retryTurn} renderEntry={renderEntry} />
-        </SubagentThreads>
+        <Transcript testIdPrefix="mission" entries={entries} showThinking={showThinking} formatTimestamp={formatTime} loading={loading}
+            toolOutput={conversationToolOutput(conversationId, project)} onRetryTurn={closed ? undefined : retryTurn} renderEntry={renderEntry} />
     </>
 }

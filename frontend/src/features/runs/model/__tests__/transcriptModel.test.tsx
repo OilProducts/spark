@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { useRunTranscriptStore } from '../../state/runTranscriptStore'
 
@@ -7,7 +7,13 @@ import type { RunTranscriptSegment } from '@/lib/api/attractorApi'
 import { Transcript } from '@/components/app/transcript/Transcript'
 import type { ConversationTimelineEntry } from '@/features/projects/model/types'
 import { formatTimestamp } from '../shared'
-import { visitTranscriptEntries, type RunVisit } from '../visitModel'
+import { visitToolOutput, visitTranscriptEntries, type RunVisit } from '../visitModel'
+
+const fetchArtifact = vi.hoisted(() => vi.fn(async (_runId: string, _path: string) => 'whole output'))
+vi.mock('@/lib/api/attractorApi', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/api/attractorApi')>(),
+  fetchPipelineArtifactPreviewValidated: fetchArtifact,
+}))
 
 const segment = (overrides: Partial<RunTranscriptSegment>): RunTranscriptSegment => ({
   id: 'segment-1',
@@ -186,6 +192,25 @@ describe('RunTranscript subagents', () => {
     rerender(<RunTranscript entries={entriesOf([agent({ output: 'Same words.' }), child('s-last', 'assistant_message', 'Same words.')])} />)
     expect(screen.getAllByText('Same words.')).toHaveLength(1)
     expect(screen.queryByTestId('run-subagent-reply-agent')).toBeNull()
+  })
+
+  it('drops a decision envelope from the main thread only, keeping a subagent\'s structured reply', () => {
+    const envelope = '{"decision": "ready_for_review"}'
+    const entries = entriesOf([agent(), child('s-structured', 'assistant_message', envelope), segment({ id: 's-envelope', content: envelope })])
+    expect(entries.map((entry) => entry.id)).toEqual(['s-agent', 's-structured'])
+  })
+
+  it('reads a truncated output in full from the file the visit\'s execution stored it in', async () => {
+    const stored = { ...visit, key: 'implement:0:0', executionIdentity: { stageIndex: 2, attempt: 1 }, stageIndex: 2, attempt: 1 } as RunVisit
+    const [entry] = entriesOf([toolSegment('big', { output: 'pre', output_truncated: true, output_artifact: 'tool-output/big.txt' })])
+    if (entry.kind !== 'tool_call') throw new Error('expected a tool call')
+    const source = visitToolOutput(stored)!
+    expect(source.scope).toBe('implement:0:0')
+    await expect(source.load(entry)).resolves.toBe('whole output')
+    expect(fetchArtifact).toHaveBeenCalledWith('run-1', 'logs/implement/executions/2-1/tool-output/big.txt')
+    await expect(source.load({ ...entry, toolCall: { ...entry.toolCall, outputArtifact: null } })).rejects.toThrow('No full output was stored.')
+    // A visit sharing its execution with others cannot name the file.
+    expect(visitToolOutput({ ...stored, executionIdentity: null })).toBeUndefined()
   })
 })
 

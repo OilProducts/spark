@@ -196,6 +196,17 @@ describe('conversation timeline normalization', () => {
     expect(running.some((entry) => entry.kind === 'final_separator')).toBe(false)
   })
 
+  it('still finds the turn\'s answer past a subagent call named its own only on the tool call', () => {
+    const trailing = {
+      ...baseSnapshot.segments[0], id: 'trailing-child', order: 3,
+      tool_call: { ...baseSnapshot.segments[0].tool_call!, id: 'late-grep', parent_call_id: 'agent' },
+    }
+    const timeline = buildTimeline({ ...baseSnapshot, segments: [baseSnapshot.segments[0], { ...baseSnapshot.segments[1], order: 2, content: 'Done.' }, trailing] })
+    expect(timeline.map((entry) => entry.id))
+      .toEqual(['turn-user', 'tool-segment', expect.stringContaining('final-separator'), 'assistant-segment', 'trailing-child'])
+    expect(timeline[4]).toMatchObject({ toolCall: { parentCallId: 'agent' } })
+  })
+
   it('places the worked separator immediately before the last assistant segment', () => {
     const narration = {
       ...baseSnapshot.segments[1],

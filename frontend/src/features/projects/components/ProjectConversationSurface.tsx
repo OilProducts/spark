@@ -15,6 +15,7 @@ import {
 import { ModelChooser } from '@/components/model-chooser/ModelChooser'
 import { ShowThinkingToggle } from '@/components/app/transcript/SegmentRows'
 import { SubagentThreads } from '@/components/app/transcript/SubagentThreads'
+import { conversationToolOutput } from '../services/conversationArtifacts'
 import type { ModelSettings } from '@/lib/api/settingsApi'
 import type { ConversationChatMode } from '@/lib/api/workspaceApi'
 import { useStore } from '@/store'
@@ -282,7 +283,7 @@ export function ProjectConversationSurface({
                         showThinking={showThinking}
                         formatTimestamp={formatConversationTimestamp}
                         testIdPrefix="project"
-                        conversation={activeConversationId ? { id: activeConversationId, projectPath: activeProjectPath } : undefined}
+                        toolOutput={activeConversationId ? conversationToolOutput(activeConversationId, activeProjectPath) : undefined}
                         className="min-h-0 flex-1"
                         insetClassName="px-6"
                     >

@@ -16,8 +16,7 @@ import { Transcript } from '@/components/app/transcript/Transcript'
 import type { ConversationTimelineEntry } from '@/features/projects/model/types'
 import { SidePanelRow } from '@/components/app/side-panel-row'
 
-const loadOutput = vi.hoisted(() => vi.fn(async () => ({ output: 'full output', output_size: 4096 })))
-vi.mock('@/features/projects/services/conversationArtifacts', () => ({ loadConversationSegmentToolOutput: loadOutput }))
+const loadOutput = vi.fn(async (_entry: TranscriptToolCallEntry) => 'full output')
 
 const entry = (id: string, command: string, status: TranscriptToolCallEntry['toolCall']['status'] = 'completed', output?: string): TranscriptToolCallEntry => ({
     id,
@@ -294,7 +293,7 @@ describe('Transcript', () => {
         expect(screen.getByTestId('t-tool-group-a')).toHaveTextContent('Ran 3 commands')
     })
 
-    it('fetches a truncated call\'s full output once when it opens within a conversation, and never without one', async () => {
+    it('fetches a truncated call\'s full output once when it opens with an output source, and never without one', async () => {
         const truncated = call('big', { output: 'preview', outputSize: 4096, outputTruncated: true })
         loadOutput.mockClear()
         const { unmount } = render(view([truncated]))
@@ -303,7 +302,7 @@ describe('Transcript', () => {
         expect(loadOutput).not.toHaveBeenCalled()
         unmount()
 
-        render(view([truncated], { conversation: { id: 'conv', projectPath: '/project' } }))
+        render(view([truncated], { toolOutput: { scope: 'conv', load: loadOutput } }))
         const toggle = screen.getByTestId('t-tool-call-toggle-big')
         fireEvent.click(toggle)
         expect(await screen.findByText('full output')).toBeVisible()
@@ -311,7 +310,7 @@ describe('Transcript', () => {
         fireEvent.click(toggle)
         await waitFor(() => expect(screen.getByText('full output')).toBeVisible())
         expect(loadOutput).toHaveBeenCalledTimes(1)
-        expect(loadOutput).toHaveBeenCalledWith('conv', 's-big', '/project')
+        expect(loadOutput).toHaveBeenCalledWith(expect.objectContaining({ id: 's-big' }))
     })
 
     it('opens each assistant turn with a header carrying the worked meta, or renders one flat list', () => {

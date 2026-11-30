@@ -2,6 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type K
 import { ArrowRight, ChevronRight, CircleHelp, Minus, Undo2, Workflow, X, type LucideIcon } from 'lucide-react'
 
 import type { RunExecutionPrompt, RunTranscriptSegment } from '@/lib/api/attractorApi'
+import type { ConversationTimelineEntry } from '@/features/projects/model/types'
 import { useStore } from '@/store'
 import { InlineError } from '@/components/app/inline-error'
 import { SectionHeading } from '@/components/app/section-heading'
@@ -10,7 +11,7 @@ import { StatusDot, StatusPill, statusTextClassName, type StatusTone } from '@/c
 import { LiveThinkingIndicator } from '@/components/app/transcript/liveThinking'
 import { ShowThinkingToggle } from '@/components/app/transcript/SegmentRows'
 import { SubagentThreads } from '@/components/app/transcript/SubagentThreads'
-import { Transcript } from '@/components/app/transcript/Transcript'
+import { Transcript, type ToolOutputSource } from '@/components/app/transcript/Transcript'
 import { isThinkingEntry } from '@/features/projects/model/conversationTimeline'
 import { Well } from '@/components/app/well'
 import { TIMELINE_UPDATE_BUDGET_MS } from '@/lib/performanceBudgets'
@@ -33,6 +34,8 @@ import {
     visitMark,
     visitPrompt,
     visitToolResult,
+    executionDir,
+    visitToolOutput,
     visitTranscriptEntries,
     type RunVisit,
     type VisitFlowNode,
@@ -274,10 +277,15 @@ export function RunVisitsCard({
         }
     }
 
+    const showThinking = useStore((state) => state.preferredShowThinking)
+    const selectedVisit = showJournal || typeof selected === 'string' ? null : selected
+    const visitEntries = useMemo(() => selectedVisit ? visitTranscriptEntries(selectedVisit, segments) : [], [selectedVisit, segments])
+    const visitOutput = selectedVisit ? visitToolOutput(selectedVisit) : undefined
+
     // On a phone the details lead (a question to answer, a result, why it failed); the steps follow.
     // Under the graph they scroll with it as one column, so they get its full height to read in.
     const details = (
-        <div ref={detailsRef} data-testid="run-visit-details" className={cn('min-w-0 flex-1', isNarrowViewport ? 'order-first scroll-mt-16' : graphPane ? 'shrink-0' : 'min-h-0 overflow-y-auto')}>
+        <div ref={detailsRef} data-testid="run-visit-details" className={cn('min-w-0 flex-1', isNarrowViewport ? 'scroll-mt-16' : graphPane ? 'shrink-0' : 'min-h-0 overflow-y-auto')}>
             {showJournal ? (
                 <RunJournal journal={journal} flowNodes={flowNodes} timelineError={timelineError} />
             ) : selected === 'status' ? (
@@ -290,7 +298,8 @@ export function RunVisitsCard({
                     visit={selected}
                     visits={visits}
                     flowNode={flowNodes[selected.nodeId] ?? null}
-                    segments={segments}
+                    entries={visitEntries}
+                    toolOutput={visitOutput}
                     prompts={prompts}
                     now={now}
                     artifactEntries={artifactEntries}
@@ -474,12 +483,16 @@ export function RunVisitsCard({
                     })}
                 </div>
             </Well>
-            {graphPane ? (
-                <div ref={columnRef} className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto">
-                    <div data-testid="run-graph-pane" className="flex h-[60%] min-h-96 shrink-0 flex-col">{graphPane}</div>
-                    {details}
-                </div>
-            ) : details}
+            {/* Above whichever element scrolls, so the visit's subagent threads stay in view; one opened in place stands in for the details, steering included. */}
+            <SubagentThreads testIdPrefix="run" entries={visitEntries} showThinking={showThinking} formatTimestamp={formatTimestamp} toolOutput={visitOutput}
+                className={cn('min-w-0 flex-1', isNarrowViewport ? 'order-first' : 'min-h-0')}>
+                {graphPane ? (
+                    <div ref={columnRef} className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto">
+                        <div data-testid="run-graph-pane" className="flex h-[60%] min-h-96 shrink-0 flex-col">{graphPane}</div>
+                        {details}
+                    </div>
+                ) : details}
+            </SubagentThreads>
         </section>
     )
 }
@@ -488,7 +501,8 @@ function RunVisitView({
     visit,
     visits,
     flowNode,
-    segments,
+    entries,
+    toolOutput,
     prompts,
     now,
     artifactEntries,
@@ -500,7 +514,8 @@ function RunVisitView({
     visit: RunVisit
     visits: RunVisit[]
     flowNode: VisitFlowNode | null
-    segments: RunTranscriptSegment[]
+    entries: ConversationTimelineEntry[]
+    toolOutput?: ToolOutputSource
     prompts: RunExecutionPrompt[]
     now: number
     artifactEntries: ArtifactListEntry[]
@@ -516,7 +531,6 @@ function RunVisitView({
     const nodeVisits = visits.filter((candidate) => candidate.nodeId === visit.nodeId)
     const next = visits.find((candidate) => candidate.key === visit.next?.key) ?? null
     const prompt = visitPrompt(visit, prompts)
-    const entries = useMemo(() => visitTranscriptEntries(visit, segments), [visit, segments])
     const hasThinking = entries.some(isThinkingEntry)
     const { writes } = visitContextWrites(visit)
     const duration = formatVisitDuration(visitDurationMs(visit, now))
@@ -534,7 +548,7 @@ function RunVisitView({
     const headerMeta = [visit.count > 1 ? `Visit ${visit.number} of ${visit.count}` : null, duration || null]
         .filter((part): part is string => part !== null)
         .join(' · ')
-    const filesDir = `logs/${visit.nodeId}/executions/${visit.stageIndex}-${visit.attempt}/`
+    const filesDir = executionDir(visit)
     const files = visit.executionIdentity === null
         ? []
         : VISIT_FILES.flatMap((name) => artifactEntries.filter((entry) => entry.path === filesDir + name))
@@ -740,18 +754,17 @@ function RunVisitView({
                         <p className="text-sm text-muted-foreground">No child run was recorded for this visit.</p>
                     )
                 ) : (
-                    <SubagentThreads testIdPrefix="run" entries={entries} showThinking={showThinking} formatTimestamp={formatTimestamp}>
-                        <Transcript
-                            data-testid="run-visit-transcript"
-                            testIdPrefix="run"
-                            turns={false}
-                            entries={entries}
-                            showThinking={showThinking}
-                            formatTimestamp={formatTimestamp}
-                            empty="No transcript was recorded for this visit."
-                            className="max-w-[80ch]"
-                        />
-                    </SubagentThreads>
+                    <Transcript
+                        data-testid="run-visit-transcript"
+                        testIdPrefix="run"
+                        turns={false}
+                        entries={entries}
+                        showThinking={showThinking}
+                        formatTimestamp={formatTimestamp}
+                        toolOutput={toolOutput}
+                        empty="No transcript was recorded for this visit."
+                        className="max-w-[80ch]"
+                    />
                 )}
                 {visit.kind === 'agent_task' && visit.outcome === 'running' && visit.executionIdentity !== null ? (
                     <LiveThinkingIndicator
