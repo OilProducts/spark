@@ -648,6 +648,42 @@ fn subagent_segments_nest_under_their_call_without_colliding_with_the_turns() {
     assert_eq!(bash["tool_call"]["output"], "partial");
 }
 
+/// A tool call that runs again is open again, and an error keeps the text
+/// streamed before it.
+#[test]
+fn reopened_tool_calls_clear_completion_and_errors_keep_streamed_text() {
+    use spark_common::segments::materialize_segment_for_event;
+    let mut snapshot = json!({"turns": [{"id": "turn-1", "content": ""}]});
+    let mut by_kind = |value: serde_json::Value| {
+        let event: TurnStreamEvent = serde_json::from_value(value).unwrap();
+        materialize_segment_for_event(&mut snapshot, "turn-1", &event, "t", None).unwrap()
+    };
+    let call = json!({"id": "toolu_agent", "kind": "subagent", "title": "Review"});
+    let done =
+        by_kind(json!({"kind": "tool_call_completed", "status": "completed", "tool_call": call}));
+    assert_eq!(done["completed_at"], "t");
+    let running =
+        by_kind(json!({"kind": "tool_call_updated", "status": "running", "tool_call": call}));
+    assert_eq!(running["status"], "running");
+    assert!(running.get("completed_at").is_none(), "{running}");
+    // So does one whose late output names it only by item id.
+    by_kind(json!({"kind": "tool_call_completed", "status": "completed", "tool_call": call}));
+    let output = by_kind(json!({"kind": "tool_call_updated", "content_delta": "late",
+        "source": {"item_id": "toolu_agent"}}));
+    assert_eq!(output["status"], "running");
+    assert!(output.get("completed_at").is_none(), "{output}");
+
+    by_kind(
+        json!({"kind": "content_delta", "channel": "assistant", "content_delta": "Half an answer",
+        "source": {"item_id": "block-1"}}),
+    );
+    let failed = by_kind(json!({"kind": "error", "error": "stream disconnected",
+        "message": "stream disconnected", "source": {"item_id": "block-1"}}));
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["content"], "Half an answer");
+    assert_eq!(failed["error"], "stream disconnected");
+}
+
 /// A subagent's call keeps its parent in the call each update shows, its
 /// error is its own, and a message the user sends the turn does not split
 /// the subagent's streaming text.

@@ -1234,6 +1234,39 @@ fn claude_code_background_task_holds_the_turn_until_its_follow_up_result() {
     assert!(bash
         .iter()
         .all(|call| call["kind"] == "command_execution" && call.get("summary").is_none()));
+    // A background agent runs on past its launch result, whose metadata is
+    // never its output, until its notification ends it with its reply.
+    let agent = output
+        .events
+        .iter()
+        .filter_map(|event| {
+            let call = event.tool_call.as_ref()?;
+            (call["id"] == "toolu_bg_agent").then(|| {
+                (
+                    event.kind.clone(),
+                    event.status.clone().unwrap_or_default(),
+                    call.clone(),
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        agent
+            .iter()
+            .map(|(kind, status, _)| (kind.clone(), status.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (TurnStreamEventKind::ToolCallStarted, "started"),
+            (TurnStreamEventKind::ToolCallUpdated, "running"),
+            (TurnStreamEventKind::ToolCallCompleted, "completed"),
+        ]
+    );
+    for (_, _, call) in &agent {
+        assert!(call.get("output").is_none(), "{call}");
+        // A blank parent id is no parent.
+        assert!(call.get("parent_call_id").is_none(), "{call}");
+    }
+    assert_eq!(agent[2].2["summary"], "Backend looks fine.");
     // Usage is the last cumulative modelUsage, not a sum of results.
     assert_eq!(output.token_usage.unwrap()["output_tokens"], json!(50));
     let log = std::fs::read_to_string(log_path).unwrap();
@@ -2465,8 +2498,8 @@ fn claude_code_subagent_frames_nest_under_the_spawning_call() {
         .iter()
         .all(|(_, _, call)| call["parent_call_id"] == "toolu_agent"));
 
-    // task_progress and task_notification update the parent; task_started
-    // and task_updated add nothing.
+    // task_progress and task_notification update the parent, whose
+    // tool_result alone ends it; task_started and task_updated add nothing.
     let agent = calls("toolu_agent");
     let kinds = agent
         .iter()
