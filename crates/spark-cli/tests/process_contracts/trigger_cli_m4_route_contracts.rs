@@ -1862,7 +1862,7 @@ async fn connection_and_usage_cli_read_claude_and_codex_through_the_real_routes(
         .unwrap()
         .to_owned();
     let binary = |name: &str| {
-        let path = binaries.join(name);
+        let path = binaries.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         assert!(
             path.exists(),
             "{} is missing; run the full gate's `cargo test --workspace`, which builds it",
