@@ -1547,6 +1547,41 @@ test('a desktop subagent Split that collapses into the phone layout and closes t
   await page.getByTestId('run-subagent-close').click()
   await expect(main).toBeVisible()
   await expect(note).toBeInViewport()
+
+  // Crossing the breakpoint more than once must not let an older mobile scroll overwrite the latest desktop reading position.
+  await page.setViewportSize({ width: 900, height: 750 })
+  await expect(page.getByTestId('run-visits-panel')).toHaveAttribute('data-responsive-layout', 'stacked')
+  await page.getByTestId('runs-view').evaluate((view) => new Promise((resolve) => {
+    const from = view.scrollTop
+    view.addEventListener('scroll', resolve, { once: true })
+    view.scrollTop = from === 1500 ? 1200 : 1500
+    if (view.scrollTop === from) resolve(null)
+  }))
+  await page.setViewportSize({ width: 1800, height: 750 })
+  await expect(page.getByTestId('run-visits-panel')).toHaveAttribute('data-responsive-layout', 'split')
+  await page.getByRole('button', { name: 'Split view: Audit config loader, subagent 1', exact: true }).click()
+  await expect(page.getByTestId('run-subagent-view')).toHaveAttribute('data-split', 'true')
+  await page.getByTestId('run-visit-details').evaluate((details) => new Promise((resolve) => {
+    const from = details.scrollTop
+    details.addEventListener('scroll', resolve, { once: true })
+    details.scrollTop = 3600
+    if (details.scrollTop === from) resolve(null)
+  }))
+  const laterReading = await main.evaluate((root) => {
+    const barBottom = document.querySelector('[data-testid="run-subagent-bar"]')?.getBoundingClientRect().bottom ?? 0
+    const detailsTop = root.closest('[data-testid="run-visit-details"]')?.getBoundingClientRect().top ?? 0
+    const below = Math.max(barBottom, detailsTop, 120) + 10
+    return [...root.querySelectorAll('li')]
+      .find((li) => li.textContent?.includes('Long work note') && li.getBoundingClientRect().top > below)?.textContent?.match(/Long work note \d+/)?.[0]
+  })
+  expect(laterReading).toBeTruthy()
+  const laterNote = main.locator('li').filter({ hasText: new RegExp(`${laterReading} `) }).first()
+  await expect(laterNote).toBeInViewport()
+  await page.setViewportSize({ width: 720, height: 750 })
+  await expect(main).toBeHidden()
+  await page.getByTestId('run-subagent-close').click()
+  await expect(main).toBeVisible()
+  await expect(laterNote).toBeInViewport()
 })
 
 test('a running step with a subagent follows its newest output across the phone breakpoint, and stays put once scrolled up', async ({ page }) => {
