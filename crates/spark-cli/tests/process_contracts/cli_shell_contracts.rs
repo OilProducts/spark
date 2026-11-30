@@ -396,7 +396,7 @@ fn flow_get_prints_the_files_response_and_text_prints_each_file_exactly() {
         "path": "/project/.spark/definitions/flows/software-development/implement-change-request",
         "files": [
             {"name": "flow.md", "content": "---\nid: implement_change_request\n---\nGoal.\n"},
-            {"name": "start.md", "content": "---\nkind: start\n---"},
+            {"name": "start.md", "content": "---\r\nkind: start\r\n---"},
         ],
     });
     let (text_base_url, text_requests) = serve_once(HttpResponse::json(200, files.to_string()));
@@ -420,7 +420,7 @@ fn flow_get_prints_the_files_response_and_text_prints_each_file_exactly() {
         "Layer: project\n\
 Path: /project/.spark/definitions/flows/software-development/implement-change-request\n\
 \n==> flow.md <==\n---\nid: implement_change_request\n---\nGoal.\n\
-\n==> start.md <==\n---\nkind: start\n---\n"
+\n==> start.md <==\n---\r\nkind: start\r\n---\n"
     );
     let request = text_requests
         .recv_timeout(Duration::from_secs(2))
@@ -4060,7 +4060,7 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
                 "command": "printf '%s\n' 'a  b'\necho done", "file_paths": []}})),
             segment("s-10", "10", serde_json::json!({"kind": "tool_call", "tool_call": {
                 "id": "call-signs", "kind": "file_change", "status": "completed",
-                "file_paths": ["md.md"],
+                "file_paths": ["md.md", "img.png"],
                 "file_changes": [{"path": "md.md", "diff": "+++ heading\n--- rule\n-old\n"}]}})),
             segment("s-11", "11", serde_json::json!({"kind": "assistant_message", "content": "All done."}))
         ]})
@@ -4105,7 +4105,7 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
          \x20 [tool_call: Edit config (completed)]\n\
          \x20   files: 2 files: cfg.toml (+1 -1), notes.md (update, diff truncated)\n\
          \x20 [command: $ printf '%s\\n' 'a  b'\\necho done (completed)]\n\
-         \x20 [file_change: 1 file: md.md (+1 -2) (completed)]\n\
+         \x20 [file_change: 2 files: md.md (+1 -2), img.png (completed)]\n\
          All done.\n"
     );
 }
