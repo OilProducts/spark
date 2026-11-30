@@ -642,7 +642,8 @@ describe('RunVisitsCard', () => {
           segment('agent-seg', 1, { kind: 'tool_call', role: 'system', tool_call: {
             id: 'agent', kind: 'subagent', status: 'running', title: 'Scout', command: null, file_paths: [], subagent_type: 'Explore', prompt: 'Look.',
           } }),
-          segment('note', 2, { content: 'Scouting *now*.', parent_call_id: 'agent' }),
+          segment('think', 2, { kind: 'reasoning', content: '**Weighing the paths**', parent_call_id: 'agent' }),
+          segment('note', 3, { content: 'Scouting *now*.', parent_call_id: 'agent' }),
         ]}
         prompts={[]}
         journal={[]}
@@ -667,7 +668,14 @@ describe('RunVisitsCard', () => {
     expect(screen.getByTestId('run-main-thread')).toContainElement(details)
     fireEvent.click(screen.getByTestId('run-subagent-tab-agent'))
     expect(screen.getByTestId('run-main-thread')).toHaveClass('hidden')
-    expect(within(screen.getByTestId('run-subagent-view')).getByText('now', { selector: 'em' })).toBeVisible()
+    const view = screen.getByTestId('run-subagent-view')
+    expect(within(view).getByText('now', { selector: 'em' })).toBeVisible()
+    // The visit's own "Hide thinking" is out of view with Main; the subagent's view has its own.
+    expect(within(view).getByText('Weighing the paths')).toBeVisible()
+    fireEvent.click(within(view).getByRole('button', { name: 'Hide thinking' }))
+    expect(within(view).queryByText('Weighing the paths')).toBeNull()
+    fireEvent.click(within(view).getByRole('button', { name: 'Show thinking' }))
+    expect(within(view).getByText('Weighing the paths')).toBeVisible()
   })
 
   it('shows live thinking only while the visit runs', () => {

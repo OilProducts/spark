@@ -105,33 +105,19 @@ const parentOf = (classified: TranscriptItemClass) => (
 
 /**
  * Resolves every item's subagent over the whole transcript, whatever the order its rows
- * arrived in. An item whose subagent is not in the transcript stays top-level, and so does a
- * subagent whose chain of parents leads back to itself, so nothing is ever lost.
+ * arrived in. Only items naming no subagent are the main conversation's: one whose subagent
+ * has yet to arrive, or lies outside the loaded history, waits out of view until it loads.
  */
 export function subagentTree<T>(items: readonly T[], classify: (item: T) => TranscriptItemClass): SubagentTree<T> {
     const classes = items.map(classify)
-    const parentOfSubagent = new Map<string, string | null>()
+    const tree: SubagentTree<T> = { topLevel: [], childrenOf: new Map() }
     for (const classified of classes) {
-        if (classified.kind === 'tool_call' && classified.toolCall.kind === 'subagent' && !parentOfSubagent.has(classified.toolCall.id)) {
-            parentOfSubagent.set(classified.toolCall.id, parentOf(classified))
-        }
+        if (classified.kind === 'tool_call' && classified.toolCall.kind === 'subagent') tree.childrenOf.set(classified.toolCall.id, [])
     }
-    const ownerOf = (classified: TranscriptItemClass): string | null => {
-        const parent = parentOf(classified)
-        if (!parent || !parentOfSubagent.has(parent)) return null
-        if (classified.kind === 'tool_call' && classified.toolCall.kind === 'subagent') {
-            const seen = new Set([classified.toolCall.id])
-            for (let at: string | null | undefined = parent; at && parentOfSubagent.has(at); at = parentOfSubagent.get(at)) {
-                if (seen.has(at)) return null
-                seen.add(at)
-            }
-        }
-        return parent
-    }
-    const tree: SubagentTree<T> = { topLevel: [], childrenOf: new Map([...parentOfSubagent.keys()].map((id) => [id, []])) }
     classes.forEach((classified, index) => {
-        const owner = ownerOf(classified)
-        ;(owner ? tree.childrenOf.get(owner)! : tree.topLevel).push(items[index])
+        const parent = parentOf(classified)
+        if (!parent) tree.topLevel.push(items[index])
+        else tree.childrenOf.get(parent)?.push(items[index])
     })
     return tree
 }

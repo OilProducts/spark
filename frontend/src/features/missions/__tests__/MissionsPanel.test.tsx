@@ -943,26 +943,43 @@ it('returns a mission to where the operator left it once its history loads', asy
     expect(conversationScroller().scrollTop).toBe(50)
 })
 
-it('pins the subagent bar above the mission scroller and opens a subagent over the whole body, Reply included', async () => {
+it('pins the subagent bar above the mission body and opens a subagent over it, Reply included, the overview stepping aside in a split', async () => {
     task = mission({ status: 'running', conversation_id: 'task-1', started_at: 't' })
     const at = '2026-09-20T10:00:01Z'
     const segment = (id: string, order: number, kind: string, extra: Record<string, unknown>) => ({ id, turn_id: 'a1', order, kind, role: 'assistant', status: 'complete', timestamp: at, updated_at: at, completed_at: at, content: '', error: null, tool_call: null, source: null, ...extra })
     snapshot = { ...conversation([turn('u1', 'user', 'Begin work on this mission.'), turn('a1', 'assistant', 'Done.')]), segments: [
         segment('s1', 1, 'tool_call', { role: 'system', tool_call: { id: 'agent', kind: 'subagent', status: 'completed', title: 'Scout the index', command: null, file_paths: [], subagent_type: 'Explore', prompt: 'Look.', output: 'Found it.' } }),
-        segment('s2', 2, 'assistant_message', { content: 'Scouting *now*.', parent_call_id: 'agent' }),
-        segment('s3', 3, 'assistant_message', { content: 'Done.' }),
+        segment('s2', 2, 'reasoning', { content: '**Weighing the index**', parent_call_id: 'agent' }),
+        segment('s3', 3, 'assistant_message', { content: 'Scouting *now*.', parent_call_id: 'agent' }),
+        segment('s4', 4, 'assistant_message', { content: 'Done.' }),
     ] }
     render(<MissionsPanel active />)
     fireEvent.click(await screen.findByRole('button', { name: 'Deliver search' }))
     const bar = await detail().findByTestId('mission-subagent-bar')
-    const body = detail().getByTestId('mission-body')
-    expect(body).not.toContainElement(bar)
-    expect(detail().getByTestId('mission-main-thread')).toContainElement(body)
+    const main = detail().getByTestId('mission-main-thread')
+    const overview = detail().getByRole('complementary', { name: 'Mission overview' })
+    // The bar sits above whichever element scrolls; Main is the whole body, Reply and overview included.
+    expect(detail().getByTestId('mission-body')).not.toContainElement(bar)
+    expect(main).toContainElement(detail().getByTestId('mission-body'))
+    expect(main).toContainElement(detail().getByRole('textbox', { name: 'Reply' }))
+    expect(main).toContainElement(overview)
 
     fireEvent.click(detail().getByTestId('mission-subagent-tab-agent'))
-    expect(detail().getByTestId('mission-main-thread')).toHaveClass('hidden')
-    expect(within(detail().getByTestId('mission-subagent-view')).getByText('now', { selector: 'em' })).toBeVisible()
+    expect(main).toHaveClass('hidden')
+    const view = detail().getByTestId('mission-subagent-view')
+    expect(within(view).getByText('now', { selector: 'em' })).toBeVisible()
+    // Its own "Show thinking" reaches the same preference while Main is out of view.
+    const thinking = within(view).getByTestId('mission-subagent-thinking')
+    expect(within(view).getByText('Weighing the index')).toBeVisible()
+    fireEvent.click(thinking)
+    expect(within(view).queryByText('Weighing the index')).toBeNull()
+    expect(thinking).toHaveAccessibleName('Show thinking')
+    expect(within(main).getByRole('button', { name: 'Show thinking', hidden: true })).toBeInTheDocument()
+    fireEvent.click(thinking)
     fireEvent.click(detail().getByTestId('mission-subagent-split-toggle'))
-    expect(detail().getByTestId('mission-main-thread')).toHaveClass('@max-3xl/threads:hidden')
-    expect(detail().getByTestId('mission-main-thread')).not.toHaveClass('hidden')
+    expect(main).toHaveClass('@max-3xl/threads:hidden')
+    expect(main).not.toHaveClass('hidden')
+    // Side by side, the overview gives its column to the conversation.
+    expect(main.closest('[data-split="true"]')).not.toBeNull()
+    expect(overview).toHaveClass('group-data-[split=true]/threads:hidden')
 })

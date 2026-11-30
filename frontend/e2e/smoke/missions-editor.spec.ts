@@ -281,3 +281,71 @@ test('missions rail expands a short objective that wraps past four lines and a d
   await playbook.getByText('bug-report').click()
   await expect(playbook.getByText('Reproduce the defect first.')).toBeVisible()
 })
+
+const subagentSegment = (id: string, order: number, kind: string, extra: Record<string, unknown>) => ({
+  id, turn_id: 'a1', order, kind, role: 'assistant', status: 'complete', timestamp: '2026-09-12T12:00:00Z', updated_at: '2026-09-12T12:00:00Z',
+  completed_at: '2026-09-12T12:00:00Z', content: '', error: null, tool_call: null, source: null, ...extra,
+})
+const subagentCall = (id: string, order: number, status = 'completed') => subagentSegment(`seg-${id}`, order, 'tool_call', { role: 'system', tool_call: {
+  id, kind: 'subagent', status, title: `Scout the ${id} index for ranking regressions`, command: null, file_paths: [], subagent_type: 'Explore',
+  prompt: 'Look through the index.', output: status === 'running' ? null : 'Found the ranking code.',
+} })
+async function stubSubagents(page: Page, segments: unknown[]) {
+  await page.route('**/workspace/api/conversations/mission-running?*', route => route.request().method() === 'GET'
+    ? route.fulfill({ json: transcriptPage({ ...transcript('mission-running'), segments } as ReturnType<typeof transcript>) })
+    : route.fallback())
+}
+
+test('missions split view keeps the conversation and the subagent readable, the overview stepping aside', async ({ page }) => {
+  await stubMissions(page)
+  await stubSubagents(page, [
+    subagentCall('alpha', 1),
+    subagentSegment('seg-note', 2, 'assistant_message', { content: 'Reading the ranking module now.', parent_call_id: 'alpha' }),
+    subagentSegment('seg-answer', 3, 'assistant_message', { content: 'The scout found the ranking code.' }),
+  ])
+  await gotoWithRegisteredProject(page, project)
+  await page.getByTestId('activity-missions').click()
+  await page.getByRole('button', { name: /^Ship search ranking/ }).click()
+  const detail = page.getByRole('region', { name: 'Mission details' })
+  const rail = detail.getByRole('complementary', { name: 'Mission overview' })
+  await expect(rail).toBeVisible()
+  await detail.getByTestId('mission-subagent-split-alpha').click()
+  await expect(rail).toBeHidden()
+  const conversation = await detail.getByTestId('mission-conversation').boundingBox()
+  const view = await detail.getByTestId('mission-subagent-view').boundingBox()
+  // Side by side, each half wide enough to read, the conversation keeping its whole half.
+  console.log(`widths: conversation ${conversation?.width} view ${view?.width}`)
+  expect(conversation!.width).toBeGreaterThan(440)
+  expect(view!.width).toBeGreaterThan(440)
+  expect(view!.x).toBeGreaterThan(conversation!.x + conversation!.width - 1)
+  await expect(detail.getByTestId('mission-conversation')).toContainText('The scout found the ranking code.')
+  // Closing the split brings the overview back.
+  await detail.getByTestId('mission-subagent-split-toggle').click()
+  await detail.getByTestId('mission-subagent-tab-main').click()
+  await expect(rail).toBeVisible()
+  await detail.getByTestId('mission-subagent-split-alpha').click()
+  await expect(detail.getByTestId('mission-subagent-view')).toContainText('Reading the ranking module now.')
+  await page.screenshot({ animations: 'disabled', path: test.info().outputPath('split.png') })
+})
+
+test('missions subagent bar keeps its labels readable on a phone, the rest under All', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 })
+  await stubMissions(page)
+  await stubSubagents(page, ['a', 'b', 'c', 'd'].map((id, index) => subagentCall(id, index + 1, 'running')))
+  await gotoWithRegisteredProject(page, project)
+  await page.getByTestId('activity-missions').click()
+  await page.getByRole('button', { name: /^Ship search ranking/ }).click()
+  const bar = page.getByRole('region', { name: 'Mission details' }).getByTestId('mission-subagent-bar')
+  // Main and the newest running one; the rest wait under All.
+  await expect(bar.locator('[data-testid^="mission-subagent-tab-"]:visible')).toHaveCount(2)
+  await expect(bar.getByTestId('mission-subagent-tab-main')).toBeVisible()
+  const label = await bar.getByTestId('mission-subagent-tab-d').locator('span').last().boundingBox()
+  expect(label!.width).toBeGreaterThan(80)
+  const barBox = await bar.boundingBox()
+  const all = bar.getByTestId('mission-subagent-all')
+  await expect(all).toBeVisible()
+  expect((await all.boundingBox())!.x + (await all.boundingBox())!.width).toBeLessThanOrEqual(barBox!.x + barBox!.width + 1)
+  await all.click()
+  await expect(page.getByRole('menuitem')).toHaveCount(4)
+  await page.screenshot({ animations: 'disabled', path: test.info().outputPath('phone-bar.png') })
+})

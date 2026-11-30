@@ -101,6 +101,7 @@ export function MissionDetail({ mission, project, busy, error, narrow, focusRequ
     const conversation = useMissionConversation(mission, project)
     const { conversationId } = conversation
     const showThinking = useStore((state) => state.preferredShowThinking)
+    const setShowThinking = useStore((state) => state.setPreferredShowThinking)
     const inherited = useInheritedModelSettings(project)
     const { scopedRuns } = useRunsList({ selectedRunId: null, manageSync: false })
     const runs: MissionRun[] = joinRuns(mission.runs ?? [], scopedRuns)
@@ -211,7 +212,7 @@ export function MissionDetail({ mission, project, busy, error, narrow, focusRequ
         </header>
         {(error || actionError) && <div className="shrink-0 px-6 pt-4"><InlineError>{error || actionError}</InlineError></div>}
         {/* Above whichever element scrolls, so the subagent threads stay in view; a subagent opened in place stands in for the whole body, Reply included. */}
-        <SubagentThreads testIdPrefix="mission" entries={getConversationTimelineEntries(conversation.record)} showThinking={showThinking} formatTimestamp={formatTime}
+        <SubagentThreads testIdPrefix="mission" entries={getConversationTimelineEntries(conversation.record)} showThinking={showThinking} onShowThinkingChange={setShowThinking} formatTimestamp={formatTime}
             toolOutput={conversationToolOutput(conversationId, project)} className="min-h-0 flex-1" insetClassName="px-6">
             <div data-testid="mission-body" {...(narrow ? { ref: follow.ref, onScroll: follow.onScroll } : {})} className={narrow ? 'flex min-h-0 flex-1 flex-col overflow-y-auto' : 'flex min-h-0 flex-1'}>
                 <div data-testid="mission-conversation" className={`flex min-w-0 flex-col ${narrow ? '' : 'min-h-0 flex-1'}`}>
@@ -248,8 +249,9 @@ export function MissionDetail({ mission, project, busy, error, narrow, focusRequ
                         </div>
                     </ChatPane>
                 </div>
-                {/* Stacked, the overview leads, so the conversation, its question and the reply box end the scroll. */}
-                <aside aria-label="Mission overview" className={narrow ? 'order-first px-6 pt-5' : 'w-64 shrink-0 overflow-y-auto py-5 pr-6 xl:w-80'}>
+                {/* Stacked, the overview leads, so the conversation, its question and the reply box end the scroll.
+                    Beside a subagent it steps aside, leaving the split half to the conversation. */}
+                <aside aria-label="Mission overview" className={`${narrow ? 'order-first px-6 pt-5' : 'w-64 shrink-0 overflow-y-auto py-5 pr-6 xl:w-80'} group-data-[split=true]/threads:hidden`}>
                     <Well className="flex flex-col gap-5 text-sm">
                         <RailSection label="Objective">
                             <p ref={objectiveText} tabIndex={0} className={`leading-relaxed whitespace-pre-wrap break-words focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${objectiveOpen ? '' : 'line-clamp-4'}`}>{objective}</p>
