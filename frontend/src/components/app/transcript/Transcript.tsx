@@ -28,8 +28,11 @@ type Entry = ConversationTimelineEntry
 type MessageEntry = Extract<Entry, { kind: 'message' }>
 type ToolCallEntry = Extract<Entry, { kind: 'tool_call' }>
 
-/** Shows a subagent as a full conversation, in place of the main one or beside it (`split`; omitted: as it is now); provided by SubagentThreads. */
-export const SubagentThreadsContext = createContext<{ open: (toolCallId: string, split?: boolean) => void } | null>(null)
+/**
+ * Shows a subagent as a full conversation, in place of the main one or beside it (`split`; omitted: as
+ * it is now), and names it apart from every other subagent of the thread; provided by SubagentThreads.
+ */
+export const SubagentThreadsContext = createContext<{ open: (toolCallId: string, split?: boolean) => void; name: (toolCallId: string) => string | undefined } | null>(null)
 
 export interface TranscriptExpansionState {
     expandedToolCalls: Record<string, boolean>
@@ -242,6 +245,7 @@ export function Transcript({
             <SubagentRow
                 key={entryKey(entry)}
                 entry={entry}
+                name={threads?.name(id)}
                 testIdPrefix={testIdPrefix}
                 toolCount={Math.max(block.children.filter((child) => child.kind === 'tool_call').length, block.toolCall.toolUses ?? 0)}
                 onOpen={threads ? () => threads.open(id) : undefined}

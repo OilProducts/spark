@@ -103,15 +103,18 @@ function useFollowOutput(ref: RefObject<HTMLElement | null>, active: boolean) {
     const gap = (scroller: HTMLElement, node: HTMLElement) => node.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom
     useEffect(() => {
         const node = ref.current
-        const scroller = scrollParent(node)
-        if (!active || !node || !scroller) return
-        const update = () => {
+        if (!active || !node) return
+        // Whichever element scrolls the work now: it changes as the layout crosses its breakpoint.
+        const update = (event?: Event) => {
+            if (event && event.target !== document && !(event.target instanceof Node && event.target.contains(node))) return
+            const scroller = scrollParent(node)
+            if (!scroller) return
             const below = gap(scroller, node)
             pinned.current = below <= FOLLOW_THRESHOLD_PX && (below >= -FOLLOW_THRESHOLD_PX || scroller.scrollHeight <= scroller.clientHeight)
         }
         update()
-        scroller.addEventListener('scroll', update, { passive: true })
-        return () => scroller.removeEventListener('scroll', update)
+        document.addEventListener('scroll', update, { capture: true, passive: true })
+        return () => document.removeEventListener('scroll', update, { capture: true })
     }, [ref, active])
     useLayoutEffect(() => {
         const node = ref.current
@@ -484,49 +487,28 @@ export function RunVisitsCard({
             </Well>
     )
 
-    if (isNarrowViewport) {
-        return (
-            <section
-                data-testid="run-visits-panel"
-                data-responsive-layout="stacked"
-                className="flex flex-col gap-6"
-            >
-                <SubagentThreads
-                    testIdPrefix="run"
-                    scope={selectedVisit?.key ?? null}
-                    entries={visitEntries}
-                    showThinking={showThinking}
-                    onShowThinkingChange={setShowThinking}
-                    formatTimestamp={formatTimestamp}
-                    toolOutput={visitOutput}
-                    className="min-w-0 flex-1"
-                >
-                    <div className="flex flex-col gap-6">
-                        {details}
-                        {stepsRail}
-                        {narrowGraph}
-                    </div>
-                </SubagentThreads>
-            </section>
-        )
-    }
-
+    // One SubagentThreads in both layouts, so an open subagent and its Split outlast a resize across
+    // them. ponytail: what scrolls the details changes across the breakpoint (the details themselves
+    // beside the steps, the view on a phone), so with Main in view throughout, the reading position does
+    // not carry across it (a Split that hid Main brings it back as Main shows again); anchor on the
+    // content in view if that comes to matter. On a phone the details lead, the steps and graph follow; beside the steps,
+    // the details sit under any graph pane. Above whichever element scrolls, so the visit's subagent
+    // threads stay in view; one opened in place stands in for the details, steering included.
     return (
         <section
             data-testid="run-visits-panel"
-            data-responsive-layout="split"
-            className="flex h-full min-h-0 gap-6"
+            data-responsive-layout={isNarrowViewport ? 'stacked' : 'split'}
+            className={isNarrowViewport ? 'flex flex-col gap-6' : 'flex h-full min-h-0 gap-6'}
         >
-            {stepsRail}
-            {/* Above whichever element scrolls, so the visit's subagent threads stay in view; one opened in place stands in for the details, steering included. */}
+            {isNarrowViewport ? null : stepsRail}
             <SubagentThreads testIdPrefix="run" scope={selectedVisit?.key ?? null} entries={visitEntries} showThinking={showThinking} onShowThinkingChange={setShowThinking} formatTimestamp={formatTimestamp} toolOutput={visitOutput}
-                className="min-h-0 min-w-0 flex-1">
-                {graphPane ? (
-                    <div ref={columnRef} className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto">
-                        <div data-testid="run-graph-pane" className="flex h-[60%] min-h-96 shrink-0 flex-col">{graphPane}</div>
-                        {details}
-                    </div>
-                ) : details}
+                className={cn('min-w-0 flex-1', !isNarrowViewport && 'min-h-0')}>
+                <div ref={columnRef} className={isNarrowViewport ? 'flex flex-col gap-6' : cn('flex min-h-0 min-w-0 flex-1 flex-col', graphPane && 'gap-5 overflow-y-auto')}>
+                    {graphPane ? <div data-testid="run-graph-pane" className="flex h-[60%] min-h-96 shrink-0 flex-col">{graphPane}</div> : null}
+                    {details}
+                    {isNarrowViewport ? stepsRail : null}
+                    {isNarrowViewport ? narrowGraph : null}
+                </div>
             </SubagentThreads>
         </section>
     )

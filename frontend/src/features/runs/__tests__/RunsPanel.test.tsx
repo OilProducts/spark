@@ -866,6 +866,15 @@ describe('RunsPanel', () => {
     const selectedNodeId = () => useStore.getState().runDetailSessionsByRunId['run-selected']?.selectedNodeId ?? null
     await user.click(screen.getAllByTestId('run-visit-row')[0])
     expect(selectedNodeId()).toBe('validate')
+    // Not Escape from outside the view (the activity bar, a portaled menu), mid-composition, or with Runs hidden behind another tab.
+    const outside = document.body.appendChild(document.createElement('button'))
+    fireEvent.keyDown(outside, { key: 'Escape' })
+    outside.remove()
+    fireEvent.keyDown(screen.getAllByTestId('run-visit-row')[0], { key: 'Escape', isComposing: true })
+    act(() => useStore.setState({ viewMode: 'editor' }))
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    act(() => useStore.setState({ viewMode: 'runs' }))
+    expect(selectedNodeId()).toBe('validate')
     await user.keyboard('{Escape}')
     expect(selectedNodeId()).toBeNull()
     expect(screen.getByTestId('run-visit-item-status')).toHaveAttribute('aria-selected', 'true')
