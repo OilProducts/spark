@@ -90,21 +90,36 @@ pub(crate) fn execute(
             Some((&plan.base_url, plan.target_source)),
         );
     }
+    let text = |text: String| CommandOutput::stdout(0, inert(&text));
     match plan.view {
-        View::FlowListText => CommandOutput::stdout(0, flow_list_text(&payload)),
-        View::FlowFilesText => CommandOutput::stdout(0, flow_files_text(&payload)),
+        View::FlowListText => text(flow_list_text(&payload)),
+        View::FlowFilesText => text(flow_files_text(&payload)),
         View::FlowInputs => flow_inputs_output(&payload),
-        View::ConversationListText => CommandOutput::stdout(0, conversation_list_text(&payload)),
-        View::ConversationReadText => CommandOutput::stdout(0, conversation_read_text(&payload)),
-        View::ModelsText => CommandOutput::stdout(0, models_text(&payload)),
-        View::ProjectListText => CommandOutput::stdout(0, project_list_text(&payload)),
-        View::TriggerListText => CommandOutput::stdout(0, trigger_list_text(&payload)),
-        View::TriggerText => CommandOutput::stdout(0, trigger_text(&payload)),
-        View::RunTranscriptText => CommandOutput::stdout(0, transcript_text(&payload)),
-        View::RunResultText => CommandOutput::stdout(0, run_result_text(&payload)),
+        View::ConversationListText => text(conversation_list_text(&payload)),
+        View::ConversationReadText => text(conversation_read_text(&payload)),
+        View::ModelsText => text(models_text(&payload)),
+        View::ProjectListText => text(project_list_text(&payload)),
+        View::TriggerListText => text(trigger_list_text(&payload)),
+        View::TriggerText => text(trigger_text(&payload)),
+        View::RunTranscriptText => text(transcript_text(&payload)),
+        View::RunResultText => text(run_result_text(&payload)),
         View::Validation { text } => flow_validation_output(&payload, text),
         _ => success_json(&payload),
     }
+}
+
+/// The text with control characters other than newline and tab escaped
+/// (`\u{1b}`), so server content cannot drive the terminal.
+fn inert(text: &str) -> String {
+    let mut inert = String::with_capacity(text.len());
+    for c in text.replace("\r\n", "\n").chars() {
+        match c {
+            '\n' | '\t' => inert.push(c),
+            c if c.is_control() => inert.extend(c.escape_default()),
+            c => inert.push(c),
+        }
+    }
+    inert
 }
 
 pub(crate) enum Failure {

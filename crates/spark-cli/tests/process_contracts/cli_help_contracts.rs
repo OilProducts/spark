@@ -194,10 +194,9 @@ fn domains_list_their_commands_and_help_exits_zero() {
             &["conversation", "answer", "--help"][..],
             &[
                 "--request",
-                "--question",
                 "--option",
                 "--text",
-                "--answers",
+                "An answer for every question",
                 "--form",
                 "Examples:",
             ][..],

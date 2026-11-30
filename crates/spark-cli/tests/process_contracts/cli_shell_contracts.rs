@@ -3683,11 +3683,10 @@ fn conversation_commands_plan_their_requests_and_defaults() {
             ConversationAction::Delete,
         ),
         (
-            &["answer", "h", "--question", "q2", "--text", "-later"],
+            &["answer", "h", "--text", "-later"],
             HttpMethod::Post,
             ConversationAction::Answer {
                 request_id: None,
-                question: Some("q2".to_string()),
                 value: Some("-later".to_string()),
             },
         ),
@@ -3980,7 +3979,7 @@ fn conversation_commands_resolve_the_handle_then_act_on_its_conversation() {
         (
             &["answer", "amber-owl", "--text", "x"],
             vec![request_row("r-1", "pending", &["q1", "q2"])],
-            "asks 2 questions (q1, q2); pass --question",
+            r#"asks 2 questions (q1, q2); answer every one with --answers '{"q1":"...","q2":"..."}'."#,
         ),
     ] {
         let (output, requests) = run(args, vec![conversation_page(rows)]);
@@ -4022,7 +4021,7 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
                 "content": "Thinking about\n\nthe plan"})),
             segment("s-2", "2", serde_json::json!({"kind": "tool_call", "status": "complete", "tool_call": {
                 "id": "call-cmd", "kind": "command_execution", "status": "failed", "title": "Run",
-                "command": "cargo test -p x", "output": "error: boom", "output_truncated": true,
+                "command": "cargo test -p x", "output": "error: \u{1b}[31mboom\u{1b}]0;pwned\u{7}", "output_truncated": true,
                 "output_artifact": "tool-output/call-cmd.txt"}})),
             segment("s-3", "3", serde_json::json!({"kind": "tool_call", "tool_call": {
                 "id": "call-edit", "kind": "file_change", "status": "completed",
@@ -4080,6 +4079,8 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
         &BTreeMap::new(),
     );
     assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    // Terminal escapes in provider output print as inert text.
+    assert!(!output.stdout.contains(['\u{1b}', '\u{7}']));
     assert_eq!(
         output.stdout,
         "Conversation: amber-owl\n\
@@ -4087,7 +4088,7 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
          [#1] assistant (message):\n\
          \x20 [reasoning: Thinking about the plan]\n\
          \x20 [command: $ cargo test -p x (failed)]\n\
-         \x20   output: error: boom (truncated; full output in tool-output/call-cmd.txt)\n\
+         \x20   output: error: \\u{1b}[31mboom\\u{1b}]0;pwned\\u{7} (truncated; full output in tool-output/call-cmd.txt)\n\
          \x20 [file_change: 2 files: src/a.rs (update, +2 -1), src/b.rs (add, +1 -0) (completed)]\n\
          \x20 [sub-agent Explore: Find callers (running)]\n\
          \x20   prompt: Look for callers of foo\n\
