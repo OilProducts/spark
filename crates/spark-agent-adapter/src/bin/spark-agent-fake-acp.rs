@@ -14,7 +14,9 @@
 //! open until a second `session/prompt` arrives, then answers `end_turn` and
 //! runs the second, as Antigravity steers a turn; `steer_error` `first`
 //! instead fails the second and goes on with the first, and `last` answers
-//! the first, then fails the second. A `post_prompt_gate` update that is a
+//! the first, then fails the second. `late_original` runs the second first,
+//! then answers the first late: `error` fails it, any other value is its
+//! stop reason. A `post_prompt_gate` update that is a
 //! whole JSON-RPC request is sent as is, and the rest wait for its reply.
 
 use serde_json::{json, Value};
@@ -341,6 +343,13 @@ impl Agent {
                         Some("last") => {
                             self.reply(id, end_turn);
                             self.fail(&message["id"], &error);
+                        }
+                        _ if script["late_original"].is_string() => {
+                            self.prompt(&message["id"]);
+                            match script["late_original"].as_str() {
+                                Some("error") => self.fail(id, &error),
+                                stop => self.reply(id, json!({"stopReason": stop})),
+                            }
                         }
                         _ => {
                             self.reply(id, end_turn);

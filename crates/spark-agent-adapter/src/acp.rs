@@ -3605,11 +3605,19 @@ impl Turn {
         let mut forced = false;
         // A continuation starts with no prompt of Spark's open.
         let mut prompts_open = usize::from(initial_deferred.is_none());
-        // How the latest prompt to answer without an error stopped.
-        let mut last_stop: Option<StopReason> = None;
+        // Each prompt's place in the order Spark sent them; the session
+        // stream answers only the one prompt sent with none open.
+        let mut sent: u64 = 0;
+        let mut session_prompt: u64 = 0;
+        // How the latest-sent prompt to answer without an error stopped, so
+        // a steering prompt's answer outranks the prompt it steered.
+        let mut latest: Option<(u64, StopReason)> = None;
+        // Why the turn fails if no prompt answers without an error.
+        let mut failure: Option<String> = None;
         // Answers to steering prompts, sent into an open prompt, with their
-        // messages' IDs; the session stream answers only the other prompt.
+        // places and messages' IDs.
         let (steered_tx, mut steered) = tokio::sync::mpsc::unbounded_channel::<(
+            u64,
             String,
             Result<PromptResponse, agent_client_protocol::Error>,
         )>();
@@ -3675,34 +3683,34 @@ impl Turn {
                         last_heard = Instant::now();
                         answered = true;
                         match response {
-                            Ok(response) => {
-                                last_stop = Some(self.prompt_answered(response, &mut prompt_usage));
-                            }
+                            Ok(response) => self.prompt_answered(
+                                session_prompt,
+                                response,
+                                &mut latest,
+                                &mut prompt_usage,
+                            ),
                             // The cancelled prompt ended with its process.
                             Err(_) if cancelled => {
                                 return Ok(self.finish(StopReason::Cancelled, None, Some(record), reset, true));
                             }
-                            // A prompt a steering message superseded; the
-                            // turn goes on under the later one.
-                            Err(error) if prompts_open > 0 => self.translate.log(format!(
-                                "a steered prompt ended with an error: {}",
-                                describe(&error)
-                            )),
+                            // Fails the turn only if no steering prompt answers.
                             Err(error) => {
-                                return Err(format!("session/prompt failed: {}", describe(&error)));
+                                let error = format!("session/prompt failed: {}", describe(&error));
+                                self.translate.log(error.clone());
+                                failure = Some(error);
                             }
                         }
                     }
                     Ok(_) => {}
                     Err(error) => return Err(describe(&error)),
                 },
-                Some((message_id, response)) = steered.recv() => {
+                Some((place, message_id, response)) = steered.recv() => {
                     prompts_open = prompts_open.saturating_sub(1);
                     last_heard = Instant::now();
                     answered = true;
                     match response {
                         Ok(response) => {
-                            last_stop = Some(self.prompt_answered(response, &mut prompt_usage));
+                            self.prompt_answered(place, response, &mut latest, &mut prompt_usage);
                         }
                         Err(error) => {
                             let error = describe(&error);
@@ -3718,13 +3726,9 @@ impl Turn {
                                     },
                                 ));
                             }
-                            self.translate.log(format!("a steering prompt failed: {error}"));
-                            if prompts_open == 0 && last_stop.is_none() {
-                                if cancelled {
-                                    return Ok(self.finish(StopReason::Cancelled, None, Some(record), reset, true));
-                                }
-                                return Err(format!("session/prompt failed: {error}"));
-                            }
+                            let error = format!("session/prompt failed: {error}");
+                            self.translate.log(error.clone());
+                            failure = Some(error);
                         }
                     }
                 }
@@ -3742,8 +3746,10 @@ impl Turn {
                         for event in self.translate.close(false) {
                             self.out.event(event);
                         }
+                        sent += 1;
+                        let place = sent;
                         let sent = if prompts_open == 0 {
-                            last_stop = None;
+                            (session_prompt, latest, failure) = (place, None, None);
                             session.send_prompt(live_message.message.clone())
                         } else {
                             let (steered_tx, message_id) =
@@ -3754,7 +3760,7 @@ impl Turn {
                                     vec![live_message.message.clone().into()],
                                 ))
                                 .on_receiving_result(move |result| async move {
-                                    let _ = steered_tx.send((message_id, result));
+                                    let _ = steered_tx.send((place, message_id, result));
                                     Ok(())
                                 })
                         };
@@ -3863,7 +3869,14 @@ impl Turn {
             if !answered || prompts_open > 0 {
                 continue;
             }
-            let stop_reason = last_stop.take().expect("an answered prompt");
+            let Some((_, stop_reason)) = latest.take() else {
+                if cancelled {
+                    return Ok(self.finish(StopReason::Cancelled, None, Some(record), reset, true));
+                }
+                return Err(failure
+                    .take()
+                    .unwrap_or_else(|| "session/prompt failed".into()));
+            };
             if stop_reason == StopReason::EndTurn && !cancelled && self.has_open_background_tools()
             {
                 // Keep the turn open while harness-owned background tools
@@ -3880,21 +3893,29 @@ impl Turn {
         }
     }
 
-    /// Reports a prompt's usage and returns how it stopped.
+    /// Reports a prompt's usage, and keeps how it stopped, with its usage,
+    /// unless a later-sent prompt answered first.
     fn prompt_answered(
         &mut self,
+        place: u64,
         response: PromptResponse,
+        latest: &mut Option<(u64, StopReason)>,
         usage: &mut Option<Value>,
-    ) -> StopReason {
-        if let Some(reported) = response.usage.as_ref().map(spark_usage) {
+    ) {
+        let reported = response.usage.as_ref().map(spark_usage);
+        if let Some(reported) = &reported {
             self.out.event(self.translate.event(
                 TurnStreamEventKind::TokenUsageUpdated,
                 "prompt_usage",
                 |event| event.token_usage = Some(reported.clone()),
             ));
-            *usage = Some(reported);
         }
-        response.stop_reason
+        if latest.is_none_or(|(kept, _)| kept < place) {
+            *latest = Some((place, response.stop_reason));
+            if reported.is_some() {
+                *usage = reported;
+            }
+        }
     }
 
     /// A deferred end re-armed once the user settles a question the harness

@@ -3070,6 +3070,26 @@ fn acp_antigravity_system_prompt_append_rides_session_meta_and_follows_changes()
         &first.conversation_id
     ));
 
+    // Capabilities `_meta` without the append, or empty, keeps the
+    // instructions in the prompt.
+    for agent_meta in [json!({}), json!({"other": {"systemPrompt": true}})] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plain = request(dir.path(), json!({"agent_meta": agent_meta}), json!({}));
+        plain.metadata.insert(
+            AGENT_INSTRUCTIONS_METADATA_KEY.to_string(),
+            json!(instructions),
+        );
+        run(&plain, |_| {}).0.expect("turn");
+        assert!(received(dir.path(), "session/new")[0]["_meta"].is_null());
+        assert!(received(dir.path(), "session/prompt")[0]
+            .to_string()
+            .contains("<instructions>"));
+        assert!(acp::close_session(
+            &plain.project_path,
+            &plain.conversation_id
+        ));
+    }
+
     // A harness that only loads sessions carries them on `session/load`.
     let dir = tempfile::tempdir().unwrap();
     let script = json!({"load": true, "agent_meta": antigravity_append()});
@@ -3483,8 +3503,9 @@ fn acp_antigravity_interaction_permission_is_a_question_not_a_policy_answer() {
 }
 
 /// A call an update first shows is `update_steps` is the plan from then on,
-/// and the row shown for it before is closed; an MCP tool that shares the
-/// title and input stays a tool call.
+/// and the row shown for it before is closed; one its title shows is never
+/// a row, and its plan comes when an update brings the steps; an MCP tool
+/// that shares the title and input stays a tool call.
 #[test]
 fn acp_antigravity_update_steps_named_by_a_later_update_become_plan_updates() {
     let dir = tempfile::tempdir().unwrap();
@@ -3495,6 +3516,11 @@ fn acp_antigravity_update_steps_named_by_a_later_update_become_plan_updates() {
          "status": "in_progress", "rawInput": steps("in_progress")},
         {"sessionUpdate": "tool_call_update", "toolCallId": "steps-1", "status": "completed",
          "rawInput": steps("done")},
+        {"sessionUpdate": "tool_call", "toolCallId": "steps-2", "title": "Run update_steps",
+         "status": "pending"},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "steps-2", "status": "in_progress"},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "steps-2", "status": "completed",
+         "rawInput": steps("pending")},
         {"sessionUpdate": "tool_call", "toolCallId": "mcp-1", "title": "Run update_steps",
          "status": "completed", "rawInput": steps("done"), "_meta": {"is_mcp_tool_call": true}},
         chunk("agent_message_chunk", "Done."),
@@ -3505,7 +3531,10 @@ fn acp_antigravity_update_steps_named_by_a_later_update_become_plan_updates() {
         .into_iter()
         .map(|event| event.details.unwrap()["entries"][0]["status"].clone())
         .collect::<Vec<_>>();
-    assert_eq!(plans, [json!("in_progress"), json!("completed")]);
+    assert_eq!(
+        plans,
+        [json!("in_progress"), json!("completed"), json!("pending")]
+    );
     let calls = seen
         .iter()
         .filter_map(|event| event.tool_call.as_ref())
@@ -3521,6 +3550,98 @@ fn acp_antigravity_update_steps_named_by_a_later_update_become_plan_updates() {
     );
 }
 
+/// Runs a turn on an Antigravity 1.5.0 that steers, sending `msg-1` into it
+/// once its first prompt is working. `script` adds to the fake's script.
+fn steered(
+    dir: &Path,
+    script: Value,
+) -> (
+    AgentTurnRequest,
+    Result<AcpTurn, String>,
+    Vec<TurnStreamEvent>,
+) {
+    let mut full = json!({
+        "agent_info": {"name": "antigravity", "version": "1.5.0"},
+        "await_steer": true,
+        "prompt_updates": [
+            [chunk("agent_message_chunk", "Working on it.")],
+            [chunk("agent_message_chunk", "Still on the first ask.")],
+        ],
+    });
+    full.as_object_mut()
+        .unwrap()
+        .extend(script.as_object().unwrap().clone());
+    let req = request(dir, full, json!({}));
+    let working = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let handle = std::thread::spawn({
+        let (req, working) = (req.clone(), Arc::clone(&working));
+        move || {
+            run(&req, move |event| {
+                if event.content_delta.as_deref() == Some("Working on it.") {
+                    working.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            })
+        }
+    });
+    let started = std::time::Instant::now();
+    while !working.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(acp::send_message(
+        &req.project_path,
+        &req.conversation_id,
+        "msg-1",
+        "Check the tests too."
+    ));
+    let (result, seen) = handle.join().unwrap();
+    (req, result, seen)
+}
+
+/// The steering prompt's answer decides the turn: the prompt it steered
+/// answering later, with an error or another stop reason, changes nothing.
+#[test]
+fn acp_antigravity_steering_answer_outranks_a_late_answer_to_the_steered_prompt() {
+    for late in ["error", "max_tokens"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (req, result, seen) = steered(
+            dir.path(),
+            json!({"late_original": late, "prompt_updates": [
+                [chunk("agent_message_chunk", "Working on it.")],
+                [chunk("agent_message_chunk", "Checked the tests too.")],
+            ]}),
+        );
+        let turn = result.unwrap_or_else(|error| panic!("{late}: {error}"));
+        assert_eq!(turn.stop_reason, StopReason::EndTurn, "{late}");
+        assert_eq!(
+            turn.output.final_assistant_text.as_deref(),
+            Some("Checked the tests too."),
+            "{late}"
+        );
+        assert!(other(&seen, "user_message_not_delivered").is_empty());
+        assert_eq!(terminals(&seen), [Some("end_turn".to_string())], "{late}");
+        assert!(acp::close_session(&req.project_path, &req.conversation_id));
+    }
+}
+
+/// An MCP tool titled `Run schedule` is no background schedule: pending at
+/// `end_turn`, it does not hold the turn.
+#[test]
+fn acp_antigravity_mcp_tool_titled_schedule_does_not_hold_the_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = json!({"updates": [
+        {"sessionUpdate": "tool_call", "toolCallId": "mcp-1", "title": "Run schedule",
+         "status": "pending", "_meta": {"is_mcp_tool_call": true}},
+        chunk("agent_message_chunk", "Done."),
+    ]});
+    let started = std::time::Instant::now();
+    let (result, seen) = run(&request(dir.path(), script, json!({})), |_| {});
+    let turn = result.expect("turn");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert_eq!(turn.output.final_assistant_text.as_deref(), Some("Done."));
+    assert_eq!(terminals(&seen), [Some("end_turn".to_string())]);
+}
+
 /// A steering prompt the harness refuses is reported not delivered, whether
 /// the refusal comes before the prompt it steered answers or after; the turn
 /// ends as that prompt did.
@@ -3528,39 +3649,7 @@ fn acp_antigravity_update_steps_named_by_a_later_update_become_plan_updates() {
 fn acp_antigravity_refused_steering_is_not_delivered_in_either_order() {
     for order in ["first", "last"] {
         let dir = tempfile::tempdir().unwrap();
-        let script = json!({
-            "agent_info": {"name": "antigravity", "version": "1.5.0"},
-            "await_steer": true,
-            "steer_error": order,
-            "prompt_updates": [
-                [chunk("agent_message_chunk", "Working on it.")],
-                [chunk("agent_message_chunk", "Still on the first ask.")],
-            ],
-        });
-        let req = request(dir.path(), script, json!({}));
-        let working = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let handle = std::thread::spawn({
-            let (req, working) = (req.clone(), Arc::clone(&working));
-            move || {
-                run(&req, move |event| {
-                    if event.content_delta.as_deref() == Some("Working on it.") {
-                        working.store(true, std::sync::atomic::Ordering::SeqCst);
-                    }
-                })
-            }
-        });
-        let started = std::time::Instant::now();
-        while !working.load(std::sync::atomic::Ordering::SeqCst) {
-            assert!(started.elapsed() < std::time::Duration::from_secs(10));
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert!(acp::send_message(
-            &req.project_path,
-            &req.conversation_id,
-            "msg-1",
-            "Check the tests too."
-        ));
-        let (result, seen) = handle.join().unwrap();
+        let (req, result, seen) = steered(dir.path(), json!({"steer_error": order}));
         let turn = result.unwrap_or_else(|error| panic!("{order}: {error}"));
         assert_eq!(turn.stop_reason, StopReason::EndTurn, "{order}");
         let reports = seen

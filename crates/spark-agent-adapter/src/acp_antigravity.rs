@@ -13,7 +13,10 @@ use spark_common::forms::FormReply;
 
 /// Whether `initialize` advertised `agentCapabilities._meta.antigravity.systemPrompt.append`.
 pub(crate) fn appends_system_prompt(capabilities_meta: Option<&Meta>) -> bool {
-    capabilities_meta.is_some_and(|meta| meta["antigravity"]["systemPrompt"]["append"] == true)
+    // `Map` indexing panics on a missing key; `Value` indexing does not.
+    capabilities_meta
+        .and_then(|meta| meta.get("antigravity"))
+        .is_some_and(|antigravity| antigravity["systemPrompt"]["append"] == true)
 }
 
 /// The `_meta` that appends `instructions` to Antigravity's system prompt on
@@ -69,13 +72,11 @@ pub(crate) fn is_mcp_tool_call(raw: &Value) -> bool {
     raw["_meta"]["is_mcp_tool_call"] == true
 }
 
-/// Whether the call is Antigravity's `update_steps` checklist: its title and
-/// `steps`, never an MCP tool or a tool of another kind that shares the title.
+/// Whether the call is Antigravity's `update_steps` checklist, by its title
+/// and kind, with or without its `steps` yet; never an MCP tool or a tool of
+/// another kind that shares the title.
 pub(crate) fn is_update_steps(raw: &Value) -> bool {
-    is_unkinded(raw)
-        && !is_mcp_tool_call(raw)
-        && titled_tool(raw) == Some("update_steps")
-        && raw["rawInput"]["steps"].is_array()
+    is_unkinded(raw) && !is_mcp_tool_call(raw) && titled_tool(raw) == Some("update_steps")
 }
 
 /// An `update_steps` input's `steps` (`[{title, status}]`) as ACP plan entries,
@@ -105,6 +106,7 @@ pub(crate) fn plan_entries(raw_input: &Value) -> Option<Vec<PlanEntry>> {
 /// schedules outlives `end_turn`, like a background command.
 pub(crate) fn is_open_schedule(raw: &Value) -> bool {
     is_unkinded(raw)
+        && !is_mcp_tool_call(raw)
         && titled_tool(raw) == Some("schedule")
         && !matches!(raw["status"].as_str(), Some("completed" | "failed"))
 }
@@ -233,6 +235,21 @@ mod tests {
             assert_eq!(steers_mid_turn(Some(&info)), steers, "{name} {version}");
         }
         assert!(!steers_mid_turn(None));
+    }
+
+    #[test]
+    fn only_an_advertised_append_appends() {
+        let meta = |value: Value| match value {
+            Value::Object(meta) => meta,
+            _ => unreachable!(),
+        };
+        assert!(appends_system_prompt(Some(&meta(
+            json!({"antigravity": {"systemPrompt": {"append": true}}})
+        ))));
+        for other in [json!({}), json!({"other": true}), json!({"antigravity": 1})] {
+            assert!(!appends_system_prompt(Some(&meta(other))));
+        }
+        assert!(!appends_system_prompt(None));
     }
 
     #[test]
