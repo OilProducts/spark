@@ -169,3 +169,47 @@ it('summarizes a sent reply by its labels and choice titles', () => {
     expect(screen.getByText('Asked by Writer Agent · Declined')).toBeInTheDocument()
     expect(screen.queryByText('Title')).toBeNull()
 })
+
+it('asks numbered questions in order by their text, with "Other" answers inline', async () => {
+    const user = userEvent.setup()
+    const onReply = vi.fn()
+    render(<FormQuestionFields
+        actionError={null} draftKey="numbered" isSubmitting={false} onReply={onReply} testId="form"
+        form={{ ...form, message: '3 questions', schema: { type: 'object', properties: {
+            q10: { type: 'string', title: 'Anything else?' },
+            q2: { type: 'array', title: 'Which targets?', items: { type: 'string', enum: ['web', 'cli'] } },
+            q2_other: { type: 'string', title: 'Other' },
+            q1: { type: 'string', title: 'Which database?', enum: ['postgres', 'sqlite'] },
+            q1_other: { type: 'string', title: 'Other', maxLength: 5 },
+        }, required: ['q10'] } }}
+    />)
+    expect(screen.getAllByText(/\?( \(optional\))?$/).map((label) => label.textContent)).toEqual([
+        'Which database? (optional)', 'Which targets? (optional)', 'Anything else?',
+    ])
+    expect(screen.queryByTestId('form-field-q1_other')).toBeNull()
+    expect(screen.queryByTestId('form-field-q2_other')).toBeNull()
+
+    const database = screen.getByRole('combobox', { name: 'Which database? (optional)' })
+    await user.selectOptions(database, 'Other')
+    const custom = screen.getByRole('textbox', { name: 'Which database? (Other)' })
+    await user.type(custom, 'duckdb')
+    await user.click(screen.getByRole('checkbox', { name: 'web' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Other' }))
+    await user.type(screen.getByRole('textbox', { name: 'Which targets? (Other)' }), 'tui')
+    await user.click(screen.getByRole('button', { name: 'Submit' }))
+    expect(onReply).not.toHaveBeenCalled()
+    expect(custom).toHaveFocus()
+    expect(custom).toHaveAccessibleDescription('Which database? (Other) is too long.')
+
+    await user.clear(custom)
+    await user.type(custom, 'duck')
+    await user.click(screen.getByRole('button', { name: 'Submit' }))
+    expect(onReply).toHaveBeenLastCalledWith({ action: 'accept', content: { q1_other: 'duck', q2: ['web'], q2_other: 'tui', q10: '' } })
+
+    // Picking a listed choice drops the "Other" answer; unticking "Other" drops it too.
+    await user.selectOptions(database, 'sqlite')
+    expect(screen.queryByRole('textbox', { name: 'Which database? (Other)' })).toBeNull()
+    await user.click(screen.getByRole('checkbox', { name: 'Other' }))
+    await user.click(screen.getByRole('button', { name: 'Submit' }))
+    expect(onReply).toHaveBeenLastCalledWith({ action: 'accept', content: { q1: 'sqlite', q2: ['web'], q10: '' } })
+})
