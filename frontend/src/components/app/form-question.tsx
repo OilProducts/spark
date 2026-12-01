@@ -7,6 +7,7 @@ import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import {
     REPLY_ACTION_LABELS,
+    answerFields,
     canLeaveUnset,
     draftReply,
     formFields,
@@ -43,11 +44,13 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
     const [draft, setDraftState] = useState<FormDraft>(() => draftsByKey.get(draftKey) ?? initialDraft(fields))
     const [invalid, setInvalid] = useState<{ field: string; error: string } | null>(null)
     const formRef = useRef<HTMLFormElement>(null)
-    const fieldId = (name: string) => `${idPrefix}-${name}`
-    const setDraft = (name: string, value: string | string[] | null) => {
+    // Element IDs go by each field's position, so no field's name can make another's ID.
+    const positions = useMemo(() => new Map(answerFields(fields).map((field, index) => [field.name, index])), [fields])
+    const fieldId = (name: string, part = 'control') => `${idPrefix}-${positions.get(name)}-${part}`
+    const setDraft = (values: FormDraft) => {
         setInvalid(null)
         setDraftState((current) => {
-            const next = { ...current, [name]: value }
+            const next = { ...current, ...values }
             draftsByKey.set(draftKey, next)
             return next
         })
@@ -70,6 +73,7 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
 
     const renderControl = (field: FormField, describedBy: string | undefined) => {
         const value = draft[field.name] ?? null
+        const pick = (picked: string | string[] | null) => setDraft({ [field.name]: picked })
         const common = {
             id: fieldId(field.name),
             'data-form-field': field.name,
@@ -84,7 +88,7 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
             return (
                 <div className="flex flex-wrap gap-x-4 gap-y-2">
                     {field.choices.map((choice, index) => {
-                        const choiceId = `${fieldId(field.name)}-${index}`
+                        const choiceId = fieldId(field.name, `choice-${index}`)
                         return (
                             <div key={choice.value} className="flex items-center gap-2">
                                 <Checkbox
@@ -92,12 +96,9 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
                                     data-form-field={index === 0 ? field.name : undefined}
                                     checked={picks.includes(choice.value)}
                                     disabled={controlsDisabled}
-                                    onCheckedChange={(checked) => setDraft(
-                                        field.name,
-                                        field.choices
-                                            .map((option) => option.value)
-                                            .filter((option) => (option === choice.value ? checked === true : picks.includes(option))),
-                                    )}
+                                    onCheckedChange={(checked) => pick(field.choices
+                                        .map((option) => option.value)
+                                        .filter((option) => (option === choice.value ? checked === true : picks.includes(option))))}
                                 />
                                 <Label htmlFor={choiceId} className="font-normal">{choice.label}</Label>
                             </div>
@@ -117,7 +118,7 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
                     {...common}
                     size="sm"
                     value={selected < 0 ? '' : String(selected)}
-                    onChange={(event) => setDraft(field.name, event.target.value === '' ? null : choices[Number(event.target.value)].value)}
+                    onChange={(event) => pick(event.target.value === '' ? null : choices[Number(event.target.value)].value)}
                     className="bg-background"
                 >
                     <NativeSelectOption value="">{field.required ? 'Choose…' : 'Not set'}</NativeSelectOption>
@@ -137,9 +138,73 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
                 placeholder={value === null ? 'Not set' : field.format === 'date-time' ? '2026-01-31T09:00:00Z' : undefined}
                 autoComplete="off"
                 value={(value ?? '') as string}
-                onChange={(event) => setDraft(field.name, event.target.value)}
+                onChange={(event) => setDraft({ [field.name]: event.target.value })}
                 className="h-8 bg-background text-sm"
             />
+        )
+    }
+
+    /** A question: its label, control and details, then inline its "Other" text, an optional text field of its own. */
+    const renderField = (field: FormField) => {
+        const descriptionId = field.description ? fieldId(field.name, 'description') : null
+        const described = field.choices.filter((choice) => choice.description)
+        const choicesId = described.length > 0 ? fieldId(field.name, 'choices') : null
+        const errorId = invalid?.field === field.name ? fieldId(field.name, 'error') : null
+        const describedBy = [descriptionId, choicesId, errorId].filter(Boolean).join(' ') || undefined
+        const label = (
+            <>
+                {field.label}
+                {field.required ? null : <>{' '}<span className="font-normal text-muted-foreground">(optional)</span></>}
+            </>
+        )
+        // An optional field whose empty control is a value ('' or []) says whether it is sent.
+        const leaveUnsetId = fieldId(field.name, 'unset')
+        const details = (
+            <>
+                {canLeaveUnset(field) ? (
+                    <div className="flex items-center gap-2">
+                        <Checkbox
+                            id={leaveUnsetId}
+                            checked={(draft[field.name] ?? null) === null}
+                            disabled={controlsDisabled}
+                            onCheckedChange={(checked) => setDraft({ [field.name]: checked === true ? null : field.kind === 'multi' ? [] : '' })}
+                        />
+                        <Label htmlFor={leaveUnsetId} className="text-xs font-normal text-muted-foreground">Leave {field.label} unset</Label>
+                    </div>
+                ) : null}
+                {descriptionId ? <p id={descriptionId} className="text-xs text-muted-foreground">{field.description}</p> : null}
+                {choicesId ? (
+                    <ul id={choicesId} className="space-y-0.5 text-xs text-muted-foreground">
+                        {described.map((choice) => (
+                            <li key={choice.value}>
+                                <span className="font-medium text-foreground">{choice.label}:</span> {choice.description}
+                            </li>
+                        ))}
+                    </ul>
+                ) : null}
+                {errorId ? <p id={errorId} role="alert" className="text-xs text-destructive">{invalid?.error}</p> : null}
+            </>
+        )
+        return field.kind === 'multi' ? (
+            <fieldset
+                key={field.name}
+                className="space-y-1.5"
+                aria-describedby={describedBy}
+                aria-invalid={errorId ? true : undefined}
+                data-testid={`${testId}-field-${field.name}`}
+            >
+                <legend className="text-sm font-medium">{label}</legend>
+                {renderControl(field, undefined)}
+                {details}
+                {field.other ? renderField(field.other) : null}
+            </fieldset>
+        ) : (
+            <div key={field.name} className="space-y-1.5">
+                <Label htmlFor={fieldId(field.name)} className="block">{label}</Label>
+                {renderControl(field, describedBy)}
+                {details}
+                {field.other ? renderField(field.other) : null}
+            </div>
         )
     }
 
@@ -162,66 +227,7 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
                 <p className="text-xs text-muted-foreground">Don't enter passwords, keys or other secrets.</p>
             </div>
             {actionError && !invalid ? <InlineError className="mt-2" dense>{actionError}</InlineError> : null}
-            {fields.map((field) => {
-                const descriptionId = field.description ? `${fieldId(field.name)}-description` : null
-                const described = field.choices.filter((choice) => choice.description)
-                const choicesId = described.length > 0 ? `${fieldId(field.name)}-choices` : null
-                const errorId = invalid?.field === field.name ? `${fieldId(field.name)}-error` : null
-                const describedBy = [descriptionId, choicesId, errorId].filter(Boolean).join(' ') || undefined
-                const label = (
-                    <>
-                        {field.label}
-                        {field.required ? null : <>{' '}<span className="font-normal text-muted-foreground">(optional)</span></>}
-                    </>
-                )
-                // An optional field whose empty control is a value ('' or []) says whether it is sent.
-                const leaveUnsetId = `${fieldId(field.name)}-unset`
-                const details = (
-                    <>
-                        {canLeaveUnset(field) ? (
-                            <div className="flex items-center gap-2">
-                                <Checkbox
-                                    id={leaveUnsetId}
-                                    checked={(draft[field.name] ?? null) === null}
-                                    disabled={controlsDisabled}
-                                    onCheckedChange={(checked) => setDraft(field.name, checked === true ? null : field.kind === 'multi' ? [] : '')}
-                                />
-                                <Label htmlFor={leaveUnsetId} className="text-xs font-normal text-muted-foreground">Leave {field.label} unset</Label>
-                            </div>
-                        ) : null}
-                        {descriptionId ? <p id={descriptionId} className="text-xs text-muted-foreground">{field.description}</p> : null}
-                        {choicesId ? (
-                            <ul id={choicesId} className="space-y-0.5 text-xs text-muted-foreground">
-                                {described.map((choice) => (
-                                    <li key={choice.value}>
-                                        <span className="font-medium text-foreground">{choice.label}:</span> {choice.description}
-                                    </li>
-                                ))}
-                            </ul>
-                        ) : null}
-                        {errorId ? <p id={errorId} role="alert" className="text-xs text-destructive">{invalid?.error}</p> : null}
-                    </>
-                )
-                return field.kind === 'multi' ? (
-                    <fieldset
-                        key={field.name}
-                        className="space-y-1.5"
-                        aria-describedby={describedBy}
-                        aria-invalid={errorId ? true : undefined}
-                        data-testid={`${testId}-field-${field.name}`}
-                    >
-                        <legend className="text-sm font-medium">{label}</legend>
-                        {renderControl(field, undefined)}
-                        {details}
-                    </fieldset>
-                ) : (
-                    <div key={field.name} className="space-y-1.5">
-                        <Label htmlFor={fieldId(field.name)} className="block">{label}</Label>
-                        {renderControl(field, describedBy)}
-                        {details}
-                    </div>
-                )
-            })}
+            {fields.map(renderField)}
             <div className="flex flex-wrap justify-end gap-2">
                 <Button type="button" variant="ghost" size="xs" className="h-7" disabled={controlsDisabled} onClick={() => reply({ action: 'cancel' })}>
                     Cancel

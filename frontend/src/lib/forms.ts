@@ -41,6 +41,8 @@ export interface FormField {
     minItems: number | null
     maxItems: number | null
     defaultValue: FormValue | undefined
+    /** A choice or multi-select's optional `<name>_other` text field, asked inline as its "Other" answer. */
+    other: FormField | null
 }
 
 /**
@@ -79,7 +81,37 @@ const plainChoices = (values: unknown) => (Array.isArray(values) ? values : [])
     .filter((value): value is string => typeof value === 'string')
     .map((value) => ({ value, label: value || '(empty)' }))
 
+const NUMBERED = /^q\d+$/
+
+/**
+ * A form's questions in order. An optional text field titled "Other" named `<name>_other`, beside a
+ * choice or multi-select `<name>` (as Antigravity's `ask_question` asks), folds into that question
+ * as its `other` answer. Numbered questions (`q1` … `q10`) read in number order.
+ */
 export function formFields(schema: Record<string, unknown>): FormField[] {
+    const fields = readFields(schema)
+    const byName = new Map(fields.map((field) => [field.name, field]))
+    const companions = new Set<FormField>()
+    for (const field of fields) {
+        const parent = field.name.endsWith('_other') ? byName.get(field.name.slice(0, -'_other'.length)) : undefined
+        if (parent && (parent.kind === 'choice' || parent.kind === 'multi')
+            && field.kind === 'text' && !field.required && field.label.toLowerCase() === 'other') {
+            parent.other = { ...field, label: `${parent.label} (Other)` }
+            companions.add(field)
+        }
+    }
+    const questions = fields.filter((field) => !companions.has(field))
+    if (questions.every((field) => NUMBERED.test(field.name))) {
+        const number = (field: FormField) => BigInt(field.name.slice(1))
+        questions.sort((a, b) => (number(a) < number(b) ? -1 : number(a) > number(b) ? 1 : 0))
+    }
+    return questions
+}
+
+/** Each field a reply may hold: every question, then its "Other" answer. */
+export const answerFields = (fields: FormField[]) => fields.flatMap((field) => (field.other ? [field, field.other] : [field]))
+
+function readFields(schema: Record<string, unknown>): FormField[] {
     const required = Array.isArray(schema.required) ? schema.required : []
     return Object.entries(asUnknownRecord(schema.properties) ?? {}).map(([name, raw]) => {
         const property = asUnknownRecord(raw) ?? {}
@@ -107,6 +139,7 @@ export function formFields(schema: Record<string, unknown>): FormField[] {
             minItems: numberOrNull(property.minItems),
             maxItems: numberOrNull(property.maxItems),
             defaultValue: property.default as FormValue | undefined,
+            other: null,
         }
     })
 }
@@ -117,7 +150,7 @@ export function formFields(schema: Record<string, unknown>): FormField[] {
  * default is `null` (ACP's omitted) or of another type.
  */
 export function initialDraft(fields: FormField[]): FormDraft {
-    return Object.fromEntries(fields.map((field) => {
+    return Object.fromEntries(answerFields(fields).map((field) => {
         const value = field.defaultValue
         if (field.kind === 'multi') {
             const picks = Array.isArray(value) ? value.filter((item) => field.choices.some((choice) => choice.value === item)) : null
@@ -235,7 +268,7 @@ function checkField(field: FormField, value: FormValue): string | null {
 export function draftReply(fields: FormField[], draft: FormDraft): { reply: FormReply } | { field: string; error: string } {
     // Collected as entries: assigning a field named "__proto__" to an object would drop it.
     const content: Array<[string, FormValue]> = []
-    for (const field of fields) {
+    for (const field of answerFields(fields)) {
         const entered = draft[field.name]
         const numeric = field.kind === 'number' || field.kind === 'integer'
         if (entered === null || entered === undefined || (numeric && entered === '')) {
@@ -262,10 +295,10 @@ export function parseFormReply(value: unknown): FormReply | null {
     return { action: 'accept', content: (asUnknownRecord(record.content) ?? {}) as Record<string, FormValue> }
 }
 
-/** A reply as its labelled values, in the form's order. */
+/** A reply as its labelled values, in the form's order, each "Other" answer after its question. */
 export function replyLines(fields: FormField[], reply: FormReply): Array<{ label: string; value: string }> {
     if (reply.action !== 'accept') return []
-    return fields
+    return answerFields(fields)
         .filter((field) => field.name in reply.content)
         .map((field) => {
             const value = reply.content[field.name]
