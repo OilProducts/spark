@@ -108,11 +108,6 @@ export function formFields(schema: Record<string, unknown>): FormField[] {
     return questions
 }
 
-/** A question's own choice titled "Other", which its folded "Other" text goes with; undefined when none. */
-export const declaredOther = (field: FormField) => (field.other
-    ? field.choices.find((choice) => choice.label.trim().toLowerCase() === 'other')
-    : undefined)
-
 /** Each field a reply may hold: every question, then its "Other" answer. */
 export const answerFields = (fields: FormField[]) => fields.flatMap((field) => (field.other ? [field, field.other] : [field]))
 
