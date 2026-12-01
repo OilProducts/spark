@@ -161,6 +161,17 @@ fn main() {
         );
         std::process::exit(1);
     }
+    if mode == "setup-refused" {
+        // As CLI 2.1.330 reports managed settings refusing the turn: a
+        // success subtype, with no system/init, whose terminal reason fails.
+        println!(
+            "{}",
+            json!({"type": "result", "subtype": "success", "is_error": false, "result": "",
+                "session_id": "sess-never-saved", "num_turns": 0, "terminal_reason": "turn_setup_failed",
+                "errors": ["Your organization's settings could not be loaded."]})
+        );
+        return;
+    }
     let session_id = if mode == "resume-failure" || mode == "missing-session" {
         "sess-fake-claude-fresh"
     } else {
@@ -576,6 +587,11 @@ fn main() {
         );
         if mode == "mid-turn-dropped" {
             emit(&mut out, dropped.clone());
+        } else {
+            emit(
+                &mut out,
+                lifecycle(dropped["command_uuid"].as_str().unwrap(), "queued"),
+            );
         }
         emit(
             &mut out,
@@ -591,6 +607,46 @@ fn main() {
         if mode == "mid-turn-dropped-late" {
             emit(&mut out, dropped);
         }
+        drain_stdin();
+        append_log("STDIN_CLOSED");
+        return;
+    }
+    if mode == "mid-turn-refused-overlap" {
+        // A result counts a queued command of the CLI's own; the live
+        // message, never queued, is refused after it.
+        emit(
+            &mut out,
+            json!({"type": "stream_event", "session_id": session_id,
+                "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Working."}}}),
+        );
+        let message = read_control();
+        assert_eq!(message["type"], "user");
+        emit(&mut out, lifecycle("auto-continue", "queued"));
+        emit(
+            &mut out,
+            json!({"type": "result", "subtype": "success", "is_error": false, "result": "Done.",
+                "session_id": session_id, "queued_turn_count": 1, "user_message_uuids": []}),
+        );
+        emit(
+            &mut out,
+            lifecycle(message["uuid"].as_str().expect("uuid"), "refused"),
+        );
+        emit(&mut out, lifecycle("auto-continue", "started"));
+        // Only a turn still held open can answer.
+        emit(
+            &mut out,
+            json!({"type": "control_request", "request_id": "continued-1", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "true"}}}),
+        );
+        assert_eq!(read_control()["response"]["request_id"], "continued-1");
+        emit(
+            &mut out,
+            json!({"type": "assistant", "session_id": session_id, "message": {"role": "assistant", "content": [{"type": "text", "text": "Continued."}]}}),
+        );
+        emit(
+            &mut out,
+            json!({"type": "result", "subtype": "success", "is_error": false, "result": "Continued.",
+                "session_id": session_id, "queued_turn_count": 0, "user_message_uuids": []}),
+        );
         drain_stdin();
         append_log("STDIN_CLOSED");
         return;
@@ -797,6 +853,20 @@ fn main() {
         std::process::exit(1);
     }
 
+    if mode == "session-marker-error" {
+        // A failure after startup whose error merely names a missing session.
+        emit(
+            &mut out,
+            json!({"type": "assistant", "session_id": session_id, "message": {"role": "assistant", "content": [{"type": "text", "text": "Looking."}]}}),
+        );
+        emit(
+            &mut out,
+            json!({"type": "result", "subtype": "error_during_execution", "is_error": true,
+                "session_id": session_id, "num_turns": 1,
+                "errors": ["No conversation found with session ID: sess-dead"]}),
+        );
+        return;
+    }
     if mode.starts_with("api-") {
         // An API failure as CLI 2.1.330 reports it: the reason is in
         // `errors`, beside its own diagnostics, and not in `result`. The
