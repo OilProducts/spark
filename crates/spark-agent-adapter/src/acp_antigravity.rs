@@ -29,16 +29,22 @@ pub(crate) fn system_prompt_meta(instructions: &str) -> Meta {
     meta
 }
 
+/// Whether `agentInfo` names Antigravity. Spark reads its tool titles,
+/// `schedule` calls and `interaction_` permissions as Antigravity's only from
+/// a harness that is.
+pub(crate) fn is_antigravity(info: Option<&Implementation>) -> bool {
+    info.is_some_and(|info| {
+        let name = info.name.to_ascii_lowercase();
+        name.contains("antigravity") || name.contains("agy")
+    })
+}
+
 /// Whether the agent takes a `session/prompt` sent while another is open as
 /// steering for that turn: Antigravity 1.5.0 or later, by its `agentInfo`.
 pub(crate) fn steers_mid_turn(info: Option<&Implementation>) -> bool {
-    let Some(info) = info else {
+    let Some(info) = info.filter(|info| is_antigravity(Some(info))) else {
         return false;
     };
-    let name = info.name.to_ascii_lowercase();
-    if !name.contains("antigravity") && !name.contains("agy") {
-        return false;
-    }
     let mut parts = info
         .version
         .trim()

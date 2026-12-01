@@ -3003,6 +3003,11 @@ fn acp_harness_default_marker_runs_on_non_choice_harness_and_refuses_choice_harn
 
 // ---- Antigravity extensions ------------------------------------------------
 
+/// An Antigravity before mid-turn steering, whose other extensions apply.
+fn antigravity_info() -> Value {
+    json!({"name": "antigravity", "version": "1.4.0"})
+}
+
 fn antigravity_append() -> Value {
     json!({"antigravity": {"systemPrompt": {"append": true}}})
 }
@@ -3235,7 +3240,8 @@ fn acp_antigravity_update_steps_become_plan_updates_not_tool_rows() {
             {"title": "Write the fix", "status": second},
         ]})
     };
-    let script = json!({"updates": [
+    let script = json!({"agent_info": antigravity_info(),
+    "updates": [
         {"sessionUpdate": "tool_call", "toolCallId": "steps-1", "title": "Run update_steps",
          "status": "in_progress", "rawInput": steps("done", "in_progress")},
         {"sessionUpdate": "tool_call_update", "toolCallId": "steps-1", "status": "completed",
@@ -3286,7 +3292,8 @@ fn acp_antigravity_update_steps_become_plan_updates_not_tool_rows() {
 fn acp_antigravity_schedule_holds_the_turn_like_a_background_command() {
     let dir = tempfile::tempdir().unwrap();
     let gate = dir.path().join("wake");
-    let script = json!({
+    let script = json!({"agent_info": antigravity_info(),
+
         "updates": [
             {"sessionUpdate": "tool_call", "toolCallId": "sched-1", "title": "Run schedule?",
              "status": "pending", "rawInput": {"delay": "5m"}},
@@ -3348,7 +3355,8 @@ fn acp_antigravity_subagent_titles_and_swarm_workers_are_subagents_unless_mcp() 
     let dir = tempfile::tempdir().unwrap();
     let conversation = "5f0c3a52-2d8e-4c55-9a1f-6c1e0b7d2a11";
     let mcp_conversation = "0b8e1f4c-7d2a-4e8b-9c3f-2a6d5e1b4c70";
-    let script = json!({"updates": [
+    let script = json!({"agent_info": antigravity_info(),
+    "updates": [
         {"sessionUpdate": "tool_call", "toolCallId": "sa-1", "title": "Run invoke_subagent?",
          "status": "pending", "rawInput": {"Role": "Reviewer", "Task": "Check the page."}},
         {"sessionUpdate": "tool_call_update", "toolCallId": "sa-1", "title": "Running invoke_subagent",
@@ -3450,7 +3458,8 @@ fn acp_antigravity_interaction_permission_is_a_question_not_a_policy_answer() {
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let script = json!({
+        let script = json!({"agent_info": antigravity_info(),
+
             "permission": {
                 "toolCall": {"toolCallId": "interaction_7", "title": "Which database?"},
                 "options": [option("pg", "Postgres"), option("sqlite", "SQLite")],
@@ -3510,7 +3519,8 @@ fn acp_antigravity_interaction_permission_is_a_question_not_a_policy_answer() {
 fn acp_antigravity_update_steps_named_by_a_later_update_become_plan_updates() {
     let dir = tempfile::tempdir().unwrap();
     let steps = |first: &str| json!({"steps": [{"title": "Read the code", "status": first}]});
-    let script = json!({"updates": [
+    let script = json!({"agent_info": antigravity_info(),
+    "updates": [
         {"sessionUpdate": "tool_call", "toolCallId": "steps-1", "title": "", "status": "pending"},
         {"sessionUpdate": "tool_call_update", "toolCallId": "steps-1", "title": "Run update_steps",
          "status": "in_progress", "rawInput": steps("in_progress")},
@@ -3629,7 +3639,8 @@ fn acp_antigravity_steering_answer_outranks_a_late_answer_to_the_steered_prompt(
 #[test]
 fn acp_antigravity_mcp_tool_titled_schedule_does_not_hold_the_turn() {
     let dir = tempfile::tempdir().unwrap();
-    let script = json!({"updates": [
+    let script = json!({"agent_info": antigravity_info(),
+    "updates": [
         {"sessionUpdate": "tool_call", "toolCallId": "mcp-1", "title": "Run schedule",
          "status": "pending", "_meta": {"is_mcp_tool_call": true}},
         chunk("agent_message_chunk", "Done."),
@@ -3691,7 +3702,8 @@ fn acp_antigravity_question_during_a_wakeup_waits_for_its_answer() {
     let dir = tempfile::tempdir().unwrap();
     let gate = dir.path().join("wake");
     let usage = json!({"sessionUpdate": "usage_update", "used": 1200, "size": 200000});
-    let script = json!({
+    let script = json!({"agent_info": antigravity_info(),
+
         "updates": [
             {"sessionUpdate": "tool_call", "toolCallId": "sched-1", "title": "Running schedule",
              "status": "in_progress"},
@@ -3763,4 +3775,161 @@ fn acp_antigravity_question_during_a_wakeup_waits_for_its_answer() {
         .is_some_and(|text| text.ends_with("Using SQLite.")));
     assert_eq!(terminals(&seen), [Some("end_turn".to_string())]);
     assert!(acp::close_session(&req.project_path, &req.conversation_id));
+}
+
+/// Steering leaves streaming messages open: the turn's own message, named
+/// and continued after a refused steer, completes once with all its text,
+/// and a subagent's message streams across an accepted steer.
+#[test]
+fn acp_antigravity_steering_keeps_named_and_subagent_messages_whole() {
+    let named = |text: &str| {
+        json!({"sessionUpdate": "agent_message_chunk", "messageId": "m1",
+               "content": {"type": "text", "text": text}})
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (req, result, seen) = steered(
+        dir.path(),
+        json!({"steer_error": "first", "prompt_updates": [
+            [named("Working on it.")],
+            [named(" Still on it.")],
+        ]}),
+    );
+    let turn = result.expect("turn");
+    let completed = seen
+        .iter()
+        .filter(|event| event.kind == TurnStreamEventKind::ContentCompleted)
+        .map(|event| (event.message.clone().unwrap(), event.phase.clone().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        completed,
+        [(
+            "Working on it. Still on it.".to_string(),
+            "final_answer".to_string()
+        )]
+    );
+    assert_eq!(
+        turn.output.final_assistant_text.as_deref(),
+        Some("Working on it. Still on it.")
+    );
+    assert!(acp::close_session(&req.project_path, &req.conversation_id));
+
+    let sub = |text: &str| {
+        json!({"sessionUpdate": "agent_message_chunk", "_meta": {"parent_tool_call_id": "sa-1"},
+               "content": {"type": "text", "text": text}})
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (req, result, seen) = steered(
+        dir.path(),
+        json!({"prompt_updates": [
+            [
+                {"sessionUpdate": "tool_call", "toolCallId": "sa-1", "title": "Running invoke_subagent",
+                 "status": "in_progress"},
+                sub("Sub one."),
+                chunk("agent_message_chunk", "Working on it."),
+            ],
+            [
+                sub(" Sub two."),
+                {"sessionUpdate": "tool_call_update", "toolCallId": "sa-1", "status": "completed"},
+                chunk("agent_message_chunk", "Checked the tests too."),
+            ],
+        ]}),
+    );
+    result.expect("turn");
+    let subagent = seen
+        .iter()
+        .filter(|event| {
+            event.kind == TurnStreamEventKind::ContentCompleted
+                && event.source.parent_call_id.as_deref() == Some("sa-1")
+        })
+        .map(|event| event.message.clone().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(subagent, ["Sub one. Sub two."]);
+    assert!(acp::close_session(&req.project_path, &req.conversation_id));
+}
+
+/// A harness that is not Antigravity keeps its tools and permissions as
+/// ACP reports them, whatever their titles or IDs: an `update_steps` tool is
+/// a row, `start_subagent` a tool, a pending `schedule` no background work,
+/// and an `interaction_` permission the configured policy's to answer.
+#[test]
+fn acp_non_antigravity_tools_and_permissions_keep_their_plain_meaning() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = json!({
+        "agent_info": {"name": "other-agent", "version": "2.0.0"},
+        "updates": [
+            {"sessionUpdate": "tool_call", "toolCallId": "steps-1", "title": "Run update_steps",
+             "status": "completed", "rawInput": {"steps": [{"title": "A", "status": "done"}]}},
+            {"sessionUpdate": "tool_call", "toolCallId": "sa-1", "title": "Running start_subagent",
+             "status": "completed"},
+            {"sessionUpdate": "tool_call", "toolCallId": "sched-1", "title": "Run schedule",
+             "status": "pending"},
+            chunk("agent_message_chunk", "Done."),
+        ],
+        "permission": {
+            "toolCall": {"toolCallId": "interaction_7", "title": "Which database?"},
+            "options": [
+                {"optionId": "pg", "name": "Postgres", "kind": "allow_once"},
+                {"optionId": "no", "name": "No", "kind": "reject_once"},
+            ],
+        },
+    });
+    let started = std::time::Instant::now();
+    let (result, seen) = run(
+        &request(dir.path(), script, json!({"permission_policy": "allow"})),
+        |_| {},
+    );
+    let turn = result.expect("turn");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert_eq!(turn.output.final_assistant_text.as_deref(), Some("Done."));
+    assert!(other(&seen, "plan_updated").is_empty());
+    let kinds = seen
+        .iter()
+        .filter_map(|event| event.tool_call.as_ref())
+        .map(|call| (call["id"].clone(), call["kind"].clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        [
+            (json!("steps-1"), json!("dynamic_tool")),
+            (json!("sa-1"), json!("dynamic_tool")),
+            (json!("sched-1"), json!("dynamic_tool")),
+        ]
+    );
+    assert!(forms_seen(&seen).is_empty());
+    assert_eq!(
+        reply_to(dir.path(), "permission-1")[0]["result"]["outcome"],
+        json!({"outcome": "selected", "optionId": "pg"})
+    );
+}
+
+/// Harness discovery reports steering as live turns negotiate it: supported
+/// for Antigravity 1.5.0 or later, not for an older one or another agent.
+#[test]
+fn acp_discovery_reports_steering_as_turns_negotiate_it() {
+    let dir = tempfile::tempdir().unwrap();
+    for (info, state) in [
+        (
+            json!({"name": "antigravity", "version": "1.5.0"}),
+            "supported",
+        ),
+        (
+            json!({"name": "antigravity", "version": "1.4.9"}),
+            "unsupported",
+        ),
+        (
+            json!({"name": "other-agent", "version": "9.0.0"}),
+            "unsupported",
+        ),
+    ] {
+        let script = json!({"agent_info": info, "log": dir.path().join("acp.log")});
+        let harness = serde_json::from_value(json!({
+            "name": "Fake ACP",
+            "executable": FAKE,
+            "env": {"SPARK_FAKE_ACP": script.to_string()},
+        }))
+        .unwrap();
+        let found = acp::discover("fake", &harness, Default::default(), dir.path());
+        assert_eq!(found.setup_status, "ready", "{:?}", found.error);
+        assert_eq!(found.capabilities["steering"].state, state, "{info}");
+    }
 }
