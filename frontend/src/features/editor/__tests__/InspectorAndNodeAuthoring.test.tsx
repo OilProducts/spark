@@ -378,21 +378,26 @@ describe('Accessible node inspector fields', () => {
     expectLabelsAndReferences()
   })
 
-  it('shows a workspace Fast tier inherited through an unset flow and clears it on the step', async () => {
+  it('shows the project Fast tier inherited through an unset flow and clears it on the step', async () => {
     const user = userEvent.setup()
     const saved = useStore.getState()
-    useStore.setState({ flowMetadata: {}, uiDefaults: { llm_provider: 'codex', llm_profile: '', llm_model: 'gpt-5.4', reasoning_effort: '', service_tier: 'fast' } })
+    // The project overrides the workspace's OpenAI model with Codex Fast.
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json({ models: url.includes('project_path=%2Fproject')
+      ? { scope: 'project', source: 'project', revision: '1', stored: {}, effective: { provider: 'codex', model: 'gpt-5.4', service_tier: 'fast' } }
+      : { scope: 'workspace', source: 'workspace', revision: '1', stored: {}, effective: { provider: 'openai', model: 'gpt-5.5' } } })))
+    useStore.setState({ activeProjectPath: '/project', flowMetadata: {} })
     try {
       const props = panelProps()
       render(<NodeInspectorPanel {...props} />)
-      await user.click(screen.getByRole('button', { name: 'Model: gpt-5.4, codex, Default, Tier: Fast' }))
+      await user.click(await screen.findByRole('button', { name: 'Model: gpt-5.4, codex, Default, Tier: Fast' }))
       await user.click(screen.getByRole('button', { name: /More options/ }))
       await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Standard' }))
       expect(props.onPropertyChange).toHaveBeenCalledWith('llm_provider', 'codex')
       expect(props.onPropertyChange).toHaveBeenCalledWith('llm_model', 'gpt-5.4')
       expect(props.onPropertyChange).toHaveBeenCalledWith('service_tier', '')
     } finally {
-      useStore.setState({ flowMetadata: saved.flowMetadata, uiDefaults: saved.uiDefaults })
+      vi.unstubAllGlobals()
+      useStore.setState({ activeProjectPath: saved.activeProjectPath, flowMetadata: saved.flowMetadata })
     }
   })
 

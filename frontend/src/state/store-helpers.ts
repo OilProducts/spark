@@ -7,6 +7,7 @@ import type {
     UiDefaults,
     ViewMode,
 } from './store-types'
+import type { ModelSettings } from '@/lib/api/settingsApi'
 import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 import { isAbsoluteProjectPath, normalizeProjectPath } from '@/lib/projectPaths'
 
@@ -18,28 +19,27 @@ export const DEFAULT_UI_DEFAULTS: UiDefaults = {
 }
 
 /**
- * The model settings a flow's agent steps run with when they set none, resolved as a launch does:
- * the flow's harness selection, else the workspace's. A workspace control applies only under the
- * same harness, and a flow naming its own harness or model takes no Service tier from the workspace.
+ * The model settings a flow's agent steps run with when they set none, resolved as a launch does
+ * over `below`, the project's (else the workspace's) effective settings: the flow's harness
+ * selection, else below's. Below's controls apply only under the same harness, and a flow naming
+ * its own model takes no Service tier from below.
  */
-export const flowStepModelDefaults = (flow: FlowDefinitionMetadata, workspace: UiDefaults) => {
-    const harness = (scope: Partial<UiDefaults>) => scope.llm_profile || scope.llm_provider || ''
-    const flowSelects = Boolean(harness(flow))
+export const flowStepModelDefaults = (flow: FlowDefinitionMetadata, below: ModelSettings | undefined) => {
+    const text = (value: unknown) => value == null ? '' : String(value)
+    const flowHarness = flow.llm_profile || flow.llm_provider || ''
     // ponytail: harnesses compare by selector text; resolve aliases here if the editor ever writes them.
-    const below: Partial<UiDefaults> = !flowSelects || harness(flow) === harness(workspace) ? workspace : {}
-    const pick = (key: keyof UiDefaults): string => flow[key] || below[key] || ''
-    const selector = flowSelects ? flow : workspace
-    const thinking = pick('thinking')
+    const own = !flowHarness || flowHarness === (below?.llm_profile || below?.provider || '') ? below : undefined
+    const thinking = flow.thinking || text(own?.thinking)
     return {
-        llm_provider: selector.llm_profile ? '' : selector.llm_provider || '',
-        llm_profile: selector.llm_profile || '',
-        llm_model: pick('llm_model'),
-        reasoning_effort: pick('reasoning_effort'),
+        llm_provider: flowHarness ? (flow.llm_profile ? '' : text(flow.llm_provider)) : (below?.llm_profile ? '' : text(below?.provider)),
+        llm_profile: flowHarness ? text(flow.llm_profile) : text(below?.llm_profile),
+        llm_model: flow.llm_model || text(own?.model),
+        reasoning_effort: flow.reasoning_effort || text(own?.reasoning_effort),
         thinking,
-        thinking_budget_tokens: thinking === 'budget' ? pick('thinking_budget_tokens') : '',
-        reasoning_mode: pick('reasoning_mode'),
-        reasoning_summary: pick('reasoning_summary'),
-        service_tier: flow.service_tier || (flowSelects || flow.llm_model ? '' : workspace.service_tier || ''),
+        thinking_budget_tokens: thinking === 'budget' ? flow.thinking_budget_tokens || text(own?.thinking_budget_tokens) : '',
+        reasoning_mode: flow.reasoning_mode || text(own?.reasoning_mode),
+        reasoning_summary: flow.reasoning_summary || text(own?.reasoning_summary),
+        service_tier: flow.service_tier || (flow.llm_model ? '' : text(own?.service_tier)),
     }
 }
 

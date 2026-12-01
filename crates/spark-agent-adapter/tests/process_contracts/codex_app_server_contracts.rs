@@ -1343,9 +1343,15 @@ fn agent_turn_preserves_plan_mode_and_resolves_default_model() {
     assert_eq!(turn_start["params"]["model"], json!("gpt-codex-test"));
     // No summary was chosen, so Spark's detailed default is sent explicitly.
     assert_eq!(turn_start["params"]["summary"], json!("detailed"));
-    // No tier was chosen, so config.toml's Standard applies.
-    for message in &messages {
-        assert!(message["params"].get("serviceTier").is_none(), "{message}");
+    // No tier was chosen, so Standard is sent explicitly.
+    for message in messages.iter().filter(|message| {
+        message["method"] == json!("thread/start") || message["method"] == json!("turn/start")
+    }) {
+        assert_eq!(
+            message["params"]["serviceTier"],
+            json!("standard"),
+            "{message}"
+        );
     }
     assert_eq!(
         turn_start["params"]["collaborationMode"],
@@ -1560,6 +1566,9 @@ fn pinned_instructions_reach_codex_as_developer_instructions_on_start_and_resume
         "spark.runtime.codex_app_server.thread_id".to_string(),
         json!("thread-test"),
     );
+    // Back to Standard, the unset tier, on the same thread: the resume and
+    // its turn say so, or Codex keeps the thread's Fast.
+    request.metadata.remove("spark.execution.settings");
     CodexAppServerBackend::new()
         .run_agent_turn(request)
         .expect("resumed thread");
@@ -1578,7 +1587,15 @@ fn pinned_instructions_reach_codex_as_developer_instructions_on_start_and_resume
             message["params"]["developerInstructions"],
             json!("Mission frame: pinned.")
         );
-        assert_eq!(message["params"]["serviceTier"], json!("fast"), "{method}");
+        assert_eq!(
+            message["params"]["serviceTier"],
+            json!(if method == "thread/start" {
+                "fast"
+            } else {
+                "standard"
+            }),
+            "{method}"
+        );
         // Tool calls never wait on reasoning summaries.
         assert_eq!(
             message["params"]["config"],
@@ -1601,8 +1618,9 @@ fn pinned_instructions_reach_codex_as_developer_instructions_on_start_and_resume
         .filter(|message| message["method"] == json!("turn/start"))
         .collect();
     assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0]["params"]["serviceTier"], json!("fast"));
+    assert_eq!(turns[1]["params"]["serviceTier"], json!("standard"));
     for turn in turns {
-        assert_eq!(turn["params"]["serviceTier"], json!("fast"));
         let params = turn["params"].to_string();
         assert!(params.contains("Run run-1 ended completed."));
         assert!(!params.contains("Mission frame"));

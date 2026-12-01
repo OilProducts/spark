@@ -1,5 +1,6 @@
 import { useStore } from '@/store'
 import { flowStepModelDefaults } from '@/state/store-helpers'
+import { useInheritedModelSettings } from '@/components/model-chooser/useInheritedModelSettings'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { Node } from '@xyflow/react'
 
@@ -116,9 +117,9 @@ export function NodeInspectorPanel({
 }: NodeInspectorPanelProps) {
     const id = useId()
     const flowMetadata = useStore((state) => state.flowMetadata)
-    const uiDefaults = useStore((state) => state.uiDefaults)
-    // A step that sets no model runs with the flow's defaults over the workspace's.
-    const graphModel = flowStepModelDefaults(flowMetadata, uiDefaults)
+    // A step that sets no model runs with the flow's defaults over the project's, else the workspace's.
+    const inheritedModel = useInheritedModelSettings(useStore((state) => state.activeProjectPath) || undefined)
+    const graphModel = flowStepModelDefaults(flowMetadata, inheritedModel)
     const kind = (selectedNode?.data?.kind as string) || 'agent_task'
     const config = (selectedNode?.data?.config && typeof selectedNode.data.config === 'object'
         ? selectedNode.data.config
