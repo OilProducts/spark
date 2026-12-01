@@ -180,7 +180,7 @@ it('asks numbered questions in order by their text, each "Other" text an optiona
     const user = userEvent.setup()
     const onReply = renderSchema({ type: 'object', properties: {
         q10: { type: 'string', title: 'Anything else?' },
-        q2: { type: 'array', title: 'Which targets?', items: { type: 'string', enum: ['web', 'cli'] } },
+        q2: { type: 'array', title: 'Which targets?', minItems: 1, items: { type: 'string', enum: ['web', 'cli'] } },
         q2_other: { type: 'string', title: 'Other' },
         q1: { type: 'string', title: 'Which database?', enum: ['postgres', 'sqlite'] },
         q1_other: { type: 'string', title: 'Other', maxLength: 5, description: 'One lowercase word.' },
@@ -213,19 +213,23 @@ it('asks numbered questions in order by their text, each "Other" text an optiona
     await user.click(screen.getByRole('button', { name: 'Submit' }))
     expect(onReply).toHaveBeenLastCalledWith({ action: 'accept', content: { q1: 'sqlite', q1_other: 'duck', q10: '' } })
 
-    // A multi-select's picks change apart from its "Other" text; leaving the question unset clears both.
+    // A multi-select's picks and their unset control are apart from its "Other" text.
     const unset = within(targets).getByRole('checkbox', { name: 'Leave Which targets? unset' })
     const otherTargets = within(targets).getByRole('textbox', { name: 'Which targets? (Other) (optional)' })
-    await user.type(otherTargets, 'tui')
-    expect(unset).not.toBeChecked()
     await user.click(within(targets).getByRole('checkbox', { name: 'web' }))
+    await user.type(otherTargets, 'tui')
     await user.click(within(targets).getByRole('checkbox', { name: 'cli' }))
     await user.click(within(targets).getByRole('checkbox', { name: 'web' }))
     expect(otherTargets).toHaveValue('tui')
     await user.click(screen.getByRole('button', { name: 'Submit' }))
     expect(onReply).toHaveBeenLastCalledWith({ action: 'accept', content: { q1: 'sqlite', q1_other: 'duck', q2: ['cli'], q2_other: 'tui', q10: '' } })
+    // Omitting the picks, which may not be empty (minItems 1), sends the "Other" text alone.
     await user.click(unset)
-    expect(otherTargets).toHaveValue('')
+    expect(otherTargets).toHaveValue('tui')
+    await user.click(screen.getByRole('button', { name: 'Submit' }))
+    expect(onReply).toHaveBeenLastCalledWith({ action: 'accept', content: { q1: 'sqlite', q1_other: 'duck', q2_other: 'tui', q10: '' } })
+    await user.clear(otherTargets)
+    await user.click(screen.getByRole('checkbox', { name: 'Leave Which targets? (Other) unset' }))
     // The "Other" text is left unset on its own, apart from the choice.
     await user.click(screen.getByRole('checkbox', { name: 'Leave Which database? (Other) unset' }))
     await user.click(screen.getByRole('button', { name: 'Submit' }))
