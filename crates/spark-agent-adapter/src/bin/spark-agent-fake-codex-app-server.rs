@@ -373,12 +373,19 @@ fn run_default(
                     // Like the real app-server, keep answering requests (turn/steer) mid turn.
                     let turn = GATED_TURN.fetch_add(1, Ordering::SeqCst) + 1;
                     std::thread::spawn(move || emit_gated_turn(&mut io::stdout(), turn));
-                } else if mode == "interruptible" {
+                } else if mode == "interruptible" || mode == "interruptible-retry" {
                     // Runs until Spark sends turn/interrupt.
                     write_json(
                         &mut stdout,
                         json!({"method": "item/agentMessage/delta", "params": {"threadId": "thread-test", "turnId": "turn-test", "itemId": "msg-answer", "delta": "Half done."}}),
                     );
+                    if mode == "interruptible-retry" {
+                        // The partial reply is abandoned; the retry waits.
+                        write_json(
+                            &mut stdout,
+                            json!({"method": "error", "params": {"threadId": "thread-test", "turnId": "turn-test", "error": {"message": "stream disconnected"}, "willRetry": true}}),
+                        );
+                    }
                 } else if mode == "fixture-turn" {
                     // The fixture ends the turn itself.
                     emit_tool_notifications(&mut stdout);
@@ -431,7 +438,10 @@ fn run_default(
             "turn/interrupt"
                 if matches!(
                     mode,
-                    "interruptible" | "interruptible-question" | "interruptible-questions"
+                    "interruptible"
+                        | "interruptible-retry"
+                        | "interruptible-question"
+                        | "interruptible-questions"
                 ) =>
             {
                 assert_eq!(

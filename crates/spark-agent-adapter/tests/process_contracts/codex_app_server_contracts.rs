@@ -4402,7 +4402,7 @@ fn thread_replies_without_a_thread_id_carry_diagnostics() {
 #[test]
 fn app_server_settles_commands_still_running_when_the_turn_completes() {
     let parent = |method: &str, item: Value| json!({"method": method, "params": {"threadId": "thread-test", "turnId": "turn-test", "item": item}});
-    let command = |id: &str| json!({"type": "commandExecution", "id": id, "command": "sleep 100", "status": "inProgress"});
+    let command = |id: &str| json!({"type": "commandExecution", "id": id, "command": "sleep 100", "status": "inProgress", "aggregatedOutput": null});
     let output = run_fixture_turn(&[
         parent("item/started", command("cmd-done")),
         parent(
@@ -4439,6 +4439,13 @@ fn app_server_settles_commands_still_running_when_the_turn_completes() {
     assert_eq!(call["command"], "sleep 100");
     // What it printed stays shown.
     assert_eq!(call["output"], "partial\n");
+    let started = output
+        .events
+        .iter()
+        .find(|event| event.source.item_id.as_deref() == Some("cmd-dangling"))
+        .and_then(|event| event.tool_call.as_ref())
+        .expect("started command");
+    assert_eq!(started["output"], Value::Null);
     let (id, call) = &settled[1];
     assert_eq!(*id, Some("cmd-child"));
     assert_eq!(call["parent_call_id"], "thread-child");
@@ -4498,4 +4505,33 @@ fn app_server_retried_reply_replaces_the_abandoned_partial_one() {
     }
     assert_eq!(state.agent_chunks, ["Noted."]);
     assert_eq!(state.resolved_agent_text(), "Noted.");
+}
+
+#[test]
+fn interrupt_during_a_retry_does_not_answer_with_the_abandoned_reply() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _env = fake_codex(temp.path(), "interruptible-retry");
+    let path = temp.path().to_string_lossy().into_owned();
+    let output = CodexAppServerBackend::new()
+        .run_agent_turn_with_event_sink(
+            turn_request(temp.path(), "codex-stop-retry"),
+            Some(Arc::new(move |event| {
+                if event.kind == TurnStreamEventKind::Other("warning".into()) {
+                    assert!(CodexAppServerBackend::new().interrupt(&path, "codex-stop-retry"));
+                }
+            })),
+        )
+        .expect("stopped turn completes");
+
+    assert_eq!(output.final_assistant_text.as_deref(), Some("Stopped."));
+    let answer = output
+        .events
+        .iter()
+        .find(|event| event.phase.as_deref() == Some("final_answer"))
+        .expect("final answer");
+    assert_eq!(answer.content_delta.as_deref(), Some("Stopped."));
+    assert_eq!(answer.source.item_id.as_deref(), Some("turn-test-stopped"));
 }
