@@ -3028,8 +3028,13 @@ fn claude_code_a_message_the_cli_drops_is_settled_and_does_not_hold_the_turn() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let temp = tempfile::tempdir().unwrap();
     let _bin = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
-    // Dropped before the result, then after one that counted it as queued.
-    for mode in ["mid-turn-dropped", "mid-turn-dropped-late"] {
+    // Dropped before the result, after one that counted it as queued, and
+    // after one that counted only the CLI's own queued command.
+    for (mode, reply) in [
+        ("mid-turn-dropped", "Done."),
+        ("mid-turn-dropped-late", "Done."),
+        ("mid-turn-refused-overlap", "Continued."),
+    ] {
         let log_path = temp.path().join(format!("{mode}.log"));
         let _log = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_LOG", &log_path);
         let _mode = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", mode);
@@ -3059,7 +3064,7 @@ fn claude_code_a_message_the_cli_drops_is_settled_and_does_not_hold_the_turn() {
 
         assert_eq!(
             output.final_assistant_text.as_deref(),
-            Some("Done."),
+            Some(reply),
             "{mode}"
         );
         assert_eq!(not_delivered(&output.events), [Some("note-1".to_string())]);
@@ -3076,4 +3081,83 @@ fn claude_code_a_message_the_cli_drops_is_settled_and_does_not_hold_the_turn() {
             .unwrap()
             .contains("STDIN_CLOSED"));
     }
+}
+
+#[test]
+fn claude_code_an_error_naming_a_missing_session_after_startup_stays_a_failure() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
+    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "session-marker-error");
+    // A fresh turn, and a resumed one that started and did work.
+    for resumed in [false, true] {
+        let log_path = temp.path().join(format!("claude-{resumed}.log"));
+        let _log_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_LOG", log_path.as_os_str());
+        let mut request = agent_request(temp.path());
+        if resumed {
+            request.metadata.insert(
+                "spark.runtime.claude_code.session_id".to_string(),
+                json!("sess-dead"),
+            );
+        }
+        let seen = Arc::new(Mutex::new(Vec::<TurnStreamEvent>::new()));
+        let sink_seen = seen.clone();
+        let error = ClaudeCodeBackend::new()
+            .run_agent_turn_with_event_sink(
+                request,
+                Some(Arc::new(move |event| sink_seen.lock().unwrap().push(event))),
+            )
+            .expect_err("the turn fails");
+
+        assert_eq!(
+            error.message,
+            "claude code turn failed (error_during_execution): No conversation found with session ID: sess-dead",
+            "resumed: {resumed}"
+        );
+        let completed = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| event.kind == TurnStreamEventKind::TurnCompleted)
+            .map(|event| event.error.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            completed,
+            [Some(
+                "No conversation found with session ID: sess-dead".to_string()
+            )]
+        );
+        assert_eq!(logged_invocations(&log_path).len(), 1, "resumed: {resumed}");
+    }
+}
+
+#[test]
+fn claude_code_a_success_result_whose_terminal_reason_fails_is_a_failure() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
+    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "setup-refused");
+    let seen = Arc::new(Mutex::new(Vec::<TurnStreamEvent>::new()));
+    let sink_seen = seen.clone();
+
+    let error = ClaudeCodeBackend::new()
+        .run_agent_turn_with_event_sink(
+            agent_request(temp.path()),
+            Some(Arc::new(move |event| sink_seen.lock().unwrap().push(event))),
+        )
+        .expect_err("setup refused");
+
+    assert_eq!(
+        error.message,
+        "claude code turn failed (error, turn_setup_failed): Your organization's settings could not be loaded."
+    );
+    assert!(!error.retryable);
+    assert!(seen.lock().unwrap().iter().any(|event| {
+        event.kind == TurnStreamEventKind::TurnCompleted
+            && event.error.as_deref() == Some("Your organization's settings could not be loaded.")
+    }));
 }

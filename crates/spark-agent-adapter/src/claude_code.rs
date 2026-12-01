@@ -188,7 +188,7 @@ impl ClaudeCodeBackend {
             // The stored session never started or no longer exists, so start
             // a fresh one.
             let Some(discarded_session_id) = resumed_session_id.filter(|_| {
-                error.message.contains(MISSING_SESSION_ERROR)
+                turn.resume_rejected
                     || (turn.state.session_id.is_none()
                         && error.message.contains("without a result event"))
             }) else {
@@ -218,7 +218,11 @@ impl ClaudeCodeBackend {
             let text = state.error_text();
             let result = state.result_payload.clone().unwrap_or_default();
             let api_status = result["api_error_status"].as_u64();
-            let mut reasons = vec![state.result_subtype.clone().unwrap_or("error".into())];
+            let mut reasons = vec![state
+                .result_subtype
+                .clone()
+                .filter(|subtype| subtype != "success")
+                .unwrap_or("error".into())];
             reasons.extend(api_status.map(|status| format!("API error {status}")));
             reasons.extend(
                 result["terminal_reason"]
@@ -420,6 +424,7 @@ impl ClaudeCodeBackend {
         let (connection, _live, messages) = control::start(
             command,
             request,
+            resume_session_id.filter(|_| continuation.is_none()),
             questions.clone(),
             content,
             turn,
@@ -487,6 +492,8 @@ struct Turn {
     events: Vec<TurnStreamEvent>,
     raw_log_lines: Vec<AgentRawLogLine>,
     stopping: bool,
+    /// The CLI refused at startup to resume the stored session.
+    resume_rejected: bool,
 }
 
 impl Turn {
@@ -502,7 +509,7 @@ impl Turn {
             state,
             events: Vec::new(),
             raw_log_lines: Vec::new(),
-            stopping: false,
+            ..Self::default()
         }
     }
 
