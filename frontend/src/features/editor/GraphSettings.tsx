@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNodes, useReactFlow } from '@xyflow/react'
 import { useStore, type AppState, type DiagnosticEntry } from '@/store'
 import { flowStepModelDefaults } from '@/state/store-helpers'
-import { useInheritedModelSettings } from '@/components/model-chooser/useInheritedModelSettings'
+import { useInheritedModelSettingsView } from '@/components/model-chooser/useInheritedModelSettings'
 import { buildCanonicalFlowModelFromEditorState, buildFlowDefinitionFromCanonicalFlowModel } from '@/lib/canonicalFlowModel'
 import { resolveGraphFieldDiagnostics } from '@/lib/inspectorFieldDiagnostics'
 import { toExtensionAttrEntries } from '@/lib/extensionAttrs'
@@ -73,7 +73,9 @@ export function GraphSettings() {
     const setWorkingDir = useStore((state) => state.setWorkingDir)
     const viewMode = useStore((state) => state.viewMode)
     // Steps that set no model inherit the project's settings, else the workspace's.
-    const inheritedModel = useInheritedModelSettings(activeProjectPath || undefined)
+    const inheritedModelState = useInheritedModelSettingsView(activeProjectPath || undefined)
+    const inheritedModel = inheritedModelState.effective
+    const defaultsReady = inheritedModelState.status === 'loaded'
     const preferredAdvancedControls = useStore((state) => state.preferredAdvancedControls)
     const editorShowAdvancedFlowMetadataByFlow = useStore((state) => state.editorShowAdvancedFlowMetadataByFlow)
     const setEditorShowAdvancedFlowMetadata = useStore((state) => state.setEditorShowAdvancedFlowMetadata)
@@ -154,7 +156,7 @@ export function GraphSettings() {
     const [applied, setApplied] = useState<{ key: string; message: string } | null>(null)
 
     const applyDefaultsToNodes = () => {
-        if (!activeFlow) return
+        if (!activeFlow || !defaultsReady) return
         // Only agent steps run a model; other kinds would save settings they never use.
         const currentNodes = readNodes()
         const agentNodes = currentNodes.filter(isAgentStep)
@@ -314,6 +316,7 @@ export function GraphSettings() {
                 />
                 <GraphLlmDefaultsSection
                     canApplyDefaults={canApplyDefaults}
+                    defaultsReady={defaultsReady}
                     agentStepCount={agentStepCount}
                     appliedMessage={applied?.key === appliedKey(flowNodes) ? applied.message : null}
                     flowMetadata={flowMetadata}

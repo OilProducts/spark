@@ -78,6 +78,24 @@ export function findModelMetadata(
     )
 }
 
+function canonicalHarness(settings: Pick<ModelSettings, 'provider' | 'llm_profile'> | undefined): string | null {
+    if (!settings) return null
+    if (settings.llm_profile) return `profile:${settings.llm_profile.trim().toLowerCase()}`
+    const provider = settings.provider?.trim().toLowerCase()
+    if (!provider) return null
+    if (provider === 'claude_code') return 'claude-code'
+    if (provider === 'google') return 'gemini'
+    return provider
+}
+
+/** Whether `value` inherits unset model/controls from `inherited` (no harness set, or the same harness). */
+export function inheritsFromHarness(value: ModelSettings, inherited: ModelSettings | undefined): boolean {
+    if (!inherited) return false
+    const own = canonicalHarness(value)
+    if (!own) return true
+    return own === canonicalHarness(inherited)
+}
+
 function inheritUnsetSecondarySettings(
     value: ModelSettings,
     inherited: ModelSettings | undefined,
@@ -105,8 +123,8 @@ function inheritUnsetSecondarySettings(
     if (value.reasoning_summary == null && inherited.reasoning_summary !== undefined) {
         out.reasoning_summary = inherited.reasoning_summary
     }
-    // A tier is chosen with its model: a scope naming its own model takes none from below.
-    if (value.service_tier == null && !value.model && inherited.service_tier !== undefined) {
+    // A tier is chosen with its model: a scope naming another model takes none from below.
+    if (value.service_tier == null && (!value.model || value.model === inherited.model) && inherited.service_tier !== undefined) {
         out.service_tier = inherited.service_tier
     }
     if (value.session_config === undefined && inherited.session_config !== undefined) {
@@ -116,7 +134,7 @@ function inheritUnsetSecondarySettings(
 }
 
 export function effectiveModelSettings(value: ModelSettings, inherited?: ModelSettings): ModelSettings {
-    const inherits = !value.provider && !value.llm_profile
+    const inherits = (!value.provider && !value.llm_profile) || (!value.model && inheritsFromHarness(value, inherited))
     return {
         ...value,
         ...(inherits ? inheritUnsetSecondarySettings(value, inherited) : {}),
@@ -348,7 +366,7 @@ export function selectModelSettings(
         same || unknown || current == null || offered?.includes(current) ? current : null
     const thinking = keep(value.thinking, meta?.supported_thinking)
     // An inherited tier goes with an inherited selection to a model that offers it.
-    const tier = (!value.provider && !value.llm_profile ? effectiveModelSettings(value, inherited).service_tier : undefined) ?? value.service_tier
+    const tier = (inheritsFromHarness(value, inherited) ? effectiveModelSettings(value, inherited).service_tier : undefined) ?? value.service_tier
     return {
         ...value,
         provider: selection.provider,

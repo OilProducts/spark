@@ -378,7 +378,7 @@ describe('Accessible node inspector fields', () => {
     expectLabelsAndReferences()
   })
 
-  it('shows the project Fast tier inherited through an unset flow and clears it on the step', async () => {
+  it('shows the project Fast tier inherited through an unset or provider-only step and saves explicit Standard', async () => {
     const user = userEvent.setup()
     const saved = useStore.getState()
     // The project overrides the workspace's OpenAI model with Codex Fast.
@@ -388,13 +388,24 @@ describe('Accessible node inspector fields', () => {
     useStore.setState({ activeProjectPath: '/project', flowMetadata: {} })
     try {
       const props = panelProps()
-      render(<NodeInspectorPanel {...props} />)
+      const view = render(<NodeInspectorPanel {...props} />)
       await user.click(await screen.findByRole('button', { name: 'Model: gpt-5.4, codex, Default, Tier: Fast' }))
       await user.click(screen.getByRole('button', { name: /More options/ }))
       await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Standard' }))
       expect(props.onPropertyChange).toHaveBeenCalledWith('llm_provider', 'codex')
       expect(props.onPropertyChange).toHaveBeenCalledWith('llm_model', 'gpt-5.4')
-      expect(props.onPropertyChange).toHaveBeenCalledWith('service_tier', '')
+      expect(props.onPropertyChange).toHaveBeenCalledWith('service_tier', 'standard')
+      view.unmount()
+
+      // A provider-only node naming the same Codex harness also inherits gpt-5.4 at Fast.
+      props.onPropertyChange.mockClear()
+      render(<NodeInspectorPanel {...props} selectedNode={{ ...props.selectedNode!, data: { ...props.selectedNode!.data, llm_provider: 'codex' } }} />)
+      await user.click(await screen.findByRole('button', { name: 'Model: gpt-5.4, codex, Default, Tier: Fast' }))
+      await user.click(screen.getByRole('button', { name: /More options/ }))
+      await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Standard' }))
+      expect(props.onPropertyChange).toHaveBeenCalledWith('llm_provider', 'codex')
+      expect(props.onPropertyChange).toHaveBeenCalledWith('llm_model', 'gpt-5.4')
+      expect(props.onPropertyChange).toHaveBeenCalledWith('service_tier', 'standard')
     } finally {
       vi.unstubAllGlobals()
       useStore.setState({ activeProjectPath: saved.activeProjectPath, flowMetadata: saved.flowMetadata })

@@ -460,7 +460,7 @@ describe('Graph and settings behavior', () => {
     expect(buildFlow([], [], useStore.getState().flowMetadata, flow).defaults?.service_tier).toBeUndefined()
   })
 
-  it('inherits the project override over the workspace, and Standard keeps the project model', async () => {
+  it('inherits the project override over the workspace, and Standard explicitly overrides Fast on the project model', async () => {
     const user = userEvent.setup()
     projectModels = { provider: 'codex', llm_profile: null, model: 'gpt-5.5', reasoning_effort: null, service_tier: 'fast' }
     render(
@@ -475,15 +475,56 @@ describe('Graph and settings behavior', () => {
     await user.click(await screen.findByRole('button', { name: /^Model: gpt-5\.5.*Tier: Fast/ }))
     await user.click(screen.getByRole('button', { name: /More options/ }))
     await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Standard' }))
-    expect(useStore.getState().flowMetadata).toMatchObject({ llm_provider: 'codex', llm_model: 'gpt-5.5' })
-    expect(useStore.getState().flowMetadata.service_tier || null).toBeNull()
+    expect(useStore.getState().flowMetadata).toMatchObject({ llm_provider: 'codex', llm_model: 'gpt-5.5', service_tier: 'standard' })
 
     await user.click(screen.getByRole('button', { name: 'Apply to 1 agent step' }))
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true))
     const [, init] = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST').at(-1)!
     const execution = JSON.parse(String(init?.body)).flow.nodes.review.execution
-    expect(execution).toMatchObject({ llm_provider: 'codex', llm_model: 'gpt-5.5' })
-    expect(execution.service_tier).toBeUndefined()
+    expect(execution).toMatchObject({ llm_provider: 'codex', llm_model: 'gpt-5.5', service_tier: 'standard' })
+  })
+
+  it('shows the project model and Fast tier for a provider-only flow matching the project harness, and Standard saves an explicit override', async () => {
+    const user = userEvent.setup()
+    useStore.setState({ flowMetadata: { llm_provider: 'codex' } })
+    projectModels = { provider: 'codex', llm_profile: null, model: 'gpt-5.5', reasoning_effort: null, service_tier: 'fast' }
+    wrapWithFlowProvider(<GraphSettings />)
+
+    await user.click(await screen.findByRole('button', { name: /^Model: gpt-5\.5.*Tier: Fast/ }))
+    await user.click(screen.getByRole('button', { name: /More options/ }))
+    await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Standard' }))
+    expect(useStore.getState().flowMetadata).toMatchObject({
+      llm_provider: 'codex',
+      llm_model: 'gpt-5.5',
+      service_tier: 'standard',
+    })
+  })
+
+  it('keeps Apply to agent steps disabled while project defaults are loading or failed', async () => {
+    const baseFetch = vi.mocked(fetch).getMockImplementation()!
+    let resolveSettings!: (response: Response) => void
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/workspace/api/settings?project_path=')) {
+        return new Promise<Response>((resolve) => { resolveSettings = resolve })
+      }
+      return baseFetch(input, init)
+    }))
+    render(
+      <ReactFlowProvider defaultNodes={[
+        { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task', llm_provider: 'codex', llm_model: 'gpt-5.5', service_tier: 'fast' } },
+      ]} defaultEdges={[]}>
+        <GraphSettings />
+      </ReactFlowProvider>,
+    )
+    const applyButton = screen.getByRole('button', { name: 'Apply to 1 agent step' })
+    expect(applyButton).toBeDisabled()
+
+    await act(async () => {
+      resolveSettings(new Response('boom', { status: 500 }))
+    })
+    expect(applyButton).toBeDisabled()
+    expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
   })
 
   it('Apply to agent steps keeps a flow model at Standard over a workspace Fast tier', async () => {
@@ -498,7 +539,9 @@ describe('Graph and settings behavior', () => {
         <GraphSettings />
       </ReactFlowProvider>,
     )
-    await user.click(screen.getByRole('button', { name: 'Apply to 1 agent step' }))
+    const applyButton = screen.getByRole('button', { name: 'Apply to 1 agent step' })
+    await waitFor(() => expect(applyButton).toBeEnabled())
+    await user.click(applyButton)
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true))
     const [, init] = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST').at(-1)!
     const review = JSON.parse(String(init?.body)).flow.nodes.review
@@ -518,7 +561,9 @@ describe('Graph and settings behavior', () => {
         <GraphSettings />
       </ReactFlowProvider>,
     )
-    await user.click(screen.getByRole('button', { name: 'Apply to 1 agent step' }))
+    const applyButton = screen.getByRole('button', { name: 'Apply to 1 agent step' })
+    await waitFor(() => expect(applyButton).toBeEnabled())
+    await user.click(applyButton)
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true))
     const [, init] = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST').at(-1)!
     const execution = JSON.parse(String(init?.body)).flow.nodes.review.execution
