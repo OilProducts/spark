@@ -150,9 +150,13 @@ fn main() {
         eprintln!("simulated resumed-session failure");
         std::process::exit(1);
     }
-    if mode == "missing-session" && args.iter().any(|arg| arg == "--resume") {
+    if mode.starts_with("missing-session") && args.iter().any(|arg| arg == "--resume") {
         // As CLI 2.1.330 fails a resume of a session it does not have: an
-        // error result under a session id it never saves, then exit 1.
+        // error result under a session id it never saves, then exit 1. Slow,
+        // it comes after the adapter gave up on system/init and closed stdin.
+        if mode == "missing-session-slow" {
+            drain_stdin();
+        }
         println!(
             "{}",
             json!({"type": "result", "subtype": "error_during_execution", "is_error": true,
@@ -172,7 +176,7 @@ fn main() {
         );
         return;
     }
-    let session_id = if mode == "resume-failure" || mode == "missing-session" {
+    let session_id = if mode == "resume-failure" || mode.starts_with("missing-session") {
         "sess-fake-claude-fresh"
     } else {
         "sess-fake-claude-1"

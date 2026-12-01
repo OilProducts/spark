@@ -1100,11 +1100,12 @@ impl Worker {
         }
         // The CLI refused at startup to resume a session it does not have:
         // the caller starts a fresh one, so this attempt reports no result
-        // of its own.
+        // of its own. A slow refusal can follow the one-shot init fallback,
+        // so this asks whether system/init arrived, not the worker's flag.
         if let Some(session_id) = self
             .resumed
             .as_deref()
-            .filter(|_| !self.initialized && message["type"] == "result")
+            .filter(|_| !self.control.initialized && message["type"] == "result")
         {
             let missing = format!("{MISSING_SESSION_ERROR} {session_id}");
             if result_errors(&message)

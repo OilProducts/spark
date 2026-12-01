@@ -2911,9 +2911,14 @@ fn claude_code_missing_resumed_session_starts_fresh_without_a_failed_turn_event(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let temp = tempfile::tempdir().expect("tempdir");
     let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
-    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "missing-session");
-    for preset in [None, Some("1")] {
-        let log_path = temp.path().join(format!("claude-{preset:?}.log"));
+    // The slow refusal arrives after the one-shot init fallback.
+    for (mode, preset) in [
+        ("missing-session", None),
+        ("missing-session", Some("1")),
+        ("missing-session-slow", None),
+    ] {
+        let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", mode);
+        let log_path = temp.path().join(format!("claude-{mode}-{preset:?}.log"));
         let _log_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_LOG", log_path.as_os_str());
         let _mcp_guard = match preset {
             Some(value) => EnvVarGuard::set("MCP_CONNECTION_NONBLOCKING", value),
