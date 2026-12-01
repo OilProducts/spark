@@ -545,6 +545,14 @@ it('offers Service tier identically for Codex and Claude, keeping Standard as th
     await user.click(await screen.findByRole('button', { name: /Model: Discovered/ }))
     await user.click(screen.getByRole('option', { name: 'Other' }))
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'codex', model: 'other', service_tier: null }))
+
+    // A scope naming only its own model takes no tier from below, as a launch resolves it: it shows
+    // Standard, and an effort edit pins it without the lower model's Fast.
+    view.rerender(<Editor key="model-only" value={{ ...cleared, model: 'discovered' }} inherited={{ ...initial, model: 'other', service_tier: 'fast' }} onChange={onChange} />)
+    await user.click(await screen.findByRole('button', { name: /^Reasoning effort:/ }))
+    await user.click(screen.getByRole('menuitemradio', { name: 'Ultra', exact: true }))
+    expect(onChange.mock.lastCall?.[0]).toMatchObject({ provider: 'codex', model: 'discovered', reasoning_effort: 'ultra' })
+    expect(onChange.mock.lastCall?.[0].service_tier ?? null).toBeNull()
 })
 
 it('notes a chosen model its provider no longer lists', async () => {
