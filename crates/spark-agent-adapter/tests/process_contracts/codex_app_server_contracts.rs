@@ -4479,7 +4479,26 @@ fn app_server_settles_commands_still_running_when_the_turn_completes() {
             json!({"id": "act-1", "type": "subAgentActivity", "kind": "started", "agentThreadId": "thread-child", "agentPath": "/root/worker"}),
         ),
         json!({"method": "item/started", "params": {"threadId": "thread-child", "turnId": "turn-child", "item": command("cmd-child")}}),
+        json!({"method": "item/started", "params": {"threadId": "thread-child", "turnId": "turn-child", "item": command("cmd-child-late")}}),
+        // The subagent's turn ends before its command does; the command
+        // still completes, so nothing settles it.
+        json!({"method": "turn/completed", "params": {"threadId": "thread-child", "turn": {"id": "turn-child", "status": "completed"}}}),
+        json!({"method": "item/completed", "params": {"threadId": "thread-child", "turnId": "turn-child", "item":
+            {"type": "commandExecution", "id": "cmd-child-late", "command": "sleep 100", "status": "completed", "aggregatedOutput": "done"}}}),
     ]);
+    let late = output
+        .events
+        .iter()
+        .filter(|event| event.source.item_id.as_deref() == Some("cmd-child-late"))
+        .map(|event| event.kind.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        late,
+        [
+            TurnStreamEventKind::ToolCallStarted,
+            TurnStreamEventKind::ToolCallCompleted
+        ]
+    );
     let completed = output
         .events
         .iter()
