@@ -3589,14 +3589,7 @@ fn acp_antigravity_update_steps_named_by_a_later_update_become_plan_updates() {
         .filter_map(|event| event.tool_call.as_ref())
         .map(|call| (call["id"].clone(), call["status"].clone()))
         .collect::<Vec<_>>();
-    assert_eq!(
-        calls,
-        [
-            (json!("steps-1"), json!("pending")),
-            (json!("steps-1"), json!("completed")),
-            (json!("mcp-1"), json!("completed")),
-        ]
-    );
+    assert_eq!(calls, [(json!("mcp-1"), json!("completed"))]);
 }
 
 /// Runs a turn on an Antigravity 1.5.0 that steers, sending `msg-1` into it
@@ -3736,12 +3729,16 @@ fn acp_antigravity_refused_steering_is_not_delivered_in_either_order() {
             ],
             "{order}"
         );
-        if order == "first" {
-            assert_eq!(
-                turn.output.final_assistant_text.as_deref(),
-                Some("Still on the first ask.")
-            );
-        }
+        let expected_text = if order == "first" {
+            "Working on it.Still on the first ask."
+        } else {
+            "Working on it."
+        };
+        assert_eq!(
+            turn.output.final_assistant_text.as_deref(),
+            Some(expected_text),
+            "{order}"
+        );
         assert!(received(dir.path(), "session/cancel").is_empty());
         assert_eq!(terminals(&seen), [Some("end_turn".to_string())], "{order}");
         assert!(acp::close_session(&req.project_path, &req.conversation_id));
@@ -4098,4 +4095,59 @@ fn acp_antigravity_schedule_of_any_kind_holds_the_turn_for_its_wake() {
     );
     assert_eq!(terminals(&seen), [Some("end_turn".to_string())]);
     assert!(acp::close_session(&req.project_path, &req.conversation_id));
+}
+
+/// Non-Antigravity ACP harnesses do not get Antigravity swarm field extraction
+/// (`role`/`name` title, `brief` prompt, `rawOutput.model`, or snake_case
+/// `conversation_id` reparenting).
+#[test]
+fn acp_non_antigravity_subagent_ignores_antigravity_swarm_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let child_conv = "11111111-2222-3333-4444-555555555555";
+    let script = json!({
+        "agent_info": {"name": "opencode", "version": "1.5.0"},
+        "updates": [
+            {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "sub-1",
+                "title": "Run Agent",
+                "status": "completed",
+                "_meta": {"toolName": "Agent"},
+                "rawInput": {"role": "Swarm role", "name": "worker-1", "brief": "Swarm brief"},
+                "rawOutput": {"model": "swarm-model", "conversation_id": child_conv}
+            },
+            {
+                "sessionUpdate": "tool_call",
+                "toolCallId": format!("{child_conv}:call-1"),
+                "title": "Read file",
+                "status": "completed"
+            },
+            chunk("agent_message_chunk", "Done.")
+        ]
+    });
+    let (result, seen) = run(&request(dir.path(), script, json!({})), |_| {});
+    result.expect("turn");
+    let sub = seen
+        .iter()
+        .find_map(|event| {
+            event
+                .tool_call
+                .as_ref()
+                .filter(|call| call["id"] == "sub-1")
+        })
+        .expect("subagent tool call");
+    assert_eq!(sub["kind"], "subagent");
+    assert_eq!(sub["title"], "Run Agent");
+    assert!(sub.get("prompt").is_none());
+    assert!(sub.get("model").is_none());
+    let child = seen
+        .iter()
+        .find_map(|event| {
+            event
+                .tool_call
+                .as_ref()
+                .filter(|call| call["id"] == format!("{child_conv}:call-1"))
+        })
+        .expect("child call");
+    assert!(child.get("parent_call_id").is_none());
 }
