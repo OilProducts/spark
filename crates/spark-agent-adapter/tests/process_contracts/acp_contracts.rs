@@ -3000,3 +3000,469 @@ fn acp_harness_default_marker_runs_on_non_choice_harness_and_refuses_choice_harn
         "{error}"
     );
 }
+
+// ---- Antigravity extensions ------------------------------------------------
+
+fn antigravity_append() -> Value {
+    json!({"antigravity": {"systemPrompt": {"append": true}}})
+}
+
+/// Antigravity's advertised `_meta` append carries the instructions on
+/// session setup, never in the prompt. Unchanged instructions keep the warm
+/// session; changed ones drop it, and the cold `session/resume` (or
+/// `session/load`) carries the new ones on the same session.
+#[test]
+fn acp_antigravity_system_prompt_append_rides_session_meta_and_follows_changes() {
+    let sha = |text: &str| Some(spark_common::project::sha256_hex(text.as_bytes()));
+    let dir = tempfile::tempdir().unwrap();
+    let instructions = "Be \"exact\".\nLine two.";
+    let script = json!({"resume": true, "agent_meta": antigravity_append()});
+    let mut first = request(dir.path(), script, json!({}));
+    first.metadata.insert(
+        AGENT_INSTRUCTIONS_METADATA_KEY.to_string(),
+        json!(instructions),
+    );
+    let turn = run(&first, |_| {}).0.expect("turn");
+    let new = &received(dir.path(), "session/new")[0];
+    assert_eq!(
+        new["_meta"],
+        json!({"antigravity": {"systemPrompt": {"append": instructions}}})
+    );
+    assert!(new["systemPrompt"].is_null());
+    let prompt = received(dir.path(), "session/prompt")[0].to_string();
+    assert!(!prompt.contains("<instructions>"), "{prompt}");
+    let record = turn.record.unwrap();
+    assert_eq!(record.instructions_sha256, sha(instructions));
+
+    // Unchanged instructions: the warm session, nothing resent.
+    run(&with_history(first.clone(), &record), |_| {})
+        .0
+        .expect("warm");
+    assert_eq!(launches(dir.path()), 1);
+    assert!(!received(dir.path(), "session/prompt")[1]
+        .to_string()
+        .contains("<instructions>"));
+
+    // Changed instructions: a cold resume of the same session carries them.
+    let updated = "Be concise.";
+    let mut changed = first.clone();
+    changed
+        .metadata
+        .insert(AGENT_INSTRUCTIONS_METADATA_KEY.to_string(), json!(updated));
+    let turn = run(&with_history(changed, &record), |_| {})
+        .0
+        .expect("cold resume");
+    assert_eq!(launches(dir.path()), 2, "the warm session was dropped");
+    let resume = received(dir.path(), "session/resume");
+    assert_eq!(resume.len(), 1);
+    assert_eq!(resume[0]["sessionId"], record.session_id);
+    assert_eq!(
+        resume[0]["_meta"]["antigravity"]["systemPrompt"]["append"],
+        updated
+    );
+    assert_eq!(turn.output.thread_resume_failure, None);
+    assert_eq!(turn.record.unwrap().instructions_sha256, sha(updated));
+    assert!(!received(dir.path(), "session/prompt")[2]
+        .to_string()
+        .contains("<instructions>"));
+    assert!(acp::close_session(
+        &first.project_path,
+        &first.conversation_id
+    ));
+
+    // A harness that only loads sessions carries them on `session/load`.
+    let dir = tempfile::tempdir().unwrap();
+    let script = json!({"load": true, "agent_meta": antigravity_append()});
+    let mut flow = request(dir.path(), script, json!({}));
+    flow.metadata.insert(
+        AGENT_INSTRUCTIONS_METADATA_KEY.to_string(),
+        json!(instructions),
+    );
+    flow.metadata
+        .insert("spark.runtime.run_id".to_string(), json!("run"));
+    let mut record = saved(dir.path(), &flow, "saved-1");
+    record.instructions_sha256 = sha("Older instructions.");
+    flow.metadata.extend(record.to_metadata());
+    let turn = run(&flow, |_| {}).0.expect("loaded");
+    let load = received(dir.path(), "session/load");
+    assert_eq!(load.len(), 1);
+    assert_eq!(
+        load[0]["_meta"]["antigravity"]["systemPrompt"]["append"],
+        instructions
+    );
+    assert!(received(dir.path(), "session/new").is_empty());
+    assert_eq!(turn.output.thread_resume_failure, None);
+    assert_eq!(turn.record.unwrap().instructions_sha256, sha(instructions));
+}
+
+/// Antigravity 1.5.0 or later takes a live message into its open prompt as
+/// a second `session/prompt`, with no `session/cancel`; the turn goes on
+/// until the steered prompt answers. An older one is never sent a message
+/// mid-prompt.
+#[test]
+fn acp_antigravity_steers_a_live_message_into_the_open_prompt_without_cancel() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = json!({
+        "agent_info": {"name": "antigravity", "version": "1.5.0"},
+        "await_steer": true,
+        "prompt_updates": [
+            [chunk("agent_message_chunk", "Working on it.")],
+            [chunk("agent_message_chunk", "Checked the tests too.")],
+        ],
+    });
+    let req = request(dir.path(), script, json!({}));
+    let working = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let handle = std::thread::spawn({
+        let (req, working) = (req.clone(), Arc::clone(&working));
+        move || {
+            run(&req, move |event| {
+                if event.content_delta.as_deref() == Some("Working on it.") {
+                    working.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            })
+        }
+    });
+    let started = std::time::Instant::now();
+    while !working.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        acp::send_message(
+            &req.project_path,
+            &req.conversation_id,
+            "msg-1",
+            "Check the tests too."
+        ),
+        "a steering harness takes a message while its prompt is open"
+    );
+    let (result, seen) = handle.join().unwrap();
+    let turn = result.expect("steered turn");
+    assert_eq!(turn.stop_reason, StopReason::EndTurn);
+    assert_eq!(
+        turn.output.final_assistant_text.as_deref(),
+        Some("Checked the tests too.")
+    );
+    let texts = received(dir.path(), "session/prompt")
+        .iter()
+        .map(|prompt| prompt["prompt"][0]["text"].as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(texts, ["Do the thing.", "Check the tests too."]);
+    assert!(received(dir.path(), "session/cancel").is_empty());
+    assert!(seen.iter().any(|event| {
+        event.kind == TurnStreamEventKind::Other("user_message_delivered".into())
+            && event.source.item_id.as_deref() == Some("msg-1")
+    }));
+    let completed = seen
+        .iter()
+        .filter(|event| event.kind == TurnStreamEventKind::ContentCompleted)
+        .map(|event| (event.message.clone().unwrap(), event.phase.clone().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        completed,
+        [
+            ("Working on it.".to_string(), "commentary".to_string()),
+            (
+                "Checked the tests too.".to_string(),
+                "final_answer".to_string()
+            ),
+        ]
+    );
+    assert_eq!(terminals(&seen), [Some("end_turn".to_string())]);
+    assert!(acp::close_session(&req.project_path, &req.conversation_id));
+
+    // Before 1.5.0 the message waits for the next turn.
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("gate");
+    let script = json!({
+        "agent_info": {"name": "antigravity", "version": "1.4.9"},
+        "gate": gate,
+        "updates": [chunk("agent_message_chunk", "Working on it.")],
+    });
+    let req = request(dir.path(), script, json!({}));
+    let (project, conversation) = (req.project_path.clone(), req.conversation_id.clone());
+    let refused = Arc::new(Mutex::new(Vec::new()));
+    let (result, _) = run(&req, {
+        let refused = Arc::clone(&refused);
+        move |event| {
+            if event.kind == TurnStreamEventKind::ContentDelta
+                && event.content_delta.as_deref() == Some("Working on it.")
+            {
+                refused.lock().unwrap().push(acp::send_message(
+                    &project,
+                    &conversation,
+                    "msg-1",
+                    "Too early.",
+                ));
+                std::fs::write(&gate, "").unwrap();
+            }
+        }
+    });
+    result.expect("turn");
+    assert_eq!(*refused.lock().unwrap(), [false]);
+    assert_eq!(received(dir.path(), "session/prompt").len(), 1);
+    assert!(acp::close_session(&req.project_path, &req.conversation_id));
+}
+
+/// Antigravity's `update_steps` checklist reads as the plan, in the shape a
+/// native `plan` update has, and never as a tool call or background work.
+#[test]
+fn acp_antigravity_update_steps_become_plan_updates_not_tool_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let steps = |first: &str, second: &str| {
+        json!({"steps": [
+            {"title": "Read the code", "status": first},
+            {"title": "Write the fix", "status": second},
+        ]})
+    };
+    let script = json!({"updates": [
+        {"sessionUpdate": "tool_call", "toolCallId": "steps-1", "title": "Run update_steps",
+         "status": "in_progress", "rawInput": steps("done", "in_progress")},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "steps-1", "status": "completed",
+         "rawInput": steps("done", "done")},
+        // An update without steps adds nothing.
+        {"sessionUpdate": "tool_call_update", "toolCallId": "steps-1", "status": "completed"},
+        {"sessionUpdate": "plan", "entries": [
+            {"content": "Ship it", "priority": "medium", "status": "pending"},
+        ]},
+        // A tool of another kind that shares the title stays a tool call.
+        {"sessionUpdate": "tool_call", "toolCallId": "cmd-1", "title": "Run update_steps",
+         "kind": "execute", "status": "completed"},
+        chunk("agent_message_chunk", "Done."),
+    ]});
+    let (result, seen) = run(&request(dir.path(), script, json!({})), |_| {});
+    let turn = result.expect("the open checklist never holds the turn");
+    assert_eq!(turn.output.final_assistant_text.as_deref(), Some("Done."));
+    let entry = |content: &str, status: &str| json!({"content": content, "priority": "medium", "status": status});
+    let plans = other(&seen, "plan_updated")
+        .into_iter()
+        .map(|event| event.details.unwrap()["entries"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        plans,
+        [
+            json!([
+                entry("Read the code", "completed"),
+                entry("Write the fix", "in_progress")
+            ]),
+            json!([
+                entry("Read the code", "completed"),
+                entry("Write the fix", "completed")
+            ]),
+            json!([entry("Ship it", "pending")]),
+        ]
+    );
+    let calls = seen
+        .iter()
+        .filter_map(|event| event.tool_call.as_ref())
+        .map(|call| (call["id"].clone(), call["kind"].clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(calls, [(json!("cmd-1"), json!("command_execution"))]);
+}
+
+/// An Antigravity `schedule` call is background work: `end_turn` holds the
+/// turn until it ends and the harness's wakeup settles.
+#[test]
+fn acp_antigravity_schedule_holds_the_turn_like_a_background_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("wake");
+    let script = json!({
+        "updates": [
+            {"sessionUpdate": "tool_call", "toolCallId": "sched-1", "title": "Run schedule?",
+             "status": "pending", "rawInput": {"delay": "5m"}},
+            {"sessionUpdate": "tool_call_update", "toolCallId": "sched-1",
+             "title": "Running schedule"},
+            chunk("agent_message_chunk", "I'll check back in five minutes."),
+        ],
+        "post_prompt_gate": gate,
+        "post_prompt_updates": [
+            {"sessionUpdate": "tool_call_update", "toolCallId": "sched-1", "status": "completed"},
+            chunk("agent_message_chunk", "Checked: all green."),
+            {"sessionUpdate": "usage_update", "used": 1200, "size": 200000},
+        ],
+    });
+    let req = request(dir.path(), script, json!({}));
+    let held = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let handle = std::thread::spawn({
+        let (req, held, completed) = (req.clone(), Arc::clone(&held), Arc::clone(&completed));
+        move || {
+            run(&req, move |event| {
+                if event.kind == TurnStreamEventKind::ContentCompleted
+                    && event.message.as_deref() == Some("I'll check back in five minutes.")
+                {
+                    held.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                if event.kind == TurnStreamEventKind::TurnCompleted {
+                    completed.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            })
+        }
+    });
+    let started = std::time::Instant::now();
+    while !held.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(
+        !completed.load(std::sync::atomic::Ordering::SeqCst),
+        "the scheduled wake holds the turn open"
+    );
+    std::fs::write(&gate, "").unwrap();
+    let (result, seen) = handle.join().unwrap();
+    let turn = result.expect("turn settles after the wake");
+    assert_eq!(
+        turn.output.final_assistant_text.as_deref(),
+        Some("Checked: all green.")
+    );
+    assert_eq!(terminals(&seen), [Some("end_turn".to_string())]);
+    assert!(acp::close_session(&req.project_path, &req.conversation_id));
+}
+
+/// Antigravity's subagent titles and swarm worker launches are subagents,
+/// with their fields, model and conversation; an MCP tool, a tool of another
+/// kind, or a swarm action other than `add` with the same name is not.
+#[test]
+fn acp_antigravity_subagent_titles_and_swarm_workers_are_subagents_unless_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let conversation = "5f0c3a52-2d8e-4c55-9a1f-6c1e0b7d2a11";
+    let script = json!({"updates": [
+        {"sessionUpdate": "tool_call", "toolCallId": "sa-1", "title": "Run invoke_subagent?",
+         "status": "pending", "rawInput": {"Role": "Reviewer", "Task": "Check the page."}},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "sa-1", "title": "Running invoke_subagent",
+         "status": "in_progress"},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "sa-1", "status": "completed",
+         "rawOutput": "Looks fine."},
+        {"sessionUpdate": "tool_call", "toolCallId": "sa-2", "title": "Running start_subagent",
+         "kind": "other", "status": "completed", "rawInput": {"Role": "Researcher"}},
+        {"sessionUpdate": "tool_call", "toolCallId": "sa-3", "title": "Run invoke_subagent",
+         "status": "completed"},
+        {"sessionUpdate": "tool_call", "toolCallId": "mcp-1", "title": "Running invoke_subagent",
+         "status": "completed", "_meta": {"is_mcp_tool_call": true}},
+        {"sessionUpdate": "tool_call", "toolCallId": "ex-1", "title": "Run invoke_subagent",
+         "kind": "execute", "status": "completed"},
+        {"sessionUpdate": "tool_call", "toolCallId": "sw-1", "title": "Running swarm",
+         "status": "in_progress",
+         "rawInput": {"action": "add", "role": "Implementer", "name": "worker-a",
+                      "tasks": ["Write the parser.", "Test it."], "model": "gemini-3-flash"}},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "sw-1", "status": "in_progress",
+         "rawOutput": {"conversation_id": conversation, "model": "gemini-3-pro"}},
+        {"sessionUpdate": "tool_call", "toolCallId": format!("{conversation}:c1"), "title": "Read file",
+         "kind": "read", "status": "completed"},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "sw-1", "status": "completed"},
+        {"sessionUpdate": "tool_call", "toolCallId": "sw-2", "title": "Running swarm",
+         "status": "completed", "rawInput": {"action": "list"}},
+        chunk("agent_message_chunk", "Done."),
+    ]});
+    let (result, seen) = run(&request(dir.path(), script, json!({})), |_| {});
+    result.expect("turn");
+    let last = |id: &str| {
+        seen.iter()
+            .rev()
+            .find_map(|event| event.tool_call.clone().filter(|call| call["id"] == id))
+            .unwrap_or_else(|| panic!("{id} reported"))
+    };
+    for id in ["sa-1", "sa-2", "sa-3", "sw-1"] {
+        assert_eq!(last(id)["kind"], "subagent", "{id}");
+    }
+    for id in ["mcp-1", "sw-2"] {
+        assert_eq!(last(id)["kind"], "dynamic_tool", "{id}");
+    }
+    assert_eq!(last("ex-1")["kind"], "command_execution");
+    // Every row of a recognized subagent stays one, whatever later titles say.
+    assert!(seen
+        .iter()
+        .filter_map(|event| event.tool_call.as_ref())
+        .filter(|call| call["id"] == "sa-1")
+        .all(|call| call["kind"] == "subagent" && call["name"] == "invoke_subagent"));
+    let reviewer = last("sa-1");
+    assert_eq!(
+        (&reviewer["title"], &reviewer["prompt"], &reviewer["output"]),
+        (
+            &json!("Reviewer"),
+            &json!("Check the page."),
+            &json!("Looks fine.")
+        )
+    );
+    assert_eq!(last("sa-2")["name"], "start_subagent");
+    let worker = last("sw-1");
+    assert_eq!(worker["name"], "swarm");
+    assert_eq!(worker["title"], "Implementer");
+    assert_eq!(worker["prompt"], "Write the parser.\nTest it.");
+    assert_eq!(
+        worker["model"], "gemini-3-pro",
+        "the model the swarm reports"
+    );
+    let child = last(&format!("{conversation}:c1"));
+    assert_eq!(child["parent_call_id"], "sw-1");
+}
+
+/// An Antigravity `interaction_` permission request is a question for the
+/// user: one single-select choice of the offered options, answered with the
+/// chosen option, or cancelled when declined. The policy never answers it.
+#[test]
+fn acp_antigravity_interaction_permission_is_a_question_not_a_policy_answer() {
+    let option = |id: &str, name: &str| json!({"optionId": id, "name": name, "kind": "allow_once"});
+    for (reply, expected) in [
+        (
+            json!({"action": "accept", "content": {"choice": "sqlite"}}),
+            json!({"outcome": "selected", "optionId": "sqlite"}),
+        ),
+        (
+            json!({"action": "decline"}),
+            json!({"outcome": "cancelled"}),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let script = json!({
+            "permission": {
+                "toolCall": {"toolCallId": "interaction_7", "title": "Which database?"},
+                "options": [option("pg", "Postgres"), option("sqlite", "SQLite")],
+            },
+            "updates": [chunk("agent_message_chunk", "Asked.")],
+        });
+        let req = request(dir.path(), script, json!({"permission_policy": "allow"}));
+        let (project, conversation) = (req.project_path.clone(), req.conversation_id.clone());
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let (result, seen) = run(&req, {
+            let delivered = Arc::clone(&delivered);
+            move |event| {
+                let Some(asked) = event.request_user_input.as_ref() else {
+                    return;
+                };
+                if asked.get("status").is_some() {
+                    return;
+                }
+                let id = asked["request_id"].as_str().unwrap();
+                let reply = serde_json::from_value(reply.clone()).unwrap();
+                delivered
+                    .lock()
+                    .unwrap()
+                    .push(acp::answer(&project, &conversation, id, reply));
+            }
+        });
+        result.expect("turn");
+        assert_eq!(*delivered.lock().unwrap(), [true]);
+        let forms = forms_seen(&seen);
+        assert_eq!(forms.len(), 1, "an answered question never expires");
+        let form = &forms[0].1["form"];
+        assert_eq!(form["message"], "Which database?");
+        assert_eq!(
+            form["schema"],
+            json!({
+                "type": "object",
+                "properties": {"choice": {"type": "string", "title": "Answer", "oneOf": [
+                    {"const": "pg", "title": "Postgres"},
+                    {"const": "sqlite", "title": "SQLite"},
+                ]}},
+                "required": ["choice"],
+            })
+        );
+        let answer = reply_to(dir.path(), "permission-1");
+        assert_eq!(answer.len(), 1);
+        assert_eq!(answer[0]["result"]["outcome"], expected);
+        assert!(other(&seen, "warning").is_empty());
+        assert!(acp::close_session(&req.project_path, &req.conversation_id));
+    }
+}

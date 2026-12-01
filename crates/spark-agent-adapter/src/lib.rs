@@ -7,6 +7,7 @@
 //! It also owns the tools, prompt context and process environment those agents get.
 
 pub mod acp;
+mod acp_antigravity;
 pub mod agent;
 pub mod apply_patch;
 pub mod attachments;
