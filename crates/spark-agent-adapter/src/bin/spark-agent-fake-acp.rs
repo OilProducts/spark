@@ -12,7 +12,10 @@
 //! `agent_info` and `agent_meta` are the initialize response's `agentInfo`
 //! and `agentCapabilities._meta`. With `await_steer`, the first prompt stays
 //! open until a second `session/prompt` arrives, then answers `end_turn` and
-//! runs the second, as Antigravity steers a turn.
+//! runs the second, as Antigravity steers a turn; `steer_error` `first`
+//! instead fails the second and goes on with the first, and `last` answers
+//! the first, then fails the second. A `post_prompt_gate` update that is a
+//! whole JSON-RPC request is sent as is, and the rest wait for its reply.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -323,8 +326,27 @@ impl Agent {
             while let Some(message) = self.read() {
                 self.cancelled |= message["method"] == "session/cancel";
                 if message["method"] == "session/prompt" {
-                    self.reply(id, json!({"stopReason": "end_turn"}));
-                    return self.prompt(&message["id"]);
+                    let error = json!({"code": -32603, "message": "steering refused"});
+                    let end_turn = json!({"stopReason": "end_turn"});
+                    return match script["steer_error"].as_str() {
+                        Some("first") => {
+                            self.fail(&message["id"], &error);
+                            for update in
+                                script["prompt_updates"][1].as_array().into_iter().flatten()
+                            {
+                                self.update(update);
+                            }
+                            self.reply(id, end_turn);
+                        }
+                        Some("last") => {
+                            self.reply(id, end_turn);
+                            self.fail(&message["id"], &error);
+                        }
+                        _ => {
+                            self.reply(id, end_turn);
+                            self.prompt(&message["id"]);
+                        }
+                    };
                 }
             }
             return;
@@ -375,6 +397,7 @@ impl Agent {
         if let Some(gate) = script["post_prompt_gate"].as_str() {
             let gate = gate.to_string();
             let session_id = self.session_id.clone();
+            let log = script["log"].as_str().map(str::to_string);
             let updates = script["post_prompt_updates"]
                 .as_array()
                 .cloned()
@@ -388,6 +411,22 @@ impl Agent {
                 for update in updates {
                     if let Some(delay_ms) = update["sleep_ms"].as_u64() {
                         std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                        continue;
+                    }
+                    if update.get("jsonrpc").is_some() {
+                        let mut stdout = std::io::stdout().lock();
+                        let _ = writeln!(stdout, "{update}");
+                        let _ = stdout.flush();
+                        drop(stdout);
+                        // The stdin loop logs the reply as it reads it.
+                        let id = update["id"].to_string();
+                        let log = log.as_deref().expect("a log to await the reply in");
+                        while !std::fs::read_to_string(log)
+                            .unwrap_or_default()
+                            .contains(&id)
+                        {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
                         continue;
                     }
                     let message = json!({
