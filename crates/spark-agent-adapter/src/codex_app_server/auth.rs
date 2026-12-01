@@ -57,10 +57,23 @@ pub(super) fn error_message(error: &Value) -> Option<String> {
     {
         return Some(AUTH_REQUIRED_MESSAGE.into());
     }
-    error
-        .get("message")
+    let message = error.get("message").and_then(Value::as_str);
+    let details = error
+        .get("additionalDetails")
+        .or_else(|| error.pointer("/data/additionalDetails"))
         .and_then(Value::as_str)
-        .map(str::to_owned)
+        .map(str::trim)
+        .filter(|details| !details.is_empty());
+    // A sign-in failure's message stays as sent, so it still normalizes.
+    match (message, details) {
+        (Some(message), Some(details))
+            if !requires_login(message) && !message.contains(details) =>
+        {
+            Some(format!("{message} ({details})"))
+        }
+        (None, Some(details)) => Some(details.to_owned()),
+        (message, _) => message.map(str::to_owned),
+    }
 }
 
 #[derive(Clone, Copy, Deserialize)]
