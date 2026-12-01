@@ -103,7 +103,7 @@ describe('Graph and settings behavior', () => {
             ? input.toString()
             : input.url
         const method = init?.method ?? 'GET'
-        if (url.includes('/chat-models')) return Response.json({ models: [{ provider: 'anthropic', id: 'claude-sonnet-4-6', supported_reasoning_efforts: ['low', 'medium', 'high', 'xhigh', 'max'] }, { provider: 'codex', id: 'gpt-5.5' }, { provider: 'openai', id: 'gpt-5.3', supported_reasoning_efforts: ['low', 'medium', 'high', 'xhigh'] }], providers: { codex: { status: 'available', error: null, label: 'Codex' } }, provider_reasoning_efforts: { openai: ['low', 'medium', 'high', 'xhigh'], anthropic: ['low', 'medium', 'high', 'xhigh', 'max'] } })
+        if (url.includes('/chat-models')) return Response.json({ models: [{ provider: 'anthropic', id: 'claude-sonnet-4-6', supported_reasoning_efforts: ['low', 'medium', 'high', 'xhigh', 'max'] }, { provider: 'codex', id: 'gpt-5.5', supported_service_tiers: ['fast'] }, { provider: 'openai', id: 'gpt-5.3', supported_reasoning_efforts: ['low', 'medium', 'high', 'xhigh'] }], providers: { codex: { status: 'available', error: null, label: 'Codex' } }, provider_reasoning_efforts: { openai: ['low', 'medium', 'high', 'xhigh'], anthropic: ['low', 'medium', 'high', 'xhigh', 'max'] } })
         if (url.endsWith('/workspace/api/settings')) {
           if (method === 'PATCH') {
             const body = JSON.parse(String(init?.body))
@@ -433,6 +433,21 @@ describe('Graph and settings behavior', () => {
     expect(flow.defaults).toMatchObject({ max_retries: 3 })
     expect(JSON.stringify(flow)).not.toContain('legacy default prompt')
     expect(JSON.stringify(flow)).not.toContain('cluster_legacy')
+  })
+
+  it('authors the flow default Service tier and clears it back to Standard', async () => {
+    const user = userEvent.setup()
+    wrapWithFlowProvider(<GraphSettings />)
+    await chooseModel(user, 'Codex', 'gpt-5.5')
+    await openPicker(user)
+    await user.click(screen.getByRole('button', { name: /More options/ }))
+    await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Fast' }))
+    expect(useStore.getState().flowMetadata.service_tier).toBe('fast')
+    const flow = buildFlow([], [], useStore.getState().flowMetadata)
+    expect(flow.defaults).toMatchObject({ llm_provider: 'codex', llm_model: 'gpt-5.5', service_tier: 'fast' })
+
+    await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Standard' }))
+    expect(buildFlow([], [], useStore.getState().flowMetadata, flow).defaults?.service_tier).toBeUndefined()
   })
 
   it('round-trips a node session through runtime config', () => {

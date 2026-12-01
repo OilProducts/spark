@@ -270,8 +270,9 @@ export function ModelChooser({
         return `${entry.model} · ${formattedEffort}`
     }
 
+    // An inherited selection carries its secondary settings to the chosen model, gated by what it offers.
     const select = (selection: { provider: string | null; llm_profile: string | null; model: string | null }) =>
-        selectModelSettings(value, selection, profiles, discovery)
+        selectModelSettings(isInherited ? effective : value, selection, profiles, discovery)
 
     const resolveEditableBase = (preserveEffort = false) => {
         if (!isInherited) return value

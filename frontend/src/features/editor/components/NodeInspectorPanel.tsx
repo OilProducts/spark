@@ -634,11 +634,11 @@ export function NodeInspectorPanel({
 
                                 {visibility.showLlmSettings ? (
                                     <ModelChooser projectPath={null} inheritLabel="Graph default"
-                                            inherited={{ provider: flowMetadata.llm_provider || null, llm_profile: flowMetadata.llm_profile || null, model: flowMetadata.llm_model || null, reasoning_effort: flowMetadata.reasoning_effort || null, thinking: flowMetadata.thinking || null, thinking_budget_tokens: Number(flowMetadata.thinking_budget_tokens) || null, reasoning_mode: flowMetadata.reasoning_mode || null, reasoning_summary: flowMetadata.reasoning_summary || null }}
+                                            inherited={{ provider: flowMetadata.llm_provider || null, llm_profile: flowMetadata.llm_profile || null, model: flowMetadata.llm_model || null, reasoning_effort: flowMetadata.reasoning_effort || null, thinking: flowMetadata.thinking || null, thinking_budget_tokens: Number(flowMetadata.thinking_budget_tokens) || null, reasoning_mode: flowMetadata.reasoning_mode || null, reasoning_summary: flowMetadata.reasoning_summary || null, service_tier: flowMetadata.service_tier || null }}
                                         value={{ provider: (selectedNode?.data?.llm_provider as string) || null,
                                             llm_profile: (selectedNode?.data?.llm_profile as string) || null,
                                             model: (selectedNode?.data?.llm_model as string) || null,
-                                            reasoning_effort: (selectedNode?.data?.reasoning_effort as string) || null, thinking: (selectedNode?.data?.thinking as string) || null, thinking_budget_tokens: Number(selectedNode?.data?.thinking_budget_tokens) || null, reasoning_mode: (selectedNode?.data?.reasoning_mode as string) || null, reasoning_summary: (selectedNode?.data?.reasoning_summary as string) || null, session_config: parseSessionConfig(selectedNode?.data?.session_config) }}
+                                            reasoning_effort: (selectedNode?.data?.reasoning_effort as string) || null, thinking: (selectedNode?.data?.thinking as string) || null, thinking_budget_tokens: Number(selectedNode?.data?.thinking_budget_tokens) || null, reasoning_mode: (selectedNode?.data?.reasoning_mode as string) || null, reasoning_summary: (selectedNode?.data?.reasoning_summary as string) || null, service_tier: (selectedNode?.data?.service_tier as string) || null, session_config: parseSessionConfig(selectedNode?.data?.session_config) }}
                                         onChange={(value) => {
                                             onPropertyChange('llm_provider', value.provider || '')
                                             onPropertyChange('llm_profile', value.llm_profile || '')
@@ -648,6 +648,7 @@ export function NodeInspectorPanel({
                         onPropertyChange('thinking_budget_tokens', value.thinking_budget_tokens == null ? '' : String(value.thinking_budget_tokens))
                         onPropertyChange('reasoning_mode', value.reasoning_mode == null ? '' : String(value.reasoning_mode))
                         onPropertyChange('reasoning_summary', value.reasoning_summary == null ? '' : String(value.reasoning_summary))
+                        onPropertyChange('service_tier', value.service_tier == null ? '' : String(value.service_tier))
                         onPropertyChange('session_config', sessionConfigText(value.session_config))
 
                                         }} />
