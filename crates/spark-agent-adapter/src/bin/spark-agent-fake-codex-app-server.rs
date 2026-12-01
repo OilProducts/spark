@@ -324,6 +324,26 @@ fn run_default(
                     }
                 } else if mode == "exit-mid-turn" {
                     return;
+                } else if mode == "panic-mid-turn" {
+                    // Like a crashing Rust app-server on a color terminal.
+                    eprint!(
+                        "\x1b[31mthread 'main' panicked at src/fake.rs:7:5:\x1b[0m\nfake app-server crash\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"
+                    );
+                    std::process::exit(101);
+                } else if mode == "invalid-encrypted-content" {
+                    let error = json!({
+                        "message": "Bad request",
+                        "codexErrorInfo": "badRequest",
+                        "additionalDetails": "{\"error\":{\"code\":\"invalid_encrypted_content\",\"message\":\"The encrypted content could not be verified.\"}}",
+                    });
+                    write_json(
+                        &mut stdout,
+                        json!({"method": "error", "params": {"threadId": "thread-test", "turnId": "turn-test", "error": error, "willRetry": false}}),
+                    );
+                    write_json(
+                        &mut stdout,
+                        json!({"method": "turn/completed", "params": {"threadId": "thread-test", "turn": {"id": "turn-test", "status": "failed", "error": error}}}),
+                    );
                 } else if mode == "stall-stdin" {
                     // Reads nothing more until the `resume` gate opens.
                     wait_for_gate("resume", GATED_TURN.load(Ordering::SeqCst));

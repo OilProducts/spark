@@ -39,7 +39,7 @@ impl CodexAppServerError {
         }
     }
 
-    fn with_details(mut self, details: Value) -> Self {
+    pub(super) fn with_details(mut self, details: Value) -> Self {
         self.details = Some(details);
         self
     }
@@ -69,4 +69,15 @@ pub(super) fn rpc_error(prefix: &str, response: &Value) -> CodexAppServerError {
         .map(|message| format!("{prefix}: {message}"))
         .unwrap_or_else(|| prefix.to_string());
     CodexAppServerError::runtime(message).with_details(response.clone())
+}
+
+/// Whether a failure is Codex refusing a thread's saved reasoning, which only
+/// a fresh thread recovers from. It may be named by `codexErrorInfo`, an
+/// error code, the message or `additionalDetails`, in either spelling.
+pub(super) fn invalid_encrypted_content(error: &CodexAppServerError) -> bool {
+    let details = error.details.as_ref().map(Value::to_string);
+    let text = format!("{} {}", error.message, details.unwrap_or_default());
+    text.to_ascii_lowercase()
+        .replace('_', "")
+        .contains("invalidencryptedcontent")
 }
