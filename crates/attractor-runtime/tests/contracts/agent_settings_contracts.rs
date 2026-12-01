@@ -188,12 +188,20 @@ fn a_service_tier_stays_with_the_model_it_was_chosen_for() {
         tier(&[&layer(Some("claude-code"), None, None), &fast]),
         None
     );
-    // Another model of the same harness, or the same model left at Standard,
-    // takes no tier from below.
+    // Another model of the same harness drops the tier below; restating the
+    // same model keeps it, and explicit "standard" overrides it.
     assert_eq!(tier(&[&layer(None, None, Some("gpt-5.4")), &fast]), None);
     assert_eq!(
-        tier(&[&layer(Some("codex"), None, Some("gpt-5.5")), &fast]),
-        None
+        tier(&[&layer(Some("codex"), None, Some("gpt-5.5")), &fast]).as_deref(),
+        Some("fast")
+    );
+    let explicit_standard = ExecutionConfig {
+        service_tier: Some("standard".into()),
+        ..layer(Some("codex"), None, Some("gpt-5.5"))
+    };
+    assert_eq!(
+        tier(&[&explicit_standard, &fast]).as_deref(),
+        Some("standard")
     );
     // A layer's own tier still applies to the model below it.
     let flex = ExecutionConfig {
@@ -234,7 +242,8 @@ fn a_launch_restating_the_flow_harness_keeps_the_flow_tier_and_a_model_override_
     }))
     .unwrap();
     let launch = |model: Option<&str>| {
-        // The Run button forwards the flow's provider with any typed model.
+        // The Run button forwards the flow's provider with any typed model;
+        // Re-run forwards the prior run's resolved model even when untouched.
         let mut context = ContextMap::new();
         context.insert(RUNTIME_LAUNCH_PROVIDER_KEY.into(), json!("codex"));
         if let Some(model) = model {
@@ -245,6 +254,10 @@ fn a_launch_restating_the_flow_harness_keeps_the_flow_tier_and_a_model_override_
         (run.service_tier, nodes["task"].service_tier.clone())
     };
     assert_eq!(launch(None), (Some("fast".into()), Some("fast".into())));
+    assert_eq!(
+        launch(Some("gpt-5.5")),
+        (Some("fast".into()), Some("fast".into()))
+    );
     assert_eq!(launch(Some("gpt-5.4")), (None, None));
 }
 

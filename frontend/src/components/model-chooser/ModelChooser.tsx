@@ -13,6 +13,7 @@ import {
     effectiveModelSettings,
     effortLabel,
     findModelMetadata,
+    inheritsFromHarness,
     isChoiceAvailable,
     isProviderChecking,
     isProviderUnavailable,
@@ -252,7 +253,9 @@ export function ModelChooser({
     const note = invalidModel ? `${id}-error` : unlisted ? `${id}-unlisted` : undefined
 
     const supported = resolved.efforts
-    const savedEffort = value.reasoning_effort ?? (isInherited ? inherited?.reasoning_effort ?? null : null)
+    const inheritsSameHarness = inheritsFromHarness(value, inherited)
+    const inheritsModelFromBelow = isInherited || (!value.model && inheritsSameHarness)
+    const savedEffort = value.reasoning_effort ?? (inheritsModelFromBelow ? inherited?.reasoning_effort ?? null : null)
     const allEfforts = [...new Set([...supported, ...(supported.length && savedEffort ? [savedEffort] : [])])]
     const effortStatus = statuses?.[resolved.provider ?? '']
     const names = effortNames(effortStatus)
@@ -274,8 +277,8 @@ export function ModelChooser({
         selectModelSettings(value, selection, profiles, discovery, inherited)
 
     const resolveEditableBase = (preserveEffort = false) => {
-        if (!isInherited) return value
-        if (!resolved.pinTarget) return null
+        if (!inheritsModelFromBelow) return value
+        if (!resolved.pinTarget) return isInherited ? null : value
         const pinnedBase = pinInheritedModelSettings(value, inherited, resolved.pinTarget)
         return preserveEffort ? { ...pinnedBase, reasoning_effort: effective.reasoning_effort } : pinnedBase
     }
@@ -695,11 +698,20 @@ export function ModelChooser({
                                                                     const base = resolveEditableBase(true)
                                                                     if (!base) return
                                                                     setBudgetInput(null)
+                                                                    // Preserve an explicit Standard override when leaving it unset would inherit a non-standard tier.
+                                                                    const fieldValue = field === 'service_tier'
+                                                                        && nextFieldValue === null
+                                                                        && inherited?.service_tier
+                                                                        && inherited.service_tier !== 'standard'
+                                                                        && inheritsFromHarness(base, inherited)
+                                                                        && (!base.model || base.model === inherited.model)
+                                                                        ? 'standard'
+                                                                        : nextFieldValue
                                                                     onChange({
                                                                         ...base,
-                                                                        [field]: nextFieldValue,
+                                                                        [field]: fieldValue,
                                                                         ...(field === 'thinking'
-                                                                            ? { thinking_budget_tokens: nextFieldValue === 'budget' ? base.thinking_budget_tokens ?? 1024 : null }
+                                                                            ? { thinking_budget_tokens: fieldValue === 'budget' ? base.thinking_budget_tokens ?? 1024 : null }
                                                                             : {}),
                                                                     })
                                                                 }}

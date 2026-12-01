@@ -355,4 +355,25 @@ useStore.getState().setRunsSelectedRunId(null);
     const topicInput = await screen.findByTestId('execution-launch-input-context.topic')
     await waitFor(() => expect(topicInput).toHaveValue('previous topic'))
   })
+
+  it('forwards the seeded rerun model untouched and sends a newly entered model when changed', async () => {
+    const fetchMock = installLaunchFetchMock()
+    const user = userEvent.setup()
+    const { onLaunched } = renderLaunchPanel({ initialModel: 'gpt-5.5' })
+
+    const startButton = screen.getByTestId('launch-panel-start-button')
+    await waitFor(() => expect(startButton).toBeEnabled())
+    await user.click(startButton)
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith('run-123', false))
+    expect(startedPipelinePayload(fetchMock)).toMatchObject({ model: 'gpt-5.5' })
+
+    fetchMock.mockClear()
+    await user.click(screen.getByTestId('launch-panel-options-summary'))
+    const modelInput = screen.getByTestId('launch-panel-model-input')
+    await user.clear(modelInput)
+    await user.type(modelInput, 'gpt-5.4')
+    await user.click(startButton)
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledTimes(2))
+    expect(startedPipelinePayload(fetchMock)).toMatchObject({ model: 'gpt-5.4' })
+  })
 })

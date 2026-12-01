@@ -106,7 +106,6 @@ export interface UiDefaults {
     thinking_budget_tokens?: string
     reasoning_mode?: string
     reasoning_summary?: string
-    service_tier?: string
 }
 
 export interface MissionSelection {
