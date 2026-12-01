@@ -92,6 +92,13 @@ const FORM_DELIVERY: Duration = Duration::from_secs(5);
 /// Bound on retained diagnostics (unknown updates, policy refusals).
 const MAX_LOG_LINES: usize = 200;
 const MAX_LOG_LINE_BYTES: usize = 2_000;
+/// Maximum bytes of prior conversation turns replayed into a fresh ACP prompt.
+/// Kept well below harness single-prompt caps so history replay never causes
+/// the new user message at the end of the prompt to be tail-truncated.
+const MAX_FRESH_CONTEXT_BYTES: usize = 24 * 1024;
+/// Target total bytes for the first prompt of a fresh ACP session
+/// (instructions + replayed history + current user prompt).
+const TARGET_FRESH_PROMPT_BYTES: usize = 36 * 1024;
 
 /// Everything a later turn needs to resume a session, and to tell whether
 /// it still may: the same harness, work area, configuration and instructions.
@@ -116,15 +123,20 @@ impl AcpSessionRecord {
 
     /// Whether this saved session may continue as `current`: every field
     /// matches exactly, except that the saved work area may carry a Windows
-    /// `\\?\` prefix. Its path is never resolved again, so a checkout
-    /// replaced by a symlink to another directory doesn't continue.
-    fn continues_as(&self, current: &Self) -> bool {
+    /// `\\?\` prefix. When `allow_instruction_update` is true (prompt-delivered
+    /// instructions), a changed `instructions_sha256` still resumes and sends
+    /// the updated instructions once on that turn.
+    fn continues_as(&self, current: &Self, allow_instruction_update: bool) -> bool {
         let cwd = spark_common::paths::strip_verbatim_prefix(PathBuf::from(&self.cwd));
-        Self {
+        let mut expected = Self {
             session_id: current.session_id.clone(),
             cwd: cwd.to_string_lossy().into_owned(),
             ..self.clone()
-        } == *current
+        };
+        if allow_instruction_update {
+            expected.instructions_sha256 = current.instructions_sha256.clone();
+        }
+        expected == *current
     }
 }
 
@@ -173,6 +185,7 @@ struct Live {
 struct SessionIdentity {
     record: AcpSessionRecord,
     policy: AcpPermissionPolicy,
+    in_prompt: bool,
 }
 
 impl SessionIdentity {
@@ -180,12 +193,14 @@ impl SessionIdentity {
         let Some(saved) = &plan.saved else {
             return false;
         };
+        let instructions_ok = self.record.instructions_sha256 == plan.instructions_sha256
+            || (self.in_prompt && !plan.channel_rendered && plan.instructions.is_some());
         self.policy == plan.policy
             && self.record.harness == plan.harness_id
             && self.record.session_id == saved.session_id
             && self.record.cwd == plan.cwd.to_string_lossy()
             && self.record.configuration_generation == plan.generation
-            && self.record.instructions_sha256 == plan.instructions_sha256
+            && instructions_ok
     }
 }
 
@@ -529,6 +544,7 @@ struct Finished {
     usage: Option<Value>,
     /// None when the turn was interrupted before its session was set up.
     record: Option<AcpSessionRecord>,
+    in_prompt: bool,
     reset: Option<String>,
     forced: bool,
     logs: Vec<AgentRawLogLine>,
@@ -731,6 +747,7 @@ fn continuation(
             SessionIdentity {
                 record: record.clone().unwrap(),
                 policy: identity.policy,
+                in_prompt: identity.in_prompt,
             },
         );
     } else {
@@ -1871,6 +1888,16 @@ fn turn(
 
     let attachments = crate::attachments::request_attachments(&request.metadata);
     let earlier = crate::attachments::history_attachments(&request.history);
+    let prompt =
+        crate::attachments::message_with_attachment_references(&request.prompt, &attachments);
+    let fixed_bytes = prompt.len()
+        + "\n\n---\n\n".len()
+        + instructions.as_ref().map_or(0, |text| {
+            text.len() + "<instructions>\n\n</instructions>\n\n".len()
+        });
+    let history_budget = TARGET_FRESH_PROMPT_BYTES
+        .saturating_sub(fixed_bytes)
+        .min(MAX_FRESH_CONTEXT_BYTES);
     let plan = Plan {
         harness_id: harness_id.to_string(),
         harness_label: harness.name.clone(),
@@ -1887,11 +1914,8 @@ fn turn(
         selections,
         harness_default_model,
         saved: AcpSessionRecord::from_metadata(&request.metadata),
-        prompt: crate::attachments::message_with_attachment_references(
-            &request.prompt,
-            &attachments,
-        ),
-        fresh_context: fresh_context(&request.history, &earlier),
+        prompt,
+        fresh_context: fresh_context(&request.history, &earlier, history_budget),
         cwd: cwd.clone(),
     };
 
@@ -2109,6 +2133,7 @@ fn turn(
             SessionIdentity {
                 record: record.clone().unwrap(),
                 policy: harness.permission_policy,
+                in_prompt: finished.in_prompt,
             },
         );
     } else {
@@ -2211,11 +2236,27 @@ fn launch_command(
 }
 
 /// Earlier conversation as ordinary context for a session that starts
-/// fresh. Pinned instructions are never part of it.
+/// fresh. Pinned instructions are never part of it. Keeps the newest turns
+/// within `max_bytes` so replayed history cannot push the new user message
+/// past a harness prompt cap.
 fn fresh_context(
     history: &[HistoryTurn],
     earlier: &[crate::attachments::AgentAttachment],
+    max_bytes: usize,
 ) -> Option<String> {
+    const FULL_HEADER: &str =
+        "Earlier in this conversation (context only; reply to the new message below):\n\n";
+    let omitted_header = |omitted: usize| {
+        if omitted == 0 {
+            FULL_HEADER.to_string()
+        } else {
+            let noun = if omitted == 1 { "turn" } else { "turns" };
+            format!(
+                "Earlier in this conversation (context only; reply to the new message below; {omitted} earlier {noun} omitted):\n\n"
+            )
+        }
+    };
+
     let mut lines = Vec::new();
     for turn in history {
         let (who, text) = match turn {
@@ -2229,13 +2270,59 @@ fn fresh_context(
     }
     let mut context = String::new();
     if !lines.is_empty() {
-        context = format!(
-            "Earlier in this conversation (context only; reply to the new message below):\n\n{}",
-            lines.join("\n\n")
-        );
+        let full_body_bytes: usize = lines.iter().map(String::len).sum::<usize>()
+            + 2usize.saturating_mul(lines.len().saturating_sub(1));
+        if FULL_HEADER.len() + full_body_bytes <= max_bytes {
+            context = format!("{FULL_HEADER}{}", lines.join("\n\n"));
+        } else {
+            let mut kept_rev = Vec::new();
+            let mut body_bytes = 0usize;
+            for (index, line) in lines.iter().enumerate().rev() {
+                let sep = if kept_rev.is_empty() { 0 } else { 2 };
+                let candidate_body = body_bytes + sep + line.len();
+                let header = omitted_header(index);
+                if header.len() + candidate_body <= max_bytes {
+                    kept_rev.push(line.as_str());
+                    body_bytes = candidate_body;
+                } else {
+                    break;
+                }
+            }
+            if !kept_rev.is_empty() {
+                kept_rev.reverse();
+                let omitted = lines.len() - kept_rev.len();
+                context = format!("{}{}", omitted_header(omitted), kept_rev.join("\n\n"));
+            } else {
+                let omitted = lines.len() - 1;
+                let header = omitted_header(omitted);
+                let suffix = "\n[truncated]";
+                let available = max_bytes.saturating_sub(header.len() + suffix.len());
+                if available >= 128 {
+                    let (prefix, _) =
+                        spark_common::segments::truncate_utf8(lines.last().unwrap(), available);
+                    context = format!("{header}{prefix}{suffix}");
+                } else {
+                    let noun = if lines.len() == 1 { "turn" } else { "turns" };
+                    context = format!(
+                        "Earlier in this conversation ({} earlier {noun} omitted to fit prompt limit).",
+                        lines.len()
+                    );
+                }
+            }
+        }
     }
     let context = crate::attachments::prompt_with_attachment_references(&context, &[], earlier);
     (!context.is_empty()).then_some(context)
+}
+
+fn prepend_instructions(text: String, instructions: &str, replaced_earlier: bool) -> String {
+    if replaced_earlier {
+        format!(
+            "Your instructions changed since your last turn; the instructions below replace the earlier ones.\n\n<instructions>\n{instructions}\n</instructions>\n\n{text}"
+        )
+    } else {
+        format!("<instructions>\n{instructions}\n</instructions>\n\n{text}")
+    }
 }
 
 // ---- the worker ----------------------------------------------------------
@@ -2372,7 +2459,7 @@ async fn drive_session(
             let mut more_turns = more_turns_closure.lock().unwrap().take().unwrap();
             let mut runner = Turn::new(first_work, stop);
             let established = runner.run_first(&cx, &failure_closure).await;
-            if let Ok(Some((mut session, mut options, record))) = established {
+            if let Ok(Some((mut session, mut options, mut record))) = established {
                 active_out_closure.lock().unwrap().take();
                 if persist {
                     let mut buffered: Vec<Dispatch> = Vec::new();
@@ -2408,7 +2495,7 @@ async fn drive_session(
                                                 pending_buffered,
                                                 &mut session,
                                                 &mut options,
-                                                &record,
+                                                &mut record,
                                                 &failure_closure,
                                             )
                                             .await
@@ -2455,7 +2542,7 @@ async fn drive_session(
                                                     pending_buffered,
                                                     &mut session,
                                                     &mut options,
-                                                    &record,
+                                                    &mut record,
                                                     &failure_closure,
                                                 )
                                                 .await
@@ -2635,8 +2722,12 @@ struct Ready {
     record: AcpSessionRecord,
     reset: Option<String>,
     resumed: bool,
-    /// Instructions pinned into each prompt when no system-prompt channel exists.
+    /// Instructions delivered in prompt text when no system-prompt channel exists.
     in_prompt: bool,
+    /// Whether prompt-delivered instructions need to be sent on this turn.
+    send_in_prompt_instructions: bool,
+    /// Whether the resumed session previously received an earlier instructions block.
+    had_previous_instructions: bool,
 }
 
 /// State after `PromptResponse(EndTurn)` arrived while background tool calls
@@ -2779,30 +2870,42 @@ impl Turn {
         let Ready {
             mut session,
             mut options,
-            record,
+            mut record,
             reset,
             resumed,
             in_prompt,
+            send_in_prompt_instructions,
+            had_previous_instructions,
         } = ready;
         self.in_prompt = in_prompt;
         let mut text = self.plan.prompt.clone();
         if let Some(context) = self.plan.fresh_context.as_ref().filter(|_| !resumed) {
             text = format!("{context}\n\n---\n\n{text}");
         }
-        // Without a system-prompt channel, pin instructions onto every turn so
-        // harness context compaction or session resume cannot drop them.
-        if let Some(instructions) = self.plan.instructions.as_ref().filter(|_| self.in_prompt) {
-            text = format!("<instructions>\n{instructions}\n</instructions>\n\n{text}");
+        // Without a system-prompt channel, send instructions on a fresh session
+        // and only resend on the turn where instructions actually change.
+        if let Some(instructions) = self
+            .plan
+            .instructions
+            .as_ref()
+            .filter(|_| self.in_prompt && send_in_prompt_instructions)
+        {
+            text = prepend_instructions(text, instructions, had_previous_instructions);
         }
         let _ = self.out.messages.send(Message::Prompted);
         if let Err(error) = session
             .send_prompt(text)
             .map_err(|error| format!("session/prompt failed: {}", describe(&error)))
         {
+            self.emit_session_established(&record, resumed);
             let error = failure.get().cloned().unwrap_or(error);
             let _ = self.out.messages.send(Message::Done(Err(error)));
             return Err(());
         }
+        if self.in_prompt && send_in_prompt_instructions {
+            record.instructions_sha256 = self.plan.instructions_sha256.clone();
+        }
+        self.emit_session_established(&record, resumed);
         let result = self
             .prompt(&mut session, &mut options, record.clone(), reset)
             .await
@@ -2824,7 +2927,7 @@ impl Turn {
         buffered: Vec<Dispatch>,
         session: &mut Session,
         options: &mut Vec<SessionConfigOption>,
-        record: &AcpSessionRecord,
+        record: &mut AcpSessionRecord,
         failure: &Failure,
     ) -> bool {
         self.close_live_messages();
@@ -2850,23 +2953,22 @@ impl Turn {
             let _ = self.out.messages.send(Message::Done(Ok(finished)));
             return true;
         }
-        self.out.event(self.translate.event(
-            TurnStreamEventKind::Other(ACP_SESSION_ESTABLISHED.into()),
-            ACP_SESSION_ESTABLISHED,
-            |event| {
-                event.details = Some(json!(record));
-                event.status = Some("resumed".into());
-            },
-        ));
         self.plan.acknowledge(options);
         if let Err(error) = self.select(session, options).await {
             let error = failure.get().cloned().unwrap_or(error);
             let _ = self.out.messages.send(Message::Done(Err(error)));
             return false;
         }
+        let had_previous_instructions = record.instructions_sha256.is_some();
+        let instructions_changed = record.instructions_sha256 != self.plan.instructions_sha256;
         let mut text = self.plan.prompt.clone();
-        if let Some(instructions) = self.plan.instructions.as_ref().filter(|_| self.in_prompt) {
-            text = format!("<instructions>\n{instructions}\n</instructions>\n\n{text}");
+        if let Some(instructions) = self
+            .plan
+            .instructions
+            .as_ref()
+            .filter(|_| self.in_prompt && instructions_changed)
+        {
+            text = prepend_instructions(text, instructions, had_previous_instructions);
         }
         let _ = self.out.messages.send(Message::Prompted);
         if let Err(error) = session
@@ -2877,6 +2979,10 @@ impl Turn {
             let _ = self.out.messages.send(Message::Done(Err(error)));
             return false;
         }
+        if self.in_prompt && instructions_changed {
+            record.instructions_sha256 = self.plan.instructions_sha256.clone();
+        }
+        self.emit_session_established(record, true);
         let result = self
             .prompt_with_initial(session, options, record.clone(), None, None, buffered)
             .await
@@ -3032,7 +3138,7 @@ impl Turn {
         let mut reset = None;
         let mut restored = None;
         if let Some(saved) = &self.plan.saved {
-            let restore = if !saved.continues_as(&current) {
+            let restore = if !saved.continues_as(&current, in_prompt) {
                 Err("its harness, work area, configuration or instructions changed".to_string())
             } else if capabilities.session_capabilities.resume.is_some() {
                 let request = ResumeSessionRequest::new(saved.session_id.clone(), &self.plan.cwd)
@@ -3110,11 +3216,44 @@ impl Turn {
                     .map_err(|error| setup_error(&error, "session/new"))?
             }
         };
+        let prior_instructions_sha256 = self
+            .plan
+            .saved
+            .as_ref()
+            .filter(|_| resumed)
+            .and_then(|saved| saved.instructions_sha256.clone());
+        let send_in_prompt_instructions =
+            in_prompt && (!resumed || prior_instructions_sha256 != current.instructions_sha256);
+        let had_previous_instructions = resumed && prior_instructions_sha256.is_some();
         let record = AcpSessionRecord {
             session_id: session.session_id().0.to_string(),
+            instructions_sha256: if in_prompt {
+                prior_instructions_sha256
+            } else {
+                current.instructions_sha256.clone()
+            },
             ..current
         };
         self.translate.session_id = Some(record.session_id.clone());
+
+        self.plan.acknowledge(&options);
+        if let Err(error) = self.select(&session, &mut options).await {
+            self.emit_session_established(&record, resumed);
+            return Err(error);
+        }
+        Ok(Ready {
+            session,
+            options,
+            record,
+            reset,
+            resumed,
+            in_prompt,
+            send_in_prompt_instructions,
+            had_previous_instructions,
+        })
+    }
+
+    fn emit_session_established(&self, record: &AcpSessionRecord, resumed: bool) {
         self.out.event(self.translate.event(
             TurnStreamEventKind::Other(ACP_SESSION_ESTABLISHED.into()),
             ACP_SESSION_ESTABLISHED,
@@ -3123,17 +3262,6 @@ impl Turn {
                 event.status = Some(if resumed { "resumed" } else { "new" }.into());
             },
         ));
-
-        self.plan.acknowledge(&options);
-        self.select(&session, &mut options).await?;
-        Ok(Ready {
-            session,
-            options,
-            record,
-            reset,
-            resumed,
-            in_prompt,
-        })
     }
 
     /// Applies each required selection against the harness's current options,
@@ -3715,6 +3843,7 @@ impl Turn {
             stop_reason,
             usage,
             record,
+            in_prompt: self.in_prompt,
             reset,
             forced,
             logs: std::mem::take(&mut self.translate.logs),
@@ -4893,7 +5022,8 @@ done
     }
 
     /// Only a Windows `\\?\` prefix may differ between a saved session's
-    /// work area and the current one; every other field must match.
+    /// work area and the current one; every other field must match (except
+    /// `instructions_sha256` when `allow_instruction_update` is true).
     #[test]
     fn a_saved_session_continues_only_where_a_verbatim_prefix_differs() {
         let current = AcpSessionRecord {
@@ -4901,27 +5031,86 @@ done
             session_id: String::new(),
             cwd: r"C:\proj".into(),
             configuration_generation: "1".into(),
-            instructions_sha256: None,
+            instructions_sha256: Some("sha-a".into()),
         };
         let saved = |cwd: &str| AcpSessionRecord {
             session_id: "session".into(),
             cwd: cwd.into(),
             ..current.clone()
         };
-        assert!(saved(r"C:\proj").continues_as(&current));
-        assert!(saved(r"\\?\C:\proj").continues_as(&current));
-        assert!(!saved(r"\\?\C:\other").continues_as(&current));
+        assert!(saved(r"C:\proj").continues_as(&current, false));
+        assert!(saved(r"\\?\C:\proj").continues_as(&current, false));
+        assert!(!saved(r"\\?\C:\other").continues_as(&current, false));
         let kept = AcpSessionRecord {
             cwd: r"\\?\C:\proj.".into(),
             ..current.clone()
         };
-        assert!(saved(r"\\?\C:\proj.").continues_as(&kept));
-        assert!(!saved(r"C:\proj.").continues_as(&kept));
+        assert!(saved(r"\\?\C:\proj.").continues_as(&kept, false));
+        assert!(!saved(r"C:\proj.").continues_as(&kept, false));
         let regenerated = AcpSessionRecord {
             configuration_generation: "2".into(),
             ..current.clone()
         };
-        assert!(!saved(r"\\?\C:\proj").continues_as(&regenerated));
+        assert!(!saved(r"\\?\C:\proj").continues_as(&regenerated, false));
+        let updated_instructions = AcpSessionRecord {
+            instructions_sha256: Some("sha-b".into()),
+            ..current.clone()
+        };
+        assert!(!saved(r"C:\proj").continues_as(&updated_instructions, false));
+        assert!(saved(r"C:\proj").continues_as(&updated_instructions, true));
+    }
+
+    #[test]
+    fn fresh_context_keeps_newest_turns_within_budget_and_truncates_oversized_turn() {
+        use crate::history::{AssistantTurn, UserTurn};
+
+        let history = vec![
+            HistoryTurn::User(UserTurn::new(
+                "turn-1 oldest ".to_string() + &"a".repeat(200),
+            )),
+            HistoryTurn::Assistant(AssistantTurn::new(
+                "turn-2 middle ".to_string() + &"b".repeat(200),
+            )),
+            HistoryTurn::User(UserTurn::new(
+                "turn-3 recent ".to_string() + &"c".repeat(200),
+            )),
+            HistoryTurn::Assistant(AssistantTurn::new(
+                "turn-4 newest ".to_string() + &"d".repeat(200),
+            )),
+        ];
+
+        // Fits cleanly: exact full format, no omission header.
+        let full = fresh_context(&history, &[], MAX_FRESH_CONTEXT_BYTES).unwrap();
+        assert!(full.contains("turn-1 oldest"));
+        assert!(full.contains("turn-4 newest"));
+        assert!(!full.contains("omitted"));
+
+        // Tight budget: keeps the newest whole turns and drops oldest first.
+        let bounded = fresh_context(&history, &[], 620).unwrap();
+        assert!(bounded.len() <= 620, "bounded len was {}", bounded.len());
+        assert!(bounded.contains("2 earlier turns omitted"), "{bounded}");
+        assert!(!bounded.contains("turn-1 oldest"), "{bounded}");
+        assert!(!bounded.contains("turn-2 middle"), "{bounded}");
+        assert!(bounded.contains("turn-3 recent"), "{bounded}");
+        assert!(bounded.contains("turn-4 newest"), "{bounded}");
+
+        // Single newest turn exceeds budget: truncates on UTF-8 boundary cleanly.
+        let huge = vec![
+            HistoryTurn::User(UserTurn::new("old question")),
+            HistoryTurn::Assistant(AssistantTurn::new("é".repeat(500))),
+        ];
+        let truncated = fresh_context(&huge, &[], 320).unwrap();
+        assert!(
+            truncated.len() <= 320,
+            "truncated len was {}",
+            truncated.len()
+        );
+        assert!(truncated.contains("1 earlier turn omitted"), "{truncated}");
+        assert!(truncated.ends_with("\n[truncated]"), "{truncated}");
+
+        // Tiny remaining budget: emits compact omission note without panicking.
+        let tiny = fresh_context(&history, &[], 120).unwrap();
+        assert!(tiny.contains("4 earlier turns omitted"), "{tiny}");
     }
 
     /// The program is the one the child's own `PATH` finds: `Path` is bound

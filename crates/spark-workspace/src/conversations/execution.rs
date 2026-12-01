@@ -128,7 +128,8 @@ impl WorkspaceConversationService {
             &prepared.conversation_handle,
         );
         let mut prompt = prepared.prompt.clone();
-        // ACP sessions never resume across changed instructions, so they need no note.
+        // ACP handles instruction-change notices in `acp.rs` when resuming with
+        // in-prompt instructions; other ACP modes start fresh on change.
         let acp = matches!(
             HarnessIdentity::parse(&prepared.provider),
             Ok(Some(HarnessIdentity::Acp(_)))

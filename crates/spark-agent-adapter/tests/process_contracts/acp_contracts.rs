@@ -970,8 +970,8 @@ fn acp_pinned_instructions_reach_every_harness() {
     // Exact bytes, including quoting, newlines and trailing whitespace.
     let instructions = "Be \"exact\".\nLine two\\n  \n";
 
-    // Neither channel: instructions are pinned into every prompt (fresh,
-    // warm-reused, and cold-resumed) so harness compaction cannot drop them.
+    // Neither channel: instructions lead a fresh session and are only resent
+    // once when instructions actually change, without discarding the session.
     let dir = tempfile::tempdir().unwrap();
     let mut no_channel = request(
         dir.path(),
@@ -1036,27 +1036,95 @@ fn acp_pinned_instructions_reach_every_harness() {
         "expected ACP child PATH to include {exe_dir}, got {child_path}"
     );
     let record = turn.record.unwrap();
+    // Warm reuse with unchanged instructions: no repeated <instructions> block.
     run(&with_history(no_channel.clone(), &record), |_| {})
         .0
         .expect("warm reused");
     assert_eq!(launches(dir.path()), 1, "warm chat session is reused");
     let warm_prompt = received(dir.path(), "session/prompt")[1].to_string();
-    assert!(
-        warm_prompt.contains("<instructions>") && warm_prompt.contains("exact"),
-        "{warm_prompt}"
+    assert!(!warm_prompt.contains("<instructions>"), "{warm_prompt}");
+
+    // Warm reuse with changed instructions: keeps the live session and sends
+    // the replacement instructions once.
+    let updated_instructions = "Be concise.\nUpdated rule.";
+    let mut warm_changed = no_channel.clone();
+    warm_changed.metadata.insert(
+        AGENT_INSTRUCTIONS_METADATA_KEY.to_string(),
+        json!(updated_instructions),
     );
+    let turn = run(&with_history(warm_changed.clone(), &record), |_| {})
+        .0
+        .expect("warm updated");
+    assert_eq!(
+        launches(dir.path()),
+        1,
+        "changed in-prompt instructions reuse the warm session"
+    );
+    let updated_record = turn.record.unwrap();
+    assert_eq!(
+        updated_record.instructions_sha256,
+        Some(spark_common::project::sha256_hex(
+            updated_instructions.as_bytes()
+        ))
+    );
+    let warm_updated_prompt = received(dir.path(), "session/prompt")[2].to_string();
+    assert!(
+        warm_updated_prompt.contains("instructions changed")
+            && warm_updated_prompt.contains("<instructions>")
+            && warm_updated_prompt.contains("Updated rule."),
+        "{warm_updated_prompt}"
+    );
+    // Next warm turn with the updated instructions does not resend them.
+    run(&with_history(warm_changed.clone(), &updated_record), |_| {})
+        .0
+        .expect("warm steady after update");
+    assert_eq!(launches(dir.path()), 1);
+    let steady_prompt = received(dir.path(), "session/prompt")[3].to_string();
+    assert!(!steady_prompt.contains("<instructions>"), "{steady_prompt}");
+
+    // Cold resume with unchanged instructions: resumes without resending them.
     assert!(acp::close_session(
-        &no_channel.project_path,
-        &no_channel.conversation_id
+        &warm_changed.project_path,
+        &warm_changed.conversation_id
     ));
-    run(&with_history(no_channel, &record), |_| {})
+    run(&with_history(warm_changed.clone(), &updated_record), |_| {})
         .0
         .expect("cold resumed");
     assert_eq!(received(dir.path(), "session/resume").len(), 1);
-    let cold_prompt = received(dir.path(), "session/prompt")[2].to_string();
+    assert_eq!(received(dir.path(), "session/new").len(), 1);
+    let cold_prompt = received(dir.path(), "session/prompt")[4].to_string();
+    assert!(!cold_prompt.contains("<instructions>"), "{cold_prompt}");
+
+    // Cold resume with changed instructions: still resumes (no fresh reset) and
+    // sends the new instructions once.
+    assert!(acp::close_session(
+        &warm_changed.project_path,
+        &warm_changed.conversation_id
+    ));
+    let third_instructions = "Third version of instructions.";
+    let mut cold_changed = warm_changed.clone();
+    cold_changed.metadata.insert(
+        AGENT_INSTRUCTIONS_METADATA_KEY.to_string(),
+        json!(third_instructions),
+    );
+    let turn = run(&with_history(cold_changed, &updated_record), |_| {})
+        .0
+        .expect("cold resumed with updated instructions");
+    assert_eq!(received(dir.path(), "session/resume").len(), 2);
+    assert_eq!(received(dir.path(), "session/new").len(), 1);
+    assert_eq!(turn.output.thread_resume_failure, None);
+    let cold_updated_prompt = received(dir.path(), "session/prompt")[5].to_string();
     assert!(
-        cold_prompt.contains("<instructions>") && cold_prompt.contains("exact"),
-        "{cold_prompt}"
+        cold_updated_prompt.contains("instructions changed")
+            && cold_updated_prompt.contains("<instructions>")
+            && cold_updated_prompt.contains("Third version"),
+        "{cold_updated_prompt}"
+    );
+    assert_eq!(
+        turn.record.unwrap().instructions_sha256,
+        Some(spark_common::project::sha256_hex(
+            third_instructions.as_bytes()
+        ))
     );
 
     // Instruction-free work runs on the same harness.
@@ -1583,6 +1651,42 @@ fn acp_continuity_resumes_matching_sessions_and_resets_once_otherwise() {
         .expect("auth");
     assert!(error.contains("needs you to sign in"), "{error}");
     assert!(received(dir.path(), "session/new").is_empty());
+}
+
+#[test]
+fn acp_fresh_session_bounds_replayed_history_and_preserves_current_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut req = request(dir.path(), json!({}), json!({}));
+    req.metadata.insert(
+        AGENT_INSTRUCTIONS_METADATA_KEY.to_string(),
+        json!("Workspace instructions."),
+    );
+    req.prompt = "Did you push main?".to_string();
+    for i in 0..30 {
+        let padding = "x".repeat(1_200);
+        req.history.push(HistoryTurn::User(UserTurn::new(format!(
+            "old-user-{i} {padding}"
+        ))));
+        req.history
+            .push(HistoryTurn::Assistant(AssistantTurn::new(format!(
+                "old-assistant-{i} {padding}"
+            ))));
+    }
+    run(&req, |_| {}).0.expect("fresh turn");
+    let prompts = received(dir.path(), "session/prompt");
+    let prompt_text = prompts[0]["prompt"][0]["text"]
+        .as_str()
+        .expect("prompt text");
+    assert!(
+        prompt_text.len() <= 36 * 1024,
+        "expected bounded fresh prompt <= 36 KiB, got {} bytes",
+        prompt_text.len()
+    );
+    assert!(prompt_text.contains("<instructions>"), "{prompt_text}");
+    assert!(prompt_text.contains("earlier turns omitted"));
+    assert!(!prompt_text.contains("old-user-0 "));
+    assert!(prompt_text.contains("old-assistant-29 "));
+    assert!(prompt_text.ends_with("\n\n---\n\nDid you push main?"));
 }
 
 /// Two runs of one flow node at once each get their own process and
