@@ -88,8 +88,9 @@ impl CodexAppServerBackend {
             &request.metadata,
             &[crate::agent::AGENT_INSTRUCTIONS_METADATA_KEY],
         );
-        client.service_tier =
-            crate::config::execution_setting(&request.metadata, "service_tier").map(str::to_string);
+        client.service_tier = crate::config::execution_setting(&request.metadata, "service_tier")
+            .unwrap_or("standard")
+            .to_string();
         let model = request
             .model
             .as_deref()

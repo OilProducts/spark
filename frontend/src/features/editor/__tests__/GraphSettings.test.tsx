@@ -13,6 +13,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetFlowSaveBaselines } from '@/lib/flowPersistence'
 
 // The harness card has its own tests and fetches; these cover model defaults.
 vi.mock('@/features/settings/HarnessSettings', () => ({ HarnessSettings: () => null }))
@@ -30,6 +31,8 @@ const buildFlow = (
 )
 let serverModels = { provider: 'openai' as string | null, llm_profile: null as string | null, model: 'gpt-5.3' as string | null, reasoning_effort: 'high' as string | null }
 let settingsRevision = 1
+// The selected project's override, which the editor's steps inherit over the workspace's.
+let projectModels: Record<string, unknown> | null = null
 
 const resetGraphSettingsState = () => {
   {
@@ -91,8 +94,10 @@ const modelDefaultsCard = () => within(screen.getByRole('heading', { name: 'Mode
 
 describe('Graph and settings behavior', () => {
   beforeEach(() => {
+    resetFlowSaveBaselines()
     resetGraphSettingsState()
     serverModels = { provider: 'openai', llm_profile: null, model: 'gpt-5.3', reasoning_effort: 'high' }
+    projectModels = null
     settingsRevision = 1
     vi.stubGlobal(
       'fetch',
@@ -104,6 +109,9 @@ describe('Graph and settings behavior', () => {
             : input.url
         const method = init?.method ?? 'GET'
         if (url.includes('/chat-models')) return Response.json({ models: [{ provider: 'anthropic', id: 'claude-sonnet-4-6', supported_reasoning_efforts: ['low', 'medium', 'high', 'xhigh', 'max'] }, { provider: 'codex', id: 'gpt-5.5', supported_service_tiers: ['fast'] }, { provider: 'openai', id: 'gpt-5.3', supported_reasoning_efforts: ['low', 'medium', 'high', 'xhigh'] }], providers: { codex: { status: 'available', error: null, label: 'Codex' } }, provider_reasoning_efforts: { openai: ['low', 'medium', 'high', 'xhigh'], anthropic: ['low', 'medium', 'high', 'xhigh', 'max'] } })
+        if (url.includes('/workspace/api/settings?project_path=')) {
+          return Response.json({ models: { scope: 'project', source: projectModels ? 'project' : 'workspace', revision: '1', stored: projectModels ?? {}, effective: projectModels ?? serverModels } })
+        }
         if (url.endsWith('/workspace/api/settings')) {
           if (method === 'PATCH') {
             const body = JSON.parse(String(init?.body))
@@ -276,8 +284,8 @@ describe('Graph and settings behavior', () => {
     const user = userEvent.setup()
     useStore.setState({
       flowMetadata: { thinking: graphThinking, thinking_budget_tokens: graphBudget },
-      uiDefaults: { ...useStore.getState().uiDefaults, thinking: workspaceThinking, thinking_budget_tokens: workspaceThinking ? '2048' : '' },
     })
+    serverModels = { ...serverModels, thinking: workspaceThinking || null, thinking_budget_tokens: workspaceThinking ? 2048 : null } as typeof serverModels
     render(
       <ReactFlowProvider defaultNodes={[{
         id: 'review', position: { x: 0, y: 0 },
@@ -290,6 +298,7 @@ describe('Graph and settings behavior', () => {
       </ReactFlowProvider>,
     )
 
+    await screen.findByRole('button', { name: /^Model: gpt-5\.3/ })
     await user.click(screen.getByRole('button', { name: 'Apply to 1 agent step' }))
 
     await waitFor(() => {
@@ -326,6 +335,7 @@ describe('Graph and settings behavior', () => {
       </ReactFlowProvider>,
     )
 
+    await screen.findByRole('button', { name: /^Model: gpt-5\.3/ })
     await user.click(screen.getByRole('button', { name: 'Apply to 1 agent step' }))
     expect(screen.getByTestId('graph-apply-defaults-status')).toHaveTextContent('Its agent step already uses these defaults.')
     expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
@@ -450,9 +460,36 @@ describe('Graph and settings behavior', () => {
     expect(buildFlow([], [], useStore.getState().flowMetadata, flow).defaults?.service_tier).toBeUndefined()
   })
 
+  it('inherits the project override over the workspace, and Standard keeps the project model', async () => {
+    const user = userEvent.setup()
+    projectModels = { provider: 'codex', llm_profile: null, model: 'gpt-5.5', reasoning_effort: null, service_tier: 'fast' }
+    render(
+      <ReactFlowProvider defaultNodes={[
+        { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task' } },
+        { id: 'done', position: { x: 0, y: 100 }, data: { label: 'Done', kind: 'exit' } },
+      ]} defaultEdges={[{ id: 'review-done', source: 'review', target: 'done' }]}>
+        <GraphSettings />
+      </ReactFlowProvider>,
+    )
+    // The project's Codex Fast, not the workspace's OpenAI gpt-5.3.
+    await user.click(await screen.findByRole('button', { name: /^Model: gpt-5\.5.*Tier: Fast/ }))
+    await user.click(screen.getByRole('button', { name: /More options/ }))
+    await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Standard' }))
+    expect(useStore.getState().flowMetadata).toMatchObject({ llm_provider: 'codex', llm_model: 'gpt-5.5' })
+    expect(useStore.getState().flowMetadata.service_tier || null).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Apply to 1 agent step' }))
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true))
+    const [, init] = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST').at(-1)!
+    const execution = JSON.parse(String(init?.body)).flow.nodes.review.execution
+    expect(execution).toMatchObject({ llm_provider: 'codex', llm_model: 'gpt-5.5' })
+    expect(execution.service_tier).toBeUndefined()
+  })
+
   it('Apply to agent steps keeps a flow model at Standard over a workspace Fast tier', async () => {
     const user = userEvent.setup()
-    useStore.setState({ flowMetadata: { llm_provider: 'codex', llm_model: 'gpt-5.5' }, uiDefaults: { llm_provider: 'codex', llm_model: 'gpt-5.4', reasoning_effort: '', service_tier: 'fast' } })
+    useStore.setState({ flowMetadata: { llm_provider: 'codex', llm_model: 'gpt-5.5' } })
+    serverModels = { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null, service_tier: 'fast' } as typeof serverModels
     render(
       <ReactFlowProvider defaultNodes={[
         { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task', service_tier: 'fast' } },
@@ -471,7 +508,8 @@ describe('Graph and settings behavior', () => {
 
   it('Apply to agent steps keeps a flow harness with its default model and tier over another workspace harness', async () => {
     const user = userEvent.setup()
-    useStore.setState({ flowMetadata: { llm_provider: 'claude-code', service_tier: 'fast' }, uiDefaults: { llm_provider: 'codex', llm_profile: '', llm_model: 'gpt-5.4', reasoning_effort: 'high' } })
+    useStore.setState({ flowMetadata: { llm_provider: 'claude-code', service_tier: 'fast' } })
+    serverModels = { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: 'high' }
     render(
       <ReactFlowProvider defaultNodes={[
         { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task' } },
