@@ -2062,6 +2062,8 @@ fn claude_code_sends_images_as_base64_blocks_and_files_as_references() {
         }
     };
     let screenshot = attachment("shot.png", "image/png", b"\x89PNG\r\n\x1a\nfake");
+    // Its bytes, not its label, name its type.
+    let photo = attachment("photo.png", "image/png", b"\xff\xd8\xff\xe0fake");
     let animation = attachment("loop.gif", "image/gif", b"GIF89afake");
     let log = attachment("build.log", "text/plain", b"error");
     let earlier = attachment("spec.pdf", "application/pdf", b"%PDF-1.4");
@@ -2074,7 +2076,7 @@ fn claude_code_sends_images_as_base64_blocks_and_files_as_references() {
     request.history = vec![HistoryTurn::User(earlier_turn)];
     request.metadata.insert(
         AGENT_ATTACHMENTS_METADATA_KEY.to_string(),
-        json!([screenshot, animation, log]),
+        json!([screenshot, animation, photo, log]),
     );
     RustLlmAgentTurnBackend::new(Client::new())
         .run_turn(request)
@@ -2092,7 +2094,7 @@ fn claude_code_sends_images_as_base64_blocks_and_files_as_references() {
         .collect::<Vec<_>>();
     assert_eq!(contents.len(), 2);
     let blocks = contents[0].as_array().expect("content blocks");
-    assert_eq!(blocks.len(), 3);
+    assert_eq!(blocks.len(), 4);
     assert_eq!(blocks[0]["type"], "text");
     let text = blocks[0]["text"].as_str().expect("text");
     assert!(text.starts_with("Attached files"));
@@ -2105,6 +2107,7 @@ fn claude_code_sends_images_as_base64_blocks_and_files_as_references() {
             "data": base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nfake")}})
     );
     assert_eq!(blocks[2]["source"]["media_type"], "image/gif");
+    assert_eq!(blocks[3]["source"]["media_type"], "image/jpeg");
     assert_eq!(contents[1], json!("Prepare the change."));
 }
 
@@ -2536,9 +2539,15 @@ fn claude_code_subagent_frames_nest_under_the_spawning_call() {
     let completed = &agent[3].2;
     assert_eq!(completed["summary"], "Found the config loader");
     // The subagent's whole reply is kept; storage keeps a preview inline.
+    // Without the hand-back frame, its indent and the agentId/usage trailer.
     let reply = completed["output"].as_str().unwrap();
-    assert!(reply.starts_with("Config loads in src/config.rs."));
-    assert_eq!(reply.matches("- detail").count(), 600);
+    assert_eq!(
+        reply,
+        format!(
+            "Config loads in src/config.rs.\n\n{}",
+            "- detail\n".repeat(600).trim_end()
+        )
+    );
     assert_eq!(
         (&completed["duration_ms"], &completed["total_tokens"]),
         (&json!(1600), &json!(1500))
@@ -2887,4 +2896,166 @@ fn claude_code_usage_reads_each_plan_limit_window() {
             },
         ]
     );
+}
+
+#[test]
+fn claude_code_missing_resumed_session_starts_fresh_without_a_failed_turn_event() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
+    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "missing-session");
+    for preset in [None, Some("1")] {
+        let log_path = temp.path().join(format!("claude-{preset:?}.log"));
+        let _log_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_LOG", log_path.as_os_str());
+        let _mcp_guard = preset.map(|value| EnvVarGuard::set("MCP_CONNECTION_NONBLOCKING", value));
+        let mut request = agent_request(temp.path());
+        request.metadata.insert(
+            "spark.runtime.claude_code.session_id".to_string(),
+            json!("sess-dead"),
+        );
+        let seen = Arc::new(Mutex::new(Vec::<TurnStreamEvent>::new()));
+        let sink_seen = seen.clone();
+        let output = ClaudeCodeBackend::new()
+            .run_agent_turn_with_event_sink(
+                request,
+                Some(Arc::new(move |event| sink_seen.lock().unwrap().push(event))),
+            )
+            .expect("fresh retry succeeds");
+
+        assert_eq!(
+            output.app_thread_id.as_deref(),
+            Some("sess-fake-claude-fresh")
+        );
+        assert_eq!(
+            output
+                .thread_resume_failure
+                .as_ref()
+                .and_then(|failure| failure.error_code.as_deref()),
+            Some("thread_resume_failure")
+        );
+        // The failed resume reports no turn of its own, live or recorded.
+        for events in [&seen.lock().unwrap()[..], &output.events[..]] {
+            assert!(events.iter().all(|event| event.error.is_none()));
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| event.kind == TurnStreamEventKind::TurnCompleted)
+                    .count(),
+                1
+            );
+        }
+        let invocations = logged_invocations(&log_path);
+        assert_eq!(invocations.len(), 2);
+        assert_eq!(
+            arg_after(&invocations[0], "--resume").as_deref(),
+            Some("sess-dead")
+        );
+        assert_eq!(arg_after(&invocations[1], "--resume"), None);
+        let mcp = |args: &[String]| {
+            args.iter()
+                .find_map(|line| line.strip_prefix("MCP_CONNECTION_NONBLOCKING="))
+                .map(str::to_string)
+        };
+        // Only a resume waits for MCP servers, unless the environment chose.
+        assert_eq!(mcp(&invocations[0]).as_deref(), Some(preset.unwrap_or("0")));
+        assert_eq!(mcp(&invocations[1]).as_deref(), Some(preset.unwrap_or("")));
+        for args in &invocations {
+            assert!(args.iter().any(|arg| arg == "--forward-subagent-text"));
+        }
+    }
+}
+
+#[test]
+fn claude_code_api_failure_reports_its_errors_status_and_reason_as_retryable() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
+    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "api-overloaded");
+    let seen = Arc::new(Mutex::new(Vec::<TurnStreamEvent>::new()));
+    let sink_seen = seen.clone();
+
+    let error = ClaudeCodeBackend::new()
+        .run_agent_turn_with_event_sink(
+            agent_request(temp.path()),
+            Some(Arc::new(move |event| sink_seen.lock().unwrap().push(event))),
+        )
+        .expect_err("api failure");
+
+    assert_eq!(
+        error.message,
+        "claude code turn failed (error_during_execution, API error 529, api_error): API Error: 529 Overloaded"
+    );
+    assert!(error.retryable);
+    let completed = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|event| event.kind == TurnStreamEventKind::TurnCompleted)
+        .cloned()
+        .expect("turn completed");
+    assert_eq!(
+        completed.error.as_deref(),
+        Some("API Error: 529 Overloaded")
+    );
+}
+
+#[test]
+fn claude_code_a_message_the_cli_drops_is_settled_and_does_not_hold_the_turn() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = tempfile::tempdir().unwrap();
+    let _bin = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
+    // Dropped before the result, then after it.
+    for mode in ["mid-turn-dropped", "mid-turn-dropped-late"] {
+        let log_path = temp.path().join(format!("{mode}.log"));
+        let _log = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_LOG", &log_path);
+        let _mode = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", mode);
+        let request = agent_request(temp.path());
+        let (path, id) = (
+            request.project_path.clone(),
+            request.conversation_id.clone(),
+        );
+        let sent = std::sync::atomic::AtomicBool::new(false);
+        let output = ClaudeCodeBackend::new()
+            .run_agent_turn_with_event_sink(
+                request,
+                Some(Arc::new(move |event| {
+                    if event.kind == TurnStreamEventKind::ContentDelta
+                        && !sent.swap(true, std::sync::atomic::Ordering::SeqCst)
+                    {
+                        assert!(ClaudeCodeBackend::new().send_message(
+                            &path,
+                            &id,
+                            "note-1",
+                            "Also this."
+                        ));
+                    }
+                })),
+            )
+            .unwrap();
+
+        assert_eq!(
+            output.final_assistant_text.as_deref(),
+            Some("Done."),
+            "{mode}"
+        );
+        assert_eq!(not_delivered(&output.events), [Some("note-1".to_string())]);
+        // Delivered first: the not-delivered event marks the message's segment.
+        let position = |kind: &str| {
+            output
+                .events
+                .iter()
+                .position(|event| event.kind == TurnStreamEventKind::Other(kind.into()))
+                .unwrap()
+        };
+        assert!(position("user_message_delivered") < position("user_message_not_delivered"));
+        assert!(std::fs::read_to_string(&log_path)
+            .unwrap()
+            .contains("STDIN_CLOSED"));
+    }
 }
