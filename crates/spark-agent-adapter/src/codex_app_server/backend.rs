@@ -176,8 +176,17 @@ impl CodexAppServerBackend {
         );
         match result {
             Ok(result) => Ok(agent_output_from_app_server_result(result)),
-            // A resumed thread whose saved reasoning Codex no longer accepts.
-            Err(error) if resumed && invalid_encrypted_content(&error) => {
+            // A resumed thread whose saved reasoning Codex no longer accepts,
+            // judged by Codex's error alone (`with_diagnostics` keeps it as
+            // the cause), never by the app-server's stderr.
+            Err(error)
+                if resumed
+                    && error
+                        .details
+                        .as_ref()
+                        .and_then(|details| details.get("cause"))
+                        .is_some_and(invalid_encrypted_content) =>
+            {
                 Ok(resume_failed("turn/start", error))
             }
             Err(error) => Err(error),

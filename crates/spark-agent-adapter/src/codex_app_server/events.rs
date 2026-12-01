@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 use spark_common::events::{
@@ -29,9 +29,13 @@ pub struct CodexAppServerTurnState {
     /// The failed turn's error as Codex reported it.
     pub(super) turn_error_details: Option<Value>,
     reasoning_summary_buffer: String,
-    /// Assistant messages not completed yet, by item id, with where their
-    /// text starts in `agent_chunks`.
-    agent_message_starts: BTreeMap<String, usize>,
+    /// The assistant message item of each `agent_chunks` entry.
+    agent_chunk_items: Vec<Option<String>>,
+    /// Assistant messages streamed and not completed yet.
+    agent_messages_in_flight: BTreeSet<String>,
+    /// The assistant message streaming since the last one completed, which
+    /// is the turn's latest reply.
+    pub(super) streaming_agent_item: Option<String>,
     /// Commands started and not completed yet, as last shown, by item id.
     running_commands: BTreeMap<String, Value>,
     agent_message_phases: BTreeMap<String, String>,
@@ -50,11 +54,21 @@ pub struct CodexAppServerTurnState {
 
 impl CodexAppServerTurnState {
     pub fn resolved_agent_text(&self) -> String {
-        self.final_agent_message
-            .clone()
-            .unwrap_or_else(|| self.agent_chunks.join(""))
-            .trim()
-            .to_string()
+        match &self.streaming_agent_item {
+            Some(item) => self
+                .agent_chunks
+                .iter()
+                .zip(&self.agent_chunk_items)
+                .filter(|(_, id)| id.as_ref() == Some(item))
+                .map(|(chunk, _)| chunk.as_str())
+                .collect::<String>(),
+            None => self
+                .final_agent_message
+                .clone()
+                .unwrap_or_else(|| self.agent_chunks.join("")),
+        }
+        .trim()
+        .to_string()
     }
 
     pub fn resolved_plan_text(&self) -> String {
@@ -127,11 +141,6 @@ pub fn process_codex_app_server_message(
         "item/started" => {
             if let Some(item) = params.get("item").and_then(Value::as_object) {
                 remember_agent_message_phase(item, state);
-                if let Some(id) = object_text(item, &["id"]).filter(|_| is_agent_message_item(item))
-                {
-                    let start = state.agent_chunks.len();
-                    state.agent_message_starts.entry(id).or_insert(start);
-                }
                 if is_reasoning_item(item) {
                     events.push(codex_thinking_event(true));
                 } else if is_context_compaction_item(item) {
@@ -153,7 +162,10 @@ pub fn process_codex_app_server_message(
             if let Some(item) = params.get("item").and_then(Value::as_object) {
                 let item_id = object_text(item, &["id"]);
                 if let Some(id) = item_id.as_ref().filter(|_| is_agent_message_item(item)) {
-                    state.agent_message_starts.remove(id);
+                    state.agent_messages_in_flight.remove(id);
+                    if state.streaming_agent_item.as_ref() == Some(id) {
+                        state.streaming_agent_item = None;
+                    }
                 }
                 if is_reasoning_item(item) {
                     events.push(codex_thinking_event(false));
@@ -223,11 +235,12 @@ pub fn process_codex_app_server_message(
         "item/agentMessage/delta" => {
             if let Some(delta) = object_text(&params, &["delta"]) {
                 let item_id = object_text(&params, &["itemId"]);
-                if let Some(id) = item_id.clone() {
-                    let start = state.agent_chunks.len();
-                    state.agent_message_starts.entry(id).or_insert(start);
+                if let Some(id) = &item_id {
+                    state.agent_messages_in_flight.insert(id.clone());
+                    state.streaming_agent_item = Some(id.clone());
                 }
                 state.agent_chunks.push(delta.clone());
+                state.agent_chunk_items.push(item_id.clone());
                 let phase = item_id
                     .as_deref()
                     .and_then(|id| state.agent_message_phases.get(id).cloned());
@@ -369,10 +382,22 @@ pub fn process_codex_app_server_message(
             // Codex retries this one itself; the turn goes on, and a reply it
             // was streaming is abandoned for the retry's.
             if params.get("willRetry").and_then(Value::as_bool) == Some(true) {
-                if let Some(start) = state.agent_message_starts.values().min() {
-                    state.agent_chunks.truncate(*start);
+                let abandoned = std::mem::take(&mut state.agent_messages_in_flight);
+                let kept =
+                    |id: &Option<String>| !id.as_ref().is_some_and(|id| abandoned.contains(id));
+                (state.agent_chunks, state.agent_chunk_items) =
+                    std::mem::take(&mut state.agent_chunks)
+                        .into_iter()
+                        .zip(std::mem::take(&mut state.agent_chunk_items))
+                        .filter(|(_, id)| kept(id))
+                        .unzip();
+                if state
+                    .streaming_agent_item
+                    .as_ref()
+                    .is_some_and(|id| abandoned.contains(id))
+                {
+                    state.streaming_agent_item = None;
                 }
-                state.agent_message_starts.clear();
                 events.push(
                     event(
                         TurnStreamEventKind::Other("warning".into()),
@@ -405,10 +430,11 @@ pub fn process_codex_app_server_message(
                 .as_deref()
                 .is_some_and(|status| status != "completed")
             {
-                let error = turn
-                    .get("error")
-                    .and_then(auth::error_message)
-                    .or_else(|| state.turn_error.clone())
+                // The error notification said more than the turn's end can.
+                let error = state
+                    .turn_error
+                    .clone()
+                    .or_else(|| turn.get("error").and_then(auth::error_message))
                     .unwrap_or_else(|| {
                         format!(
                             "turn ended with status '{}'",
@@ -417,8 +443,8 @@ pub fn process_codex_app_server_message(
                     });
                 state.turn_error = Some(error.clone());
                 state.last_error = Some(error);
-                if let Some(details) = turn.get("error").filter(|error| !error.is_null()) {
-                    state.turn_error_details = Some(details.clone());
+                if state.turn_error_details.is_none() {
+                    state.turn_error_details = turn.get("error").filter(|e| !e.is_null()).cloned();
                 }
             }
             events.extend(settle_running_commands(state));
