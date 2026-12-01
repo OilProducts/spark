@@ -49,11 +49,12 @@ fn main() {
                 let config_dir = env::var("CLAUDE_CONFIG_DIR").unwrap_or_default();
                 let _ = writeln!(
                     log,
-                    "{}\nCLAUDE_CODE_DISABLE_BACKGROUND_TASKS={background}\nBASH_MAX_TIMEOUT_MS={}\nCLAUDE_CODE_AUTO_COMPACT_WINDOW={}\nCLAUDE_CONFIG_DIR={config_dir}\nCLAUDE_CODE_DISABLE_AUTO_MEMORY={}\nPATH_FIRST={path_first}{instructions}\n-- invocation --",
+                    "{}\nCLAUDE_CODE_DISABLE_BACKGROUND_TASKS={background}\nBASH_MAX_TIMEOUT_MS={}\nCLAUDE_CODE_AUTO_COMPACT_WINDOW={}\nCLAUDE_CONFIG_DIR={config_dir}\nCLAUDE_CODE_DISABLE_AUTO_MEMORY={}\nMCP_CONNECTION_NONBLOCKING={}\nPATH_FIRST={path_first}{instructions}\n-- invocation --",
                     args.join("\n"),
                     env::var("BASH_MAX_TIMEOUT_MS").unwrap_or_default(),
                     env::var("CLAUDE_CODE_AUTO_COMPACT_WINDOW").unwrap_or_default(),
-                    env::var("CLAUDE_CODE_DISABLE_AUTO_MEMORY").unwrap_or_default()
+                    env::var("CLAUDE_CODE_DISABLE_AUTO_MEMORY").unwrap_or_default(),
+                    env::var("MCP_CONNECTION_NONBLOCKING").unwrap_or_default()
                 );
             }
         }
@@ -150,7 +151,33 @@ fn main() {
         eprintln!("simulated resumed-session failure");
         std::process::exit(1);
     }
-    let session_id = if mode == "resume-failure" {
+    if mode.starts_with("missing-session") && args.iter().any(|arg| arg == "--resume") {
+        // As CLI 2.1.330 fails a resume of a session it does not have: an
+        // error result under a session id it never saves, then exit 1. Slow,
+        // it comes after the adapter gave up on system/init and closed stdin.
+        if mode == "missing-session-slow" {
+            drain_stdin();
+        }
+        println!(
+            "{}",
+            json!({"type": "result", "subtype": "error_during_execution", "is_error": true,
+                "session_id": "sess-never-saved", "num_turns": 0,
+                "errors": ["No conversation found with session ID: sess-dead"]})
+        );
+        std::process::exit(1);
+    }
+    if mode == "setup-refused" {
+        // As CLI 2.1.330 reports managed settings refusing the turn: a
+        // success subtype, with no system/init, whose terminal reason fails.
+        println!(
+            "{}",
+            json!({"type": "result", "subtype": "success", "is_error": false, "result": "",
+                "session_id": "sess-never-saved", "num_turns": 0, "terminal_reason": "turn_setup_failed",
+                "errors": ["Your organization's settings could not be loaded."]})
+        );
+        return;
+    }
+    let session_id = if mode == "resume-failure" || mode.starts_with("missing-session") {
         "sess-fake-claude-fresh"
     } else {
         "sess-fake-claude-1"
@@ -442,6 +469,13 @@ fn main() {
                 json!({"type": "system", "subtype": "task_notification", "session_id": session_id, "task_id": "agent-bg", "tool_use_id": "toolu_bg_agent", "status": "completed", "summary": "Backend looks fine."}),
             );
             emit(&mut out, tasks(false));
+            // CLI 2.1.330 answers the notification with an empty result
+            // before the wake turn it starts.
+            emit(
+                &mut out,
+                json!({"type": "result", "subtype": "success", "is_error": false, "result": "",
+                    "session_id": session_id, "num_turns": 0, "origin": {"kind": "task-notification"}}),
+            );
             emit(
                 &mut out,
                 json!({"type": "assistant", "session_id": session_id, "message": {"role": "assistant", "content": [{"type": "text", "text": "Build finished."}]}}),
@@ -536,6 +570,90 @@ fn main() {
                 "session_id": session_id, "queued_turn_count": 0, "user_message_uuids": [uuid]}),
         );
         drain_stdin();
+        return;
+    }
+    if mode == "mid-turn-dropped" || mode == "mid-turn-dropped-late" {
+        // The CLI drops a live message unread, before or after the result
+        // that would have listed it.
+        emit(
+            &mut out,
+            json!({"type": "stream_event", "session_id": session_id,
+                "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Working."}}}),
+        );
+        let message = read_control();
+        assert_eq!(message["type"], "user");
+        let dropped = lifecycle(
+            message["uuid"].as_str().expect("uuid"),
+            if mode == "mid-turn-dropped" {
+                "cancelled"
+            } else {
+                "discarded"
+            },
+        );
+        if mode == "mid-turn-dropped" {
+            emit(&mut out, dropped.clone());
+        } else {
+            emit(
+                &mut out,
+                lifecycle(dropped["command_uuid"].as_str().unwrap(), "queued"),
+            );
+        }
+        emit(
+            &mut out,
+            json!({"type": "assistant", "session_id": session_id, "message": {"role": "assistant", "content": [{"type": "text", "text": "Done."}]}}),
+        );
+        emit(
+            &mut out,
+            // Late, the result still counts the message as queued.
+            json!({"type": "result", "subtype": "success", "is_error": false, "result": "Done.",
+                "session_id": session_id, "queued_turn_count": u64::from(mode == "mid-turn-dropped-late"),
+                "user_message_uuids": []}),
+        );
+        if mode == "mid-turn-dropped-late" {
+            emit(&mut out, dropped);
+        }
+        drain_stdin();
+        append_log("STDIN_CLOSED");
+        return;
+    }
+    if mode == "mid-turn-refused-overlap" {
+        // A result counts a queued command of the CLI's own; the live
+        // message, never queued, is refused after it.
+        emit(
+            &mut out,
+            json!({"type": "stream_event", "session_id": session_id,
+                "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Working."}}}),
+        );
+        let message = read_control();
+        assert_eq!(message["type"], "user");
+        emit(&mut out, lifecycle("auto-continue", "queued"));
+        emit(
+            &mut out,
+            json!({"type": "result", "subtype": "success", "is_error": false, "result": "Done.",
+                "session_id": session_id, "queued_turn_count": 1, "user_message_uuids": []}),
+        );
+        emit(
+            &mut out,
+            lifecycle(message["uuid"].as_str().expect("uuid"), "refused"),
+        );
+        emit(&mut out, lifecycle("auto-continue", "started"));
+        // Only a turn still held open can answer.
+        emit(
+            &mut out,
+            json!({"type": "control_request", "request_id": "continued-1", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "true"}}}),
+        );
+        assert_eq!(read_control()["response"]["request_id"], "continued-1");
+        emit(
+            &mut out,
+            json!({"type": "assistant", "session_id": session_id, "message": {"role": "assistant", "content": [{"type": "text", "text": "Continued."}]}}),
+        );
+        emit(
+            &mut out,
+            json!({"type": "result", "subtype": "success", "is_error": false, "result": "Continued.",
+                "session_id": session_id, "queued_turn_count": 0, "user_message_uuids": []}),
+        );
+        drain_stdin();
+        append_log("STDIN_CLOSED");
         return;
     }
     if mode == "mid-turn-message" || mode == "mid-turn-stop" {
@@ -740,6 +858,45 @@ fn main() {
         std::process::exit(1);
     }
 
+    if mode == "session-marker-error" {
+        // A failure after startup whose error merely names a missing session.
+        emit(
+            &mut out,
+            json!({"type": "assistant", "session_id": session_id, "message": {"role": "assistant", "content": [{"type": "text", "text": "Looking."}]}}),
+        );
+        emit(
+            &mut out,
+            json!({"type": "result", "subtype": "error_during_execution", "is_error": true,
+                "session_id": session_id, "num_turns": 1,
+                "errors": ["No conversation found with session ID: sess-dead"]}),
+        );
+        return;
+    }
+    if mode.starts_with("api-") {
+        // An API failure as CLI 2.1.330 reports it: the reason is in
+        // `errors`, beside its own diagnostics, and not in `result`. The
+        // -auth modes also need sign-in, in a later error or in the text.
+        emit(
+            &mut out,
+            json!({"type": "assistant", "session_id": session_id, "message": {"role": "assistant", "content": [{"type": "text", "text": "Looking."}]}}),
+        );
+        let mut result = json!({"type": "result", "subtype": "error_during_execution", "is_error": true,
+            "session_id": session_id, "num_turns": 1, "api_error_status": 529, "terminal_reason": "api_error",
+            "errors": ["[ede_diagnostic] result_type=assistant stop_reason=null", "API Error: 529 Overloaded"]});
+        if mode == "api-overloaded-auth" {
+            result["errors"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("Failed to authenticate: OAuth session expired"));
+        }
+        if mode == "api-rate-limited-auth" {
+            result["api_error_status"] = json!(429);
+            result["errors"] = json!(["API Error: 429 Too Many Requests"]);
+            result["result"] = json!("Not logged in \u{b7} Please run /login");
+        }
+        emit(&mut out, result);
+        return;
+    }
     if mode == "error" || mode == "auth-error" || mode == "not-logged-in" {
         emit(
             &mut out,
@@ -878,10 +1035,14 @@ fn main() {
                 "patch": {"status": "completed", "end_time": 1_790_000_000}}),
             json!({"type": "system", "subtype": "task_notification", "session_id": session_id, "task_id": "task-1",
                 "status": "completed", "summary": "Found the config loader", "usage": {"total_tokens": 1500, "tool_uses": 1, "duration_ms": 1500}}),
-            // A long Markdown reply, as a subagent's report often is.
+            // A long Markdown reply, as a subagent's report often is,
+            // wrapped as CLI 2.1.330 hands it back to the parent model.
             json!({"type": "user", "session_id": session_id, "parent_tool_use_id": null, "message": {"role": "user", "content": [
-                {"type": "tool_result", "tool_use_id": parent, "content": [{"type": "text",
-                    "text": format!("Config loads in src/config.rs.\n\n{}", "- detail\n".repeat(600))}]}]},
+                {"type": "tool_result", "tool_use_id": parent, "content": [
+                    {"type": "text", "text": format!(
+                        "  <tools-used-before-summary>Grep</tools-used-before-summary>\n[Subagent hand-back] The text below is the final report of a subagent this session delegated to. The report follows:\n  Config loads in src/config.rs.\n  \n{}",
+                        "  - detail\n".repeat(600).trim_end())},
+                    {"type": "text", "text": "agentId: agent-1 (use SendMessage with to: 'agent-1' to continue this agent)\n<usage>subagent_tokens: 1500\ntool_uses: 1\nduration_ms: 1600</usage>"}]}]},
                 "tool_use_result": {"status": "completed", "agentId": "agent-1", "totalDurationMs": 1600,
                     "totalTokens": 1500, "totalToolUseCount": 1}}),
             json!({"type": "assistant", "session_id": session_id, "parent_tool_use_id": null, "message": {"role": "assistant", "content": [{"type": "text", "text": "Done."}]}}),

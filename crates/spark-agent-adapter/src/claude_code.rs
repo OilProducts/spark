@@ -32,7 +32,16 @@ pub const CLAUDE_CODE_BACKEND: &str = "claude_code_cli";
 const CLAUDE_CODE_BIN_ENV: &str = "SPARK_CLAUDE_CODE_BIN";
 const CLAUDE_CODE_PERMISSION_MODE_ENV: &str = "SPARK_CLAUDE_CODE_PERMISSION_MODE";
 const CLAUDE_CODE_CONFIG_DIR_ENV: &str = "SPARK_CLAUDE_CODE_CONFIG_DIR";
+const MCP_CONNECTION_NONBLOCKING_ENV: &str = "MCP_CONNECTION_NONBLOCKING";
 const DEFAULT_PERMISSION_MODE: &str = "bypassPermissions";
+/// How a `--resume` of a session the CLI no longer has fails.
+const MISSING_SESSION_ERROR: &str = "No conversation found with session ID:";
+/// Claude Code's own diagnostics in a result's `errors`, not the failure.
+const DIAGNOSTIC_ERROR_PREFIX: &str = "[ede_diagnostic]";
+/// Claude Code's frame around a foreground subagent's report, whose every
+/// line it indents by two spaces.
+const SUBAGENT_HAND_BACK: &str = "[Subagent hand-back]";
+const SUBAGENT_REPORT_FOLLOWS: &str = "The report follows:";
 const TOOL_RESULT_PREVIEW_LIMIT: usize = 4000;
 /// The resumed session's cumulative `modelUsage` at the start of a turn, as
 /// recorded in the previous turn's usage payload under `model_usage`.
@@ -191,9 +200,12 @@ impl ClaudeCodeBackend {
             }
         });
         if let Err(error) = result {
-            // The stored session never started, so start a fresh one.
+            // The stored session never started or no longer exists, so start
+            // a fresh one.
             let Some(discarded_session_id) = resumed_session_id.filter(|_| {
-                turn.state.session_id.is_none() && error.message.contains("without a result event")
+                turn.resume_rejected
+                    || (turn.state.session_id.is_none()
+                        && error.message.contains("without a result event"))
             }) else {
                 return Err(error);
             };
@@ -218,17 +230,34 @@ impl ClaudeCodeBackend {
         if state.is_error
             && state.result_subtype.as_deref() != Some(STRUCTURED_OUTPUT_RETRIES_EXHAUSTED_SUBTYPE)
         {
-            let text = state.resolved_final_text();
+            let text = state.error_text();
+            let result = state.result_payload.clone().unwrap_or_default();
+            let api_status = result["api_error_status"].as_u64();
+            let mut reasons = vec![state
+                .result_subtype
+                .clone()
+                .filter(|subtype| subtype != "success")
+                .unwrap_or("error".into())];
+            reasons.extend(api_status.map(|status| format!("API error {status}")));
+            reasons.extend(
+                result["terminal_reason"]
+                    .as_str()
+                    .filter(|reason| *reason != "completed")
+                    .map(str::to_string),
+            );
+            // Any reason, in `errors` or the result's text, may be the sign-in.
+            let auth_required = result_errors(&result)
+                .into_iter()
+                .chain([state.resolved_final_text().as_str()])
+                .any(auth::requires_login);
             return Err(ClaudeCodeError {
-                message: if auth::requires_login(&text) {
+                message: if auth_required {
                     auth::AUTH_REQUIRED_MESSAGE.to_string()
                 } else {
-                    format!(
-                        "claude code turn failed ({}): {text}",
-                        state.result_subtype.as_deref().unwrap_or("error"),
-                    )
+                    format!("claude code turn failed ({}): {text}", reasons.join(", "))
                 },
-                retryable: false,
+                // Rate limited or overloaded: the same turn may succeed later.
+                retryable: !auth_required && matches!(api_status, Some(429 | 529)),
                 details: state.result_payload.clone(),
             });
         }
@@ -315,6 +344,9 @@ impl ClaudeCodeBackend {
             .arg("--permission-prompt-tool")
             .arg("stdio")
             .arg("--include-partial-messages")
+            // A foreground subagent's text streams under its call, as a
+            // background one's does.
+            .arg("--forward-subagent-text")
             .arg("--verbose")
             // Without it thinking blocks carry no text, and the
             // showThinkingSummaries setting does not change that.
@@ -346,6 +378,15 @@ impl ClaudeCodeBackend {
             .arg(fast_mode_settings(&request.metadata).map_err(ClaudeCodeError::configuration)?);
         if let Some(session_id) = resume_session_id {
             command.arg("--resume").arg(session_id);
+            // A resumed session's tools include its MCP servers', so connect
+            // them before its first request rather than racing it.
+            if env::var_os(MCP_CONNECTION_NONBLOCKING_ENV).is_none()
+                && !command
+                    .get_envs()
+                    .any(|(key, _)| key == MCP_CONNECTION_NONBLOCKING_ENV)
+            {
+                command.env(MCP_CONNECTION_NONBLOCKING_ENV, "0");
+            }
         }
         if let Some(schema) = request
             .metadata
@@ -401,6 +442,7 @@ impl ClaudeCodeBackend {
         let (connection, _live, messages) = control::start(
             command,
             request,
+            resume_session_id.filter(|_| continuation.is_none()),
             questions.clone(),
             content,
             turn,
@@ -468,6 +510,8 @@ struct Turn {
     events: Vec<TurnStreamEvent>,
     raw_log_lines: Vec<AgentRawLogLine>,
     stopping: bool,
+    /// The CLI refused at startup to resume the stored session.
+    resume_rejected: bool,
 }
 
 impl Turn {
@@ -483,7 +527,7 @@ impl Turn {
             state,
             events: Vec::new(),
             raw_log_lines: Vec::new(),
-            stopping: false,
+            ..Self::default()
         }
     }
 
@@ -706,16 +750,29 @@ fn user_message_content(
                 image.filename
             ))
         })?;
+        // The API rejects an image whose declared type does not match its bytes.
+        let media_type = sniffed_image_media_type(&bytes).unwrap_or(&image.media_type);
         blocks.push(json!({
             "type": "image",
             "source": {
                 "type": "base64",
-                "media_type": image.media_type,
+                "media_type": media_type,
                 "data": base64::engine::general_purpose::STANDARD.encode(bytes),
             },
         }));
     }
     Ok((text, Value::Array(blocks)))
+}
+
+/// The native image format `bytes` start with, if any.
+fn sniffed_image_media_type(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => Some("image/png"),
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
+    }
 }
 
 /// Accumulates one `claude -p` stream-json turn and maps each protocol
@@ -775,6 +832,20 @@ impl ClaudeCodeTurnState {
             .unwrap_or_else(|| self.assistant_texts.join("\n"))
             .trim()
             .to_string()
+    }
+
+    /// Why a failed result failed: its `errors`, else its text.
+    fn error_text(&self) -> String {
+        let errors = self
+            .result_payload
+            .as_ref()
+            .map(result_errors)
+            .unwrap_or_default();
+        if errors.is_empty() {
+            self.resolved_final_text()
+        } else {
+            errors.join("\n")
+        }
     }
 
     /// `last` marks a result that ends the turn.
@@ -1280,6 +1351,12 @@ impl ClaudeCodeTurnState {
                     .is_some_and(|text| text.starts_with("Async agent launched successfully.")));
             if let Some(payload) = tool_call.as_object_mut() {
                 if !launched {
+                    let output = match output.as_str() {
+                        Some(text) if is_subagent && !is_error => {
+                            json!(unwrap_subagent_report(text))
+                        }
+                        _ => output,
+                    };
                     payload.insert("output".to_string(), output);
                 }
                 payload.insert("is_error".to_string(), Value::Bool(is_error));
@@ -1403,7 +1480,7 @@ impl ClaudeCodeTurnState {
             |event| {
                 event.status = self.result_subtype.clone();
                 if self.is_error {
-                    event.error = Some(self.resolved_final_text());
+                    event.error = Some(self.error_text());
                     event.error_code = self.result_subtype.clone();
                 }
             },
@@ -1615,6 +1692,69 @@ fn tool_result_output(block: &Value, bounded: bool) -> Value {
     } else {
         json!(text)
     }
+}
+
+/// A foreground subagent's report as the subagent wrote it, without what
+/// Claude Code wraps it in for the parent model: the tools note, the
+/// hand-back frame and its indent, and the agentId line and `<usage>` block
+/// that end the result. Notes before the frame and worktree details stay.
+fn unwrap_subagent_report(text: &str) -> String {
+    let mut lines = text.trim_end().lines().collect::<Vec<_>>();
+    // The CLI's trailer: its agentId line, any worktree lines, then usage.
+    let mut details = Vec::new();
+    let usage = lines
+        .iter()
+        .rposition(|line| line.starts_with("<usage>subagent_tokens: "))
+        .filter(|_| lines.last().is_some_and(|line| line.ends_with("</usage>")));
+    if let Some(usage) = usage {
+        let worktree = |line: &&&str| {
+            line.starts_with("worktreePath: ") || line.starts_with("worktreeBranch: ")
+        };
+        let after_agent = usage - lines[..usage].iter().rev().take_while(worktree).count();
+        if after_agent > 0 && lines[after_agent - 1].starts_with("agentId: ") {
+            details = lines[after_agent..usage].to_vec();
+            lines.truncate(after_agent - 1);
+        }
+    }
+    fn tools_note(line: &&str) -> bool {
+        let line = line.trim();
+        line.starts_with("<tools-used-before-summary>")
+            && line.ends_with("</tools-used-before-summary>")
+    }
+    fn unindent<'a>(line: &&'a str) -> &'a str {
+        line.strip_prefix("  ").unwrap_or(line)
+    }
+    let frame = lines.iter().position(|line| {
+        line.starts_with(SUBAGENT_HAND_BACK) && line.ends_with(SUBAGENT_REPORT_FOLLOWS)
+    });
+    let report = match frame {
+        Some(frame) => lines[..frame]
+            .iter()
+            .filter(|line| !line.trim().is_empty() && !tools_note(line))
+            .map(unindent)
+            .chain(lines[frame + 1..].iter().map(unindent))
+            .collect(),
+        // Unframed, only a leading note is the CLI's.
+        None => lines[usize::from(lines.first().is_some_and(tools_note))..].to_vec(),
+    };
+    report
+        .into_iter()
+        .chain(details)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim_end()
+        .to_string()
+}
+
+/// A result's `errors`, less Claude Code's own diagnostics.
+fn result_errors(message: &Value) -> Vec<&str> {
+    message["errors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|error| !error.starts_with(DIAGNOSTIC_ERROR_PREFIX) && !error.trim().is_empty())
+        .collect()
 }
 
 /// `modelUsage` is cumulative per Claude session, so a turn's usage is the
