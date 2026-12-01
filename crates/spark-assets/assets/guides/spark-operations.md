@@ -262,7 +262,7 @@ spark project state /absolute/path/to/project --clear-execution-profile --expect
 spark project delete /absolute/path/to/project
 ```
 
-- These commands take the project's absolute path on the server, as `spark project list` shows it, in the server's syntax (`/srv/app` or `C:\Work\app`); the server refuses a path that is not absolute by its own rules, since it would otherwise resolve against the server's working directory.
+- Pass the project's absolute path on the server, as `spark project list` shows it, in the server's syntax (`/srv/app` or `C:\Work\app`), because the server resolves any relative path against its own working directory.
 - `spark project register` registers an existing directory; `--execution-profile` applies only to a project not yet registered.
 - `spark project state` changes a registered project's favorite flag or execution profile. Changing the profile needs `--expected-revision`, the `execution.revision` from `spark settings get --project <path>`.
 - `spark project delete` removes the project and its conversations from Spark, interrupting their running turns. Its directory, role memory, work area and runs stay. The Home project cannot be removed.
@@ -440,7 +440,7 @@ budget:
 
 `budget` and its field are optional and default to the value shown; `budget` without `standing: true` is invalid. The budget is read from the role file as the project resolves it, so a project raises or lowers it by editing the role's file in its definitions. Spark's role record keeps only whether the role is stopped; its inbox and run roster belong to its conversation. `spark role list` shows each role's `conversation_handle` once its conversation exists; message a role with `spark send --to <that handle> --message <text>` (passing `--from <your handle>` outside a session).
 
-`spark role get` prints the role file as the project resolves it, with its layer (`bundled`, `project`, or `project_copy`) and, for a project copy, its diff from the bundled file. `spark role memory` lists the role's memory files, or with `--file` prints one.
+`spark role get` prints the role file as the project resolves it; its JSON includes the layer (`bundled`, `project`, or `project_copy`) and, for a project copy, `bundled_diff` against the bundled file, while `--text` prints the resolved file itself. `spark role memory` lists the role's memory files, or with `--file` prints one.
 
 The same operations are `GET /workspace/api/roles?project_path=...`, `POST /workspace/api/roles/{name}/start|stop?project_path=...`, `GET /workspace/api/roles/{name}/file?project_path=...` and `GET /workspace/api/roles/{name}/memory?project_path=...[&file=...]`.
 

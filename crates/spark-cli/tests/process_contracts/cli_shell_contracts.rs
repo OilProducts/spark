@@ -4493,11 +4493,16 @@ fn inbox_trigger_issues_usage_connection_project_and_role_text_views() {
     let (base, _) = serve_once(HttpResponse::json(200, attention.clone()));
     let all: Value = serde_json::from_str(&ok(run(&["inbox"], &base))).unwrap();
     assert_eq!(all["items"].as_array().unwrap().len(), 4);
-    let (base, _) = serve_once(HttpResponse::json(200, attention));
+    let (base, _) = serve_once(HttpResponse::json(200, attention.clone()));
     let other: Value =
         serde_json::from_str(&ok(run(&["inbox", "--project", "/repo/other"], &base))).unwrap();
     assert_eq!(other["items"].as_array().unwrap().len(), 1);
     assert_eq!(other["items"][0]["conversation_handle"], "amber-owl");
+    let (base, _) = serve_once(HttpResponse::json(200, attention));
+    assert_eq!(
+        ok(run(&["inbox", "--project", "/repo/other", "--text"], &base)),
+        "[chat_question] Planning: Which branch?\n  conversation amber-owl, request req-1 in /repo/other at 2026-11-30T09:00:00Z\n"
+    );
     // --project is a key the server gave, in the server's syntax.
     let (base, _) = serve_once(HttpResponse::json(
         200,

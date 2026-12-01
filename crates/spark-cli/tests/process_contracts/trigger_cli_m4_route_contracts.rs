@@ -1811,40 +1811,31 @@ async fn project_inbox_trigger_issue_and_role_cli_use_the_real_routes() {
         "# Index\n"
     );
 
-    // The CLI runs where `project` is a relative path to the project; the
-    // server runs elsewhere and would resolve it against its own directory.
-    // On a POSIX server a Windows drive path is relative by the server's own
-    // rules too, so the server refuses both before touching a registration.
-    assert_ne!(std::env::current_dir().unwrap(), temp.path());
-    let foreign = if cfg!(windows) {
-        "srv/app"
-    } else {
-        r"C:\Work\app"
-    };
-    for args in [
-        &["project", "delete", "project"][..],
-        &["project", "state", "project", "--favorite", "false"],
-        &["project", "register", "project"],
-        &["project", "delete", foreign],
-        &["project", "state", foreign, "--favorite", "false"],
-        &["project", "register", foreign],
-    ] {
-        let mut argv = args.to_vec();
-        argv.extend_from_slice(&["--base-url", &server.base_url]);
-        let refused = Command::new(spark_bin())
-            .args(argv)
-            .current_dir(temp.path())
-            .env_clear()
-            .env("HOME", temp.path())
-            .output()
-            .unwrap();
-        assert_eq!(refused.status.code(), Some(1), "{args:?}");
-        assert!(
-            stderr(&refused).contains("Project path must be absolute"),
-            "{}",
-            stderr(&refused)
-        );
-    }
+    // Existing HTTP clients resolve relative project paths against the server's
+    // working directory; settings read and write both accept that same path.
+    let relative = "src";
+    assert!(std::env::current_dir().unwrap().join(relative).is_dir());
+    let _ = json_of(spark(&["project", "register", relative]));
+    let fetched = json_of(spark(&["settings", "get", "--project", relative]));
+    let revision = fetched["execution"]["revision"].clone();
+    assert!(!revision.is_null(), "{fetched}");
+    let saved = json_of(spark(&[
+        "settings",
+        "set",
+        "--json",
+        &serde_json::json!({
+            "expected_revision": revision,
+            "section": "project_execution",
+            "value": {"project_path": relative, "execution_profile_id": null}
+        })
+        .to_string(),
+    ]));
+    assert!(
+        saved["project_execution"]["revision"].is_string()
+            || saved["execution"]["revision"].is_string(),
+        "{saved}"
+    );
+    let _ = json_of(spark(&["project", "delete", relative]));
     let listed = ok(spark(&["project", "list", "--text"]));
     assert!(
         listed.contains(&format!("project: {project} [favorite]")),
