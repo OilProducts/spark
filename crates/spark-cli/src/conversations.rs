@@ -144,55 +144,67 @@ pub(crate) fn conversation_action(
             (format!("{base}/settings"), Some(body))
         }
         ConversationAction::Answer { request_id, value } => {
-            // Pages are read back until the named request turns up, else
-            // until two pending ones do or history ends.
-            let rows = match read_back(&read, &page, token, |rows| {
-                let mut requests = user_input_requests(rows);
-                match request_id {
-                    Some(id) => requests.any(|request| request["request_id"] == id.as_str()),
-                    None => {
-                        requests
-                            .filter(|request| request["status"] == "pending")
-                            .count()
-                            > 1
+            let request_id = match (request_id.as_deref(), value.as_deref()) {
+                // Explicit --request with --answers or --form needs no question lookup; the server validates the id.
+                (Some(id), None) => id.to_string(),
+                _ => {
+                    // Active turns and their pending requests are pinned on page 1, so stop as soon
+                    // as the named request or any pending request is seen rather than scanning all history.
+                    let rows = match read_back(&read, &page, token, |rows| {
+                        let mut requests = user_input_requests(rows);
+                        match request_id {
+                            Some(id) => {
+                                requests.any(|request| request["request_id"] == id.as_str())
+                            }
+                            None => requests.any(|request| request["status"] == "pending"),
+                        }
+                    }) {
+                        Ok(rows) => rows,
+                        Err((plan, error)) => return failure_output(&plan, error, token),
+                    };
+                    let request = match user_input_request(&rows, request_id.as_deref(), handle) {
+                        Ok(request) => request,
+                        Err(output) => return output,
+                    };
+                    let resolved_id = request_id
+                        .clone()
+                        .or_else(|| text_of(&request["request_id"]).map(str::to_string))
+                        .unwrap_or_default();
+                    if let Some(value) = value {
+                        if request["form"].is_object() {
+                            return json_error(
+                                format!(
+                                    "Request {resolved_id} is a form; answer it with --form '{{\"action\":\"accept\",\"content\":{{...}}}}' or --form '{{\"action\":\"decline\"}}'."
+                                ),
+                                EXIT_GENERAL_FAILURE,
+                            );
+                        }
+                        let questions = request["questions"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|question| text_of(&question["id"]))
+                            .collect::<Vec<_>>();
+                        let &[question] = questions.as_slice() else {
+                            let every: serde_json::Map<String, Value> = questions
+                                .iter()
+                                .map(|id| (id.to_string(), json!("...")))
+                                .collect();
+                            return json_error(
+                                format!(
+                                    "Request {resolved_id} asks {} questions ({}); answer every one with --answers '{}'.",
+                                    questions.len(),
+                                    questions.join(", "),
+                                    Value::Object(every)
+                                ),
+                                EXIT_GENERAL_FAILURE,
+                            );
+                        };
+                        body["answers"] = json!({ question: value });
                     }
+                    resolved_id
                 }
-            }) {
-                Ok(rows) => rows,
-                Err((plan, error)) => return failure_output(&plan, error, token),
             };
-            let request = match user_input_request(&rows, request_id.as_deref(), handle) {
-                Ok(request) => request,
-                Err(output) => return output,
-            };
-            let request_id = request_id
-                .clone()
-                .or_else(|| text_of(&request["request_id"]).map(str::to_string))
-                .unwrap_or_default();
-            if let Some(value) = value {
-                let questions = request["questions"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|question| text_of(&question["id"]))
-                    .collect::<Vec<_>>();
-                let &[question] = questions.as_slice() else {
-                    let every: serde_json::Map<String, Value> = questions
-                        .iter()
-                        .map(|id| (id.to_string(), json!("...")))
-                        .collect();
-                    return json_error(
-                        format!(
-                            "Request {request_id} asks {} questions ({}); answer every one with --answers '{}'.",
-                            questions.len(),
-                            questions.join(", "),
-                            Value::Object(every)
-                        ),
-                        EXIT_GENERAL_FAILURE,
-                    );
-                };
-                body["answers"] = json!({ question: value });
-            }
             let send = ApiRequestPlan {
                 path: format!("{base}/request-user-input/{}/answer", encode(&request_id)),
                 body: Some(body),
@@ -324,7 +336,10 @@ pub(crate) fn transcript_text(payload: &Value) -> String {
         if let Some(turn_id) = item["turn_id"].as_str().filter(|_| kind == "segment") {
             seen.entry(("turn", json!(turn_id).to_string()))
                 .or_insert_with(|| {
-                    let role = item["role"].as_str().unwrap_or("assistant");
+                    let role = match item["role"].as_str() {
+                        Some("user") => "user",
+                        _ => "assistant",
+                    };
                     rows.push(json!({"kind": "turn", "id": turn_id,
                         "payload": {"id": turn_id, "role": role}}));
                     rows.len() - 1
@@ -415,11 +430,11 @@ pub(crate) fn conversation_read_text(payload: &Value) -> String {
     let rows = payload["rows"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let mut text = String::new();
 
-    if let Some(conv) = rows
+    let conversation_row = rows
         .iter()
-        .find(|row| row["kind"] == "conversation" && row["payload"].is_object())
-        .and_then(|row| row["payload"].as_object())
-    {
+        .find(|row| row["kind"] == "conversation" && row["payload"].is_object());
+    let conversation_id = conversation_row.and_then(|row| text_of(&row["id"]));
+    if let Some(conv) = conversation_row.and_then(|row| row["payload"].as_object()) {
         let handle = conv
             .get("handle")
             .and_then(Value::as_str)
@@ -531,6 +546,9 @@ pub(crate) fn conversation_read_text(payload: &Value) -> String {
         if !status.is_empty() && status != "complete" {
             write!(&mut text, " [{status}]").expect("writing to String cannot fail");
         }
+        if status == "failed" && !turn_id.is_empty() {
+            write!(&mut text, " (turn {turn_id})").expect("writing to String cannot fail");
+        }
         text.push_str(":\n");
 
         let mut printed_text = false;
@@ -550,15 +568,31 @@ pub(crate) fn conversation_read_text(payload: &Value) -> String {
                 // A subagent's own segments sit under the call that spawned it.
                 let parent = text_of(&segment["parent_call_id"])
                     .or_else(|| text_of(&segment["tool_call"]["parent_call_id"]));
-                if segment["kind"] == "assistant_message" && parent.is_none() {
+                if segment["kind"] == "assistant_message" {
                     if let Some(seg_content) = text_of(&segment["content"]) {
-                        writeln!(&mut text, "{seg_content}")
-                            .expect("writing to String cannot fail");
-                        printed_text = true;
+                        match parent {
+                            None => {
+                                writeln!(&mut text, "{seg_content}")
+                                    .expect("writing to String cannot fail");
+                                printed_text = true;
+                            }
+                            Some(parent) => {
+                                let label = subagents.get(parent).copied().unwrap_or(parent);
+                                let mut content_lines = seg_content.lines();
+                                if let Some(first) = content_lines.next() {
+                                    writeln!(&mut text, "    ↳ {label}: {first}")
+                                        .expect("writing to String cannot fail");
+                                }
+                                for line in content_lines {
+                                    writeln!(&mut text, "      {line}")
+                                        .expect("writing to String cannot fail");
+                                }
+                            }
+                        }
                     }
                     continue;
                 }
-                let mut lines = segment_lines(segment);
+                let mut lines = segment_lines(segment, conversation_id);
                 let indent = match parent {
                     Some(parent) => {
                         let label = subagents.get(parent).copied().unwrap_or(parent);
@@ -598,11 +632,13 @@ pub(crate) fn conversation_read_text(payload: &Value) -> String {
 }
 
 /// A segment's summary line, then any detail lines.
-fn segment_lines(segment: &Value) -> Vec<String> {
+fn segment_lines(segment: &Value, conversation_id: Option<&str>) -> Vec<String> {
     let kind = text_of(&segment["kind"]).unwrap_or("segment");
     let status = text_of(&segment["status"]).filter(|status| *status != "complete");
     let mut lines = match kind {
-        "tool_call" | "model_tool_call" => tool_call_lines(kind, &segment["tool_call"], status),
+        "tool_call" | "model_tool_call" => {
+            tool_call_lines(kind, &segment["tool_call"], status, conversation_id)
+        }
         "request_user_input" => request_user_input_lines(&segment["request_user_input"]),
         _ => vec![bracket(
             kind,
@@ -616,7 +652,12 @@ fn segment_lines(segment: &Value) -> Vec<String> {
     lines
 }
 
-fn tool_call_lines(kind: &str, call: &Value, status: Option<&str>) -> Vec<String> {
+fn tool_call_lines(
+    kind: &str,
+    call: &Value,
+    status: Option<&str>,
+    conversation_id: Option<&str>,
+) -> Vec<String> {
     let status = text_of(&call["status"]).or(status);
     let title = text_of(&call["title"]).or_else(|| text_of(&call["name"]));
     let call_kind = text_of(&call["kind"]);
@@ -670,11 +711,17 @@ fn tool_call_lines(kind: &str, call: &Value, status: Option<&str>) -> Vec<String
     if let Some(output) = text_of(&call["output"]) {
         let mut line = format!("output: {}", preview(output));
         if call["output_truncated"] == true {
-            match text_of(&call["output_artifact"]) {
-                Some(artifact) => {
+            match (conversation_id, text_of(&call["output_artifact"])) {
+                (Some(cid), Some(artifact)) => {
+                    let _ = write!(
+                        line,
+                        " (truncated; full output in conversations/{cid}/{artifact})"
+                    );
+                }
+                (None, Some(artifact)) => {
                     let _ = write!(line, " (truncated; full output in {artifact})");
                 }
-                None => line.push_str(" (truncated)"),
+                (_, None) => line.push_str(" (truncated)"),
             }
         }
         lines.push(line);

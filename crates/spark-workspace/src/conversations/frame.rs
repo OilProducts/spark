@@ -83,7 +83,7 @@ pub(crate) fn project_storage_instructions(settings: &SparkSettings, project_pat
         return String::new();
     };
     format!(
-        "Run records, transcripts, and artifacts of this project's runs live under {runs}/<run-id>/ — read them there when asked about a run. This project's private work area is {work}: keep durable working files that do not belong in the repository there, each purpose in its own subdirectory. Runs see the same directory as SPARK_PROJECT_WORK_DIR.",
+        "Run records, transcripts, and artifacts of this project's runs live under {runs}/<run-id>/ — inspect them with `spark run get`, `spark run transcript`, `spark run result`, or directly there when asked about a run. This project's private work area is {work}: keep durable working files that do not belong in the repository there, each purpose in its own subdirectory. Runs see the same directory as SPARK_PROJECT_WORK_DIR.",
         runs = settings.runs_root().project_runs_dir(&project_id).display(),
         work = spark_common::project::project_storage_dir(&settings.data_dir, &project_id)
             .join("work")
