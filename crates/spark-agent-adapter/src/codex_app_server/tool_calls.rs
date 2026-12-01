@@ -190,9 +190,12 @@ pub(super) fn command_execution_tool_call_payload(
     }
     tool_call.insert(
         "output".to_string(),
-        object_text(payload, &["aggregatedOutput", "aggregated_output"])
-            .map(Value::String)
-            .unwrap_or(Value::Null),
+        // A string when it has any output: Codex sends null before it does.
+        ["aggregatedOutput", "aggregated_output"]
+            .iter()
+            .find_map(|key| payload.get(*key).and_then(Value::as_str))
+            .filter(|output| !output.is_empty())
+            .map_or(Value::Null, |output| json!(output)),
     );
     Value::Object(tool_call)
 }

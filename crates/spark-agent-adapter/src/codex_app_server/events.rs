@@ -36,6 +36,8 @@ pub struct CodexAppServerTurnState {
     /// The assistant message streaming since the last one completed, which
     /// is the turn's latest reply.
     pub(super) streaming_agent_item: Option<String>,
+    /// The item of `final_agent_message`.
+    final_agent_item: Option<String>,
     /// Commands started and not completed yet, as last shown, by item id.
     running_commands: BTreeMap<String, Value>,
     agent_message_phases: BTreeMap<String, String>,
@@ -69,6 +71,16 @@ impl CodexAppServerTurnState {
         }
         .trim()
         .to_string()
+    }
+
+    /// The turn's latest reply and its item, without replies a retry
+    /// abandoned.
+    pub(super) fn latest_reply(&self) -> (Option<String>, String) {
+        let item = self
+            .streaming_agent_item
+            .as_ref()
+            .or(self.final_agent_item.as_ref());
+        (item.cloned(), self.resolved_agent_text())
     }
 
     pub fn resolved_plan_text(&self) -> String {
@@ -183,6 +195,7 @@ pub fn process_codex_app_server_message(
                     let phase = remember_agent_message_phase(item, state)
                         .or_else(|| agent_message_phase(item));
                     state.final_agent_message = Some(text.clone());
+                    state.final_agent_item = item_id.clone();
                     events.push(
                         event(
                             TurnStreamEventKind::ContentCompleted,
