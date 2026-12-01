@@ -211,10 +211,13 @@ struct Control {
     /// Messages sent after the prompt whose uuid no result has confirmed
     /// yet, by uuid, with their caller's message id.
     undelivered: BTreeMap<String, String>,
-    /// The latest result left nothing queued and no main model turn has
-    /// started since: once no message is undelivered, only background
-    /// tasks are left.
-    quiet: bool,
+    /// The turns the latest result left queued, while no main model turn
+    /// has started since; with none and no message undelivered, only
+    /// background tasks are left.
+    queued: Option<u64>,
+    /// The undelivered messages as of the latest result, which its queue
+    /// counts.
+    counted: BTreeSet<String>,
     /// When the main agent's model request in flight is overdue: armed as
     /// one starts, cleared by the main agent's output.
     silence: Option<Instant>,
@@ -257,7 +260,8 @@ impl Control {
             prompt: None,
             prompt_queued: false,
             undelivered: BTreeMap::new(),
-            quiet: false,
+            queued: None,
+            counted: BTreeSet::new(),
             silence: None,
             context_request: None,
             context: None,
@@ -420,7 +424,11 @@ impl Control {
             Some(id) => {
                 self.undelivered.insert(uuid.clone(), id.to_string());
             }
-            None => self.prompt = Some(uuid.clone()),
+            None => {
+                self.prompt = Some(uuid.clone());
+                // Its model request starts once the CLI reads it.
+                self.arm_silence();
+            }
         }
         let sent = self.send(message);
         if !sent {
@@ -456,7 +464,7 @@ impl Control {
         // background task's does not, and a tool such as a long Bash command
         // runs with no request in flight.
         if root && matches!(kind, "assistant" | "stream_event" | "user" | "result") {
-            self.quiet = false;
+            self.queued = None;
             self.silence = None;
         }
         match kind {
@@ -484,7 +492,7 @@ impl Control {
                 if message["subtype"] == "status" && message["status"] == "requesting" && root =>
             {
                 // A main model turn starts, which Stop must interrupt.
-                self.quiet = false;
+                self.queued = None;
                 self.arm_silence();
             }
             "system" if message["subtype"] == "background_tasks_changed" => {
@@ -519,11 +527,14 @@ impl Control {
                     Some("cancelled" | "discarded" | "refused")
                 ) =>
             {
-                let message_id = message["command_uuid"]
-                    .as_str()
-                    .and_then(|uuid| self.undelivered.remove(uuid))?;
-                // The latest result may have waited on it alone.
-                if self.quiet && !self.finished() {
+                let uuid = message["command_uuid"].as_str()?;
+                let message_id = self.undelivered.remove(uuid)?;
+                // The latest result counted it among its queued turns, and
+                // may have waited on it alone.
+                if self.counted.remove(uuid) {
+                    self.queued = self.queued.map(|queued| queued.saturating_sub(1));
+                }
+                if self.queued.is_some() && !self.finished() {
                     self.settle();
                 }
                 return Some(not_delivered(
@@ -546,7 +557,8 @@ impl Control {
                     }
                 }
                 // Queued input brings another result.
-                self.quiet = message["queued_turn_count"].as_u64().unwrap_or(0) == 0;
+                self.queued = Some(message["queued_turn_count"].as_u64().unwrap_or(0));
+                self.counted = self.undelivered.keys().cloned().collect();
                 self.settle();
             }
             "control_request" => return self.route(message),
@@ -614,7 +626,7 @@ impl Control {
 
     /// Only background tasks are left: no model turn to interrupt.
     fn idle(&self) -> bool {
-        self.quiet && self.undelivered.is_empty()
+        self.queued == Some(0) && self.undelivered.is_empty()
     }
 
     fn arm_silence(&mut self) {
@@ -1483,7 +1495,25 @@ mod tests {
             assert!(!control.finished());
             control.ingest(&result());
             assert!(control.finished(), "{state}");
+
+            // After a result that counted it among its queued turns.
+            let mut control = new_control();
+            let mut counted = result();
+            counted["queued_turn_count"] = json!(1);
+            control.ingest(&counted);
+            assert!(!control.finished());
+            assert!(control.ingest(&dropped(state)).is_some());
+            assert!(control.finished(), "{state}");
         }
+        // Queued work the dropped message was not part of still holds the turn.
+        let mut control = new_control();
+        control.undelivered.clear();
+        let mut queued = result();
+        queued["queued_turn_count"] = json!(1);
+        control.ingest(&queued);
+        control.undelivered.insert("steer".into(), "note-1".into());
+        assert!(control.ingest(&dropped("cancelled")).is_some());
+        assert!(!control.finished());
         // Another command's frame, or a message delivered meanwhile, is not this one's.
         let mut control = new_control();
         control.ingest(&result());
@@ -1519,6 +1549,28 @@ mod tests {
         assert!(control.failure.is_none());
         control.check_silence(deadline, false);
         assert!(control.failure.as_deref().unwrap().contains("no response"));
+    }
+
+    #[test]
+    fn the_silence_watchdog_times_the_prompt_from_its_write() {
+        // No init, start or requesting frame follows, as on the init fallback.
+        let mut control = new_control();
+        control.send_user(json!("Go."), None);
+        let deadline = control.silence.expect("armed by the prompt");
+        control.one_shot();
+        control.check_silence(deadline - Duration::from_secs(1), false);
+        assert!(control.failure.is_none());
+        control.check_silence(deadline, false);
+        assert!(control.failure.is_some());
+
+        // A prompt the CLI queues waits for its start.
+        let mut control = new_control();
+        control.send_user(json!("Go."), None);
+        let prompt = control.prompt.clone().unwrap();
+        control.ingest(
+            &json!({"type": "command_lifecycle", "command_uuid": prompt, "state": "queued"}),
+        );
+        assert!(control.silence.is_none());
     }
 
     #[test]
@@ -1613,6 +1665,23 @@ mod tests {
         assert_eq!(
             unwrap_subagent_report("agentId: mine\n  indented"),
             "agentId: mine\n  indented"
+        );
+        // A report's own usage element is no trailer, as when an Explore
+        // or Plan agent's result has none.
+        let own = "Totals:\nagentId: mine\n<usage>cpu: 3</usage>";
+        assert_eq!(unwrap_subagent_report(own), own);
+        // Worktree details between the agentId line and usage stay.
+        let worktree = "Done.\nagentId: a1\nworktreePath: /tmp/wt\nworktreeBranch: wt-1\n<usage>subagent_tokens: 9\ntool_uses: 1\nduration_ms: 5</usage>";
+        assert_eq!(
+            unwrap_subagent_report(worktree),
+            "Done.\nworktreePath: /tmp/wt\nworktreeBranch: wt-1"
+        );
+        // Only a leading tools note is the CLI's.
+        assert_eq!(
+            unwrap_subagent_report(
+                "<tools-used-before-summary>Read</tools-used-before-summary>\nQuote:\n<tools-used-before-summary>x</tools-used-before-summary>"
+            ),
+            "Quote:\n<tools-used-before-summary>x</tools-used-before-summary>"
         );
     }
 

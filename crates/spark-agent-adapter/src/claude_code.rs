@@ -226,7 +226,11 @@ impl ClaudeCodeBackend {
                     .filter(|reason| *reason != "completed")
                     .map(str::to_string),
             );
-            let auth_required = auth::requires_login(&text);
+            // Any reason, in `errors` or the result's text, may be the sign-in.
+            let auth_required = result_errors(&result)
+                .into_iter()
+                .chain([state.resolved_final_text().as_str()])
+                .any(auth::requires_login);
             return Err(ClaudeCodeError {
                 message: if auth_required {
                     auth::AUTH_REQUIRED_MESSAGE.to_string()
@@ -1660,47 +1664,56 @@ fn tool_result_output(block: &Value, bounded: bool) -> Value {
     }
 }
 
-/// A foreground subagent's report as the subagent wrote it: without the
-/// tools note, hand-back frame and indent, and `agentId`/`<usage>` trailer
-/// Claude Code wraps it in for the parent model. Notes before the frame stay.
+/// A foreground subagent's report as the subagent wrote it, without what
+/// Claude Code wraps it in for the parent model: the tools note, the
+/// hand-back frame and its indent, and the agentId line and `<usage>` block
+/// that end the result. Notes before the frame and worktree details stay.
 fn unwrap_subagent_report(text: &str) -> String {
-    let mut text = text.trim_end();
-    // The trailer is one block: agentId first, usage last.
-    if let Some(start) = text
-        .strip_suffix("</usage>")
-        .and_then(|rest| rest.rfind("<usage>"))
-    {
-        text = text[..start].trim_end();
-        if let Some(start) = text
-            .rfind("agentId: ")
-            .filter(|&start| start == 0 || text[..start].ends_with('\n'))
-        {
-            text = text[..start].trim_end();
+    let mut lines = text.trim_end().lines().collect::<Vec<_>>();
+    // The CLI's trailer: its agentId line, any worktree lines, then usage.
+    let mut details = Vec::new();
+    let usage = lines
+        .iter()
+        .rposition(|line| line.starts_with("<usage>subagent_tokens: "))
+        .filter(|_| lines.last().is_some_and(|line| line.ends_with("</usage>")));
+    if let Some(usage) = usage {
+        let worktree = |line: &&&str| {
+            line.starts_with("worktreePath: ") || line.starts_with("worktreeBranch: ")
+        };
+        let after_agent = usage - lines[..usage].iter().rev().take_while(worktree).count();
+        if after_agent > 0 && lines[after_agent - 1].starts_with("agentId: ") {
+            details = lines[after_agent..usage].to_vec();
+            lines.truncate(after_agent - 1);
         }
     }
-    let lines = text
-        .lines()
-        .filter(|line| {
-            let line = line.trim();
-            !(line.starts_with("<tools-used-before-summary>")
-                && line.ends_with("</tools-used-before-summary>"))
-        })
-        .collect::<Vec<_>>();
-    let Some(frame) = lines.iter().position(|line| {
-        line.starts_with(SUBAGENT_HAND_BACK) && line.ends_with(SUBAGENT_REPORT_FOLLOWS)
-    }) else {
-        return lines.join("\n");
-    };
+    fn tools_note(line: &&str) -> bool {
+        let line = line.trim();
+        line.starts_with("<tools-used-before-summary>")
+            && line.ends_with("</tools-used-before-summary>")
+    }
     fn unindent<'a>(line: &&'a str) -> &'a str {
         line.strip_prefix("  ").unwrap_or(line)
     }
-    lines[..frame]
-        .iter()
-        .map(unindent)
-        .filter(|line| !line.trim().is_empty())
-        .chain(lines[frame + 1..].iter().map(unindent))
+    let frame = lines.iter().position(|line| {
+        line.starts_with(SUBAGENT_HAND_BACK) && line.ends_with(SUBAGENT_REPORT_FOLLOWS)
+    });
+    let report = match frame {
+        Some(frame) => lines[..frame]
+            .iter()
+            .filter(|line| !line.trim().is_empty() && !tools_note(line))
+            .map(unindent)
+            .chain(lines[frame + 1..].iter().map(unindent))
+            .collect(),
+        // Unframed, only a leading note is the CLI's.
+        None => lines[usize::from(lines.first().is_some_and(tools_note))..].to_vec(),
+    };
+    report
+        .into_iter()
+        .chain(details)
         .collect::<Vec<_>>()
         .join("\n")
+        .trim_end()
+        .to_string()
 }
 
 /// A result's `errors`, less Claude Code's own diagnostics.
