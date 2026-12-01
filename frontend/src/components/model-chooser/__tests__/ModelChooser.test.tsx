@@ -535,6 +535,16 @@ it('offers Service tier identically for Codex and Claude, keeping Standard as th
     view.rerender(<Editor key="other" value={{ ...initial, model: 'other' }} onChange={onChange} />)
     await user.click(await screen.findByRole('button', { name: /Model: Other/ }))
     expect(screen.queryByRole('button', { name: /More options/ })).not.toBeInTheDocument()
+
+    // An inherited Fast goes with an inherited selection to a model that offers it, and not to one that does not.
+    view.rerender(<Editor key="inherited" value={cleared} inherited={{ ...initial, model: 'discovered', service_tier: 'fast' }} onChange={onChange} />)
+    await user.click(await screen.findByRole('button', { name: /Model: Discovered/ }))
+    await user.click(screen.getByRole('option', { name: 'Claude' }))
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'claude-code', model: 'claude-discovered', service_tier: 'fast' }))
+    view.rerender(<Editor key="inherited-other" value={cleared} inherited={{ ...initial, model: 'discovered', service_tier: 'fast' }} onChange={onChange} />)
+    await user.click(await screen.findByRole('button', { name: /Model: Discovered/ }))
+    await user.click(screen.getByRole('option', { name: 'Other' }))
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'codex', model: 'other', service_tier: null }))
 })
 
 it('notes a chosen model its provider no longer lists', async () => {

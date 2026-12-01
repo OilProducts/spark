@@ -43,6 +43,7 @@ const STRING_GRAPH_ATTR_KEYS: (keyof FlowDefinitionMetadata)[] = [
     'thinking_budget_tokens',
     'reasoning_mode',
     'reasoning_summary',
+    'service_tier',
     'session_config',
 ]
 

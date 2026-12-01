@@ -66,6 +66,21 @@ pub fn resolve_agent_settings(
     let first_text =
         |field: fn(&ExecutionConfig) -> &Option<String>| own().find_map(|l| text(field(l)));
     let thinking = first_text(|l| &l.thinking).map(str::to_string);
+    // A tier is chosen with its model, and unset means Standard: a layer that
+    // selects a harness or model takes no tier from the layers below it.
+    let mut service_tier = None;
+    for layer in own() {
+        if let Some(tier) = text(&layer.service_tier) {
+            service_tier = Some(tier.to_string());
+            break;
+        }
+        if [&layer.llm_provider, &layer.llm_profile, &layer.llm_model]
+            .into_iter()
+            .any(|field| text(field).is_some())
+        {
+            break;
+        }
+    }
     // Native CLI harnesses take lowercase efforts; other providers' effort
     // IDs (ACP thought levels, compatible endpoints) are opaque and kept.
     let native = matches!(provider.as_str(), "codex" | "claude-code");
@@ -86,7 +101,7 @@ pub fn resolve_agent_settings(
         thinking,
         reasoning_mode: first_text(|l| &l.reasoning_mode).map(str::to_string),
         reasoning_summary: first_text(|l| &l.reasoning_summary).map(str::to_string),
-        service_tier: first_text(|l| &l.service_tier).map(str::to_string),
+        service_tier,
         session_config: own()
             .map(|l| &l.session_config)
             .find(|controls| !controls.is_empty())

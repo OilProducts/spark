@@ -152,6 +152,7 @@ export function GraphSettings() {
             : '',
         reasoning_mode: flowMetadata.reasoning_mode || uiDefaults.reasoning_mode || '',
         reasoning_summary: flowMetadata.reasoning_summary || uiDefaults.reasoning_summary || '',
+        service_tier: flowMetadata.service_tier || uiDefaults.service_tier || '',
         // The flow's harness controls go with its own provider; the workspace default's stay with the workspace.
         session_config: flowMetadata.session_config || '',
     }

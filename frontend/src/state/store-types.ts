@@ -59,6 +59,7 @@ export interface FlowDefinitionMetadata {
     thinking_budget_tokens?: string
     reasoning_mode?: string
     reasoning_summary?: string
+    service_tier?: string
     /** An ACP harness's session controls for `llm_provider`, as a JSON object. */
     session_config?: string
 }
@@ -105,6 +106,7 @@ export interface UiDefaults {
     thinking_budget_tokens?: string
     reasoning_mode?: string
     reasoning_summary?: string
+    service_tier?: string
 }
 
 export interface MissionSelection {
