@@ -206,7 +206,7 @@ fn question_order<'a>(
         }
         // Compared as digit strings: no length overflows, and "q01" sits with "q1".
         let digits = digits.trim_start_matches('0');
-        Some((digits.len(), digits.to_string(), other))
+        Some((digits.len(), digits.to_string(), base.to_string(), other))
     };
     if !properties.is_empty() && properties.keys().all(|name| position(name).is_some()) {
         entries.sort_by_cached_key(|(name, _)| position(name));
@@ -232,7 +232,8 @@ fn is_other_text(schema: &Value, name: &str) -> bool {
     };
     (kind(&base, "array") || (kind(&base, "string") && has_choices(&base)))
         && kind(&other, "string")
-        && !has_choices(&other)
+        && !other.contains_key("enum")
+        && !other.contains_key("oneOf")
         && !required(schema).unwrap_or_default().contains(&name)
         && label(name, &schema["properties"][name])
             .trim()

@@ -163,6 +163,9 @@ it('keeps an "_other" field as its own question unless it is an optional "Other"
     expect(names({ q1: choice, q1_other: { type: 'string', title: 'Other' } }, ['q1_other'])).toEqual(['q1', 'q1_other'])
     expect(names({ q1: choice, q1_other: { type: 'string', title: 'Notes' } })).toEqual(['q1', 'q1_other'])
     expect(names({ q1: choice, q1_other: { type: 'string', title: 'Other', enum: ['x'] } })).toEqual(['q1', 'q1_other'])
+    expect(names({ q1: choice, q1_other: { type: 'string', title: 'Other', enum: [] } })).toEqual(['q1', 'q1_other'])
+    expect(names({ q1: choice, q1_other: { type: 'string', title: 'Other', oneOf: [] } })).toEqual(['q1', 'q1_other'])
+    expect(names({ q1: choice, q1_other: { type: 'string', title: 'Other', enum: null, oneOf: null } })).toEqual(['q1'])
     // One unnumbered question keeps the schema's order.
     expect(names({ q2: choice, note: { type: 'string' }, q1: choice })).toEqual(['q2', 'note', 'q1'])
     // A standalone `_other` question is unnumbered too; numbers past f64's exact integers sort exactly.

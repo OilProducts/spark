@@ -442,4 +442,29 @@ fn numbered_questions_read_in_question_order_with_their_other_answers() {
             .collect::<Vec<_>>(),
         ["q10", "q2_other", "q2"]
     );
+    let mut empty_enum_other = numbered_schema();
+    empty_enum_other["properties"]["q2_other"]["enum"] = json!([]);
+    assert_eq!(check_schema(&empty_enum_other), Ok(()));
+    assert_eq!(
+        reply_labels(&empty_enum_other, &reply)
+            .keys()
+            .collect::<Vec<_>>(),
+        ["q10", "q2_other", "q2"]
+    );
+    let padded = json!({
+        "type": "object",
+        "properties": {
+            "q01": {"type": "string", "title": "Padded?", "enum": ["A"]},
+            "q01_other": {"type": "string", "title": "Other", "enum": null},
+            "q1": {"type": "string", "title": "One?", "enum": ["B"]},
+            "q1_other": {"type": "string", "title": "Other"},
+        }
+    });
+    let padded_reply = accept(json!({"q1_other": "b", "q01_other": "a", "q1": "B", "q01": "A"}));
+    assert_eq!(
+        reply_labels(&padded, &padded_reply)
+            .keys()
+            .collect::<Vec<_>>(),
+        ["q01", "q01_other", "q1", "q1_other"]
+    );
 }
