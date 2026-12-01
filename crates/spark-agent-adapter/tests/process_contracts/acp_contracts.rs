@@ -3327,6 +3327,7 @@ fn acp_antigravity_schedule_holds_the_turn_like_a_background_command() {
 fn acp_antigravity_subagent_titles_and_swarm_workers_are_subagents_unless_mcp() {
     let dir = tempfile::tempdir().unwrap();
     let conversation = "5f0c3a52-2d8e-4c55-9a1f-6c1e0b7d2a11";
+    let mcp_conversation = "0b8e1f4c-7d2a-4e8b-9c3f-2a6d5e1b4c70";
     let script = json!({"updates": [
         {"sessionUpdate": "tool_call", "toolCallId": "sa-1", "title": "Run invoke_subagent?",
          "status": "pending", "rawInput": {"Role": "Reviewer", "Task": "Check the page."}},
@@ -3340,6 +3341,15 @@ fn acp_antigravity_subagent_titles_and_swarm_workers_are_subagents_unless_mcp() 
          "status": "completed"},
         {"sessionUpdate": "tool_call", "toolCallId": "mcp-1", "title": "Running invoke_subagent",
          "status": "completed", "_meta": {"is_mcp_tool_call": true}},
+        // The MCP marker may first come on an update, after the title
+        // classified the call, and after it reported a conversation.
+        {"sessionUpdate": "tool_call", "toolCallId": "mcp-2", "title": "Running invoke_subagent",
+         "status": "in_progress", "rawOutput": {"conversation_id": mcp_conversation}},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "mcp-2", "status": "in_progress",
+         "_meta": {"is_mcp_tool_call": true}},
+        {"sessionUpdate": "tool_call", "toolCallId": format!("{mcp_conversation}:c1"),
+         "title": "Read file", "kind": "read", "status": "completed"},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "mcp-2", "status": "completed"},
         {"sessionUpdate": "tool_call", "toolCallId": "ex-1", "title": "Run invoke_subagent",
          "kind": "execute", "status": "completed"},
         {"sessionUpdate": "tool_call", "toolCallId": "sw-1", "title": "Running swarm",
@@ -3366,9 +3376,14 @@ fn acp_antigravity_subagent_titles_and_swarm_workers_are_subagents_unless_mcp() 
     for id in ["sa-1", "sa-2", "sa-3", "sw-1"] {
         assert_eq!(last(id)["kind"], "subagent", "{id}");
     }
-    for id in ["mcp-1", "sw-2"] {
+    for id in ["mcp-1", "mcp-2", "sw-2"] {
         assert_eq!(last(id)["kind"], "dynamic_tool", "{id}");
     }
+    assert_eq!(last("mcp-2")["name"], "Running invoke_subagent");
+    assert!(
+        last(&format!("{mcp_conversation}:c1"))["parent_call_id"].is_null(),
+        "an MCP tool owns no subagent conversation"
+    );
     assert_eq!(last("ex-1")["kind"], "command_execution");
     // Every row of a recognized subagent stays one, whatever later titles say.
     assert!(seen
@@ -3465,4 +3480,198 @@ fn acp_antigravity_interaction_permission_is_a_question_not_a_policy_answer() {
         assert!(other(&seen, "warning").is_empty());
         assert!(acp::close_session(&req.project_path, &req.conversation_id));
     }
+}
+
+/// A call an update first shows is `update_steps` is the plan from then on,
+/// and the row shown for it before is closed; an MCP tool that shares the
+/// title and input stays a tool call.
+#[test]
+fn acp_antigravity_update_steps_named_by_a_later_update_become_plan_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let steps = |first: &str| json!({"steps": [{"title": "Read the code", "status": first}]});
+    let script = json!({"updates": [
+        {"sessionUpdate": "tool_call", "toolCallId": "steps-1", "title": "", "status": "pending"},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "steps-1", "title": "Run update_steps",
+         "status": "in_progress", "rawInput": steps("in_progress")},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "steps-1", "status": "completed",
+         "rawInput": steps("done")},
+        {"sessionUpdate": "tool_call", "toolCallId": "mcp-1", "title": "Run update_steps",
+         "status": "completed", "rawInput": steps("done"), "_meta": {"is_mcp_tool_call": true}},
+        chunk("agent_message_chunk", "Done."),
+    ]});
+    let (result, seen) = run(&request(dir.path(), script, json!({})), |_| {});
+    result.expect("turn");
+    let plans = other(&seen, "plan_updated")
+        .into_iter()
+        .map(|event| event.details.unwrap()["entries"][0]["status"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(plans, [json!("in_progress"), json!("completed")]);
+    let calls = seen
+        .iter()
+        .filter_map(|event| event.tool_call.as_ref())
+        .map(|call| (call["id"].clone(), call["status"].clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        calls,
+        [
+            (json!("steps-1"), json!("pending")),
+            (json!("steps-1"), json!("completed")),
+            (json!("mcp-1"), json!("completed")),
+        ]
+    );
+}
+
+/// A steering prompt the harness refuses is reported not delivered, whether
+/// the refusal comes before the prompt it steered answers or after; the turn
+/// ends as that prompt did.
+#[test]
+fn acp_antigravity_refused_steering_is_not_delivered_in_either_order() {
+    for order in ["first", "last"] {
+        let dir = tempfile::tempdir().unwrap();
+        let script = json!({
+            "agent_info": {"name": "antigravity", "version": "1.5.0"},
+            "await_steer": true,
+            "steer_error": order,
+            "prompt_updates": [
+                [chunk("agent_message_chunk", "Working on it.")],
+                [chunk("agent_message_chunk", "Still on the first ask.")],
+            ],
+        });
+        let req = request(dir.path(), script, json!({}));
+        let working = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let handle = std::thread::spawn({
+            let (req, working) = (req.clone(), Arc::clone(&working));
+            move || {
+                run(&req, move |event| {
+                    if event.content_delta.as_deref() == Some("Working on it.") {
+                        working.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                })
+            }
+        });
+        let started = std::time::Instant::now();
+        while !working.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(acp::send_message(
+            &req.project_path,
+            &req.conversation_id,
+            "msg-1",
+            "Check the tests too."
+        ));
+        let (result, seen) = handle.join().unwrap();
+        let turn = result.unwrap_or_else(|error| panic!("{order}: {error}"));
+        assert_eq!(turn.stop_reason, StopReason::EndTurn, "{order}");
+        let reports = seen
+            .iter()
+            .filter(|event| event.source.item_id.as_deref() == Some("msg-1"))
+            .map(|event| (event.kind.clone(), event.message.clone().unwrap()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reports,
+            [
+                (
+                    TurnStreamEventKind::Other("user_message_delivered".into()),
+                    "Check the tests too.".to_string()
+                ),
+                (
+                    TurnStreamEventKind::Other("user_message_not_delivered".into()),
+                    "Not delivered: the harness refused it: steering refused (-32603)".to_string()
+                ),
+            ],
+            "{order}"
+        );
+        if order == "first" {
+            assert_eq!(
+                turn.output.final_assistant_text.as_deref(),
+                Some("Still on the first ask.")
+            );
+        }
+        assert!(received(dir.path(), "session/cancel").is_empty());
+        assert_eq!(terminals(&seen), [Some("end_turn".to_string())], "{order}");
+        assert!(acp::close_session(&req.project_path, &req.conversation_id));
+    }
+}
+
+/// A question the harness asks during a scheduled wakeup pauses settling:
+/// answered after the wakeup's settle window has passed, it still reaches
+/// the harness, and the turn settles once the harness acts on the answer.
+#[test]
+fn acp_antigravity_question_during_a_wakeup_waits_for_its_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("wake");
+    let usage = json!({"sessionUpdate": "usage_update", "used": 1200, "size": 200000});
+    let script = json!({
+        "updates": [
+            {"sessionUpdate": "tool_call", "toolCallId": "sched-1", "title": "Running schedule",
+             "status": "in_progress"},
+            chunk("agent_message_chunk", "I'll check back."),
+        ],
+        "post_prompt_gate": gate,
+        "post_prompt_updates": [
+            {"sessionUpdate": "tool_call_update", "toolCallId": "sched-1", "status": "completed"},
+            chunk("agent_message_chunk", "Checking."),
+            // Settles two seconds after this, unless a question waits.
+            usage,
+            {"jsonrpc": "2.0", "id": "ask-1", "method": "session/request_permission", "params": {
+                "sessionId": "fake-session",
+                "toolCall": {"toolCallId": "interaction_1", "title": "Which database?"},
+                "options": [
+                    {"optionId": "pg", "name": "Postgres", "kind": "allow_once"},
+                    {"optionId": "sqlite", "name": "SQLite", "kind": "allow_once"},
+                ],
+            }},
+            chunk("agent_message_chunk", " Using SQLite."),
+            usage,
+        ],
+    });
+    let req = request(dir.path(), script, json!({}));
+    let (project, conversation) = (req.project_path.clone(), req.conversation_id.clone());
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let (result, seen) = run(&req, {
+        let delivered = Arc::clone(&delivered);
+        move |event| {
+            if event.message.as_deref() == Some("I'll check back.") {
+                std::fs::write(&gate, "").unwrap();
+            }
+            let Some(asked) = event.request_user_input.as_ref() else {
+                return;
+            };
+            if asked.get("status").is_some() {
+                return;
+            }
+            let (project, conversation, delivered) = (
+                project.clone(),
+                conversation.clone(),
+                Arc::clone(&delivered),
+            );
+            let id = asked["request_id"].as_str().unwrap().to_string();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                let reply = serde_json::from_value(
+                    json!({"action": "accept", "content": {"choice": "sqlite"}}),
+                )
+                .unwrap();
+                delivered
+                    .lock()
+                    .unwrap()
+                    .push(acp::answer(&project, &conversation, &id, reply));
+            });
+        }
+    });
+    let turn = result.expect("turn settles after the answer");
+    assert_eq!(*delivered.lock().unwrap(), [true]);
+    assert_eq!(forms_seen(&seen).len(), 1, "the question never expired");
+    assert_eq!(
+        reply_to(dir.path(), "ask-1")[0]["result"]["outcome"],
+        json!({"outcome": "selected", "optionId": "sqlite"})
+    );
+    assert!(turn
+        .output
+        .final_assistant_text
+        .as_deref()
+        .is_some_and(|text| text.ends_with("Using SQLite.")));
+    assert_eq!(terminals(&seen), [Some("end_turn".to_string())]);
+    assert!(acp::close_session(&req.project_path, &req.conversation_id));
 }

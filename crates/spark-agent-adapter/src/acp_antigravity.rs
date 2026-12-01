@@ -69,9 +69,13 @@ pub(crate) fn is_mcp_tool_call(raw: &Value) -> bool {
     raw["_meta"]["is_mcp_tool_call"] == true
 }
 
-/// Whether the call is Antigravity's `update_steps` checklist.
+/// Whether the call is Antigravity's `update_steps` checklist: its title and
+/// `steps`, never an MCP tool or a tool of another kind that shares the title.
 pub(crate) fn is_update_steps(raw: &Value) -> bool {
-    is_unkinded(raw) && titled_tool(raw) == Some("update_steps")
+    is_unkinded(raw)
+        && !is_mcp_tool_call(raw)
+        && titled_tool(raw) == Some("update_steps")
+        && raw["rawInput"]["steps"].is_array()
 }
 
 /// An `update_steps` input's `steps` (`[{title, status}]`) as ACP plan entries,
