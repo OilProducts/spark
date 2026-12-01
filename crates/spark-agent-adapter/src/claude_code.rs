@@ -47,6 +47,21 @@ pub struct ClaudeCodeError {
     pub details: Option<Value>,
 }
 
+/// The `--settings` value for the request's service tier. Standard sets fast
+/// mode off, so a user-level fastMode never applies.
+pub(crate) fn fast_mode_settings(metadata: &BTreeMap<String, Value>) -> Result<String, String> {
+    let fast_mode = match crate::config::execution_setting(metadata, "service_tier") {
+        None | Some("standard") => false,
+        Some("fast") => true,
+        Some(tier) => {
+            return Err(format!(
+                "claude code does not offer the {tier} service tier"
+            ))
+        }
+    };
+    Ok(json!({ "fastMode": fast_mode }).to_string())
+}
+
 impl ClaudeCodeError {
     fn configuration(message: impl Into<String>) -> Self {
         Self {
@@ -326,19 +341,9 @@ impl ClaudeCodeBackend {
         if let Some(effort) = request.reasoning_effort.as_deref().and_then(non_empty) {
             command.arg("--effort").arg(effort);
         }
-        // Standard sets fast mode off, so a user-level fastMode never applies.
-        let fast_mode = match crate::config::execution_setting(&request.metadata, "service_tier") {
-            None | Some("standard") => false,
-            Some("fast") => true,
-            Some(tier) => {
-                return Err(ClaudeCodeError::configuration(format!(
-                    "claude code does not offer the {tier} service tier"
-                )))
-            }
-        };
         command
             .arg("--settings")
-            .arg(json!({ "fastMode": fast_mode }).to_string());
+            .arg(fast_mode_settings(&request.metadata).map_err(ClaudeCodeError::configuration)?);
         if let Some(session_id) = resume_session_id {
             command.arg("--resume").arg(session_id);
         }

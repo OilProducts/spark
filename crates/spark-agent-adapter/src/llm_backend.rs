@@ -2372,6 +2372,9 @@ pub fn utility_cli_command(
                 .arg("-c")
                 .arg(format!("model_reasoning_summary={summary:?}"));
         }
+        if let Some(tier) = crate::config::execution_setting(&call.metadata, "service_tier") {
+            command.arg("-c").arg(format!("service_tier={tier:?}"));
+        }
         command.arg("-");
     } else {
         command = std::process::Command::new(crate::claude_code::claude_program(native.as_ref()));
@@ -2401,6 +2404,9 @@ pub fn utility_cli_command(
         if let Some(effort) = effort {
             command.arg("--effort").arg(effort);
         }
+        command
+            .arg("--settings")
+            .arg(crate::claude_code::fast_mode_settings(&call.metadata)?);
         command.env(
             "CLAUDE_CONFIG_DIR",
             crate::claude_code::claude_config_dir(native.as_ref()),

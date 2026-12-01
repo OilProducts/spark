@@ -17,6 +17,32 @@ export const DEFAULT_UI_DEFAULTS: UiDefaults = {
     reasoning_effort: '',
 }
 
+/**
+ * The model settings a flow's agent steps run with when they set none, resolved as a launch does:
+ * the flow's harness selection, else the workspace's. A workspace control applies only under the
+ * same harness, and a flow naming its own harness or model takes no Service tier from the workspace.
+ */
+export const flowStepModelDefaults = (flow: FlowDefinitionMetadata, workspace: UiDefaults) => {
+    const harness = (scope: Partial<UiDefaults>) => scope.llm_profile || scope.llm_provider || ''
+    const flowSelects = Boolean(harness(flow))
+    // ponytail: harnesses compare by selector text; resolve aliases here if the editor ever writes them.
+    const below: Partial<UiDefaults> = !flowSelects || harness(flow) === harness(workspace) ? workspace : {}
+    const pick = (key: keyof UiDefaults): string => flow[key] || below[key] || ''
+    const selector = flowSelects ? flow : workspace
+    const thinking = pick('thinking')
+    return {
+        llm_provider: selector.llm_profile ? '' : selector.llm_provider || '',
+        llm_profile: selector.llm_profile || '',
+        llm_model: pick('llm_model'),
+        reasoning_effort: pick('reasoning_effort'),
+        thinking,
+        thinking_budget_tokens: thinking === 'budget' ? pick('thinking_budget_tokens') : '',
+        reasoning_mode: pick('reasoning_mode'),
+        reasoning_summary: pick('reasoning_summary'),
+        service_tier: flow.service_tier || (flowSelects || flow.llm_model ? '' : workspace.service_tier || ''),
+    }
+}
+
 export const ROUTE_STATE_STORAGE_KEY = 'spark.ui_route_state'
 export const VIEW_MODE_SESSION_KEY = 'spark.ui_view_mode'
 const VIEW_MODES: ViewMode[] = ['overview', 'home', 'missions', 'editor', 'triggers', 'settings', 'runs', 'roles']
