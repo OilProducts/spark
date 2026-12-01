@@ -1300,6 +1300,9 @@ pub struct AcpAuthMethod {
 struct Probed {
     resume: bool,
     load: bool,
+    /// The harness takes a message into its open prompt, as live turns
+    /// negotiate it.
+    steers: bool,
     /// The raw `session/new` result.
     session: Value,
 }
@@ -1619,6 +1622,7 @@ async fn probe_session(
     Ok(Probed {
         resume: capabilities.session_capabilities.resume.is_some(),
         load: capabilities.load_session,
+        steers: acp_antigravity::steers_mid_turn(init.agent_info.as_ref()),
         session,
     })
 }
@@ -1717,6 +1721,15 @@ fn discovery(probed: Result<Probed, ProbeFailure>) -> AcpDiscovery {
         .as_array()
         .cloned()
         .unwrap_or_default();
+    if probed.steers {
+        capabilities.insert(
+            "steering".to_string(),
+            Capability::new(
+                "supported",
+                "A message sent during a turn steers it, without stopping its work.",
+            ),
+        );
+    }
     capabilities.insert(
         "session_resume".to_string(),
         if probed.resume {
@@ -3126,6 +3139,7 @@ impl Turn {
             // No one to ask between turns, and the policy must not answer it.
             Dispatch::Request(request, responder)
                 if request.method() == "session/request_permission"
+                    && self.translate.antigravity
                     && acp_antigravity::is_interaction(request.params()) =>
             {
                 let _ = responder.respond(acp_antigravity::interaction_reply(
@@ -3185,6 +3199,7 @@ impl Turn {
             ));
         }
         self.steering = acp_antigravity::steers_mid_turn(init.agent_info.as_ref());
+        self.translate.antigravity = acp_antigravity::is_antigravity(init.agent_info.as_ref());
         let capabilities = init.agent_capabilities;
         // Without a channel, ACP system prompts or Antigravity's `_meta`
         // append, the instructions lead the first prompt of each fresh
@@ -3524,6 +3539,7 @@ impl Turn {
             // A question for the user, not an approval the policy answers.
             Dispatch::Request(request, responder)
                 if request.method() == "session/request_permission"
+                    && self.translate.antigravity
                     && acp_antigravity::is_interaction(request.params()) =>
             {
                 let params = acp_antigravity::interaction_form(request.params());
@@ -3743,15 +3759,23 @@ impl Turn {
                     // Into an open prompt it steers, without `session/cancel`,
                     // so running subagents and background commands survive.
                     let accepted = if self.can_accept_live_message(deferred.as_ref(), cancelled, prompts_open) {
-                        for event in self.translate.close(false) {
-                            self.out.event(event);
-                        }
                         sent += 1;
                         let place = sent;
                         let sent = if prompts_open == 0 {
+                            // Between prompts every message so far is commentary.
+                            for event in self.translate.close(false) {
+                                self.out.event(event);
+                            }
                             (session_prompt, latest, failure) = (place, None, None);
                             session.send_prompt(live_message.message.clone())
                         } else {
+                            // Steering ends the turn's own message only when
+                            // it is unnamed, so cannot be told from what
+                            // answers the steering; a named one ends when its
+                            // ID changes, and subagents' stream on.
+                            for event in self.translate.interrupt(&None) {
+                                self.out.event(event);
+                            }
                             let (steered_tx, message_id) =
                                 (steered_tx.clone(), live_message.message_id.clone());
                             connection
@@ -4253,6 +4277,8 @@ struct Translate {
     // ponytail: one ID per checklist for a warm session's life; prune on
     // completion if sessions grow very long.
     plan_calls: HashSet<String>,
+    /// The harness is Antigravity, whose extensions apply only to it.
+    antigravity: bool,
     items: u64,
     logs: Vec<AgentRawLogLine>,
 }
@@ -4266,8 +4292,8 @@ fn is_in_progress_tool(raw: &Value) -> bool {
 
 /// Whether a call's work may outlive `end_turn`: a running tool, or an
 /// Antigravity `schedule` whose wake is still to come.
-fn is_open_tool(raw: &Value) -> bool {
-    is_in_progress_tool(raw) || acp_antigravity::is_open_schedule(raw)
+fn is_open_tool(raw: &Value, antigravity: bool) -> bool {
+    is_in_progress_tool(raw) || (antigravity && acp_antigravity::is_open_schedule(raw))
 }
 
 impl Translate {
@@ -4281,6 +4307,7 @@ impl Translate {
             subagent_conversations: BTreeMap::new(),
             subagent_calls: HashMap::new(),
             plan_calls: HashSet::new(),
+            antigravity: false,
             items: 0,
             logs: Vec::new(),
         }
@@ -4379,7 +4406,9 @@ impl Translate {
         self.open.clear();
         self.last_assistant = None;
         self.logs.clear();
-        self.tool_calls.retain(|_, raw| is_open_tool(raw));
+        let antigravity = self.antigravity;
+        self.tool_calls
+            .retain(|_, raw| is_open_tool(raw, antigravity));
         let tool_calls = &self.tool_calls;
         self.subagent_calls
             .retain(|id, _| tool_calls.contains_key(id));
@@ -4392,7 +4421,7 @@ impl Translate {
     ) -> impl Iterator<Item = &'a String> + 'a {
         self.tool_calls.iter().filter_map(move |(id, raw)| {
             (!denied.contains(id)
-                && is_open_tool(raw)
+                && is_open_tool(raw, self.antigravity)
                 && raw["rawInput"]["IsDaemon"].as_bool() != Some(true))
             .then_some(id)
         })
@@ -4483,7 +4512,7 @@ impl Translate {
             SessionUpdate::ToolCall(call) => {
                 let id = call.tool_call_id.0.to_string();
                 let raw = serde_json::to_value(&call).unwrap_or_default();
-                if acp_antigravity::is_update_steps(&raw) {
+                if self.antigravity && acp_antigravity::is_update_steps(&raw) {
                     self.plan_calls.insert(id);
                     return self.steps_plan(&raw);
                 }
@@ -4527,7 +4556,7 @@ impl Translate {
                         }
                     }
                 }
-                if acp_antigravity::is_update_steps(raw) {
+                if self.antigravity && acp_antigravity::is_update_steps(raw) {
                     return self.steps_call(&id, started);
                 }
                 let ended = matches!(raw["status"].as_str(), Some("completed" | "failed"));
@@ -4718,7 +4747,7 @@ impl Translate {
             raw_title.to_string()
         };
         let meta = &raw["_meta"];
-        let antigravity_subagent = acp_antigravity::subagent_tool(raw);
+        let antigravity_subagent = acp_antigravity::subagent_tool(raw).filter(|_| self.antigravity);
         // A subagent call names its tool only in metadata for some agents,
         // and only in its title for Antigravity.
         let name = match (self.subagent_calls.get(id), antigravity_subagent) {
