@@ -327,7 +327,7 @@ fn utility_setting_round_trips_validates_and_leaves_older_files_unchanged() {
 
     let group = json!({"provider": "anthropic", "llm_profile": null, "model": "claude-haiku-4-5",
         "reasoning_effort": "low", "thinking": "budget", "thinking_budget_tokens": 2048,
-        "reasoning_mode": null, "reasoning_summary": null});
+        "reasoning_mode": null, "reasoning_summary": null, "service_tier": null});
     let view = save_utility(&settings, group.clone()).unwrap();
     assert_eq!(view["utility_models"]["stored"], group);
     assert_eq!(view["utility_models"]["effective"], group);
@@ -911,4 +911,34 @@ fn run_journal_replay_stops_at_a_gap_for_subscriptions_and_publications() {
     let (publication, initial) = replay("run-missing", 0);
     assert!(publication.is_none());
     assert!(matches!(initial, Err(WorkspaceError::NotFound(_))));
+}
+
+#[test]
+fn a_role_naming_another_model_takes_no_service_tier_from_the_defaults() {
+    use spark_common::settings::ModelSettings;
+    use spark_workspace::settings::conversation_model_settings;
+    let (temp, settings) = fixture();
+    fs::write(
+        core(&settings),
+        "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\nservice_tier = \"fast\"\n",
+    )
+    .unwrap();
+    let project = temp.path().to_string_lossy().into_owned();
+    let tier = |role: ModelSettings| {
+        conversation_model_settings(&settings, &project, Some(&role), None)
+            .unwrap()
+            .unwrap()
+            .0
+            .service_tier
+    };
+    let effort_only = ModelSettings {
+        reasoning_effort: Some("high".into()),
+        ..ModelSettings::default()
+    };
+    assert_eq!(tier(effort_only).as_deref(), Some("fast"));
+    let other_model = ModelSettings {
+        model: Some("other-model".into()),
+        ..ModelSettings::default()
+    };
+    assert_eq!(tier(other_model), None);
 }

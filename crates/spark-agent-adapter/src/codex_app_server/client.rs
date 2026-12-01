@@ -54,6 +54,10 @@ pub struct CodexAppServerClient {
     /// Pinned system instructions sent as `developerInstructions` on
     /// `thread/start` and `thread/resume`.
     pub(super) developer_instructions: Option<String>,
+    /// Sent as `serviceTier` on `thread/start`, `thread/resume` and
+    /// `turn/start`. Standard is sent explicitly: a resumed thread otherwise
+    /// keeps its earlier tier over config.toml's Standard.
+    pub(super) service_tier: String,
     executable: PathBuf,
     connection: Connection,
 }
@@ -139,6 +143,7 @@ impl CodexAppServerClient {
             controls,
             clarifies,
             developer_instructions: None,
+            service_tier: "standard".to_string(),
             executable,
             connection,
         };
@@ -181,6 +186,7 @@ impl CodexAppServerClient {
         if let Some(instructions) = &self.developer_instructions {
             params["developerInstructions"] = json!(instructions);
         }
+        params["serviceTier"] = json!(self.service_tier);
         let response = self
             .send_request("thread/start", Some(params))
             .map_err(|error| self.with_diagnostics(error))?;
@@ -222,6 +228,7 @@ impl CodexAppServerClient {
         if let Some(instructions) = &self.developer_instructions {
             params["developerInstructions"] = json!(instructions);
         }
+        params["serviceTier"] = json!(self.service_tier);
         let response = self
             .send_request("thread/resume", Some(params))
             .map_err(|error| self.with_diagnostics(error))?;
@@ -390,6 +397,7 @@ impl CodexAppServerClient {
         // bypassing model_reasoning_summary in config.toml, so Spark's default
         // stays detailed summaries; an explicitly chosen level wins.
         params["summary"] = json!(reasoning_summary.unwrap_or(DEFAULT_REASONING_SUMMARY));
+        params["serviceTier"] = json!(self.service_tier);
         if let Some(path) = capture_path {
             crate::initial_context::write_if_absent(path, prompt).map_err(|error| {
                 CodexAppServerError::artifact(format!(

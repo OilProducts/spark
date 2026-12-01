@@ -1192,6 +1192,20 @@ describe('/model and /effort slash commands', () => {
         expect(sendConversationTurnValidated).not.toHaveBeenCalled()
     })
 
+    it('carries an inherited Service tier to a /model choice that offers it and drops it otherwise', async () => {
+        const tiered = { ...discovery, payload: { ...discovery.payload, models: discovery.payload.models.map((model) =>
+            model.id === 'gpt-5.4' || model.provider === 'claude-code' ? { ...model, supported_service_tiers: ['fast'] } : model) } }
+        const inheritedModelSettings = { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null, service_tier: 'fast' }
+        const toClaude = createComposer({ chatDraft: '/model claude-code/claude-opus-4-6', modelDiscovery: tiered, inheritedModelSettings })
+        toClaude.onChatComposerSubmit()
+        await Promise.resolve()
+        expect(toClaude.onModelSettingsChange).toHaveBeenCalledWith(expect.objectContaining({ provider: 'claude-code', service_tier: 'fast' }))
+        const toMini = createComposer({ chatDraft: '/model gpt-5.4-mini', modelDiscovery: tiered, inheritedModelSettings })
+        toMini.onChatComposerSubmit()
+        await Promise.resolve()
+        expect(toMini.onModelSettingsChange).toHaveBeenCalledWith(expect.objectContaining({ model: 'gpt-5.4-mini', service_tier: null }))
+    })
+
     it('surfaces clear inline errors on ambiguous or missing /model queries without sending', async () => {
         const ambiguous = createComposer({ chatDraft: '/model claude-opus-4-6' })
         ambiguous.onChatComposerSubmit()

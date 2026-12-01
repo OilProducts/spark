@@ -37,6 +37,8 @@ export interface ProjectChatModelMetadataResponse {
     supported_thinking?: string[]
     supported_reasoning_modes?: string[]
     supported_reasoning_summaries?: string[]
+    /** Service tiers beyond the implicit Standard. */
+    supported_service_tiers?: string[]
 
     reasoning_unverified?: boolean
     default_reasoning_effort?: string | null
@@ -270,6 +272,7 @@ function parseProjectChatModelMetadataResponse(
         ...(Array.isArray(record.supported_thinking) ? { supported_thinking: record.supported_thinking.filter((v): v is string => typeof v === "string") } : {}),
         ...(Array.isArray(record.supported_reasoning_modes) ? { supported_reasoning_modes: record.supported_reasoning_modes.filter((v): v is string => typeof v === "string") } : {}),
         ...(Array.isArray(record.supported_reasoning_summaries) ? { supported_reasoning_summaries: record.supported_reasoning_summaries.filter((v): v is string => typeof v === "string") } : {}),
+        ...(Array.isArray(record.supported_service_tiers) ? { supported_service_tiers: record.supported_service_tiers.filter((v): v is string => typeof v === "string") } : {}),
 
         ...(record.reasoning_unverified === true ? { reasoning_unverified: true } : {}),
     }

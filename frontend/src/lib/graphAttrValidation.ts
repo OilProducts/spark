@@ -16,6 +16,7 @@ const GRAPH_ATTR_STRING_KEYS: (keyof FlowDefinitionMetadata)[] = [
     'thinking_budget_tokens',
     'reasoning_mode',
     'reasoning_summary',
+    'service_tier',
     'session_config',
 ]
 
@@ -34,7 +35,7 @@ export const normalizeGraphAttrValue = (key: keyof FlowDefinitionMetadata, value
 
 export const validateGraphAttrValue = (key: keyof FlowDefinitionMetadata, value: string): string | null => {
     if (value && key === 'thinking_budget_tokens' && (!/^\d+$/.test(value) || Number(value) < 1024)) return 'thinking_budget_tokens must be an integer of at least 1024.'
-    const choices: Partial<Record<keyof FlowDefinitionMetadata, string[]>> = { thinking: ['adaptive', 'off', 'budget'], reasoning_mode: ['standard', 'pro'], reasoning_summary: ['auto', 'concise', 'detailed'] }
+    const choices: Partial<Record<keyof FlowDefinitionMetadata, string[]>> = { thinking: ['adaptive', 'off', 'budget'], reasoning_mode: ['standard', 'pro'], reasoning_summary: ['auto', 'concise', 'detailed'], service_tier: ['standard', 'fast', 'ultrafast', 'flex'] }
     if (value && choices[key] && !choices[key]!.includes(value)) return `Invalid ${key}.`
 
     if (key === 'max_retries') {

@@ -24,6 +24,7 @@ const RUN_RECORD_FIELDS: &[&str] = &[
     "thinking_budget_tokens",
     "reasoning_mode",
     "reasoning_summary",
+    "service_tier",
     "run_settings",
     "agent_settings",
     "node_overrides",

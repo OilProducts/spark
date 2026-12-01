@@ -5363,7 +5363,7 @@ describe('ProjectsPanel', () => {
 
   it.each([false, true])('serializes custom edits with revision checks and delayed saves (conflict: %s)', async (conflict) => {
     const user = userEvent.setup()
-    const initial = { provider: 'codex', llm_profile: null, model: 'gpt-5.4' as string | null, reasoning_effort: 'low', thinking: null, thinking_budget_tokens: null, reasoning_mode: null, reasoning_summary: null }
+    const initial = { provider: 'codex', llm_profile: null, model: 'gpt-5.4' as string | null, reasoning_effort: 'low', thinking: null, thinking_budget_tokens: null, reasoning_mode: null, reasoning_summary: null, service_tier: null }
     let effective = { ...initial }
     let revision = 1
     const requests: { expected_revision: string; model_settings: typeof initial }[] = []
@@ -5441,7 +5441,7 @@ describe('ProjectsPanel', () => {
         provider: 'claude-code', model: 'final-model', reasoning_effort: 'high',
       } })
       await act(async () => { saves[3]() })
-      expect(effective).toEqual({ provider: 'claude-code', llm_profile: null, model: 'final-model', reasoning_effort: 'high', thinking: null, thinking_budget_tokens: null, reasoning_mode: null, reasoning_summary: null })
+      expect(effective).toEqual({ provider: 'claude-code', llm_profile: null, model: 'final-model', reasoning_effort: 'high', thinking: null, thinking_budget_tokens: null, reasoning_mode: null, reasoning_summary: null, service_tier: null })
       expect(requests.map((request) => request.expected_revision)).toEqual(['1', '2', '3', '4'])
       expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent('final-model')
       expect(screen.getByRole('button', { name: /^Reasoning effort:/ })).toHaveTextContent('High')
@@ -5451,7 +5451,7 @@ describe('ProjectsPanel', () => {
 
   it('keeps a saved Codex summary through a model chosen while Codex checks, once its check is in', async () => {
     const user = userEvent.setup()
-    const saved = { provider: 'codex', llm_profile: null, model: 'gpt-5.4' as string | null, reasoning_effort: null, thinking: null, thinking_budget_tokens: null, reasoning_mode: null, reasoning_summary: 'detailed' }
+    const saved = { provider: 'codex', llm_profile: null, model: 'gpt-5.4' as string | null, reasoning_effort: null, thinking: null, thinking_budget_tokens: null, reasoning_mode: null, reasoning_summary: 'detailed', service_tier: null }
     let effective = { ...saved }
     let revision = 1
     let checked = false

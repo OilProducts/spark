@@ -26,7 +26,7 @@ vi.mock('@/features/roles/rolesModel', async (importOriginal) => ({
 
 vi.mock('@/components/model-chooser/useModelOptions', () => ({
     refreshModelOptions: () => {},
-    useModelOptions: () => ({ projectPath: null, payload: { models: [{ provider: 'openai', id: 'gpt-5.5', display: 'gpt-5.5', is_default: false, supported_reasoning_efforts: ['high'] }], providers: { codex: { status: 'available', error: null } } } }),
+    useModelOptions: () => ({ projectPath: null, payload: { models: [{ provider: 'openai', id: 'gpt-5.5', display: 'gpt-5.5', is_default: false, supported_reasoning_efforts: ['high'] }, { provider: 'codex', id: 'gpt-5.4', display: 'gpt-5.4', is_default: true, supported_service_tiers: ['fast'] }], providers: { codex: { status: 'available', error: null } } } }),
 }))
 
 vi.mock('@/lib/useLlmProfiles', () => ({
@@ -376,6 +376,29 @@ describe('Accessible node inspector fields', () => {
       }
     }
     expectLabelsAndReferences()
+  })
+
+  it('shows the project Fast tier inherited through an unset flow and clears it on the step', async () => {
+    const user = userEvent.setup()
+    const saved = useStore.getState()
+    // The project overrides the workspace's OpenAI model with Codex Fast.
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json({ models: url.includes('project_path=%2Fproject')
+      ? { scope: 'project', source: 'project', revision: '1', stored: {}, effective: { provider: 'codex', model: 'gpt-5.4', service_tier: 'fast' } }
+      : { scope: 'workspace', source: 'workspace', revision: '1', stored: {}, effective: { provider: 'openai', model: 'gpt-5.5' } } })))
+    useStore.setState({ activeProjectPath: '/project', flowMetadata: {} })
+    try {
+      const props = panelProps()
+      render(<NodeInspectorPanel {...props} />)
+      await user.click(await screen.findByRole('button', { name: 'Model: gpt-5.4, codex, Default, Tier: Fast' }))
+      await user.click(screen.getByRole('button', { name: /More options/ }))
+      await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Standard' }))
+      expect(props.onPropertyChange).toHaveBeenCalledWith('llm_provider', 'codex')
+      expect(props.onPropertyChange).toHaveBeenCalledWith('llm_model', 'gpt-5.4')
+      expect(props.onPropertyChange).toHaveBeenCalledWith('service_tier', '')
+    } finally {
+      vi.unstubAllGlobals()
+      useStore.setState({ activeProjectPath: saved.activeProjectPath, flowMetadata: saved.flowMetadata })
+    }
   })
 
   it('shows the stored session only on agent_task nodes', () => {

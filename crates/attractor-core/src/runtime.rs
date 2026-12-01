@@ -31,6 +31,8 @@ pub struct AgentSettings {
     pub reasoning_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
     /// An ACP harness's session controls, config ID to value ID.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub session_config: std::collections::BTreeMap<String, String>,
@@ -48,6 +50,7 @@ impl Default for AgentSettings {
             thinking_budget_tokens: None,
             reasoning_mode: None,
             reasoning_summary: None,
+            service_tier: None,
             session_config: Default::default(),
         }
     }
@@ -91,6 +94,8 @@ pub struct RunRecord {
     pub reasoning_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
     /// The run-wide settings resolved at launch: what an agent the flow does
     /// not declare (the result summary) executes with.
     #[serde(default, skip_serializing_if = "Option::is_none")]

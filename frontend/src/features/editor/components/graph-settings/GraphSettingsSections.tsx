@@ -4,7 +4,8 @@ import type { ExtensionAttrEntry } from '@/lib/extensionAttrs'
 import type { LaunchInputDefinition } from '@/lib/flowContracts'
 import { ModelChooser } from '@/components/model-chooser/ModelChooser'
 import { parseSessionConfig, sessionConfigText } from '@/lib/llmSuggestions'
-import type { FlowDefinitionMetadata, FlowMetadataErrors, UiDefaults } from '@/store'
+import type { FlowDefinitionMetadata, FlowMetadataErrors } from '@/store'
+import type { ModelSettings } from '@/lib/api/settingsApi'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -50,6 +51,7 @@ export const CORE_FLOW_METADATA_KEYS = new Set<string>([
     'thinking_budget_tokens',
     'reasoning_mode',
     'reasoning_summary',
+    'service_tier',
     'session_config',
 ])
 
@@ -435,7 +437,7 @@ export function GraphAdvancedAttrsSection({
     )
 }
 
-const MODEL_DEFAULT_KEYS = ['llm_provider', 'llm_profile', 'llm_model', 'reasoning_effort', 'thinking', 'thinking_budget_tokens', 'reasoning_mode', 'reasoning_summary', 'session_config'] as const satisfies readonly (keyof FlowDefinitionMetadata)[]
+const MODEL_DEFAULT_KEYS = ['llm_provider', 'llm_profile', 'llm_model', 'reasoning_effort', 'thinking', 'thinking_budget_tokens', 'reasoning_mode', 'reasoning_summary', 'service_tier', 'session_config'] as const satisfies readonly (keyof FlowDefinitionMetadata)[]
 
 interface GraphLlmDefaultsSectionProps {
     canApplyDefaults: boolean
@@ -443,7 +445,7 @@ interface GraphLlmDefaultsSectionProps {
     /** What the last "Apply to agent steps" did. */
     appliedMessage: string | null
     flowMetadata: FlowDefinitionMetadata
-    uiDefaults: UiDefaults
+    inherited: ModelSettings | undefined
     projectPath: string | null
     applyDefaultsToNodes: () => void
     updateFlowMetadata: (key: keyof FlowDefinitionMetadata, value: string) => void
@@ -454,7 +456,7 @@ export function GraphLlmDefaultsSection({
     agentStepCount,
     appliedMessage,
     flowMetadata,
-    uiDefaults,
+    inherited,
     projectPath,
     applyDefaultsToNodes,
     updateFlowMetadata,
@@ -467,9 +469,9 @@ export function GraphLlmDefaultsSection({
             />
             <div className="space-y-3">
                 <ModelChooser projectPath={projectPath} inheritLabel="Workspace default"
-                    inherited={{ provider: uiDefaults.llm_provider || null, llm_profile: uiDefaults.llm_profile || null, model: uiDefaults.llm_model || null, reasoning_effort: uiDefaults.reasoning_effort || null, thinking: uiDefaults.thinking || null, thinking_budget_tokens: Number(uiDefaults.thinking_budget_tokens) || null, reasoning_mode: uiDefaults.reasoning_mode || null, reasoning_summary: uiDefaults.reasoning_summary || null }}
+                    inherited={inherited}
                     value={{ provider: flowMetadata.llm_provider || null, llm_profile: flowMetadata.llm_profile || null,
-                        model: flowMetadata.llm_model || null, reasoning_effort: flowMetadata.reasoning_effort || null, thinking: flowMetadata.thinking || null, thinking_budget_tokens: Number(flowMetadata.thinking_budget_tokens) || null, reasoning_mode: flowMetadata.reasoning_mode || null, reasoning_summary: flowMetadata.reasoning_summary || null, session_config: parseSessionConfig(flowMetadata.session_config) }}
+                        model: flowMetadata.llm_model || null, reasoning_effort: flowMetadata.reasoning_effort || null, thinking: flowMetadata.thinking || null, thinking_budget_tokens: Number(flowMetadata.thinking_budget_tokens) || null, reasoning_mode: flowMetadata.reasoning_mode || null, reasoning_summary: flowMetadata.reasoning_summary || null, service_tier: flowMetadata.service_tier || null, session_config: parseSessionConfig(flowMetadata.session_config) }}
                     onChange={(value) => {
                         updateFlowMetadata('llm_provider', value.provider || '')
                         updateFlowMetadata('llm_profile', value.llm_profile || '')
@@ -479,6 +481,7 @@ export function GraphLlmDefaultsSection({
                         updateFlowMetadata('thinking_budget_tokens', value.thinking_budget_tokens == null ? '' : String(value.thinking_budget_tokens))
                         updateFlowMetadata('reasoning_mode', value.reasoning_mode == null ? '' : String(value.reasoning_mode))
                         updateFlowMetadata('reasoning_summary', value.reasoning_summary == null ? '' : String(value.reasoning_summary))
+                        updateFlowMetadata('service_tier', value.service_tier == null ? '' : String(value.service_tier))
                         updateFlowMetadata('session_config', sessionConfigText(value.session_config))
                     }} />
                 <div className="flex flex-wrap items-center justify-between gap-2">

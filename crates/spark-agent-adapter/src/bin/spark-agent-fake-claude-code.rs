@@ -131,8 +131,9 @@ fn main() {
                                         "displayName": "Fable",
                                         "supportsEffort": true,
                                         "supportedEffortLevels": ["low", "high"],
+                                        "supportsFastMode": true,
                                     },
-                                    {"value": "sonnet", "displayName": "Sonnet"},
+                                    {"value": "sonnet", "displayName": "Sonnet", "supportsFastMode": false},
                                 ]},
                             },
                         })

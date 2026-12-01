@@ -155,6 +155,9 @@ pub struct ChatModelMetadata {
     pub supported_reasoning_modes: Vec<String>,
     #[serde(default)]
     pub supported_reasoning_summaries: Vec<String>,
+    /// Service tiers offered beyond the implicit Standard.
+    #[serde(default)]
+    pub supported_service_tiers: Vec<String>,
 
     #[serde(default)]
     pub reasoning_unverified: bool,
@@ -448,6 +451,7 @@ fn acp_chat_models(provider: &str, options: &[Value]) -> Vec<ChatModelMetadata> 
         supported_thinking: vec![],
         supported_reasoning_modes: vec![],
         supported_reasoning_summaries: vec![],
+        supported_service_tiers: vec![],
         reasoning_unverified: false,
     };
     match acp::select_option(options, "model") {
@@ -550,6 +554,7 @@ pub fn claude_code_chat_models_from_metadata(
             supported_thinking: vec![],
             supported_reasoning_modes: vec![],
             supported_reasoning_summaries: vec![],
+            supported_service_tiers: model.supported_service_tiers,
         })
         .collect()
 }
@@ -606,6 +611,7 @@ pub fn codex_chat_models_from_metadata(
             supported_thinking: vec![],
             supported_reasoning_modes: vec![],
             supported_reasoning_summaries: vec!["auto".into(), "concise".into(), "detailed".into()],
+            supported_service_tiers: model.supported_service_tiers,
             id: model.id,
         })
         .collect()
@@ -652,6 +658,7 @@ fn configured_profile_chat_models(
                 supported_thinking: vec![],
                 supported_reasoning_modes: vec![],
                 supported_reasoning_summaries: vec![],
+                supported_service_tiers: vec![],
             });
         }
     }
@@ -674,5 +681,6 @@ fn unified_chat_model(
         supported_thinking: model.supported_thinking,
         supported_reasoning_modes: model.supported_reasoning_modes,
         supported_reasoning_summaries: model.supported_reasoning_summaries,
+        supported_service_tiers: vec![],
     }
 }
