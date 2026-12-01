@@ -10,6 +10,8 @@ contracts:
   - context.request.constraints
   - context.request.validation_command
   - context.validation.command
+  - context.review.summary
+  - context.review.required_changes
   - context.review.contested
   - context.review.concerns
   writes_context:
@@ -46,6 +48,8 @@ Evaluate the change against `context.request.objective` and any `context.request
 3. **Scope discipline (anti-sprawl):** Every touched file and behavior change must be earned by the request and that clean mechanism. Block unrelated refactors, speculative abstractions, or unapproved changes to public contracts, trust boundaries, or security-relevant configuration unless the request explicitly requires them or the run's owner approved them.
 4. **Blast-radius regressions:** Check callers, invariants, error handling, and security along the paths this change touches. Do not expand scope into unrelated pre-existing defects outside the request and its blast radius.
 
-To block on a defect, name what reaches it in real use and what breaks; record non-blocking observations in `context.review.concerns` (keeping still-true concerns from earlier passes and promoting one only with new evidence). Re-check any `context.review.contested` entries from the author.
+To block on a defect, name what reaches it in real use and what breaks; record non-blocking observations and low-probability or synthetic edge cases in `context.review.concerns` (keeping still-true concerns from earlier passes and promoting one only with new evidence). Re-check any `context.review.contested` entries from the author.
+
+When `context.review.required_changes` or `context.review.summary` is present from an earlier review pass, verify those fixes and check for regressions they introduced (inspecting `git log` from `context.workspace.base_commit` to HEAD when helpful). Do not reverse a design direction requested by an earlier review pass unless it causes a concrete defect in real use or violates `context.request.objective` or `context.request.constraints`.
 
 This node may read files and run commands in the worktree, but must not edit files, stage, or commit. For `fix`, set `context.review.summary` (concise verdict with evidence), `context.review.required_changes` (actionable findings: each defect, what reaches it, and the outcome needed, plus any delete-or-simplify items), and `context.review.concerns`. For `ready`, set `context.review.concerns`, and clear `context.review.summary`, `context.review.required_changes`, and `context.review.contested` to null. Choose `blocked` only when you cannot complete the review at all; finding defects is `fix`, not `blocked`. Respond with ONLY a JSON decision envelope.
