@@ -3780,6 +3780,11 @@ fn app_server_stale_spawn_or_start_activity_does_not_reopen_terminal_subagent() 
 /// One agent turn of the fake app-server replaying `messages` on thread
 /// `thread-test`, turn `turn-test`, before it answers "Ack".
 fn run_fixture_turn(messages: &[Value]) -> AgentTurnOutput {
+    run_fixture_turn_in("tool-calls", messages)
+}
+
+/// One agent turn of the fake app-server in `mode` replaying `messages`.
+fn run_fixture_turn_in(mode: &str, messages: &[Value]) -> AgentTurnOutput {
     let _lock = ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -3795,7 +3800,7 @@ fn run_fixture_turn(messages: &[Value]) -> AgentTurnOutput {
     )
     .unwrap();
     let _bin_guard = EnvVarGuard::set("SPARK_CODEX_APP_SERVER_BIN", fake_codex_app_server_bin());
-    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_MODE", "tool-calls");
+    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_MODE", mode);
     let _trace_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_TOOL_TRACE", &fixture);
     let _runtime_guard = EnvVarGuard::set(
         "ATTRACTOR_CODEX_RUNTIME_ROOT",
@@ -4315,37 +4320,83 @@ fn invalid_encrypted_content_on_a_resumed_thread_is_a_thread_resume_failure() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let temp = tempfile::tempdir().expect("tempdir");
-    let _env = fake_codex(temp.path(), "invalid-encrypted-content");
+    let resumed = |conversation_id: &str| {
+        let mut request = turn_request(temp.path(), conversation_id);
+        request.metadata.insert(
+            "spark.runtime.codex_app_server.thread_id".to_string(),
+            json!("thread-test"),
+        );
+        CodexAppServerBackend::new().run_agent_turn(request)
+    };
+    let verification_failure = "The encrypted content for item rs_test could not be verified.";
+    let env = fake_codex(temp.path(), "invalid-encrypted-content");
 
-    // A fresh thread has no saved reasoning to refuse: its turn just fails.
+    // A fresh thread has no saved reasoning to refuse: its turn just fails,
+    // with the error notification's message over the turn's generic one.
     let error = CodexAppServerBackend::new()
         .run_agent_turn(turn_request(temp.path(), "codex-fresh"))
         .expect_err("failed fresh turn");
-    assert!(
-        error.message.contains("invalid_encrypted_content"),
-        "{}",
-        error.message
-    );
+    assert_eq!(error.message, verification_failure);
 
-    let mut request = turn_request(temp.path(), "codex-resumed");
-    request.metadata.insert(
-        "spark.runtime.codex_app_server.thread_id".to_string(),
-        json!("thread-test"),
-    );
-    let output = CodexAppServerBackend::new()
-        .run_agent_turn(request)
-        .expect("resume failure is an outcome");
+    let output = resumed("codex-resumed").expect("resume failure is an outcome");
     let failure = output.thread_resume_failure.expect("thread resume failure");
     assert_eq!(
         failure.error_code.as_deref(),
         Some("codex_app_server_resume_failed")
     );
-    assert!(failure.message.starts_with("Bad request"));
+    assert_eq!(failure.message, verification_failure);
     assert_eq!(
-        failure.details.expect("details")["cause"]["codexErrorInfo"],
-        "badRequest"
+        failure.details.expect("details")["cause"]["message"],
+        verification_failure
     );
     assert!(output.final_assistant_text.is_none());
+    drop(env);
+
+    // Another failure keeps the saved thread, whatever stderr says.
+    let _env = fake_codex(temp.path(), "unrelated-turn-error");
+    let error = resumed("codex-unrelated").expect_err("failed resumed turn");
+    assert_eq!(error.message, "Rate limit reached");
+    let details = error.details.expect("diagnostics");
+    assert!(details["stderr"]
+        .as_str()
+        .is_some_and(|stderr| stderr.contains("invalid_encrypted_content")));
+}
+
+#[test]
+fn thread_replies_without_a_thread_id_carry_diagnostics() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _env = fake_codex(temp.path(), "thread-no-id");
+    let has_stderr = |details: &Value| {
+        details["stderr"]
+            .as_str()
+            .is_some_and(|stderr| stderr.contains("thread store unavailable"))
+            && details["executable"].is_string()
+    };
+
+    let error = CodexAppServerBackend::new()
+        .run_agent_turn(turn_request(temp.path(), "codex-no-id"))
+        .expect_err("thread/start without an id");
+    assert_eq!(error.message, "codex app-server did not return a thread id");
+    assert!(has_stderr(&error.details.expect("diagnostics")));
+
+    let mut request = turn_request(temp.path(), "codex-no-id-resume");
+    request.metadata.insert(
+        "spark.runtime.codex_app_server.thread_id".to_string(),
+        json!("thread-test"),
+    );
+    let failure = CodexAppServerBackend::new()
+        .run_agent_turn(request)
+        .expect("resume failure is an outcome")
+        .thread_resume_failure
+        .expect("thread resume failure");
+    assert_eq!(
+        failure.message,
+        "codex app-server did not return a thread id for thread/resume"
+    );
+    assert!(has_stderr(&failure.details.expect("diagnostics")));
 }
 
 #[test]
@@ -4400,42 +4451,51 @@ fn app_server_retried_reply_replaces_the_abandoned_partial_one() {
     let delta = |item: &str, text: &str| {
         message(
             "item/agentMessage/delta",
-            json!({"threadId": "t", "turnId": "u", "itemId": item, "delta": text}),
+            json!({"threadId": "thread-test", "turnId": "turn-test", "itemId": item, "delta": text}),
         )
     };
-    let mut state = CodexAppServerTurnState::default();
-    for notification in [
-        delta("msg-commentary", "Looking. "),
+    let completed = |item: &str, text: &str| {
         message(
             "item/completed",
-            json!({"threadId": "t", "turnId": "u", "item": {"type": "agentMessage", "id": "msg-commentary", "text": "Looking."}}),
-        ),
-        message(
-            "item/started",
-            json!({"threadId": "t", "turnId": "u", "item": {"type": "agentMessage", "id": "msg-1", "text": ""}}),
-        ),
-        delta("msg-1", "The answer is"),
-        message(
-            "error",
-            json!({"threadId": "t", "turnId": "u", "error": {"message": "stream disconnected"}, "willRetry": true}),
-        ),
-        delta("msg-2", "The answer is 42."),
-    ] {
-        process_codex_app_server_message(&notification, &mut state);
-    }
-    assert_eq!(state.agent_chunks.join(""), "Looking. The answer is 42.");
+            json!({"threadId": "thread-test", "turnId": "turn-test", "item": {"type": "agentMessage", "id": item, "text": text, "phase": "commentary"}}),
+        )
+    };
+    let retry = message(
+        "error",
+        json!({"threadId": "thread-test", "turnId": "turn-test", "error": {"message": "stream disconnected"}, "willRetry": true}),
+    );
 
-    // Without its completion, the turn's text is the replacement's.
+    // Completed commentary, an abandoned partial answer, and a replacement
+    // that streams through the turn's end without its own completion.
+    let output = run_fixture_turn_in(
+        "fixture-turn",
+        &[
+            delta("msg-commentary", "Looking."),
+            completed("msg-commentary", "Looking."),
+            delta("msg-1", "The answer is"),
+            retry.clone(),
+            delta("msg-2", "The answer is 42."),
+            message(
+                "turn/completed",
+                json!({"threadId": "thread-test", "turn": {"id": "turn-test", "status": "completed"}}),
+            ),
+        ],
+    );
+    assert_eq!(
+        output.final_assistant_text.as_deref(),
+        Some("The answer is 42.")
+    );
+
+    // A reply completed while the abandoned one streamed keeps its text.
     let mut state = CodexAppServerTurnState::default();
     for notification in [
         delta("msg-1", "Partial"),
-        message(
-            "error",
-            json!({"threadId": "t", "turnId": "u", "error": {"message": "stream disconnected"}, "willRetry": true}),
-        ),
-        delta("msg-2", "Whole answer."),
+        delta("msg-note", "Noted."),
+        completed("msg-note", "Noted."),
+        retry,
     ] {
         process_codex_app_server_message(&notification, &mut state);
     }
-    assert_eq!(state.resolved_agent_text(), "Whole answer.");
+    assert_eq!(state.agent_chunks, ["Noted."]);
+    assert_eq!(state.resolved_agent_text(), "Noted.");
 }

@@ -18,6 +18,14 @@ fn main() {
         let profile = env::var_os("USERPROFILE").unwrap_or_default();
         fs::write(file, profile.to_string_lossy().as_bytes()).expect("write profile file");
     }
+    // Diagnostics a failure's error should carry, written well before it.
+    match mode.as_str() {
+        "thread-no-id" => eprintln!("fake app-server: thread store unavailable"),
+        "unrelated-turn-error" => {
+            eprintln!("fake app-server: earlier request failed: invalid_encrypted_content")
+        }
+        _ => {}
+    }
     if mode == "hold-stdout" {
         // A descendant that keeps the app-server's stdout open after it exits.
         std::thread::sleep(std::time::Duration::from_secs(30));
@@ -41,7 +49,7 @@ fn main() {
                     | "question-then-exit"
                     | "question-then-orphan"
             ),
-            mode == "tool-calls",
+            matches!(mode.as_str(), "tool-calls" | "fixture-turn"),
         );
     }
 }
@@ -183,6 +191,10 @@ fn run_default(
             "thread/start" if mode == "thread-start-error" => write_json(
                 &mut stdout,
                 json!({"id": request_id, "error": {"code": -32000, "message": "thread start failed"}}),
+            ),
+            "thread/start" | "thread/resume" if mode == "thread-no-id" => write_json(
+                &mut stdout,
+                json!({"id": request_id, "result": {"thread": {}}}),
             ),
             "thread/start" if !model_list_only => write_json(
                 &mut stdout,
@@ -330,19 +342,20 @@ fn run_default(
                         "\x1b[31mthread 'main' panicked at src/fake.rs:7:5:\x1b[0m\nfake app-server crash\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"
                     );
                     std::process::exit(101);
-                } else if mode == "invalid-encrypted-content" {
-                    let error = json!({
-                        "message": "Bad request",
-                        "codexErrorInfo": "badRequest",
-                        "additionalDetails": "{\"error\":{\"code\":\"invalid_encrypted_content\",\"message\":\"The encrypted content could not be verified.\"}}",
-                    });
+                } else if mode == "invalid-encrypted-content" || mode == "unrelated-turn-error" {
+                    // The specific error, then a turn end that only says it failed.
+                    let message = if mode == "invalid-encrypted-content" {
+                        "The encrypted content for item rs_test could not be verified."
+                    } else {
+                        "Rate limit reached"
+                    };
                     write_json(
                         &mut stdout,
-                        json!({"method": "error", "params": {"threadId": "thread-test", "turnId": "turn-test", "error": error, "willRetry": false}}),
+                        json!({"method": "error", "params": {"threadId": "thread-test", "turnId": "turn-test", "error": {"message": message, "codexErrorInfo": null, "additionalDetails": null}, "willRetry": false}}),
                     );
                     write_json(
                         &mut stdout,
-                        json!({"method": "turn/completed", "params": {"threadId": "thread-test", "turn": {"id": "turn-test", "status": "failed", "error": error}}}),
+                        json!({"method": "turn/completed", "params": {"threadId": "thread-test", "turn": {"id": "turn-test", "status": "failed", "error": {"message": "turn failed"}}}}),
                     );
                 } else if mode == "stall-stdin" {
                     // Reads nothing more until the `resume` gate opens.
@@ -366,6 +379,9 @@ fn run_default(
                         &mut stdout,
                         json!({"method": "item/agentMessage/delta", "params": {"threadId": "thread-test", "turnId": "turn-test", "itemId": "msg-answer", "delta": "Half done."}}),
                     );
+                } else if mode == "fixture-turn" {
+                    // The fixture ends the turn itself.
+                    emit_tool_notifications(&mut stdout);
                 } else if tool_calls {
                     emit_tool_notifications(&mut stdout);
                     emit_turn_completion(

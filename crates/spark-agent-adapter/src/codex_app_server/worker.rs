@@ -924,6 +924,7 @@ impl Worker {
             let item_id = source.item_id;
             let text = non_empty(&text).unwrap_or("Stopped.").to_string();
             turn.state.final_agent_message = Some(text.clone());
+            turn.state.streaming_agent_item = None;
             let index = normalized
                 .iter()
                 .position(|event| event.kind == TurnStreamEventKind::TurnCompleted)

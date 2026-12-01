@@ -195,7 +195,9 @@ impl CodexAppServerClient {
             .and_then(non_empty)
             .map(str::to_string)
             .ok_or_else(|| {
-                CodexAppServerError::runtime("codex app-server did not return a thread id")
+                self.with_diagnostics(CodexAppServerError::runtime(
+                    "codex app-server did not return a thread id",
+                ))
             })
     }
 
@@ -235,9 +237,9 @@ impl CodexAppServerClient {
             .and_then(non_empty)
             .map(str::to_string)
             .ok_or_else(|| {
-                CodexAppServerError::runtime(
+                self.with_diagnostics(CodexAppServerError::runtime(
                     "codex app-server did not return a thread id for thread/resume",
-                )
+                ))
             })
     }
 
