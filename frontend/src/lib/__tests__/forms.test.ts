@@ -124,3 +124,48 @@ it('reads forms and replies off the wire and shows a reply in labelled lines', (
     ])
     expect(replyLines(fields, { action: 'cancel' })).toEqual([])
 })
+
+// Antigravity's ask_question shape: numbered questions, a choice or multi-select perhaps with an
+// optional "Other" text companion.
+const numbered = {
+    type: 'object',
+    properties: {
+        q10: { type: 'string', title: 'Tenth?', oneOf: [{ const: '', title: '' }] },
+        q2: { type: 'array', title: 'Second?', items: { type: 'string', enum: ['X', 'Y'] } },
+        q2_other: { type: 'string', title: 'Other' },
+        q1: { type: 'string', title: 'First?', enum: ['A', 'B'] },
+        q1_other: { type: 'string', title: ' other ', maxLength: 3 },
+    },
+    required: ['q10'],
+}
+
+it('reads numbered questions in number order, each "Other" text folded into its question', () => {
+    const questions = formFields(numbered)
+    expect(questions.map((field) => [field.name, field.other?.name ?? null])).toEqual([['q1', 'q1_other'], ['q2', 'q2_other'], ['q10', null]])
+    expect(questions[0].other).toMatchObject({ label: 'First? (Other)', kind: 'text', required: false })
+    expect(questions[2].choices).toEqual([{ value: '', label: '' }])
+    const draft = initialDraft(questions)
+    expect(draft).toEqual({ q1: null, q1_other: null, q2: null, q2_other: null, q10: null })
+    expect(draftReply(questions, { ...draft, q10: '' })).toEqual({ reply: { action: 'accept', content: { q10: '' } } })
+    expect(draftReply(questions, { ...draft, q10: '', q1_other: 'Cee', q2: ['X'], q2_other: '' })).toEqual({
+        reply: { action: 'accept', content: { q1_other: 'Cee', q2: ['X'], q2_other: '', q10: '' } },
+    })
+    expect(draftReply(questions, { ...draft, q10: '', q1_other: 'Ceee' })).toEqual({ field: 'q1_other', error: 'First? (Other) is too long.' })
+    expect(replyLines(questions, { action: 'accept', content: { q1_other: 'Cee', q2: ['X'] } })).toEqual([
+        { label: 'First? (Other)', value: 'Cee' }, { label: 'Second?', value: 'X' },
+    ])
+})
+
+it('keeps an "_other" field as its own question unless it is an optional "Other" text beside a choice', () => {
+    const names = (properties: Record<string, unknown>, required: string[] = []) => formFields({ type: 'object', properties, required }).map((field) => field.name)
+    const choice = { type: 'string', enum: ['A'] }
+    expect(names({ q1: { type: 'string' }, q1_other: { type: 'string', title: 'Other' } })).toEqual(['q1', 'q1_other'])
+    expect(names({ q1: choice, q1_other: { type: 'string', title: 'Other' } }, ['q1_other'])).toEqual(['q1', 'q1_other'])
+    expect(names({ q1: choice, q1_other: { type: 'string', title: 'Notes' } })).toEqual(['q1', 'q1_other'])
+    expect(names({ q1: choice, q1_other: { type: 'string', title: 'Other', enum: ['x'] } })).toEqual(['q1', 'q1_other'])
+    // One unnumbered question keeps the schema's order.
+    expect(names({ q2: choice, note: { type: 'string' }, q1: choice })).toEqual(['q2', 'note', 'q1'])
+    // A standalone `_other` question is unnumbered too; numbers past f64's exact integers sort exactly.
+    expect(names({ q2: choice, q2_other: { type: 'string', title: 'Notes' }, q1: choice })).toEqual(['q2', 'q2_other', 'q1'])
+    expect(names({ q9007199254740993: choice, q9007199254740992: choice, q03: choice })).toEqual(['q03', 'q9007199254740992', 'q9007199254740993'])
+})
