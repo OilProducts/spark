@@ -225,31 +225,44 @@ it('asks numbered questions in order by their text, each "Other" text inline bes
     expect(onReply).toHaveBeenLastCalledWith({ action: 'accept', content: { q1: 'sqlite', q10: '' } })
 })
 
-it('opens the "Other" text with a question\'s own "Other" choice, and shows both defaults', async () => {
+it('opens the "Other" text with a question\'s own "Other" choice, where it may be left unset, and shows both defaults', async () => {
     const user = userEvent.setup()
     const onReply = renderSchema({ type: 'object', properties: {
         q1: { type: 'string', title: 'Which database?', enum: ['postgres', 'Other'] },
-        q1_other: { type: 'string', title: 'Other' },
+        q1_other: { type: 'string', title: 'Other', minLength: 3 },
         q2: { type: 'array', title: 'Which targets?', items: { anyOf: [{ const: 'web', title: 'Web' }, { const: 'x', title: 'other' }] } },
         q2_other: { type: 'string', title: 'Other' },
         q3: { type: 'string', title: 'Which shell?', enum: ['bash', 'zsh'], default: 'zsh' },
         q3_other: { type: 'string', title: 'Other', default: 'fish' },
+        q4: { type: 'string', title: 'Which editor?', enum: ['vim', 'Other'], default: 'Other' },
+        q4_other: { type: 'string', title: 'Other', default: 'ed', minLength: 3 },
     }, required: ['q1'] }, 'declared')
     expect(screen.getAllByRole('checkbox', { name: 'Other' })).toHaveLength(1)
-    expect(screen.getAllByRole('option', { name: 'Other' })).toHaveLength(1)
-    // Both defaults show, as they are sent.
+    expect(screen.getAllByRole('option', { name: 'Other' })).toHaveLength(2)
+    // Both defaults show, as they are sent; a choice defaulted to "Other" opens its text at once.
     expect(screen.getByRole('combobox', { name: 'Which shell? (optional)' })).toHaveDisplayValue('zsh')
     expect(screen.getByRole('checkbox', { name: 'Other' })).toBeChecked()
     expect(screen.getByRole('textbox', { name: 'Which shell? (Other)' })).toHaveValue('fish')
+    expect(screen.getByRole('textbox', { name: 'Which editor? (Other)' })).toHaveValue('ed')
+    // A default the "Other" text's own constraints refuse can still be left unset, keeping "Other" picked.
+    await user.click(screen.getByRole('checkbox', { name: 'Leave Which editor? (Other) unset' }))
+    expect(screen.getByRole('combobox', { name: 'Which editor? (optional)' })).toHaveDisplayValue('Other')
 
     const database = screen.getByRole('combobox', { name: 'Which database?' })
     await user.selectOptions(database, 'Other')
-    await user.type(screen.getByRole('textbox', { name: 'Which database? (Other)' }), 'duckdb')
+    const custom = screen.getByRole('textbox', { name: 'Which database? (Other)' })
+    expect(screen.getByRole('checkbox', { name: 'Leave Which database? (Other) unset' })).toBeChecked()
     await user.click(screen.getByRole('checkbox', { name: 'other' }))
-    await user.type(screen.getByRole('textbox', { name: 'Which targets? (Other)' }), 'tui')
+    await user.click(screen.getByRole('button', { name: 'Submit' }))
+    expect(onReply).toHaveBeenLastCalledWith({ action: 'accept', content: { q1: 'Other', q2: ['x'], q3: 'zsh', q3_other: 'fish', q4: 'Other' } })
+
+    await user.type(custom, 'duckdb')
+    expect(screen.getByRole('checkbox', { name: 'Leave Which database? (Other) unset' })).not.toBeChecked()
+    // An explicit empty text is sent as given.
+    await user.click(screen.getByRole('checkbox', { name: 'Leave Which targets? (Other) unset' }))
     await user.click(screen.getByRole('button', { name: 'Submit' }))
     expect(onReply).toHaveBeenLastCalledWith({ action: 'accept', content: {
-        q1: 'Other', q1_other: 'duckdb', q2: ['x'], q2_other: 'tui', q3: 'zsh', q3_other: 'fish',
+        q1: 'Other', q1_other: 'duckdb', q2: ['x'], q2_other: '', q3: 'zsh', q3_other: 'fish', q4: 'Other',
     } })
 
     await user.selectOptions(database, 'postgres')
@@ -257,17 +270,18 @@ it('opens the "Other" text with a question\'s own "Other" choice, and shows both
     expect(screen.queryByRole('textbox', { name: 'Which database? (Other)' })).toBeNull()
     expect(screen.queryByRole('textbox', { name: 'Which targets? (Other)' })).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Submit' }))
-    expect(onReply).toHaveBeenLastCalledWith({ action: 'accept', content: { q1: 'postgres', q2: [], q3: 'zsh', q3_other: 'fish' } })
+    expect(onReply).toHaveBeenLastCalledWith({ action: 'accept', content: { q1: 'postgres', q2: [], q3: 'zsh', q3_other: 'fish', q4: 'Other' } })
 })
 
-it('keeps a field named like an "Other" tick labelled apart from it', async () => {
+it('keeps every field labelled apart, whatever its name', async () => {
     const user = userEvent.setup()
     renderSchema({ type: 'object', properties: {
+        'q1_other-toggle': { type: 'string', title: 'Notes' },
         q1: { type: 'string', title: 'Pick', enum: ['a'] },
         q1_other: { type: 'string', title: 'Other' },
-        'q1-other': { type: 'string', title: 'Notes' },
     } }, 'ids')
     await user.click(screen.getByRole('checkbox', { name: 'Other' }))
-    expect(screen.getByRole('textbox', { name: 'Notes (optional)' })).toHaveAttribute('data-form-field', 'q1-other')
+    expect(screen.getByRole('checkbox', { name: 'Other' })).toBeChecked()
+    expect(screen.getByRole('textbox', { name: 'Notes (optional)' })).toHaveAttribute('data-form-field', 'q1_other-toggle')
     expect(screen.getByRole('textbox', { name: 'Pick (Other)' })).toHaveAttribute('data-form-field', 'q1_other')
 })
