@@ -917,6 +917,7 @@ impl CodergenHandler {
             settings.thinking_budget_tokens,
             settings.reasoning_mode.as_deref(),
             settings.reasoning_summary.as_deref(),
+            settings.service_tier.as_deref(),
         )
         .map_err(CodergenError::Backend)?;
         let provider = settings.provider.clone();
@@ -925,6 +926,7 @@ impl CodergenHandler {
             "thinking_budget_tokens": settings.thinking_budget_tokens,
             "reasoning_mode": settings.reasoning_mode,
             "reasoning_summary": settings.reasoning_summary,
+            "service_tier": settings.service_tier,
         });
         if !settings.session_config.is_empty() {
             if !spark_common::agent_settings::HarnessIdentity::is_acp(&provider) {

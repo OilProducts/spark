@@ -360,6 +360,8 @@ pub struct ModelSettings {
     pub thinking_budget_tokens: Option<u64>,
     pub reasoning_mode: Option<String>,
     pub reasoning_summary: Option<String>,
+    /// Native harness service tier; unset means Standard.
+    pub service_tier: Option<String>,
     /// Exact ACP session config selections beyond model and effort, by
     /// config ID, for the `acp:<id>` provider they were chosen from.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -399,6 +401,7 @@ pub fn validate_reasoning_control_fields(
     budget: Option<u64>,
     mode: Option<&str>,
     summary: Option<&str>,
+    service_tier: Option<&str>,
 ) -> std::result::Result<(), String> {
     for (field, value, allowed) in [
         ("thinking", thinking, &["adaptive", "off", "budget"][..]),
@@ -407,6 +410,11 @@ pub fn validate_reasoning_control_fields(
             "reasoning_summary",
             summary,
             &["auto", "concise", "detailed"][..],
+        ),
+        (
+            "service_tier",
+            service_tier,
+            &["standard", "fast", "ultrafast", "flex"][..],
         ),
     ] {
         if value.is_some_and(|value| !allowed.contains(&value)) {
@@ -424,8 +432,9 @@ pub fn validate_reasoning_controls(
     budget: Option<u64>,
     mode: Option<&str>,
     summary: Option<&str>,
+    service_tier: Option<&str>,
 ) -> std::result::Result<(), String> {
-    validate_reasoning_control_fields(thinking, budget, mode, summary)?;
+    validate_reasoning_control_fields(thinking, budget, mode, summary, service_tier)?;
     if thinking == Some("budget") {
         if !budget.is_some_and(|budget| budget >= 1024) {
             return Err("thinking_budget_tokens must be an integer of at least 1024 when thinking is budget".into());
@@ -467,6 +476,7 @@ impl ModelSettings {
                 .and_then(serde_json::Value::as_u64),
             reasoning_mode: text("reasoning_mode"),
             reasoning_summary: text("reasoning_summary"),
+            service_tier: text("service_tier"),
             session_config,
         }
     }
@@ -482,6 +492,7 @@ impl ModelSettings {
             thinking_budget_tokens,
             reasoning_mode,
             reasoning_summary,
+            service_tier,
             session_config,
         } = self;
         let present =
@@ -492,6 +503,7 @@ impl ModelSettings {
             || thinking_budget_tokens.is_some()
             || present(reasoning_mode)
             || present(reasoning_summary)
+            || present(service_tier)
             || !session_config.is_empty()
     }
 
@@ -511,6 +523,7 @@ impl ModelSettings {
             self.thinking_budget_tokens,
             self.reasoning_mode.as_deref(),
             self.reasoning_summary.as_deref(),
+            self.service_tier.as_deref(),
         )
         .map_err(SparkCommonError::SettingsValidation)?;
         if self.provider.is_some() == self.llm_profile.is_some() {

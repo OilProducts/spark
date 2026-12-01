@@ -445,6 +445,7 @@ fn codex_chat_models_map_live_metadata_and_synthesize_a_default() {
             is_default: false,
             supported_reasoning_efforts: vec!["low".to_string(), "medium".to_string()],
             default_reasoning_effort: Some("medium".to_string()),
+            supported_service_tiers: vec!["fast".to_string(), "flex".to_string()],
         },
         spark_agent_adapter::CodexModelMetadata {
             id: "gpt-5.5-mini".to_string(),
@@ -452,6 +453,7 @@ fn codex_chat_models_map_live_metadata_and_synthesize_a_default() {
             is_default: false,
             supported_reasoning_efforts: Vec::new(),
             default_reasoning_effort: None,
+            supported_service_tiers: Vec::new(),
         },
     ]);
     assert_eq!(mapped.len(), 2);
@@ -463,6 +465,8 @@ fn codex_chat_models_map_live_metadata_and_synthesize_a_default() {
     // Missing effort metadata stays missing: the picker offers only Default.
     assert!(mapped[1].supported_reasoning_efforts.is_empty());
     assert_eq!(mapped[1].default_reasoning_effort, None);
+    assert_eq!(mapped[0].supported_service_tiers, ["fast", "flex"]);
+    assert!(mapped[1].supported_service_tiers.is_empty());
 }
 
 #[test]
@@ -472,11 +476,13 @@ fn claude_code_chat_models_map_catalog_metadata_with_effort_support() {
             id: String::new(),
             display: "Default (recommended)".to_string(),
             supported_efforts: vec![],
+            supported_service_tiers: vec![],
         },
         spark_agent_adapter::ClaudeCodeModelMetadata {
             id: "claude-fable-5[1m]".to_string(),
             display: "Fable".to_string(),
             supported_efforts: vec!["low".to_string(), "max".to_string()],
+            supported_service_tiers: vec!["fast".to_string()],
         },
     ]);
     assert_eq!(mapped.len(), 2);
@@ -489,6 +495,7 @@ fn claude_code_chat_models_map_catalog_metadata_with_effort_support() {
     // Catalog effort levels pass through; the adapter applies them as --effort.
     assert!(mapped[0].supported_reasoning_efforts.is_empty());
     assert_eq!(mapped[1].supported_reasoning_efforts, ["low", "max"]);
+    assert_eq!(mapped[1].supported_service_tiers, ["fast"]);
     assert!(mapped
         .iter()
         .all(|model| model.default_reasoning_effort.is_none()));

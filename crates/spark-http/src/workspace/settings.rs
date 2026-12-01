@@ -167,6 +167,7 @@ fn settings_update_detail(rejection: &JsonRejection) -> String {
         "thinking",
         "reasoning_mode",
         "reasoning_summary",
+        "service_tier",
     ]
     .into_iter()
     .find(|field| detail.contains(field));

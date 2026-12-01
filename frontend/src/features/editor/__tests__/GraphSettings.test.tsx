@@ -137,7 +137,7 @@ describe('Graph and settings behavior', () => {
     expect(useStore.getState().uiDefaults.llm_provider).toBe('openai')
     await user.click(modelDefaultsCard().getByRole('button', { name: /^Save/ }))
     await screen.findByText('Saved. Applies to the next message.')
-    expect(serverModels).toEqual({ provider: 'anthropic', llm_profile: null, model: 'claude-sonnet-4-6', reasoning_effort: 'xhigh', thinking: null, thinking_budget_tokens: null, reasoning_mode: null, reasoning_summary: null })
+    expect(serverModels).toEqual({ provider: 'anthropic', llm_profile: null, model: 'claude-sonnet-4-6', reasoning_effort: 'xhigh', thinking: null, thinking_budget_tokens: null, reasoning_mode: null, reasoning_summary: null, service_tier: null })
     await chooseModel(user, 'Codex', 'gpt-5.5')
     await user.click(modelDefaultsCard().getByRole('button', { name: /^Discard/ }))
     await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent('claude-sonnet-4-6'))

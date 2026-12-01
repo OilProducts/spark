@@ -330,8 +330,10 @@ export function ModelChooser({
         ['thinking', 'Thinking', resolved.meta?.supported_thinking ?? []],
         ['reasoning_mode', 'Mode', resolved.meta?.supported_reasoning_modes ?? []],
         ['reasoning_summary', 'Summary', resolved.meta?.supported_reasoning_summaries ?? []],
+        ['service_tier', 'Service tier', resolved.meta?.supported_service_tiers ?? []],
     ] as const).map(([field, label, offeredOptions]) => {
-        const current = effective[field] ?? null
+        // An explicit Standard tier is the unset default.
+        const current = field === 'service_tier' && effective[field] === 'standard' ? null : effective[field] ?? null
         const hasNonDefaultSaved = field === 'reasoning_mode'
             ? Boolean(current && current !== 'standard')
             : Boolean(current)
@@ -368,6 +370,9 @@ export function ModelChooser({
     }
     if (effective.reasoning_summary) {
         activeSecondaryLabels.push(`Summary: ${effortLabel(effective.reasoning_summary)}`)
+    }
+    if (effective.service_tier && effective.service_tier !== 'standard') {
+        activeSecondaryLabels.push(`Tier: ${effortLabel(effective.service_tier)}`)
     }
     for (const [controlId, savedVal] of savedSessionEntries) {
         const control = controls.find((entry) => entry.id === controlId)
@@ -701,7 +706,7 @@ export function ModelChooser({
                                                             >
                                                                 {optionValue
                                                                     ? `${effortLabel(optionValue)}${isUnoffered ? ' (saved)' : ''}`
-                                                                    : 'Default'}
+                                                                    : field === 'service_tier' ? 'Standard' : 'Default'}
                                                             </Button>
                                                         )
                                                     })}

@@ -86,6 +86,7 @@ pub fn resolve_agent_settings(
         thinking,
         reasoning_mode: first_text(|l| &l.reasoning_mode).map(str::to_string),
         reasoning_summary: first_text(|l| &l.reasoning_summary).map(str::to_string),
+        service_tier: first_text(|l| &l.service_tier).map(str::to_string),
         session_config: own()
             .map(|l| &l.session_config)
             .find(|controls| !controls.is_empty())
@@ -581,6 +582,7 @@ pub fn launch_record(
     record.thinking_budget_tokens = run.thinking_budget_tokens;
     record.reasoning_mode = run.reasoning_mode.clone();
     record.reasoning_summary = run.reasoning_summary.clone();
+    record.service_tier = run.service_tier.clone();
     record.run_settings = Some(run.clone());
     record.agent_settings = nodes;
     record.node_overrides = overrides;
@@ -675,6 +677,7 @@ fn defaults_layer(defaults: &FlowDefaults) -> ExecutionConfig {
         thinking_budget_tokens: defaults.thinking_budget_tokens,
         reasoning_mode: defaults.reasoning_mode.clone(),
         reasoning_summary: defaults.reasoning_summary.clone(),
+        service_tier: defaults.service_tier.clone(),
         session_config: defaults.session_config.clone(),
     }
 }
@@ -689,6 +692,7 @@ fn workspace_layer(settings: &ModelSettings) -> ExecutionConfig {
         thinking_budget_tokens: settings.thinking_budget_tokens,
         reasoning_mode: settings.reasoning_mode.clone(),
         reasoning_summary: settings.reasoning_summary.clone(),
+        service_tier: settings.service_tier.clone(),
         session_config: settings.session_config.clone(),
     }
 }

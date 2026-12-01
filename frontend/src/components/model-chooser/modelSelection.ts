@@ -105,6 +105,9 @@ function inheritUnsetSecondarySettings(
     if (value.reasoning_summary == null && inherited.reasoning_summary !== undefined) {
         out.reasoning_summary = inherited.reasoning_summary
     }
+    if (value.service_tier == null && inherited.service_tier !== undefined) {
+        out.service_tier = inherited.service_tier
+    }
     if (value.session_config === undefined && inherited.session_config !== undefined) {
         out.session_config = { ...inherited.session_config }
     }
@@ -351,6 +354,7 @@ export function selectModelSettings(
         thinking_budget_tokens: thinking === value.thinking ? value.thinking_budget_tokens : null,
         reasoning_mode: keep(value.reasoning_mode, meta?.supported_reasoning_modes),
         reasoning_summary: keep(value.reasoning_summary, meta?.supported_reasoning_summaries),
+        service_tier: keep(value.service_tier, meta?.supported_service_tiers),
         session_config: selection.provider === value.provider ? value.session_config : undefined,
     }
 }

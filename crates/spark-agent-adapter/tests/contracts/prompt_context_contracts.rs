@@ -535,6 +535,10 @@ fn resolved_reasoning_controls_reach_session_requests() {
             request: CodergenBackendRequest,
         ) -> Result<CodergenBackendOutput, CodergenError> {
             assert_eq!(request.reasoning_effort.as_deref(), Some("ultra"));
+            assert_eq!(
+                request.metadata["spark.execution.reasoning"]["service_tier"],
+                json!("fast")
+            );
             let environment =
                 ExecutionEnvironment::local(std::env::temp_dir()).with_metadata(request.metadata);
             let session = Session::new(
@@ -551,7 +555,7 @@ fn resolved_reasoning_controls_reach_session_requests() {
         }
     }
     let source = json!({"schema_version":"2", "id":"flow",
-        "defaults":{"thinking":"budget", "thinking_budget_tokens":2048, "reasoning_mode":"standard", "reasoning_summary":"detailed"},
+        "defaults":{"thinking":"budget", "thinking_budget_tokens":2048, "reasoning_mode":"standard", "reasoning_summary":"detailed", "service_tier":"fast"},
         "nodes":{"start":{"kind":"start", "routes":{"next":{"to":"work", "description":"Begin."}}}, "work":{"kind":"agent_task", "config":{"kind":"agent_task", "prompt":"hello"}, "execution":{"reasoning_effort":"ultra", "reasoning_mode":"pro", "thinking_budget_tokens":4096}, "contracts":{"response":"decision_envelope"}, "routes":{"done":{"to":"end", "description":"Done."}}}, "end":{"kind":"exit", "config":{"kind":"exit", "result":{"name":"completed", "outcome":"success"}}}}
     });
     let flow =
@@ -565,6 +569,8 @@ fn resolved_reasoning_controls_reach_session_requests() {
         "{diagnostics:?}"
     );
     let graph = attractor_dsl::apply_graph_transforms(&graph);
+    // The flow's default tier reaches a node that does not set its own.
+    assert!(graph.nodes["work"].attrs.contains_key("service_tier"));
     let mut request: CodergenRequest = serde_json::from_value(
         json!({"node_id":"work", "node": graph.nodes["work"], "graph":graph, "context":{}}),
     )
@@ -576,6 +582,7 @@ fn resolved_reasoning_controls_reach_session_requests() {
         thinking_budget_tokens: Some(4096),
         reasoning_mode: Some("pro".to_string()),
         reasoning_summary: Some("detailed".to_string()),
+        service_tier: Some("fast".to_string()),
         ..Default::default()
     };
     CodergenHandler::with_backend(Capture)
@@ -597,6 +604,7 @@ fn resolved_reasoning_controls_reach_session_requests() {
         ("thinking_budget_tokens", json!(12)),
         ("reasoning_mode", json!("fast")),
         ("reasoning_summary", json!("none")),
+        ("service_tier", json!("priority")),
     ] {
         let mut source = source.clone();
         source["defaults"][field] = invalid;

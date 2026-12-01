@@ -1036,6 +1036,7 @@ pub fn conversation_model_settings(
         group.thinking_budget_tokens = role.thinking_budget_tokens.or(group.thinking_budget_tokens);
         group.reasoning_mode = role.reasoning_mode.clone().or(group.reasoning_mode);
         group.reasoning_summary = role.reasoning_summary.clone().or(group.reasoning_summary);
+        group.service_tier = role.service_tier.clone().or(group.service_tier);
         if !role.session_config.is_empty() {
             group.session_config = role.session_config.clone();
         }
