@@ -4587,6 +4587,24 @@ fn app_server_retried_reply_replaces_the_abandoned_partial_one() {
     }
     assert_eq!(state.agent_chunks, ["Noted."]);
     assert_eq!(state.resolved_agent_text(), "Noted.");
+
+    // A silent reconnect (no willRetry notification) can leave an older item's
+    // deltas buffered before a replacement item completes directly.
+    let silent = run_fixture_turn_in(
+        "fixture-turn",
+        &[
+            delta("msg-old", "Abandoned partial answer. "),
+            message(
+                "item/completed",
+                json!({"threadId": "thread-test", "turnId": "turn-test", "item": {"type": "agentMessage", "id": "msg-final", "text": "REPLACEMENT", "phase": "final_answer"}}),
+            ),
+            message(
+                "turn/completed",
+                json!({"threadId": "thread-test", "turn": {"id": "turn-test", "status": "completed"}}),
+            ),
+        ],
+    );
+    assert_eq!(silent.final_assistant_text.as_deref(), Some("REPLACEMENT"));
 }
 
 #[test]

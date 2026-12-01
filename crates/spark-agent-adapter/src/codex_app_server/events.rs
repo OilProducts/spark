@@ -194,6 +194,9 @@ pub fn process_codex_app_server_message(
                 if let Some(text) = extract_agent_message_text_from_item(item) {
                     let phase = remember_agent_message_phase(item, state)
                         .or_else(|| agent_message_phase(item));
+                    // A completed assistant message supersedes any earlier
+                    // uncompleted stream (e.g. after a silent WebSocket retry).
+                    state.streaming_agent_item = None;
                     state.final_agent_message = Some(text.clone());
                     state.final_agent_item = item_id.clone();
                     events.push(
@@ -456,8 +459,12 @@ pub fn process_codex_app_server_message(
                     });
                 state.turn_error = Some(error.clone());
                 state.last_error = Some(error);
-                if state.turn_error_details.is_none() {
-                    state.turn_error_details = turn.get("error").filter(|e| !e.is_null()).cloned();
+                if let Some(turn_error) = turn.get("error").filter(|e| !e.is_null()) {
+                    if state.turn_error_details.is_none()
+                        || super::error::invalid_encrypted_content(turn_error)
+                    {
+                        state.turn_error_details = Some(turn_error.clone());
+                    }
                 }
             }
             events.push(
