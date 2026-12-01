@@ -10,7 +10,7 @@ use spark_common::events::{TurnStreamEvent, TurnStreamEventKind, TurnStreamSourc
 use super::auth;
 use super::client::{CodexAppServerClient, CodexAppServerTurnResult};
 use super::controls::{interrupt_registry, SteerMessage, TurnStop};
-use super::error::CodexAppServerError;
+use super::error::{invalid_encrypted_content, CodexAppServerError};
 use super::json::{metadata_string, non_empty};
 use super::user_input::{
     find_pending_request_user_input, request_user_input_answer_payload,
@@ -117,29 +117,32 @@ impl CodexAppServerBackend {
             .filter(|attachment| attachment.is_native_image())
             .map(|attachment| attachment.path.clone())
             .collect::<Vec<_>>();
+        // The saved thread cannot go on: the caller starts afresh.
+        let resume_failed = |item_id: &str, error: CodexAppServerError| {
+            let output = thread_resume_failure_output(
+                item_id,
+                AgentThreadResumeFailure {
+                    message: error.message,
+                    error_code: Some("codex_app_server_resume_failed".to_string()),
+                    details: error.details,
+                },
+            );
+            // No turn will take a message the sink may send.
+            stop.close();
+            if let Some(sink) = event_sink.as_ref() {
+                for event in &output.events {
+                    sink(event.clone());
+                }
+            }
+            output
+        };
+        let resumed = resume_thread_id.is_some();
         let thread_id = if let Some(thread_id) = resume_thread_id {
             match client.resume_thread(&thread_id, model.as_deref(), Some(&request.project_path)) {
                 Ok(resumed) => resumed,
                 // Authentication failure says nothing about the saved thread's validity.
                 Err(error) if auth::requires_login(&error.message) => return Err(error),
-                Err(error) => {
-                    let output = thread_resume_failure_output(
-                        "thread/resume",
-                        AgentThreadResumeFailure {
-                            message: error.message,
-                            error_code: Some("codex_app_server_resume_failed".to_string()),
-                            details: error.details,
-                        },
-                    );
-                    // No turn will take a message the sink may send.
-                    stop.close();
-                    if let Some(sink) = event_sink.as_ref() {
-                        for event in &output.events {
-                            sink(event.clone());
-                        }
-                    }
-                    return Ok(output);
-                }
+                Err(error) => return Ok(resume_failed("thread/resume", error)),
             }
         } else {
             client.start_thread(
@@ -167,11 +170,27 @@ impl CodexAppServerBackend {
                 .and_then(|v| v["reasoning_summary"].as_str()),
             request.chat_mode.as_deref(),
             Some(&request.project_path),
-            event_sink,
+            event_sink.clone(),
             capture_path.as_deref(),
             capture_observer,
-        )?;
-        Ok(agent_output_from_app_server_result(result))
+        );
+        match result {
+            Ok(result) => Ok(agent_output_from_app_server_result(result)),
+            // A resumed thread whose saved reasoning Codex no longer accepts,
+            // judged by Codex's error alone (`with_diagnostics` keeps it as
+            // the cause), never by the app-server's stderr.
+            Err(error)
+                if resumed
+                    && error
+                        .details
+                        .as_ref()
+                        .and_then(|details| details.get("cause"))
+                        .is_some_and(invalid_encrypted_content) =>
+            {
+                Ok(resume_failed("turn/start", error))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Steers the conversation's running turn with a user message through

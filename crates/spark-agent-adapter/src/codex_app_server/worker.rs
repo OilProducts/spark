@@ -16,7 +16,8 @@ use super::controls::{SteerMessage, TurnStop};
 use super::error::{overloaded, rpc_error, CodexAppServerError};
 use super::events::{
     event, extract_turn_id, parse_jsonrpc_line, process_codex_app_server_message,
-    process_subagent_thread_message, release_held_subagent_messages, CodexAppServerTurnState,
+    process_subagent_thread_message, release_held_subagent_messages, settle_running_commands,
+    CodexAppServerTurnState,
 };
 use super::json::{id_key, json_len, non_empty};
 use super::trace::{lock, Trace};
@@ -91,8 +92,8 @@ impl Ended {
     }
 }
 
-const REQUEST_EXITED: &str = "codex app-server exited unexpectedly";
-const TURN_EXITED: &str = "codex app-server exited before turn completion";
+pub(super) const REQUEST_EXITED: &str = "codex app-server exited unexpectedly";
+pub(super) const TURN_EXITED: &str = "codex app-server exited before turn completion";
 const REQUEST_TIMED_OUT: &str = "codex app-server request timed out waiting for response";
 /// How often a flow question's answer is looked for.
 const FLOW_POLL: Duration = Duration::from_millis(100);
@@ -181,15 +182,17 @@ impl Turn {
         if state.turn_status.as_deref().is_some_and(|status| {
             status != "completed" && !(self.stopping && status == "interrupted")
         }) {
-            return Err(CodexAppServerError::runtime(
+            let error = CodexAppServerError::runtime(
                 state
                     .turn_error
                     .clone()
                     .unwrap_or_else(|| "codex app-server turn failed".to_string()),
-            ));
+            );
+            return Err(with_turn_error_details(error, &state));
         }
         if let Some(error) = state.last_error.clone() {
-            return Err(CodexAppServerError::runtime(error));
+            let error = CodexAppServerError::runtime(error);
+            return Err(with_turn_error_details(error, &state));
         }
         Ok(CodexAppServerTurnResult {
             thread_id: self.thread_id.clone(),
@@ -897,15 +900,30 @@ impl Worker {
             .iter()
             .any(|event| event.kind == TurnStreamEventKind::TurnCompleted)
             && extracted_turn_id.as_deref() == Some(expected_turn_id.as_str());
+        if completed {
+            // Stopped with the app-server once the turn ends.
+            let index = normalized
+                .iter()
+                .position(|event| event.kind == TurnStreamEventKind::TurnCompleted)
+                .unwrap();
+            let settled = settle_running_commands(&mut turn.state)
+                .into_iter()
+                .map(|mut event| {
+                    event.source.app_thread_id = Some(turn.thread_id.clone());
+                    event.source.app_turn_id = Some(expected_turn_id.clone());
+                    event
+                });
+            normalized.splice(index..index, settled);
+        }
         // A turn stopped on request ends normally with what it had said.
         if completed && turn.stopping && turn.state.turn_status.as_deref() == Some("interrupted") {
             turn.state.turn_error = None;
             turn.state.last_error = None;
-            let (source, text) =
-                crate::events::latest_assistant_text(&turn.events).unwrap_or_default();
-            let item_id = source.item_id;
+            // What a retry abandoned is not the answer.
+            let (item_id, text) = turn.state.latest_reply();
             let text = non_empty(&text).unwrap_or("Stopped.").to_string();
             turn.state.final_agent_message = Some(text.clone());
+            turn.state.streaming_agent_item = None;
             let index = normalized
                 .iter()
                 .position(|event| event.kind == TurnStreamEventKind::TurnCompleted)
@@ -1130,6 +1148,16 @@ fn delivered_event(turn: &Turn, message_id: String, text: String) -> TurnStreamE
         details: None,
         phase: None,
         status: Some("delivered".to_string()),
+    }
+}
+
+fn with_turn_error_details(
+    error: CodexAppServerError,
+    state: &CodexAppServerTurnState,
+) -> CodexAppServerError {
+    match &state.turn_error_details {
+        Some(details) => error.with_details(details.clone()),
+        None => error,
     }
 }
 

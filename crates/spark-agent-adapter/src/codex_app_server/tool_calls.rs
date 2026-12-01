@@ -45,8 +45,126 @@ pub(super) fn tool_call_payload_from_codex_item(
         Some("fileChange") => file_change_tool_call_payload(item, default_status),
         Some("collabAgentToolCall") => subagent_tool_call_payload(item, default_status),
         Some("subAgentActivity" | "SubAgentActivity") => subagent_activity_payload(item),
+        Some("mcpToolCall") => mcp_tool_call_payload(item, default_status),
+        Some("dynamicToolCall") => dynamic_tool_call_payload(item, default_status),
+        Some("webSearch") => web_search_payload(item, default_status),
+        Some("imageView") => image_view_payload(item, default_status),
         _ => Value::Object(item.clone()),
     }
+}
+
+/// A call to a tool of any other kind than a command, file change or agent.
+fn dynamic_tool(item: &Map<String, Value>, title: &str, status: String) -> Value {
+    json!({
+        "id": object_text(item, &["id"]).unwrap_or_else(|| "tool".to_string()),
+        "kind": "dynamic_tool",
+        "status": status,
+        "title": title,
+    })
+}
+
+/// An MCP server's tool call: its result's text, or its error.
+fn mcp_tool_call_payload(item: &Map<String, Value>, default_status: &str) -> Value {
+    let server = item.get("server").and_then(sent_text);
+    let tool = item.get("tool").and_then(sent_text).unwrap_or("MCP tool");
+    let title = server.map_or_else(|| tool.to_string(), |server| format!("{server}: {tool}"));
+    let error = field(item, "error")["message"].as_str().and_then(non_empty);
+    let status = match error {
+        Some(_) => "failed".to_string(),
+        None => normalize_tool_status(item, default_status),
+    };
+    let mut tool_call = dynamic_tool(item, &title, status);
+    let result = field(item, "result");
+    let output = error.map(str::to_string).or_else(|| {
+        content_text(&result["content"]).or_else(|| {
+            (!result["structuredContent"].is_null())
+                .then(|| result["structuredContent"].to_string())
+        })
+    });
+    if let Some(output) = output {
+        tool_call["output"] = json!(output);
+    }
+    tool_call
+}
+
+/// A client-defined tool's call: its content's text.
+fn dynamic_tool_call_payload(item: &Map<String, Value>, default_status: &str) -> Value {
+    let tool = item.get("tool").and_then(sent_text).unwrap_or("Tool");
+    let status = match item.get("success").and_then(Value::as_bool) {
+        Some(false) => "failed".to_string(),
+        _ => normalize_tool_status(item, default_status),
+    };
+    let mut tool_call = dynamic_tool(item, tool, status);
+    let output = content_text(field(item, "contentItems"))
+        .or_else(|| item.get("output").and_then(sent_text).map(str::to_string));
+    if let Some(output) = output {
+        tool_call["output"] = json!(output);
+    }
+    tool_call
+}
+
+/// A web search, its query or page action as the call's shown command.
+fn web_search_payload(item: &Map<String, Value>, default_status: &str) -> Value {
+    let mut tool_call = dynamic_tool(
+        item,
+        "Web search",
+        normalize_tool_status(item, default_status),
+    );
+    let action = field(item, "action");
+    let text = |value: &Value| sent_text(value).map(str::to_string);
+    let command = match action["type"].as_str() {
+        Some("openPage") => text(&action["url"]).map(|url| format!("Open {url}")),
+        Some("findInPage") => match (text(&action["pattern"]), text(&action["url"])) {
+            (Some(pattern), Some(url)) => Some(format!("Find \"{pattern}\" in {url}")),
+            (pattern, url) => pattern.or(url),
+        },
+        _ => None,
+    }
+    .or_else(|| text(field(item, "query")))
+    .or_else(|| text(&action["query"]));
+    if let Some(command) = command {
+        tool_call["command"] = json!(command);
+    }
+    tool_call
+}
+
+/// An image the agent looked at.
+fn image_view_payload(item: &Map<String, Value>, default_status: &str) -> Value {
+    let mut tool_call = dynamic_tool(
+        item,
+        "View image",
+        normalize_tool_status(item, default_status),
+    );
+    let paths: Vec<&str> = item.get("path").and_then(sent_text).into_iter().collect();
+    tool_call["file_paths"] = json!(paths);
+    tool_call
+}
+
+/// An item's field, null when absent.
+fn field<'a>(item: &'a Map<String, Value>, key: &str) -> &'a Value {
+    item.get(key).unwrap_or(&Value::Null)
+}
+
+/// The readable text of a tool result's content, joined. Image, audio and
+/// binary entries are named by their type, never their data.
+fn content_text(content: &Value) -> Option<String> {
+    let text = content
+        .as_array()?
+        .iter()
+        .filter_map(|entry| {
+            let text = entry["text"]
+                .as_str()
+                .or(entry["resource"]["text"].as_str());
+            match (text, entry["type"].as_str()) {
+                (Some(text), _) => non_empty(text).map(str::to_string),
+                (None, Some("resource_link")) => entry["uri"].as_str().map(str::to_string),
+                (None, Some(kind)) => Some(format!("[{kind}]")),
+                (None, None) => None,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    (!text.is_empty()).then_some(text)
 }
 
 pub(super) fn command_execution_tool_call_payload(
@@ -79,9 +197,12 @@ pub(super) fn command_execution_tool_call_payload(
     }
     tool_call.insert(
         "output".to_string(),
-        object_text(payload, &["aggregatedOutput", "aggregated_output"])
-            .map(Value::String)
-            .unwrap_or(Value::Null),
+        // A string when it has any output: Codex sends null before it does.
+        ["aggregatedOutput", "aggregated_output"]
+            .iter()
+            .find_map(|key| payload.get(*key).and_then(Value::as_str))
+            .filter(|output| !output.is_empty())
+            .map_or(Value::Null, |output| json!(output)),
     );
     Value::Object(tool_call)
 }

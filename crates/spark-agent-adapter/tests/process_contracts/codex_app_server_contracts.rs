@@ -1144,10 +1144,22 @@ fn flow_question_is_answered_from_state_the_turn_is_not_woken_for() {
         output.response,
         spark_agent_adapter::CodergenBackendResponse::Text(ref text) if text == "Ack"
     ));
-    assert!(read_jsonrpc_log(&temp.path().join("codex-rpc.jsonl"))
+    let log = read_jsonrpc_log(&temp.path().join("codex-rpc.jsonl"));
+    assert!(log
         .iter()
         .any(|message| message["id"] == json!("server-request-1")
             && message["result"] == json!({"answers": {"choice": {"answers": ["A"]}}})));
+    let thread_start = log
+        .iter()
+        .find(|message| message["method"] == "thread/start")
+        .expect("thread/start");
+    assert_eq!(
+        thread_start["params"]["config"],
+        json!({
+            "features.concurrent_reasoning_summaries": true,
+            "features.default_mode_request_user_input": true,
+        })
+    );
 
     // A poll that cannot read the run's state fails the turn.
     let mut backend = RustLlmCodergenBackend::new(unified_llm_adapter::Client::new());
@@ -1555,6 +1567,22 @@ fn pinned_instructions_reach_codex_as_developer_instructions_on_start_and_resume
         assert_eq!(
             message["params"]["developerInstructions"],
             json!("Mission frame: pinned.")
+        );
+        // Tool calls never wait on reasoning summaries.
+        assert_eq!(
+            message["params"]["config"],
+            json!({"features.concurrent_reasoning_summaries": true}),
+            "{method}"
+        );
+        // A resumed thread's history is not replayed.
+        assert_eq!(
+            message["params"]["excludeTurns"],
+            if method == "thread/resume" {
+                json!(true)
+            } else {
+                Value::Null
+            },
+            "{method}"
         );
     }
     let turns: Vec<_> = messages
@@ -3752,6 +3780,11 @@ fn app_server_stale_spawn_or_start_activity_does_not_reopen_terminal_subagent() 
 /// One agent turn of the fake app-server replaying `messages` on thread
 /// `thread-test`, turn `turn-test`, before it answers "Ack".
 fn run_fixture_turn(messages: &[Value]) -> AgentTurnOutput {
+    run_fixture_turn_in("tool-calls", messages)
+}
+
+/// One agent turn of the fake app-server in `mode` replaying `messages`.
+fn run_fixture_turn_in(mode: &str, messages: &[Value]) -> AgentTurnOutput {
     let _lock = ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -3767,7 +3800,7 @@ fn run_fixture_turn(messages: &[Value]) -> AgentTurnOutput {
     )
     .unwrap();
     let _bin_guard = EnvVarGuard::set("SPARK_CODEX_APP_SERVER_BIN", fake_codex_app_server_bin());
-    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_MODE", "tool-calls");
+    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_MODE", mode);
     let _trace_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_TOOL_TRACE", &fixture);
     let _runtime_guard = EnvVarGuard::set(
         "ATTRACTOR_CODEX_RUNTIME_ROOT",
@@ -4161,4 +4194,426 @@ fn codex_usage_reads_each_plan_limit_window() {
             },
         ]
     );
+}
+
+#[test]
+fn app_server_mcp_dynamic_web_search_and_image_items_are_dynamic_tool_calls() {
+    let item = |method: &str, item: Value| json!({"method": method, "params": {"threadId": "thread-test", "turnId": "turn-test", "item": item}});
+    let mut state = CodexAppServerTurnState::default();
+    let events = [
+        item("item/started", json!({"type": "mcpToolCall", "id": "mcp-1", "server": "docs", "tool": "search", "status": "inProgress", "arguments": {"q": "x"}})),
+        item("item/completed", json!({"type": "mcpToolCall", "id": "mcp-1", "server": "docs", "tool": "search", "status": "completed",
+            "result": {"content": [{"type": "text", "text": "Found it."}], "structuredContent": null}, "error": null})),
+        item("item/completed", json!({"type": "mcpToolCall", "id": "mcp-2", "server": "docs", "tool": "fetch", "status": "failed",
+            "result": null, "error": {"message": "server unavailable"}})),
+        item("item/completed", json!({"type": "dynamicToolCall", "id": "dyn-1", "tool": "lookup", "status": "completed", "success": true,
+            "contentItems": [{"type": "inputText", "text": "42"}]})),
+        item("item/completed", json!({"type": "dynamicToolCall", "id": "dyn-2", "tool": "lookup", "status": "completed", "success": false,
+            "contentItems": null})),
+        item("item/started", json!({"type": "webSearch", "id": "web-1", "query": ""})),
+        item("item/completed", json!({"type": "webSearch", "id": "web-1", "query": "rust lazylock",
+            "action": {"type": "search", "query": "rust lazylock"}})),
+        item("item/completed", json!({"type": "webSearch", "id": "web-2", "query": "",
+            "action": {"type": "openPage", "url": "https://example.test/doc"}})),
+        item("item/completed", json!({"type": "imageView", "id": "img-1", "path": "/tmp/shot.png"})),
+    ]
+    .iter()
+    .flat_map(|message| process_codex_app_server_message(message, &mut state))
+    .collect::<Vec<_>>();
+    let calls = events
+        .iter()
+        .map(|event| {
+            (
+                event.kind.clone(),
+                event.tool_call.clone().expect("tool call"),
+            )
+        })
+        .collect::<Vec<_>>();
+    let call = |index: usize| &calls[index].1;
+    assert!(calls.iter().all(|(_, call)| call["kind"] == "dynamic_tool"));
+
+    assert_eq!(calls[0].0, TurnStreamEventKind::ToolCallStarted);
+    assert_eq!(call(0)["status"], "running");
+    assert_eq!(call(0)["title"], "docs: search");
+    assert_eq!(calls[1].0, TurnStreamEventKind::ToolCallCompleted);
+    assert_eq!(call(1)["output"], "Found it.");
+    assert_eq!(calls[2].0, TurnStreamEventKind::ToolCallFailed);
+    assert_eq!(call(2)["title"], "docs: fetch");
+    assert_eq!(call(2)["output"], "server unavailable");
+
+    assert_eq!(call(3)["title"], "lookup");
+    assert_eq!(call(3)["status"], "completed");
+    assert_eq!(call(3)["output"], "42");
+    assert_eq!(calls[4].0, TurnStreamEventKind::ToolCallFailed);
+
+    assert_eq!(calls[5].0, TurnStreamEventKind::ToolCallStarted);
+    assert_eq!(call(5)["title"], "Web search");
+    assert_eq!(call(6)["status"], "completed");
+    assert_eq!(call(6)["command"], "rust lazylock");
+    assert_eq!(call(7)["command"], "Open https://example.test/doc");
+
+    assert_eq!(call(8)["title"], "View image");
+    assert_eq!(call(8)["file_paths"], json!(["/tmp/shot.png"]));
+    assert_eq!(call(8)["status"], "completed");
+}
+
+#[test]
+fn app_server_tool_rows_show_web_searches_and_keep_media_data_out_of_output() {
+    let item = |item: Value| json!({"method": "item/completed", "params": {"threadId": "thread-test", "turnId": "turn-test", "item": item}});
+    let image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk";
+    let output = run_fixture_turn(&[
+        item(
+            json!({"type": "webSearch", "id": "web-1", "query": "rust lazylock",
+            "action": {"type": "search", "query": "rust lazylock"}}),
+        ),
+        item(json!({"type": "webSearch", "id": "web-2", "query": "",
+            "action": {"type": "findInPage", "url": "https://example.test/doc", "pattern": "LazyLock"}})),
+        item(
+            json!({"type": "mcpToolCall", "id": "mcp-1", "server": "browser", "tool": "screenshot", "status": "completed", "error": null,
+            "result": {"structuredContent": null, "content": [
+                {"type": "text", "text": "Captured the page."},
+                {"type": "image", "mimeType": "image/png", "data": image},
+                {"type": "audio", "mimeType": "audio/wav", "data": image},
+                {"type": "resource", "resource": {"uri": "file:///shot.png", "mimeType": "image/png", "blob": image}},
+                {"type": "resource", "resource": {"uri": "file:///notes.txt", "text": "Page notes."}},
+            ]}}),
+        ),
+        item(
+            json!({"type": "mcpToolCall", "id": "mcp-2", "server": "db", "tool": "query", "status": "completed", "error": null,
+            "result": {"content": [], "structuredContent": {"rows": 3}}}),
+        ),
+        item(
+            json!({"type": "dynamicToolCall", "id": "dyn-1", "tool": "render", "status": "completed", "success": true,
+            "contentItems": [{"type": "inputText", "text": "Rendered."}, {"type": "inputImage", "imageUrl": format!("data:image/png;base64,{image}")}]}),
+        ),
+    ]);
+    let call = |id: &str| {
+        output
+            .events
+            .iter()
+            .filter_map(|event| event.tool_call.as_ref())
+            .rfind(|call| call["id"] == id)
+            .unwrap_or_else(|| panic!("{id} call"))
+            .clone()
+    };
+    // The search's query or page action is the row's shown command.
+    assert_eq!(call("web-1")["command"], "rust lazylock");
+    assert_eq!(
+        call("web-2")["command"],
+        "Find \"LazyLock\" in https://example.test/doc"
+    );
+    // Readable text stays; media is named, never inlined.
+    assert_eq!(
+        call("mcp-1")["output"],
+        "Captured the page.\n\n[image]\n\n[audio]\n\n[resource]\n\nPage notes."
+    );
+    assert_eq!(call("mcp-2")["output"], r#"{"rows":3}"#);
+    assert_eq!(call("dyn-1")["output"], "Rendered.\n\n[inputImage]");
+    let serialized = serde_json::to_string(
+        &output
+            .events
+            .iter()
+            .map(|event| &event.tool_call)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert!(!serialized.contains(image));
+}
+
+#[test]
+fn app_server_error_details_are_shown_and_sign_in_failures_still_normalize() {
+    let error = |error: Value| {
+        process_codex_app_server_message(
+            &json!({"method": "error", "params": {"error": error, "willRetry": false}}),
+            &mut CodexAppServerTurnState::default(),
+        )
+        .remove(0)
+    };
+    let detailed =
+        error(json!({"message": "Bad request", "additionalDetails": "model overloaded"}));
+    assert_eq!(
+        detailed.error.as_deref(),
+        Some("Bad request (model overloaded)")
+    );
+    let unauthorized =
+        error(json!({"message": "unauthorized", "additionalDetails": "token revoked"}));
+    assert_eq!(
+        unauthorized.error_code.as_deref(),
+        Some("codex_auth_required")
+    );
+}
+
+#[test]
+fn app_server_crash_names_its_last_stderr_line_without_escapes_or_notes() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _env = fake_codex(temp.path(), "panic-mid-turn");
+    let error = CodexAppServerBackend::new()
+        .run_agent_turn(turn_request(temp.path(), "codex-crash"))
+        .expect_err("crashed turn");
+    assert_eq!(
+        error.message,
+        "codex app-server exited before turn completion: thread 'main' panicked at src/fake.rs:7:5:\nfake app-server crash"
+    );
+    let details = error.details.expect("diagnostics");
+    assert!(details["stderr"]
+        .as_str()
+        .is_some_and(|stderr| stderr.contains("RUST_BACKTRACE")));
+    assert!(details["executable"].is_string());
+
+    // A thread that cannot start keeps the app-server's diagnostics too.
+    let _mode = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_MODE", "thread-start-error");
+    let error = CodexAppServerBackend::new()
+        .run_agent_turn(turn_request(temp.path(), "codex-start"))
+        .expect_err("thread/start failure");
+    assert_eq!(
+        error.message,
+        "codex app-server thread/start failed: thread start failed"
+    );
+    let details = error.details.expect("diagnostics");
+    assert!(details["executable"].is_string());
+    assert_eq!(details["cause"]["error"]["message"], "thread start failed");
+}
+
+#[test]
+fn invalid_encrypted_content_on_a_resumed_thread_is_a_thread_resume_failure() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let resumed = |conversation_id: &str| {
+        let mut request = turn_request(temp.path(), conversation_id);
+        request.metadata.insert(
+            "spark.runtime.codex_app_server.thread_id".to_string(),
+            json!("thread-test"),
+        );
+        CodexAppServerBackend::new().run_agent_turn(request)
+    };
+    let verification_failure = "The encrypted content for item rs_test could not be verified.";
+    let env = fake_codex(temp.path(), "invalid-encrypted-content");
+
+    // A fresh thread has no saved reasoning to refuse: its turn just fails,
+    // with the error notification's message over the turn's generic one.
+    let error = CodexAppServerBackend::new()
+        .run_agent_turn(turn_request(temp.path(), "codex-fresh"))
+        .expect_err("failed fresh turn");
+    assert_eq!(error.message, verification_failure);
+
+    let output = resumed("codex-resumed").expect("resume failure is an outcome");
+    let failure = output.thread_resume_failure.expect("thread resume failure");
+    assert_eq!(
+        failure.error_code.as_deref(),
+        Some("codex_app_server_resume_failed")
+    );
+    assert_eq!(failure.message, verification_failure);
+    assert_eq!(
+        failure.details.expect("details")["cause"]["message"],
+        verification_failure
+    );
+    assert!(output.final_assistant_text.is_none());
+    drop(env);
+
+    // Another failure keeps the saved thread, whatever stderr says.
+    let _env = fake_codex(temp.path(), "unrelated-turn-error");
+    let error = resumed("codex-unrelated").expect_err("failed resumed turn");
+    assert_eq!(error.message, "Rate limit reached");
+    let details = error.details.expect("diagnostics");
+    assert!(details["stderr"]
+        .as_str()
+        .is_some_and(|stderr| stderr.contains("invalid_encrypted_content")));
+}
+
+#[test]
+fn thread_replies_without_a_thread_id_carry_diagnostics() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _env = fake_codex(temp.path(), "thread-no-id");
+    let has_stderr = |details: &Value| {
+        details["stderr"]
+            .as_str()
+            .is_some_and(|stderr| stderr.contains("thread store unavailable"))
+            && details["executable"].is_string()
+    };
+
+    let error = CodexAppServerBackend::new()
+        .run_agent_turn(turn_request(temp.path(), "codex-no-id"))
+        .expect_err("thread/start without an id");
+    assert_eq!(error.message, "codex app-server did not return a thread id");
+    assert!(has_stderr(&error.details.expect("diagnostics")));
+
+    let mut request = turn_request(temp.path(), "codex-no-id-resume");
+    request.metadata.insert(
+        "spark.runtime.codex_app_server.thread_id".to_string(),
+        json!("thread-test"),
+    );
+    let failure = CodexAppServerBackend::new()
+        .run_agent_turn(request)
+        .expect("resume failure is an outcome")
+        .thread_resume_failure
+        .expect("thread resume failure");
+    assert_eq!(
+        failure.message,
+        "codex app-server did not return a thread id for thread/resume"
+    );
+    assert!(has_stderr(&failure.details.expect("diagnostics")));
+}
+
+#[test]
+fn app_server_settles_commands_still_running_when_the_turn_completes() {
+    let parent = |method: &str, item: Value| json!({"method": method, "params": {"threadId": "thread-test", "turnId": "turn-test", "item": item}});
+    let command = |id: &str| json!({"type": "commandExecution", "id": id, "command": "sleep 100", "status": "inProgress", "aggregatedOutput": null});
+    let output = run_fixture_turn(&[
+        parent("item/started", command("cmd-done")),
+        parent(
+            "item/completed",
+            json!({"type": "commandExecution", "id": "cmd-done", "command": "sleep 100", "status": "completed", "aggregatedOutput": "ok"}),
+        ),
+        parent("item/started", command("cmd-dangling")),
+        json!({"method": "item/commandExecution/outputDelta", "params": {"threadId": "thread-test", "turnId": "turn-test", "itemId": "cmd-dangling", "delta": "partial\n"}}),
+        parent(
+            "item/started",
+            json!({"id": "act-1", "type": "subAgentActivity", "kind": "started", "agentThreadId": "thread-child", "agentPath": "/root/worker"}),
+        ),
+        json!({"method": "item/started", "params": {"threadId": "thread-child", "turnId": "turn-child", "item": command("cmd-child")}}),
+        json!({"method": "item/started", "params": {"threadId": "thread-child", "turnId": "turn-child", "item": command("cmd-child-late")}}),
+        // The subagent's turn ends before its command does; the command
+        // still completes, so nothing settles it.
+        json!({"method": "turn/completed", "params": {"threadId": "thread-child", "turn": {"id": "turn-child", "status": "completed"}}}),
+        json!({"method": "item/completed", "params": {"threadId": "thread-child", "turnId": "turn-child", "item":
+            {"type": "commandExecution", "id": "cmd-child-late", "command": "sleep 100", "status": "completed", "aggregatedOutput": "done"}}}),
+    ]);
+    let late = output
+        .events
+        .iter()
+        .filter(|event| event.source.item_id.as_deref() == Some("cmd-child-late"))
+        .map(|event| event.kind.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        late,
+        [
+            TurnStreamEventKind::ToolCallStarted,
+            TurnStreamEventKind::ToolCallCompleted
+        ]
+    );
+    let completed = output
+        .events
+        .iter()
+        .position(|event| event.kind == TurnStreamEventKind::TurnCompleted)
+        .expect("turn completed");
+    let settled = output.events[..completed]
+        .iter()
+        .filter(|event| event.kind == TurnStreamEventKind::ToolCallFailed)
+        .map(|event| {
+            (
+                event.source.item_id.as_deref(),
+                event.tool_call.clone().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(settled.len(), 2, "{settled:?}");
+    let (id, call) = &settled[0];
+    assert_eq!(*id, Some("cmd-dangling"));
+    assert_eq!(call["status"], "failed");
+    assert_eq!(call["command"], "sleep 100");
+    // What it printed stays shown.
+    assert_eq!(call["output"], "partial\n");
+    let started = output
+        .events
+        .iter()
+        .find(|event| event.source.item_id.as_deref() == Some("cmd-dangling"))
+        .and_then(|event| event.tool_call.as_ref())
+        .expect("started command");
+    assert_eq!(started["output"], Value::Null);
+    let (id, call) = &settled[1];
+    assert_eq!(*id, Some("cmd-child"));
+    assert_eq!(call["parent_call_id"], "thread-child");
+    assert_eq!(output.final_assistant_text.as_deref(), Some("Ack"));
+}
+
+#[test]
+fn app_server_retried_reply_replaces_the_abandoned_partial_one() {
+    let message = |method: &str, params: Value| json!({"method": method, "params": params});
+    let delta = |item: &str, text: &str| {
+        message(
+            "item/agentMessage/delta",
+            json!({"threadId": "thread-test", "turnId": "turn-test", "itemId": item, "delta": text}),
+        )
+    };
+    let completed = |item: &str, text: &str| {
+        message(
+            "item/completed",
+            json!({"threadId": "thread-test", "turnId": "turn-test", "item": {"type": "agentMessage", "id": item, "text": text, "phase": "commentary"}}),
+        )
+    };
+    let retry = message(
+        "error",
+        json!({"threadId": "thread-test", "turnId": "turn-test", "error": {"message": "stream disconnected"}, "willRetry": true}),
+    );
+
+    // Completed commentary, an abandoned partial answer, and a replacement
+    // that streams through the turn's end without its own completion.
+    let output = run_fixture_turn_in(
+        "fixture-turn",
+        &[
+            delta("msg-commentary", "Looking."),
+            completed("msg-commentary", "Looking."),
+            delta("msg-1", "The answer is"),
+            retry.clone(),
+            delta("msg-2", "The answer is 42."),
+            message(
+                "turn/completed",
+                json!({"threadId": "thread-test", "turn": {"id": "turn-test", "status": "completed"}}),
+            ),
+        ],
+    );
+    assert_eq!(
+        output.final_assistant_text.as_deref(),
+        Some("The answer is 42.")
+    );
+
+    // A reply completed while the abandoned one streamed keeps its text.
+    let mut state = CodexAppServerTurnState::default();
+    for notification in [
+        delta("msg-1", "Partial"),
+        delta("msg-note", "Noted."),
+        completed("msg-note", "Noted."),
+        retry,
+    ] {
+        process_codex_app_server_message(&notification, &mut state);
+    }
+    assert_eq!(state.agent_chunks, ["Noted."]);
+    assert_eq!(state.resolved_agent_text(), "Noted.");
+}
+
+#[test]
+fn interrupt_during_a_retry_does_not_answer_with_the_abandoned_reply() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _env = fake_codex(temp.path(), "interruptible-retry");
+    let path = temp.path().to_string_lossy().into_owned();
+    let output = CodexAppServerBackend::new()
+        .run_agent_turn_with_event_sink(
+            turn_request(temp.path(), "codex-stop-retry"),
+            Some(Arc::new(move |event| {
+                if event.kind == TurnStreamEventKind::Other("warning".into()) {
+                    assert!(CodexAppServerBackend::new().interrupt(&path, "codex-stop-retry"));
+                }
+            })),
+        )
+        .expect("stopped turn completes");
+
+    assert_eq!(output.final_assistant_text.as_deref(), Some("Stopped."));
+    let answer = output
+        .events
+        .iter()
+        .find(|event| event.phase.as_deref() == Some("final_answer"))
+        .expect("final answer");
+    assert_eq!(answer.content_delta.as_deref(), Some("Stopped."));
+    assert_eq!(answer.source.item_id.as_deref(), Some("turn-test-stopped"));
 }
