@@ -165,13 +165,9 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
                     <div className="flex items-center gap-2">
                         <Checkbox
                             id={leaveUnsetId}
-                            checked={(draft[field.name] ?? null) === null && (!field.other || (draft[field.other.name] ?? null) === null)}
+                            checked={(draft[field.name] ?? null) === null}
                             disabled={controlsDisabled}
-                            onCheckedChange={(checked) => setDraft({
-                                [field.name]: checked === true ? null : field.kind === 'multi' ? [] : '',
-                                // Leaving the question unset leaves its "Other" text unset too.
-                                ...(field.other && checked === true && { [field.other.name]: null }),
-                            })}
+                            onCheckedChange={(checked) => setDraft({ [field.name]: checked === true ? null : field.kind === 'multi' ? [] : '' })}
                         />
                         <Label htmlFor={leaveUnsetId} className="text-xs font-normal text-muted-foreground">Leave {field.label} unset</Label>
                     </div>
