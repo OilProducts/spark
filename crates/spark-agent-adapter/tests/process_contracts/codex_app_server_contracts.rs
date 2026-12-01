@@ -4249,12 +4249,75 @@ fn app_server_mcp_dynamic_web_search_and_image_items_are_dynamic_tool_calls() {
     assert_eq!(calls[5].0, TurnStreamEventKind::ToolCallStarted);
     assert_eq!(call(5)["title"], "Web search");
     assert_eq!(call(6)["status"], "completed");
-    assert_eq!(call(6)["summary"], "rust lazylock");
-    assert_eq!(call(7)["summary"], "Open https://example.test/doc");
+    assert_eq!(call(6)["command"], "rust lazylock");
+    assert_eq!(call(7)["command"], "Open https://example.test/doc");
 
     assert_eq!(call(8)["title"], "View image");
     assert_eq!(call(8)["file_paths"], json!(["/tmp/shot.png"]));
     assert_eq!(call(8)["status"], "completed");
+}
+
+#[test]
+fn app_server_tool_rows_show_web_searches_and_keep_media_data_out_of_output() {
+    let item = |item: Value| json!({"method": "item/completed", "params": {"threadId": "thread-test", "turnId": "turn-test", "item": item}});
+    let image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk";
+    let output = run_fixture_turn(&[
+        item(
+            json!({"type": "webSearch", "id": "web-1", "query": "rust lazylock",
+            "action": {"type": "search", "query": "rust lazylock"}}),
+        ),
+        item(json!({"type": "webSearch", "id": "web-2", "query": "",
+            "action": {"type": "findInPage", "url": "https://example.test/doc", "pattern": "LazyLock"}})),
+        item(
+            json!({"type": "mcpToolCall", "id": "mcp-1", "server": "browser", "tool": "screenshot", "status": "completed", "error": null,
+            "result": {"structuredContent": null, "content": [
+                {"type": "text", "text": "Captured the page."},
+                {"type": "image", "mimeType": "image/png", "data": image},
+                {"type": "audio", "mimeType": "audio/wav", "data": image},
+                {"type": "resource", "resource": {"uri": "file:///shot.png", "mimeType": "image/png", "blob": image}},
+                {"type": "resource", "resource": {"uri": "file:///notes.txt", "text": "Page notes."}},
+            ]}}),
+        ),
+        item(
+            json!({"type": "mcpToolCall", "id": "mcp-2", "server": "db", "tool": "query", "status": "completed", "error": null,
+            "result": {"content": [], "structuredContent": {"rows": 3}}}),
+        ),
+        item(
+            json!({"type": "dynamicToolCall", "id": "dyn-1", "tool": "render", "status": "completed", "success": true,
+            "contentItems": [{"type": "inputText", "text": "Rendered."}, {"type": "inputImage", "imageUrl": format!("data:image/png;base64,{image}")}]}),
+        ),
+    ]);
+    let call = |id: &str| {
+        output
+            .events
+            .iter()
+            .filter_map(|event| event.tool_call.as_ref())
+            .rfind(|call| call["id"] == id)
+            .unwrap_or_else(|| panic!("{id} call"))
+            .clone()
+    };
+    // The search's query or page action is the row's shown command.
+    assert_eq!(call("web-1")["command"], "rust lazylock");
+    assert_eq!(
+        call("web-2")["command"],
+        "Find \"LazyLock\" in https://example.test/doc"
+    );
+    // Readable text stays; media is named, never inlined.
+    assert_eq!(
+        call("mcp-1")["output"],
+        "Captured the page.\n\n[image]\n\n[audio]\n\n[resource]\n\nPage notes."
+    );
+    assert_eq!(call("mcp-2")["output"], r#"{"rows":3}"#);
+    assert_eq!(call("dyn-1")["output"], "Rendered.\n\n[inputImage]");
+    let serialized = serde_json::to_string(
+        &output
+            .events
+            .iter()
+            .map(|event| &event.tool_call)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert!(!serialized.contains(image));
 }
 
 #[test]
