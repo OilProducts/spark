@@ -1,4 +1,5 @@
 import { useStore } from '@/store'
+import { flowStepModelDefaults } from '@/state/store-helpers'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { Node } from '@xyflow/react'
 
@@ -115,6 +116,9 @@ export function NodeInspectorPanel({
 }: NodeInspectorPanelProps) {
     const id = useId()
     const flowMetadata = useStore((state) => state.flowMetadata)
+    const uiDefaults = useStore((state) => state.uiDefaults)
+    // A step that sets no model runs with the flow's defaults over the workspace's.
+    const graphModel = flowStepModelDefaults(flowMetadata, uiDefaults)
     const kind = (selectedNode?.data?.kind as string) || 'agent_task'
     const config = (selectedNode?.data?.config && typeof selectedNode.data.config === 'object'
         ? selectedNode.data.config
@@ -634,7 +638,7 @@ export function NodeInspectorPanel({
 
                                 {visibility.showLlmSettings ? (
                                     <ModelChooser projectPath={null} inheritLabel="Graph default"
-                                            inherited={{ provider: flowMetadata.llm_provider || null, llm_profile: flowMetadata.llm_profile || null, model: flowMetadata.llm_model || null, reasoning_effort: flowMetadata.reasoning_effort || null, thinking: flowMetadata.thinking || null, thinking_budget_tokens: Number(flowMetadata.thinking_budget_tokens) || null, reasoning_mode: flowMetadata.reasoning_mode || null, reasoning_summary: flowMetadata.reasoning_summary || null, service_tier: flowMetadata.service_tier || null }}
+                                            inherited={{ provider: graphModel.llm_provider || null, llm_profile: graphModel.llm_profile || null, model: graphModel.llm_model || null, reasoning_effort: graphModel.reasoning_effort || null, thinking: graphModel.thinking || null, thinking_budget_tokens: Number(graphModel.thinking_budget_tokens) || null, reasoning_mode: graphModel.reasoning_mode || null, reasoning_summary: graphModel.reasoning_summary || null, service_tier: graphModel.service_tier || null }}
                                         value={{ provider: (selectedNode?.data?.llm_provider as string) || null,
                                             llm_profile: (selectedNode?.data?.llm_profile as string) || null,
                                             model: (selectedNode?.data?.llm_model as string) || null,

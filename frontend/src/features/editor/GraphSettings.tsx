@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNodes, useReactFlow } from '@xyflow/react'
 import { useStore, type AppState, type DiagnosticEntry } from '@/store'
+import { flowStepModelDefaults } from '@/state/store-helpers'
 import { buildCanonicalFlowModelFromEditorState, buildFlowDefinitionFromCanonicalFlowModel } from '@/lib/canonicalFlowModel'
 import { resolveGraphFieldDiagnostics } from '@/lib/inspectorFieldDiagnostics'
 import { toExtensionAttrEntries } from '@/lib/extensionAttrs'
@@ -139,23 +140,8 @@ export function GraphSettings() {
         }),
     })
 
-    const defaultThinking = flowMetadata.thinking || uiDefaults.thinking || ''
-    const defaultProfile = flowMetadata.llm_profile || uiDefaults.llm_profile || ''
     const stepDefaults: Record<string, string> = {
-        llm_model: flowMetadata.llm_model || uiDefaults.llm_model || '',
-        llm_provider: defaultProfile ? '' : (flowMetadata.llm_provider || uiDefaults.llm_provider || ''),
-        llm_profile: defaultProfile,
-        reasoning_effort: flowMetadata.reasoning_effort || uiDefaults.reasoning_effort || '',
-        thinking: defaultThinking,
-        thinking_budget_tokens: defaultThinking === 'budget'
-            ? flowMetadata.thinking_budget_tokens || uiDefaults.thinking_budget_tokens || ''
-            : '',
-        reasoning_mode: flowMetadata.reasoning_mode || uiDefaults.reasoning_mode || '',
-        reasoning_summary: flowMetadata.reasoning_summary || uiDefaults.reasoning_summary || '',
-        // A tier is chosen with its model: a flow naming its own harness or model takes none from the workspace.
-        service_tier: (flowMetadata.llm_provider || flowMetadata.llm_profile || flowMetadata.llm_model
-            ? flowMetadata.service_tier
-            : flowMetadata.service_tier || uiDefaults.service_tier) || '',
+        ...flowStepModelDefaults(flowMetadata, uiDefaults),
         // The flow's harness controls go with its own provider; the workspace default's stay with the workspace.
         session_config: flowMetadata.session_config || '',
     }

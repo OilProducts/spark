@@ -26,7 +26,7 @@ vi.mock('@/features/roles/rolesModel', async (importOriginal) => ({
 
 vi.mock('@/components/model-chooser/useModelOptions', () => ({
     refreshModelOptions: () => {},
-    useModelOptions: () => ({ projectPath: null, payload: { models: [{ provider: 'openai', id: 'gpt-5.5', display: 'gpt-5.5', is_default: false, supported_reasoning_efforts: ['high'] }], providers: { codex: { status: 'available', error: null } } } }),
+    useModelOptions: () => ({ projectPath: null, payload: { models: [{ provider: 'openai', id: 'gpt-5.5', display: 'gpt-5.5', is_default: false, supported_reasoning_efforts: ['high'] }, { provider: 'codex', id: 'gpt-5.4', display: 'gpt-5.4', is_default: true, supported_service_tiers: ['fast'] }], providers: { codex: { status: 'available', error: null } } } }),
 }))
 
 vi.mock('@/lib/useLlmProfiles', () => ({
@@ -376,6 +376,24 @@ describe('Accessible node inspector fields', () => {
       }
     }
     expectLabelsAndReferences()
+  })
+
+  it('shows a workspace Fast tier inherited through an unset flow and clears it on the step', async () => {
+    const user = userEvent.setup()
+    const saved = useStore.getState()
+    useStore.setState({ flowMetadata: {}, uiDefaults: { llm_provider: 'codex', llm_profile: '', llm_model: 'gpt-5.4', reasoning_effort: '', service_tier: 'fast' } })
+    try {
+      const props = panelProps()
+      render(<NodeInspectorPanel {...props} />)
+      await user.click(screen.getByRole('button', { name: 'Model: gpt-5.4, codex, Default, Tier: Fast' }))
+      await user.click(screen.getByRole('button', { name: /More options/ }))
+      await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Standard' }))
+      expect(props.onPropertyChange).toHaveBeenCalledWith('llm_provider', 'codex')
+      expect(props.onPropertyChange).toHaveBeenCalledWith('llm_model', 'gpt-5.4')
+      expect(props.onPropertyChange).toHaveBeenCalledWith('service_tier', '')
+    } finally {
+      useStore.setState({ flowMetadata: saved.flowMetadata, uiDefaults: saved.uiDefaults })
+    }
   })
 
   it('shows the stored session only on agent_task nodes', () => {

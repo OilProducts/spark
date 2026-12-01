@@ -469,6 +469,26 @@ describe('Graph and settings behavior', () => {
     expect(review.execution.service_tier).toBeUndefined()
   })
 
+  it('Apply to agent steps keeps a flow harness with its default model and tier over another workspace harness', async () => {
+    const user = userEvent.setup()
+    useStore.setState({ flowMetadata: { llm_provider: 'claude-code', service_tier: 'fast' }, uiDefaults: { llm_provider: 'codex', llm_profile: '', llm_model: 'gpt-5.4', reasoning_effort: 'high' } })
+    render(
+      <ReactFlowProvider defaultNodes={[
+        { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task' } },
+        { id: 'done', position: { x: 0, y: 100 }, data: { label: 'Done', kind: 'exit' } },
+      ]} defaultEdges={[{ id: 'review-done', source: 'review', target: 'done' }]}>
+        <GraphSettings />
+      </ReactFlowProvider>,
+    )
+    await user.click(screen.getByRole('button', { name: 'Apply to 1 agent step' }))
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true))
+    const [, init] = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST').at(-1)!
+    const execution = JSON.parse(String(init?.body)).flow.nodes.review.execution
+    expect(execution).toMatchObject({ llm_provider: 'claude-code', service_tier: 'fast' })
+    expect(execution.llm_model).toBeUndefined()
+    expect(execution.reasoning_effort).toBeUndefined()
+  })
+
   it('round-trips a node session through runtime config', () => {
     const flow = buildFlow(
       [{ id: 'task', position: { x: 0, y: 0 }, data: { label: 'Task', kind: 'agent_task', session: 'work' } }],
