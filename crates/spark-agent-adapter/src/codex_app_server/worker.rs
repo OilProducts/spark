@@ -16,7 +16,7 @@ use super::controls::{SteerMessage, TurnStop};
 use super::error::{overloaded, rpc_error, CodexAppServerError};
 use super::events::{
     event, extract_turn_id, parse_jsonrpc_line, process_codex_app_server_message,
-    process_subagent_thread_message, release_held_subagent_messages, settle_subagent_commands,
+    process_subagent_thread_message, release_held_subagent_messages, settle_running_commands,
     CodexAppServerTurnState,
 };
 use super::json::{id_key, json_len, non_empty};
@@ -906,7 +906,7 @@ impl Worker {
                 .iter()
                 .position(|event| event.kind == TurnStreamEventKind::TurnCompleted)
                 .unwrap();
-            let settled = settle_subagent_commands(&mut turn.state)
+            let settled = settle_running_commands(&mut turn.state)
                 .into_iter()
                 .map(|mut event| {
                     event.source.app_thread_id = Some(turn.thread_id.clone());

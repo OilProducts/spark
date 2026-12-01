@@ -460,7 +460,6 @@ pub fn process_codex_app_server_message(
                     state.turn_error_details = turn.get("error").filter(|e| !e.is_null()).cloned();
                 }
             }
-            events.extend(settle_running_commands(state));
             events.push(
                 event(TurnStreamEventKind::TurnCompleted, "turn_completed")
                     .status(status)
@@ -789,29 +788,22 @@ fn tool_item_events(
     events
 }
 
-/// Commands still running as their turn ends, failed: Codex can end a turn
+/// Commands still running as the turn ends, its subagents' at any depth
+/// nested under the subagent that ran each, failed: Codex can end a turn
 /// without completing one (openai/codex#53488), and Spark stops the
-/// app-server, and every command it runs, once the turn has ended.
-fn settle_running_commands(state: &mut CodexAppServerTurnState) -> Vec<TurnStreamEvent> {
-    std::mem::take(&mut state.running_commands)
+/// app-server, and every command it runs, once the turn has ended. A
+/// subagent's own turn ending settles nothing, as its commands can still
+/// complete.
+pub(super) fn settle_running_commands(state: &mut CodexAppServerTurnState) -> Vec<TurnStreamEvent> {
+    let mut events: Vec<_> = std::mem::take(&mut state.running_commands)
         .into_iter()
         .map(|(item_id, mut call)| {
             call["status"] = json!("failed");
             tool_call_event(call, false, Some(item_id))
         })
-        .collect()
-}
-
-/// The running commands of every subagent thread, at any depth, settled as
-/// the turn ends; each nests under the subagent that ran it.
-pub(super) fn settle_subagent_commands(
-    state: &mut CodexAppServerTurnState,
-) -> Vec<TurnStreamEvent> {
-    let mut events = Vec::new();
+        .collect();
     for (thread_id, thread) in &mut state.subagent_threads {
-        let mut settled = settle_running_commands(thread);
-        settled.extend(settle_subagent_commands(thread));
-        for mut event in settled {
+        for mut event in settle_running_commands(thread) {
             if event.source.parent_call_id.is_none() {
                 event.source.parent_call_id = Some(thread_id.clone());
                 if let Some(tool_call) = event.tool_call.as_mut() {
