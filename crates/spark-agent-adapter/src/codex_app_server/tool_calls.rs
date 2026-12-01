@@ -103,7 +103,7 @@ fn dynamic_tool_call_payload(item: &Map<String, Value>, default_status: &str) ->
     tool_call
 }
 
-/// A web search, summarized by what it looked for or opened.
+/// A web search, its query or page action as the call's shown command.
 fn web_search_payload(item: &Map<String, Value>, default_status: &str) -> Value {
     let mut tool_call = dynamic_tool(
         item,
@@ -112,7 +112,7 @@ fn web_search_payload(item: &Map<String, Value>, default_status: &str) -> Value 
     );
     let action = field(item, "action");
     let text = |value: &Value| sent_text(value).map(str::to_string);
-    let summary = match action["type"].as_str() {
+    let command = match action["type"].as_str() {
         Some("openPage") => text(&action["url"]).map(|url| format!("Open {url}")),
         Some("findInPage") => match (text(&action["pattern"]), text(&action["url"])) {
             (Some(pattern), Some(url)) => Some(format!("Find \"{pattern}\" in {url}")),
@@ -122,8 +122,8 @@ fn web_search_payload(item: &Map<String, Value>, default_status: &str) -> Value 
     }
     .or_else(|| text(field(item, "query")))
     .or_else(|| text(&action["query"]));
-    if let Some(summary) = summary {
-        tool_call["summary"] = json!(summary);
+    if let Some(command) = command {
+        tool_call["command"] = json!(command);
     }
     tool_call
 }
@@ -145,15 +145,22 @@ fn field<'a>(item: &'a Map<String, Value>, key: &str) -> &'a Value {
     item.get(key).unwrap_or(&Value::Null)
 }
 
-/// The text entries of a tool result's content, joined; any other entry as
-/// its JSON.
+/// The readable text of a tool result's content, joined. Image, audio and
+/// binary entries are named by their type, never their data.
 fn content_text(content: &Value) -> Option<String> {
     let text = content
         .as_array()?
         .iter()
-        .filter_map(|entry| match entry["text"].as_str() {
-            Some(text) => non_empty(text).map(str::to_string),
-            None => (!entry.is_null()).then(|| entry.to_string()),
+        .filter_map(|entry| {
+            let text = entry["text"]
+                .as_str()
+                .or(entry["resource"]["text"].as_str());
+            match (text, entry["type"].as_str()) {
+                (Some(text), _) => non_empty(text).map(str::to_string),
+                (None, Some("resource_link")) => entry["uri"].as_str().map(str::to_string),
+                (None, Some(kind)) => Some(format!("[{kind}]")),
+                (None, None) => None,
+            }
         })
         .collect::<Vec<_>>()
         .join("\n\n");
