@@ -114,6 +114,14 @@ pub(crate) fn execute(
         View::TriggerText => CommandOutput::stdout(0, trigger_text(&payload)),
         View::RunTranscriptText => inert_text(transcript_text(&payload)),
         View::RunResultText => inert_text(run_result_text(&payload)),
+        View::RunSteer => CommandOutput {
+            exit_code: if payload["status"] == "rejected" {
+                EXIT_GENERAL_FAILURE
+            } else {
+                0
+            },
+            ..success_json(&payload)
+        },
         View::Validation { text } => flow_validation_output(&payload, text),
         View::TriggerIssuesText => inert_text(trigger_issues_text(&payload)),
         View::ProjectMetadataText => inert_text(project_metadata_text(&payload)),

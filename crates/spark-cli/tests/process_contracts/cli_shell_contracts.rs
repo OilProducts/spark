@@ -3429,14 +3429,110 @@ fn run_steer_transcript_result_and_checkpoint_default_to_spark_run_id() {
     let plan = |args: &[&str], env: &BTreeMap<String, String>| {
         request_plan_with_args_env_and_stdin([&["spark", "run"], args].concat(), env, "")
     };
-    let steer = plan(&["steer", "--message", "-stop now", "--node", "impl"], &env).unwrap();
+    let steer = plan(
+        &[
+            "steer",
+            "--message",
+            "-stop now",
+            "--node",
+            "impl",
+            "--target-run",
+            "run-child",
+        ],
+        &env,
+    )
+    .unwrap();
     assert_eq!(
         (steer.method, steer.path.as_str()),
         (HttpMethod::Post, "/attractor/pipelines/run-env/steer")
     );
+    assert_eq!(steer.view, View::RunSteer);
     assert_eq!(
         steer.body,
-        Some(serde_json::json!({"message": "-stop now", "target_node_id": "impl"}))
+        Some(serde_json::json!({
+            "message": "-stop now",
+            "target_node_id": "impl",
+            "target_run_id": "run-child"
+        }))
+    );
+    // Rejected steer exits nonzero while printing the full JSON response.
+    let (base, _) = serve_once(HttpResponse::json(
+        200,
+        serde_json::json!({
+            "status": "rejected",
+            "delivery_mode": "none",
+            "reason": "no live agent session"
+        })
+        .to_string(),
+    ));
+    let rejected = run_with_args_and_env(
+        [
+            "spark",
+            "run",
+            "steer",
+            "run-1",
+            "--message",
+            "stop",
+            "--base-url",
+            &base,
+        ],
+        &BTreeMap::new(),
+    );
+    assert_eq!(rejected.exit_code, 1, "{}", rejected.stdout);
+    let rejected_json: Value = serde_json::from_str(&rejected.stdout).unwrap();
+    assert_eq!(rejected_json["status"], "rejected");
+    assert_eq!(rejected_json["reason"], "no live agent session");
+
+    // A synthesized response turn whose first segment has role "system" still renders as assistant.
+    let (base, _) = serve_once(HttpResponse::json(
+        200,
+        serde_json::json!({
+            "run_id": "run-1",
+            "node_id": "implement",
+            "stage_index": 1,
+            "attempt": 0,
+            "records": [
+                {"type": "segment_upsert", "segment": {
+                    "id": "seg-1", "turn_id": "response", "order": 1,
+                    "kind": "agent_event", "role": "system", "status": "complete"
+                }},
+                {"type": "segment_upsert", "segment": {
+                    "id": "seg-2", "turn_id": "response", "order": 2,
+                    "kind": "assistant_message", "role": "assistant", "status": "complete",
+                    "content": "Implemented."
+                }}
+            ]
+        })
+        .to_string(),
+    ));
+    let rendered = run_with_args_and_env(
+        [
+            "spark",
+            "run",
+            "transcript",
+            "run-1",
+            "--node",
+            "implement",
+            "--stage",
+            "1",
+            "--attempt",
+            "0",
+            "--text",
+            "--base-url",
+            &base,
+        ],
+        &BTreeMap::new(),
+    );
+    assert_eq!(rendered.exit_code, 0, "{}", rendered.stderr);
+    assert!(
+        rendered.stdout.contains("assistant (message):\n"),
+        "{}",
+        rendered.stdout
+    );
+    assert!(
+        !rendered.stdout.contains("system (message):"),
+        "{}",
+        rendered.stdout
     );
     let transcript = plan(
         &[
@@ -3636,6 +3732,28 @@ fn conversation_commands_plan_their_requests_and_defaults() {
             "reasoning_effort": "high", "chat_mode": "plan", "llm_profile": "fast",
         }))
     );
+    let aliased_create = plan(
+        &[
+            "create",
+            "--message",
+            "Hi",
+            "--profile",
+            "fast",
+            "--reasoning-effort",
+            "medium",
+        ],
+        &env,
+    )
+    .unwrap();
+    assert_eq!(
+        aliased_create.body,
+        Some(serde_json::json!({
+            "message": "Hi",
+            "project_path": "/Repo/X",
+            "reasoning_effort": "medium",
+            "llm_profile": "fast",
+        }))
+    );
     let other = plan(&["create", "--message", "Hi"], &env).unwrap();
     assert_ne!(
         other.path, create.path,
@@ -3655,7 +3773,18 @@ fn conversation_commands_plan_their_requests_and_defaults() {
     );
     assert_eq!(shown.view, View::Conversation(ConversationAction::Settings));
     let update = plan(
-        &["settings", "calm-fox", "--model", "m2", "--mode", "chat"],
+        &[
+            "settings",
+            "calm-fox",
+            "--model",
+            "m2",
+            "--mode",
+            "chat",
+            "--profile",
+            "fast",
+            "--reasoning-effort",
+            "low",
+        ],
         &env,
     )
     .unwrap();
@@ -3672,8 +3801,15 @@ fn conversation_commands_plan_their_requests_and_defaults() {
     );
     assert_eq!(
         update.body,
-        Some(serde_json::json!({"model": "m2", "chat_mode": "chat"}))
+        Some(serde_json::json!({
+            "model": "m2",
+            "chat_mode": "chat",
+            "llm_profile": "fast",
+            "reasoning_effort": "low",
+        }))
     );
+    let empty_patch = plan(&["settings", "amber-owl", "--json", "{}"], &env).unwrap_err();
+    assert_eq!(empty_patch.exit_code, 2, "{}", empty_patch.stderr);
 
     for (args, method, action) in [
         (
@@ -3985,29 +4121,56 @@ fn conversation_commands_resolve_the_handle_then_act_on_its_conversation() {
             )
         ]
     );
+    // When --request and --answers are both supplied, no backward page walk is needed.
     let (output, requests) = run(
-        &["answer", "amber-owl", "--option", "Approve"],
-        vec![
-            paged(vec![request_row("r-1", "pending", &["q1"])]),
-            conversation_page(vec![request_row("r-0", "answered", &["q0"])]),
-            acked(),
+        &[
+            "answer",
+            "amber-owl",
+            "--request",
+            "r-old",
+            "--answers",
+            r#"{"q1":"yes"}"#,
         ],
+        vec![paged(vec![]), acked()],
     );
     assert_eq!(output.exit_code, 0, "{}", output.stderr);
-    assert_eq!(requests.len(), 3, "{requests:?}");
     assert_eq!(
-        (&requests[1], &requests[2].1),
-        (
-            &older,
-            &"/workspace/api/conversations/c%2F1/request-user-input/r-1/answer".to_string()
-        )
+        requests,
+        [
+            read.clone(),
+            (
+                "POST".to_string(),
+                "/workspace/api/conversations/c%2F1/request-user-input/r-old/answer".to_string(),
+                serde_json::json!({"project_path": "/repo", "answers": {"q1": "yes"}}),
+            )
+        ]
     );
-    // A single pending request pinned onto an older page counts once, not as two pending requests.
+    // Active pending requests are pinned on page 1, so a sole pending request there stops after 1 GET.
+    let (output, requests) = run(
+        &["answer", "amber-owl", "--option", "Approve"],
+        vec![paged(vec![request_row("r-1", "pending", &["q1"])]), acked()],
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stderr);
+    assert_eq!(
+        requests,
+        [
+            read.clone(),
+            (
+                "POST".to_string(),
+                "/workspace/api/conversations/c%2F1/request-user-input/r-1/answer".to_string(),
+                serde_json::json!({"project_path": "/repo", "answers": {"q1": "Approve"}}),
+            )
+        ]
+    );
+    // When page 1 has no pending request, answer walks back until one appears (and deduplicates pinned repeats).
     let (output, requests) = run(
         &["answer", "amber-owl", "--text", "yes"],
         vec![
-            paged(vec![request_row("r-1", "pending", &["q1"])]),
-            conversation_page(vec![request_row("r-1", "pending", &["q1"])]),
+            paged(vec![request_row("r-0", "answered", &["q0"])]),
+            conversation_page(vec![
+                request_row("r-1", "pending", &["q1"]),
+                request_row("r-1", "pending", &["q1"]),
+            ]),
             acked(),
         ],
     );
@@ -4024,17 +4187,34 @@ fn conversation_commands_resolve_the_handle_then_act_on_its_conversation() {
             )
         ]
     );
+    // Using --text/--option against a form request points the caller to --form instead of `--answers '{}'`.
+    let form_row = serde_json::json!({
+        "kind": "segment",
+        "id": "seg-form-1",
+        "turn_id": "t-1",
+        "order": "1",
+        "deleted": false,
+        "payload": {
+            "kind": "request_user_input",
+            "status": "complete",
+            "request_user_input": {
+                "request_id": "r-form",
+                "status": "pending",
+                "questions": [],
+                "form": {"schema": {"type": "object"}}
+            }
+        }
+    });
     let (output, requests) = run(
-        &["answer", "amber-owl", "--option", "Approve"],
-        vec![
-            paged(vec![request_row("r-1", "pending", &["q1"])]),
-            conversation_page(vec![request_row("r-0", "pending", &["q0"])]),
-        ],
+        &["answer", "amber-owl", "--text", "yes"],
+        vec![conversation_page(vec![form_row])],
     );
     assert_eq!(output.exit_code, 1, "{}", output.stdout);
-    assert_eq!(requests, [read.clone(), older.clone()]);
+    assert_eq!(requests, [read.clone()]);
     assert!(
-        output.stderr.contains("2 pending requests (r-1, r-0)"),
+        output
+            .stderr
+            .contains("Request r-form is a form; answer it with --form"),
         "{}",
         output.stderr
     );
@@ -4127,7 +4307,7 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
                 "tool_call": {"id": "call-rg", "kind": "command_execution", "status": "completed",
                 "command": "rg foo", "file_paths": [], "parent_call_id": "call-agent"}})),
             segment("s-6", "6", serde_json::json!({"kind": "assistant_message", "parent_call_id": "call-agent",
-                "content": "Sub-agent says hi"})),
+                "content": "Sub-agent says hi\nSecond line past 120 chars: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})),
             segment("s-7", "7", serde_json::json!({"kind": "request_user_input", "status": "complete",
                 "request_user_input": {"request_id": "r-1", "status": "answered",
                     "questions": [
@@ -4150,7 +4330,9 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
                 "id": "call-signs", "kind": "file_change", "status": "completed",
                 "file_paths": ["md.md", "img.png"],
                 "file_changes": [{"path": "md.md", "diff": "+++ heading\n--- rule\n-old\n"}]}})),
-            segment("s-11", "11", serde_json::json!({"kind": "assistant_message", "content": "All done."}))
+            segment("s-11", "11", serde_json::json!({"kind": "assistant_message", "content": "All done."})),
+            {"kind": "turn", "id": "t-2", "position": "2", "deleted": false,
+                "payload": {"id": "t-2", "role": "assistant", "status": "failed", "error": "boom"}}
         ]})
         .to_string(),
     ));
@@ -4176,7 +4358,7 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
          [#1] assistant (message):\n\
          \x20 [reasoning: Thinking about the plan]\n\
          \x20 [command: $ cargo test -p x (failed)]\n\
-         \x20   output: error: \\u{1b}[31mboom\\u{1b}]0;pwned\\u{7} (truncated; full output in tool-output/call-cmd.txt)\n\
+         \x20   output: error: \\u{1b}[31mboom\\u{1b}]0;pwned\\u{7} (truncated; full output in conversations/c-1/tool-output/call-cmd.txt)\n\
          \x20 [file_change: 2 files: src/a.rs (update, +2 -1), src/b.rs (add, +1 -0) (completed)]\n\
          \x20 [sub-agent Explore: Find callers (running)]\n\
          \x20   prompt: Look for callers of foo\n\
@@ -4184,7 +4366,8 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
          \x20   summary: Found 3 callers\n\
          \x20   output: foo is called from a.rs, b.rs and c.rs\n\
          \x20   ↳ Find callers: [command: $ rg foo (completed)]\n\
-         \x20   ↳ Find callers: [assistant_message: Sub-agent says hi]\n\
+         \x20   ↳ Find callers: Sub-agent says hi\n\
+         \x20     Second line past 120 chars: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\
          \x20 [request_user_input: r-1 (answered)]\n\
          \x20   q1: Branch — Which branch? [options: main, dev, other]\n\
          \x20     answer: dev\n\
@@ -4194,7 +4377,10 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
          \x20   files: 2 files: cfg.toml (+1 -1), notes.md (update, diff truncated)\n\
          \x20 [command: $ printf '%s\\n' 'a  b'\\necho done (completed)]\n\
          \x20 [file_change: 2 files: md.md (+1 -2), img.png (completed)]\n\
-         All done.\n"
+         All done.\n\
+         \n\
+         [#2] assistant (message) [failed] (turn t-2):\n\
+         \x20 [error: boom]\n"
     );
 }
 
@@ -4482,7 +4668,7 @@ fn inbox_trigger_issues_usage_connection_project_and_role_text_views() {
     let (base, requests) = serve_once(HttpResponse::json(200, attention.clone()));
     assert_eq!(
         ok(run(&["inbox", "--project", "/repo/app", "--text"], &base)),
-        "[run_gate] Ship \\u{1b}[31mit: Approve?\n  run run-1 (team/ship) in /repo/app at 2026-11-30T10:00:00Z\n\
+        "[run_gate] Ship \\u{1b}[31mit: Approve?\n  run run-1 (team/ship), question q1 in /repo/app at 2026-11-30T10:00:00Z\n\
          [mission] Release\n  mission m-1 in /repo/app at 2026-11-30T08:00:00Z\n\
          [flow_run_request] Run checks\n  conversation brisk-fox, request frr-1 in /repo/app at 2026-11-30T07:00:00Z\n"
     );

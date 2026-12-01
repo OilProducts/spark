@@ -254,6 +254,11 @@ fn run_command() -> Command {
                 "NODE",
                 "Steer the agent of this node when several are live",
             ),
+            value(
+                "target-run",
+                "RUN_ID",
+                "Steer this child run when the parent has several active runs",
+            ),
         ]),
         leaf("transcript", "Read one node execution's agent transcript.").args([
             env_run_id(),
@@ -293,13 +298,13 @@ fn conversation_model_args() -> [Arg; 5] {
     [
         value("provider", "PROVIDER", "LLM provider, e.g. codex"),
         value("model", "MODEL", "Model"),
-        value("effort", "EFFORT", "Reasoning effort, e.g. high"),
+        value("effort", "EFFORT", "Reasoning effort, e.g. high").visible_alias("reasoning-effort"),
         Arg::new("mode")
             .long("mode")
             .value_name("MODE")
             .value_parser(["chat", "plan"])
             .help("Chat mode"),
-        value("llm-profile", "PROFILE", "LLM profile"),
+        value("llm-profile", "PROFILE", "LLM profile").visible_alias("profile"),
     ]
 }
 

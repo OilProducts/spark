@@ -94,6 +94,8 @@ pub enum View {
     /// A node execution's transcript records as readable turns.
     RunTranscriptText,
     RunResultText,
+    /// A steer response, exiting 1 when the server reports `"status": "rejected"`.
+    RunSteer,
     /// Reads the conversation at `path` by handle, then sends the action to
     /// its conversation id and project with the plan's body.
     Conversation(ConversationAction),

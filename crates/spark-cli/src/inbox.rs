@@ -35,11 +35,21 @@ pub(crate) fn inbox_text(inbox: &Value) -> String {
             let _ = write!(text, ": {question}");
         }
         let ids = match kind.as_str() {
-            "run_gate" => format!(
-                "run {} ({})",
-                field(item, "run_id"),
-                field(item, "flow_name")
-            ),
+            "run_gate" => {
+                let run_id = field(item, "run_id");
+                let flow_name = field(item, "flow_name");
+                let question_id = field(item, "id")
+                    .strip_prefix(&format!("{run_id}:"))
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string);
+                match question_id {
+                    Some(question_id) => {
+                        format!("run {run_id} ({flow_name}), question {question_id}")
+                    }
+                    None => format!("run {run_id} ({flow_name})"),
+                }
+            }
             "mission" => format!("mission {}", field(item, "mission_id")),
             "chat_question" | "flow_run_request" => format!(
                 "conversation {}, request {}",

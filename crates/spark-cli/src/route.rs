@@ -341,8 +341,10 @@ pub(crate) fn route(
                     let mut steer = Map::new();
                     put(&mut steer, "message", value_of(m, "message"));
                     put(&mut steer, "target_node_id", value_of(m, "node"));
+                    put(&mut steer, "target_run_id", value_of(m, "target-run"));
                     ApiRequestPlan {
                         body: body(steer),
+                        view: View::RunSteer,
                         ..request(Post, format!("{path}/steer"))
                     }
                 }
@@ -431,8 +433,14 @@ pub(crate) fn route(
                     spark_common::project::CONVERSATION_HANDLE_ENV
                 )));
             };
+            let has_json = m.contains_id("json");
             let mut update = json_input(m, "json", stdin)?.unwrap_or_default();
             conversation_fields(&mut update);
+            if has_json && update.is_empty() {
+                return Err(usage_error(
+                    "spark conversation settings --json requires at least one setting field to change.",
+                ));
+            }
             // Without changes it reads the settings from the handle's page.
             let (method, update) = match update.is_empty() {
                 true => (Get, None),
