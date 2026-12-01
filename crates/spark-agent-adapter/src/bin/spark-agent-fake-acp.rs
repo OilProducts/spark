@@ -9,6 +9,10 @@
 //! `authenticate` creates the `signed_in` file, after which `new_error` no
 //! longer applies, as a harness keeps its own sign-in, or with
 //! `authenticate_waits` never answers, as a sign-in the user leaves.
+//! `agent_info` and `agent_meta` are the initialize response's `agentInfo`
+//! and `agentCapabilities._meta`. With `await_steer`, the first prompt stays
+//! open until a second `session/prompt` arrives, then answers `end_turn` and
+//! runs the second, as Antigravity steers a turn.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -151,17 +155,21 @@ impl Agent {
                 if script["resume"].as_bool().unwrap_or(false) {
                     session["resume"] = json!({});
                 }
-                self.reply(
-                    &id,
-                    json!({
-                        "protocolVersion": script["protocol_version"].as_u64().unwrap_or(1),
-                        "agentCapabilities": {
-                            "loadSession": script["load"].as_bool().unwrap_or(false),
-                            "sessionCapabilities": session,
-                        },
-                        "authMethods": methods,
-                    }),
-                );
+                let mut result = json!({
+                    "protocolVersion": script["protocol_version"].as_u64().unwrap_or(1),
+                    "agentCapabilities": {
+                        "loadSession": script["load"].as_bool().unwrap_or(false),
+                        "sessionCapabilities": session,
+                    },
+                    "authMethods": methods,
+                });
+                if let Some(info) = script.get("agent_info") {
+                    result["agentInfo"] = info.clone();
+                }
+                if let Some(meta) = script.get("agent_meta") {
+                    result["agentCapabilities"]["_meta"] = meta.clone();
+                }
+                self.reply(&id, result);
             }
             method @ ("session/new" | "session/load" | "session/resume") => {
                 let kind = method.trim_start_matches("session/");
@@ -310,6 +318,16 @@ impl Agent {
             while !std::path::Path::new(gate).exists() {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
+        }
+        if script["await_steer"] == true && prompt_index == 0 {
+            while let Some(message) = self.read() {
+                self.cancelled |= message["method"] == "session/cancel";
+                if message["method"] == "session/prompt" {
+                    self.reply(id, json!({"stopReason": "end_turn"}));
+                    return self.prompt(&message["id"]);
+                }
+            }
+            return;
         }
         if let Some(on_cancel) = script["await_cancel"].as_str() {
             while !self.cancelled {
