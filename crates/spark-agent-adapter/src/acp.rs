@@ -3625,9 +3625,10 @@ impl Turn {
         // stream answers only the one prompt sent with none open.
         let mut sent: u64 = 0;
         let mut session_prompt: u64 = 0;
-        // How the latest-sent prompt to answer without an error stopped, so
+        // The answer that decides the turn, with its usage: the latest-sent
+        // prompt's to answer without an error, so
         // a steering prompt's answer outranks the prompt it steered.
-        let mut latest: Option<(u64, StopReason)> = None;
+        let mut latest: Option<(u64, StopReason, Option<Value>)> = None;
         // Why the turn fails if no prompt answers without an error.
         let mut failure: Option<String> = None;
         // Answers to steering prompts, sent into an open prompt, with their
@@ -3699,12 +3700,9 @@ impl Turn {
                         last_heard = Instant::now();
                         answered = true;
                         match response {
-                            Ok(response) => self.prompt_answered(
-                                session_prompt,
-                                response,
-                                &mut latest,
-                                &mut prompt_usage,
-                            ),
+                            Ok(response) => {
+                                self.prompt_answered(session_prompt, response, &mut latest, cancelled)
+                            }
                             // The cancelled prompt ended with its process.
                             Err(_) if cancelled => {
                                 return Ok(self.finish(StopReason::Cancelled, None, Some(record), reset, true));
@@ -3726,7 +3724,7 @@ impl Turn {
                     answered = true;
                     match response {
                         Ok(response) => {
-                            self.prompt_answered(place, response, &mut latest, &mut prompt_usage);
+                            self.prompt_answered(place, response, &mut latest, cancelled);
                         }
                         Err(error) => {
                             let error = describe(&error);
@@ -3893,7 +3891,7 @@ impl Turn {
             if !answered || prompts_open > 0 {
                 continue;
             }
-            let Some((_, stop_reason)) = latest.take() else {
+            let Some((_, stop_reason, usage)) = latest.take() else {
                 if cancelled {
                     return Ok(self.finish(StopReason::Cancelled, None, Some(record), reset, true));
                 }
@@ -3901,6 +3899,7 @@ impl Turn {
                     .take()
                     .unwrap_or_else(|| "session/prompt failed".into()));
             };
+            prompt_usage = usage;
             if stop_reason == StopReason::EndTurn && !cancelled && self.has_open_background_tools()
             {
                 // Keep the turn open while harness-owned background tools
@@ -3917,14 +3916,15 @@ impl Turn {
         }
     }
 
-    /// Reports a prompt's usage, and keeps how it stopped, with its usage,
-    /// unless a later-sent prompt answered first.
+    /// Reports a prompt's usage, and keeps the answer, with its usage, when
+    /// it decides the turn over the one kept: a cancellation the user asked
+    /// for, else the later-sent prompt's, whatever order they arrive in.
     fn prompt_answered(
         &mut self,
         place: u64,
         response: PromptResponse,
-        latest: &mut Option<(u64, StopReason)>,
-        usage: &mut Option<Value>,
+        latest: &mut Option<(u64, StopReason, Option<Value>)>,
+        cancelled: bool,
     ) {
         let reported = response.usage.as_ref().map(spark_usage);
         if let Some(reported) = &reported {
@@ -3934,11 +3934,13 @@ impl Turn {
                 |event| event.token_usage = Some(reported.clone()),
             ));
         }
-        if latest.is_none_or(|(kept, _)| kept < place) {
-            *latest = Some((place, response.stop_reason));
-            if reported.is_some() {
-                *usage = reported;
-            }
+        let rank =
+            |place: u64, stop: StopReason| (cancelled && stop == StopReason::Cancelled, place);
+        if latest
+            .as_ref()
+            .is_none_or(|(kept, stop, _)| rank(*kept, *stop) < rank(place, response.stop_reason))
+        {
+            *latest = Some((place, response.stop_reason, reported));
         }
     }
 

@@ -45,15 +45,19 @@ pub(crate) fn steers_mid_turn(info: Option<&Implementation>) -> bool {
     let Some(info) = info.filter(|info| is_antigravity(Some(info))) else {
         return false;
     };
-    let mut parts = info
-        .version
-        .trim()
-        .trim_start_matches('v')
-        .split(|c: char| !c.is_ascii_digit())
-        .map(|part| part.parse::<u64>().ok());
+    // Release precedence: a prerelease (`-rc.1`) of 1.5.0 is below it;
+    // build metadata (`+…`) does not count.
+    let version = info.version.trim().trim_start_matches('v');
+    let (core, prerelease) = match version.find(['-', '+']) {
+        Some(at) => (&version[..at], version[at..].starts_with('-')),
+        None => (version, false),
+    };
+    let mut parts = core.split('.').map(|part| part.parse::<u64>().ok());
     let mut next = || parts.next().flatten();
     match (next(), next(), next()) {
-        (Some(major), Some(minor), Some(patch)) => (major, minor, patch) >= (1, 5, 0),
+        (Some(major), Some(minor), Some(patch)) => {
+            (major, minor, patch) > (1, 5, 0) || ((major, minor, patch) == (1, 5, 0) && !prerelease)
+        }
         _ => false,
     }
 }
@@ -111,26 +115,34 @@ pub(crate) fn plan_entries(raw_input: &Value) -> Option<Vec<PlanEntry>> {
 /// Whether the call is a `schedule` that has not ended: the wake it
 /// schedules outlives `end_turn`, like a background command.
 pub(crate) fn is_open_schedule(raw: &Value) -> bool {
-    is_unkinded(raw)
-        && !is_mcp_tool_call(raw)
+    // Whatever ACP kind it reports, such as `execute`.
+    !is_mcp_tool_call(raw)
         && titled_tool(raw) == Some("schedule")
         && !matches!(raw["status"].as_str(), Some("completed" | "failed"))
 }
 
 /// The subagent tool an Antigravity call runs: `start_subagent` or
-/// `invoke_subagent` by its title, or `swarm` adding a worker. Never an MCP
-/// tool of a colliding name.
+/// `invoke_subagent`, or `swarm` adding a worker, by its title or name.
+/// Never an MCP tool of a colliding name.
 pub(crate) fn subagent_tool(raw: &Value) -> Option<&'static str> {
     if !is_unkinded(raw) || is_mcp_tool_call(raw) {
         return None;
     }
-    let tool = titled_tool(raw).or_else(|| raw["title"].as_str())?;
-    match tool {
+    // Named by its title, or by its programmatic name with any title.
+    [
+        titled_tool(raw),
+        raw["title"].as_str(),
+        raw["name"].as_str(),
+        raw["_meta"]["toolName"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|tool| match tool {
         "start_subagent" => Some("start_subagent"),
         "invoke_subagent" => Some("invoke_subagent"),
         "swarm" if raw["rawInput"]["action"] == "add" => Some("swarm"),
         _ => None,
-    }
+    })
 }
 
 /// A swarm worker's brief: its `brief`, else its `tasks` (text, or a list of texts).
@@ -234,6 +246,8 @@ mod tests {
             ("Antigravity CLI", "1.6.2-beta", true),
             ("agy", "v2.0.0", true),
             ("antigravity", "1.4.9", false),
+            ("antigravity", "1.5.0-rc.1", false),
+            ("antigravity", "1.5.0+build.7", true),
             ("antigravity", "unknown", false),
             ("opencode", "9.9.9", false),
         ] {
