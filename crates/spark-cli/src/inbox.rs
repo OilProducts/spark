@@ -41,8 +41,7 @@ pub(crate) fn inbox_text(inbox: &Value) -> String {
                 field(item, "flow_name")
             ),
             "mission" => format!("mission {}", field(item, "mission_id")),
-            "chat_question" => format!("conversation {}", field(item, "conversation_handle")),
-            "flow_run_request" => format!(
+            "chat_question" | "flow_run_request" => format!(
                 "conversation {}, request {}",
                 field(item, "conversation_handle"),
                 field(item, "id")
