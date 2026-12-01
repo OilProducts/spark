@@ -114,7 +114,7 @@ export const declaredOther = (field: FormField) => (field.other
     : undefined)
 
 /** Each field a reply may hold: every question, then its "Other" answer. */
-const answerFields = (fields: FormField[]) => fields.flatMap((field) => (field.other ? [field, field.other] : [field]))
+export const answerFields = (fields: FormField[]) => fields.flatMap((field) => (field.other ? [field, field.other] : [field]))
 
 function readFields(schema: Record<string, unknown>): FormField[] {
     const required = Array.isArray(schema.required) ? schema.required : []

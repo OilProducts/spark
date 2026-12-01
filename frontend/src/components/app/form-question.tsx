@@ -7,6 +7,7 @@ import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import {
     REPLY_ACTION_LABELS,
+    answerFields,
     canLeaveUnset,
     declaredOther,
     draftReply,
@@ -24,6 +25,9 @@ import {
 const draftsByKey = new Map<string, FormDraft>()
 
 const INPUT_TYPES: Record<string, string> = { email: 'email', uri: 'url', date: 'date' }
+
+/** Whether a choice or multi-select's draft value picks `choice`. */
+const selects = (value: string | string[] | null, choice: string) => (Array.isArray(value) ? value.includes(choice) : value === choice)
 
 interface FormQuestionFieldsProps {
     actionError: string | null
@@ -44,7 +48,9 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
     const [draft, setDraftState] = useState<FormDraft>(() => draftsByKey.get(draftKey) ?? initialDraft(fields))
     const [invalid, setInvalid] = useState<{ field: string; error: string } | null>(null)
     const formRef = useRef<HTMLFormElement>(null)
-    const fieldId = (name: string) => `${idPrefix}-${name}`
+    // Element IDs go by each field's position, so no field's name can make another's ID.
+    const positions = useMemo(() => new Map(answerFields(fields).map((field, index) => [field.name, index])), [fields])
+    const fieldId = (name: string, part = 'control') => `${idPrefix}-${positions.get(name)}-${part}`
     const setDraft = (values: FormDraft) => {
         setInvalid(null)
         setDraftState((current) => {
@@ -71,16 +77,12 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
 
     const renderControl = (field: FormField, describedBy: string | undefined) => {
         const value = draft[field.name] ?? null
-        // Picking a question's own "Other" choice opens its "Other" text; unpicking it drops the text.
+        // Unpicking a question's own "Other" choice drops its "Other" text.
         const other = field.other
         const declared = declaredOther(field)
         const pick = (picked: string | string[] | null) => setDraft({
             [field.name]: picked,
-            ...(other && declared && {
-                [other.name]: (Array.isArray(picked) ? picked.includes(declared.value) : picked === declared.value)
-                    ? draft[other.name] ?? ''
-                    : null,
-            }),
+            ...(other && declared && !selects(picked, declared.value) && { [other.name]: null }),
         })
         const common = {
             id: fieldId(field.name),
@@ -96,7 +98,7 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
             return (
                 <div className="flex flex-wrap gap-x-4 gap-y-2">
                     {field.choices.map((choice, index) => {
-                        const choiceId = `${fieldId(field.name)}-${index}`
+                        const choiceId = fieldId(field.name, `choice-${index}`)
                         return (
                             <div key={choice.value} className="flex items-center gap-2">
                                 <Checkbox
@@ -153,19 +155,22 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
     }
 
     /**
-     * A question's folded "Other" text: its own text field, open while it holds a value (even '').
-     * Without a declared "Other" choice, an "Other" tick opens it beside the question's own answer.
+     * A question's folded "Other" text, sent only while it holds a value (even ''). With its own
+     * "Other" choice, the text opens with that choice and may be left unset; without one, an
+     * "Other" tick beside the question's answer sets it.
      */
     const renderOther = (field: FormField) => {
         const other = field.other
         if (!other) return null
         const text = draft[other.name] ?? null
-        const toggleId = `${fieldId(other.name)}-toggle`
-        const descriptionId = other.description ? `${fieldId(other.name)}-description` : null
-        const errorId = invalid?.field === other.name ? `${fieldId(other.name)}-error` : null
+        const declared = declaredOther(field)
+        const toggleId = fieldId(other.name, declared ? 'unset' : 'toggle')
+        const descriptionId = other.description ? fieldId(other.name, 'description') : null
+        const errorId = invalid?.field === other.name ? fieldId(other.name, 'error') : null
+        const open = text !== null || (declared !== undefined && selects(draft[field.name] ?? null, declared.value))
         return (
             <>
-                {declaredOther(field) ? null : (
+                {declared ? null : (
                     <div className="flex items-center gap-2">
                         <Checkbox
                             id={toggleId}
@@ -176,14 +181,25 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
                         <Label htmlFor={toggleId} className="font-normal">Other</Label>
                     </div>
                 )}
-                {text === null ? null : (
+                {open ? (
                     <div className="space-y-1">
                         <Label htmlFor={fieldId(other.name)} className="sr-only">{other.label}</Label>
                         {renderControl(other, [descriptionId, errorId].filter(Boolean).join(' ') || undefined)}
+                        {declared ? (
+                            <div className="flex items-center gap-2">
+                                <Checkbox
+                                    id={toggleId}
+                                    checked={text === null}
+                                    disabled={controlsDisabled}
+                                    onCheckedChange={(checked) => setDraft({ [other.name]: checked === true ? null : '' })}
+                                />
+                                <Label htmlFor={toggleId} className="text-xs font-normal text-muted-foreground">Leave {other.label} unset</Label>
+                            </div>
+                        ) : null}
                         {descriptionId ? <p id={descriptionId} className="text-xs text-muted-foreground">{other.description}</p> : null}
                         {errorId ? <p id={errorId} role="alert" className="text-xs text-destructive">{invalid?.error}</p> : null}
                     </div>
-                )}
+                ) : null}
             </>
         )
     }
@@ -208,10 +224,10 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
             </div>
             {actionError && !invalid ? <InlineError className="mt-2" dense>{actionError}</InlineError> : null}
             {fields.map((field) => {
-                const descriptionId = field.description ? `${fieldId(field.name)}-description` : null
+                const descriptionId = field.description ? fieldId(field.name, 'description') : null
                 const described = field.choices.filter((choice) => choice.description)
-                const choicesId = described.length > 0 ? `${fieldId(field.name)}-choices` : null
-                const errorId = invalid?.field === field.name ? `${fieldId(field.name)}-error` : null
+                const choicesId = described.length > 0 ? fieldId(field.name, 'choices') : null
+                const errorId = invalid?.field === field.name ? fieldId(field.name, 'error') : null
                 const describedBy = [descriptionId, choicesId, errorId].filter(Boolean).join(' ') || undefined
                 const label = (
                     <>
@@ -220,7 +236,7 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
                     </>
                 )
                 // An optional field whose empty control is a value ('' or []) says whether it is sent.
-                const leaveUnsetId = `${fieldId(field.name)}-unset`
+                const leaveUnsetId = fieldId(field.name, 'unset')
                 const details = (
                     <>
                         {canLeaveUnset(field) ? (
