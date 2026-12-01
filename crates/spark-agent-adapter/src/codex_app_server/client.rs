@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use spark_common::events::TurnStreamEvent;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
+use super::auth;
 use super::controls::TurnStop;
 use super::environment::build_codex_runtime_environment_with_settings;
 use super::error::{connection_lost, overloaded, rpc_error, CodexAppServerError};
@@ -17,7 +18,7 @@ use super::executable::codex_program;
 use super::json::{json_len, non_empty};
 use super::models::model_id_from_model_list_entry;
 use super::trace::Trace;
-use super::worker::{Command, Ended, TurnMessage, Worker};
+use super::worker::{Command, Ended, TurnMessage, Worker, REQUEST_EXITED, TURN_EXITED};
 use crate::agent::{AgentRawLogLine, AgentTurnEventSink};
 use crate::stdio_transport::{self, Blocking, Budget, Connection, Held, LIMITS};
 
@@ -25,6 +26,11 @@ const COLLABORATION_MODE_DEFAULT: &str = "default";
 const COLLABORATION_MODE_PLAN: &str = "plan";
 /// Reasoning summary level sent when a turn does not choose one.
 const DEFAULT_REASONING_SUMMARY: &str = "detailed";
+/// How long an exited app-server's stderr is waited on to close.
+const EXIT_STDERR_WAIT: Duration = Duration::from_millis(500);
+/// The most stderr an exit's message quotes.
+const STDERR_EXCERPT_BYTES: usize = 500;
+const STDERR_EXCERPT_LINES: usize = 3;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CodexAppServerTurnResult {
@@ -171,15 +177,17 @@ impl CodexAppServerClient {
         if let Some(model) = model.and_then(non_empty) {
             params["model"] = json!(model);
         }
-        if self.clarifies {
-            params["config"] = json!({"features.default_mode_request_user_input": true});
-        }
+        params["config"] = self.thread_config();
         if let Some(instructions) = &self.developer_instructions {
             params["developerInstructions"] = json!(instructions);
         }
-        let response = self.send_request("thread/start", Some(params))?;
+        let response = self
+            .send_request("thread/start", Some(params))
+            .map_err(|error| self.with_diagnostics(error))?;
         if response.get("error").is_some() {
-            return Err(rpc_error("codex app-server thread/start failed", &response));
+            return Err(
+                self.with_diagnostics(rpc_error("codex app-server thread/start failed", &response))
+            );
         }
         response
             .pointer("/result/thread/id")
@@ -187,7 +195,9 @@ impl CodexAppServerClient {
             .and_then(non_empty)
             .map(str::to_string)
             .ok_or_else(|| {
-                CodexAppServerError::runtime("codex app-server did not return a thread id")
+                self.with_diagnostics(CodexAppServerError::runtime(
+                    "codex app-server did not return a thread id",
+                ))
             })
     }
 
@@ -202,19 +212,24 @@ impl CodexAppServerClient {
             "cwd": cwd,
             "sandbox": "danger-full-access",
             "approvalPolicy": "never",
+            // The turn needs no replay of the thread's history.
+            "excludeTurns": true,
         });
         if let Some(model) = model.and_then(non_empty) {
             params["model"] = json!(model);
         }
+        params["config"] = self.thread_config();
         if let Some(instructions) = &self.developer_instructions {
             params["developerInstructions"] = json!(instructions);
         }
-        let response = self.send_request("thread/resume", Some(params))?;
+        let response = self
+            .send_request("thread/resume", Some(params))
+            .map_err(|error| self.with_diagnostics(error))?;
         if response.get("error").is_some() {
-            return Err(rpc_error(
+            return Err(self.with_diagnostics(rpc_error(
                 "codex app-server thread/resume failed",
                 &response,
-            ));
+            )));
         }
         response
             .pointer("/result/thread/id")
@@ -222,9 +237,9 @@ impl CodexAppServerClient {
             .and_then(non_empty)
             .map(str::to_string)
             .ok_or_else(|| {
-                CodexAppServerError::runtime(
+                self.with_diagnostics(CodexAppServerError::runtime(
                     "codex app-server did not return a thread id for thread/resume",
-                )
+                ))
             })
     }
 
@@ -240,7 +255,27 @@ impl CodexAppServerClient {
         Ok(response.get("result").cloned().unwrap_or_else(|| json!({})))
     }
 
+    /// Config overrides for a started or resumed thread: tool calls never
+    /// wait on detailed reasoning summaries, and a clarifying turn may ask
+    /// questions in default mode.
+    fn thread_config(&self) -> Value {
+        let mut config = json!({"features.concurrent_reasoning_summaries": true});
+        if self.clarifies {
+            config["features.default_mode_request_user_input"] = json!(true);
+        }
+        config
+    }
+
+    /// Adds the app-server's stderr to `error`; an exit's message also names
+    /// what it last said.
     fn with_diagnostics(&self, mut error: CodexAppServerError) -> CodexAppServerError {
+        if matches!(error.message.as_str(), REQUEST_EXITED | TURN_EXITED) {
+            // Its last words may still be in flight once stdout has closed.
+            let _ = self.connection.exit_code_within(EXIT_STDERR_WAIT);
+            if let Some(excerpt) = stderr_excerpt(&self.connection.stderr()) {
+                error.message = auth::normalize_auth_error(format!("{}: {excerpt}", error.message));
+            }
+        }
         let stderr = Some(self.connection.stderr()).filter(|value| !value.trim().is_empty());
         let cause = error.details.take();
         error.details = Some(json!({
@@ -376,7 +411,8 @@ impl CodexAppServerClient {
                 messages,
             },
             bytes,
-        )?;
+        )
+        .map_err(|error| self.with_diagnostics(error))?;
         // This thread is the sink's, so the sink has seen every event before
         // the turn returns, and the worker never waits on a callback.
         for message in received {
@@ -386,10 +422,12 @@ impl CodexAppServerClient {
                         sink(event);
                     }
                 }
-                TurnMessage::Done(result) => return result,
+                TurnMessage::Done(result) => {
+                    return result.map_err(|error| self.with_diagnostics(error))
+                }
             }
         }
-        Err(connection_lost())
+        Err(self.with_diagnostics(connection_lost()))
     }
 
     pub fn steer_turn(
@@ -497,4 +535,49 @@ fn normalize_reasoning_effort(value: Option<&str>) -> Result<Option<String>, Cod
         crate::config::validate_reasoning_effort(value, None)
             .map_err(CodexAppServerError::configuration)?,
     ))
+}
+
+/// The last lines stderr held before its trailing `note:` lines (such as
+/// Rust's `RUST_BACKTRACE` hint), without terminal escapes, clipped to its
+/// last `STDERR_EXCERPT_BYTES`: where a crash says what went wrong.
+fn stderr_excerpt(stderr: &str) -> Option<String> {
+    static ANSI: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-_])")
+            .expect("ANSI escape pattern")
+    });
+    let plain = ANSI.replace_all(stderr, "");
+    let mut lines = plain
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>();
+    while lines.last().is_some_and(|line| line.starts_with("note:")) {
+        lines.pop();
+    }
+    let excerpt = lines[lines.len().saturating_sub(STDERR_EXCERPT_LINES)..].join("\n");
+    if excerpt.len() <= STDERR_EXCERPT_BYTES {
+        return non_empty(&excerpt).map(str::to_string);
+    }
+    let start = excerpt.ceil_char_boundary(excerpt.len() - STDERR_EXCERPT_BYTES);
+    Some(format!("…{}", &excerpt[start..]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stderr_excerpt_keeps_the_crash_line_without_escapes_or_notes() {
+        let stderr = "INFO starting\n\x1b[31mthread 'main' panicked at src/main.rs:3:5:\x1b[0m\nboom\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n";
+        assert_eq!(
+            stderr_excerpt(stderr).as_deref(),
+            Some("INFO starting\nthread 'main' panicked at src/main.rs:3:5:\nboom")
+        );
+        assert_eq!(stderr_excerpt("note: only a note\n\n"), None);
+        // Clipped to its tail on a character boundary.
+        let long = format!("{}é!", "é".repeat(400));
+        let excerpt = stderr_excerpt(&long).expect("excerpt");
+        assert!(excerpt.starts_with('…') && excerpt.ends_with("é!"));
+        assert!(excerpt.len() <= STDERR_EXCERPT_BYTES + '…'.len_utf8());
+    }
 }

@@ -39,7 +39,7 @@ impl CodexAppServerError {
         }
     }
 
-    fn with_details(mut self, details: Value) -> Self {
+    pub(super) fn with_details(mut self, details: Value) -> Self {
         self.details = Some(details);
         self
     }
@@ -69,4 +69,42 @@ pub(super) fn rpc_error(prefix: &str, response: &Value) -> CodexAppServerError {
         .map(|message| format!("{prefix}: {message}"))
         .unwrap_or_else(|| prefix.to_string());
     CodexAppServerError::runtime(message).with_details(response.clone())
+}
+
+/// Whether Codex's own error refuses a thread's saved reasoning, which
+/// only a fresh thread recovers from: named by its code,
+/// `invalid_encrypted_content` in either spelling (in `codexErrorInfo`, an
+/// error code, the message or `additionalDetails`), or by the API's message
+/// alone, as Codex 0.169.0 forwards it: "The encrypted content for item …
+/// could not be verified."
+pub(super) fn invalid_encrypted_content(codex_error: &Value) -> bool {
+    let text = codex_error.to_string().to_ascii_lowercase();
+    text.replace('_', "").contains("invalidencryptedcontent")
+        || (text.contains("encrypted content") && text.contains("could not be verified"))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::invalid_encrypted_content;
+
+    #[test]
+    fn invalid_encrypted_content_is_read_from_any_part_of_codex_error() {
+        for error in [
+            json!({"message": "The encrypted content for item rs_1 could not be verified."}),
+            json!({"message": "Bad request", "additionalDetails": "{\"code\":\"invalid_encrypted_content\"}"}),
+            json!({"message": "Bad request", "codexErrorInfo": "invalidEncryptedContent"}),
+            json!({"error": {"code": "invalid_encrypted_content", "message": "x"}}),
+        ] {
+            assert!(invalid_encrypted_content(&error), "{error}");
+        }
+        for error in [
+            json!({"message": "stream disconnected"}),
+            json!({"message": "Encrypted content too large"}),
+            json!(null),
+        ] {
+            assert!(!invalid_encrypted_content(&error), "{error}");
+        }
+    }
 }
