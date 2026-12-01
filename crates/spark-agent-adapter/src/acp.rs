@@ -23,10 +23,11 @@ use agent_client_protocol::v1::schema::{
     AuthCapabilities, AuthMethod, AuthenticateRequest, CancelNotification, ClientCapabilities,
     ContentBlock, ContentChunk, ElicitationCapabilities, ElicitationFormCapabilities,
     Implementation, InitializeRequest, LoadSessionRequest, NewSessionRequest, PermissionOptionKind,
-    PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption,
-    SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectOptions,
-    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, StopReason, SystemPrompt,
+    PlanEntry, PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigKind,
+    SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
+    SessionConfigSelectOptions, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
+    StopReason, SystemPrompt,
 };
 use agent_client_protocol::v1::{ActiveSession, ConnectionTo, SessionMessage, SessionSetup};
 use agent_client_protocol::{Agent, Client, Dispatch, ErrorCode, Lines, Raw, Responder};
@@ -48,6 +49,7 @@ use tokio::sync::mpsc::{
 };
 use tokio::time::Instant;
 
+use crate::acp_antigravity;
 use crate::agent::{
     AgentRawLogLine, AgentTurnEventSink, AgentTurnOutput, AgentTurnRequest,
     AGENT_INSTRUCTIONS_METADATA_KEY,
@@ -82,6 +84,26 @@ const POST_WAKEUP_IN_PROGRESS_IDLE: Duration = Duration::from_secs(180);
 const POST_WAKEUP_USAGE_SETTLE: Duration = Duration::from_secs(2);
 /// How long an idle pooled chat ACP process lives before being reaped.
 const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+// The bounds below are short under unit tests, which exercise them.
+/// How long `initialize` and session setup may go unanswered before a hung
+/// harness fails the turn.
+const STARTUP_TIMEOUT: Duration = match cfg!(test) {
+    true => Duration::from_secs(3),
+    false => Duration::from_secs(30),
+};
+/// How long a turn held open for background tools after `end_turn` may hear
+/// nothing from the harness before it settles, so a dropped wake cannot hold
+/// it forever.
+const BACKGROUND_SILENCE_LIMIT: Duration = match cfg!(test) {
+    true => Duration::from_secs(2),
+    false => Duration::from_secs(30 * 60),
+};
+/// How long an open prompt may hear nothing from the harness, while no
+/// question waits on the user, before the turn fails.
+const PROMPT_SILENCE_LIMIT: Duration = match cfg!(test) {
+    true => Duration::from_secs(2),
+    false => Duration::from_secs(15 * 60),
+};
 /// How long an idle worker buffers unsolicited continuation updates waiting
 /// for the workspace continuation handler to attach before draining them.
 const CONTINUATION_ATTACH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -123,9 +145,10 @@ impl AcpSessionRecord {
 
     /// Whether this saved session may continue as `current`: every field
     /// matches exactly, except that the saved work area may carry a Windows
-    /// `\\?\` prefix. When `allow_instruction_update` is true (prompt-delivered
-    /// instructions), a changed `instructions_sha256` still resumes and sends
-    /// the updated instructions once on that turn.
+    /// `\\?\` prefix. When `allow_instruction_update` is true (instructions
+    /// delivered in the prompt, or in Antigravity's `_meta` system-prompt
+    /// append on resume and load), a changed `instructions_sha256` still
+    /// resumes and sends the updated instructions on that turn.
     fn continues_as(&self, current: &Self, allow_instruction_update: bool) -> bool {
         let cwd = spark_common::paths::strip_verbatim_prefix(PathBuf::from(&self.cwd));
         let mut expected = Self {
@@ -173,10 +196,11 @@ struct Live {
     closed: AtomicBool,
     /// Replies for the turn's pending forms.
     replies: UnboundedSender<FormAnswer>,
-    /// User messages delivered during a post-`end_turn` background wait.
+    /// User messages delivered into the running turn.
     messages: UnboundedSender<LiveMessage>,
-    /// True only while the turn is parked between prompts (`WaitingForTools` /
-    /// `AwaitingWakeup`) and can dispatch a new `session/prompt` immediately.
+    /// True only while the turn can dispatch a new `session/prompt` now:
+    /// parked between prompts (`WaitingForTools` / `AwaitingWakeup`), or, for
+    /// a harness that steers mid-turn, while its prompt is open.
     accepting_messages: Arc<AtomicBool>,
 }
 
@@ -189,6 +213,10 @@ struct SessionIdentity {
 }
 
 impl SessionIdentity {
+    /// Changed instructions keep a warm session only when they travel in the
+    /// prompt. Any other delivery, including Antigravity's `_meta` append,
+    /// takes effect at session setup, so the warm process is dropped and the
+    /// cold `session/resume` or `session/load` carries the new instructions.
     fn matches(&self, plan: &Plan) -> bool {
         let Some(saved) = &plan.saved else {
             return false;
@@ -379,8 +407,7 @@ struct FormAnswer {
     delivered: Option<std::sync::mpsc::Sender<bool>>,
 }
 
-/// A user message to dispatch as a new `session/prompt` while the turn is
-/// waiting between prompts (post-`end_turn` background tool wait).
+/// A user message to dispatch as a new `session/prompt` into the running turn.
 struct LiveMessage {
     message_id: String,
     message: String,
@@ -445,9 +472,10 @@ pub fn answer(
 }
 
 /// Sends `message` into a running ACP turn when it is waiting between prompts
-/// (a post-`end_turn` background tool wait), returning `true` once
-/// `session/prompt` was dispatched. Returns `false` while a prompt is already
-/// in flight or no turn is active, leaving the caller to queue it.
+/// (a post-`end_turn` background tool wait), or while its prompt is open on a
+/// harness that steers mid-turn (Antigravity 1.5.0 or later), returning
+/// `true` once `session/prompt` was dispatched. Returns `false` otherwise, or
+/// when no turn is active, leaving the caller to queue it.
 pub fn send_message(
     project_path: &str,
     conversation_id: &str,
@@ -1272,6 +1300,9 @@ pub struct AcpAuthMethod {
 struct Probed {
     resume: bool,
     load: bool,
+    /// The harness takes a message into its open prompt, as live turns
+    /// negotiate it.
+    steers: bool,
     /// The raw `session/new` result.
     session: Value,
 }
@@ -1591,6 +1622,7 @@ async fn probe_session(
     Ok(Probed {
         resume: capabilities.session_capabilities.resume.is_some(),
         load: capabilities.load_session,
+        steers: acp_antigravity::steers_mid_turn(init.agent_info.as_ref()),
         session,
     })
 }
@@ -1689,6 +1721,15 @@ fn discovery(probed: Result<Probed, ProbeFailure>) -> AcpDiscovery {
         .as_array()
         .cloned()
         .unwrap_or_default();
+    if probed.steers {
+        capabilities.insert(
+            "steering".to_string(),
+            Capability::new(
+                "supported",
+                "A message sent during a turn steers it, without stopping its work.",
+            ),
+        );
+    }
     capabilities.insert(
         "session_resume".to_string(),
         if probed.resume {
@@ -2694,6 +2735,9 @@ struct Turn {
     /// Whether instructions are pinned into each prompt because the harness has
     /// neither a declared instruction channel nor ACP `systemPrompt` support.
     in_prompt: bool,
+    /// Whether the harness takes a `session/prompt` sent while its prompt is
+    /// open as steering for that prompt, rather than refusing it.
+    steering: bool,
 }
 
 /// A harness's `elicitation/create` waiting for its reply.
@@ -2703,6 +2747,19 @@ struct PendingForm {
     request: Value,
     /// Tells a flow's wait the form is no longer pending.
     gone: Arc<AtomicBool>,
+    /// Asked for an Antigravity `interaction_` permission request, which is
+    /// answered with the chosen option rather than the form reply.
+    permission: bool,
+}
+
+impl PendingForm {
+    /// What the harness is sent for `reply`.
+    fn reply(&self, reply: &FormReply) -> Value {
+        match self.permission {
+            true => acp_antigravity::interaction_reply(&self.request["form"]["schema"], reply),
+            false => json!(reply),
+        }
+    }
 }
 
 /// Withdraws every form still pending on any exit, such as a lost connection.
@@ -2734,8 +2791,9 @@ struct Ready {
 /// were still `in_progress`.
 #[derive(Debug, PartialEq, Eq)]
 enum DeferredEnd {
-    /// At least one non-daemon tool call is still `in_progress`.
-    WaitingForTools,
+    /// At least one non-daemon tool call is still `in_progress`; settles
+    /// once the harness stays silent until the deadline.
+    WaitingForTools(Instant),
     /// All open tool calls settled; waiting for the harness's post-tool wakeup.
     AwaitingWakeup(Instant),
     /// Post-tool wakeup is streaming; settles after quiet/usage_update grace.
@@ -2745,8 +2803,9 @@ enum DeferredEnd {
 impl DeferredEnd {
     fn deadline(&self) -> Option<Instant> {
         match self {
-            Self::WaitingForTools => None,
-            Self::AwaitingWakeup(deadline) | Self::StreamingWakeup(deadline) => Some(*deadline),
+            Self::WaitingForTools(deadline)
+            | Self::AwaitingWakeup(deadline)
+            | Self::StreamingWakeup(deadline) => Some(*deadline),
         }
     }
 }
@@ -2778,10 +2837,10 @@ fn advance_deferred_at(
     now: Instant,
 ) -> DeferredEnd {
     if has_open_background_tools {
-        return DeferredEnd::WaitingForTools;
+        return DeferredEnd::WaitingForTools(now + BACKGROUND_SILENCE_LIMIT);
     }
     match (current, seen_kind) {
-        (DeferredEnd::WaitingForTools, _) => {
+        (DeferredEnd::WaitingForTools(_), _) => {
             DeferredEnd::AwaitingWakeup(now + POST_TOOL_WAKEUP_WAIT)
         }
         (_, Some(UpdateKind::Usage)) if has_open_assistant => {
@@ -2817,15 +2876,25 @@ impl Turn {
             live_messages: work.live_messages,
             accepting_messages: work.accepting_messages,
             in_prompt: false,
+            steering: false,
         }
     }
 
-    fn can_accept_live_message(deferred: Option<&DeferredEnd>, cancelled: bool) -> bool {
+    /// Whether a live message may go out now as a `session/prompt`: between
+    /// prompts while background tools run, or into an open prompt the
+    /// harness steers.
+    fn can_accept_live_message(
+        &self,
+        deferred: Option<&DeferredEnd>,
+        cancelled: bool,
+        prompts_open: usize,
+    ) -> bool {
         !cancelled
-            && matches!(
-                deferred,
-                Some(DeferredEnd::WaitingForTools | DeferredEnd::AwaitingWakeup(_))
-            )
+            && match deferred {
+                Some(DeferredEnd::WaitingForTools(_) | DeferredEnd::AwaitingWakeup(_)) => true,
+                Some(DeferredEnd::StreamingWakeup(_)) => false,
+                None => self.steering && prompts_open > 0,
+            }
     }
 
     fn close_live_messages(&mut self) {
@@ -3067,6 +3136,18 @@ impl Turn {
                 let _ = responder.respond_with_error(error);
                 return Ok(());
             }
+            // No one to ask between turns, and the policy must not answer it.
+            Dispatch::Request(request, responder)
+                if request.method() == "session/request_permission"
+                    && self.translate.antigravity
+                    && acp_antigravity::is_interaction(request.params()) =>
+            {
+                let _ = responder.respond(acp_antigravity::interaction_reply(
+                    &Value::Null,
+                    &FormReply::Cancel,
+                ));
+                return Ok(());
+            }
             dispatch => dispatch,
         };
         let policy = self.plan.policy;
@@ -3098,35 +3179,52 @@ impl Turn {
     /// the required selections.
     async fn setup(&mut self, cx: &ConnectionTo<Agent>) -> Result<Ready, String> {
         let id = self.plan.harness_id.clone();
-        let init = cx
-            .send_request(
+        let init = answered(
+            "initialize",
+            cx.send_request(
                 InitializeRequest::new(ProtocolVersion::V1)
                     .client_info(Implementation::new("spark", env!("CARGO_PKG_VERSION")))
                     .client_capabilities(ClientCapabilities::new().elicitation(
                         ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()),
                     )),
             )
-            .block_task()
-            .await
-            .map_err(|error| format!("initialize failed: {}", describe(&error)))?;
+            .block_task(),
+        )
+        .await?
+        .map_err(|error| format!("initialize failed: {}", describe(&error)))?;
         if init.protocol_version != ProtocolVersion::V1 {
             return Err(format!(
                 "the harness negotiated ACP protocol version {}, but Spark speaks version 1",
                 init.protocol_version.as_u16()
             ));
         }
+        self.steering = acp_antigravity::steers_mid_turn(init.agent_info.as_ref());
+        self.translate.antigravity = acp_antigravity::is_antigravity(init.agent_info.as_ref());
         let capabilities = init.agent_capabilities;
-        // Without a channel or ACP system prompts, the instructions lead the
-        // first prompt of each fresh session instead.
-        let in_prompt = self.plan.instructions.is_some()
+        // Without a channel, ACP system prompts or Antigravity's `_meta`
+        // append, the instructions lead the first prompt of each fresh
+        // session instead.
+        let unchanneled = self.plan.instructions.is_some()
             && !self.plan.channel_rendered
             && capabilities.session_capabilities.system_prompt.is_none();
+        let append =
+            unchanneled && acp_antigravity::appends_system_prompt(capabilities.meta.as_ref());
+        let in_prompt = unchanneled && !append;
         let system_prompt = self
             .plan
             .instructions
             .as_ref()
-            .filter(|_| !self.plan.channel_rendered && !in_prompt)
+            .filter(|_| {
+                !self.plan.channel_rendered
+                    && capabilities.session_capabilities.system_prompt.is_some()
+            })
             .map(|text| SystemPrompt::new(vec![ContentBlock::from(text.clone())]));
+        let meta = self
+            .plan
+            .instructions
+            .as_deref()
+            .filter(|_| append)
+            .map(acp_antigravity::system_prompt_meta);
 
         let current = AcpSessionRecord {
             harness: id.clone(),
@@ -3138,16 +3236,17 @@ impl Turn {
         let mut reset = None;
         let mut restored = None;
         if let Some(saved) = &self.plan.saved {
-            let restore = if !saved.continues_as(&current, in_prompt) {
+            let restore = if !saved.continues_as(&current, in_prompt || append) {
                 Err("its harness, work area, configuration or instructions changed".to_string())
             } else if capabilities.session_capabilities.resume.is_some() {
                 let request = ResumeSessionRequest::new(saved.session_id.clone(), &self.plan.cwd)
-                    .system_prompt(system_prompt.clone());
-                match cx
-                    .resume_session_from(request)
-                    .block_task()
-                    .start_session()
-                    .await
+                    .system_prompt(system_prompt.clone())
+                    .meta(meta.clone());
+                match answered(
+                    "session/resume",
+                    cx.resume_session_from(request).block_task().start_session(),
+                )
+                .await?
                 {
                     Ok(SessionSetup {
                         session, response, ..
@@ -3156,12 +3255,13 @@ impl Turn {
                 }
             } else if capabilities.load_session {
                 let request = LoadSessionRequest::new(saved.session_id.clone(), &self.plan.cwd)
-                    .system_prompt(system_prompt.clone());
-                match cx
-                    .load_session_from(request)
-                    .block_task()
-                    .start_session()
-                    .await
+                    .system_prompt(system_prompt.clone())
+                    .meta(meta.clone());
+                match answered(
+                    "session/load",
+                    cx.load_session_from(request).block_task().start_session(),
+                )
+                .await?
                 {
                     Ok(SessionSetup {
                         mut session,
@@ -3200,20 +3300,22 @@ impl Turn {
         let (session, mut options) = match restored {
             Some(setup) => setup,
             None => {
-                let request =
-                    NewSessionRequest::new(&self.plan.cwd).system_prompt(system_prompt.clone());
-                cx.build_session_from(request)
-                    .block_task()
-                    .start_session()
-                    .await
-                    .map(
-                        |SessionSetup {
-                             session, response, ..
-                         }| {
-                            (session, response.config_options.unwrap_or_default())
-                        },
-                    )
-                    .map_err(|error| setup_error(&error, "session/new"))?
+                let request = NewSessionRequest::new(&self.plan.cwd)
+                    .system_prompt(system_prompt.clone())
+                    .meta(meta);
+                answered(
+                    "session/new",
+                    cx.build_session_from(request).block_task().start_session(),
+                )
+                .await?
+                .map(
+                    |SessionSetup {
+                         session, response, ..
+                     }| {
+                        (session, response.config_options.unwrap_or_default())
+                    },
+                )
+                .map_err(|error| setup_error(&error, "session/new"))?
             }
         };
         let prior_instructions_sha256 = self
@@ -3353,15 +3455,16 @@ impl Turn {
                 ));
             }
             if select.current_value.0.as_ref() != value {
-                let response = session
+                let request = session
                     .connection()
                     .send_request(SetSessionConfigOptionRequest::new(
                         session.session_id().clone(),
                         config_id.clone(),
                         SessionConfigOptionValue::value_id(value.clone()),
                     ))
-                    .block_task()
-                    .await
+                    .block_task();
+                let response = answered("session/set_config_option", request)
+                    .await?
                     .map_err(|error| {
                         format!(
                             "setting config option {config_id:?} failed: {}",
@@ -3423,7 +3526,24 @@ impl Turn {
     ) -> Result<Option<UpdateKind>, String> {
         let dispatch = match dispatch {
             Dispatch::Request(request, responder) if request.method() == "elicitation/create" => {
-                if let Some((request_id, cancellation)) = self.elicit(request.params(), responder) {
+                if let Some((request_id, cancellation)) =
+                    self.elicit(request.params(), responder, false)
+                {
+                    withdrawn.push(Box::pin(async move {
+                        cancellation.cancelled().await;
+                        request_id
+                    }));
+                }
+                return Ok(None);
+            }
+            // A question for the user, not an approval the policy answers.
+            Dispatch::Request(request, responder)
+                if request.method() == "session/request_permission"
+                    && self.translate.antigravity
+                    && acp_antigravity::is_interaction(request.params()) =>
+            {
+                let params = acp_antigravity::interaction_form(request.params());
+                if let Some((request_id, cancellation)) = self.elicit(&params, responder, true) {
                     withdrawn.push(Box::pin(async move {
                         cancellation.cancelled().await;
                         request_id
@@ -3499,8 +3619,29 @@ impl Turn {
         let mut cancelled = false;
         let mut cancel_deadline = None;
         let mut forced = false;
+        // A continuation starts with no prompt of Spark's open.
+        let mut prompts_open = usize::from(initial_deferred.is_none());
+        // Each prompt's place in the order Spark sent them; the session
+        // stream answers only the one prompt sent with none open.
+        let mut sent: u64 = 0;
+        let mut session_prompt: u64 = 0;
+        // The answer that decides the turn, with its usage: the latest-sent
+        // prompt's to answer without an error, so
+        // a steering prompt's answer outranks the prompt it steered.
+        let mut latest: Option<(u64, StopReason, Option<Value>)> = None;
+        // Why the turn fails if no prompt answers without an error.
+        let mut failure: Option<String> = None;
+        // Answers to steering prompts, sent into an open prompt, with their
+        // places and messages' IDs.
+        let (steered_tx, mut steered) = tokio::sync::mpsc::unbounded_channel::<(
+            u64,
+            String,
+            Result<PromptResponse, agent_client_protocol::Error>,
+        )>();
         let mut deferred = initial_deferred;
         let mut prompt_usage: Option<Value> = None;
+        // When the harness was last heard from, or a question it asked was settled.
+        let mut last_heard = Instant::now();
         // Forms the harness withdrew with `$/cancel_request`.
         let mut withdrawn = FuturesUnordered::<BoxFuture<'static, String>>::new();
         for dispatch in buffered {
@@ -3513,16 +3654,27 @@ impl Turn {
         }
         loop {
             self.accepting_messages.store(
-                Self::can_accept_live_message(deferred.as_ref(), cancelled),
+                self.can_accept_live_message(deferred.as_ref(), cancelled, prompts_open),
                 Ordering::SeqCst,
             );
+            // Paused, like the silence deadline, while a question waits on the user.
             let deferred_deadline = deferred
                 .as_ref()
-                .filter(|_| !cancelled)
+                .filter(|_| !cancelled && self.forms.is_empty())
                 .and_then(DeferredEnd::deadline);
+            // Paused while a question waits on the user.
+            let silence_deadline =
+                (prompts_open > 0 && deferred.is_none() && !cancelled && self.forms.is_empty())
+                    .then(|| last_heard + PROMPT_SILENCE_LIMIT);
+            // Whether a prompt answered in this pass.
+            let mut answered = false;
             tokio::select! {
+                // Updates first: a steering prompt's answer is queued after
+                // every update the harness sent before it.
+                biased;
                 update = session.read_update() => match update {
                     Ok(SessionMessage::Message(dispatch)) => {
+                        last_heard = Instant::now();
                         let seen_kind = self
                             .handle_turn_raw_dispatch(dispatch.into_raw(), options, &mut withdrawn)
                             .await?;
@@ -3543,56 +3695,101 @@ impl Turn {
                             }
                         }
                     }
-                    Ok(SessionMessage::PromptResponse(Ok(response))) => {
-                        let PromptResponse { stop_reason, usage, .. } = response;
-                        let usage = usage.as_ref().map(spark_usage);
-                        if let Some(usage) = &usage {
-                            self.out.event(self.translate.event(
-                                TurnStreamEventKind::TokenUsageUpdated,
-                                "prompt_usage",
-                                |event| event.token_usage = Some(usage.clone()),
-                            ));
-                        }
-                        prompt_usage = usage;
-                        if stop_reason == StopReason::EndTurn
-                            && !cancelled
-                            && self.has_open_background_tools()
-                        {
-                            // Keep the turn open while harness-owned background
-                            // tools finish; any message so far is commentary.
-                            for event in self.translate.close(false) {
-                                self.out.event(event);
+                    Ok(SessionMessage::PromptResponse(response)) => {
+                        prompts_open = prompts_open.saturating_sub(1);
+                        last_heard = Instant::now();
+                        answered = true;
+                        match response {
+                            Ok(response) => {
+                                self.prompt_answered(session_prompt, response, &mut latest, cancelled)
                             }
-                            deferred = Some(DeferredEnd::WaitingForTools);
-                            continue;
+                            // The cancelled prompt ended with its process.
+                            Err(_) if cancelled => {
+                                return Ok(self.finish(StopReason::Cancelled, None, Some(record), reset, true));
+                            }
+                            // Fails the turn only if no steering prompt answers.
+                            Err(error) => {
+                                let error = format!("session/prompt failed: {}", describe(&error));
+                                self.translate.log(error.clone());
+                                failure = Some(error);
+                            }
                         }
-                        return Ok(self.finish(
-                            stop_reason,
-                            prompt_usage,
-                            Some(record),
-                            reset,
-                            forced,
-                        ));
-                    }
-                    Ok(SessionMessage::PromptResponse(Err(error))) if cancelled => {
-                        // The cancelled prompt ended with its process.
-                        let _ = error;
-                        return Ok(self.finish(StopReason::Cancelled, None, Some(record), reset, true));
-                    }
-                    Ok(SessionMessage::PromptResponse(Err(error))) => {
-                        return Err(format!("session/prompt failed: {}", describe(&error)));
                     }
                     Ok(_) => {}
                     Err(error) => return Err(describe(&error)),
                 },
-                Some(answer) = self.answered.recv() => self.deliver(answer)?,
-                Some(live_message) = self.live_messages.recv() => {
-                    let accepted = if Self::can_accept_live_message(deferred.as_ref(), cancelled) {
-                        for event in self.translate.close(false) {
-                            self.out.event(event);
+                Some((place, message_id, response)) = steered.recv() => {
+                    prompts_open = prompts_open.saturating_sub(1);
+                    last_heard = Instant::now();
+                    answered = true;
+                    match response {
+                        Ok(response) => {
+                            self.prompt_answered(place, response, &mut latest, cancelled);
                         }
-                        match session.send_prompt(live_message.message.clone()) {
+                        Err(error) => {
+                            let error = describe(&error);
+                            // Shown failed where it was sent.
+                            if !cancelled {
+                                let message = format!("Not delivered: the harness refused it: {error}");
+                                self.out.event(self.translate.event(
+                                    TurnStreamEventKind::Other("user_message_not_delivered".into()),
+                                    "user_message_not_delivered",
+                                    |event| {
+                                        event.source.item_id = Some(message_id);
+                                        event.message = Some(message);
+                                    },
+                                ));
+                            }
+                            let error = format!("session/prompt failed: {error}");
+                            self.translate.log(error.clone());
+                            failure = Some(error);
+                        }
+                    }
+                }
+                Some(answer) = self.answered.recv() => {
+                    self.deliver(answer)?;
+                    last_heard = Instant::now();
+                    if let Some(current) = deferred.take() {
+                        deferred = Some(self.rearm_deferred(current));
+                    }
+                }
+                Some(live_message) = self.live_messages.recv() => {
+                    // Into an open prompt it steers, without `session/cancel`,
+                    // so running subagents and background commands survive.
+                    let accepted = if self.can_accept_live_message(deferred.as_ref(), cancelled, prompts_open) {
+                        sent += 1;
+                        let place = sent;
+                        let sent = if prompts_open == 0 {
+                            // Between prompts every message so far is commentary.
+                            for event in self.translate.close(false) {
+                                self.out.event(event);
+                            }
+                            (session_prompt, latest, failure) = (place, None, None);
+                            session.send_prompt(live_message.message.clone())
+                        } else {
+                            // Steering ends the turn's own message only when
+                            // it is unnamed, so cannot be told from what
+                            // answers the steering; a named one ends when its
+                            // ID changes, and subagents' stream on.
+                            for event in self.translate.interrupt(&None) {
+                                self.out.event(event);
+                            }
+                            let (steered_tx, message_id) =
+                                (steered_tx.clone(), live_message.message_id.clone());
+                            connection
+                                .send_request(PromptRequest::new(
+                                    session_id.clone(),
+                                    vec![live_message.message.clone().into()],
+                                ))
+                                .on_receiving_result(move |result| async move {
+                                    let _ = steered_tx.send((place, message_id, result));
+                                    Ok(())
+                                })
+                        };
+                        match sent {
                             Ok(()) => {
+                                prompts_open += 1;
+                                last_heard = Instant::now();
                                 self.out.event(self.translate.event(
                                     TurnStreamEventKind::Other("user_message_delivered".into()),
                                     "user_message_delivered",
@@ -3616,6 +3813,10 @@ impl Turn {
                     // Dropping the responder sends the cancelled request's error.
                     if let Some(PendingForm { request, gone, .. }) = self.forms.remove(&request_id) {
                         self.expired(request, gone);
+                    }
+                    last_heard = Instant::now();
+                    if let Some(current) = deferred.take() {
+                        deferred = Some(self.rearm_deferred(current));
                     }
                 }
                 Some(()) = self.interrupts.recv(), if !cancelled => {
@@ -3641,12 +3842,34 @@ impl Turn {
                     }
                 }
                 () = sleep_until(deferred_deadline) => {
+                    if matches!(deferred, Some(DeferredEnd::WaitingForTools(_))) {
+                        for event in self.translate.abandon_background_tools(&self.denied_tools) {
+                            self.out.event(event);
+                        }
+                        let message = format!(
+                            "ACP harness {} reported nothing for {}s while background tools were still running, so the turn ended without their results",
+                            self.plan.harness_id,
+                            BACKGROUND_SILENCE_LIMIT.as_secs()
+                        );
+                        self.out.event(self.translate.event(
+                            TurnStreamEventKind::Other("warning".into()),
+                            "background_wait_timeout",
+                            |event| event.message = Some(message.clone()),
+                        ));
+                        self.translate.log(message);
+                    }
                     return Ok(self.finish(
                         StopReason::EndTurn,
                         prompt_usage,
                         Some(record),
                         reset,
                         forced,
+                    ));
+                }
+                () = sleep_until(silence_deadline) => {
+                    return Err(format!(
+                        "the harness reported nothing for {}s while its prompt was open, so Spark stopped waiting",
+                        PROMPT_SILENCE_LIMIT.as_secs()
                     ));
                 }
                 () = sleep_until(cancel_deadline) => {
@@ -3664,7 +3887,67 @@ impl Turn {
                     }
                 }
             }
+            // The turn ends when its last open prompt answers.
+            if !answered || prompts_open > 0 {
+                continue;
+            }
+            let Some((_, stop_reason, usage)) = latest.take() else {
+                if cancelled {
+                    return Ok(self.finish(StopReason::Cancelled, None, Some(record), reset, true));
+                }
+                return Err(failure
+                    .take()
+                    .unwrap_or_else(|| "session/prompt failed".into()));
+            };
+            prompt_usage = usage;
+            if stop_reason == StopReason::EndTurn && !cancelled && self.has_open_background_tools()
+            {
+                // Keep the turn open while harness-owned background tools
+                // finish; any message so far is commentary.
+                for event in self.translate.close(false) {
+                    self.out.event(event);
+                }
+                deferred = Some(DeferredEnd::WaitingForTools(
+                    Instant::now() + BACKGROUND_SILENCE_LIMIT,
+                ));
+                continue;
+            }
+            return Ok(self.finish(stop_reason, prompt_usage, Some(record), reset, forced));
         }
+    }
+
+    /// Reports a prompt's usage, and keeps the answer, with its usage, when
+    /// it decides the turn over the one kept: a cancellation the user asked
+    /// for, else the later-sent prompt's, whatever order they arrive in.
+    fn prompt_answered(
+        &mut self,
+        place: u64,
+        response: PromptResponse,
+        latest: &mut Option<(u64, StopReason, Option<Value>)>,
+        cancelled: bool,
+    ) {
+        let reported = response.usage.as_ref().map(spark_usage);
+        if let Some(reported) = &reported {
+            self.out.event(self.translate.event(
+                TurnStreamEventKind::TokenUsageUpdated,
+                "prompt_usage",
+                |event| event.token_usage = Some(reported.clone()),
+            ));
+        }
+        let rank =
+            |place: u64, stop: StopReason| (cancelled && stop == StopReason::Cancelled, place);
+        if latest
+            .as_ref()
+            .is_none_or(|(kept, stop, _)| rank(*kept, *stop) < rank(place, response.stop_reason))
+        {
+            *latest = Some((place, response.stop_reason, reported));
+        }
+    }
+
+    /// A deferred end re-armed once the user settles a question the harness
+    /// asked, which paused it: the harness now acts on the answer.
+    fn rearm_deferred(&self, current: DeferredEnd) -> DeferredEnd {
+        self.advance_deferred(current, Some(UpdateKind::Progress))
     }
 
     /// Asks the user a harness's form: a flow through its clarification
@@ -3672,10 +3955,13 @@ impl Turn {
     /// the pending form's Spark request ID and its cancellation, or `None`
     /// when the request was refused: only form mode is advertised, and a
     /// schema Spark cannot show fails explicitly rather than in part.
+    /// `permission` forms ask an Antigravity `interaction_` question, in
+    /// `elicitation/create` params, and are answered with the chosen option.
     fn elicit(
         &mut self,
         params: &Value,
         responder: Responder<Value, Raw>,
+        permission: bool,
     ) -> Option<(String, agent_client_protocol::RequestCancellation)> {
         let refuse = |responder: Responder<Value, Raw>, message: String| {
             let error = agent_client_protocol::Error::new(ErrorCode::INVALID_PARAMS, message);
@@ -3760,6 +4046,7 @@ impl Turn {
                 responder,
                 request,
                 gone,
+                permission,
             },
         );
         Some((request_id, cancellation))
@@ -3781,7 +4068,8 @@ impl Turn {
         };
         form.gone.store(true, Ordering::SeqCst);
         let reply = reply.map_err(|error| format!("the form's answer failed: {error}"))?;
-        let sent = form.responder.respond(json!(reply)).is_ok();
+        let reply = form.reply(&reply);
+        let sent = form.responder.respond(reply).is_ok();
         if let Some(delivered) = delivered {
             let _ = delivered.send(sent);
         }
@@ -3791,12 +4079,14 @@ impl Turn {
     /// Cancels every pending form with the harness and expires its question.
     fn expire_forms(&mut self) {
         for (_, form) in std::mem::take(&mut self.forms) {
+            let cancel = form.reply(&FormReply::Cancel);
             let PendingForm {
                 responder,
                 request,
                 gone,
+                ..
             } = form;
-            let _ = responder.respond(json!(FormReply::Cancel));
+            let _ = responder.respond(cancel);
             self.expired(request, gone);
         }
     }
@@ -3894,6 +4184,22 @@ fn setup_error(error: &agent_client_protocol::Error, method: &str) -> String {
     }
 }
 
+/// `request`'s answer, or an error once a setup request goes unanswered for
+/// [`STARTUP_TIMEOUT`], so a hung harness fails the turn instead of hanging it.
+async fn answered<T>(
+    method: &str,
+    request: impl std::future::Future<Output = T>,
+) -> Result<T, String> {
+    tokio::time::timeout(STARTUP_TIMEOUT, request)
+        .await
+        .map_err(|_| {
+            format!(
+                "{method} got no answer within {}s, so the harness looks hung",
+                STARTUP_TIMEOUT.as_secs()
+            )
+        })
+}
+
 /// The policy's answer: an offered option of the allowed (or, for `deny`,
 /// rejecting) kinds, else the cancellation outcome with a diagnostic, and
 /// whether permission was denied/cancelled.
@@ -3968,6 +4274,13 @@ struct Translate {
     /// The tool each call recognized as a subagent invoked, such as
     /// `invoke_subagent`, whatever a later title says.
     subagent_calls: HashMap<String, String>,
+    /// Antigravity `update_steps` calls, shown as the plan they carry rather
+    /// than as tool calls. Kept across turns, as a checklist can outlive one.
+    // ponytail: one ID per checklist for a warm session's life; prune on
+    // completion if sessions grow very long.
+    plan_calls: HashSet<String>,
+    /// The harness is Antigravity, whose extensions apply only to it.
+    antigravity: bool,
     items: u64,
     logs: Vec<AgentRawLogLine>,
 }
@@ -3977,6 +4290,12 @@ fn is_in_progress_tool(raw: &Value) -> bool {
         raw["status"].as_str(),
         Some("in_progress" | "inProgress" | "running")
     )
+}
+
+/// Whether a call's work may outlive `end_turn`: a running tool, or an
+/// Antigravity `schedule` whose wake is still to come.
+fn is_open_tool(raw: &Value, antigravity: bool) -> bool {
+    is_in_progress_tool(raw) || (antigravity && acp_antigravity::is_open_schedule(raw))
 }
 
 impl Translate {
@@ -3989,6 +4308,8 @@ impl Translate {
             tool_calls: BTreeMap::new(),
             subagent_conversations: BTreeMap::new(),
             subagent_calls: HashMap::new(),
+            plan_calls: HashSet::new(),
+            antigravity: false,
             items: 0,
             logs: Vec::new(),
         }
@@ -4011,6 +4332,11 @@ impl Translate {
     /// A tool call's event; a subagent call that reports its conversation
     /// becomes the parent of that conversation's calls.
     fn tool_call_event(&mut self, id: &str, started: bool) -> TurnStreamEvent {
+        // An MCP tool is never a subagent, even one first taken for it.
+        if acp_antigravity::is_mcp_tool_call(&self.tool_calls[id]) {
+            self.subagent_calls.remove(id);
+            self.subagent_conversations.retain(|_, call| call != id);
+        }
         let event = self.tool_event(id, started);
         let is_subagent = event
             .tool_call
@@ -4082,19 +4408,44 @@ impl Translate {
         self.open.clear();
         self.last_assistant = None;
         self.logs.clear();
-        self.tool_calls.retain(|_, raw| is_in_progress_tool(raw));
+        let antigravity = self.antigravity;
+        self.tool_calls
+            .retain(|_, raw| is_open_tool(raw, antigravity));
         let tool_calls = &self.tool_calls;
         self.subagent_calls
             .retain(|id, _| tool_calls.contains_key(id));
     }
 
-    /// Whether any non-daemon, non-denied tool call is still `in_progress`.
-    fn has_open_background_tools(&self, denied: &HashSet<String>) -> bool {
-        self.tool_calls.iter().any(|(id, raw)| {
-            !denied.contains(id)
-                && is_in_progress_tool(raw)
-                && raw["rawInput"]["IsDaemon"].as_bool() != Some(true)
+    /// The non-daemon, non-denied tool calls still open.
+    fn open_background_tools<'a>(
+        &'a self,
+        denied: &'a HashSet<String>,
+    ) -> impl Iterator<Item = &'a String> + 'a {
+        self.tool_calls.iter().filter_map(move |(id, raw)| {
+            (!denied.contains(id)
+                && is_open_tool(raw, self.antigravity)
+                && raw["rawInput"]["IsDaemon"].as_bool() != Some(true))
+            .then_some(id)
         })
+    }
+
+    fn has_open_background_tools(&self, denied: &HashSet<String>) -> bool {
+        self.open_background_tools(denied).next().is_some()
+    }
+
+    /// Fails the open background tools the harness stopped reporting, so
+    /// they never hold a later turn on the same session.
+    fn abandon_background_tools(&mut self, denied: &HashSet<String>) -> Vec<TurnStreamEvent> {
+        let ids = self
+            .open_background_tools(denied)
+            .cloned()
+            .collect::<Vec<_>>();
+        ids.iter()
+            .map(|id| {
+                self.tool_calls.get_mut(id).expect("an open call")["status"] = json!("failed");
+                self.tool_call_event(id, false)
+            })
+            .collect()
     }
 
     /// Whether an assistant answer message is currently open and uninterrupted.
@@ -4163,6 +4514,10 @@ impl Translate {
             SessionUpdate::ToolCall(call) => {
                 let id = call.tool_call_id.0.to_string();
                 let raw = serde_json::to_value(&call).unwrap_or_default();
+                if self.antigravity && acp_antigravity::is_update_steps(&raw) {
+                    self.plan_calls.insert(id);
+                    return self.steps_plan(&raw);
+                }
                 self.tool_calls.insert(id.clone(), raw);
                 self.bind_conversation(&id);
                 let parent = self.parent_call_id(&id, &self.tool_calls[&id]);
@@ -4175,6 +4530,9 @@ impl Translate {
                 // The update's fields and its `_meta`.
                 let fields = serde_json::to_value(&update).unwrap_or_default();
                 let started = !self.tool_calls.contains_key(&id);
+                if self.plan_calls.contains(&id) {
+                    return self.steps_plan(&fields);
+                }
                 let raw = self
                     .tool_calls
                     .entry(id.clone())
@@ -4200,6 +4558,9 @@ impl Translate {
                         }
                     }
                 }
+                if self.antigravity && acp_antigravity::is_update_steps(raw) {
+                    return self.steps_call(&id, started);
+                }
                 let ended = matches!(raw["status"].as_str(), Some("completed" | "failed"));
                 self.bind_conversation(&id);
                 let parent = self.parent_call_id(&id, &self.tool_calls[&id]);
@@ -4211,16 +4572,7 @@ impl Translate {
                 events.push(self.tool_call_event(&id, started));
                 events
             }
-            SessionUpdate::Plan(plan) => {
-                let mut events = self.interrupt(&None);
-                let entries = serde_json::to_value(&plan.entries).unwrap_or_default();
-                events.push(self.event(
-                    TurnStreamEventKind::Other("plan_updated".into()),
-                    "plan",
-                    |event| event.details = Some(json!({"entries": entries})),
-                ));
-                events
-            }
+            SessionUpdate::Plan(plan) => self.plan(&plan.entries),
             SessionUpdate::UsageUpdate(usage) => {
                 // Context occupancy and session cost, never request consumption.
                 let details = serde_json::to_value(&usage).unwrap_or_default();
@@ -4235,6 +4587,40 @@ impl Translate {
                 self.log(format!("session/update not translated: {line}"));
                 Vec::new()
             }
+        }
+    }
+
+    fn plan(&mut self, entries: &[PlanEntry]) -> Vec<TurnStreamEvent> {
+        let mut events = self.interrupt(&None);
+        let entries = serde_json::to_value(entries).unwrap_or_default();
+        events.push(self.event(
+            TurnStreamEventKind::Other("plan_updated".into()),
+            "plan",
+            |event| event.details = Some(json!({"entries": entries})),
+        ));
+        events
+    }
+
+    /// Moves a call an update shows is `update_steps` from the tool calls to
+    /// the plan calls, with the plan it carries. A row already shown for it
+    /// is closed rather than left running.
+    fn steps_call(&mut self, id: &str, started: bool) -> Vec<TurnStreamEvent> {
+        let mut events = Vec::new();
+        if !started {
+            self.tool_calls.get_mut(id).expect("a known call")["status"] = json!("completed");
+            events.push(self.tool_event(id, false));
+        }
+        let raw = self.tool_calls.remove(id).expect("a known call");
+        self.plan_calls.insert(id.to_string());
+        events.extend(self.steps_plan(&raw));
+        events
+    }
+
+    /// The plan an `update_steps` call or update carries, if it carries steps.
+    fn steps_plan(&mut self, raw: &Value) -> Vec<TurnStreamEvent> {
+        match acp_antigravity::plan_entries(&raw["rawInput"]) {
+            Some(entries) => self.plan(&entries),
+            None => Vec::new(),
         }
     }
 
@@ -4363,10 +4749,13 @@ impl Translate {
             raw_title.to_string()
         };
         let meta = &raw["_meta"];
-        // A subagent call names its tool only in metadata for some agents.
-        let name = match self.subagent_calls.get(id) {
-            Some(name) => name.clone(),
-            None => [
+        let antigravity_subagent = acp_antigravity::subagent_tool(raw).filter(|_| self.antigravity);
+        // A subagent call names its tool only in metadata for some agents,
+        // and only in its title for Antigravity.
+        let name = match (self.subagent_calls.get(id), antigravity_subagent) {
+            (Some(name), _) => name.clone(),
+            (None, Some(name)) => name.to_string(),
+            (None, None) => [
                 &raw["name"],
                 &meta["claudeCode"]["toolName"],
                 &meta["toolName"],
@@ -4376,7 +4765,10 @@ impl Translate {
             .unwrap_or(&title)
             .to_string(),
         };
-        let is_subagent = matches!(name.as_str(), "Agent" | "Task" | "invoke_subagent");
+        let is_subagent = self.subagent_calls.contains_key(id)
+            || antigravity_subagent.is_some()
+            || (matches!(name.as_str(), "Agent" | "Task" | "invoke_subagent")
+                && !acp_antigravity::is_mcp_tool_call(raw));
         let input_text = |key: &str| {
             raw["rawInput"][key]
                 .as_str()
@@ -4394,11 +4786,19 @@ impl Translate {
         });
         if is_subagent {
             // Agents name a subagent's fields differently, such as
-            // Antigravity's `Role`, `TypeName` and `Task`.
+            // Antigravity's `Role`, `TypeName` and `Task`, and a swarm
+            // worker's `role`, `name` and `brief`.
             let fields: [(&str, &[&str]); 4] = [
                 (
                     "title",
-                    &["description", "Role", "role", "Description", "toolSummary"],
+                    &[
+                        "description",
+                        "Role",
+                        "role",
+                        "Description",
+                        "toolSummary",
+                        "name",
+                    ],
                 ),
                 (
                     "subagent_type",
@@ -4411,6 +4811,15 @@ impl Translate {
                 if let Some(value) = keys.iter().find_map(|key| input_text(key)) {
                     tool_call[field] = json!(value);
                 }
+            }
+            if tool_call.get("prompt").is_none() {
+                if let Some(brief) = acp_antigravity::swarm_brief(&raw["rawInput"]) {
+                    tool_call["prompt"] = json!(brief);
+                }
+            }
+            // A swarm reports the model its worker runs.
+            if let Some(model) = raw["rawOutput"]["model"].as_str() {
+                tool_call["model"] = json!(model);
             }
         } else if let Some(command) = command {
             tool_call["command"] = json!(command);
@@ -4545,8 +4954,8 @@ fn raw_output_text(output: &Value) -> String {
 }
 
 /// The subagent conversation a call reports in its output or text content:
-/// a `conversationId` field anywhere in it, including in JSON text, alone or
-/// within prose.
+/// a `conversationId` (or a swarm's `conversation_id`) field anywhere in it,
+/// including in JSON text, alone or within prose.
 fn reported_conversation_id(raw: &Value) -> Option<String> {
     fn find(value: &Value) -> Option<String> {
         match value {
@@ -4554,7 +4963,10 @@ fn reported_conversation_id(raw: &Value) -> Option<String> {
                 Ok(parsed) => (!parsed.is_string()).then(|| find(&parsed)).flatten(),
                 // ponytail: tries each `{` in turn; only text naming a
                 // conversationId is scanned, so the quadratic case stays rare.
-                Err(_) if text.contains("\"conversationId\"") => {
+                Err(_)
+                    if text.contains("\"conversationId\"")
+                        || text.contains("\"conversation_id\"") =>
+                {
                     text.match_indices('{').find_map(|(start, _)| {
                         serde_json::Deserializer::from_str(&text[start..])
                             .into_iter::<Value>()
@@ -4567,8 +4979,9 @@ fn reported_conversation_id(raw: &Value) -> Option<String> {
                 Err(_) => None,
             },
             Value::Array(items) => items.iter().find_map(find),
-            Value::Object(object) => object
-                .get("conversationId")
+            Value::Object(object) => ["conversationId", "conversation_id"]
+                .into_iter()
+                .find_map(|key| object.get(key))
                 .and_then(Value::as_str)
                 .filter(|id| !id.trim().is_empty())
                 .map(str::to_string)
@@ -4896,7 +5309,7 @@ mod tests {
                 true,
                 now
             ),
-            DeferredEnd::WaitingForTools,
+            DeferredEnd::WaitingForTools(now + BACKGROUND_SILENCE_LIMIT),
         );
     }
 
@@ -5019,6 +5432,134 @@ done
         ]
         .map(|(method, cwd)| (json!(method), json!(cwd)));
         assert_eq!(sent, expected);
+    }
+
+    /// A harness that never answers `initialize`, or a required
+    /// `session/set_config_option`, fails the turn once [`STARTUP_TIMEOUT`]
+    /// passes; one silent through an open prompt fails it after
+    /// [`PROMPT_SILENCE_LIMIT`]; and one silent after `end_turn` while
+    /// background tools run settles the turn, with a warning and the tools
+    /// failed, after [`BACKGROUND_SILENCE_LIMIT`], so they never hold the
+    /// warm session's next turn. Each bound is short under unit tests. The
+    /// agent is a shell script.
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_or_silent_harness_fails_or_settles_within_its_bounds() {
+        const AGENT: &str = r#"
+mode=$1
+prompts=0
+while IFS= read -r line; do
+  [ "$mode" = hang ] && continue
+  id=${line#*\"id\":}
+  id=${id%%[,\}]*}
+  case $line in
+    *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{}}' ;;
+    *'"method":"session/new"'*)
+      result='{"sessionId":"shell-session","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"small","options":[{"value":"small","name":"Small"},{"value":"large","name":"Large"}]}]}' ;;
+    *'"method":"session/prompt"'*)
+      [ "$mode" = silent ] && continue
+      prompts=$((prompts + 1))
+      [ $prompts = 1 ] && printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"shell-session","update":{"sessionUpdate":"tool_call","toolCallId":"bg","title":"sleep","kind":"execute","status":"in_progress"}}}'
+      result='{"stopReason":"end_turn"}' ;;
+    *) continue ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done
+"#;
+        let temp = tempfile::tempdir().unwrap();
+        let agent = temp.path().join("agent.sh");
+        std::fs::write(&agent, AGENT).unwrap();
+        let request = |mode: &str| {
+            let harness =
+                json!({"name": "Shell agent", "executable": "/bin/sh", "args": [&agent, mode]});
+            AgentTurnRequest {
+                conversation_id: format!("bounds-{mode}"),
+                project_path: temp.path().to_string_lossy().into_owned(),
+                prompt: "Hi.".to_string(),
+                history: Vec::new(),
+                provider: Some("acp:shell".to_string()),
+                model: None,
+                llm_profile: None,
+                reasoning_effort: None,
+                chat_mode: None,
+                metadata: BTreeMap::from([
+                    (
+                        "spark.execution.settings".to_string(),
+                        json!({"configuration": {"agents": {"acp_harnesses": {"shell": harness}}}}),
+                    ),
+                    ("spark.runtime.run_id".to_string(), json!("run")),
+                ]),
+            }
+        };
+        let timed = |request: &AgentTurnRequest| {
+            let started = std::time::Instant::now();
+            let result = run_turn(request, "shell", None, None).map_err(|failure| failure.message);
+            (result, started.elapsed())
+        };
+        let run = |mode: &str| timed(&request(mode));
+
+        let (hung, waited) = run("hang");
+        let error = hung.err().unwrap();
+        assert!(
+            error.contains("initialize got no answer within 3s"),
+            "{error}"
+        );
+        assert!(
+            waited >= STARTUP_TIMEOUT && waited < STARTUP_TIMEOUT * 4,
+            "{waited:?}"
+        );
+
+        let mut config = request("config");
+        config.model = Some("large".to_string());
+        let (unset, waited) = timed(&config);
+        let error = unset.err().unwrap();
+        assert!(
+            error.contains("session/set_config_option got no answer within 3s"),
+            "{error}"
+        );
+        assert!(
+            waited >= STARTUP_TIMEOUT && waited < STARTUP_TIMEOUT * 4,
+            "{waited:?}"
+        );
+
+        let (silent, waited) = run("silent");
+        let error = silent.err().unwrap();
+        assert!(
+            error.contains("reported nothing for 2s while its prompt was open"),
+            "{error}"
+        );
+        assert!(waited >= PROMPT_SILENCE_LIMIT, "{waited:?}");
+
+        // A chat, so its session stays warm for the next turn.
+        let mut chat = request("background");
+        chat.metadata.remove("spark.runtime.run_id");
+        let (held, waited) = timed(&chat);
+        let turn = held.expect("a silent background wait settles");
+        assert_eq!(turn.stop_reason, StopReason::EndTurn);
+        assert!(waited >= BACKGROUND_SILENCE_LIMIT, "{waited:?}");
+        let events = &turn.output.events;
+        assert!(events.iter().any(|event| {
+            event.source.raw_kind.as_deref() == Some("background_wait_timeout")
+                && event.kind == TurnStreamEventKind::Other("warning".into())
+        }));
+        assert!(events.iter().any(|event| {
+            event.kind == TurnStreamEventKind::ToolCallFailed
+                && event
+                    .tool_call
+                    .as_ref()
+                    .is_some_and(|call| call["id"] == "bg")
+        }));
+        // The warm session's next turn never waits on the expired tool,
+        // which the harness never updates.
+        chat.history = vec![
+            HistoryTurn::User(crate::history::UserTurn::new("Hi.")),
+            HistoryTurn::Assistant(crate::history::AssistantTurn::new("Hello.")),
+        ];
+        chat.metadata.extend(turn.record.unwrap().to_metadata());
+        let (next, waited) = timed(&chat);
+        assert_eq!(next.expect("warm turn").stop_reason, StopReason::EndTurn);
+        assert!(waited < BACKGROUND_SILENCE_LIMIT, "{waited:?}");
+        assert!(close_session(&chat.project_path, &chat.conversation_id));
     }
 
     /// Only a Windows `\\?\` prefix may differ between a saved session's
