@@ -312,7 +312,7 @@ fn codergen_backend_routes_codex_selector_through_app_server() {
             metadata: BTreeMap::from([
                 (
                     "spark.execution.reasoning".into(),
-                    json!({"reasoning_summary":"concise"}),
+                    json!({"reasoning_summary":"concise", "service_tier":"flex"}),
                 ),
                 (
                     "spark.runtime.initial_context_path".to_string(),
@@ -355,6 +355,8 @@ fn codergen_backend_routes_codex_selector_through_app_server() {
     // The mode's settings carry the effort; Codex ignores a top-level one beside them.
     assert!(turn_start["params"].get("effort").is_none());
     assert_eq!(turn_start["params"]["summary"], json!("concise"));
+    assert_eq!(turn_start["params"]["serviceTier"], json!("flex"));
+    assert_eq!(thread_start["params"]["serviceTier"], json!("flex"));
     assert!(turn_start["params"].get("reasoningEffort").is_none());
     assert_eq!(turn_start["params"]["model"], json!("gpt-codex-test"));
     assert_eq!(

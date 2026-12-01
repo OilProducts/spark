@@ -1343,6 +1343,10 @@ fn agent_turn_preserves_plan_mode_and_resolves_default_model() {
     assert_eq!(turn_start["params"]["model"], json!("gpt-codex-test"));
     // No summary was chosen, so Spark's detailed default is sent explicitly.
     assert_eq!(turn_start["params"]["summary"], json!("detailed"));
+    // No tier was chosen, so config.toml's Standard applies.
+    for message in &messages {
+        assert!(message["params"].get("serviceTier").is_none(), "{message}");
+    }
     assert_eq!(
         turn_start["params"]["collaborationMode"],
         json!({
@@ -1538,10 +1542,16 @@ fn pinned_instructions_reach_codex_as_developer_instructions_on_start_and_resume
         llm_profile: None,
         reasoning_effort: None,
         chat_mode: None,
-        metadata: BTreeMap::from([(
-            AGENT_INSTRUCTIONS_METADATA_KEY.to_string(),
-            json!("Mission frame: pinned."),
-        )]),
+        metadata: BTreeMap::from([
+            (
+                AGENT_INSTRUCTIONS_METADATA_KEY.to_string(),
+                json!("Mission frame: pinned."),
+            ),
+            (
+                "spark.execution.settings".to_string(),
+                json!({"model_settings": {"service_tier": "fast"}}),
+            ),
+        ]),
     };
     CodexAppServerBackend::new()
         .run_agent_turn(request.clone())
@@ -1568,6 +1578,7 @@ fn pinned_instructions_reach_codex_as_developer_instructions_on_start_and_resume
             message["params"]["developerInstructions"],
             json!("Mission frame: pinned.")
         );
+        assert_eq!(message["params"]["serviceTier"], json!("fast"), "{method}");
         // Tool calls never wait on reasoning summaries.
         assert_eq!(
             message["params"]["config"],
@@ -1591,6 +1602,7 @@ fn pinned_instructions_reach_codex_as_developer_instructions_on_start_and_resume
         .collect();
     assert_eq!(turns.len(), 2);
     for turn in turns {
+        assert_eq!(turn["params"]["serviceTier"], json!("fast"));
         let params = turn["params"].to_string();
         assert!(params.contains("Run run-1 ended completed."));
         assert!(!params.contains("Mission frame"));
@@ -3124,6 +3136,32 @@ fn model_list_parses_across_payload_dialects() {
     assert_eq!(parsed[1].id, "gpt-5.5-mini");
     assert_eq!(parsed[1].display, "GPT-5.5 Mini");
     assert!(!parsed[1].is_default);
+    assert!(parsed[1].supported_service_tiers.is_empty());
+
+    // Service tiers: `priority` is Fast, Standard is implicit, unknown tiers
+    // drop, and `serviceTiers` wins over `additionalSpeedTiers`.
+    let parsed = codex_models_from_list_result(&serde_json::json!({
+        "data": [
+            {
+                "id": "tiered",
+                "serviceTiers": [
+                    {"id": "standard"},
+                    {"id": "priority"},
+                    {"id": "ultrafast"},
+                    {"id": "fast"},
+                    {"id": "turbo"},
+                    {"id": "flex"},
+                ],
+                "additionalSpeedTiers": ["flex"],
+            },
+            {"id": "speed", "additionalSpeedTiers": ["fast", "ultrafast"]},
+        ],
+    }));
+    assert_eq!(
+        parsed[0].supported_service_tiers,
+        ["fast", "ultrafast", "flex"]
+    );
+    assert_eq!(parsed[1].supported_service_tiers, ["fast", "ultrafast"]);
 
     // Snake_case under "models" with string efforts and nested reasoning.
     let parsed = codex_models_from_list_result(&serde_json::json!({

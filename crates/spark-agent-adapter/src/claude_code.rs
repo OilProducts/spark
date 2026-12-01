@@ -326,6 +326,19 @@ impl ClaudeCodeBackend {
         if let Some(effort) = request.reasoning_effort.as_deref().and_then(non_empty) {
             command.arg("--effort").arg(effort);
         }
+        // Standard sets fast mode off, so a user-level fastMode never applies.
+        let fast_mode = match crate::config::execution_setting(&request.metadata, "service_tier") {
+            None | Some("standard") => false,
+            Some("fast") => true,
+            Some(tier) => {
+                return Err(ClaudeCodeError::configuration(format!(
+                    "claude code does not offer the {tier} service tier"
+                )))
+            }
+        };
+        command
+            .arg("--settings")
+            .arg(json!({ "fastMode": fast_mode }).to_string());
         if let Some(session_id) = resume_session_id {
             command.arg("--resume").arg(session_id);
         }
@@ -488,6 +501,9 @@ pub struct ClaudeCodeModelMetadata {
     pub display: String,
     /// Effort levels the model accepts; empty when it reports none.
     pub supported_efforts: Vec<String>,
+    /// Service tiers beyond the implicit Standard: `fast` when the model
+    /// supports fast mode.
+    pub supported_service_tiers: Vec<String>,
 }
 
 const MODEL_DISCOVERY_REQUEST_ID: &str = "spark-model-discovery";
@@ -627,10 +643,12 @@ pub fn claude_code_models_from_list_result(result: &Value) -> Vec<ClaudeCodeMode
                         .collect()
                 })
                 .unwrap_or_default();
+            let fast = entry.get("supportsFastMode").and_then(Value::as_bool) == Some(true);
             Some(ClaudeCodeModelMetadata {
                 id: id.to_string(),
                 display: display.to_string(),
                 supported_efforts,
+                supported_service_tiers: fast.then(|| "fast".to_string()).into_iter().collect(),
             })
         })
         .collect()

@@ -54,6 +54,9 @@ pub struct CodexAppServerClient {
     /// Pinned system instructions sent as `developerInstructions` on
     /// `thread/start` and `thread/resume`.
     pub(super) developer_instructions: Option<String>,
+    /// Sent as `serviceTier` on `thread/start`, `thread/resume` and
+    /// `turn/start`; unset leaves config.toml's Standard.
+    pub(super) service_tier: Option<String>,
     executable: PathBuf,
     connection: Connection,
 }
@@ -139,6 +142,7 @@ impl CodexAppServerClient {
             controls,
             clarifies,
             developer_instructions: None,
+            service_tier: None,
             executable,
             connection,
         };
@@ -181,6 +185,9 @@ impl CodexAppServerClient {
         if let Some(instructions) = &self.developer_instructions {
             params["developerInstructions"] = json!(instructions);
         }
+        if let Some(tier) = &self.service_tier {
+            params["serviceTier"] = json!(tier);
+        }
         let response = self
             .send_request("thread/start", Some(params))
             .map_err(|error| self.with_diagnostics(error))?;
@@ -221,6 +228,9 @@ impl CodexAppServerClient {
         params["config"] = self.thread_config();
         if let Some(instructions) = &self.developer_instructions {
             params["developerInstructions"] = json!(instructions);
+        }
+        if let Some(tier) = &self.service_tier {
+            params["serviceTier"] = json!(tier);
         }
         let response = self
             .send_request("thread/resume", Some(params))
@@ -390,6 +400,9 @@ impl CodexAppServerClient {
         // bypassing model_reasoning_summary in config.toml, so Spark's default
         // stays detailed summaries; an explicitly chosen level wins.
         params["summary"] = json!(reasoning_summary.unwrap_or(DEFAULT_REASONING_SUMMARY));
+        if let Some(tier) = &self.service_tier {
+            params["serviceTier"] = json!(tier);
+        }
         if let Some(path) = capture_path {
             crate::initial_context::write_if_absent(path, prompt).map_err(|error| {
                 CodexAppServerError::artifact(format!(

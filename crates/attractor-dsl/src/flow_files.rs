@@ -481,6 +481,7 @@ pub(crate) fn resolve_flow_roles_with(
             execution.thinking_budget_tokens,
             execution.reasoning_mode.as_deref(),
             execution.reasoning_summary.as_deref(),
+            execution.service_tier.as_deref(),
         ) {
             errors.push(FlowDiagnostic {
                 rule_id: "reasoning_controls".to_string(),

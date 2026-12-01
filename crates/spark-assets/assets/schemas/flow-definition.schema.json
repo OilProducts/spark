@@ -41,6 +41,12 @@
             "null"
           ]
         },
+        "service_tier": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "session_config": {
           "additionalProperties": {
             "type": "string"
@@ -135,6 +141,12 @@
           ]
         },
         "reasoning_summary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service_tier": {
           "type": [
             "string",
             "null"

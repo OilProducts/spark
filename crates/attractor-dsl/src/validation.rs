@@ -69,6 +69,7 @@ pub fn validate_graph(graph: &DotGraph) -> Vec<Diagnostic> {
         let budget = text("thinking_budget_tokens");
         let mode = text("reasoning_mode");
         let summary = text("reasoning_summary");
+        let tier = text("service_tier");
         let result = if budget.as_ref().is_some_and(|v| v.parse::<u64>().is_err()) {
             Err("thinking_budget_tokens must be an integer of at least 1024".into())
         } else {
@@ -82,6 +83,7 @@ pub fn validate_graph(graph: &DotGraph) -> Vec<Diagnostic> {
                 budget.and_then(|v| v.parse().ok()),
                 mode.as_deref(),
                 summary.as_deref(),
+                tier.as_deref(),
             )
         };
         if let Err(message) = result {
