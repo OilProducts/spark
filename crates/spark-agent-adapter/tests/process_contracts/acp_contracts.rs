@@ -2667,6 +2667,8 @@ fn acp_delivers_live_message_during_deferred_background_wait() {
             chunk("agent_message_chunk", "Tests passed and pushed."),
             {"sessionUpdate": "usage_update", "used": 1400, "size": 200000},
         ],
+        // The live reply's prompt reports no usage.
+        "usages": [{"inputTokens": 10, "outputTokens": 5, "totalTokens": 15}, null],
     });
     let req = request(dir.path(), script, json!({}));
     let saw_question = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2746,6 +2748,10 @@ fn acp_delivers_live_message_during_deferred_background_wait() {
         .map(|prompt| prompt["prompt"][0]["text"].as_str().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(texts, ["Do the thing.", "Yes, go ahead and push."]);
+    assert_eq!(
+        turn.output.token_usage, None,
+        "the turn's usage is its last prompt's, none here"
+    );
     assert_eq!(launches(dir.path()), 1);
     assert!(acp::close_session(&req.project_path, &req.conversation_id));
 }
@@ -3196,37 +3202,40 @@ fn acp_antigravity_steers_a_live_message_into_the_open_prompt_without_cancel() {
     assert_eq!(terminals(&seen), [Some("end_turn".to_string())]);
     assert!(acp::close_session(&req.project_path, &req.conversation_id));
 
-    // Before 1.5.0 the message waits for the next turn.
-    let dir = tempfile::tempdir().unwrap();
-    let gate = dir.path().join("gate");
-    let script = json!({
-        "agent_info": {"name": "antigravity", "version": "1.4.9"},
-        "gate": gate,
-        "updates": [chunk("agent_message_chunk", "Working on it.")],
-    });
-    let req = request(dir.path(), script, json!({}));
-    let (project, conversation) = (req.project_path.clone(), req.conversation_id.clone());
-    let refused = Arc::new(Mutex::new(Vec::new()));
-    let (result, _) = run(&req, {
-        let refused = Arc::clone(&refused);
-        move |event| {
-            if event.kind == TurnStreamEventKind::ContentDelta
-                && event.content_delta.as_deref() == Some("Working on it.")
-            {
-                refused.lock().unwrap().push(acp::send_message(
-                    &project,
-                    &conversation,
-                    "msg-1",
-                    "Too early.",
-                ));
-                std::fs::write(&gate, "").unwrap();
+    // Before 1.5.0, its prereleases included, the message waits for the
+    // next turn.
+    for version in ["1.4.9", "1.5.0-rc.1"] {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = dir.path().join("gate");
+        let script = json!({
+            "agent_info": {"name": "antigravity", "version": version},
+            "gate": gate,
+            "updates": [chunk("agent_message_chunk", "Working on it.")],
+        });
+        let req = request(dir.path(), script, json!({}));
+        let (project, conversation) = (req.project_path.clone(), req.conversation_id.clone());
+        let refused = Arc::new(Mutex::new(Vec::new()));
+        let (result, _) = run(&req, {
+            let refused = Arc::clone(&refused);
+            move |event| {
+                if event.kind == TurnStreamEventKind::ContentDelta
+                    && event.content_delta.as_deref() == Some("Working on it.")
+                {
+                    refused.lock().unwrap().push(acp::send_message(
+                        &project,
+                        &conversation,
+                        "msg-1",
+                        "Too early.",
+                    ));
+                    std::fs::write(&gate, "").unwrap();
+                }
             }
-        }
-    });
-    result.expect("turn");
-    assert_eq!(*refused.lock().unwrap(), [false]);
-    assert_eq!(received(dir.path(), "session/prompt").len(), 1);
-    assert!(acp::close_session(&req.project_path, &req.conversation_id));
+        });
+        result.expect("turn");
+        assert_eq!(*refused.lock().unwrap(), [false], "{version}");
+        assert_eq!(received(dir.path(), "session/prompt").len(), 1);
+        assert!(acp::close_session(&req.project_path, &req.conversation_id));
+    }
 }
 
 /// Antigravity's `update_steps` checklist reads as the plan, in the shape a
@@ -3355,6 +3364,7 @@ fn acp_antigravity_subagent_titles_and_swarm_workers_are_subagents_unless_mcp() 
     let dir = tempfile::tempdir().unwrap();
     let conversation = "5f0c3a52-2d8e-4c55-9a1f-6c1e0b7d2a11";
     let mcp_conversation = "0b8e1f4c-7d2a-4e8b-9c3f-2a6d5e1b4c70";
+    let named_conversation = "c3d9a1e2-4b5f-4a6c-8d7e-9f0a1b2c3d4e";
     let script = json!({"agent_info": antigravity_info(),
     "updates": [
         {"sessionUpdate": "tool_call", "toolCallId": "sa-1", "title": "Run invoke_subagent?",
@@ -3389,6 +3399,14 @@ fn acp_antigravity_subagent_titles_and_swarm_workers_are_subagents_unless_mcp() 
         {"sessionUpdate": "tool_call", "toolCallId": format!("{conversation}:c1"), "title": "Read file",
          "kind": "read", "status": "completed"},
         {"sessionUpdate": "tool_call_update", "toolCallId": "sw-1", "status": "completed"},
+        // A swarm worker named by its programmatic name, whatever its title.
+        {"sessionUpdate": "tool_call", "toolCallId": "sw-3", "name": "swarm",
+         "title": "Add a test worker", "status": "in_progress",
+         "rawInput": {"action": "add", "role": "Tester", "brief": "Test the parser."},
+         "rawOutput": {"conversation_id": named_conversation, "model": "gemini-3-flash"}},
+        {"sessionUpdate": "tool_call", "toolCallId": format!("{named_conversation}:c1"),
+         "title": "Run tests", "kind": "execute", "status": "completed"},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "sw-3", "status": "completed"},
         {"sessionUpdate": "tool_call", "toolCallId": "sw-2", "title": "Running swarm",
          "status": "completed", "rawInput": {"action": "list"}},
         chunk("agent_message_chunk", "Done."),
@@ -3439,6 +3457,27 @@ fn acp_antigravity_subagent_titles_and_swarm_workers_are_subagents_unless_mcp() 
     );
     let child = last(&format!("{conversation}:c1"));
     assert_eq!(child["parent_call_id"], "sw-1");
+    let named = last("sw-3");
+    assert_eq!(
+        [
+            &named["kind"],
+            &named["name"],
+            &named["title"],
+            &named["prompt"],
+            &named["model"]
+        ],
+        [
+            "subagent",
+            "swarm",
+            "Tester",
+            "Test the parser.",
+            "gemini-3-flash"
+        ]
+    );
+    assert_eq!(
+        last(&format!("{named_conversation}:c1"))["parent_call_id"],
+        "sw-3"
+    );
 }
 
 /// An Antigravity `interaction_` permission request is a question for the
@@ -3570,6 +3609,19 @@ fn steered(
     Result<AcpTurn, String>,
     Vec<TurnStreamEvent>,
 ) {
+    steered_with(dir, script, |_, _| {})
+}
+
+/// [`steered`], with `on_event` seeing each event and the turn's request.
+fn steered_with(
+    dir: &Path,
+    script: Value,
+    on_event: impl Fn(&AgentTurnRequest, &TurnStreamEvent) + Send + Sync + 'static,
+) -> (
+    AgentTurnRequest,
+    Result<AcpTurn, String>,
+    Vec<TurnStreamEvent>,
+) {
     let mut full = json!({
         "agent_info": {"name": "antigravity", "version": "1.5.0"},
         "await_steer": true,
@@ -3586,10 +3638,12 @@ fn steered(
     let handle = std::thread::spawn({
         let (req, working) = (req.clone(), Arc::clone(&working));
         move || {
+            let seen_by = req.clone();
             run(&req, move |event| {
                 if event.content_delta.as_deref() == Some("Working on it.") {
                     working.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
+                on_event(&seen_by, event);
             })
         }
     });
@@ -3917,6 +3971,10 @@ fn acp_discovery_reports_steering_as_turns_negotiate_it() {
             "unsupported",
         ),
         (
+            json!({"name": "antigravity", "version": "1.5.0-rc.1"}),
+            "unsupported",
+        ),
+        (
             json!({"name": "other-agent", "version": "9.0.0"}),
             "unsupported",
         ),
@@ -3932,4 +3990,112 @@ fn acp_discovery_reports_steering_as_turns_negotiate_it() {
         assert_eq!(found.setup_status, "ready", "{:?}", found.error);
         assert_eq!(found.capabilities["steering"].state, state, "{info}");
     }
+}
+
+/// A cancellation the user asks for decides the turn even after a steering
+/// prompt answered `end_turn`, once the prompt it steered acknowledges it.
+#[test]
+fn acp_antigravity_cancel_after_a_steering_answer_ends_the_turn_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let (req, result, _) = steered_with(
+        dir.path(),
+        json!({
+            "late_original": "await_cancel",
+            "usages": [null, {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15}],
+        }),
+        |req, event| {
+            // The steering prompt has answered.
+            if event.source.raw_kind.as_deref() == Some("prompt_usage") {
+                assert!(acp::interrupt(&req.project_path, &req.conversation_id));
+            }
+        },
+    );
+    assert_eq!(result.expect("turn").stop_reason, StopReason::Cancelled);
+    assert_eq!(received(dir.path(), "session/cancel").len(), 1);
+    assert!(acp::close_session(&req.project_path, &req.conversation_id));
+}
+
+/// A steered turn's usage is the deciding answer's, the steering prompt's,
+/// whichever answer arrives first, and none when that answer reports none.
+#[test]
+fn acp_antigravity_steered_turn_usage_does_not_depend_on_answer_order() {
+    let original = json!({"inputTokens": 10, "outputTokens": 5, "totalTokens": 15});
+    let steering = json!({"inputTokens": 13, "outputTokens": 7, "totalTokens": 20});
+    for steering_usage in [steering, Value::Null] {
+        // The steered prompt answers first, then after the steering one.
+        let usages = [None, Some("end_turn")].map(|late| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut script = json!({"usages": [original, steering_usage]});
+            if let Some(late) = late {
+                script["late_original"] = json!(late);
+            }
+            let (req, result, _) = steered(dir.path(), script);
+            let turn = result.expect("turn");
+            assert!(acp::close_session(&req.project_path, &req.conversation_id));
+            turn.output.token_usage
+        });
+        assert_eq!(usages[0], usages[1], "{steering_usage}");
+        assert_eq!(usages[0].is_some(), !steering_usage.is_null());
+    }
+}
+
+/// An Antigravity `schedule` holds the turn for its wake whatever ACP kind it
+/// reports, such as `execute`; a daemon one does not.
+#[test]
+fn acp_antigravity_schedule_of_any_kind_holds_the_turn_for_its_wake() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("wake");
+    let script = json!({
+        "agent_info": antigravity_info(),
+        "updates": [
+            {"sessionUpdate": "tool_call", "toolCallId": "sched-1", "title": "Running schedule",
+             "kind": "execute", "status": "pending", "rawInput": {"delay": "1m"}},
+            {"sessionUpdate": "tool_call", "toolCallId": "sched-2", "title": "Running schedule",
+             "kind": "execute", "status": "pending", "rawInput": {"IsDaemon": true}},
+            chunk("agent_message_chunk", "I'll check back."),
+        ],
+        "post_prompt_gate": gate,
+        "post_prompt_updates": [
+            {"sessionUpdate": "tool_call_update", "toolCallId": "sched-1", "status": "completed"},
+            chunk("agent_message_chunk", "Woke up: all green."),
+            {"sessionUpdate": "usage_update", "used": 1200, "size": 200000},
+        ],
+    });
+    let req = request(dir.path(), script, json!({}));
+    let held = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let handle = std::thread::spawn({
+        let (req, held, completed) = (req.clone(), Arc::clone(&held), Arc::clone(&completed));
+        move || {
+            run(&req, move |event| {
+                if event.kind == TurnStreamEventKind::ContentCompleted
+                    && event.message.as_deref() == Some("I'll check back.")
+                {
+                    held.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                if event.kind == TurnStreamEventKind::TurnCompleted {
+                    completed.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            })
+        }
+    });
+    let started = std::time::Instant::now();
+    while !held.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(
+        !completed.load(std::sync::atomic::Ordering::SeqCst),
+        "the scheduled wake holds the turn open"
+    );
+    std::fs::write(&gate, "").unwrap();
+    let (result, seen) = handle.join().unwrap();
+    let turn = result.expect("turn settles after the wake, not the daemon");
+    assert_eq!(
+        turn.output.final_assistant_text.as_deref(),
+        Some("Woke up: all green.")
+    );
+    assert_eq!(terminals(&seen), [Some("end_turn".to_string())]);
+    assert!(acp::close_session(&req.project_path, &req.conversation_id));
 }

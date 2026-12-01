@@ -15,8 +15,10 @@
 //! runs the second, as Antigravity steers a turn; `steer_error` `first`
 //! instead fails the second and goes on with the first, and `last` answers
 //! the first, then fails the second. `late_original` runs the second first,
-//! then answers the first late: `error` fails it, any other value is its
-//! stop reason. A `post_prompt_gate` update that is a
+//! then answers the first late: `error` fails it, `await_cancel` answers
+//! `cancelled` once `session/cancel` arrives, any other value is its stop
+//! reason. `usages[n]` is the nth prompt's answer's usage (none when null),
+//! in place of `usage`. A `post_prompt_gate` update that is a
 //! whole JSON-RPC request is sent as is, and the rest wait for its reply.
 
 use serde_json::{json, Value};
@@ -107,6 +109,14 @@ impl Agent {
         let mut stdout = std::io::stdout().lock();
         writeln!(stdout, "{message}").unwrap();
         stdout.flush().unwrap();
+    }
+
+    /// The usage the `index`th prompt's answer reports.
+    fn usage(&self, index: usize) -> Option<Value> {
+        match self.script.get("usages") {
+            Some(usages) => usages.get(index).filter(|usage| !usage.is_null()).cloned(),
+            None => self.script.get("usage").cloned(),
+        }
     }
 
     fn reply(&self, id: &Value, result: Value) {
@@ -329,7 +339,10 @@ impl Agent {
                 self.cancelled |= message["method"] == "session/cancel";
                 if message["method"] == "session/prompt" {
                     let error = json!({"code": -32603, "message": "steering refused"});
-                    let end_turn = json!({"stopReason": "end_turn"});
+                    let mut end_turn = json!({"stopReason": "end_turn"});
+                    if let Some(usage) = self.usage(0) {
+                        end_turn["usage"] = usage;
+                    }
                     return match script["steer_error"].as_str() {
                         Some("first") => {
                             self.fail(&message["id"], &error);
@@ -348,6 +361,15 @@ impl Agent {
                             self.prompt(&message["id"]);
                             match script["late_original"].as_str() {
                                 Some("error") => self.fail(id, &error),
+                                Some("await_cancel") => {
+                                    while let Some(message) = self.read() {
+                                        if message["method"] == "session/cancel" {
+                                            break;
+                                        }
+                                    }
+                                    self.reply(id, json!({"stopReason": "cancelled"}));
+                                }
+                                Some("end_turn") => self.reply(id, end_turn),
                                 stop => self.reply(id, json!({"stopReason": stop})),
                             }
                         }
@@ -377,8 +399,8 @@ impl Agent {
         let mut result = json!({
             "stopReason": script["stop_reason"].as_str().unwrap_or("end_turn"),
         });
-        if let Some(usage) = script.get("usage") {
-            result["usage"] = usage.clone();
+        if let Some(usage) = self.usage(prompt_index) {
+            result["usage"] = usage;
         }
         self.reply(id, result);
         if self.prompts_handled != 1 {
