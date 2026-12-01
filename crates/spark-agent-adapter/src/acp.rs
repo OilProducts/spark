@@ -3724,9 +3724,11 @@ impl Turn {
                     answered = true;
                     match response {
                         Ok(response) => {
+                            self.translate.steer_settled(place, true);
                             self.prompt_answered(place, response, &mut latest, cancelled);
                         }
                         Err(error) => {
+                            self.translate.steer_settled(place, false);
                             let error = describe(&error);
                             // Shown failed where it was sent.
                             if !cancelled {
@@ -3770,13 +3772,15 @@ impl Turn {
                             // Steering ends the turn's own message only when
                             // it is unnamed, so cannot be told from what
                             // answers the steering; a named one ends when its
-                            // ID changes, and subagents' stream on.
-                            for event in self.translate.interrupt(&None) {
+                            // ID changes, and subagents' stream on. Stash the
+                            // closed text so a refused steer does not drop it
+                            // from the primary prompt's final answer.
+                            for event in self.translate.interrupt_for_steer(place) {
                                 self.out.event(event);
                             }
                             let (steered_tx, message_id) =
                                 (steered_tx.clone(), live_message.message_id.clone());
-                            connection
+                            let result = connection
                                 .send_request(PromptRequest::new(
                                     session_id.clone(),
                                     vec![live_message.message.clone().into()],
@@ -3784,7 +3788,11 @@ impl Turn {
                                 .on_receiving_result(move |result| async move {
                                     let _ = steered_tx.send((place, message_id, result));
                                     Ok(())
-                                })
+                                });
+                            if result.is_err() {
+                                self.translate.steer_settled(place, false);
+                            }
+                            result
                         };
                         match sent {
                             Ok(()) => {
@@ -4279,6 +4287,15 @@ struct Translate {
     // ponytail: one ID per checklist for a warm session's life; prune on
     // completion if sessions grow very long.
     plan_calls: HashSet<String>,
+    /// Antigravity blank-title placeholder tool calls not yet emitted so a
+    /// late-named `update_steps` leaves no stray tool row.
+    deferred_tool_calls: HashSet<String>,
+    /// Unnamed assistant text closed when sending a mid-turn steer, kept until
+    /// that steer settles so a refused steer restores the full final answer.
+    stashed_steer_unnamed: Option<(u64, String)>,
+    /// Restored unnamed assistant prefix from a refused mid-turn steer,
+    /// prepended when the primary prompt's tail arrives.
+    restored_unnamed_prefix: Option<String>,
     /// The harness is Antigravity, whose extensions apply only to it.
     antigravity: bool,
     items: u64,
@@ -4309,6 +4326,9 @@ impl Translate {
             subagent_conversations: BTreeMap::new(),
             subagent_calls: HashMap::new(),
             plan_calls: HashSet::new(),
+            deferred_tool_calls: HashSet::new(),
+            stashed_steer_unnamed: None,
+            restored_unnamed_prefix: None,
             antigravity: false,
             items: 0,
             logs: Vec::new(),
@@ -4352,7 +4372,9 @@ impl Translate {
                     .entry(id.to_string())
                     .or_insert_with(|| name.to_string());
             }
-            if let Some(conversation) = reported_conversation_id(&self.tool_calls[id]) {
+            if let Some(conversation) =
+                reported_conversation_id(&self.tool_calls[id], self.antigravity)
+            {
                 self.subagent_conversations
                     .insert(conversation, id.to_string());
             }
@@ -4408,12 +4430,16 @@ impl Translate {
         self.open.clear();
         self.last_assistant = None;
         self.logs.clear();
+        self.stashed_steer_unnamed = None;
+        self.restored_unnamed_prefix = None;
         let antigravity = self.antigravity;
         self.tool_calls
             .retain(|_, raw| is_open_tool(raw, antigravity));
         let tool_calls = &self.tool_calls;
         self.subagent_calls
             .retain(|id, _| tool_calls.contains_key(id));
+        self.deferred_tool_calls
+            .retain(|id| tool_calls.contains_key(id));
     }
 
     /// The non-daemon, non-denied tool calls still open.
@@ -4519,6 +4545,10 @@ impl Translate {
                     return self.steps_plan(&raw);
                 }
                 self.tool_calls.insert(id.clone(), raw);
+                if self.antigravity && is_blank_antigravity_placeholder(&self.tool_calls[&id]) {
+                    self.deferred_tool_calls.insert(id);
+                    return Vec::new();
+                }
                 self.bind_conversation(&id);
                 let parent = self.parent_call_id(&id, &self.tool_calls[&id]);
                 let mut events = self.interrupt(&parent);
@@ -4529,7 +4559,8 @@ impl Translate {
                 let id = update.tool_call_id.0.to_string();
                 // The update's fields and its `_meta`.
                 let fields = serde_json::to_value(&update).unwrap_or_default();
-                let started = !self.tool_calls.contains_key(&id);
+                let was_deferred = self.deferred_tool_calls.contains(&id);
+                let started = !self.tool_calls.contains_key(&id) || was_deferred;
                 if self.plan_calls.contains(&id) {
                     return self.steps_plan(&fields);
                 }
@@ -4559,8 +4590,13 @@ impl Translate {
                     }
                 }
                 if self.antigravity && acp_antigravity::is_update_steps(raw) {
+                    self.deferred_tool_calls.remove(&id);
                     return self.steps_call(&id, started);
                 }
+                if was_deferred && is_blank_antigravity_placeholder(raw) {
+                    return Vec::new();
+                }
+                self.deferred_tool_calls.remove(&id);
                 let ended = matches!(raw["status"].as_str(), Some("completed" | "failed"));
                 self.bind_conversation(&id);
                 let parent = self.parent_call_id(&id, &self.tool_calls[&id]);
@@ -4644,13 +4680,25 @@ impl Translate {
         }) {
             events = self.close_open(&parent, false);
         }
+        if parent.is_none() && (channel != TurnStreamChannel::Assistant || message_id.is_some()) {
+            self.stashed_steer_unnamed = None;
+            self.restored_unnamed_prefix = None;
+        }
         let open = self.open.entry(parent.clone()).or_insert_with(|| {
             self.items += 1;
+            let prefix = if parent.is_none()
+                && channel == TurnStreamChannel::Assistant
+                && message_id.is_none()
+            {
+                self.restored_unnamed_prefix.take().unwrap_or_default()
+            } else {
+                String::new()
+            };
             Open {
                 channel: channel.clone(),
                 named: message_id.is_some(),
                 item_id: message_id.unwrap_or_else(|| format!("message-{}", self.items)),
-                text: String::new(),
+                text: prefix,
             }
         });
         open.text.push_str(&text.text);
@@ -4671,10 +4719,54 @@ impl Translate {
     /// Completes the agent's open message a tool call or plan interrupts. A
     /// message the agent named continues around them until its id changes.
     fn interrupt(&mut self, parent: &Option<String>) -> Vec<TurnStreamEvent> {
+        if parent.is_none() {
+            self.stashed_steer_unnamed = None;
+            self.restored_unnamed_prefix = None;
+        }
         match self.open.get(parent) {
             Some(open) if open.named => Vec::new(),
             _ => self.close_open(parent, false),
         }
+    }
+
+    /// Interrupts the turn's own unnamed message when sending a mid-turn steer,
+    /// stashing its text until that steer settles so a refusal does not leave
+    /// only the tail as the turn's final answer.
+    fn interrupt_for_steer(&mut self, place: u64) -> Vec<TurnStreamEvent> {
+        let stashed = match self.open.get(&None) {
+            Some(open) if !open.named && open.channel == TurnStreamChannel::Assistant => {
+                Some(open.text.clone())
+            }
+            None => self.restored_unnamed_prefix.take(),
+            _ => None,
+        };
+        let events = self.interrupt(&None);
+        if let Some(text) = stashed {
+            self.stashed_steer_unnamed = Some((place, text));
+        }
+        events
+    }
+
+    /// Settles a mid-turn steer's stashed unnamed assistant prefix: drops it
+    /// when the steer was accepted, or reattaches it when refused.
+    fn steer_settled(&mut self, place: u64, accepted: bool) {
+        let Some((stashed_place, prefix)) = self.stashed_steer_unnamed.take() else {
+            return;
+        };
+        if stashed_place != place {
+            self.stashed_steer_unnamed = Some((stashed_place, prefix));
+            return;
+        }
+        if accepted {
+            return;
+        }
+        if let Some(open) = self.open.get_mut(&None) {
+            if !open.named && open.channel == TurnStreamChannel::Assistant {
+                open.text.insert_str(0, &prefix);
+                return;
+            }
+        }
+        self.restored_unnamed_prefix = Some(prefix);
     }
 
     /// Completes every open message; the turn's own assistant message that
@@ -4786,20 +4878,22 @@ impl Translate {
         });
         if is_subagent {
             // Agents name a subagent's fields differently, such as
-            // Antigravity's `Role`, `TypeName` and `Task`, and a swarm
-            // worker's `role`, `name` and `brief`.
+            // Antigravity's `Role`, `TypeName` and `Task`, and (for
+            // Antigravity swarms) `role`, `name`, `brief` and `rawOutput.model`.
+            let title_keys: &[&str] = if self.antigravity {
+                &[
+                    "description",
+                    "Role",
+                    "role",
+                    "Description",
+                    "toolSummary",
+                    "name",
+                ]
+            } else {
+                &["description", "Role", "Description", "toolSummary"]
+            };
             let fields: [(&str, &[&str]); 4] = [
-                (
-                    "title",
-                    &[
-                        "description",
-                        "Role",
-                        "role",
-                        "Description",
-                        "toolSummary",
-                        "name",
-                    ],
-                ),
+                ("title", title_keys),
                 (
                     "subagent_type",
                     &["subagent_type", "TypeName", "SubagentType", "agent_type"],
@@ -4812,14 +4906,16 @@ impl Translate {
                     tool_call[field] = json!(value);
                 }
             }
-            if tool_call.get("prompt").is_none() {
-                if let Some(brief) = acp_antigravity::swarm_brief(&raw["rawInput"]) {
-                    tool_call["prompt"] = json!(brief);
+            if self.antigravity {
+                if tool_call.get("prompt").is_none() {
+                    if let Some(brief) = acp_antigravity::swarm_brief(&raw["rawInput"]) {
+                        tool_call["prompt"] = json!(brief);
+                    }
                 }
-            }
-            // A swarm reports the model its worker runs.
-            if let Some(model) = raw["rawOutput"]["model"].as_str() {
-                tool_call["model"] = json!(model);
+                // A swarm reports the model its worker runs.
+                if let Some(model) = raw["rawOutput"]["model"].as_str() {
+                    tool_call["model"] = json!(model);
+                }
             }
         } else if let Some(command) = command {
             tool_call["command"] = json!(command);
@@ -4889,6 +4985,18 @@ fn is_empty_output(value: &Value) -> bool {
     value.is_null() || *value == json!({}) || *value == "" || *value == json!([])
 }
 
+/// Whether an Antigravity `tool_call` is an empty blank-title placeholder
+/// before the real tool name (which may be `Run update_steps`) arrives.
+fn is_blank_antigravity_placeholder(raw: &Value) -> bool {
+    raw["title"].as_str().is_none_or(|t| t.trim().is_empty())
+        && (raw["kind"].is_null() || raw["kind"] == "other")
+        && !matches!(raw["status"].as_str(), Some("completed" | "failed"))
+        && is_empty_output(&raw["rawInput"])
+        && is_empty_output(&raw["rawOutput"])
+        && is_empty_output(&raw["content"])
+        && raw["locations"].as_array().is_none_or(Vec::is_empty)
+}
+
 /// The subagent call an update's `_meta` places it under.
 fn meta_parent_call_id(meta: &Value) -> Option<String> {
     [&meta["parent_tool_call_id"], &meta["parentToolUseId"]]
@@ -4954,18 +5062,20 @@ fn raw_output_text(output: &Value) -> String {
 }
 
 /// The subagent conversation a call reports in its output or text content:
-/// a `conversationId` (or a swarm's `conversation_id`) field anywhere in it,
-/// including in JSON text, alone or within prose.
-fn reported_conversation_id(raw: &Value) -> Option<String> {
-    fn find(value: &Value) -> Option<String> {
+/// a `conversationId` (and, on Antigravity, a swarm's `conversation_id`) field
+/// anywhere in it, including in JSON text, alone or within prose.
+fn reported_conversation_id(raw: &Value, allow_snake_case: bool) -> Option<String> {
+    fn find(value: &Value, allow_snake_case: bool) -> Option<String> {
         match value {
             Value::String(text) => match serde_json::from_str::<Value>(text) {
-                Ok(parsed) => (!parsed.is_string()).then(|| find(&parsed)).flatten(),
+                Ok(parsed) => (!parsed.is_string())
+                    .then(|| find(&parsed, allow_snake_case))
+                    .flatten(),
                 // ponytail: tries each `{` in turn; only text naming a
                 // conversationId is scanned, so the quadratic case stays rare.
                 Err(_)
                     if text.contains("\"conversationId\"")
-                        || text.contains("\"conversation_id\"") =>
+                        || (allow_snake_case && text.contains("\"conversation_id\"")) =>
                 {
                     text.match_indices('{').find_map(|(start, _)| {
                         serde_json::Deserializer::from_str(&text[start..])
@@ -4973,23 +5083,33 @@ fn reported_conversation_id(raw: &Value) -> Option<String> {
                             .next()?
                             .ok()
                             .as_ref()
-                            .and_then(find)
+                            .and_then(|parsed| find(parsed, allow_snake_case))
                     })
                 }
                 Err(_) => None,
             },
-            Value::Array(items) => items.iter().find_map(find),
-            Value::Object(object) => ["conversationId", "conversation_id"]
-                .into_iter()
-                .find_map(|key| object.get(key))
-                .and_then(Value::as_str)
-                .filter(|id| !id.trim().is_empty())
-                .map(str::to_string)
-                .or_else(|| object.values().find_map(find)),
+            Value::Array(items) => items.iter().find_map(|item| find(item, allow_snake_case)),
+            Value::Object(object) => {
+                let keys: &[&str] = if allow_snake_case {
+                    &["conversationId", "conversation_id"]
+                } else {
+                    &["conversationId"]
+                };
+                keys.iter()
+                    .find_map(|key| object.get(*key))
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        object
+                            .values()
+                            .find_map(|item| find(item, allow_snake_case))
+                    })
+            }
             _ => None,
         }
     }
-    find(&raw["rawOutput"]).or_else(|| find(&raw["content"]))
+    find(&raw["rawOutput"], allow_snake_case).or_else(|| find(&raw["content"], allow_snake_case))
 }
 
 /// How long `agy -p /usage --output-format json` may take before Spark stops it.
