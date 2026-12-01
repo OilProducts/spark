@@ -9,6 +9,17 @@
 //! `authenticate` creates the `signed_in` file, after which `new_error` no
 //! longer applies, as a harness keeps its own sign-in, or with
 //! `authenticate_waits` never answers, as a sign-in the user leaves.
+//! `agent_info` and `agent_meta` are the initialize response's `agentInfo`
+//! and `agentCapabilities._meta`. With `await_steer`, the first prompt stays
+//! open until a second `session/prompt` arrives, then answers `end_turn` and
+//! runs the second, as Antigravity steers a turn; `steer_error` `first`
+//! instead fails the second and goes on with the first, and `last` answers
+//! the first, then fails the second. `late_original` runs the second first,
+//! then answers the first late: `error` fails it, `await_cancel` answers
+//! `cancelled` once `session/cancel` arrives, any other value is its stop
+//! reason. `usages[n]` is the nth prompt's answer's usage (none when null),
+//! in place of `usage`. A `post_prompt_gate` update that is a
+//! whole JSON-RPC request is sent as is, and the rest wait for its reply.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -100,6 +111,14 @@ impl Agent {
         stdout.flush().unwrap();
     }
 
+    /// The usage the `index`th prompt's answer reports.
+    fn usage(&self, index: usize) -> Option<Value> {
+        match self.script.get("usages") {
+            Some(usages) => usages.get(index).filter(|usage| !usage.is_null()).cloned(),
+            None => self.script.get("usage").cloned(),
+        }
+    }
+
     fn reply(&self, id: &Value, result: Value) {
         self.send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
     }
@@ -151,17 +170,21 @@ impl Agent {
                 if script["resume"].as_bool().unwrap_or(false) {
                     session["resume"] = json!({});
                 }
-                self.reply(
-                    &id,
-                    json!({
-                        "protocolVersion": script["protocol_version"].as_u64().unwrap_or(1),
-                        "agentCapabilities": {
-                            "loadSession": script["load"].as_bool().unwrap_or(false),
-                            "sessionCapabilities": session,
-                        },
-                        "authMethods": methods,
-                    }),
-                );
+                let mut result = json!({
+                    "protocolVersion": script["protocol_version"].as_u64().unwrap_or(1),
+                    "agentCapabilities": {
+                        "loadSession": script["load"].as_bool().unwrap_or(false),
+                        "sessionCapabilities": session,
+                    },
+                    "authMethods": methods,
+                });
+                if let Some(info) = script.get("agent_info") {
+                    result["agentInfo"] = info.clone();
+                }
+                if let Some(meta) = script.get("agent_meta") {
+                    result["agentCapabilities"]["_meta"] = meta.clone();
+                }
+                self.reply(&id, result);
             }
             method @ ("session/new" | "session/load" | "session/resume") => {
                 let kind = method.trim_start_matches("session/");
@@ -311,6 +334,54 @@ impl Agent {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
         }
+        if script["await_steer"] == true && prompt_index == 0 {
+            while let Some(message) = self.read() {
+                self.cancelled |= message["method"] == "session/cancel";
+                if message["method"] == "session/prompt" {
+                    let error = json!({"code": -32603, "message": "steering refused"});
+                    let mut end_turn = json!({"stopReason": "end_turn"});
+                    if let Some(usage) = self.usage(0) {
+                        end_turn["usage"] = usage;
+                    }
+                    return match script["steer_error"].as_str() {
+                        Some("first") => {
+                            self.fail(&message["id"], &error);
+                            for update in
+                                script["prompt_updates"][1].as_array().into_iter().flatten()
+                            {
+                                self.update(update);
+                            }
+                            self.reply(id, end_turn);
+                        }
+                        Some("last") => {
+                            self.reply(id, end_turn);
+                            self.fail(&message["id"], &error);
+                        }
+                        _ if script["late_original"].is_string() => {
+                            self.prompt(&message["id"]);
+                            match script["late_original"].as_str() {
+                                Some("error") => self.fail(id, &error),
+                                Some("await_cancel") => {
+                                    while let Some(message) = self.read() {
+                                        if message["method"] == "session/cancel" {
+                                            break;
+                                        }
+                                    }
+                                    self.reply(id, json!({"stopReason": "cancelled"}));
+                                }
+                                Some("end_turn") => self.reply(id, end_turn),
+                                stop => self.reply(id, json!({"stopReason": stop})),
+                            }
+                        }
+                        _ => {
+                            self.reply(id, end_turn);
+                            self.prompt(&message["id"]);
+                        }
+                    };
+                }
+            }
+            return;
+        }
         if let Some(on_cancel) = script["await_cancel"].as_str() {
             while !self.cancelled {
                 let Some(message) = self.read() else { break };
@@ -328,8 +399,8 @@ impl Agent {
         let mut result = json!({
             "stopReason": script["stop_reason"].as_str().unwrap_or("end_turn"),
         });
-        if let Some(usage) = script.get("usage") {
-            result["usage"] = usage.clone();
+        if let Some(usage) = self.usage(prompt_index) {
+            result["usage"] = usage;
         }
         self.reply(id, result);
         if self.prompts_handled != 1 {
@@ -357,6 +428,7 @@ impl Agent {
         if let Some(gate) = script["post_prompt_gate"].as_str() {
             let gate = gate.to_string();
             let session_id = self.session_id.clone();
+            let log = script["log"].as_str().map(str::to_string);
             let updates = script["post_prompt_updates"]
                 .as_array()
                 .cloned()
@@ -370,6 +442,22 @@ impl Agent {
                 for update in updates {
                     if let Some(delay_ms) = update["sleep_ms"].as_u64() {
                         std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                        continue;
+                    }
+                    if update.get("jsonrpc").is_some() {
+                        let mut stdout = std::io::stdout().lock();
+                        let _ = writeln!(stdout, "{update}");
+                        let _ = stdout.flush();
+                        drop(stdout);
+                        // The stdin loop logs the reply as it reads it.
+                        let id = update["id"].to_string();
+                        let log = log.as_deref().expect("a log to await the reply in");
+                        while !std::fs::read_to_string(log)
+                            .unwrap_or_default()
+                            .contains(&id)
+                        {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
                         continue;
                     }
                     let message = json!({

@@ -1649,8 +1649,9 @@ impl RustLlmAgentTurnBackend {
                 })
             }
             // ACP v1 allows a new `session/prompt` only when no prompt is in
-            // flight (such as during a post-`end_turn` background tool wait);
-            // otherwise the message stays queued for the next turn.
+            // flight (such as during a post-`end_turn` background tool wait),
+            // unless the harness steers mid-turn (Antigravity 1.5.0 or
+            // later); otherwise the message stays queued for the next turn.
             Some(Owner::Acp(_)) => {
                 crate::acp::send_message(project_path, conversation_id, message_id, message)
             }
