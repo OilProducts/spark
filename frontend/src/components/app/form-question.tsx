@@ -8,6 +8,7 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import {
     REPLY_ACTION_LABELS,
     canLeaveUnset,
+    declaredOther,
     draftReply,
     formFields,
     initialDraft,
@@ -70,9 +71,17 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
 
     const renderControl = (field: FormField, describedBy: string | undefined) => {
         const value = draft[field.name] ?? null
-        // A question's "Other" answer is picked while its text field holds a value, even ''.
+        // Picking a question's own "Other" choice opens its "Other" text; unpicking it drops the text.
         const other = field.other
-        const otherPicked = other !== null && (draft[other.name] ?? null) !== null
+        const declared = declaredOther(field)
+        const pick = (picked: string | string[] | null) => setDraft({
+            [field.name]: picked,
+            ...(other && declared && {
+                [other.name]: (Array.isArray(picked) ? picked.includes(declared.value) : picked === declared.value)
+                    ? draft[other.name] ?? ''
+                    : null,
+            }),
+        })
         const common = {
             id: fieldId(field.name),
             'data-form-field': field.name,
@@ -95,27 +104,14 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
                                     data-form-field={index === 0 ? field.name : undefined}
                                     checked={picks.includes(choice.value)}
                                     disabled={controlsDisabled}
-                                    onCheckedChange={(checked) => setDraft({
-                                        [field.name]: field.choices
-                                            .map((option) => option.value)
-                                            .filter((option) => (option === choice.value ? checked === true : picks.includes(option))),
-                                    })}
+                                    onCheckedChange={(checked) => pick(field.choices
+                                        .map((option) => option.value)
+                                        .filter((option) => (option === choice.value ? checked === true : picks.includes(option))))}
                                 />
                                 <Label htmlFor={choiceId} className="font-normal">{choice.label}</Label>
                             </div>
                         )
                     })}
-                    {other ? (
-                        <div className="flex items-center gap-2">
-                            <Checkbox
-                                id={`${fieldId(field.name)}-other`}
-                                checked={otherPicked}
-                                disabled={controlsDisabled}
-                                onCheckedChange={(checked) => setDraft({ [other.name]: checked === true ? '' : null })}
-                            />
-                            <Label htmlFor={`${fieldId(field.name)}-other`} className="font-normal">Other</Label>
-                        </div>
-                    ) : null}
                 </div>
             )
         }
@@ -125,23 +121,18 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
                 : field.choices
             // Options are keyed by position, so a choice whose value is '' stays apart from unset.
             const selected = value === null ? -1 : choices.findIndex((choice) => choice.value === value)
-            // Picking "Other" unsets the choice; picking a choice drops the "Other" answer.
-            const pick = (picked: string) => setDraft(picked === 'other' && other
-                ? { [field.name]: null, [other.name]: draft[other.name] ?? '' }
-                : { [field.name]: picked === '' ? null : choices[Number(picked)].value, ...(other && { [other.name]: null }) })
             return (
                 <NativeSelect
                     {...common}
                     size="sm"
-                    value={otherPicked ? 'other' : selected < 0 ? '' : String(selected)}
-                    onChange={(event) => pick(event.target.value)}
+                    value={selected < 0 ? '' : String(selected)}
+                    onChange={(event) => pick(event.target.value === '' ? null : choices[Number(event.target.value)].value)}
                     className="bg-background"
                 >
                     <NativeSelectOption value="">{field.required ? 'Choose…' : 'Not set'}</NativeSelectOption>
                     {choices.map((choice, index) => (
                         <NativeSelectOption key={choice.value} value={String(index)}>{choice.label}</NativeSelectOption>
                     ))}
-                    {other ? <NativeSelectOption value="other">Other</NativeSelectOption> : null}
                 </NativeSelect>
             )
         }
@@ -158,6 +149,42 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
                 onChange={(event) => setDraft({ [field.name]: event.target.value })}
                 className="h-8 bg-background text-sm"
             />
+        )
+    }
+
+    /**
+     * A question's folded "Other" text: its own text field, open while it holds a value (even '').
+     * Without a declared "Other" choice, an "Other" tick opens it beside the question's own answer.
+     */
+    const renderOther = (field: FormField) => {
+        const other = field.other
+        if (!other) return null
+        const text = draft[other.name] ?? null
+        const toggleId = `${fieldId(other.name)}-toggle`
+        const descriptionId = other.description ? `${fieldId(other.name)}-description` : null
+        const errorId = invalid?.field === other.name ? `${fieldId(other.name)}-error` : null
+        return (
+            <>
+                {declaredOther(field) ? null : (
+                    <div className="flex items-center gap-2">
+                        <Checkbox
+                            id={toggleId}
+                            checked={text !== null}
+                            disabled={controlsDisabled}
+                            onCheckedChange={(checked) => setDraft({ [other.name]: checked === true ? '' : null })}
+                        />
+                        <Label htmlFor={toggleId} className="font-normal">Other</Label>
+                    </div>
+                )}
+                {text === null ? null : (
+                    <div className="space-y-1">
+                        <Label htmlFor={fieldId(other.name)} className="sr-only">{other.label}</Label>
+                        {renderControl(other, [descriptionId, errorId].filter(Boolean).join(' ') || undefined)}
+                        {descriptionId ? <p id={descriptionId} className="text-xs text-muted-foreground">{other.description}</p> : null}
+                        {errorId ? <p id={errorId} role="alert" className="text-xs text-destructive">{invalid?.error}</p> : null}
+                    </div>
+                )}
+            </>
         )
     }
 
@@ -185,26 +212,6 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
                 const described = field.choices.filter((choice) => choice.description)
                 const choicesId = described.length > 0 ? `${fieldId(field.name)}-choices` : null
                 const errorId = invalid?.field === field.name ? `${fieldId(field.name)}-error` : null
-                const other = field.other
-                const otherErrorId = other && invalid?.field === other.name ? `${fieldId(other.name)}-error` : null
-                const otherText = other ? draft[other.name] ?? null : null
-                const otherInput = other && otherText !== null ? (
-                    <Input
-                        id={fieldId(other.name)}
-                        data-form-field={other.name}
-                        data-testid={`${testId}-field-${other.name}`}
-                        aria-label={other.label}
-                        aria-describedby={otherErrorId ?? undefined}
-                        aria-invalid={otherErrorId ? true : undefined}
-                        disabled={controlsDisabled}
-                        type={INPUT_TYPES[other.format ?? ''] ?? 'text'}
-                        placeholder="Your answer"
-                        autoComplete="off"
-                        value={otherText as string}
-                        onChange={(event) => setDraft({ [other.name]: event.target.value })}
-                        className="h-8 bg-background text-sm"
-                    />
-                ) : null
                 const describedBy = [descriptionId, choicesId, errorId].filter(Boolean).join(' ') || undefined
                 const label = (
                     <>
@@ -220,9 +227,13 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
                             <div className="flex items-center gap-2">
                                 <Checkbox
                                     id={leaveUnsetId}
-                                    checked={(draft[field.name] ?? null) === null}
+                                    checked={(draft[field.name] ?? null) === null && (!field.other || (draft[field.other.name] ?? null) === null)}
                                     disabled={controlsDisabled}
-                                    onCheckedChange={(checked) => setDraft({ [field.name]: checked === true ? null : field.kind === 'multi' ? [] : '' })}
+                                    onCheckedChange={(checked) => setDraft({
+                                        [field.name]: checked === true ? null : field.kind === 'multi' ? [] : '',
+                                        // Leaving the question unset leaves its "Other" text unset too.
+                                        ...(field.other && checked === true && { [field.other.name]: null }),
+                                    })}
                                 />
                                 <Label htmlFor={leaveUnsetId} className="text-xs font-normal text-muted-foreground">Leave {field.label} unset</Label>
                             </div>
@@ -237,7 +248,7 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
                                 ))}
                             </ul>
                         ) : null}
-                        {errorId || otherErrorId ? <p id={errorId ?? otherErrorId ?? undefined} role="alert" className="text-xs text-destructive">{invalid?.error}</p> : null}
+                        {errorId ? <p id={errorId} role="alert" className="text-xs text-destructive">{invalid?.error}</p> : null}
                     </>
                 )
                 return field.kind === 'multi' ? (
@@ -250,14 +261,14 @@ export function FormQuestionFields({ actionError, disabled, draftKey, form, isSu
                     >
                         <legend className="text-sm font-medium">{label}</legend>
                         {renderControl(field, undefined)}
-                        {otherInput}
+                        {renderOther(field)}
                         {details}
                     </fieldset>
                 ) : (
                     <div key={field.name} className="space-y-1.5">
                         <Label htmlFor={fieldId(field.name)} className="block">{label}</Label>
                         {renderControl(field, describedBy)}
-                        {otherInput}
+                        {renderOther(field)}
                         {details}
                     </div>
                 )

@@ -184,34 +184,60 @@ pub fn reply_labels(schema: &Value, reply: &FormReply) -> Map<String, Value> {
 }
 
 /// A reply's fields in its form's order. A form of numbered questions (`q1`, `q2`, …
-/// `q10`, each perhaps with an `<id>_other` companion, as Antigravity's `ask_question`
-/// asks) reads in question order, each companion after its question; any other form
-/// keeps the reply's order.
+/// `q10`, as Antigravity's `ask_question` asks) reads in question order, each
+/// question's "Other" text (see `is_other_text`) right after it; any other form
+/// keeps the reply's order. The form UI orders and folds questions the same way.
 fn question_order<'a>(
     schema: &Value,
     content: &'a Map<String, Value>,
 ) -> Vec<(&'a String, &'a Value)> {
-    let properties = schema["properties"].as_object();
+    let mut entries = content.iter().collect::<Vec<_>>();
+    let Some(properties) = schema["properties"].as_object() else {
+        return entries;
+    };
     let position = |name: &str| {
-        let base = name
-            .strip_suffix("_other")
-            .filter(|base| properties.is_some_and(|properties| properties.contains_key(*base)))
-            .unwrap_or(name);
+        let (base, other) = match name.strip_suffix("_other") {
+            Some(base) if is_other_text(schema, name) => (base, true),
+            _ => (name, false),
+        };
         let digits = base.strip_prefix('q')?;
         if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
         // Compared as digit strings: no length overflows, and "q01" sits with "q1".
         let digits = digits.trim_start_matches('0');
-        Some((digits.len(), digits.to_string(), base.len() < name.len()))
+        Some((digits.len(), digits.to_string(), other))
     };
-    let mut entries = content.iter().collect::<Vec<_>>();
-    if properties.is_some_and(|properties| {
-        !properties.is_empty() && properties.keys().all(|name| position(name).is_some())
-    }) {
-        entries.sort_by_key(|(name, _)| position(name));
+    if !properties.is_empty() && properties.keys().all(|name| position(name).is_some()) {
+        entries.sort_by_cached_key(|(name, _)| position(name));
     }
     entries
+}
+
+/// Whether field `name` is a question's "Other" text: an optional string field
+/// without choices, titled "Other", named `<id>_other` beside a choice or
+/// multi-select `<id>`.
+fn is_other_text(schema: &Value, name: &str) -> bool {
+    let field = |name: &str| schema["properties"].get(name).and_then(keywords);
+    let has_choices = |field: &Map<String, Value>| {
+        (field.get("oneOf").or_else(|| field.get("enum")))
+            .and_then(Value::as_array)
+            .is_some_and(|choices| !choices.is_empty())
+    };
+    let kind =
+        |field: &Map<String, Value>, kind: &str| field.get("type").is_some_and(|t| t == kind);
+    let (Some(base), Some(other)) = (name.strip_suffix("_other").and_then(field), field(name))
+    else {
+        return false;
+    };
+    (kind(&base, "array") || (kind(&base, "string") && has_choices(&base)))
+        && kind(&other, "string")
+        && !has_choices(&other)
+        && !required(schema).unwrap_or_default().contains(&name)
+        && label(name, &schema["properties"][name])
+            .trim()
+            .to_lowercase()
+            == "other"
 }
 
 fn properties(schema: &Value) -> Result<&Map<String, Value>, String> {
