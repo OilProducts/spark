@@ -447,10 +447,11 @@ fn reasoning_settings_are_nullable_backward_compatible_and_field_validated() {
         "thinking_budget_tokens",
         "reasoning_mode",
         "reasoning_summary",
+        "service_tier",
     ] {
         assert!(value[field].is_null());
     }
-    let valid = serde_json::json!({"provider":"anthropic", "thinking":"budget", "thinking_budget_tokens":1024,"reasoning_mode":"pro","reasoning_summary":"detailed"});
+    let valid = serde_json::json!({"provider":"anthropic", "thinking":"budget", "thinking_budget_tokens":1024,"reasoning_mode":"pro","reasoning_summary":"detailed","service_tier":"fast"});
     let settings: ModelSettings = serde_json::from_value(valid.clone()).unwrap();
     settings.validate().unwrap();
     let restored: ModelSettings =
@@ -460,6 +461,8 @@ fn reasoning_settings_are_nullable_backward_compatible_and_field_validated() {
         ("thinking", serde_json::json!("enabled")),
         ("reasoning_mode", serde_json::json!("fast")),
         ("reasoning_summary", serde_json::json!("none")),
+        ("service_tier", serde_json::json!("priority")),
+        ("service_tier", serde_json::json!("")),
         ("thinking_budget_tokens", serde_json::json!(100)),
         ("thinking_budget_tokens", serde_json::json!(1024.5)),
         ("thinking_budget_tokens", serde_json::json!(-1)),

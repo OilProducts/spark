@@ -16,6 +16,8 @@ pub struct CodexModelMetadata {
     pub is_default: bool,
     pub supported_reasoning_efforts: Vec<String>,
     pub default_reasoning_effort: Option<String>,
+    /// Service tiers beyond the implicit Standard, as Spark names them.
+    pub supported_service_tiers: Vec<String>,
 }
 
 /// Ask the local codex app-server which models it serves. Spawns a short
@@ -130,9 +132,33 @@ pub fn codex_models_from_list_result(result: &Value) -> Vec<CodexModelMetadata> 
             is_default,
             supported_reasoning_efforts,
             default_reasoning_effort,
+            supported_service_tiers: service_tiers_from_entry(entry),
         });
     }
     models
+}
+
+/// A model's `serviceTiers` (`{id}` entries), else its `additionalSpeedTiers`,
+/// as Spark's tier names: Codex's `priority` is Fast; Standard is implicit
+/// and unrecognized tiers are dropped.
+fn service_tiers_from_entry(entry: &Value) -> Vec<String> {
+    let items = entry
+        .get("serviceTiers")
+        .and_then(Value::as_array)
+        .or_else(|| entry.get("additionalSpeedTiers").and_then(Value::as_array));
+    let mut tiers = Vec::new();
+    for item in items.into_iter().flatten() {
+        let id = item.get("id").unwrap_or(item).as_str().map(str::trim);
+        let tier = match id {
+            Some("priority" | "fast") => "fast",
+            Some(tier @ ("ultrafast" | "flex")) => tier,
+            _ => continue,
+        };
+        if !tiers.iter().any(|known| known == tier) {
+            tiers.push(tier.to_string());
+        }
+    }
+    tiers
 }
 
 fn first_string(value: &Value, keys: &[&str]) -> Option<String> {

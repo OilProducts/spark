@@ -1,10 +1,11 @@
 use attractor_core::{DotAttribute, DotGraph, DotValue, DotValueType};
 
-const REASONING_DEFAULT_PROPERTIES: [&str; 4] = [
+const REASONING_DEFAULT_PROPERTIES: [&str; 5] = [
     "thinking",
     "thinking_budget_tokens",
     "reasoning_mode",
     "reasoning_summary",
+    "service_tier",
 ];
 
 pub trait GraphTransform: std::fmt::Debug + Send + Sync {

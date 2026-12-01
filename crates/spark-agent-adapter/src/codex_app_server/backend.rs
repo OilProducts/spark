@@ -88,6 +88,9 @@ impl CodexAppServerBackend {
             &request.metadata,
             &[crate::agent::AGENT_INSTRUCTIONS_METADATA_KEY],
         );
+        client.service_tier = crate::config::execution_setting(&request.metadata, "service_tier")
+            .unwrap_or("standard")
+            .to_string();
         let model = request
             .model
             .as_deref()
@@ -158,16 +161,7 @@ impl CodexAppServerBackend {
             &local_images,
             model.as_deref(),
             request.reasoning_effort.as_deref(),
-            request
-                .metadata
-                .get("spark.execution.reasoning")
-                .or_else(|| {
-                    request
-                        .metadata
-                        .get("spark.execution.settings")
-                        .and_then(|v| v.get("model_settings"))
-                })
-                .and_then(|v| v["reasoning_summary"].as_str()),
+            crate::config::execution_setting(&request.metadata, "reasoning_summary"),
             request.chat_mode.as_deref(),
             Some(&request.project_path),
             event_sink.clone(),

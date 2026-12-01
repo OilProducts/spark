@@ -163,6 +163,92 @@ fn controls_follow_the_harness_and_budget_follows_budget_thinking() {
 }
 
 #[test]
+fn a_service_tier_stays_with_the_model_it_was_chosen_for() {
+    let tier = |layers: &[&ExecutionConfig]| {
+        resolve_agent_settings(layers, |_: &str| None)
+            .unwrap()
+            .service_tier
+    };
+    let fast = ExecutionConfig {
+        service_tier: Some("fast".into()),
+        ..layer(Some("codex"), None, Some("gpt-5.5"))
+    };
+    let effort_only = ExecutionConfig {
+        reasoning_effort: Some("high".into()),
+        ..ExecutionConfig::default()
+    };
+    // A layer that selects nothing, or only restates the harness, keeps the
+    // model below and so its tier; another harness takes none.
+    assert_eq!(tier(&[&effort_only, &fast]).as_deref(), Some("fast"));
+    assert_eq!(
+        tier(&[&layer(Some("codex"), None, None), &fast]).as_deref(),
+        Some("fast")
+    );
+    assert_eq!(
+        tier(&[&layer(Some("claude-code"), None, None), &fast]),
+        None
+    );
+    // Another model of the same harness, or the same model left at Standard,
+    // takes no tier from below.
+    assert_eq!(tier(&[&layer(None, None, Some("gpt-5.4")), &fast]), None);
+    assert_eq!(
+        tier(&[&layer(Some("codex"), None, Some("gpt-5.5")), &fast]),
+        None
+    );
+    // A layer's own tier still applies to the model below it.
+    let flex = ExecutionConfig {
+        service_tier: Some("flex".into()),
+        ..ExecutionConfig::default()
+    };
+    assert_eq!(tier(&[&flex, &fast]).as_deref(), Some("flex"));
+}
+
+#[test]
+fn a_launch_restating_the_flow_harness_keeps_the_flow_tier_and_a_model_override_drops_it() {
+    use attractor_core::{ContextMap, FlowDefinition};
+    use attractor_runtime::agent_settings::resolve_launch;
+    use serde_json::json;
+    use unified_llm_adapter::{RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROVIDER_KEY};
+
+    let flow: FlowDefinition = serde_json::from_value(json!({
+        "schema_version": "2",
+        "id": "fast_flow",
+        "defaults": {"llm_provider": "codex", "llm_model": "gpt-5.5", "service_tier": "fast"},
+        "nodes": {
+            "start": {
+                "kind": "start",
+                "config": {"kind": "start"},
+                "routes": {"next": {"to": "task", "description": "Start."}}
+            },
+            "task": {
+                "kind": "agent_task",
+                "config": {"kind": "agent_task", "prompt": "Work."},
+                "contracts": {"response": "decision_envelope"},
+                "routes": {"done": {"to": "done", "description": "Done."}}
+            },
+            "done": {
+                "kind": "exit",
+                "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}
+            }
+        }
+    }))
+    .unwrap();
+    let launch = |model: Option<&str>| {
+        // The Run button forwards the flow's provider with any typed model.
+        let mut context = ContextMap::new();
+        context.insert(RUNTIME_LAUNCH_PROVIDER_KEY.into(), json!("codex"));
+        if let Some(model) = model {
+            context.insert(RUNTIME_LAUNCH_MODEL_KEY.into(), json!(model));
+        }
+        let (run, nodes) =
+            resolve_launch(&flow, &BTreeMap::new(), &BTreeMap::new(), &context).unwrap();
+        (run.service_tier, nodes["task"].service_tier.clone())
+    };
+    assert_eq!(launch(None), (Some("fast".into()), Some("fast".into())));
+    assert_eq!(launch(Some("gpt-5.4")), (None, None));
+}
+
+#[test]
 fn resolving_acp_harness_without_config_dir_returns_error_instead_of_using_redacted_snapshot() {
     use attractor_core::{ContextMap, FlowDefinition};
     use attractor_runtime::agent_settings::resolve_launch;

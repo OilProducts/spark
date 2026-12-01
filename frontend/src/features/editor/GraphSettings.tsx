@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNodes, useReactFlow } from '@xyflow/react'
 import { useStore, type AppState, type DiagnosticEntry } from '@/store'
+import { flowStepModelDefaults } from '@/state/store-helpers'
+import { useInheritedModelSettings } from '@/components/model-chooser/useInheritedModelSettings'
 import { buildCanonicalFlowModelFromEditorState, buildFlowDefinitionFromCanonicalFlowModel } from '@/lib/canonicalFlowModel'
 import { resolveGraphFieldDiagnostics } from '@/lib/inspectorFieldDiagnostics'
 import { toExtensionAttrEntries } from '@/lib/extensionAttrs'
@@ -70,7 +72,8 @@ export function GraphSettings() {
     const workingDir = useStore((state) => state.workingDir)
     const setWorkingDir = useStore((state) => state.setWorkingDir)
     const viewMode = useStore((state) => state.viewMode)
-    const uiDefaults = useStore((state) => state.uiDefaults)
+    // Steps that set no model inherit the project's settings, else the workspace's.
+    const inheritedModel = useInheritedModelSettings(activeProjectPath || undefined)
     const preferredAdvancedControls = useStore((state) => state.preferredAdvancedControls)
     const editorShowAdvancedFlowMetadataByFlow = useStore((state) => state.editorShowAdvancedFlowMetadataByFlow)
     const setEditorShowAdvancedFlowMetadata = useStore((state) => state.setEditorShowAdvancedFlowMetadata)
@@ -139,19 +142,8 @@ export function GraphSettings() {
         }),
     })
 
-    const defaultThinking = flowMetadata.thinking || uiDefaults.thinking || ''
-    const defaultProfile = flowMetadata.llm_profile || uiDefaults.llm_profile || ''
     const stepDefaults: Record<string, string> = {
-        llm_model: flowMetadata.llm_model || uiDefaults.llm_model || '',
-        llm_provider: defaultProfile ? '' : (flowMetadata.llm_provider || uiDefaults.llm_provider || ''),
-        llm_profile: defaultProfile,
-        reasoning_effort: flowMetadata.reasoning_effort || uiDefaults.reasoning_effort || '',
-        thinking: defaultThinking,
-        thinking_budget_tokens: defaultThinking === 'budget'
-            ? flowMetadata.thinking_budget_tokens || uiDefaults.thinking_budget_tokens || ''
-            : '',
-        reasoning_mode: flowMetadata.reasoning_mode || uiDefaults.reasoning_mode || '',
-        reasoning_summary: flowMetadata.reasoning_summary || uiDefaults.reasoning_summary || '',
+        ...flowStepModelDefaults(flowMetadata, inheritedModel),
         // The flow's harness controls go with its own provider; the workspace default's stay with the workspace.
         session_config: flowMetadata.session_config || '',
     }
@@ -325,7 +317,7 @@ export function GraphSettings() {
                     agentStepCount={agentStepCount}
                     appliedMessage={applied?.key === appliedKey(flowNodes) ? applied.message : null}
                     flowMetadata={flowMetadata}
-                    uiDefaults={uiDefaults}
+                    inherited={inheritedModel}
                     projectPath={null}
                     applyDefaultsToNodes={applyDefaultsToNodes}
                     updateFlowMetadata={updateFlowMetadata}

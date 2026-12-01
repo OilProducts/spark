@@ -105,6 +105,10 @@ function inheritUnsetSecondarySettings(
     if (value.reasoning_summary == null && inherited.reasoning_summary !== undefined) {
         out.reasoning_summary = inherited.reasoning_summary
     }
+    // A tier is chosen with its model: a scope naming its own model takes none from below.
+    if (value.service_tier == null && !value.model && inherited.service_tier !== undefined) {
+        out.service_tier = inherited.service_tier
+    }
     if (value.session_config === undefined && inherited.session_config !== undefined) {
         out.session_config = { ...inherited.session_config }
     }
@@ -333,6 +337,7 @@ export function selectModelSettings(
     selection: { provider: string | null; llm_profile: string | null; model: string | null },
     profiles: LlmProfileMetadata[],
     discovery: ModelDiscoveryState | null,
+    inherited?: ModelSettings,
 ): ModelSettings {
     const same = selection.provider === value.provider
         && selection.llm_profile === value.llm_profile
@@ -342,6 +347,8 @@ export function selectModelSettings(
     const keep = (current: string | null | undefined, offered?: string[]) =>
         same || unknown || current == null || offered?.includes(current) ? current : null
     const thinking = keep(value.thinking, meta?.supported_thinking)
+    // An inherited tier goes with an inherited selection to a model that offers it.
+    const tier = (!value.provider && !value.llm_profile ? effectiveModelSettings(value, inherited).service_tier : undefined) ?? value.service_tier
     return {
         ...value,
         provider: selection.provider,
@@ -351,6 +358,7 @@ export function selectModelSettings(
         thinking_budget_tokens: thinking === value.thinking ? value.thinking_budget_tokens : null,
         reasoning_mode: keep(value.reasoning_mode, meta?.supported_reasoning_modes),
         reasoning_summary: keep(value.reasoning_summary, meta?.supported_reasoning_summaries),
+        service_tier: keep(tier, meta?.supported_service_tiers),
         session_config: selection.provider === value.provider ? value.session_config : undefined,
     }
 }

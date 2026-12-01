@@ -278,6 +278,8 @@ fn claude_code_backend_maps_stream_json_to_turn_events_and_final_text() {
         "--thinking-display\nsummarized\n",
         "--permission-mode",
         "--model",
+        // No tier was chosen, so fast mode is off whatever the user's settings say.
+        "--settings\n{\"fastMode\":false}\n",
         // Background tasks hold the turn open instead of being disabled.
         "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=\n",
         "BASH_MAX_TIMEOUT_MS=3600000",
@@ -324,6 +326,44 @@ fn claude_code_backend_passes_the_requested_effort_to_the_cli() {
         args.contains("--effort\nhigh\n"),
         "missing --effort high in: {args}"
     );
+}
+
+#[test]
+fn claude_code_backend_maps_the_service_tier_to_fast_mode() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let log_path = temp.path().join("claude-args.log");
+    let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
+    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "default");
+    let _log_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_LOG", log_path.as_os_str());
+    let mut request = agent_request(temp.path());
+    request.metadata.insert(
+        "spark.execution.reasoning".to_string(),
+        json!({"service_tier": "fast"}),
+    );
+
+    ClaudeCodeBackend::new()
+        .run_agent_turn(request.clone())
+        .expect("turn");
+
+    let args = std::fs::read_to_string(&log_path).expect("args log");
+    assert!(
+        args.contains("--settings\n{\"fastMode\":true}\n"),
+        "missing fast mode in: {args}"
+    );
+    // Claude Code has no other tier; the turn refuses rather than run at another.
+    std::fs::remove_file(&log_path).expect("clear log");
+    request.metadata.insert(
+        "spark.execution.reasoning".to_string(),
+        json!({"service_tier": "ultrafast"}),
+    );
+    let error = ClaudeCodeBackend::new()
+        .run_agent_turn(request)
+        .expect_err("unsupported tier");
+    assert!(error.message.contains("ultrafast"), "{}", error.message);
+    assert!(!log_path.exists(), "the CLI must not start");
 }
 
 #[test]
@@ -733,16 +773,19 @@ fn claude_code_model_discovery_queries_catalog_over_stdio_and_maps_default_to_bl
                 id: String::new(),
                 display: "Default (recommended)".to_string(),
                 supported_efforts: vec![],
+                supported_service_tiers: vec![],
             },
             ClaudeCodeModelMetadata {
                 id: "claude-fable-5[1m]".to_string(),
                 display: "Fable".to_string(),
                 supported_efforts: vec!["low".to_string(), "high".to_string()],
+                supported_service_tiers: vec!["fast".to_string()],
             },
             ClaudeCodeModelMetadata {
                 id: "sonnet".to_string(),
                 display: "Sonnet".to_string(),
                 supported_efforts: vec![],
+                supported_service_tiers: vec![],
             },
         ],
     );

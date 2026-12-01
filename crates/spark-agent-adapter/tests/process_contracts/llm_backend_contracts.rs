@@ -312,7 +312,7 @@ fn codergen_backend_routes_codex_selector_through_app_server() {
             metadata: BTreeMap::from([
                 (
                     "spark.execution.reasoning".into(),
-                    json!({"reasoning_summary":"concise"}),
+                    json!({"reasoning_summary":"concise", "service_tier":"flex"}),
                 ),
                 (
                     "spark.runtime.initial_context_path".to_string(),
@@ -355,6 +355,8 @@ fn codergen_backend_routes_codex_selector_through_app_server() {
     // The mode's settings carry the effort; Codex ignores a top-level one beside them.
     assert!(turn_start["params"].get("effort").is_none());
     assert_eq!(turn_start["params"]["summary"], json!("concise"));
+    assert_eq!(turn_start["params"]["serviceTier"], json!("flex"));
+    assert_eq!(thread_start["params"]["serviceTier"], json!("flex"));
     assert!(turn_start["params"].get("reasoningEffort").is_none());
     assert_eq!(turn_start["params"]["model"], json!("gpt-codex-test"));
     assert_eq!(
@@ -3365,7 +3367,7 @@ fn utility_cli_commands_are_one_shot_without_tools_sessions_or_project() {
     let work_dir = temp.path().join("work");
     let output = work_dir.join("output.txt");
     let metadata = json!({"spark.execution.settings": {
-        "model_settings": {"reasoning_summary": "concise"},
+        "model_settings": {"reasoning_summary": "concise", "service_tier": "fast"},
         "configuration": {"agents": {"native": {
             "claude_binary": "/opt/claude", "codex_binary": "/opt/codex",
             "codex_runtime_root": temp.path().join("codex-runtime"),
@@ -3397,6 +3399,7 @@ fn utility_cli_commands_are_one_shot_without_tools_sessions_or_project() {
         &["--system-prompt", "Name the thread."],
         &["--model", "utility-model"],
         &["--effort", "low"],
+        &["--settings", r#"{"fastMode":true}"#],
     ] {
         assert!(
             claude_args
@@ -3410,6 +3413,28 @@ fn utility_cli_commands_are_one_shot_without_tools_sessions_or_project() {
         .get_envs()
         .any(|(key, value)| key == "CLAUDE_CONFIG_DIR"
             && value == Some(temp.path().join("claude-config").as_os_str())));
+
+    // Standard, the unset tier, sets Claude Code fast mode off and sends Codex no tier.
+    let mut standard = metadata.clone();
+    standard["spark.execution.settings"]["model_settings"]["service_tier"] = Value::Null;
+    let claude_standard = spark_agent_adapter::utility_cli_command(
+        &utility_call("claude-code", standard.clone()),
+        &work_dir,
+        &output,
+    )
+    .expect("standard claude command");
+    assert!(args(&claude_standard)
+        .windows(2)
+        .any(|window| window == ["--settings", r#"{"fastMode":false}"#]));
+    let codex_standard = spark_agent_adapter::utility_cli_command(
+        &utility_call("codex", standard),
+        &work_dir,
+        &output,
+    )
+    .expect("standard codex command");
+    assert!(!args(&codex_standard)
+        .iter()
+        .any(|arg| arg.starts_with("service_tier")));
 
     let codex = spark_agent_adapter::utility_cli_command(
         &utility_call("codex", metadata),
@@ -3434,6 +3459,7 @@ fn utility_cli_commands_are_one_shot_without_tools_sessions_or_project() {
         &["-m", "utility-model"],
         &["-c", "model_reasoning_effort=\"low\""],
         &["-c", "model_reasoning_summary=\"concise\""],
+        &["-c", "service_tier=\"fast\""],
     ] {
         assert!(
             codex_args

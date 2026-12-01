@@ -495,6 +495,66 @@ it('keeps only the native controls a newly chosen provider offers, so none stay 
     expect(screen.queryByRole('button', { name: /More options/ })).not.toBeInTheDocument()
 })
 
+it('offers Service tier identically for Codex and Claude, keeping Standard as the unset default and dropping unsupported tiers', async () => {
+    vi.mocked(fetchProjectChatModelsValidated).mockResolvedValue({ ...catalog, models: [
+        { ...catalog.models[0], supported_service_tiers: ['fast', 'ultrafast', 'flex'] },
+        catalog.models[1],
+        { ...catalog.models[2], supported_service_tiers: ['fast'] },
+    ] })
+    const user = userEvent.setup(), onChange = vi.fn()
+    const tierButtons = () => within(screen.getByRole('group', { name: 'Service tier' })).getAllByRole('button')
+    const view = render(<Editor value={{ ...initial, model: 'discovered', service_tier: 'standard' }} onChange={onChange} />)
+    await user.click(await screen.findByRole('button', { name: /Model: Discovered/ }))
+    // A saved Standard is the default: nothing active, nothing unavailable.
+    expect(screen.getByRole('button', { name: /More options/ })).toHaveAttribute('aria-expanded', 'false')
+    await user.click(screen.getByRole('button', { name: /More options/ }))
+    expect(tierButtons().map((button) => button.textContent)).toEqual(['Standard', 'Fast', 'Ultrafast', 'Flex'])
+    expect(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Standard' })).toHaveAttribute('aria-pressed', 'true')
+
+    await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Fast' }))
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'discovered', service_tier: 'fast' }))
+    expect(screen.getByRole('button', { name: /More options/ })).toHaveTextContent('Tier: Fast')
+
+    // Claude supports Fast too, so it carries over and shows the same way.
+    await user.click(screen.getByRole('option', { name: 'Claude' }))
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'claude-code', model: 'claude-discovered', service_tier: 'fast' }))
+    await user.click(screen.getByRole('button', { name: /Model: Claude/ }))
+    await user.click(screen.getByRole('button', { name: /More options/ }))
+    expect(tierButtons().map((button) => button.textContent)).toEqual(['Standard', 'Fast'])
+    expect(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Fast' })).toHaveAttribute('aria-pressed', 'true')
+    // Standard saves as unset.
+    await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Standard' }))
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'claude-code', service_tier: null }))
+
+    // Ultrafast is Codex-only, so moving to Claude clears it; a model with no extra tiers shows no group.
+    view.rerender(<Editor key="ultrafast" value={{ ...initial, model: 'discovered', service_tier: 'ultrafast' }} onChange={onChange} />)
+    await user.click(await screen.findByRole('button', { name: /Model: Discovered/ }))
+    expect(screen.getByRole('button', { name: /More options/ })).toHaveTextContent('Tier: Ultrafast')
+    await user.click(screen.getByRole('option', { name: 'Claude' }))
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'claude-code', service_tier: null }))
+    view.rerender(<Editor key="other" value={{ ...initial, model: 'other' }} onChange={onChange} />)
+    await user.click(await screen.findByRole('button', { name: /Model: Other/ }))
+    expect(screen.queryByRole('button', { name: /More options/ })).not.toBeInTheDocument()
+
+    // An inherited Fast goes with an inherited selection to a model that offers it, and not to one that does not.
+    view.rerender(<Editor key="inherited" value={cleared} inherited={{ ...initial, model: 'discovered', service_tier: 'fast' }} onChange={onChange} />)
+    await user.click(await screen.findByRole('button', { name: /Model: Discovered/ }))
+    await user.click(screen.getByRole('option', { name: 'Claude' }))
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'claude-code', model: 'claude-discovered', service_tier: 'fast' }))
+    view.rerender(<Editor key="inherited-other" value={cleared} inherited={{ ...initial, model: 'discovered', service_tier: 'fast' }} onChange={onChange} />)
+    await user.click(await screen.findByRole('button', { name: /Model: Discovered/ }))
+    await user.click(screen.getByRole('option', { name: 'Other' }))
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'codex', model: 'other', service_tier: null }))
+
+    // A scope naming only its own model takes no tier from below, as a launch resolves it: it shows
+    // Standard, and an effort edit pins it without the lower model's Fast.
+    view.rerender(<Editor key="model-only" value={{ ...cleared, model: 'discovered' }} inherited={{ ...initial, model: 'other', service_tier: 'fast' }} onChange={onChange} />)
+    await user.click(await screen.findByRole('button', { name: /^Reasoning effort:/ }))
+    await user.click(screen.getByRole('menuitemradio', { name: 'Ultra', exact: true }))
+    expect(onChange.mock.lastCall?.[0]).toMatchObject({ provider: 'codex', model: 'discovered', reasoning_effort: 'ultra' })
+    expect(onChange.mock.lastCall?.[0].service_tier ?? null).toBeNull()
+})
+
 it('notes a chosen model its provider no longer lists', async () => {
     const view = render(<Editor value={{ ...initial, model: 'retired' }} />)
     const button = await screen.findByRole('button', { name: 'Model: retired, Codex' })
@@ -594,7 +654,7 @@ it('refetches quietly on open, so values a harness acknowledged since can be cho
     expect(onChange.mock.lastCall?.[0].session_config).toEqual({ Approval: 'auto' })
 })
 
-it('preserves inherited Thinking, Mode, Summary, and ACP session controls when pinning the same effective model on Effort change', async () => {
+it('preserves inherited Thinking, Mode, Summary, Service tier, and ACP session controls when pinning the same effective model on Effort change', async () => {
     vi.mocked(fetchProjectChatModelsValidated).mockResolvedValue({
         providers: {
             ...catalog.providers,
@@ -610,7 +670,7 @@ it('preserves inherited Thinking, Mode, Summary, and ACP session controls when p
             },
         },
         models: [
-            { ...catalog.models[0], supported_thinking: ['adaptive', 'budget'], supported_reasoning_modes: ['standard', 'pro'], supported_reasoning_summaries: ['auto', 'detailed'] },
+            { ...catalog.models[0], supported_thinking: ['adaptive', 'budget'], supported_reasoning_modes: ['standard', 'pro'], supported_reasoning_summaries: ['auto', 'detailed'], supported_service_tiers: ['fast'] },
             { provider: 'acp:fake', id: 'deep', display: 'Deep', is_default: true, supported_reasoning_efforts: ['Lo', 'Hi'], default_reasoning_effort: 'Lo' },
         ],
     })
@@ -624,6 +684,7 @@ it('preserves inherited Thinking, Mode, Summary, and ACP session controls when p
         thinking_budget_tokens: 2048,
         reasoning_mode: 'pro',
         reasoning_summary: 'detailed',
+        service_tier: 'fast',
     }
     const view = render(<Editor value={cleared} inherited={inheritedNative} onChange={onChange} />)
     await user.click(await screen.findByRole('button', { name: /^Reasoning effort:/ }))

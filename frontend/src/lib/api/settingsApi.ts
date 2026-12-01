@@ -172,6 +172,8 @@ export interface ModelSettings {
     thinking_budget_tokens?: number | null
     reasoning_mode?: string | null
     reasoning_summary?: string | null
+    /** Unset means Standard. */
+    service_tier?: string | null
     /** Exact ACP session control selections by config ID, for the `acp:<id>` provider. */
     session_config?: Record<string, string>
 }
@@ -201,7 +203,7 @@ export function parseModelSettingsView(payload: unknown, endpoint: string, secti
         const field = (key: string) => fields[key] == null ? null : expectString(fields[key], endpoint, key)
         const budget = fields.thinking_budget_tokens
         if (budget != null && (typeof budget !== 'number' || !Number.isInteger(budget) || budget < 1024)) throw new ApiSchemaError(endpoint, 'Invalid thinking_budget_tokens.')
-        const result: ModelSettings = { provider: field('provider'), llm_profile: field('llm_profile'), model: field('model'), reasoning_effort: field('reasoning_effort'), thinking: field('thinking'), thinking_budget_tokens: budget == null ? null : budget as number, reasoning_mode: field('reasoning_mode'), reasoning_summary: field('reasoning_summary') }
+        const result: ModelSettings = { provider: field('provider'), llm_profile: field('llm_profile'), model: field('model'), reasoning_effort: field('reasoning_effort'), thinking: field('thinking'), thinking_budget_tokens: budget == null ? null : budget as number, reasoning_mode: field('reasoning_mode'), reasoning_summary: field('reasoning_summary'), service_tier: field('service_tier') }
         if (fields.session_config != null) {
             result.session_config = Object.fromEntries(Object.entries(expectObjectRecord(fields.session_config, endpoint))
                 .map(([id, value]) => [id, expectString(value, endpoint, 'session_config')]))

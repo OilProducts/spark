@@ -105,6 +105,8 @@ pub struct FlowDefaults {
     pub reasoning_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
     /// An ACP harness's session controls, config ID to value ID, for the
     /// default `llm_provider`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -125,6 +127,7 @@ impl FlowDefaults {
             && self.thinking_budget_tokens.is_none()
             && self.reasoning_mode.is_none()
             && self.reasoning_summary.is_none()
+            && self.service_tier.is_none()
             && self.session_config.is_empty()
             && self.extensions.is_empty()
     }
@@ -451,6 +454,8 @@ pub struct ExecutionConfig {
     pub reasoning_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
     /// An ACP harness's session controls, config ID to value ID, for the
     /// harness this node resolves.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -709,6 +714,9 @@ impl FlowDefinition {
         if let Some(value) = self.defaults.reasoning_summary.as_deref() {
             insert_string_attr(&mut graph_attrs, "reasoning_summary", value);
         }
+        if let Some(value) = self.defaults.service_tier.as_deref() {
+            insert_string_attr(&mut graph_attrs, "service_tier", value);
+        }
         if !self.inputs.is_empty() {
             if let Ok(value) = serde_json::to_string(&self.inputs) {
                 insert_string_attr(&mut graph_attrs, "spark.launch_inputs", &value);
@@ -735,12 +743,13 @@ impl FlowDefinition {
     pub fn diagnostics(&self) -> Vec<FlowDiagnostic> {
         let mut diagnostics = Vec::new();
         diagnostics.extend(schema_version_diagnostic(&self.schema_version));
-        for (node_id, thinking, budget, mode, summary) in std::iter::once((
+        for (node_id, thinking, budget, mode, summary, tier) in std::iter::once((
             None,
             self.defaults.thinking.as_deref(),
             self.defaults.thinking_budget_tokens,
             self.defaults.reasoning_mode.as_deref(),
             self.defaults.reasoning_summary.as_deref(),
+            self.defaults.service_tier.as_deref(),
         ))
         .chain(self.nodes.iter().filter_map(|(id, node)| {
             node.execution.as_ref().map(|v| {
@@ -750,11 +759,12 @@ impl FlowDefinition {
                     v.thinking_budget_tokens,
                     v.reasoning_mode.as_deref(),
                     v.reasoning_summary.as_deref(),
+                    v.service_tier.as_deref(),
                 )
             })
         })) {
             if let Err(message) = spark_common::settings::validate_reasoning_control_fields(
-                thinking, budget, mode, summary,
+                thinking, budget, mode, summary, tier,
             ) {
                 diagnostics.push(FlowDiagnostic {
                     rule_id: "reasoning_controls".into(),
@@ -1904,6 +1914,7 @@ const CORE_NODE_EXTENSION_KEYS: &[&str] = &[
     "thinking_budget_tokens",
     "reasoning_mode",
     "reasoning_summary",
+    "service_tier",
     "retry_policy",
     "session_config",
     "shape",
@@ -2050,6 +2061,7 @@ pub fn node_attrs_for_handler(node_id: &str, node: &FlowNode) -> BTreeMap<String
             ("thinking_budget_tokens", budget.as_deref()),
             ("reasoning_mode", execution.reasoning_mode.as_deref()),
             ("reasoning_summary", execution.reasoning_summary.as_deref()),
+            ("service_tier", execution.service_tier.as_deref()),
             ("session_config", session_config.as_deref()),
         ] {
             if let Some(value) = value.filter(|value| !value.trim().is_empty()) {

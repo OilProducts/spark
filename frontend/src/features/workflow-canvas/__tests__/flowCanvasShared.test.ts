@@ -805,12 +805,16 @@ describe('flowCanvasShared', () => {
 })
 
 it('serializes and clears reasoning controls in node execution and graph defaults', () => {
-    const controls = { thinking: 'budget', thinking_budget_tokens: '2048', reasoning_mode: 'pro', reasoning_summary: 'detailed' }
+    const controls = { thinking: 'budget', thinking_budget_tokens: '2048', reasoning_mode: 'pro', reasoning_summary: 'detailed', service_tier: 'fast' }
     const nodes = [{ id: 'work', position: { x: 0, y: 0 }, data: { shape: 'box', prompt: 'hello', ...controls } }]
     const flow = buildFlow('reasoning.yaml', nodes, [], controls)
     expect(flow.defaults).toMatchObject({ ...controls, thinking_budget_tokens: 2048 })
     expect(flow.nodes.work.execution).toMatchObject({ ...controls, thinking_budget_tokens: 2048 })
-    const cleared = { thinking: '', thinking_budget_tokens: '', reasoning_mode: '', reasoning_summary: '' }
+    // A reload restores the authored tier to the flow defaults and the node.
+    const hydrated = buildHydratedFlowGraph('reasoning.yaml', { status: 'ok', flow, graph: flowDefinitionToPreviewGraph(flow) }, { llm_model: '', llm_provider: '', reasoning_effort: '' })
+    expect(hydrated?.flowMetadata.service_tier).toBe('fast')
+    expect(hydrated?.nodes.find((node) => node.id === 'work')?.data.service_tier).toBe('fast')
+    const cleared = { thinking: '', thinking_budget_tokens: '', reasoning_mode: '', reasoning_summary: '', service_tier: '' }
     const updated = JSON.stringify(buildFlow('reasoning.yaml', [{ ...nodes[0], data: { ...nodes[0].data, ...cleared } }], [], cleared, flow))
     for (const field of Object.keys(controls)) expect(updated).not.toContain(`"${field}"`)
 })
