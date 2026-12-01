@@ -92,8 +92,8 @@ pub fn reply_summary(schema: &Value, reply: &FormReply) -> String {
         FormReply::Accept { content } => content,
     };
     let properties = schema["properties"].as_object();
-    let lines = content
-        .iter()
+    let lines = question_order(schema, content)
+        .into_iter()
         .map(|(name, value)| {
             let label = properties
                 .and_then(|properties| properties.get(name))
@@ -138,8 +138,8 @@ pub fn reply_labels(schema: &Value, reply: &FormReply) -> Map<String, Value> {
             .map(str::to_string)
     };
     let properties = schema["properties"].as_object();
-    content
-        .iter()
+    question_order(schema, content)
+        .into_iter()
         .filter_map(|(name, value)| {
             let property = properties?.get(name)?;
             let options = property
@@ -181,6 +181,37 @@ pub fn reply_labels(schema: &Value, reply: &FormReply) -> Map<String, Value> {
             Some((name.clone(), Value::Object(entry)))
         })
         .collect()
+}
+
+/// A reply's fields in its form's order. A form of numbered questions (`q1`, `q2`, …
+/// `q10`, each perhaps with an `<id>_other` companion, as Antigravity's `ask_question`
+/// asks) reads in question order, each companion after its question; any other form
+/// keeps the reply's order.
+fn question_order<'a>(
+    schema: &Value,
+    content: &'a Map<String, Value>,
+) -> Vec<(&'a String, &'a Value)> {
+    let properties = schema["properties"].as_object();
+    let position = |name: &str| {
+        let base = name
+            .strip_suffix("_other")
+            .filter(|base| properties.is_some_and(|properties| properties.contains_key(*base)))
+            .unwrap_or(name);
+        let digits = base.strip_prefix('q')?;
+        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        // Compared as digit strings: no length overflows, and "q01" sits with "q1".
+        let digits = digits.trim_start_matches('0');
+        Some((digits.len(), digits.to_string(), base.len() < name.len()))
+    };
+    let mut entries = content.iter().collect::<Vec<_>>();
+    if properties.is_some_and(|properties| {
+        !properties.is_empty() && properties.keys().all(|name| position(name).is_some())
+    }) {
+        entries.sort_by_key(|(name, _)| position(name));
+    }
+    entries
 }
 
 fn properties(schema: &Value) -> Result<&Map<String, Value>, String> {

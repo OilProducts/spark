@@ -383,3 +383,46 @@ fn a_reply_names_its_answered_fields_and_selected_choices() {
     );
     assert!(reply_labels(&schema(), &FormReply::Decline).is_empty());
 }
+
+/// Antigravity's `ask_question` shape: numbered questions, each choice or
+/// multi-select perhaps with an optional `<id>_other` text companion.
+fn numbered_schema() -> Value {
+    let choice = |title: &str| json!({"type": "string", "title": title, "enum": ["A", "B"]});
+    json!({
+        "type": "object",
+        "properties": {
+            "q1": choice("First?"),
+            "q1_other": {"type": "string", "title": "Other"},
+            "q2": {"type": "array", "title": "Second?", "items": {"type": "string", "enum": ["X", "Y"]}},
+            "q2_other": {"type": "string", "title": "Other"},
+            "q10": {"type": "string", "title": "Tenth?", "oneOf": [{"const": "", "title": ""}]},
+        },
+        "required": ["q10"],
+    })
+}
+
+#[test]
+fn numbered_questions_read_in_question_order_with_their_other_answers() {
+    let schema = numbered_schema();
+    assert_eq!(check_schema(&schema), Ok(()));
+    let reply = accept(json!({"q10": "", "q2_other": "Z", "q2": ["X"], "q1_other": "C"}));
+    assert_eq!(check_reply(&schema, &reply), Ok(()));
+    assert_eq!(
+        reply_summary(&schema, &reply),
+        "Accepted.\nOther: C\nSecond?: X\nOther: Z\nTenth?: "
+    );
+    assert_eq!(
+        reply_labels(&schema, &reply).keys().collect::<Vec<_>>(),
+        ["q1_other", "q2", "q2_other", "q10"]
+    );
+    assert_eq!(check_reply(&schema, &accept(json!({"q10": ""}))), Ok(()));
+
+    // One unnumbered field keeps the reply's order.
+    let mut mixed = numbered_schema();
+    mixed["properties"]["note"] = json!({"type": "string"});
+    let reply = accept(json!({"q10": "", "q2": [], "note": "n"}));
+    assert_eq!(
+        reply_labels(&mixed, &reply).keys().collect::<Vec<_>>(),
+        ["q10", "q2", "note"]
+    );
+}
