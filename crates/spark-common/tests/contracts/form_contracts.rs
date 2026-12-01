@@ -425,4 +425,21 @@ fn numbered_questions_read_in_question_order_with_their_other_answers() {
         reply_labels(&mixed, &reply).keys().collect::<Vec<_>>(),
         ["q10", "q2", "note"]
     );
+
+    // As does an `_other` field that is not a question's "Other" text, as the form UI shows it.
+    let mut notes = numbered_schema();
+    notes["properties"]["q2_other"]["title"] = json!("Notes");
+    let reply = accept(json!({"q10": "", "q2_other": "n", "q2": []}));
+    assert_eq!(
+        reply_labels(&notes, &reply).keys().collect::<Vec<_>>(),
+        ["q10", "q2_other", "q2"]
+    );
+    let mut required_other = numbered_schema();
+    required_other["required"] = json!(["q10", "q2_other"]);
+    assert_eq!(
+        reply_labels(&required_other, &reply)
+            .keys()
+            .collect::<Vec<_>>(),
+        ["q10", "q2_other", "q2"]
+    );
 }

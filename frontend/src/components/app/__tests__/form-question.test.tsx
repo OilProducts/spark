@@ -170,46 +170,104 @@ it('summarizes a sent reply by its labels and choice titles', () => {
     expect(screen.queryByText('Title')).toBeNull()
 })
 
-it('asks numbered questions in order by their text, with "Other" answers inline', async () => {
-    const user = userEvent.setup()
+const renderSchema = (schema: Record<string, unknown>, draftKey: string) => {
     const onReply = vi.fn()
-    render(<FormQuestionFields
-        actionError={null} draftKey="numbered" isSubmitting={false} onReply={onReply} testId="form"
-        form={{ ...form, message: '3 questions', schema: { type: 'object', properties: {
-            q10: { type: 'string', title: 'Anything else?' },
-            q2: { type: 'array', title: 'Which targets?', items: { type: 'string', enum: ['web', 'cli'] } },
-            q2_other: { type: 'string', title: 'Other' },
-            q1: { type: 'string', title: 'Which database?', enum: ['postgres', 'sqlite'] },
-            q1_other: { type: 'string', title: 'Other', maxLength: 5 },
-        }, required: ['q10'] } }}
-    />)
+    render(<FormQuestionFields actionError={null} draftKey={draftKey} isSubmitting={false} onReply={onReply} testId="form" form={{ ...form, message: '3 questions', schema }} />)
+    return onReply
+}
+
+it('asks numbered questions in order by their text, each "Other" text inline beside its own answer', async () => {
+    const user = userEvent.setup()
+    const onReply = renderSchema({ type: 'object', properties: {
+        q10: { type: 'string', title: 'Anything else?' },
+        q2: { type: 'array', title: 'Which targets?', items: { type: 'string', enum: ['web', 'cli'] } },
+        q2_other: { type: 'string', title: 'Other' },
+        q1: { type: 'string', title: 'Which database?', enum: ['postgres', 'sqlite'] },
+        q1_other: { type: 'string', title: 'Other', maxLength: 5, description: 'One lowercase word.' },
+    }, required: ['q1', 'q10'] }, 'numbered')
     expect(screen.getAllByText(/\?( \(optional\))?$/).map((label) => label.textContent)).toEqual([
-        'Which database? (optional)', 'Which targets? (optional)', 'Anything else?',
+        'Which database?', 'Which targets? (optional)', 'Anything else?',
     ])
     expect(screen.queryByTestId('form-field-q1_other')).toBeNull()
     expect(screen.queryByTestId('form-field-q2_other')).toBeNull()
 
-    const database = screen.getByRole('combobox', { name: 'Which database? (optional)' })
-    await user.selectOptions(database, 'Other')
+    // A required choice keeps its answer beside the "Other" text.
+    const database = screen.getByRole('combobox', { name: 'Which database?' })
+    await user.click(screen.getAllByRole('checkbox', { name: 'Other' })[0])
     const custom = screen.getByRole('textbox', { name: 'Which database? (Other)' })
+    expect(custom).toHaveAccessibleDescription('One lowercase word.')
     await user.type(custom, 'duckdb')
-    await user.click(screen.getByRole('checkbox', { name: 'web' }))
-    await user.click(screen.getByRole('checkbox', { name: 'Other' }))
-    await user.type(screen.getByRole('textbox', { name: 'Which targets? (Other)' }), 'tui')
+    await user.click(screen.getByRole('button', { name: 'Submit' }))
+    expect(database).toHaveAccessibleDescription('Which database? is required.')
+    await user.selectOptions(database, 'sqlite')
     await user.click(screen.getByRole('button', { name: 'Submit' }))
     expect(onReply).not.toHaveBeenCalled()
     expect(custom).toHaveFocus()
-    expect(custom).toHaveAccessibleDescription('Which database? (Other) is too long.')
-
+    expect(custom).toHaveAccessibleDescription('One lowercase word. Which database? (Other) is too long.')
     await user.clear(custom)
     await user.type(custom, 'duck')
     await user.click(screen.getByRole('button', { name: 'Submit' }))
-    expect(onReply).toHaveBeenLastCalledWith({ action: 'accept', content: { q1_other: 'duck', q2: ['web'], q2_other: 'tui', q10: '' } })
+    expect(onReply).toHaveBeenLastCalledWith({ action: 'accept', content: { q1: 'sqlite', q1_other: 'duck', q10: '' } })
 
-    // Picking a listed choice drops the "Other" answer; unticking "Other" drops it too.
-    await user.selectOptions(database, 'sqlite')
-    expect(screen.queryByRole('textbox', { name: 'Which database? (Other)' })).toBeNull()
-    await user.click(screen.getByRole('checkbox', { name: 'Other' }))
+    // An optional multi-select answered by its "Other" text alone is not left unset; leaving it unset clears that text.
+    const targets = screen.getByRole('group', { name: 'Which targets? (optional)' })
+    const unset = within(targets).getByRole('checkbox', { name: 'Leave Which targets? unset' })
+    await user.click(within(targets).getByRole('checkbox', { name: 'Other' }))
+    expect(unset).not.toBeChecked()
+    await user.type(screen.getByRole('textbox', { name: 'Which targets? (Other)' }), 'tui')
     await user.click(screen.getByRole('button', { name: 'Submit' }))
-    expect(onReply).toHaveBeenLastCalledWith({ action: 'accept', content: { q1: 'sqlite', q2: ['web'], q10: '' } })
+    expect(onReply).toHaveBeenLastCalledWith({ action: 'accept', content: { q1: 'sqlite', q1_other: 'duck', q2_other: 'tui', q10: '' } })
+    await user.click(unset)
+    expect(within(targets).getByRole('checkbox', { name: 'Other' })).not.toBeChecked()
+    expect(screen.queryByRole('textbox', { name: 'Which targets? (Other)' })).toBeNull()
+    await user.click(screen.getAllByRole('checkbox', { name: 'Other' })[0])
+    await user.click(screen.getByRole('button', { name: 'Submit' }))
+    expect(onReply).toHaveBeenLastCalledWith({ action: 'accept', content: { q1: 'sqlite', q10: '' } })
+})
+
+it('opens the "Other" text with a question\'s own "Other" choice, and shows both defaults', async () => {
+    const user = userEvent.setup()
+    const onReply = renderSchema({ type: 'object', properties: {
+        q1: { type: 'string', title: 'Which database?', enum: ['postgres', 'Other'] },
+        q1_other: { type: 'string', title: 'Other' },
+        q2: { type: 'array', title: 'Which targets?', items: { anyOf: [{ const: 'web', title: 'Web' }, { const: 'x', title: 'other' }] } },
+        q2_other: { type: 'string', title: 'Other' },
+        q3: { type: 'string', title: 'Which shell?', enum: ['bash', 'zsh'], default: 'zsh' },
+        q3_other: { type: 'string', title: 'Other', default: 'fish' },
+    }, required: ['q1'] }, 'declared')
+    expect(screen.getAllByRole('checkbox', { name: 'Other' })).toHaveLength(1)
+    expect(screen.getAllByRole('option', { name: 'Other' })).toHaveLength(1)
+    // Both defaults show, as they are sent.
+    expect(screen.getByRole('combobox', { name: 'Which shell? (optional)' })).toHaveDisplayValue('zsh')
+    expect(screen.getByRole('checkbox', { name: 'Other' })).toBeChecked()
+    expect(screen.getByRole('textbox', { name: 'Which shell? (Other)' })).toHaveValue('fish')
+
+    const database = screen.getByRole('combobox', { name: 'Which database?' })
+    await user.selectOptions(database, 'Other')
+    await user.type(screen.getByRole('textbox', { name: 'Which database? (Other)' }), 'duckdb')
+    await user.click(screen.getByRole('checkbox', { name: 'other' }))
+    await user.type(screen.getByRole('textbox', { name: 'Which targets? (Other)' }), 'tui')
+    await user.click(screen.getByRole('button', { name: 'Submit' }))
+    expect(onReply).toHaveBeenLastCalledWith({ action: 'accept', content: {
+        q1: 'Other', q1_other: 'duckdb', q2: ['x'], q2_other: 'tui', q3: 'zsh', q3_other: 'fish',
+    } })
+
+    await user.selectOptions(database, 'postgres')
+    await user.click(screen.getByRole('checkbox', { name: 'other' }))
+    expect(screen.queryByRole('textbox', { name: 'Which database? (Other)' })).toBeNull()
+    expect(screen.queryByRole('textbox', { name: 'Which targets? (Other)' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Submit' }))
+    expect(onReply).toHaveBeenLastCalledWith({ action: 'accept', content: { q1: 'postgres', q2: [], q3: 'zsh', q3_other: 'fish' } })
+})
+
+it('keeps a field named like an "Other" tick labelled apart from it', async () => {
+    const user = userEvent.setup()
+    renderSchema({ type: 'object', properties: {
+        q1: { type: 'string', title: 'Pick', enum: ['a'] },
+        q1_other: { type: 'string', title: 'Other' },
+        'q1-other': { type: 'string', title: 'Notes' },
+    } }, 'ids')
+    await user.click(screen.getByRole('checkbox', { name: 'Other' }))
+    expect(screen.getByRole('textbox', { name: 'Notes (optional)' })).toHaveAttribute('data-form-field', 'q1-other')
+    expect(screen.getByRole('textbox', { name: 'Pick (Other)' })).toHaveAttribute('data-form-field', 'q1_other')
 })

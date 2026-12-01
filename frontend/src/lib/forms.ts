@@ -102,11 +102,16 @@ export function formFields(schema: Record<string, unknown>): FormField[] {
     }
     const questions = fields.filter((field) => !companions.has(field))
     if (questions.every((field) => NUMBERED.test(field.name))) {
-        // ponytail: Number() rounds past 2^53 digits; no form numbers that many questions.
-        questions.sort((a, b) => Number(a.name.slice(1)) - Number(b.name.slice(1)))
+        const number = (field: FormField) => BigInt(field.name.slice(1))
+        questions.sort((a, b) => (number(a) < number(b) ? -1 : number(a) > number(b) ? 1 : 0))
     }
     return questions
 }
+
+/** A question's own choice titled "Other", which its folded "Other" text goes with; undefined when none. */
+export const declaredOther = (field: FormField) => (field.other
+    ? field.choices.find((choice) => choice.label.trim().toLowerCase() === 'other')
+    : undefined)
 
 /** Each field a reply may hold: every question, then its "Other" answer. */
 const answerFields = (fields: FormField[]) => fields.flatMap((field) => (field.other ? [field, field.other] : [field]))
