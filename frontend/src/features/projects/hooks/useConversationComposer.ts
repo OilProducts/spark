@@ -308,7 +308,7 @@ export function useConversationComposer({
                     return
                 }
                 const next = {
-                    ...selectModelSettings(modelSettings, matched.choice, llmProfiles, modelDiscovery),
+                    ...selectModelSettings(modelSettings, matched.choice, llmProfiles, modelDiscovery, inheritedModelSettings),
                     reasoning_effort: modelSettings.reasoning_effort,
                 }
                 recordRecentModel({

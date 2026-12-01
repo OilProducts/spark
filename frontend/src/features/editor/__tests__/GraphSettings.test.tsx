@@ -450,6 +450,25 @@ describe('Graph and settings behavior', () => {
     expect(buildFlow([], [], useStore.getState().flowMetadata, flow).defaults?.service_tier).toBeUndefined()
   })
 
+  it('Apply to agent steps keeps a flow model at Standard over a workspace Fast tier', async () => {
+    const user = userEvent.setup()
+    useStore.setState({ flowMetadata: { llm_provider: 'codex', llm_model: 'gpt-5.5' }, uiDefaults: { llm_provider: 'codex', llm_model: 'gpt-5.4', reasoning_effort: '', service_tier: 'fast' } })
+    render(
+      <ReactFlowProvider defaultNodes={[
+        { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task', service_tier: 'fast' } },
+        { id: 'done', position: { x: 0, y: 100 }, data: { label: 'Done', kind: 'exit' } },
+      ]} defaultEdges={[{ id: 'review-done', source: 'review', target: 'done' }]}>
+        <GraphSettings />
+      </ReactFlowProvider>,
+    )
+    await user.click(screen.getByRole('button', { name: 'Apply to 1 agent step' }))
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true))
+    const [, init] = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST').at(-1)!
+    const review = JSON.parse(String(init?.body)).flow.nodes.review
+    expect(review.execution).toMatchObject({ llm_provider: 'codex', llm_model: 'gpt-5.5' })
+    expect(review.execution.service_tier).toBeUndefined()
+  })
+
   it('round-trips a node session through runtime config', () => {
     const flow = buildFlow(
       [{ id: 'task', position: { x: 0, y: 0 }, data: { label: 'Task', kind: 'agent_task', session: 'work' } }],

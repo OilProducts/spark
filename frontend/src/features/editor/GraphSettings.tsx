@@ -152,7 +152,10 @@ export function GraphSettings() {
             : '',
         reasoning_mode: flowMetadata.reasoning_mode || uiDefaults.reasoning_mode || '',
         reasoning_summary: flowMetadata.reasoning_summary || uiDefaults.reasoning_summary || '',
-        service_tier: flowMetadata.service_tier || uiDefaults.service_tier || '',
+        // A tier is chosen with its model: a flow naming its own harness or model takes none from the workspace.
+        service_tier: (flowMetadata.llm_provider || flowMetadata.llm_profile || flowMetadata.llm_model
+            ? flowMetadata.service_tier
+            : flowMetadata.service_tier || uiDefaults.service_tier) || '',
         // The flow's harness controls go with its own provider; the workspace default's stay with the workspace.
         session_config: flowMetadata.session_config || '',
     }
