@@ -135,6 +135,12 @@ impl EnvVarGuard {
         std::env::set_var(key, value);
         Self { key, previous }
     }
+
+    fn remove(key: &'static str) -> Self {
+        let previous = std::env::var(key).ok();
+        std::env::remove_var(key);
+        Self { key, previous }
+    }
 }
 
 impl Drop for EnvVarGuard {
@@ -2909,7 +2915,10 @@ fn claude_code_missing_resumed_session_starts_fresh_without_a_failed_turn_event(
     for preset in [None, Some("1")] {
         let log_path = temp.path().join(format!("claude-{preset:?}.log"));
         let _log_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_LOG", log_path.as_os_str());
-        let _mcp_guard = preset.map(|value| EnvVarGuard::set("MCP_CONNECTION_NONBLOCKING", value));
+        let _mcp_guard = match preset {
+            Some(value) => EnvVarGuard::set("MCP_CONNECTION_NONBLOCKING", value),
+            None => EnvVarGuard::remove("MCP_CONNECTION_NONBLOCKING"),
+        };
         let mut request = agent_request(temp.path());
         request.metadata.insert(
             "spark.runtime.claude_code.session_id".to_string(),
@@ -2990,6 +2999,15 @@ fn claude_code_api_failure_reports_its_errors_status_and_reason_as_retryable() {
         "claude code turn failed (error_during_execution, API error 529, api_error): API Error: 529 Overloaded"
     );
     assert!(error.retryable);
+    // Sign-in comes first, from a later error or from the result's text.
+    for mode in ["api-overloaded-auth", "api-rate-limited-auth"] {
+        let _mode = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", mode);
+        let error = ClaudeCodeBackend::new()
+            .run_agent_turn(agent_request(temp.path()))
+            .expect_err(mode);
+        assert_eq!(error.message, AUTH_REQUIRED_MESSAGE, "{mode}");
+        assert!(!error.retryable, "{mode}");
+    }
     let completed = seen
         .lock()
         .unwrap()
@@ -3010,7 +3028,7 @@ fn claude_code_a_message_the_cli_drops_is_settled_and_does_not_hold_the_turn() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let temp = tempfile::tempdir().unwrap();
     let _bin = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
-    // Dropped before the result, then after it.
+    // Dropped before the result, then after one that counted it as queued.
     for mode in ["mid-turn-dropped", "mid-turn-dropped-late"] {
         let log_path = temp.path().join(format!("{mode}.log"));
         let _log = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_LOG", &log_path);

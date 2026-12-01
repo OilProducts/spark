@@ -583,8 +583,10 @@ fn main() {
         );
         emit(
             &mut out,
+            // Late, the result still counts the message as queued.
             json!({"type": "result", "subtype": "success", "is_error": false, "result": "Done.",
-                "session_id": session_id, "queued_turn_count": 0, "user_message_uuids": []}),
+                "session_id": session_id, "queued_turn_count": u64::from(mode == "mid-turn-dropped-late"),
+                "user_message_uuids": []}),
         );
         if mode == "mid-turn-dropped-late" {
             emit(&mut out, dropped);
@@ -795,19 +797,29 @@ fn main() {
         std::process::exit(1);
     }
 
-    if mode == "api-overloaded" {
+    if mode.starts_with("api-") {
         // An API failure as CLI 2.1.330 reports it: the reason is in
-        // `errors`, beside its own diagnostics, and not in `result`.
+        // `errors`, beside its own diagnostics, and not in `result`. The
+        // -auth modes also need sign-in, in a later error or in the text.
         emit(
             &mut out,
             json!({"type": "assistant", "session_id": session_id, "message": {"role": "assistant", "content": [{"type": "text", "text": "Looking."}]}}),
         );
-        emit(
-            &mut out,
-            json!({"type": "result", "subtype": "error_during_execution", "is_error": true,
-                "session_id": session_id, "num_turns": 1, "api_error_status": 529, "terminal_reason": "api_error",
-                "errors": ["[ede_diagnostic] result_type=assistant stop_reason=null", "API Error: 529 Overloaded"]}),
-        );
+        let mut result = json!({"type": "result", "subtype": "error_during_execution", "is_error": true,
+            "session_id": session_id, "num_turns": 1, "api_error_status": 529, "terminal_reason": "api_error",
+            "errors": ["[ede_diagnostic] result_type=assistant stop_reason=null", "API Error: 529 Overloaded"]});
+        if mode == "api-overloaded-auth" {
+            result["errors"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("Failed to authenticate: OAuth session expired"));
+        }
+        if mode == "api-rate-limited-auth" {
+            result["api_error_status"] = json!(429);
+            result["errors"] = json!(["API Error: 429 Too Many Requests"]);
+            result["result"] = json!("Not logged in \u{b7} Please run /login");
+        }
+        emit(&mut out, result);
         return;
     }
     if mode == "error" || mode == "auth-error" || mode == "not-logged-in" {
