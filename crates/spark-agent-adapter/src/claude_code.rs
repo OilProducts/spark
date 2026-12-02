@@ -233,11 +233,7 @@ impl ClaudeCodeBackend {
             let text = state.error_text();
             let result = state.result_payload.clone().unwrap_or_default();
             let api_status = result["api_error_status"].as_u64();
-            let mut reasons = vec![state
-                .result_subtype
-                .clone()
-                .filter(|subtype| subtype != "success")
-                .unwrap_or("error".into())];
+            let mut reasons = vec![state.result_subtype.clone().unwrap_or("error".into())];
             reasons.extend(api_status.map(|status| format!("API error {status}")));
             reasons.extend(
                 result["terminal_reason"]
@@ -245,10 +241,11 @@ impl ClaudeCodeBackend {
                     .filter(|reason| *reason != "completed")
                     .map(str::to_string),
             );
-            // Any reason, in `errors` or the result's text, may be the sign-in.
+            // Any reason, in `errors` or the result's own text, may be the
+            // sign-in; earlier assistant text that mentions it is not.
             let auth_required = result_errors(&result)
                 .into_iter()
-                .chain([state.resolved_final_text().as_str()])
+                .chain(state.result_text.as_deref())
                 .any(auth::requires_login);
             return Err(ClaudeCodeError {
                 message: if auth_required {
@@ -1424,14 +1421,18 @@ impl ClaudeCodeTurnState {
         });
         self.completed = last;
         self.result_payload = Some(message.clone());
-        self.result_subtype = message
-            .get("subtype")
-            .and_then(Value::as_str)
-            .map(str::to_string);
         self.is_error = message
             .get("is_error")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        // A failing result may still say "success", such as on a failing
+        // terminal_reason or the CLI's 429 and 529 results.
+        self.result_subtype = message
+            .get("subtype")
+            .and_then(Value::as_str)
+            .filter(|subtype| !(self.is_error && *subtype == "success"))
+            .map(str::to_string)
+            .or_else(|| self.is_error.then(|| "error".to_string()));
         self.result_text = message
             .get("result")
             .and_then(Value::as_str)
