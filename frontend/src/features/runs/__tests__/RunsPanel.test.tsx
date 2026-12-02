@@ -1451,6 +1451,7 @@ describe('RunsPanel', () => {
       run_id: 'run-to-rerun',
       flow_name: 'selected.dot',
       status: 'completed',
+      model: 'gpt-5.5',
       project_path: '/tmp/project-one',
       working_directory: '/tmp/project-one/worktree',
       launch_context: { 'context.topic': 'original topic', 'context.legacy': 'old value' },
@@ -1506,6 +1507,7 @@ describe('RunsPanel', () => {
     expect(startBody).toMatchObject({
       flow_name: 'selected.dot',
       working_directory: '/tmp/project-one/worktree',
+      model: null,
       reasoning_effort: 'high',
     })
     expect(startBody.launch_context).toEqual({ 'context.topic': 'original topic', 'context.audience': 'operators' })

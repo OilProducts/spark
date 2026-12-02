@@ -460,7 +460,7 @@ describe('Graph and settings behavior', () => {
     expect(buildFlow([], [], useStore.getState().flowMetadata, flow).defaults?.service_tier).toBeUndefined()
   })
 
-  it('inherits the project override over the workspace, and Standard explicitly overrides Fast on the project model', async () => {
+  it('inherits the project override over the workspace, and Standard clears the tier when pinning the project model', async () => {
     const user = userEvent.setup()
     projectModels = { provider: 'codex', llm_profile: null, model: 'gpt-5.5', reasoning_effort: null, service_tier: 'fast' }
     render(
@@ -475,16 +475,18 @@ describe('Graph and settings behavior', () => {
     await user.click(await screen.findByRole('button', { name: /^Model: gpt-5\.5.*Tier: Fast/ }))
     await user.click(screen.getByRole('button', { name: /More options/ }))
     await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Standard' }))
-    expect(useStore.getState().flowMetadata).toMatchObject({ llm_provider: 'codex', llm_model: 'gpt-5.5', service_tier: 'standard' })
+    expect(useStore.getState().flowMetadata).toMatchObject({ llm_provider: 'codex', llm_model: 'gpt-5.5' })
+    expect(useStore.getState().flowMetadata.service_tier).toBeUndefined()
 
     await user.click(screen.getByRole('button', { name: 'Apply to 1 agent step' }))
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true))
     const [, init] = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST').at(-1)!
     const execution = JSON.parse(String(init?.body)).flow.nodes.review.execution
-    expect(execution).toMatchObject({ llm_provider: 'codex', llm_model: 'gpt-5.5', service_tier: 'standard' })
+    expect(execution).toMatchObject({ llm_provider: 'codex', llm_model: 'gpt-5.5' })
+    expect(execution.service_tier).toBeUndefined()
   })
 
-  it('shows the project model and Fast tier for a provider-only flow matching the project harness, and Standard saves an explicit override', async () => {
+  it('shows the project model and Fast tier for a provider-only flow matching the project harness, and Standard pins the model without a tier', async () => {
     const user = userEvent.setup()
     useStore.setState({ flowMetadata: { llm_provider: 'codex' } })
     projectModels = { provider: 'codex', llm_profile: null, model: 'gpt-5.5', reasoning_effort: null, service_tier: 'fast' }
@@ -496,8 +498,8 @@ describe('Graph and settings behavior', () => {
     expect(useStore.getState().flowMetadata).toMatchObject({
       llm_provider: 'codex',
       llm_model: 'gpt-5.5',
-      service_tier: 'standard',
     })
+    expect(useStore.getState().flowMetadata.service_tier).toBeUndefined()
   })
 
   it('keeps Apply to agent steps disabled while project defaults are loading or failed', async () => {

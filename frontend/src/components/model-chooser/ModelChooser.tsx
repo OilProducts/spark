@@ -698,20 +698,11 @@ export function ModelChooser({
                                                                     const base = resolveEditableBase(true)
                                                                     if (!base) return
                                                                     setBudgetInput(null)
-                                                                    // Preserve an explicit Standard override when leaving it unset would inherit a non-standard tier.
-                                                                    const fieldValue = field === 'service_tier'
-                                                                        && nextFieldValue === null
-                                                                        && inherited?.service_tier
-                                                                        && inherited.service_tier !== 'standard'
-                                                                        && inheritsFromHarness(base, inherited)
-                                                                        && (!base.model || base.model === inherited.model)
-                                                                        ? 'standard'
-                                                                        : nextFieldValue
                                                                     onChange({
                                                                         ...base,
-                                                                        [field]: fieldValue,
+                                                                        [field]: nextFieldValue,
                                                                         ...(field === 'thinking'
-                                                                            ? { thinking_budget_tokens: fieldValue === 'budget' ? base.thinking_budget_tokens ?? 1024 : null }
+                                                                            ? { thinking_budget_tokens: nextFieldValue === 'budget' ? base.thinking_budget_tokens ?? 1024 : null }
                                                                             : {}),
                                                                     })
                                                                 }}

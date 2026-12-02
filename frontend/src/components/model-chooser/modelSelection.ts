@@ -123,8 +123,8 @@ function inheritUnsetSecondarySettings(
     if (value.reasoning_summary == null && inherited.reasoning_summary !== undefined) {
         out.reasoning_summary = inherited.reasoning_summary
     }
-    // A tier is chosen with its model: a scope naming another model takes none from below.
-    if (value.service_tier == null && (!value.model || value.model === inherited.model) && inherited.service_tier !== undefined) {
+    // A tier is chosen with its model: a scope naming a model takes none from below.
+    if (value.service_tier == null && !value.model && inherited.service_tier !== undefined) {
         out.service_tier = inherited.service_tier
     }
     if (value.session_config === undefined && inherited.session_config !== undefined) {
