@@ -1349,7 +1349,7 @@ fn agent_turn_preserves_plan_mode_and_resolves_default_model() {
     }) {
         assert_eq!(
             message["params"]["serviceTier"],
-            json!("standard"),
+            json!("default"),
             "{message}"
         );
     }
@@ -1592,7 +1592,7 @@ fn pinned_instructions_reach_codex_as_developer_instructions_on_start_and_resume
             json!(if method == "thread/start" {
                 "fast"
             } else {
-                "standard"
+                "default"
             }),
             "{method}"
         );
@@ -1619,7 +1619,7 @@ fn pinned_instructions_reach_codex_as_developer_instructions_on_start_and_resume
         .collect();
     assert_eq!(turns.len(), 2);
     assert_eq!(turns[0]["params"]["serviceTier"], json!("fast"));
-    assert_eq!(turns[1]["params"]["serviceTier"], json!("standard"));
+    assert_eq!(turns[1]["params"]["serviceTier"], json!("default"));
     for turn in turns {
         let params = turn["params"].to_string();
         assert!(params.contains("Run run-1 ended completed."));
@@ -2238,7 +2238,7 @@ fn runtime_environment_never_overwrites_an_existing_runtime_auth_file() {
     // The host config is not copied either; Spark's own config is created.
     let config = fs::read_to_string(isolated_codex_home.join("config.toml")).expect("config");
     assert!(!config.contains("gpt-5.6-sol"), "{config}");
-    assert!(config.contains("service_tier = \"standard\""), "{config}");
+    assert!(config.contains("service_tier = \"default\""), "{config}");
 }
 
 #[test]
@@ -2282,7 +2282,7 @@ fn runtime_environment_seeds_only_from_the_explicit_seed_dir_never_the_host_home
     assert!(!isolated_codex_home.join("auth.json").exists());
     assert_eq!(
         fs::read_to_string(isolated_codex_home.join("config.toml")).expect("seeded config"),
-        "model = \"seed-model\"\nservice_tier = \"standard\"\n"
+        "model = \"seed-model\"\nservice_tier = \"default\"\n"
     );
     assert_eq!(
         fs::read_to_string(isolated_codex_home.join("plugins/cache/plugin/manifest"))
@@ -2299,7 +2299,7 @@ fn runtime_environment_seeds_only_from_the_explicit_seed_dir_never_the_host_home
     let isolated_codex_home = runtime_root.join(".codex");
     assert_eq!(
         fs::read_to_string(isolated_codex_home.join("config.toml")).expect("own config"),
-        "service_tier = \"standard\"\n"
+        "service_tier = \"default\"\n"
     );
     assert!(!isolated_codex_home.join("plugins/cache").exists());
     assert_eq!(
@@ -3164,7 +3164,7 @@ fn model_list_parses_across_payload_dialects() {
                 "id": "tiered",
                 "serviceTiers": [
                     {"id": "standard"},
-                    {"id": "priority"},
+                    {"id": " Priority "},
                     {"id": "ultrafast"},
                     {"id": "fast"},
                     {"id": "turbo"},
@@ -3173,6 +3173,7 @@ fn model_list_parses_across_payload_dialects() {
                 "additionalSpeedTiers": ["flex"],
             },
             {"id": "speed", "additionalSpeedTiers": ["fast", "ultrafast"]},
+            {"id": "snake", "service_tiers": [{"id": "FLEX"}]},
         ],
     }));
     assert_eq!(
@@ -3180,6 +3181,7 @@ fn model_list_parses_across_payload_dialects() {
         ["fast", "ultrafast", "flex"]
     );
     assert_eq!(parsed[1].supported_service_tiers, ["fast", "ultrafast"]);
+    assert_eq!(parsed[2].supported_service_tiers, ["flex"]);
 
     // Snake_case under "models" with string efforts and nested reasoning.
     let parsed = codex_models_from_list_result(&serde_json::json!({
@@ -3246,7 +3248,7 @@ fn captured_native_configuration_controls_actual_codex_launch_and_runtime_home()
     assert!(config.contains("service_tier"));
     assert!(config
         .lines()
-        .any(|line| line == "service_tier = \"standard\""));
+        .any(|line| line == "service_tier = \"default\""));
 }
 
 #[test]
@@ -4332,6 +4334,8 @@ fn app_server_tool_rows_show_web_searches_and_keep_media_data_out_of_output() {
                 {"type": "audio", "mimeType": "audio/wav", "data": image},
                 {"type": "resource", "resource": {"uri": "file:///shot.png", "mimeType": "image/png", "blob": image}},
                 {"type": "resource", "resource": {"uri": "file:///notes.txt", "text": "Page notes."}},
+                {"type": "resource_link", "uri": "file:///linked.txt"},
+                {"type": "resource_link", "uri": "  "},
             ]}}),
         ),
         item(
@@ -4361,7 +4365,7 @@ fn app_server_tool_rows_show_web_searches_and_keep_media_data_out_of_output() {
     // Readable text stays; media is named, never inlined.
     assert_eq!(
         call("mcp-1")["output"],
-        "Captured the page.\n\n[image]\n\n[audio]\n\n[resource]\n\nPage notes."
+        "Captured the page.\n\n[image]\n\n[audio]\n\n[resource]\n\nPage notes.\n\nfile:///linked.txt"
     );
     assert_eq!(call("mcp-2")["output"], r#"{"rows":3}"#);
     assert_eq!(call("dyn-1")["output"], "Rendered.\n\n[inputImage]");
@@ -4391,6 +4395,8 @@ fn app_server_error_details_are_shown_and_sign_in_failures_still_normalize() {
         detailed.error.as_deref(),
         Some("Bad request (model overloaded)")
     );
+    let blank = error(json!({"message": "  ", "additionalDetails": "model overloaded"}));
+    assert_eq!(blank.error.as_deref(), Some("model overloaded"));
     let unauthorized =
         error(json!({"message": "unauthorized", "additionalDetails": "token revoked"}));
     assert_eq!(
@@ -4479,6 +4485,85 @@ fn invalid_encrypted_content_on_a_resumed_thread_is_a_thread_resume_failure() {
     assert!(details["stderr"]
         .as_str()
         .is_some_and(|stderr| stderr.contains("invalid_encrypted_content")));
+}
+
+#[test]
+fn a_classified_turn_end_upgrades_an_earlier_generic_error() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let verification_failure = "The encrypted content for item rs_test could not be verified.";
+    let turn_error =
+        json!({"message": verification_failure, "codexErrorInfo": null, "additionalDetails": null});
+    let fixture = temp.path().join("fixture.jsonl");
+    fs::write(
+        &fixture,
+        [
+            json!({"method": "error", "params": {"threadId": "thread-test", "turnId": "turn-test", "error": {"message": "Bad request", "additionalDetails": null}, "willRetry": false}}),
+            json!({"method": "turn/completed", "params": {"threadId": "thread-test", "turn": {"id": "turn-test", "status": "failed", "error": turn_error}}}),
+        ]
+        .map(|message| message.to_string())
+        .join("\n"),
+    )
+    .unwrap();
+    let _env = fake_codex(temp.path(), "fixture-turn");
+    let _fixture = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_TOOL_TRACE", &fixture);
+    let mut request = turn_request(temp.path(), "codex-upgraded");
+    request.metadata.insert(
+        "spark.runtime.codex_app_server.thread_id".to_string(),
+        json!("thread-test"),
+    );
+
+    let output = CodexAppServerBackend::new()
+        .run_agent_turn(request)
+        .expect("resume failure is an outcome");
+    let failure = output.thread_resume_failure.expect("thread resume failure");
+    assert_eq!(failure.message, verification_failure);
+    assert_eq!(failure.details.expect("details")["cause"], turn_error);
+
+    // A later generic error never replaces the classified one.
+    let mut state = CodexAppServerTurnState::default();
+    for message in [
+        json!({"method": "error", "params": {"error": turn_error, "willRetry": false}}),
+        json!({"method": "error", "params": {"error": null, "message": "Later", "willRetry": false}}),
+        json!({"method": "turn/completed", "params": {"turn": {"status": "failed", "error": null}}}),
+    ] {
+        process_codex_app_server_message(&message, &mut state);
+    }
+    assert_eq!(state.turn_error.as_deref(), Some(verification_failure));
+    assert_eq!(state.last_error.as_deref(), Some(verification_failure));
+
+    // A sign-in failure named by its message alone upgrades a generic one
+    // too, through the turn's end or a later error notification.
+    let generic = json!({"method": "error", "params": {"threadId": "thread-test", "turnId": "turn-test", "error": {"message": "Bad request"}, "willRetry": false}});
+    let unauthorized = json!({"message": "unauthorized", "codexErrorInfo": null});
+    let turn_end = |error: &Value| json!({"method": "turn/completed", "params": {"threadId": "thread-test", "turn": {"id": "turn-test", "status": "failed", "error": error}}});
+    for sequence in [
+        [generic.clone(), turn_end(&unauthorized)],
+        [
+            json!({"method": "error", "params": {"threadId": "thread-test", "turnId": "turn-test", "error": unauthorized, "willRetry": false}}),
+            turn_end(&Value::Null),
+        ],
+    ] {
+        let messages = std::iter::once(generic.clone()).chain(sequence);
+        fs::write(
+            &fixture,
+            messages
+                .map(|message| message.to_string())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+        let error = CodexAppServerBackend::new()
+            .run_agent_turn(turn_request(temp.path(), "codex-signed-out"))
+            .expect_err("signed-out turn");
+        assert_eq!(
+            error.message,
+            spark_agent_adapter::codex_app_server::auth::AUTH_REQUIRED_MESSAGE
+        );
+        assert_eq!(error.details.expect("details")["cause"], unauthorized);
+    }
 }
 
 #[test]
@@ -4637,12 +4722,33 @@ fn app_server_retried_reply_replaces_the_abandoned_partial_one() {
         delta("msg-1", "Partial"),
         delta("msg-note", "Noted."),
         completed("msg-note", "Noted."),
-        retry,
+        retry.clone(),
     ] {
         process_codex_app_server_message(&notification, &mut state);
     }
     assert_eq!(state.agent_chunks, ["Noted."]);
     assert_eq!(state.resolved_agent_text(), "Noted.");
+
+    // A reply that has said nothing yet is not the latest one, and a retry
+    // drops chunks no item claims.
+    let mut state = CodexAppServerTurnState::default();
+    for notification in [
+        delta("msg-note", "Noted."),
+        completed("msg-note", "Noted."),
+        delta("msg-blank", "  "),
+    ] {
+        process_codex_app_server_message(&notification, &mut state);
+    }
+    assert_eq!(state.resolved_agent_text(), "Noted.");
+    process_codex_app_server_message(
+        &message(
+            "item/agentMessage/delta",
+            json!({"threadId": "thread-test", "turnId": "turn-test", "delta": "Orphan"}),
+        ),
+        &mut state,
+    );
+    process_codex_app_server_message(&retry, &mut state);
+    assert_eq!(state.agent_chunks, ["Noted."]);
 
     // A silent reconnect (no willRetry notification) can leave an older item's
     // deltas buffered before a replacement item completes directly.

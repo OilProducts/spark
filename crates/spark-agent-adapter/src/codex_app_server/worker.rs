@@ -919,6 +919,7 @@ impl Worker {
         if completed && turn.stopping && turn.state.turn_status.as_deref() == Some("interrupted") {
             turn.state.turn_error = None;
             turn.state.last_error = None;
+            turn.state.turn_error_details = None;
             // What a retry abandoned is not the answer.
             let (item_id, text) = turn.state.latest_reply();
             let text = non_empty(&text).unwrap_or("Stopped.").to_string();

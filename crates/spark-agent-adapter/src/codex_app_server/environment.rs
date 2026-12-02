@@ -125,6 +125,7 @@ fn copy_file_if_changed(source: &Path, destination: &Path) -> std::io::Result<()
 }
 
 fn force_standard_service_tier(path: &Path) -> std::io::Result<()> {
+    let standard = format!("service_tier = {:?}", super::codex_service_tier(None));
     let contents = fs::read_to_string(path).unwrap_or_default();
     let mut found = false;
     let mut normalized = Vec::new();
@@ -140,14 +141,14 @@ fn force_standard_service_tier(path: &Path) -> std::io::Result<()> {
                 .split_once('=')
                 .is_some_and(|(key, _)| key.trim() == "service_tier")
         {
-            normalized.push(r#"service_tier = "standard""#);
+            normalized.push(standard.as_str());
             found = true;
         } else {
             normalized.push(line);
         }
     }
     if !found {
-        normalized.insert(0, r#"service_tier = "standard""#);
+        normalized.insert(0, standard.as_str());
     }
 
     let mut output = normalized.join("\n");
