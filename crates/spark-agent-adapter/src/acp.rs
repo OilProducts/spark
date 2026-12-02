@@ -3740,17 +3740,15 @@ impl Turn {
                             self.translate.steer_settled(place, false);
                             let error = describe(&error);
                             // Shown failed where it was sent.
-                            if !cancelled {
-                                let message = format!("Not delivered: the harness refused it: {error}");
-                                self.out.event(self.translate.event(
-                                    TurnStreamEventKind::Other("user_message_not_delivered".into()),
-                                    "user_message_not_delivered",
-                                    |event| {
-                                        event.source.item_id = Some(message_id);
-                                        event.message = Some(message);
-                                    },
-                                ));
-                            }
+                            let message = format!("Not delivered: the harness refused it: {error}");
+                            self.out.event(self.translate.event(
+                                TurnStreamEventKind::Other("user_message_not_delivered".into()),
+                                "user_message_not_delivered",
+                                |event| {
+                                    event.source.item_id = Some(message_id);
+                                    event.message = Some(message);
+                                },
+                            ));
                             let error = format!("session/prompt failed: {error}");
                             self.translate.log(error.clone());
                             failure = Some(error);
@@ -3775,7 +3773,9 @@ impl Turn {
                             for event in self.translate.close(false) {
                                 self.out.event(event);
                             }
-                            (session_prompt, latest, failure) = (place, None, None);
+                            // The answered prompt's usage is not the new one's.
+                            (session_prompt, latest, failure, prompt_usage) =
+                                (place, None, None, None);
                             session.send_prompt(live_message.message.clone())
                         } else {
                             // Steering ends the turn's own message only when
@@ -3906,9 +3906,6 @@ impl Turn {
                 continue;
             }
             let Some((_, stop_reason, usage)) = latest.take() else {
-                if cancelled {
-                    return Ok(self.finish(StopReason::Cancelled, None, Some(record), reset, true));
-                }
                 return Err(failure
                     .take()
                     .unwrap_or_else(|| "session/prompt failed".into()));
