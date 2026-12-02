@@ -4012,6 +4012,40 @@ fn acp_antigravity_cancel_after_a_steering_answer_ends_the_turn_cancelled() {
     assert!(acp::close_session(&req.project_path, &req.conversation_id));
 }
 
+/// A cancel decides a steered turn after the steered prompt answered
+/// `end_turn`, whether the harness fails the steering prompt for it or never
+/// answers it and is stopped after the grace period.
+#[test]
+fn acp_antigravity_cancel_after_the_steered_prompt_answered_ends_the_turn_cancelled() {
+    for on_cancel in ["error", "ignore"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (req, result, seen) = steered_with(
+            dir.path(),
+            json!({
+                "steer_on_cancel": on_cancel,
+                "usages": [{"inputTokens": 10, "outputTokens": 5, "totalTokens": 15}, null],
+            }),
+            |req, event| {
+                // The steered prompt has answered; the steering one is open.
+                if event.source.raw_kind.as_deref() == Some("prompt_usage") {
+                    assert!(acp::interrupt(&req.project_path, &req.conversation_id));
+                }
+            },
+        );
+        let turn = result.unwrap_or_else(|error| panic!("{on_cancel}: {error}"));
+        assert_eq!(turn.stop_reason, StopReason::Cancelled, "{on_cancel}");
+        assert!(turn.record.is_none(), "{on_cancel}");
+        assert_eq!(
+            terminals(&seen),
+            Vec::<Option<String>>::new(),
+            "{on_cancel}"
+        );
+        assert!(other(&seen, "user_message_not_delivered").is_empty());
+        assert_eq!(received(dir.path(), "session/cancel").len(), 1);
+        acp::close_session(&req.project_path, &req.conversation_id);
+    }
+}
+
 /// A steered turn's usage is the deciding answer's, the steering prompt's,
 /// whichever answer arrives first, and none when that answer reports none.
 #[test]

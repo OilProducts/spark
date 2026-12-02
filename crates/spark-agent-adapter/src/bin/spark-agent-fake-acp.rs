@@ -17,7 +17,9 @@
 //! the first, then fails the second. `late_original` runs the second first,
 //! then answers the first late: `error` fails it, `await_cancel` answers
 //! `cancelled` once `session/cancel` arrives, any other value is its stop
-//! reason. `usages[n]` is the nth prompt's answer's usage (none when null),
+//! reason. `steer_on_cancel` answers the first, keeps the second open until
+//! `session/cancel`, then `error` fails it as cancelled and `ignore` never
+//! answers it. `usages[n]` is the nth prompt's answer's usage (none when null),
 //! in place of `usage`. A `post_prompt_gate` update that is a
 //! whole JSON-RPC request is sent as is, and the rest wait for its reply.
 
@@ -356,6 +358,20 @@ impl Agent {
                         Some("last") => {
                             self.reply(id, end_turn);
                             self.fail(&message["id"], &error);
+                        }
+                        _ if script["steer_on_cancel"].is_string() => {
+                            self.reply(id, end_turn);
+                            while let Some(cancel) = self.read() {
+                                if cancel["method"] == "session/cancel" {
+                                    break;
+                                }
+                            }
+                            if script["steer_on_cancel"] == "error" {
+                                let cancelled =
+                                    json!({"code": -32800, "message": "request cancelled"});
+                                self.fail(&message["id"], &cancelled);
+                            }
+                            while self.read().is_some() {}
                         }
                         _ if script["late_original"].is_string() => {
                             self.prompt(&message["id"]);
