@@ -2582,6 +2582,57 @@ fn acp_interrupt_during_deferred_background_wait_cancels_cleanly_or_forces_stop(
     assert!(turn.output.thread_resume_failure.is_some());
 }
 
+/// A live follow-up sent during a background wait that never answers a
+/// cancel ends the turn cancelled with no usage: the earlier prompt's is not
+/// the follow-up's.
+#[test]
+fn acp_cancelled_follow_up_after_a_background_wait_reports_no_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = json!({
+        "updates": [
+            {"sessionUpdate": "tool_call", "toolCallId": "bg-1", "title": "cargo test",
+             "kind": "execute", "status": "in_progress"},
+            chunk("agent_message_chunk", "Running."),
+        ],
+        "usages": [{"inputTokens": 10, "outputTokens": 5, "totalTokens": 15}],
+        "hang_prompt": 1,
+    });
+    let req = request(dir.path(), script, json!({}));
+    let waiting = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let handle = std::thread::spawn({
+        let (req, waiting) = (req.clone(), Arc::clone(&waiting));
+        move || {
+            let (project, conversation) = (req.project_path.clone(), req.conversation_id.clone());
+            run(&req, move |event| {
+                if event.kind == TurnStreamEventKind::ContentCompleted {
+                    waiting.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                if event.kind == TurnStreamEventKind::Other("user_message_delivered".into()) {
+                    assert!(acp::interrupt(&project, &conversation));
+                }
+            })
+        }
+    });
+    let started = std::time::Instant::now();
+    while !waiting.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(acp::send_message(
+        &req.project_path,
+        &req.conversation_id,
+        "msg-1",
+        "Also check the docs."
+    ));
+    let (result, _) = handle.join().unwrap();
+    let turn = result.expect("forced stop");
+    assert_eq!(turn.stop_reason, StopReason::Cancelled);
+    assert!(turn.record.is_none());
+    assert_eq!(turn.output.token_usage, None);
+    assert_eq!(received(dir.path(), "session/prompt").len(), 2);
+    assert_eq!(received(dir.path(), "session/cancel").len(), 1);
+}
+
 #[test]
 fn acp_daemon_tool_call_does_not_block_and_warm_session_reuses_process_across_turns() {
     let dir = tempfile::tempdir().unwrap();
@@ -4010,6 +4061,40 @@ fn acp_antigravity_cancel_after_a_steering_answer_ends_the_turn_cancelled() {
     assert_eq!(result.expect("turn").stop_reason, StopReason::Cancelled);
     assert_eq!(received(dir.path(), "session/cancel").len(), 1);
     assert!(acp::close_session(&req.project_path, &req.conversation_id));
+}
+
+/// A cancel decides a steered turn after the steered prompt answered
+/// `end_turn`, whether the harness fails the steering prompt for it or never
+/// answers it and is stopped after the grace period.
+#[test]
+fn acp_antigravity_cancel_after_the_steered_prompt_answered_ends_the_turn_cancelled() {
+    for on_cancel in ["error", "ignore"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (req, result, seen) = steered_with(
+            dir.path(),
+            json!({
+                "steer_on_cancel": on_cancel,
+                "usages": [{"inputTokens": 10, "outputTokens": 5, "totalTokens": 15}, null],
+            }),
+            |req, event| {
+                // The steered prompt has answered; the steering one is open.
+                if event.source.raw_kind.as_deref() == Some("prompt_usage") {
+                    assert!(acp::interrupt(&req.project_path, &req.conversation_id));
+                }
+            },
+        );
+        let turn = result.unwrap_or_else(|error| panic!("{on_cancel}: {error}"));
+        assert_eq!(turn.stop_reason, StopReason::Cancelled, "{on_cancel}");
+        assert!(turn.record.is_none(), "{on_cancel}");
+        assert_eq!(
+            terminals(&seen),
+            Vec::<Option<String>>::new(),
+            "{on_cancel}"
+        );
+        assert!(other(&seen, "user_message_not_delivered").is_empty());
+        assert_eq!(received(dir.path(), "session/cancel").len(), 1);
+        acp::close_session(&req.project_path, &req.conversation_id);
+    }
 }
 
 /// A steered turn's usage is the deciding answer's, the steering prompt's,
