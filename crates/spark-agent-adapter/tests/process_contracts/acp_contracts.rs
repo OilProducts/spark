@@ -3792,6 +3792,77 @@ fn acp_antigravity_refused_steering_is_not_delivered_in_either_order() {
     }
 }
 
+/// A refused steer undoes only its own split: refused after the turn's
+/// message it split has ended and a later steer split the next, it leaves
+/// that later steer's answer a message of its own.
+#[test]
+fn acp_antigravity_refused_steer_leaves_a_later_steers_split() {
+    let dir = tempfile::tempdir().unwrap();
+    let second = Arc::new(Mutex::new(None));
+    let (req, result, seen) = steered_with(
+        dir.path(),
+        json!({"steer_error": "earlier", "steers": 2,
+        "between_steers": [chunk("agent_message_chunk", "Between steers.")],
+        "prompt_updates": [
+            [chunk("agent_message_chunk", "Working on it.")],
+            [chunk("agent_message_chunk", "Ran the linter too.")],
+        ]}),
+        {
+            let second = Arc::clone(&second);
+            move |req, event| {
+                if event.kind == TurnStreamEventKind::ContentDelta
+                    && event.content_delta.as_deref() == Some("Between steers.")
+                {
+                    // Sent from another thread, as this one delivers events.
+                    let (req, second) = (req.clone(), Arc::clone(&second));
+                    std::thread::spawn(move || {
+                        let sent = acp::send_message(
+                            &req.project_path,
+                            &req.conversation_id,
+                            "msg-2",
+                            "Run the linter too.",
+                        );
+                        *second.lock().unwrap() = Some(sent);
+                    });
+                }
+            }
+        },
+    );
+    let turn = result.expect("turn");
+    assert_eq!(*second.lock().unwrap(), Some(true));
+    assert_eq!(turn.stop_reason, StopReason::EndTurn);
+    assert_eq!(other(&seen, "user_message_not_delivered").len(), 1);
+    assert_eq!(
+        other(&seen, "user_message_not_delivered")[0]
+            .source
+            .item_id
+            .as_deref(),
+        Some("msg-1")
+    );
+    let completed = seen
+        .iter()
+        .filter(|event| event.kind == TurnStreamEventKind::ContentCompleted)
+        .map(|event| (event.message.clone().unwrap(), event.phase.clone().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        completed,
+        [
+            ("Working on it.".to_string(), "commentary".to_string()),
+            ("Between steers.".to_string(), "commentary".to_string()),
+            (
+                "Ran the linter too.".to_string(),
+                "final_answer".to_string()
+            ),
+        ]
+    );
+    assert_eq!(
+        turn.output.final_assistant_text.as_deref(),
+        Some("Ran the linter too.")
+    );
+    assert_eq!(terminals(&seen), [Some("end_turn".to_string())]);
+    assert!(acp::close_session(&req.project_path, &req.conversation_id));
+}
+
 /// A question the harness asks during a scheduled wakeup pauses settling:
 /// answered after the wakeup's settle window has passed, it still reaches
 /// the harness, and the turn settles once the harness acts on the answer.

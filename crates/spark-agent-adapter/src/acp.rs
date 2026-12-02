@@ -3632,10 +3632,11 @@ impl Turn {
         // Why the turn fails if no prompt answers without an error.
         let mut failure: Option<String> = None;
         // Answers to steering prompts, sent into an open prompt, with their
-        // places and messages' IDs.
+        // places, messages' IDs and the turn's messages they split.
         let (steered_tx, mut steered) = tokio::sync::mpsc::unbounded_channel::<(
             u64,
             String,
+            Option<String>,
             Result<PromptResponse, agent_client_protocol::Error>,
         )>();
         let mut deferred = initial_deferred;
@@ -3718,7 +3719,7 @@ impl Turn {
                     Ok(_) => {}
                     Err(error) => return Err(describe(&error)),
                 },
-                Some((place, message_id, response)) = steered.recv() => {
+                Some((place, message_id, splits, response)) = steered.recv() => {
                     prompts_open = prompts_open.saturating_sub(1);
                     last_heard = Instant::now();
                     answered = true;
@@ -3727,7 +3728,7 @@ impl Turn {
                             self.prompt_answered(place, response, &mut latest, cancelled);
                         }
                         Err(error) => {
-                            self.translate.steer_refused();
+                            self.translate.steer_refused(splits.as_deref());
                             let error = describe(&error);
                             // Shown failed where it was sent.
                             if !cancelled {
@@ -3768,20 +3769,23 @@ impl Turn {
                             (session_prompt, latest, failure) = (place, None, None);
                             session.send_prompt(live_message.message.clone())
                         } else {
-                            self.translate.steer_sent();
-                            let (steered_tx, message_id) =
-                                (steered_tx.clone(), live_message.message_id.clone());
+                            let splits = self.translate.steer_sent();
+                            let (steered_tx, message_id, refused_splits) = (
+                                steered_tx.clone(),
+                                live_message.message_id.clone(),
+                                splits.clone(),
+                            );
                             let result = connection
                                 .send_request(PromptRequest::new(
                                     session_id.clone(),
                                     vec![live_message.message.clone().into()],
                                 ))
                                 .on_receiving_result(move |result| async move {
-                                    let _ = steered_tx.send((place, message_id, result));
+                                    let _ = steered_tx.send((place, message_id, refused_splits, result));
                                     Ok(())
                                 });
                             if result.is_err() {
-                                self.translate.steer_refused();
+                                self.translate.steer_refused(splits.as_deref());
                             }
                             result
                         };
@@ -4706,20 +4710,24 @@ impl Translate {
     /// Notes a steer sent into the turn: the turn's own unnamed assistant
     /// message, if open, ends at its next chunk unless the steer is refused
     /// first. A named message ends when its id changes, and subagents'
-    /// messages stream on.
-    fn steer_sent(&mut self) {
-        if let Some(open) = self.open.get_mut(&None) {
-            if !open.named && open.channel == TurnStreamChannel::Assistant {
-                open.split_on_steers += 1;
-            }
+    /// messages stream on. Returns the message it splits.
+    fn steer_sent(&mut self) -> Option<String> {
+        let open = self.open.get_mut(&None)?;
+        if open.named || open.channel != TurnStreamChannel::Assistant {
+            return None;
         }
+        open.split_on_steers += 1;
+        Some(open.item_id.clone())
     }
 
-    /// A steer that was not sent or was refused no longer ends the turn's own
-    /// message.
-    fn steer_refused(&mut self) {
+    /// A steer that was not sent or was refused no longer ends the message it
+    /// split, `splits`, if that is still open; a later message is a later
+    /// steer's to split.
+    fn steer_refused(&mut self, splits: Option<&str>) {
         if let Some(open) = self.open.get_mut(&None) {
-            open.split_on_steers = open.split_on_steers.saturating_sub(1);
+            if splits == Some(open.item_id.as_str()) {
+                open.split_on_steers = open.split_on_steers.saturating_sub(1);
+            }
         }
     }
 
