@@ -4259,9 +4259,10 @@ struct Open {
     /// Whether `item_id` is the agent's own message id.
     named: bool,
     text: String,
-    /// Steers sent into the turn while this unnamed assistant message was
-    /// open and not yet refused: its next chunk starts a new message, as
-    /// an accepted steer's answer cannot be told from the steered prompt's.
+    /// Steers sent into the turn while this unnamed message was open and not
+    /// yet refused: its next chunk starts a new message, as an accepted
+    /// steer's answer cannot be told from the steered prompt's, and it is
+    /// never the turn's final answer.
     // ponytail: a chunk handled before a refusal that preceded it still
     // splits, as for an accepted steer; nothing is lost or repeated.
     split_on_steers: usize,
@@ -4707,13 +4708,13 @@ impl Translate {
         }
     }
 
-    /// Notes a steer sent into the turn: the turn's own unnamed assistant
-    /// message, if open, ends at its next chunk unless the steer is refused
-    /// first. A named message ends when its id changes, and subagents'
-    /// messages stream on. Returns the message it splits.
+    /// Notes a steer sent into the turn: the turn's own unnamed message, if
+    /// open, ends at its next chunk unless the steer is refused first. A
+    /// named message ends when its id changes, and subagents' messages
+    /// stream on. Returns the message it splits.
     fn steer_sent(&mut self) -> Option<String> {
         let open = self.open.get_mut(&None)?;
-        if open.named || open.channel != TurnStreamChannel::Assistant {
+        if open.named {
             return None;
         }
         open.split_on_steers += 1;
@@ -4747,6 +4748,9 @@ impl Translate {
         let Some(open) = self.open.remove(parent) else {
             return Vec::new();
         };
+        // What a steer the harness took interrupted was progress, not the
+        // answer, even if nothing follows it.
+        let final_answer = final_answer && open.split_on_steers == 0;
         let is_assistant = open.channel == TurnStreamChannel::Assistant;
         if is_assistant && parent.is_none() {
             self.last_assistant = Some(open.text.clone());
