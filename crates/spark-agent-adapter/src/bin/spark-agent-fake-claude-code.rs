@@ -607,7 +607,7 @@ fn main() {
             // Late, the result still counts the message as queued.
             json!({"type": "result", "subtype": "success", "is_error": false, "result": "Done.",
                 "session_id": session_id, "queued_turn_count": u64::from(mode == "mid-turn-dropped-late"),
-                "user_message_uuids": []}),
+                "user_message_uuids": [], "modelUsage": {"claude-opus-4-8": {"inputTokens": 3, "outputTokens": 30}}}),
         );
         if mode == "mid-turn-dropped-late" {
             emit(&mut out, dropped);
@@ -894,7 +894,24 @@ fn main() {
             result["errors"] = json!(["API Error: 429 Too Many Requests"]);
             result["result"] = json!("Not logged in \u{b7} Please run /login");
         }
+        if mode == "api-rate-limited-narrated" {
+            // As CLI 2.1.330 reports a 429: a success subtype, no `result`,
+            // after narration that only mentions the sign-in.
+            emit(
+                &mut out,
+                json!({"type": "assistant", "session_id": session_id, "message": {"role": "assistant", "content": [{"type": "text", "text": "The README says: if access fails, please run /login."}]}}),
+            );
+            result["subtype"] = json!("success");
+            result["api_error_status"] = json!(429);
+            result["errors"] = json!(["API Error: 429 Too Many Requests"]);
+        }
         emit(&mut out, result);
+        return;
+    }
+    if let Some(state) = mode.strip_prefix("prompt-") {
+        // The CLI drops the prompt itself before reading it.
+        emit(&mut out, lifecycle(&prompt_uuid, state));
+        drain_stdin();
         return;
     }
     if mode == "error" || mode == "auth-error" || mode == "not-logged-in" {

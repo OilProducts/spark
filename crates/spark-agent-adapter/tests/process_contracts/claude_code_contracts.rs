@@ -2866,7 +2866,9 @@ fn claude_code_resumed_prompt_waits_past_results_of_commands_queued_ahead_of_it(
 
 #[test]
 fn thinking_without_text_reports_live_progress_only_and_adds_no_transcript_event() {
-    let _lock = ENV_LOCK.lock().expect("env lock");
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let temp = tempfile::tempdir().expect("tempdir");
     let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
     let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "empty-thinking");
@@ -2895,7 +2897,9 @@ fn thinking_without_text_reports_live_progress_only_and_adds_no_transcript_event
 
 #[test]
 fn thinking_delta_estimates_reach_live_clients_without_system_token_events() {
-    let _lock = ENV_LOCK.lock().expect("env lock");
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let temp = tempfile::tempdir().expect("tempdir");
     let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
     let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "thinking-delta-estimates");
@@ -2927,6 +2931,9 @@ fn thinking_delta_estimates_reach_live_clients_without_system_token_events() {
 
 #[test]
 fn claude_code_usage_reads_each_plan_limit_window() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let temp = tempfile::tempdir().unwrap();
     let windows =
         spark_agent_adapter::claude_code::auth::read_usage(&sign_in_settings(temp.path())).unwrap();
@@ -3125,6 +3132,22 @@ fn claude_code_a_message_the_cli_drops_is_settled_and_does_not_hold_the_turn() {
                 .unwrap()
         };
         assert!(position("user_message_delivered") < position("user_message_not_delivered"));
+        // Ended after its result: the context usage survives the promoted
+        // result's rebuilt usage, in the output and in its usage event.
+        if mode == "mid-turn-dropped-late" {
+            let context = json!({"used_tokens": 24000, "window_tokens": 1000000});
+            assert_eq!(output.token_usage.as_ref().unwrap()["context"], context);
+            let usage_event = output
+                .events
+                .iter()
+                .rev()
+                .find(|event| event.kind == TurnStreamEventKind::TokenUsageUpdated)
+                .unwrap();
+            assert_eq!(
+                usage_event.token_usage.as_ref().unwrap()["context"],
+                context
+            );
+        }
         assert!(std::fs::read_to_string(&log_path)
             .unwrap()
             .contains("STDIN_CLOSED"));
@@ -3206,6 +3229,66 @@ fn claude_code_a_success_result_whose_terminal_reason_fails_is_a_failure() {
     assert!(!error.retryable);
     assert!(seen.lock().unwrap().iter().any(|event| {
         event.kind == TurnStreamEventKind::TurnCompleted
+            && event.status.as_deref() == Some("error")
+            && event.error_code.as_deref() == Some("error")
             && event.error.as_deref() == Some("Your organization's settings could not be loaded.")
     }));
+}
+
+#[test]
+fn claude_code_a_rate_limited_success_result_is_a_retryable_failure_despite_login_narration() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
+    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "api-rate-limited-narrated");
+    let seen = Arc::new(Mutex::new(Vec::<TurnStreamEvent>::new()));
+    let sink_seen = seen.clone();
+
+    let error = ClaudeCodeBackend::new()
+        .run_agent_turn_with_event_sink(
+            agent_request(temp.path()),
+            Some(Arc::new(move |event| sink_seen.lock().unwrap().push(event))),
+        )
+        .expect_err("rate limited");
+
+    assert_eq!(
+        error.message,
+        "claude code turn failed (error, API error 429, api_error): API Error: 429 Too Many Requests"
+    );
+    assert!(error.retryable);
+    let completed = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|event| event.kind == TurnStreamEventKind::TurnCompleted)
+        .cloned()
+        .expect("turn completed");
+    assert_eq!(completed.status.as_deref(), Some("error"));
+    assert_eq!(completed.error_code.as_deref(), Some("error"));
+}
+
+#[test]
+fn claude_code_a_prompt_the_cli_drops_fails_the_turn() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
+    for state in ["cancelled", "refused"] {
+        let _mode_guard =
+            EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", format!("prompt-{state}"));
+        let error = ClaudeCodeBackend::new()
+            .run_agent_turn(agent_request(temp.path()))
+            .expect_err(state);
+
+        assert!(
+            error
+                .message
+                .contains(&format!("claude code {state} the prompt")),
+            "{error:?}"
+        );
+        assert!(!error.retryable, "{state}");
+    }
 }
