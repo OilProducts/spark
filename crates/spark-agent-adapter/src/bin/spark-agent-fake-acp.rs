@@ -14,7 +14,10 @@
 //! open until a second `session/prompt` arrives, then answers `end_turn` and
 //! runs the second, as Antigravity steers a turn; `steer_error` `first`
 //! instead fails the second and goes on with the first, and `last` answers
-//! the first, then fails the second. `late_original` runs the second first,
+//! the first, then fails the second; with `steers`, it waits for that many
+//! steering prompts, sending `between_steers` after each but the last, and
+//! fails each. `steer_error` `earlier` fails all but the last, answers the
+//! first, then runs the last. `late_original` runs the second first,
 //! then answers the first late: `error` fails it, `await_cancel` answers
 //! `cancelled` once `session/cancel` arrives, any other value is its stop
 //! reason. `steer_on_cancel` answers the first, keeps the second open until
@@ -341,9 +344,17 @@ impl Agent {
             return;
         }
         if script["await_steer"] == true && prompt_index == 0 {
+            let mut steers = Vec::new();
             while let Some(message) = self.read() {
                 self.cancelled |= message["method"] == "session/cancel";
                 if message["method"] == "session/prompt" {
+                    steers.push(message["id"].clone());
+                    if (steers.len() as u64) < script["steers"].as_u64().unwrap_or(1) {
+                        for update in script["between_steers"].as_array().into_iter().flatten() {
+                            self.update(update);
+                        }
+                        continue;
+                    }
                     let error = json!({"code": -32603, "message": "steering refused"});
                     let mut end_turn = json!({"stopReason": "end_turn"});
                     if let Some(usage) = self.usage(0) {
@@ -351,7 +362,9 @@ impl Agent {
                     }
                     return match script["steer_error"].as_str() {
                         Some("first") => {
-                            self.fail(&message["id"], &error);
+                            for steer in &steers {
+                                self.fail(steer, &error);
+                            }
                             for update in
                                 script["prompt_updates"][1].as_array().into_iter().flatten()
                             {
@@ -361,7 +374,16 @@ impl Agent {
                         }
                         Some("last") => {
                             self.reply(id, end_turn);
-                            self.fail(&message["id"], &error);
+                            for steer in &steers {
+                                self.fail(steer, &error);
+                            }
+                        }
+                        Some("earlier") => {
+                            for steer in &steers[..steers.len() - 1] {
+                                self.fail(steer, &error);
+                            }
+                            self.reply(id, end_turn);
+                            self.prompt(&message["id"]);
                         }
                         _ if script["steer_on_cancel"].is_string() => {
                             self.reply(id, end_turn);

@@ -3631,10 +3631,11 @@ impl Turn {
         // Why the turn fails if no prompt answers without an error.
         let mut failure: Option<String> = None;
         // Answers to steering prompts, sent into an open prompt, with their
-        // places and messages' IDs.
+        // places, messages' IDs and the turn's messages they split.
         let (steered_tx, mut steered) = tokio::sync::mpsc::unbounded_channel::<(
             u64,
             String,
+            Option<String>,
             Result<PromptResponse, agent_client_protocol::Error>,
         )>();
         let mut deferred = initial_deferred;
@@ -3721,23 +3722,22 @@ impl Turn {
                     }
                     Err(error) => return Err(describe(&error)),
                 },
-                Some((place, message_id, response)) = steered.recv() => {
+                Some((place, message_id, splits, response)) = steered.recv() => {
                     prompts_open = prompts_open.saturating_sub(1);
                     last_heard = Instant::now();
                     answered = true;
                     match response {
                         Ok(response) => {
-                            self.translate.steer_settled(place, true);
                             self.prompt_answered(place, response, &mut latest, cancelled);
                         }
                         // A steering prompt the harness failed for the cancel
                         // ends the turn cancelled, whatever answered before.
                         Err(_) if cancelled => {
-                            self.translate.steer_settled(place, false);
+                            self.translate.steer_refused(splits.as_deref());
                             return Ok(self.finish(StopReason::Cancelled, None, Some(record), reset, true));
                         }
                         Err(error) => {
-                            self.translate.steer_settled(place, false);
+                            self.translate.steer_refused(splits.as_deref());
                             let error = describe(&error);
                             // Shown failed where it was sent.
                             let message = format!("Not delivered: the harness refused it: {error}");
@@ -3778,28 +3778,23 @@ impl Turn {
                                 (place, None, None, None);
                             session.send_prompt(live_message.message.clone())
                         } else {
-                            // Steering ends the turn's own message only when
-                            // it is unnamed, so cannot be told from what
-                            // answers the steering; a named one ends when its
-                            // ID changes, and subagents' stream on. Stash the
-                            // closed text so a refused steer does not drop it
-                            // from the primary prompt's final answer.
-                            for event in self.translate.interrupt_for_steer(place) {
-                                self.out.event(event);
-                            }
-                            let (steered_tx, message_id) =
-                                (steered_tx.clone(), live_message.message_id.clone());
+                            let splits = self.translate.steer_sent();
+                            let (steered_tx, message_id, refused_splits) = (
+                                steered_tx.clone(),
+                                live_message.message_id.clone(),
+                                splits.clone(),
+                            );
                             let result = connection
                                 .send_request(PromptRequest::new(
                                     session_id.clone(),
                                     vec![live_message.message.clone().into()],
                                 ))
                                 .on_receiving_result(move |result| async move {
-                                    let _ = steered_tx.send((place, message_id, result));
+                                    let _ = steered_tx.send((place, message_id, refused_splits, result));
                                     Ok(())
                                 });
                             if result.is_err() {
-                                self.translate.steer_settled(place, false);
+                                self.translate.steer_refused(splits.as_deref());
                             }
                             result
                         };
@@ -4267,6 +4262,13 @@ struct Open {
     /// Whether `item_id` is the agent's own message id.
     named: bool,
     text: String,
+    /// Steers sent into the turn while this unnamed message was open and not
+    /// yet refused: its next chunk starts a new message, as an accepted
+    /// steer's answer cannot be told from the steered prompt's, and it is
+    /// never the turn's final answer.
+    // ponytail: a chunk handled before a refusal that preceded it still
+    // splits, as for an accepted steer; nothing is lost or repeated.
+    split_on_steers: usize,
 }
 
 /// Maps session updates onto Spark's turn events, accumulating each
@@ -4293,12 +4295,6 @@ struct Translate {
     /// Antigravity blank-title placeholder tool calls not yet emitted so a
     /// late-named `update_steps` leaves no stray tool row.
     deferred_tool_calls: HashSet<String>,
-    /// Unnamed assistant text closed when sending a mid-turn steer, kept until
-    /// that steer settles so a refused steer restores the full final answer.
-    stashed_steer_unnamed: Option<(u64, String)>,
-    /// Restored unnamed assistant prefix from a refused mid-turn steer,
-    /// prepended when the primary prompt's tail arrives.
-    restored_unnamed_prefix: Option<String>,
     /// The harness is Antigravity, whose extensions apply only to it.
     antigravity: bool,
     items: u64,
@@ -4330,8 +4326,6 @@ impl Translate {
             subagent_calls: HashMap::new(),
             plan_calls: HashSet::new(),
             deferred_tool_calls: HashSet::new(),
-            stashed_steer_unnamed: None,
-            restored_unnamed_prefix: None,
             antigravity: false,
             items: 0,
             logs: Vec::new(),
@@ -4433,8 +4427,6 @@ impl Translate {
         self.open.clear();
         self.last_assistant = None;
         self.logs.clear();
-        self.stashed_steer_unnamed = None;
-        self.restored_unnamed_prefix = None;
         let antigravity = self.antigravity;
         self.tool_calls
             .retain(|_, raw| is_open_tool(raw, antigravity));
@@ -4674,34 +4666,25 @@ impl Translate {
             .map(Value::Object)
             .and_then(|meta| meta_parent_call_id(&meta));
         let mut events = Vec::new();
-        // A new channel or a new message id starts a new message.
+        // A new channel, a new message id or a pending steer starts a new
+        // message.
         if self.open.get(&parent).is_some_and(|open| {
             open.channel != channel
                 || message_id
                     .as_ref()
                     .is_some_and(|id| !open.named || *id != open.item_id)
+                || open.split_on_steers > 0
         }) {
             events = self.close_open(&parent, false);
         }
-        if parent.is_none() && (channel != TurnStreamChannel::Assistant || message_id.is_some()) {
-            self.stashed_steer_unnamed = None;
-            self.restored_unnamed_prefix = None;
-        }
         let open = self.open.entry(parent.clone()).or_insert_with(|| {
             self.items += 1;
-            let prefix = if parent.is_none()
-                && channel == TurnStreamChannel::Assistant
-                && message_id.is_none()
-            {
-                self.restored_unnamed_prefix.take().unwrap_or_default()
-            } else {
-                String::new()
-            };
             Open {
                 channel: channel.clone(),
                 named: message_id.is_some(),
                 item_id: message_id.unwrap_or_else(|| format!("message-{}", self.items)),
-                text: prefix,
+                text: String::new(),
+                split_on_steers: 0,
             }
         });
         open.text.push_str(&text.text);
@@ -4722,54 +4705,34 @@ impl Translate {
     /// Completes the agent's open message a tool call or plan interrupts. A
     /// message the agent named continues around them until its id changes.
     fn interrupt(&mut self, parent: &Option<String>) -> Vec<TurnStreamEvent> {
-        if parent.is_none() {
-            self.stashed_steer_unnamed = None;
-            self.restored_unnamed_prefix = None;
-        }
         match self.open.get(parent) {
             Some(open) if open.named => Vec::new(),
             _ => self.close_open(parent, false),
         }
     }
 
-    /// Interrupts the turn's own unnamed message when sending a mid-turn steer,
-    /// stashing its text until that steer settles so a refusal does not leave
-    /// only the tail as the turn's final answer.
-    fn interrupt_for_steer(&mut self, place: u64) -> Vec<TurnStreamEvent> {
-        let stashed = match self.open.get(&None) {
-            Some(open) if !open.named && open.channel == TurnStreamChannel::Assistant => {
-                Some(open.text.clone())
-            }
-            None => self.restored_unnamed_prefix.take(),
-            _ => None,
-        };
-        let events = self.interrupt(&None);
-        if let Some(text) = stashed {
-            self.stashed_steer_unnamed = Some((place, text));
+    /// Notes a steer sent into the turn: the turn's own unnamed message, if
+    /// open, ends at its next chunk unless the steer is refused first. A
+    /// named message ends when its id changes, and subagents' messages
+    /// stream on. Returns the message it splits.
+    fn steer_sent(&mut self) -> Option<String> {
+        let open = self.open.get_mut(&None)?;
+        if open.named {
+            return None;
         }
-        events
+        open.split_on_steers += 1;
+        Some(open.item_id.clone())
     }
 
-    /// Settles a mid-turn steer's stashed unnamed assistant prefix: drops it
-    /// when the steer was accepted, or reattaches it when refused.
-    fn steer_settled(&mut self, place: u64, accepted: bool) {
-        let Some((stashed_place, prefix)) = self.stashed_steer_unnamed.take() else {
-            return;
-        };
-        if stashed_place != place {
-            self.stashed_steer_unnamed = Some((stashed_place, prefix));
-            return;
-        }
-        if accepted {
-            return;
-        }
+    /// A steer that was not sent or was refused no longer ends the message it
+    /// split, `splits`, if that is still open; a later message is a later
+    /// steer's to split.
+    fn steer_refused(&mut self, splits: Option<&str>) {
         if let Some(open) = self.open.get_mut(&None) {
-            if !open.named && open.channel == TurnStreamChannel::Assistant {
-                open.text.insert_str(0, &prefix);
-                return;
+            if splits == Some(open.item_id.as_str()) {
+                open.split_on_steers = open.split_on_steers.saturating_sub(1);
             }
         }
-        self.restored_unnamed_prefix = Some(prefix);
     }
 
     /// Completes every open message; the turn's own assistant message that
@@ -4788,6 +4751,9 @@ impl Translate {
         let Some(open) = self.open.remove(parent) else {
             return Vec::new();
         };
+        // What a steer the harness took interrupted was progress, not the
+        // answer, even if nothing follows it.
+        let final_answer = final_answer && open.split_on_steers == 0;
         let is_assistant = open.channel == TurnStreamChannel::Assistant;
         if is_assistant && parent.is_none() {
             self.last_assistant = Some(open.text.clone());
