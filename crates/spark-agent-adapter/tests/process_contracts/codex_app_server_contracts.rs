@@ -4533,6 +4533,37 @@ fn a_classified_turn_end_upgrades_an_earlier_generic_error() {
     }
     assert_eq!(state.turn_error.as_deref(), Some(verification_failure));
     assert_eq!(state.last_error.as_deref(), Some(verification_failure));
+
+    // A sign-in failure named by its message alone upgrades a generic one
+    // too, through the turn's end or a later error notification.
+    let generic = json!({"method": "error", "params": {"threadId": "thread-test", "turnId": "turn-test", "error": {"message": "Bad request"}, "willRetry": false}});
+    let unauthorized = json!({"message": "unauthorized", "codexErrorInfo": null});
+    let turn_end = |error: &Value| json!({"method": "turn/completed", "params": {"threadId": "thread-test", "turn": {"id": "turn-test", "status": "failed", "error": error}}});
+    for sequence in [
+        [generic.clone(), turn_end(&unauthorized)],
+        [
+            json!({"method": "error", "params": {"threadId": "thread-test", "turnId": "turn-test", "error": unauthorized, "willRetry": false}}),
+            turn_end(&Value::Null),
+        ],
+    ] {
+        let messages = std::iter::once(generic.clone()).chain(sequence);
+        fs::write(
+            &fixture,
+            messages
+                .map(|message| message.to_string())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+        let error = CodexAppServerBackend::new()
+            .run_agent_turn(turn_request(temp.path(), "codex-signed-out"))
+            .expect_err("signed-out turn");
+        assert_eq!(
+            error.message,
+            spark_agent_adapter::codex_app_server::auth::AUTH_REQUIRED_MESSAGE
+        );
+        assert_eq!(error.details.expect("details")["cause"], unauthorized);
+    }
 }
 
 #[test]
