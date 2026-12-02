@@ -527,6 +527,10 @@ impl Control {
                         self.prompt_queued = false;
                         self.arm_silence();
                     }
+                    // No result will answer a prompt the CLI dropped.
+                    Some(state @ ("cancelled" | "discarded" | "refused")) => {
+                        self.fail(format!("claude code {state} the prompt before reading it"));
+                    }
                     _ => {}
                 }
             }
@@ -959,13 +963,6 @@ impl Worker {
         self.status(&latest);
         // Output ended while the context usage was pending: the turn is done.
         self.control.expire_context_request(true);
-        // Answered after the turn completed, so it rides the turn's output.
-        if let (Some(context), Some(usage)) = (
-            self.control.context.take(),
-            self.turn.state.usage_payload.as_mut(),
-        ) {
-            usage["context"] = context;
-        }
         self.turn.stopping |= self.control.stopping;
         let ended = self.control.ended;
         self.control.end();
@@ -988,12 +985,26 @@ impl Worker {
             .collect();
         self.settle(not_delivered);
         // Stopped while idle: the last result, so far commentary, is final.
+        let mut promoted = Vec::new();
         if ended && self.control.failure.is_none() && !self.turn.state.completed {
             if let Some(result) = self.turn.state.result_payload.clone() {
-                let events = self.turn.state.ingest_result(&result, true);
-                self.settle(events);
+                promoted = self.turn.state.ingest_result(&result, true);
             }
         }
+        // Answered after the turn completed, so it rides the turn's output,
+        // including usage the promotion above rebuilt from the result.
+        if let (Some(context), Some(usage)) = (
+            self.control.context.take(),
+            self.turn.state.usage_payload.as_mut(),
+        ) {
+            usage["context"] = context.clone();
+            for event in &mut promoted {
+                if let Some(usage) = event.token_usage.as_mut() {
+                    usage["context"] = context.clone();
+                }
+            }
+        }
+        self.settle(promoted);
         self.turn.raw_log_lines.append(&mut self.control.logs);
         let (exit, by_itself) = reap(&mut stdout, &mut status, &stop).await;
         let outcome = if let Some(reason) = self.control.failure.take() {
