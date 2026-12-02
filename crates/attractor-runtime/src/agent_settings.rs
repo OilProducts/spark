@@ -66,20 +66,17 @@ pub fn resolve_agent_settings(
     let first_text =
         |field: fn(&ExecutionConfig) -> &Option<String>| own().find_map(|l| text(field(l)));
     let thinking = first_text(|l| &l.thinking).map(str::to_string);
-    let own_layers: Vec<&ExecutionConfig> = own().collect();
-    let resolved_model = own_layers.iter().find_map(|l| text(&l.llm_model));
-    // A tier belongs to the model its layer resolves to: a layer keeps a lower
-    // layer's tier when both resolve to the same model (e.g. an untouched
-    // Re-run forwarding the flow's model), drops it when switching models, and
-    // overrides it when setting its own tier (including explicit "standard").
+    // A tier is chosen with its model, and unset means Standard: a layer that
+    // names a model takes no tier from the layers below it. One that only
+    // restates the harness (a launch forwarding the flow's provider) keeps the
+    // model below, and so its tier.
     let mut service_tier = None;
-    for (index, layer) in own_layers.iter().enumerate() {
-        let Some(tier) = text(&layer.service_tier) else {
-            continue;
-        };
-        let layer_model = own_layers[index..].iter().find_map(|l| text(&l.llm_model));
-        if layer_model == resolved_model {
+    for layer in own() {
+        if let Some(tier) = text(&layer.service_tier) {
             service_tier = Some(tier.to_string());
+            break;
+        }
+        if text(&layer.llm_model).is_some() {
             break;
         }
     }
@@ -88,7 +85,7 @@ pub fn resolve_agent_settings(
     let native = matches!(provider.as_str(), "codex" | "claude-code");
     Ok(AgentSettings {
         llm_profile,
-        model: resolved_model.map(str::to_string),
+        model: first_text(|l| &l.llm_model).map(str::to_string),
         reasoning_effort: first_text(|l| &l.reasoning_effort).map(|effort| {
             if native {
                 effort.to_lowercase()

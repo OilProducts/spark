@@ -378,7 +378,7 @@ describe('Accessible node inspector fields', () => {
     expectLabelsAndReferences()
   })
 
-  it('shows the project Fast tier inherited through an unset or provider-only step and saves explicit Standard', async () => {
+  it('shows the project Fast tier inherited through an unset or provider-only step and clears it when pinning to Standard', async () => {
     const user = userEvent.setup()
     const saved = useStore.getState()
     // The project overrides the workspace's OpenAI model with Codex Fast.
@@ -394,7 +394,7 @@ describe('Accessible node inspector fields', () => {
       await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Standard' }))
       expect(props.onPropertyChange).toHaveBeenCalledWith('llm_provider', 'codex')
       expect(props.onPropertyChange).toHaveBeenCalledWith('llm_model', 'gpt-5.4')
-      expect(props.onPropertyChange).toHaveBeenCalledWith('service_tier', 'standard')
+      expect(props.onPropertyChange).toHaveBeenCalledWith('service_tier', '')
       view.unmount()
 
       // A provider-only node naming the same Codex harness also inherits gpt-5.4 at Fast.
@@ -405,7 +405,7 @@ describe('Accessible node inspector fields', () => {
       await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Standard' }))
       expect(props.onPropertyChange).toHaveBeenCalledWith('llm_provider', 'codex')
       expect(props.onPropertyChange).toHaveBeenCalledWith('llm_model', 'gpt-5.4')
-      expect(props.onPropertyChange).toHaveBeenCalledWith('service_tier', 'standard')
+      expect(props.onPropertyChange).toHaveBeenCalledWith('service_tier', '')
     } finally {
       vi.unstubAllGlobals()
       useStore.setState({ activeProjectPath: saved.activeProjectPath, flowMetadata: saved.flowMetadata })
