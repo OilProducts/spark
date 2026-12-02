@@ -3618,7 +3618,6 @@ impl Turn {
         let session_id = session.session_id().clone();
         let mut cancelled = false;
         let mut cancel_deadline = None;
-        let mut forced = false;
         // A continuation starts with no prompt of Spark's open.
         let mut prompts_open = usize::from(initial_deferred.is_none());
         // Each prompt's place in the order Spark sent them; the session
@@ -3687,7 +3686,7 @@ impl Turn {
                                         prompt_usage,
                                         Some(record),
                                         reset,
-                                        forced,
+                                        false,
                                     ));
                                 }
                             } else {
@@ -3716,6 +3715,10 @@ impl Turn {
                         }
                     }
                     Ok(_) => {}
+                    // The connection closed under a cancel.
+                    Err(_) if cancelled => {
+                        return Ok(self.finish(StopReason::Cancelled, None, Some(record), reset, true));
+                    }
                     Err(error) => return Err(describe(&error)),
                 },
                 Some((place, message_id, response)) = steered.recv() => {
@@ -3727,21 +3730,25 @@ impl Turn {
                             self.translate.steer_settled(place, true);
                             self.prompt_answered(place, response, &mut latest, cancelled);
                         }
+                        // A steering prompt the harness failed for the cancel
+                        // ends the turn cancelled, whatever answered before.
+                        Err(_) if cancelled => {
+                            self.translate.steer_settled(place, false);
+                            return Ok(self.finish(StopReason::Cancelled, None, Some(record), reset, true));
+                        }
                         Err(error) => {
                             self.translate.steer_settled(place, false);
                             let error = describe(&error);
                             // Shown failed where it was sent.
-                            if !cancelled {
-                                let message = format!("Not delivered: the harness refused it: {error}");
-                                self.out.event(self.translate.event(
-                                    TurnStreamEventKind::Other("user_message_not_delivered".into()),
-                                    "user_message_not_delivered",
-                                    |event| {
-                                        event.source.item_id = Some(message_id);
-                                        event.message = Some(message);
-                                    },
-                                ));
-                            }
+                            let message = format!("Not delivered: the harness refused it: {error}");
+                            self.out.event(self.translate.event(
+                                TurnStreamEventKind::Other("user_message_not_delivered".into()),
+                                "user_message_not_delivered",
+                                |event| {
+                                    event.source.item_id = Some(message_id);
+                                    event.message = Some(message);
+                                },
+                            ));
                             let error = format!("session/prompt failed: {error}");
                             self.translate.log(error.clone());
                             failure = Some(error);
@@ -3766,7 +3773,9 @@ impl Turn {
                             for event in self.translate.close(false) {
                                 self.out.event(event);
                             }
-                            (session_prompt, latest, failure) = (place, None, None);
+                            // The answered prompt's usage is not the new one's.
+                            (session_prompt, latest, failure, prompt_usage) =
+                                (place, None, None, None);
                             session.send_prompt(live_message.message.clone())
                         } else {
                             // Steering ends the turn's own message only when
@@ -3871,7 +3880,7 @@ impl Turn {
                         prompt_usage,
                         Some(record),
                         reset,
-                        forced,
+                        false,
                     ));
                 }
                 () = sleep_until(silence_deadline) => {
@@ -3880,19 +3889,16 @@ impl Turn {
                         PROMPT_SILENCE_LIMIT.as_secs()
                     ));
                 }
+                // A cancel the harness never settled ends the turn with its process.
                 () = sleep_until(cancel_deadline) => {
-                    cancel_deadline = None;
-                    forced = true;
                     self.stop.stop();
-                    if deferred.is_some() {
-                        return Ok(self.finish(
-                            StopReason::Cancelled,
-                            prompt_usage,
-                            Some(record),
-                            reset,
-                            true,
-                        ));
-                    }
+                    return Ok(self.finish(
+                        StopReason::Cancelled,
+                        prompt_usage,
+                        Some(record),
+                        reset,
+                        true,
+                    ));
                 }
             }
             // The turn ends when its last open prompt answers.
@@ -3900,9 +3906,6 @@ impl Turn {
                 continue;
             }
             let Some((_, stop_reason, usage)) = latest.take() else {
-                if cancelled {
-                    return Ok(self.finish(StopReason::Cancelled, None, Some(record), reset, true));
-                }
                 return Err(failure
                     .take()
                     .unwrap_or_else(|| "session/prompt failed".into()));
@@ -3920,7 +3923,7 @@ impl Turn {
                 ));
                 continue;
             }
-            return Ok(self.finish(stop_reason, prompt_usage, Some(record), reset, forced));
+            return Ok(self.finish(stop_reason, prompt_usage, Some(record), reset, false));
         }
     }
 
