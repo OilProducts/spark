@@ -165,6 +165,9 @@ it('keeps an "_other" field as its own question unless it is an optional "Other"
     expect(names({ q1: choice, q1_other: { type: 'string', title: 'Other', enum: ['x'] } })).toEqual(['q1', 'q1_other'])
     expect(names({ q1: choice, q1_other: { type: 'string', title: 'Other', enum: [] } })).toEqual(['q1', 'q1_other'])
     expect(names({ q1: choice, q1_other: { type: 'string', title: 'Other', oneOf: [] } })).toEqual(['q1', 'q1_other'])
+    expect(names({ q1: { type: 'string', enum: [] }, q1_other: { type: 'string', title: 'Other' } })).toEqual(['q1', 'q1_other'])
+    const emptyEnumFields = formFields({ type: 'object', properties: { q1: choice, q1_other: { type: 'string', title: 'Other', enum: [] } } })
+    expect(draftReply(emptyEnumFields, { q1: 'A', q1_other: 'custom' })).toEqual({ field: 'q1_other', error: 'Other must be one of its choices.' })
     expect(names({ q1: choice, q1_other: { type: 'string', title: 'Other', enum: null, oneOf: null } })).toEqual(['q1'])
     // One unnumbered question keeps the schema's order.
     expect(names({ q2: choice, note: { type: 'string' }, q1: choice })).toEqual(['q2', 'note', 'q1'])

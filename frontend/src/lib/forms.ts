@@ -89,16 +89,13 @@ const NUMBERED = /^q\d+$/
  * as its `other` answer. Numbered questions (`q1` … `q10`) read in number order.
  */
 export function formFields(schema: Record<string, unknown>): FormField[] {
-    const properties = asUnknownRecord(schema.properties) ?? {}
     const fields = readFields(schema)
     const byName = new Map(fields.map((field) => [field.name, field]))
     const companions = new Set<FormField>()
     for (const field of fields) {
         const parent = field.name.endsWith('_other') ? byName.get(field.name.slice(0, -'_other'.length)) : undefined
-        const raw = asUnknownRecord(properties[field.name])
-        const hasDeclaredChoices = raw?.enum != null || raw?.oneOf != null
-        if (parent && (parent.kind === 'choice' || parent.kind === 'multi')
-            && field.kind === 'text' && !hasDeclaredChoices && !field.required && field.label.toLowerCase() === 'other') {
+        if (parent && ((parent.kind === 'choice' && parent.choices.length > 0) || parent.kind === 'multi')
+            && field.kind === 'text' && !field.required && field.label.toLowerCase() === 'other') {
             parent.other = { ...field, label: `${parent.label} (Other)` }
             companions.add(field)
         }
@@ -125,7 +122,7 @@ function readFields(schema: Record<string, unknown>): FormField[] {
             : (property.oneOf ? titledChoices(property.oneOf) : plainChoices(property.enum))
         const kind: FormField['kind'] = type === 'array' ? 'multi'
             : type === 'number' || type === 'integer' || type === 'boolean' ? type
-                : choices.length > 0 ? 'choice' : 'text'
+                : (property.enum != null || property.oneOf != null) ? 'choice' : 'text'
         return {
             name,
             label: text(property.title).trim() || name,
