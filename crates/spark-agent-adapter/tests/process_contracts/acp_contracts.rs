@@ -3433,7 +3433,7 @@ fn acp_antigravity_subagent_titles_and_swarm_workers_are_subagents_unless_mcp() 
         // The MCP marker may first come on an update, after the title
         // classified the call, and after it reported a conversation.
         {"sessionUpdate": "tool_call", "toolCallId": "mcp-2", "title": "Running invoke_subagent",
-         "status": "in_progress", "rawOutput": {"conversation_id": mcp_conversation}},
+         "status": "in_progress", "rawOutput": {"conversationId": mcp_conversation}},
         {"sessionUpdate": "tool_call_update", "toolCallId": "mcp-2", "status": "in_progress",
          "_meta": {"is_mcp_tool_call": true}},
         {"sessionUpdate": "tool_call", "toolCallId": format!("{mcp_conversation}:c1"),
@@ -4390,57 +4390,175 @@ fn acp_antigravity_schedule_of_any_kind_holds_the_turn_for_its_wake() {
     assert!(acp::close_session(&req.project_path, &req.conversation_id));
 }
 
-/// Non-Antigravity ACP harnesses do not get Antigravity swarm field extraction
-/// (`role`/`name` title, `brief` prompt, `rawOutput.model`, or snake_case
-/// `conversation_id` reparenting).
+/// A subagent's `role` titles it on every harness; only an Antigravity
+/// swarm worker takes its `name`, `brief`, reported model or snake_case
+/// `conversation_id`, and an empty reported model keeps its input's.
 #[test]
-fn acp_non_antigravity_subagent_ignores_antigravity_swarm_fields() {
-    let dir = tempfile::tempdir().unwrap();
+fn acp_swarm_fields_apply_only_to_antigravity_swarm_workers() {
     let child_conv = "11111111-2222-3333-4444-555555555555";
-    let script = json!({
-        "agent_info": {"name": "opencode", "version": "1.5.0"},
-        "updates": [
-            {
-                "sessionUpdate": "tool_call",
-                "toolCallId": "sub-1",
-                "title": "Run Agent",
-                "status": "completed",
-                "_meta": {"toolName": "Agent"},
-                "rawInput": {"role": "Swarm role", "name": "worker-1", "brief": "Swarm brief"},
-                "rawOutput": {"model": "swarm-model", "conversation_id": child_conv}
-            },
-            {
-                "sessionUpdate": "tool_call",
-                "toolCallId": format!("{child_conv}:call-1"),
-                "title": "Read file",
-                "status": "completed"
-            },
-            chunk("agent_message_chunk", "Done.")
-        ]
+    let swarm_fields = json!({
+        "rawInput": {"role": "Swarm role", "name": "worker-1", "brief": "Swarm brief"},
+        "rawOutput": {"model": "swarm-model", "conversation_id": child_conv},
     });
+    let call = |id: &str, title: &str, extra: Value| {
+        let mut call = json!({"sessionUpdate": "tool_call", "toolCallId": id,
+            "title": title, "status": "completed"});
+        call.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        call
+    };
+    let child = call(
+        &format!("{child_conv}:call-1"),
+        "Read file",
+        json!({"kind": "read"}),
+    );
+    let mut agent = swarm_fields.clone();
+    agent["_meta"] = json!({"toolName": "Agent"});
+    let cases = [
+        (
+            json!({"name": "opencode", "version": "1.5.0"}),
+            call("sub-1", "Run Agent", agent),
+        ),
+        // Not `invoke_subagent`, which adopts a lone unnamed conversation.
+        (
+            antigravity_info(),
+            call("sub-1", "Running start_subagent", swarm_fields),
+        ),
+    ];
+    for (agent_info, subagent) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let script = json!({"agent_info": agent_info,
+            "updates": [subagent, child, chunk("agent_message_chunk", "Done.")]});
+        let (result, seen) = run(&request(dir.path(), script, json!({})), |_| {});
+        result.expect("turn");
+        let last = |id: &str| {
+            seen.iter()
+                .rev()
+                .find_map(|event| event.tool_call.clone().filter(|call| call["id"] == id))
+                .unwrap_or_else(|| panic!("{id} reported"))
+        };
+        let sub = last("sub-1");
+        assert_eq!(
+            (&sub["kind"], &sub["title"]),
+            (&json!("subagent"), &json!("Swarm role"))
+        );
+        assert!(sub.get("prompt").is_none(), "{sub}");
+        assert!(sub.get("model").is_none(), "{sub}");
+        assert!(last(&format!("{child_conv}:call-1"))
+            .get("parent_call_id")
+            .is_none());
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let script = json!({"agent_info": antigravity_info(), "updates": [
+        call("sw-1", "Running swarm", json!({
+            "rawInput": {"action": "add", "name": "worker-1", "model": "gemini-3-flash"},
+            "rawOutput": {"model": " ", "conversation_id": child_conv}})),
+        chunk("agent_message_chunk", "Done."),
+    ]});
     let (result, seen) = run(&request(dir.path(), script, json!({})), |_| {});
     result.expect("turn");
-    let sub = seen
+    let worker = seen
         .iter()
-        .find_map(|event| {
-            event
-                .tool_call
-                .as_ref()
-                .filter(|call| call["id"] == "sub-1")
-        })
-        .expect("subagent tool call");
-    assert_eq!(sub["kind"], "subagent");
-    assert_eq!(sub["title"], "Run Agent");
-    assert!(sub.get("prompt").is_none());
-    assert!(sub.get("model").is_none());
-    let child = seen
+        .find_map(|event| event.tool_call.clone().filter(|call| call["id"] == "sw-1"))
+        .expect("swarm worker");
+    assert_eq!(
+        [&worker["kind"], &worker["title"], &worker["model"]],
+        ["subagent", "worker-1", "gemini-3-flash"]
+    );
+}
+
+/// Runs a turn, failing once it takes longer than a held turn would not.
+fn run_promptly(request: &AgentTurnRequest) -> (Result<AcpTurn, String>, Vec<TurnStreamEvent>) {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let request = request.clone();
+    std::thread::spawn(move || sender.send(run(&request, |_| {})));
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the turn was not held open")
+}
+
+/// A denied pending Antigravity `schedule` and an unstarted blank
+/// placeholder hold neither their own turn nor the next on the warm session,
+/// and neither is ever reported, not even as a failed tool.
+#[test]
+fn acp_antigravity_denied_schedule_and_blank_placeholder_hold_no_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = json!({"agent_info": antigravity_info(),
+        "prompt_permissions": [{
+            "toolCall": {"toolCallId": "sched-1", "title": "Run schedule?"},
+            "options": [{"optionId": "no", "name": "No", "kind": "reject_once"}],
+        }, null],
+        "prompt_updates": [
+            [
+                {"sessionUpdate": "tool_call", "toolCallId": "sched-1", "title": "Run schedule?",
+                 "status": "pending", "rawInput": {"delay": "5m"}},
+                {"sessionUpdate": "tool_call", "toolCallId": "blank-1", "title": "",
+                 "status": "in_progress"},
+            ],
+            [],
+        ],
+        "answers": ["Not scheduled.", "Next answer."],
+    });
+    let first = request(dir.path(), script, json!({"permission_policy": "deny"}));
+    let (result, seen) = run_promptly(&first);
+    let turn = result.expect("first turn");
+    assert_eq!(
+        turn.output.final_assistant_text.as_deref(),
+        Some("Not scheduled.")
+    );
+    let reported = |seen: &[TurnStreamEvent]| {
+        seen.iter()
+            .filter_map(|event| event.tool_call.as_ref())
+            .map(|call| (call["id"].clone(), call["status"].clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(reported(&seen), [(json!("sched-1"), json!("pending"))]);
+
+    let second = with_history(first.clone(), &turn.record.expect("session record"));
+    let (result, seen) = run_promptly(&second);
+    let turn = result.expect("second turn");
+    assert_eq!(
+        turn.output.final_assistant_text.as_deref(),
+        Some("Next answer.")
+    );
+    assert_eq!(
+        launches(dir.path()),
+        1,
+        "the warm session served both turns"
+    );
+    assert!(reported(&seen).is_empty(), "{:?}", reported(&seen));
+    assert_eq!(terminals(&seen), [Some("end_turn".to_string())]);
+    assert!(acp::close_session(
+        &first.project_path,
+        &first.conversation_id
+    ));
+}
+
+/// A late answer to the steered prompt, outranked by the steering answer,
+/// reports no usage over the deciding answer's.
+#[test]
+fn acp_antigravity_outranked_late_answer_reports_no_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let (req, result, seen) = steered(
+        dir.path(),
+        json!({"late_original": "end_turn", "usages": [
+            {"inputTokens": 100, "outputTokens": 1, "totalTokens": 101},
+            {"inputTokens": 7, "outputTokens": 3, "totalTokens": 10},
+        ]}),
+    );
+    let turn = result.expect("turn");
+    let deciding = json!({
+        "input_tokens": 7, "cached_input_tokens": 0, "cache_creation_input_tokens": 0,
+        "output_tokens": 3, "reasoning_tokens": null, "total_tokens": 10,
+    });
+    assert_eq!(turn.output.token_usage, Some(deciding.clone()));
+    let usage_events = seen
         .iter()
-        .find_map(|event| {
-            event
-                .tool_call
-                .as_ref()
-                .filter(|call| call["id"] == format!("{child_conv}:call-1"))
-        })
-        .expect("child call");
-    assert!(child.get("parent_call_id").is_none());
+        .filter(|event| event.kind == TurnStreamEventKind::TokenUsageUpdated)
+        .map(|event| event.token_usage.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(usage_events, [Some(deciding)]);
+    assert!(acp::close_session(&req.project_path, &req.conversation_id));
 }
