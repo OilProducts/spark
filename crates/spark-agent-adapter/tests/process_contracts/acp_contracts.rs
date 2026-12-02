@@ -3702,46 +3702,93 @@ fn acp_antigravity_mcp_tool_titled_schedule_does_not_hold_the_turn() {
 
 /// A steering prompt the harness refuses is reported not delivered, whether
 /// the refusal comes before the prompt it steered answers or after; the turn
-/// ends as that prompt did.
+/// ends as that prompt did, its message whole and its final answer, also
+/// when a second steer is sent before the first settles and both are refused.
 #[test]
 fn acp_antigravity_refused_steering_is_not_delivered_in_either_order() {
-    for order in ["first", "last"] {
-        let dir = tempfile::tempdir().unwrap();
-        let (req, result, seen) = steered(dir.path(), json!({"steer_error": order}));
-        let turn = result.unwrap_or_else(|error| panic!("{order}: {error}"));
-        assert_eq!(turn.stop_reason, StopReason::EndTurn, "{order}");
-        let reports = seen
-            .iter()
-            .filter(|event| event.source.item_id.as_deref() == Some("msg-1"))
-            .map(|event| (event.kind.clone(), event.message.clone().unwrap()))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            reports,
-            [
-                (
-                    TurnStreamEventKind::Other("user_message_delivered".into()),
-                    "Check the tests too.".to_string()
-                ),
-                (
-                    TurnStreamEventKind::Other("user_message_not_delivered".into()),
-                    "Not delivered: the harness refused it: steering refused (-32603)".to_string()
-                ),
-            ],
-            "{order}"
-        );
-        let expected_text = if order == "first" {
-            "Working on it.Still on the first ask."
-        } else {
-            "Working on it."
-        };
-        assert_eq!(
-            turn.output.final_assistant_text.as_deref(),
-            Some(expected_text),
-            "{order}"
-        );
-        assert!(received(dir.path(), "session/cancel").is_empty());
-        assert_eq!(terminals(&seen), [Some("end_turn".to_string())], "{order}");
-        assert!(acp::close_session(&req.project_path, &req.conversation_id));
+    for steers in [1, 2] {
+        for order in ["first", "last"] {
+            let case = format!("{steers} steers, refused {order}");
+            let dir = tempfile::tempdir().unwrap();
+            let second = Arc::new(Mutex::new(None));
+            let (req, result, seen) = steered_with(
+                dir.path(),
+                json!({"steer_error": order, "steers": steers}),
+                {
+                    let second = Arc::clone(&second);
+                    move |req, event| {
+                        let first_delivered = event.kind
+                            == TurnStreamEventKind::Other("user_message_delivered".into())
+                            && event.source.item_id.as_deref() == Some("msg-1");
+                        if steers == 2 && first_delivered {
+                            // Sent from another thread, as this one delivers events.
+                            let (req, second) = (req.clone(), Arc::clone(&second));
+                            std::thread::spawn(move || {
+                                let sent = acp::send_message(
+                                    &req.project_path,
+                                    &req.conversation_id,
+                                    "msg-2",
+                                    "Run the linter too.",
+                                );
+                                *second.lock().unwrap() = Some(sent);
+                            });
+                        }
+                    }
+                },
+            );
+            let turn = result.unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert_eq!(turn.stop_reason, StopReason::EndTurn, "{case}");
+            let mut messages = vec![("msg-1", "Check the tests too.")];
+            if steers == 2 {
+                assert_eq!(*second.lock().unwrap(), Some(true), "{case}");
+                messages.push(("msg-2", "Run the linter too."));
+            }
+            for (id, text) in messages {
+                let reports = seen
+                    .iter()
+                    .filter(|event| event.source.item_id.as_deref() == Some(id))
+                    .map(|event| (event.kind.clone(), event.message.clone().unwrap()))
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    reports,
+                    [
+                        (
+                            TurnStreamEventKind::Other("user_message_delivered".into()),
+                            text.to_string()
+                        ),
+                        (
+                            TurnStreamEventKind::Other("user_message_not_delivered".into()),
+                            "Not delivered: the harness refused it: steering refused (-32603)"
+                                .to_string()
+                        ),
+                    ],
+                    "{case}: {id}"
+                );
+            }
+            let expected_text = if order == "first" {
+                "Working on it.Still on the first ask."
+            } else {
+                "Working on it."
+            };
+            let completed = seen
+                .iter()
+                .filter(|event| event.kind == TurnStreamEventKind::ContentCompleted)
+                .map(|event| (event.message.clone().unwrap(), event.phase.clone().unwrap()))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                completed,
+                [(expected_text.to_string(), "final_answer".to_string())],
+                "{case}"
+            );
+            assert_eq!(
+                turn.output.final_assistant_text.as_deref(),
+                Some(expected_text),
+                "{case}"
+            );
+            assert!(received(dir.path(), "session/cancel").is_empty());
+            assert_eq!(terminals(&seen), [Some("end_turn".to_string())], "{case}");
+            assert!(acp::close_session(&req.project_path, &req.conversation_id));
+        }
     }
 }
 
