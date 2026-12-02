@@ -3435,6 +3435,18 @@ fn utility_cli_commands_are_one_shot_without_tools_sessions_or_project() {
     assert!(!args(&codex_standard)
         .iter()
         .any(|arg| arg.starts_with("service_tier")));
+    // An explicit Standard reaches Codex by its name for it.
+    let mut explicit = metadata.clone();
+    explicit["spark.execution.settings"]["model_settings"]["service_tier"] = json!("standard");
+    let codex_explicit = spark_agent_adapter::utility_cli_command(
+        &utility_call("codex", explicit),
+        &work_dir,
+        &output,
+    )
+    .expect("explicit standard codex command");
+    assert!(args(&codex_explicit)
+        .windows(2)
+        .any(|window| window == ["-c", "service_tier=\"default\""]));
 
     let codex = spark_agent_adapter::utility_cli_command(
         &utility_call("codex", metadata),
