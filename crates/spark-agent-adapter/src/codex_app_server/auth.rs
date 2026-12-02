@@ -57,7 +57,11 @@ pub(super) fn error_message(error: &Value) -> Option<String> {
     {
         return Some(AUTH_REQUIRED_MESSAGE.into());
     }
-    let message = error.get("message").and_then(Value::as_str);
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|message| !message.is_empty());
     let details = error
         .get("additionalDetails")
         .or_else(|| error.pointer("/data/additionalDetails"))

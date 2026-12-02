@@ -55,8 +55,8 @@ pub struct CodexAppServerClient {
     /// `thread/start` and `thread/resume`.
     pub(super) developer_instructions: Option<String>,
     /// Sent as `serviceTier` on `thread/start`, `thread/resume` and
-    /// `turn/start`. Standard is sent explicitly: a resumed thread otherwise
-    /// keeps its earlier tier over config.toml's Standard.
+    /// `turn/start`, as Codex names it. Standard (`default`) is sent explicitly:
+    /// a resumed thread otherwise keeps its earlier tier over config.toml's.
     pub(super) service_tier: String,
     executable: PathBuf,
     connection: Connection,
@@ -143,7 +143,7 @@ impl CodexAppServerClient {
             controls,
             clarifies,
             developer_instructions: None,
-            service_tier: "standard".to_string(),
+            service_tier: super::codex_service_tier(None).to_string(),
             executable,
             connection,
         };

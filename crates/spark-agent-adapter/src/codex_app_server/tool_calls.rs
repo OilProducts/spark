@@ -157,7 +157,10 @@ fn content_text(content: &Value) -> Option<String> {
                 .or(entry["resource"]["text"].as_str());
             match (text, entry["type"].as_str()) {
                 (Some(text), _) => non_empty(text).map(str::to_string),
-                (None, Some("resource_link")) => entry["uri"].as_str().map(str::to_string),
+                (None, Some("resource_link")) => entry["uri"]
+                    .as_str()
+                    .and_then(non_empty)
+                    .map(str::to_string),
                 (None, Some(kind)) => Some(format!("[{kind}]")),
                 (None, None) => None,
             }
