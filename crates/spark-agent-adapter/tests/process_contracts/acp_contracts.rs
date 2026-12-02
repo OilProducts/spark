@@ -14,7 +14,7 @@ use spark_agent_adapter::{
     AGENT_INSTRUCTIONS_METADATA_KEY, CONVERSATION_HANDLE_METADATA_KEY,
     PROJECT_WORK_DIR_METADATA_KEY,
 };
-use spark_common::events::{TurnStreamEvent, TurnStreamEventKind};
+use spark_common::events::{TurnStreamChannel, TurnStreamEvent, TurnStreamEventKind};
 
 const FAKE: &str = env!("CARGO_BIN_EXE_spark-agent-fake-acp");
 
@@ -3753,45 +3753,253 @@ fn acp_antigravity_mcp_tool_titled_schedule_does_not_hold_the_turn() {
 
 /// A steering prompt the harness refuses is reported not delivered, whether
 /// the refusal comes before the prompt it steered answers or after; the turn
-/// ends as that prompt did.
+/// ends as that prompt did, its message whole and its final answer, also
+/// when a second steer is sent before the first settles and both are refused.
 #[test]
 fn acp_antigravity_refused_steering_is_not_delivered_in_either_order() {
-    for order in ["first", "last"] {
+    for steers in [1, 2] {
+        for order in ["first", "last"] {
+            let case = format!("{steers} steers, refused {order}");
+            let dir = tempfile::tempdir().unwrap();
+            let second = Arc::new(Mutex::new(None));
+            let (req, result, seen) = steered_with(
+                dir.path(),
+                json!({"steer_error": order, "steers": steers}),
+                {
+                    let second = Arc::clone(&second);
+                    move |req, event| {
+                        let first_delivered = event.kind
+                            == TurnStreamEventKind::Other("user_message_delivered".into())
+                            && event.source.item_id.as_deref() == Some("msg-1");
+                        if steers == 2 && first_delivered {
+                            // Sent from another thread, as this one delivers events.
+                            let (req, second) = (req.clone(), Arc::clone(&second));
+                            std::thread::spawn(move || {
+                                let sent = acp::send_message(
+                                    &req.project_path,
+                                    &req.conversation_id,
+                                    "msg-2",
+                                    "Run the linter too.",
+                                );
+                                *second.lock().unwrap() = Some(sent);
+                            });
+                        }
+                    }
+                },
+            );
+            let turn = result.unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert_eq!(turn.stop_reason, StopReason::EndTurn, "{case}");
+            let mut messages = vec![("msg-1", "Check the tests too.")];
+            if steers == 2 {
+                assert_eq!(*second.lock().unwrap(), Some(true), "{case}");
+                messages.push(("msg-2", "Run the linter too."));
+            }
+            for (id, text) in messages {
+                let reports = seen
+                    .iter()
+                    .filter(|event| event.source.item_id.as_deref() == Some(id))
+                    .map(|event| (event.kind.clone(), event.message.clone().unwrap()))
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    reports,
+                    [
+                        (
+                            TurnStreamEventKind::Other("user_message_delivered".into()),
+                            text.to_string()
+                        ),
+                        (
+                            TurnStreamEventKind::Other("user_message_not_delivered".into()),
+                            "Not delivered: the harness refused it: steering refused (-32603)"
+                                .to_string()
+                        ),
+                    ],
+                    "{case}: {id}"
+                );
+            }
+            let expected_text = if order == "first" {
+                "Working on it.Still on the first ask."
+            } else {
+                "Working on it."
+            };
+            let completed = seen
+                .iter()
+                .filter(|event| event.kind == TurnStreamEventKind::ContentCompleted)
+                .map(|event| (event.message.clone().unwrap(), event.phase.clone().unwrap()))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                completed,
+                [(expected_text.to_string(), "final_answer".to_string())],
+                "{case}"
+            );
+            assert_eq!(
+                turn.output.final_assistant_text.as_deref(),
+                Some(expected_text),
+                "{case}"
+            );
+            assert!(received(dir.path(), "session/cancel").is_empty());
+            assert_eq!(terminals(&seen), [Some("end_turn".to_string())], "{case}");
+            assert!(acp::close_session(&req.project_path, &req.conversation_id));
+        }
+    }
+}
+
+/// A refused steer undoes only its own split: refused after the turn's
+/// message it split has ended and a later steer split the next, it leaves
+/// that later steer's answer a message of its own.
+#[test]
+fn acp_antigravity_refused_steer_leaves_a_later_steers_split() {
+    let dir = tempfile::tempdir().unwrap();
+    let second = Arc::new(Mutex::new(None));
+    let (req, result, seen) = steered_with(
+        dir.path(),
+        json!({"steer_error": "earlier", "steers": 2,
+        "between_steers": [chunk("agent_message_chunk", "Between steers.")],
+        "prompt_updates": [
+            [chunk("agent_message_chunk", "Working on it.")],
+            [chunk("agent_message_chunk", "Ran the linter too.")],
+        ]}),
+        {
+            let second = Arc::clone(&second);
+            move |req, event| {
+                if event.kind == TurnStreamEventKind::ContentDelta
+                    && event.content_delta.as_deref() == Some("Between steers.")
+                {
+                    // Sent from another thread, as this one delivers events.
+                    let (req, second) = (req.clone(), Arc::clone(&second));
+                    std::thread::spawn(move || {
+                        let sent = acp::send_message(
+                            &req.project_path,
+                            &req.conversation_id,
+                            "msg-2",
+                            "Run the linter too.",
+                        );
+                        *second.lock().unwrap() = Some(sent);
+                    });
+                }
+            }
+        },
+    );
+    let turn = result.expect("turn");
+    assert_eq!(*second.lock().unwrap(), Some(true));
+    assert_eq!(turn.stop_reason, StopReason::EndTurn);
+    assert_eq!(other(&seen, "user_message_not_delivered").len(), 1);
+    assert_eq!(
+        other(&seen, "user_message_not_delivered")[0]
+            .source
+            .item_id
+            .as_deref(),
+        Some("msg-1")
+    );
+    let completed = seen
+        .iter()
+        .filter(|event| event.kind == TurnStreamEventKind::ContentCompleted)
+        .map(|event| (event.message.clone().unwrap(), event.phase.clone().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        completed,
+        [
+            ("Working on it.".to_string(), "commentary".to_string()),
+            ("Between steers.".to_string(), "commentary".to_string()),
+            (
+                "Ran the linter too.".to_string(),
+                "final_answer".to_string()
+            ),
+        ]
+    );
+    assert_eq!(
+        turn.output.final_assistant_text.as_deref(),
+        Some("Ran the linter too.")
+    );
+    assert_eq!(terminals(&seen), [Some("end_turn".to_string())]);
+    assert!(acp::close_session(&req.project_path, &req.conversation_id));
+}
+
+/// The turn's completed messages, with each one's channel and phase.
+fn completed_messages(
+    seen: &[TurnStreamEvent],
+) -> Vec<(String, Option<TurnStreamChannel>, Option<String>)> {
+    seen.iter()
+        .filter(|event| event.kind == TurnStreamEventKind::ContentCompleted)
+        .map(|event| {
+            (
+                event.message.clone().unwrap(),
+                event.channel.clone(),
+                event.phase.clone(),
+            )
+        })
+        .collect()
+}
+
+/// The turn's message a steer the harness took interrupts stays progress:
+/// with nothing after the steer, whether the steered prompt answers first
+/// or late, it completes as commentary, not the turn's final answer.
+#[test]
+fn acp_antigravity_accepted_steer_with_no_reply_leaves_progress_commentary() {
+    for late in [None, Some("end_turn")] {
         let dir = tempfile::tempdir().unwrap();
-        let (req, result, seen) = steered(dir.path(), json!({"steer_error": order}));
-        let turn = result.unwrap_or_else(|error| panic!("{order}: {error}"));
-        assert_eq!(turn.stop_reason, StopReason::EndTurn, "{order}");
-        let reports = seen
+        let mut script = json!({"prompt_updates": [
+            [chunk("agent_message_chunk", "Working on it.")],
+            [],
+        ]});
+        if let Some(late) = late {
+            script["late_original"] = json!(late);
+        }
+        let (req, result, seen) = steered(dir.path(), script);
+        result.unwrap_or_else(|error| panic!("{late:?}: {error}"));
+        assert!(other(&seen, "user_message_not_delivered").is_empty());
+        assert_eq!(
+            completed_messages(&seen),
+            [(
+                "Working on it.".to_string(),
+                Some(TurnStreamChannel::Assistant),
+                Some("commentary".to_string())
+            )],
+            "{late:?}"
+        );
+        assert!(acp::close_session(&req.project_path, &req.conversation_id));
+    }
+}
+
+/// An accepted steer ends the turn's unnamed reasoning as it does its
+/// unnamed reply; named reasoning continues across it as one message.
+#[test]
+fn acp_antigravity_accepted_steer_splits_unnamed_reasoning_only() {
+    let named = |text: &str| {
+        json!({"sessionUpdate": "agent_thought_chunk", "messageId": "t1",
+               "content": {"type": "text", "text": text}})
+    };
+    let cases = [
+        (
+            chunk("agent_thought_chunk", "Working on it."),
+            chunk("agent_thought_chunk", "Thinking about tests."),
+            vec!["Working on it.", "Thinking about tests."],
+        ),
+        (
+            named("Working on it."),
+            named(" Thinking about tests."),
+            vec!["Working on it. Thinking about tests."],
+        ),
+    ];
+    for (before, after, reasoning) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let (req, result, seen) = steered(
+            dir.path(),
+            json!({"prompt_updates": [
+                [before],
+                [after, chunk("agent_message_chunk", "Checked the tests too.")],
+            ]}),
+        );
+        result.expect("turn");
+        let mut expected = reasoning
             .iter()
-            .filter(|event| event.source.item_id.as_deref() == Some("msg-1"))
-            .map(|event| (event.kind.clone(), event.message.clone().unwrap()))
+            .map(|text| (text.to_string(), Some(TurnStreamChannel::Reasoning), None))
             .collect::<Vec<_>>();
-        assert_eq!(
-            reports,
-            [
-                (
-                    TurnStreamEventKind::Other("user_message_delivered".into()),
-                    "Check the tests too.".to_string()
-                ),
-                (
-                    TurnStreamEventKind::Other("user_message_not_delivered".into()),
-                    "Not delivered: the harness refused it: steering refused (-32603)".to_string()
-                ),
-            ],
-            "{order}"
-        );
-        let expected_text = if order == "first" {
-            "Working on it.Still on the first ask."
-        } else {
-            "Working on it."
-        };
-        assert_eq!(
-            turn.output.final_assistant_text.as_deref(),
-            Some(expected_text),
-            "{order}"
-        );
-        assert!(received(dir.path(), "session/cancel").is_empty());
-        assert_eq!(terminals(&seen), [Some("end_turn".to_string())], "{order}");
+        expected.push((
+            "Checked the tests too.".to_string(),
+            Some(TurnStreamChannel::Assistant),
+            Some("final_answer".to_string()),
+        ));
+        assert_eq!(completed_messages(&seen), expected);
         assert!(acp::close_session(&req.project_path, &req.conversation_id));
     }
 }
