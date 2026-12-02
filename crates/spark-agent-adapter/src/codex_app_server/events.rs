@@ -92,7 +92,7 @@ impl CodexAppServerTurnState {
         fallback: impl FnOnce() -> String,
     ) -> String {
         fn classified(message: &str, error: Option<&Value>) -> bool {
-            message == auth::AUTH_REQUIRED_MESSAGE
+            auth::requires_login(message)
                 || error.is_some_and(super::error::invalid_encrypted_content)
         }
         let error = error.filter(|error| !error.is_null());
