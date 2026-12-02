@@ -142,14 +142,28 @@ pub fn codex_models_from_list_result(result: &Value) -> Vec<CodexModelMetadata> 
 /// as Spark's tier names: Codex's `priority` is Fast; Standard is implicit
 /// and unrecognized tiers are dropped.
 fn service_tiers_from_entry(entry: &Value) -> Vec<String> {
-    let items = entry
-        .get("serviceTiers")
-        .and_then(Value::as_array)
-        .or_else(|| entry.get("additionalSpeedTiers").and_then(Value::as_array));
+    let items = first_value(
+        entry,
+        &[
+            "serviceTiers",
+            "service_tiers",
+            "additionalSpeedTiers",
+            "additional_speed_tiers",
+        ],
+    );
     let mut tiers = Vec::new();
-    for item in items.into_iter().flatten() {
-        let id = item.get("id").unwrap_or(item).as_str().map(str::trim);
-        let tier = match id {
+    for item in items
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let id = item
+            .get("id")
+            .unwrap_or(item)
+            .as_str()
+            .map(|id| id.trim().to_ascii_lowercase());
+        let tier = match id.as_deref() {
             Some("priority" | "fast") => "fast",
             Some(tier @ ("ultrafast" | "flex")) => tier,
             _ => continue,

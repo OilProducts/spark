@@ -56,31 +56,60 @@ pub struct CodexAppServerTurnState {
 
 impl CodexAppServerTurnState {
     pub fn resolved_agent_text(&self) -> String {
-        match &self.streaming_agent_item {
-            Some(item) => self
+        self.latest_reply().1
+    }
+
+    /// The turn's latest reply and its item, without replies a retry
+    /// abandoned: the message streaming now once it has said something,
+    /// else the last completed one.
+    pub(super) fn latest_reply(&self) -> (Option<String>, String) {
+        if let Some(item) = &self.streaming_agent_item {
+            let text = self
                 .agent_chunks
                 .iter()
                 .zip(&self.agent_chunk_items)
                 .filter(|(_, id)| id.as_ref() == Some(item))
                 .map(|(chunk, _)| chunk.as_str())
-                .collect::<String>(),
-            None => self
-                .final_agent_message
-                .clone()
-                .unwrap_or_else(|| self.agent_chunks.join("")),
+                .collect::<String>();
+            if let Some(text) = non_empty(&text) {
+                return (Some(item.clone()), text.to_string());
+            }
         }
-        .trim()
-        .to_string()
+        let text = self
+            .final_agent_message
+            .clone()
+            .unwrap_or_else(|| self.agent_chunks.join(""));
+        (self.final_agent_item.clone(), text.trim().to_string())
     }
 
-    /// The turn's latest reply and its item, without replies a retry
-    /// abandoned.
-    pub(super) fn latest_reply(&self) -> (Option<String>, String) {
-        let item = self
-            .streaming_agent_item
-            .as_ref()
-            .or(self.final_agent_item.as_ref());
-        (item.cloned(), self.resolved_agent_text())
+    /// Records the turn's failure, Codex's error and its message as one
+    /// unit, and returns the message. The first failure stands, except that
+    /// a classified one (refused saved reasoning, sign-in) replaces a generic
+    /// one; nothing replaces a classified one.
+    fn record_failure(
+        &mut self,
+        error: Option<&Value>,
+        fallback: impl FnOnce() -> String,
+    ) -> String {
+        fn classified(message: &str, error: Option<&Value>) -> bool {
+            auth::requires_login(message)
+                || error.is_some_and(super::error::invalid_encrypted_content)
+        }
+        let error = error.filter(|error| !error.is_null());
+        let message = error.and_then(auth::error_message).unwrap_or_else(fallback);
+        let replace = match &self.turn_error {
+            None => true,
+            Some(recorded) => {
+                !classified(recorded, self.turn_error_details.as_ref())
+                    && classified(&message, error)
+            }
+        };
+        if replace {
+            self.turn_error = Some(message.clone());
+            self.last_error = Some(message);
+            self.turn_error_details = error.cloned();
+        }
+        self.turn_error.clone().unwrap_or_default()
     }
 
     pub fn resolved_plan_text(&self) -> String {
@@ -400,7 +429,7 @@ pub fn process_codex_app_server_message(
             if params.get("willRetry").and_then(Value::as_bool) == Some(true) {
                 let abandoned = std::mem::take(&mut state.agent_messages_in_flight);
                 let kept =
-                    |id: &Option<String>| !id.as_ref().is_some_and(|id| abandoned.contains(id));
+                    |id: &Option<String>| id.as_ref().is_some_and(|id| !abandoned.contains(id));
                 (state.agent_chunks, state.agent_chunk_items) =
                     std::mem::take(&mut state.agent_chunks)
                         .into_iter()
@@ -425,9 +454,7 @@ pub fn process_codex_app_server_message(
                 return events;
             }
             state.turn_status = Some("failed".to_string());
-            state.turn_error = Some(error.clone());
-            state.last_error = Some(error.clone());
-            state.turn_error_details = params.get("error").cloned();
+            let error = state.record_failure(params.get("error"), || error);
             events.push(
                 event(TurnStreamEventKind::Error, "error")
                     .error(error)
@@ -447,25 +474,12 @@ pub fn process_codex_app_server_message(
                 .is_some_and(|status| status != "completed")
             {
                 // The error notification said more than the turn's end can.
-                let error = state
-                    .turn_error
-                    .clone()
-                    .or_else(|| turn.get("error").and_then(auth::error_message))
-                    .unwrap_or_else(|| {
-                        format!(
-                            "turn ended with status '{}'",
-                            status.as_deref().unwrap_or("failed")
-                        )
-                    });
-                state.turn_error = Some(error.clone());
-                state.last_error = Some(error);
-                if let Some(turn_error) = turn.get("error").filter(|e| !e.is_null()) {
-                    if state.turn_error_details.is_none()
-                        || super::error::invalid_encrypted_content(turn_error)
-                    {
-                        state.turn_error_details = Some(turn_error.clone());
-                    }
-                }
+                state.record_failure(turn.get("error"), || {
+                    format!(
+                        "turn ended with status '{}'",
+                        status.as_deref().unwrap_or("failed")
+                    )
+                });
             }
             events.push(
                 event(TurnStreamEventKind::TurnCompleted, "turn_completed")

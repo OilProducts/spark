@@ -2373,6 +2373,7 @@ pub fn utility_cli_command(
                 .arg(format!("model_reasoning_summary={summary:?}"));
         }
         if let Some(tier) = crate::config::execution_setting(&call.metadata, "service_tier") {
+            let tier = crate::codex_app_server::codex_service_tier(Some(tier));
             command.arg("-c").arg(format!("service_tier={tier:?}"));
         }
         command.arg("-");

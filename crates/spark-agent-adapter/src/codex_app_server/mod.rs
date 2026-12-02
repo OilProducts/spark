@@ -33,5 +33,14 @@ pub use crate::process_env::spark_agent_environment;
 
 pub const CODEX_APP_SERVER_BACKEND: &str = "codex_app_server";
 
+/// Codex's wire and config.toml name for a Spark service tier: Spark's
+/// Standard (or no tier) is Codex's `default`; other tiers pass through.
+pub(crate) fn codex_service_tier(tier: Option<&str>) -> &str {
+    match tier {
+        None | Some("standard") => "default",
+        Some(tier) => tier,
+    }
+}
+
 /// Logs keep the target they had before this module was split.
 const LOG_TARGET: &str = module_path!();
