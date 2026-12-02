@@ -3008,8 +3008,8 @@ impl Turn {
         self.replies = work.replies;
         self.live_messages = work.live_messages;
         self.accepting_messages = work.accepting_messages;
+        self.translate.begin_turn(&self.denied_tools);
         self.denied_tools.clear();
-        self.translate.begin_turn();
 
         if self.interrupts.try_recv().is_ok() {
             let finished = self.finish(
@@ -3084,8 +3084,8 @@ impl Turn {
         self.replies = work.replies;
         self.live_messages = work.live_messages;
         self.accepting_messages = work.accepting_messages;
+        self.translate.begin_turn(&self.denied_tools);
         self.denied_tools.clear();
-        self.translate.begin_turn();
 
         self.out.event(self.translate.event(
             TurnStreamEventKind::Other(ACP_SESSION_ESTABLISHED.into()),
@@ -3922,9 +3922,10 @@ impl Turn {
         }
     }
 
-    /// Reports a prompt's usage, and keeps the answer, with its usage, when
-    /// it decides the turn over the one kept: a cancellation the user asked
-    /// for, else the later-sent prompt's, whatever order they arrive in.
+    /// Keeps the answer, and reports its usage, when it decides the turn over
+    /// the one kept: a cancellation the user asked for, else the later-sent
+    /// prompt's, whatever order they arrive in. An outranked answer's usage
+    /// is never reported, so it cannot replace the deciding answer's.
     fn prompt_answered(
         &mut self,
         place: u64,
@@ -3932,20 +3933,20 @@ impl Turn {
         latest: &mut Option<(u64, StopReason, Option<Value>)>,
         cancelled: bool,
     ) {
-        let reported = response.usage.as_ref().map(spark_usage);
-        if let Some(reported) = &reported {
-            self.out.event(self.translate.event(
-                TurnStreamEventKind::TokenUsageUpdated,
-                "prompt_usage",
-                |event| event.token_usage = Some(reported.clone()),
-            ));
-        }
         let rank =
             |place: u64, stop: StopReason| (cancelled && stop == StopReason::Cancelled, place);
         if latest
             .as_ref()
             .is_none_or(|(kept, stop, _)| rank(*kept, *stop) < rank(place, response.stop_reason))
         {
+            let reported = response.usage.as_ref().map(spark_usage);
+            if let Some(reported) = &reported {
+                self.out.event(self.translate.event(
+                    TurnStreamEventKind::TokenUsageUpdated,
+                    "prompt_usage",
+                    |event| event.token_usage = Some(reported.clone()),
+                ));
+            }
             *latest = Some((place, response.stop_reason, reported));
         }
     }
@@ -4360,18 +4361,17 @@ impl Translate {
             .as_ref()
             .is_some_and(|call| call["kind"] == "subagent");
         if is_subagent {
-            if let Some(name) = event
+            let name = event
                 .tool_call
                 .as_ref()
-                .and_then(|call| call["name"].as_str())
-            {
+                .and_then(|call| call["name"].as_str());
+            if let Some(name) = name {
                 self.subagent_calls
                     .entry(id.to_string())
                     .or_insert_with(|| name.to_string());
             }
-            if let Some(conversation) =
-                reported_conversation_id(&self.tool_calls[id], self.antigravity)
-            {
+            let swarm = self.antigravity && name == Some("swarm");
+            if let Some(conversation) = reported_conversation_id(&self.tool_calls[id], swarm) {
                 self.subagent_conversations
                     .insert(conversation, id.to_string());
             }
@@ -4422,28 +4422,30 @@ impl Translate {
     }
 
     /// Resets per-turn state before another prompt on the same live session,
-    /// keeping only still-open tool calls (such as long-lived daemons).
-    fn begin_turn(&mut self) {
+    /// keeping only still-open tool calls (such as long-lived daemons) the
+    /// last turn neither denied nor left an unstarted placeholder.
+    fn begin_turn(&mut self, denied: &HashSet<String>) {
         self.open.clear();
         self.last_assistant = None;
         self.logs.clear();
-        let antigravity = self.antigravity;
-        self.tool_calls
-            .retain(|_, raw| is_open_tool(raw, antigravity));
+        let (antigravity, deferred) = (self.antigravity, &self.deferred_tool_calls);
+        self.tool_calls.retain(|id, raw| {
+            !denied.contains(id) && !deferred.contains(id) && is_open_tool(raw, antigravity)
+        });
+        self.deferred_tool_calls.clear();
         let tool_calls = &self.tool_calls;
         self.subagent_calls
             .retain(|id, _| tool_calls.contains_key(id));
-        self.deferred_tool_calls
-            .retain(|id| tool_calls.contains_key(id));
     }
 
-    /// The non-daemon, non-denied tool calls still open.
+    /// The started, non-daemon, non-denied tool calls still open.
     fn open_background_tools<'a>(
         &'a self,
         denied: &'a HashSet<String>,
     ) -> impl Iterator<Item = &'a String> + 'a {
         self.tool_calls.iter().filter_map(move |(id, raw)| {
             (!denied.contains(id)
+                && !self.deferred_tool_calls.contains(id)
                 && is_open_tool(raw, self.antigravity)
                 && raw["rawInput"]["IsDaemon"].as_bool() != Some(true))
             .then_some(id)
@@ -4847,22 +4849,12 @@ impl Translate {
         });
         if is_subagent {
             // Agents name a subagent's fields differently, such as
-            // Antigravity's `Role`, `TypeName` and `Task`, and (for
-            // Antigravity swarms) `role`, `name`, `brief` and `rawOutput.model`.
-            let title_keys: &[&str] = if self.antigravity {
-                &[
-                    "description",
-                    "Role",
-                    "role",
-                    "Description",
-                    "toolSummary",
-                    "name",
-                ]
-            } else {
-                &["description", "Role", "Description", "toolSummary"]
-            };
+            // Antigravity's `Role`, `TypeName` and `Task`.
             let fields: [(&str, &[&str]); 4] = [
-                ("title", title_keys),
+                (
+                    "title",
+                    &["description", "Role", "role", "Description", "toolSummary"],
+                ),
                 (
                     "subagent_type",
                     &["subagent_type", "TypeName", "SubagentType", "agent_type"],
@@ -4870,21 +4862,29 @@ impl Translate {
                 ("prompt", &["prompt", "Prompt", "task", "Task"]),
                 ("model", &["model", "Model"]),
             ];
+            // An Antigravity swarm worker also has a `name` for a title, a
+            // `brief` or `tasks` for a prompt, and reports the model it runs.
+            let swarm = self.antigravity && name == "swarm";
             for (field, keys) in fields {
-                if let Some(value) = keys.iter().find_map(|key| input_text(key)) {
+                let value = keys
+                    .iter()
+                    .find_map(|key| input_text(key))
+                    .map(str::to_string)
+                    .or_else(|| match field {
+                        "title" if swarm => input_text("name").map(str::to_string),
+                        "prompt" if swarm => acp_antigravity::swarm_brief(&raw["rawInput"]),
+                        _ => None,
+                    });
+                if let Some(value) = value {
                     tool_call[field] = json!(value);
                 }
             }
-            if self.antigravity {
-                if tool_call.get("prompt").is_none() {
-                    if let Some(brief) = acp_antigravity::swarm_brief(&raw["rawInput"]) {
-                        tool_call["prompt"] = json!(brief);
-                    }
-                }
-                // A swarm reports the model its worker runs.
-                if let Some(model) = raw["rawOutput"]["model"].as_str() {
-                    tool_call["model"] = json!(model);
-                }
+            if let Some(model) = raw["rawOutput"]["model"]
+                .as_str()
+                .map(str::trim)
+                .filter(|model| swarm && !model.is_empty())
+            {
+                tool_call["model"] = json!(model);
             }
         } else if let Some(command) = command {
             tool_call["command"] = json!(command);
@@ -5031,7 +5031,7 @@ fn raw_output_text(output: &Value) -> String {
 }
 
 /// The subagent conversation a call reports in its output or text content:
-/// a `conversationId` (and, on Antigravity, a swarm's `conversation_id`) field
+/// a `conversationId` (and, for an Antigravity swarm, `conversation_id`) field
 /// anywhere in it, including in JSON text, alone or within prose.
 fn reported_conversation_id(raw: &Value, allow_snake_case: bool) -> Option<String> {
     fn find(value: &Value, allow_snake_case: bool) -> Option<String> {

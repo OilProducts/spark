@@ -316,7 +316,14 @@ impl Agent {
                 }
             }
         }
-        if let Some(permission) = script.get("permission") {
+        // `prompt_permissions` asks each prompt's own, or none when null.
+        let permission = match script.get("prompt_permissions") {
+            Some(all) => all
+                .get(prompt_index)
+                .filter(|permission| !permission.is_null()),
+            None => script.get("permission"),
+        };
+        if let Some(permission) = permission {
             self.send(json!({
                 "jsonrpc": "2.0",
                 "id": "permission-1",
