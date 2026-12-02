@@ -19,7 +19,7 @@
 //! `cancelled` once `session/cancel` arrives, any other value is its stop
 //! reason. `steer_on_cancel` answers the first, keeps the second open until
 //! `session/cancel`, then `error` fails it as cancelled and `ignore` never
-//! answers it. `usages[n]` is the nth prompt's answer's usage (none when null),
+//! answers it. The `hang_prompt`th prompt never answers. `usages[n]` is the nth prompt's answer's usage (none when null),
 //! in place of `usage`. A `post_prompt_gate` update that is a
 //! whole JSON-RPC request is sent as is, and the rest wait for its reply.
 
@@ -335,6 +335,10 @@ impl Agent {
             while !std::path::Path::new(gate).exists() {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
+        }
+        if script["hang_prompt"].as_u64() == Some(prompt_index as u64) {
+            while self.read().is_some() {}
+            return;
         }
         if script["await_steer"] == true && prompt_index == 0 {
             while let Some(message) = self.read() {
