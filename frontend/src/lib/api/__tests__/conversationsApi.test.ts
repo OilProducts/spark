@@ -526,7 +526,7 @@ describe('conversationsApi parsing', () => {
             start_node: 'verify_findings',
             flow_source_mode: 'snapshot',
             flow_name: null,
-            model: null, llm_provider: null, llm_profile: null, reasoning_effort: null,
+            model: null, llm_provider: null, reasoning_effort: null,
             project_path: '/Users/chris/projects/spark',
             conversation_id: conversationId,
             source_turn_id: 'turn-1fb2f664677e450284fafbc616388304',
@@ -658,7 +658,7 @@ describe('conversation wire envelopes', () => {
         model: 'gpt-5.4',
         turns: [{ id: 'turn-1', role: 'user', kind: 'message', status: 'complete', content: 'Hi.', timestamp: '2026-04-16T18:00:01Z' }],
         segments: [],
-        settings: { models: { scope: 'conversation', source: 'conversation', revision: '4', stored: null, effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null } } },
+        settings: { models: { scope: 'conversation', source: 'conversation', revision: '4', stored: null, effective: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null } } },
     }
 
     it('parses a page with its conversation row, window and cursor', () => {

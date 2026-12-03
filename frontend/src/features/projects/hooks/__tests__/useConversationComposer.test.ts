@@ -1128,10 +1128,9 @@ describe('/model and /effort slash commands', () => {
             attachments: [],
             isUploadBlocking: false,
             isChatInputDisabled: false,
-            modelSettings: { provider: null, llm_profile: null, model: null, reasoning_effort: null },
-            inheritedModelSettings: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
+            modelSettings: { provider: null, model: null, reasoning_effort: null },
+            inheritedModelSettings: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null },
             modelDiscovery: discovery,
-            llmProfiles: [],
             onModelSettingsChange,
             onOpenModelPicker,
             ensureConversationId: () => 'conversation-1',
@@ -1169,7 +1168,7 @@ describe('/model and /effort slash commands', () => {
         byId.onChatComposerSubmit()
         await Promise.resolve()
         expect(byId.onModelSettingsChange).toHaveBeenCalledWith(expect.objectContaining({
-            provider: 'codex', llm_profile: null, model: 'gpt-5.4',
+            provider: 'codex', model: 'gpt-5.4',
         }))
         expect(byId.setChatDraft).toHaveBeenCalledWith('')
         expect(sendConversationTurnValidated).not.toHaveBeenCalled()
@@ -1179,7 +1178,7 @@ describe('/model and /effort slash commands', () => {
         byDisplay.onChatComposerSubmit()
         await Promise.resolve()
         expect(byDisplay.onModelSettingsChange).toHaveBeenCalledWith(expect.objectContaining({
-            provider: 'codex', llm_profile: null, model: 'gpt-5.4-mini',
+            provider: 'codex', model: 'gpt-5.4-mini',
         }))
 
         // provider/model disambiguates identical model ids across providers.
@@ -1187,7 +1186,7 @@ describe('/model and /effort slash commands', () => {
         byProviderModel.onChatComposerSubmit()
         await Promise.resolve()
         expect(byProviderModel.onModelSettingsChange).toHaveBeenCalledWith(expect.objectContaining({
-            provider: 'anthropic', llm_profile: null, model: 'claude-opus-4-6',
+            provider: 'anthropic', model: 'claude-opus-4-6',
         }))
         expect(sendConversationTurnValidated).not.toHaveBeenCalled()
     })
@@ -1195,7 +1194,7 @@ describe('/model and /effort slash commands', () => {
     it('carries an inherited Service tier to a /model choice that offers it and drops it otherwise', async () => {
         const tiered = { ...discovery, payload: { ...discovery.payload, models: discovery.payload.models.map((model) =>
             model.id === 'gpt-5.4' || model.provider === 'claude-code' ? { ...model, supported_service_tiers: ['fast'] } : model) } }
-        const inheritedModelSettings = { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null, service_tier: 'fast' }
+        const inheritedModelSettings = { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null, service_tier: 'fast' }
         const toClaude = createComposer({ chatDraft: '/model claude-code/claude-opus-4-6', modelDiscovery: tiered, inheritedModelSettings })
         toClaude.onChatComposerSubmit()
         await Promise.resolve()
@@ -1229,7 +1228,7 @@ describe('/model and /effort slash commands', () => {
         pinInherited.onChatComposerSubmit()
         await Promise.resolve()
         expect(pinInherited.onModelSettingsChange).toHaveBeenCalledWith(expect.objectContaining({
-            provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: 'high',
+            provider: 'codex', model: 'gpt-5.4', reasoning_effort: 'high',
         }))
         expect(pinInherited.setChatDraft).toHaveBeenCalledWith('')
         expect(sendConversationTurnValidated).not.toHaveBeenCalled()
@@ -1237,7 +1236,7 @@ describe('/model and /effort slash commands', () => {
         // Explicit model: /effort default clears reasoning_effort.
         const clearExplicit = createComposer({
             chatDraft: '/effort default',
-            modelSettings: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: 'high' },
+            modelSettings: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: 'high' },
         })
         clearExplicit.onChatComposerSubmit()
         await Promise.resolve()
@@ -1290,7 +1289,6 @@ describe('/model and /effort slash commands', () => {
     it('preserves inherited Summary, Service tier, and ACP session controls when /effort pins the inherited model', async () => {
         const inherited = {
             provider: 'codex',
-            llm_profile: null,
             model: 'gpt-5.4',
             reasoning_effort: 'low',
             reasoning_summary: 'detailed',

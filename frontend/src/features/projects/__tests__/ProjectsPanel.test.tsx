@@ -6130,11 +6130,8 @@ describe('ProjectsPanel', () => {
     })
   })
 
-  it('shares one profile load across picker and /model, allows submit button for /model when Codex is unavailable, and clears retired Codex warnings on live default swap', async () => {
+  it('allows submit button for /model when Codex is unavailable and clears retired Codex warnings on live default swap', async () => {
     const user = userEvent.setup()
-    let profileRequestCount = 0
-    let resolveProfiles!: () => void
-    const profilesReady = new Promise<void>((resolve) => { resolveProfiles = resolve })
     const settingsWrites: Record<string, unknown>[] = []
     let codexStatus: 'unavailable' | 'available' = 'unavailable'
     let liveParent = {
@@ -6170,15 +6167,6 @@ describe('ProjectsPanel', () => {
 
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = resolveRequestUrl(input)
-      if (url.includes('/llm-profiles')) {
-        profileRequestCount += 1
-        await profilesReady
-        return new Response(JSON.stringify({
-          profiles: [
-            { id: 'review-local', label: 'Reviewer Local', provider: 'openai_compatible', configured: true, models: ['review-profile-model'], default_model: 'review-profile-model' },
-          ],
-        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
-      }
       if (url.includes('/workspace/api/settings')) {
         return new Response(JSON.stringify({
           models: {

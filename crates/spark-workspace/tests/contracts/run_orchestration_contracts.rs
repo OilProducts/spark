@@ -498,7 +498,6 @@ fn seed_conversation(settings: &SparkSettings, project_path: &str, conversation_
             "chat_mode": "chat",
             "provider": "codex",
             "model": null,
-            "llm_profile": null,
             "reasoning_effort": null,
             "title": "Run thread",
             "created_at": "2026-01-01T00:00:00Z",

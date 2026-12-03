@@ -124,7 +124,6 @@ async fn conversation_turn_route_executes_injected_backend_and_preserves_validat
             "message": "Ship it",
             "provider": "openai",
             "model": "gpt-5",
-            "llm_profile": null,
             "reasoning_effort": "HIGH",
             "chat_mode": "chat"
         })),
@@ -144,7 +143,6 @@ async fn conversation_turn_route_executes_injected_backend_and_preserves_validat
     let effective = &crate::conversation_payload(changes)["effective"];
     assert_eq!(effective["provider"], "openai");
     assert_eq!(effective["model"], "gpt-5");
-    assert_eq!(effective["llm_profile"], Value::Null);
     assert_eq!(effective["reasoning_effort"], "high");
     assert_eq!(
         crate::stored_snapshot(&settings.data_dir, "conversation-http-turn")["turns"]

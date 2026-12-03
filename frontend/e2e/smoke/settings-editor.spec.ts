@@ -11,7 +11,6 @@ test.beforeEach(async ({ context }) => {
     // On the context, so second pages a test opens get it too; a test's own page route still wins.
     await context.route('**/workspace/api/projects/chat-models**', route => route.fulfill({
         json: {
-            provider_reasoning_efforts: { codex: ['low', 'medium', 'high', 'xhigh'], openai: ['low', 'medium', 'high'], anthropic: ['low', 'medium', 'high'] },
             providers: { codex: { status: 'available', error: null }, openai: { status: 'available', error: null }, anthropic: { status: 'available', error: null } },
             models: [
                 { provider: 'openai', id: 'gpt-5.5', display: 'gpt-5.5', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] },
@@ -542,7 +541,7 @@ test('chat coalesces rapid custom model edits against real backend revisions', a
     mkdirSync(project, { recursive: true })
     expect((await page.request.post('/workspace/api/projects/register', { data: { project_path: project } })).ok()).toBeTruthy()
     const conversationPath = '/workspace/api/conversations/cr0125-browser-chat'
-    const initial = { provider: 'codex', llm_profile: null, model: 'gpt-codex-test', reasoning_effort: 'low' }
+    const initial = { provider: 'codex', model: 'gpt-codex-test', reasoning_effort: 'low' }
     const created = await page.request.put(`${conversationPath}/settings`, { data: {
         project_path: project, expected_revision: '0', model_settings: initial,
     } })
@@ -612,7 +611,7 @@ test('chat coalesces rapid custom model edits against real backend revisions', a
     await release()
     await expect(model).toHaveAttribute('title', 'Chosen for this chat with the model picker. (Ctrl+/ or ⌘/)')
     await expect(model).toBeEnabled()
-    const final = { provider: 'anthropic', llm_profile: null, model: 'final-model', reasoning_effort: 'high' }
+    const final = { provider: 'anthropic', model: 'final-model', reasoning_effort: 'high' }
     await expect.poll(async () => (await read())?.settings?.models.stored).toMatchObject(final)
     expect(statuses).toEqual([200, 200, 200])
     expect(requests.map((request) => request.expected_revision)).toEqual([settingsRevisionOf(createdRow), ...acked.slice(0, 2)])
@@ -625,7 +624,6 @@ test('picker default persists workspace resets', async ({ page }) => {
     const read = async () => (await page.request.get('/workspace/api/settings')).json()
     const original = (await read()).models
     await page.route('**/workspace/api/projects/chat-models**', route => route.fulfill({ json: {
-        provider_reasoning_efforts: { codex: ['low', 'medium', 'high', 'xhigh'], openai: ['low', 'medium', 'high'], anthropic: ['low', 'medium', 'high'] },
         providers: { codex: { status: 'available', error: null }, anthropic: { status: 'available', error: null } },
         models: [{ provider: 'codex', id: 'discovery-default', display: 'Discovery default', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] }, { provider: 'anthropic', id: 'claude-opus-4-6', display: 'claude-opus-4-6', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] }],
     } }))
@@ -663,7 +661,7 @@ test('mission picker default persists through the real conversation backend', as
     expect((await page.request.post('/workspace/api/projects/register', { data: { project_path: project } })).ok()).toBeTruthy()
     const readSettings = async () => (await page.request.get('/workspace/api/settings')).json()
     const original = (await readSettings()).models
-    const parent = { provider: 'anthropic', llm_profile: null, model: 'workspace-parent', reasoning_effort: 'low' }
+    const parent = { provider: 'anthropic', model: 'workspace-parent', reasoning_effort: 'low' }
     expect((await page.request.patch('/workspace/api/settings', { data: { section: 'models', expected_revision: original.revision, value: parent } })).ok()).toBeTruthy()
     try {
         const response = await page.request.post(`/workspace/api/missions?project_path=${encodeURIComponent(project)}`, { data: { fields: { title: 'Picker reset mission', description: 'Reset model', archived: false }, actor: 'human' } })

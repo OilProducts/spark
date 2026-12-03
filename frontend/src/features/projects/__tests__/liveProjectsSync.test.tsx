@@ -74,9 +74,6 @@ describe('live project registry sync', () => {
             if (url.includes('/workspace/api/projects/chat-models')) {
                 return jsonResponse({ providers: {}, models: [] })
             }
-            if (url.includes('/attractor/api/llm-profiles')) {
-                return jsonResponse({ profiles: [] })
-            }
             return jsonResponse({})
         }))
 
@@ -144,7 +141,6 @@ describe('live project registry sync', () => {
             }
             if (url.includes('/workspace/api/projects/metadata')) return jsonResponse({ branch: 'main', commit: 'abc' })
             if (url.includes('/workspace/api/projects/chat-models')) return jsonResponse({ providers: {}, models: [] })
-            if (url.includes('/attractor/api/llm-profiles')) return jsonResponse({ profiles: [] })
             return jsonResponse({})
         }))
 

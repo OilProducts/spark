@@ -265,7 +265,7 @@ pub struct ResolvedContinueFlow {
     /// The flow's role settings, by node.
     #[serde(default)]
     pub roles: BTreeMap<String, ExecutionConfig>,
-    /// The new run's project's model settings and LLM profiles, as captured
+    /// The new run's project's model and execution settings, as captured
     /// context entries.
     #[serde(default)]
     pub captured_settings: ContextMap,

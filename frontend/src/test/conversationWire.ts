@@ -46,7 +46,6 @@ export function conversationPayload(fixture: Fixture): Fixture {
         effective: {
             provider: fixture.provider ?? null,
             model: fixture.model ?? null,
-            llm_profile: null,
             reasoning_effort: fixture.reasoning_effort ?? null,
         },
         ...(fixture.standing_role !== undefined ? { standing_role: fixture.standing_role } : {}),

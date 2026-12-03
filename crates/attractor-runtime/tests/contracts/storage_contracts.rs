@@ -799,7 +799,6 @@ fn fixture_derived_python_api_run_roots_read_without_additive_caches() {
             "git_branch": null,
             "git_commit": null,
             "last_error": "",
-            "llm_profile": null,
             "llm_provider": "codex",
             "model": "compat-model",
             "outcome": "success",
