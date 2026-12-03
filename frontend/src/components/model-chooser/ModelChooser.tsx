@@ -123,18 +123,19 @@ export function ModelChooser({
     const checking = (provider: string) => isProviderChecking(discovery, provider)
 
     const isInherited = !value.provider && !value.llm_profile
-    // An owned selection with no model to run shows as such, not as a catalog default it won't run.
-    const incomplete = modelRequirement(value, profiles, statuses) === 'missing'
+    // Lookups go by the harness and profile the selectors resolve to, as a launch resolves them.
+    const owned = { ...value, ...harnessSelection(value, profiles) }
+    const below = { ...EMPTY_MODEL_SETTINGS, ...inherited, ...harnessSelection(inherited ?? EMPTY_MODEL_SETTINGS, profiles) }
+    const effective = effectiveModelSettings(owned, inherited && below)
+    const resolved = resolveModelSettings(effective, profiles, discovery)
+    const defaults = resolveModelSettings(below, profiles, discovery)
+    // A selection with no model to run, its own or inherited, shows as such, not as a catalog default it won't run.
+    const incomplete = modelRequirement(effective, profiles, statuses) === 'missing'
     const invalidModel = invalidModelProp || incomplete
     const invalidMessage = incomplete
         ? 'Choose a model for this provider or profile.'
         : 'Choose a compatible model for this provider or profile.'
     const isUsingDefault = isInherited || (!value.model && !incomplete)
-    // Lookups go by the harness and profile the selectors resolve to, as a launch resolves them.
-    const owned = { ...value, ...harnessSelection(value, profiles) }
-    const effective = effectiveModelSettings(owned, inherited && { ...inherited, ...harnessSelection(inherited, profiles) })
-    const resolved = resolveModelSettings(effective, profiles, discovery)
-    const defaults = resolveModelSettings(inherited ?? EMPTY_MODEL_SETTINGS, profiles, discovery)
 
     const { groups, rows: allRows, unavailableProviders } = buildModelCatalog(profiles, discovery, excludeAcp)
 
