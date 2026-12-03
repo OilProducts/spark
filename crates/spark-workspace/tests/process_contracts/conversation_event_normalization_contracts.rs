@@ -768,6 +768,41 @@ fn start_turn_prepares_agent_request_with_persisted_history_and_selectors() {
 }
 
 #[test]
+fn a_turn_changing_the_model_drops_the_inherited_service_tier() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("spark-home/config");
+    fs::create_dir_all(&config).expect("config dir");
+    fs::write(
+        config.join("spark.toml"),
+        "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\nservice_tier = \"fast\"\n",
+    )
+    .expect("write default models");
+    let service = crate::conversations(settings(temp.path()));
+    let tier = |id: &str, model: Option<&str>, effort: Option<&str>| {
+        service
+            .start_turn(
+                id,
+                ConversationTurnRequest {
+                    project_path: "/projects/tier".to_string(),
+                    message: "Question".to_string(),
+                    model: model.map(str::to_string),
+                    reasoning_effort: effort.map(str::to_string),
+                    ..ConversationTurnRequest::default()
+                },
+            )
+            .expect("turn");
+        let snapshot = service
+            .get_snapshot(id, Some("/projects/tier"))
+            .expect("snapshot");
+        snapshot["settings"]["models"]["stored"]["service_tier"].clone()
+    };
+    // A tier is chosen with its model: keeping the model keeps it.
+    assert_eq!(tier("tier-effort", None, Some("high")), json!("fast"));
+    assert_eq!(tier("tier-same", Some("test-model"), None), json!("fast"));
+    assert_eq!(tier("tier-other", Some("other-model"), None), Value::Null);
+}
+
+#[test]
 fn start_turn_agent_history_does_not_hydrate_removed_legacy_state_turns() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());

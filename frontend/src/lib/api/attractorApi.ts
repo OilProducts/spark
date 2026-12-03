@@ -360,6 +360,7 @@ export interface RunAgentSettingsResponse {
     thinking_budget_tokens?: number | null
     reasoning_mode?: string | null
     reasoning_summary?: string | null
+    service_tier?: string | null
     session_config?: Record<string, string>
 }
 
@@ -850,6 +851,7 @@ function parseRunAgentSettings(value: unknown): Record<string, RunAgentSettingsR
                     : undefined,
             reasoning_mode: asOptionalNullableString(entry.reasoning_mode),
             reasoning_summary: asOptionalNullableString(entry.reasoning_summary),
+            service_tier: asOptionalNullableString(entry.service_tier),
             ...(sessionConfig && Object.keys(sessionConfig).length > 0 ? { session_config: sessionConfig } : {}),
         }
     }

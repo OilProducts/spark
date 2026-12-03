@@ -78,24 +78,6 @@ export function findModelMetadata(
     )
 }
 
-function canonicalHarness(settings: Pick<ModelSettings, 'provider' | 'llm_profile'> | undefined): string | null {
-    if (!settings) return null
-    if (settings.llm_profile) return `profile:${settings.llm_profile.trim().toLowerCase()}`
-    const provider = settings.provider?.trim().toLowerCase()
-    if (!provider) return null
-    if (provider === 'claude_code') return 'claude-code'
-    if (provider === 'google') return 'gemini'
-    return provider
-}
-
-/** Whether `value` inherits unset model/controls from `inherited` (no harness set, or the same harness). */
-export function inheritsFromHarness(value: ModelSettings, inherited: ModelSettings | undefined): boolean {
-    if (!inherited) return false
-    const own = canonicalHarness(value)
-    if (!own) return true
-    return own === canonicalHarness(inherited)
-}
-
 function inheritUnsetSecondarySettings(
     value: ModelSettings,
     inherited: ModelSettings | undefined,
@@ -133,21 +115,87 @@ function inheritUnsetSecondarySettings(
     return out
 }
 
+/**
+ * The provider a selector names, as the runtime identifies it (`HarnessIdentity::parse`, then
+ * `provider_identity`): trimmed, an `acp:` prefix in any case with the harness ID kept as written,
+ * native harness and built-in provider aliases resolved, and anything else lowercased.
+ */
+export function providerIdentity(provider: string | null | undefined): string | null {
+    const selector = provider?.trim()
+    if (!selector) return null
+    if (selector.slice(0, 4).toLowerCase() === 'acp:') return `acp:${selector.slice(4)}`
+    const name = selector.toLowerCase()
+    if (name === 'claude-code' || name === 'claude_code') return 'claude-code'
+    return PROVIDER_ALIASES.get(name.replace(/-/g, '_')) ?? name
+}
+
+const PROVIDER_ALIASES = new Map([['claude', 'anthropic'], ['google', 'gemini'], ['google_gemini', 'gemini'], ['compatible', 'openai_compatible'], ['openai_compatible', 'openai_compatible']])
+
+/**
+ * The provider and profile a selection runs on, as the runtime resolves its selectors (`selection` in
+ * agent_settings.rs): the profile `llm_profile` names, else a configured profile a provider selector other
+ * than a native or ACP harness names, else the provider by its identity. A profile not configured here
+ * keeps the name it was given.
+ */
+export function harnessSelection(
+    value: Pick<ModelSettings, 'provider' | 'llm_profile'>,
+    profiles: LlmProfileMetadata[],
+): { provider: string | null; llm_profile: string | null } {
+    const provider = providerIdentity(value.provider)
+    const named = value.llm_profile?.trim() || null
+    const harness = provider === 'codex' || provider === 'claude-code' || provider?.startsWith('acp:')
+    const selector = named ?? (harness ? null : provider)
+    const profile = selector ? profiles.find((entry) => entry.id.toLowerCase() === selector.toLowerCase()) : undefined
+    if (profile) return { provider: named ? provider : null, llm_profile: profile.id }
+    return { provider, llm_profile: named }
+}
+
+/**
+ * Whether a selection has a model to run, as a launch decides it (`check_models` in the runtime). A scope
+ * that sets no harness takes one from below. One that sets a harness runs its own model, else its
+ * harness's default: an ACP harness that offers no choice of model, or a profile (named by either
+ * selector) with a default model; the `harness default` marker names no model. It is `missing` when
+ * a launch would refuse it, since layers below cannot complete it, and `pending` while discovery
+ * has yet to show what its ACP harness or profile needs.
+ */
+export function modelRequirement(
+    value: Pick<ModelSettings, 'provider' | 'llm_profile' | 'model'>,
+    profiles: LlmProfileMetadata[],
+    statuses?: ProjectChatModelsResponse['providers'],
+): 'met' | 'missing' | 'pending' {
+    const model = value.model?.trim()
+    const marker = model?.toLowerCase() === 'harness default'
+    const { provider, llm_profile } = harnessSelection(value, profiles)
+    if ((model && !marker) || (!provider && !llm_profile)) return 'met'
+    if (llm_profile) {
+        const profile = profiles.find((entry) => entry.id === llm_profile)
+        if (!profile) return 'pending'
+        return profile.default_model?.trim() && !marker ? 'met' : 'missing'
+    }
+    if (provider!.startsWith('acp:')) {
+        const harness = statuses?.[provider!]
+        if (harness?.status !== 'available') return 'pending'
+        return harness.capabilities?.model_selection?.state === 'supported' ? 'missing' : 'met'
+    }
+    return 'missing'
+}
+
+/** A scope that sets no harness inherits from `inherited`; one that sets a harness owns its selection wholesale. */
 export function effectiveModelSettings(value: ModelSettings, inherited?: ModelSettings): ModelSettings {
-    const inherits = (!value.provider && !value.llm_profile) || (!value.model && inheritsFromHarness(value, inherited))
+    const inherits = !value.provider && !value.llm_profile
     return {
         ...value,
         ...(inherits ? inheritUnsetSecondarySettings(value, inherited) : {}),
-        provider: value.provider || (!value.llm_profile ? inherited?.provider : null) || null,
-        llm_profile: value.llm_profile || (!value.provider ? inherited?.llm_profile : null) || null,
+        provider: value.provider || (inherits ? inherited?.provider : null) || null,
+        llm_profile: value.llm_profile || (inherits ? inherited?.llm_profile : null) || null,
         model: value.model || (inherits ? inherited?.model : null) || null,
         reasoning_effort: value.reasoning_effort || (inherits ? inherited?.reasoning_effort : null) || null,
     }
 }
 
 /**
- * Pins the same inherited effective model, preserving any secondary settings explicitly authored on
- * the current scope while inheriting only fields the current scope leaves unset.
+ * Pins the inherited effective model on a scope that sets no harness, preserving any secondary
+ * settings explicitly authored on the scope while inheriting only fields it leaves unset.
  * Actual provider/model switches use `selectModelSettings`.
  */
 export function pinInheritedModelSettings(
@@ -188,9 +236,11 @@ export function resolveModelSettings(
     const profile = settings.llm_profile ? profiles.find((entry) => entry.id === settings.llm_profile) : undefined
     const provider = profile?.provider || settings.provider || null
     const model = settings.model || profile?.default_model || null
+    // With no model of its own, a harness runs its default only where a launch would find one.
+    const runsDefault = Boolean(settings.model) || modelRequirement(settings, profiles, statuses) === 'met'
     const meta = settings.llm_profile
         ? (profile ? discovery?.payload?.models.find((entry) => entry.llm_profile === profile.id && entry.id === model) : undefined)
-        : findModelMetadata(discovery, provider, model)
+        : runsDefault ? findModelMetadata(discovery, provider, model) : undefined
     const fallback = !settings.llm_profile && provider && !!model && !meta
         ? discovery?.payload?.provider_reasoning_efforts?.[provider]
         : undefined
@@ -357,27 +407,29 @@ export function selectModelSettings(
     discovery: ModelDiscoveryState | null,
     inherited?: ModelSettings,
 ): ModelSettings {
-    const same = selection.provider === value.provider
-        && selection.llm_profile === value.llm_profile
-        && (selection.model || null) === value.model
-    const unknown = !!selection.provider && selection.provider === value.provider && isProviderChecking(discovery, selection.provider)
+    // A scope that sets no harness starts from what it runs: the selection it saves owns its harness,
+    // so it keeps the inherited controls the chosen model offers, as an explicit selection would.
+    const from = !value.provider && !value.llm_profile ? effectiveModelSettings(value, inherited) : value
+    const sameProvider = providerIdentity(selection.provider) === providerIdentity(from.provider)
+    const same = sameProvider
+        && selection.llm_profile === from.llm_profile
+        && (selection.model || null) === from.model
+    const unknown = !!selection.provider && sameProvider && isProviderChecking(discovery, selection.provider)
     const meta = resolveModelSettings({ ...EMPTY_MODEL_SETTINGS, ...selection }, profiles, discovery).meta
     const keep = (current: string | null | undefined, offered?: string[]) =>
         same || unknown || current == null || offered?.includes(current) ? current : null
-    const thinking = keep(value.thinking, meta?.supported_thinking)
-    // An inherited tier goes with an inherited selection to a model that offers it.
-    const tier = (inheritsFromHarness(value, inherited) ? effectiveModelSettings(value, inherited).service_tier : undefined) ?? value.service_tier
+    const thinking = keep(from.thinking, meta?.supported_thinking)
     return {
-        ...value,
+        ...from,
         provider: selection.provider,
         llm_profile: selection.llm_profile,
         model: selection.model || null,
         thinking,
-        thinking_budget_tokens: thinking === value.thinking ? value.thinking_budget_tokens : null,
-        reasoning_mode: keep(value.reasoning_mode, meta?.supported_reasoning_modes),
-        reasoning_summary: keep(value.reasoning_summary, meta?.supported_reasoning_summaries),
-        service_tier: keep(tier, meta?.supported_service_tiers),
-        session_config: selection.provider === value.provider ? value.session_config : undefined,
+        thinking_budget_tokens: thinking === from.thinking ? from.thinking_budget_tokens : null,
+        reasoning_mode: keep(from.reasoning_mode, meta?.supported_reasoning_modes),
+        reasoning_summary: keep(from.reasoning_summary, meta?.supported_reasoning_summaries),
+        service_tier: keep(from.service_tier, meta?.supported_service_tiers),
+        session_config: sameProvider ? from.session_config : undefined,
     }
 }
 

@@ -1156,8 +1156,11 @@ describe('RunsPanel', () => {
 
     const graphPreviewPayload = {
       status: 'ok',
+      // The flow's defaults resolve below the launch request, so they are never echoed as overrides.
+      flow: { defaults: { llm_provider: 'codex', llm_profile: 'team', reasoning_effort: 'high' } },
       graph: {
         graph_attrs: {},
+        metadata: {},
         nodes: [
           { id: 'start', label: 'Start', shape: 'Mdiamond' },
           { id: 'failed_node', label: 'Failed Node', shape: 'box' },
@@ -1502,14 +1505,15 @@ describe('RunsPanel', () => {
       return url.endsWith('/attractor/pipelines') && init?.method === 'POST'
     })
     expect(startCall).toBeDefined()
-    // The launch runs the installed flow by name; runs start only from live files.
+    // The launch runs the installed flow by name; runs start only from live files. The flow's own
+    // defaults resolve below the launch request, so they are not echoed as overrides.
     const startBody = JSON.parse(String(startCall?.[1]?.body))
     expect(startBody).toMatchObject({
       flow_name: 'selected.dot',
       working_directory: '/tmp/project-one/worktree',
       model: null,
-      reasoning_effort: 'high',
     })
+    expect(startBody).not.toHaveProperty('reasoning_effort')
     expect(startBody.launch_context).toEqual({ 'context.topic': 'original topic', 'context.audience': 'operators' })
     expect(selectSelectedRunId(useStore.getState())).toBe('run-rerun-new')
     expect(useStore.getState().viewMode).toBe('runs')

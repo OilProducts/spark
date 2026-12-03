@@ -26,11 +26,12 @@ vi.mock('@/features/roles/rolesModel', async (importOriginal) => ({
 
 vi.mock('@/components/model-chooser/useModelOptions', () => ({
     refreshModelOptions: () => {},
-    useModelOptions: () => ({ projectPath: null, payload: { models: [{ provider: 'openai', id: 'gpt-5.5', display: 'gpt-5.5', is_default: false, supported_reasoning_efforts: ['high'] }, { provider: 'codex', id: 'gpt-5.4', display: 'gpt-5.4', is_default: true, supported_service_tiers: ['fast'] }], providers: { codex: { status: 'available', error: null } } } }),
+    useModelOptions: () => ({ projectPath: null, payload: { models: [{ provider: 'openai', id: 'gpt-5.5', display: 'gpt-5.5', is_default: false, supported_reasoning_efforts: ['high'] }, { provider: 'codex', id: 'gpt-5.4', display: 'gpt-5.4', is_default: true, supported_service_tiers: ['fast'] }, { provider: 'acp:fake', id: 'deep', display: 'Deep', is_default: true }], providers: { codex: { status: 'available', error: null }, 'acp:fake': { status: 'available', error: null, label: 'Fake ACP', setup_status: 'ready', config_options: ['Approval', 'Sandbox'].map((id) => ({ id, name: id, type: 'select', currentValue: 'ask', options: [{ value: 'ask', name: 'ask' }, { value: 'auto', name: 'auto' }] })) } } } }),
 }))
 
+const llmProfiles = vi.hoisted(() => ({ current: [] as { id: string; provider: string; models: string[]; default_model?: string; configured: boolean }[] }))
 vi.mock('@/lib/useLlmProfiles', () => ({
-  useLlmProfiles: () => [],
+  useLlmProfiles: () => llmProfiles.current,
 }))
 
 afterEach(() => {
@@ -378,7 +379,7 @@ describe('Accessible node inspector fields', () => {
     expectLabelsAndReferences()
   })
 
-  it('shows the workspace Fast tier inherited through an unset or provider-only step and clears it when pinning to Standard', async () => {
+  it('shows the workspace Fast tier inherited through an unset step and clears it when pinning to Standard, while a provider-only step owns its harness', async () => {
     const user = userEvent.setup()
     const saved = useStore.getState()
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({
@@ -396,15 +397,78 @@ describe('Accessible node inspector fields', () => {
       expect(props.onPropertyChange).toHaveBeenCalledWith('service_tier', '')
       view.unmount()
 
-      // A provider-only node naming the same Codex harness also inherits gpt-5.4 at Fast.
-      props.onPropertyChange.mockClear()
+      // A provider-only node naming the same Codex harness owns it: it takes neither the workspace's
+      // gpt-5.4 nor its tier, and shows that it runs no model.
       render(<NodeInspectorPanel {...props} selectedNode={{ ...props.selectedNode!, data: { ...props.selectedNode!.data, llm_provider: 'codex' } }} />)
-      await user.click(await screen.findByRole('button', { name: 'Model: gpt-5.4, codex, Default, Tier: Fast' }))
+      expect(await screen.findByRole('button', { name: 'Model: No model, codex' })).toHaveAttribute('aria-invalid', 'true')
+      expect(screen.queryByRole('button', { name: /Tier: Fast/ })).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+      useStore.setState({ activeProjectPath: saved.activeProjectPath, flowMetadata: saved.flowMetadata })
+    }
+  })
+
+  it('shows a step inheriting a provider-only flow as running no model, so a control edit pins no catalog model', async () => {
+    const user = userEvent.setup()
+    const saved = useStore.getState()
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      models: { scope: 'workspace', source: 'workspace', revision: '1', stored: {}, effective: { provider: 'openai', model: 'gpt-5.5' } },
+    })))
+    useStore.setState({ activeProjectPath: '/project', flowMetadata: { llm_provider: 'codex' } })
+    try {
+      const props = panelProps()
+      render(<NodeInspectorPanel {...props} />)
+      // The flow owns Codex with no model: neither the workspace's gpt-5.5 nor Codex's catalog default gpt-5.4.
+      const trigger = await screen.findByRole('button', { name: 'Model: No model, codex, Default' })
+      expect(trigger).toHaveAttribute('aria-invalid', 'true')
+      // Effort and tier stay locked, so no control edit can pin gpt-5.4 on the step.
+      expect(screen.getByRole('button', { name: 'Reasoning effort: unavailable' })).toBeDisabled()
+      await user.click(trigger)
+      expect(screen.queryByRole('button', { name: /More options/ })).toBeNull()
+      expect(screen.queryByRole('group', { name: 'Service tier' })).toBeNull()
+      expect(props.onPropertyChange).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+      useStore.setState({ activeProjectPath: saved.activeProjectPath, flowMetadata: saved.flowMetadata })
+    }
+  })
+
+  it('offers the default a normalized flow selector resolves to', async () => {
+    const user = userEvent.setup()
+    const saved = useStore.getState()
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      models: { scope: 'workspace', source: 'workspace', revision: '1', stored: {}, effective: { provider: 'openai', model: 'gpt-5.5' } },
+    })))
+    llmProfiles.current = [{ id: 'gemini', provider: 'gemini', models: ['gemini-pro'], default_model: 'gemini-pro', configured: true }]
+    useStore.setState({ activeProjectPath: '/project', flowMetadata: { llm_provider: 'google' } })
+    try {
+      const props = panelProps('agent_task', { llm_provider: 'openai', llm_model: 'gpt-5.5' })
+      render(<NodeInspectorPanel {...props} />)
+      await user.click(await screen.findByRole('button', { name: /^Model: gpt-5.5/ }))
+      // google routes to the configured gemini profile, whose default runs below this step.
+      expect(screen.getByRole('button', { name: 'Use default · gemini-pro' })).toBeInTheDocument()
+    } finally {
+      vi.unstubAllGlobals()
+      llmProfiles.current = []
+      useStore.setState({ activeProjectPath: saved.activeProjectPath, flowMetadata: saved.flowMetadata })
+    }
+  })
+
+  it('pinning an inherited ACP harness keeps its inherited session controls', async () => {
+    const user = userEvent.setup()
+    const saved = useStore.getState()
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      models: { scope: 'workspace', source: 'workspace', revision: '1', stored: {}, effective: { provider: 'acp:fake', model: 'deep', session_config: { Approval: 'auto' } } },
+    })))
+    useStore.setState({ activeProjectPath: '/project', flowMetadata: {} })
+    try {
+      const props = panelProps()
+      render(<NodeInspectorPanel {...props} />)
+      await user.click(await screen.findByRole('button', { name: /^Model: Deep/ }))
       await user.click(screen.getByRole('button', { name: /More options/ }))
-      await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Standard' }))
-      expect(props.onPropertyChange).toHaveBeenCalledWith('llm_provider', 'codex')
-      expect(props.onPropertyChange).toHaveBeenCalledWith('llm_model', 'gpt-5.4')
-      expect(props.onPropertyChange).toHaveBeenCalledWith('service_tier', '')
+      await user.selectOptions(within(screen.getByRole('group', { name: 'Session controls' })).getByRole('combobox', { name: 'Sandbox' }), 'auto')
+      expect(props.onPropertyChange).toHaveBeenCalledWith('llm_provider', 'acp:fake')
+      expect(props.onPropertyChange).toHaveBeenCalledWith('session_config', '{"Approval":"auto","Sandbox":"auto"}')
     } finally {
       vi.unstubAllGlobals()
       useStore.setState({ activeProjectPath: saved.activeProjectPath, flowMetadata: saved.flowMetadata })

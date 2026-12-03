@@ -2580,9 +2580,13 @@ fn run_flow_on_acp(
     let runner = RuntimeHandlerRunner::new()
         .with_codergen_backend_factory(|| Box::new(RustLlmCodergenBackend::new(Client::new())));
     let mut record = attractor_core::RunRecord::new("run-acp", temp.to_string_lossy());
-    record.provider = "codex".to_string();
-    record.llm_provider = "codex".to_string();
-    record.model = "test-model".to_string();
+    // The launch requests Codex for the run unless the flow's defaults select
+    // a harness, which a launch request would outrank.
+    if flow.defaults.llm_provider.is_none() {
+        record.provider = "codex".to_string();
+        record.llm_provider = "codex".to_string();
+        record.model = "test-model".to_string();
+    }
     let result = attractor_runtime::PipelineExecutor::new(runner)
         .execute(attractor_runtime::ExecuteRunRequest {
             store: attractor_runtime::RunStore::for_runs_dir(temp.join("runs")),
@@ -2679,9 +2683,12 @@ fn acp_flow_session_controls_reach_the_resolved_harness_exactly_or_fail_before_p
     assert_eq!(result.status, "completed", "{}", result.failure_reason);
     assert_eq!(chosen(&log), exact);
 
-    // The flow default's apply on the flow's default harness.
+    // The flow default's apply on the flow's default harness, to a node that
+    // selects no harness of its own.
     let temp = tempdir().unwrap();
-    let mut flow = session_flow(nodes.clone());
+    let mut inherits = nodes.clone();
+    inherits["task"]["execution"] = json!({});
+    let mut flow = session_flow(inherits);
     flow.defaults.llm_provider = Some("acp:fake".into());
     flow.defaults.session_config = BTreeMap::from([("Mode/ID".into(), "Auto/Edit".into())]);
     let (result, log) = run_flow_on_acp(temp.path(), flow, script.clone());

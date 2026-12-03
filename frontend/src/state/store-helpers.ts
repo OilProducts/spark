@@ -10,6 +10,7 @@ import type {
 import type { ModelSettings } from '@/lib/api/settingsApi'
 import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 import { isAbsoluteProjectPath, normalizeProjectPath } from '@/lib/projectPaths'
+import { sessionConfigText } from '@/lib/llmSuggestions'
 
 export const DEFAULT_UI_DEFAULTS: UiDefaults = {
     llm_model: '',
@@ -20,15 +21,14 @@ export const DEFAULT_UI_DEFAULTS: UiDefaults = {
 
 /**
  * The model settings a flow's agent steps run with when they set none, resolved as a launch does
- * over `below`, the project's (else the workspace's) effective settings: the flow's harness
- * selection, else below's. Below's controls apply only under the same harness, and a flow naming
- * its own model takes no Service tier from below.
+ * over `below`, the workspace's effective settings: a flow that names a harness owns its defaults
+ * wholesale; one that names none tweaks below's, and naming its own model takes no Service tier
+ * from below.
  */
 export const flowStepModelDefaults = (flow: FlowDefinitionMetadata, below: ModelSettings | undefined) => {
     const text = (value: unknown) => value == null ? '' : String(value)
     const flowHarness = flow.llm_profile || flow.llm_provider || ''
-    // ponytail: harnesses compare by selector text; resolve aliases here if the editor ever writes them.
-    const own = !flowHarness || flowHarness === (below?.llm_profile || below?.provider || '') ? below : undefined
+    const own = flowHarness ? undefined : below
     const thinking = flow.thinking || text(own?.thinking)
     return {
         llm_provider: flowHarness ? (flow.llm_profile ? '' : text(flow.llm_provider)) : (below?.llm_profile ? '' : text(below?.provider)),
@@ -40,6 +40,7 @@ export const flowStepModelDefaults = (flow: FlowDefinitionMetadata, below: Model
         reasoning_mode: flow.reasoning_mode || text(own?.reasoning_mode),
         reasoning_summary: flow.reasoning_summary || text(own?.reasoning_summary),
         service_tier: flow.service_tier || (flow.llm_model ? '' : text(own?.service_tier)),
+        session_config: flow.session_config || sessionConfigText(own?.session_config),
     }
 }
 

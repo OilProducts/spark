@@ -13,8 +13,9 @@ import {
     effectiveModelSettings,
     effortLabel,
     findModelMetadata,
-    inheritsFromHarness,
     isChoiceAvailable,
+    harnessSelection,
+    modelRequirement,
     isProviderChecking,
     isProviderUnavailable,
     isSameModelRef,
@@ -70,7 +71,7 @@ export function ModelChooser({
     defaultLabel = inheritLabel,
     layout = 'fields',
     disabled = false,
-    invalidModel = false,
+    invalidModel: invalidModelProp = false,
     defaultPrefix = 'Default',
     title,
     sessionControls: withControls = true,
@@ -122,10 +123,19 @@ export function ModelChooser({
     const checking = (provider: string) => isProviderChecking(discovery, provider)
 
     const isInherited = !value.provider && !value.llm_profile
-    const isUsingDefault = isInherited || !value.model
-    const effective = effectiveModelSettings(value, inherited)
+    // Lookups go by the harness and profile the selectors resolve to, as a launch resolves them.
+    const owned = { ...value, ...harnessSelection(value, profiles) }
+    const below = { ...EMPTY_MODEL_SETTINGS, ...inherited, ...harnessSelection(inherited ?? EMPTY_MODEL_SETTINGS, profiles) }
+    const effective = effectiveModelSettings(owned, inherited && below)
     const resolved = resolveModelSettings(effective, profiles, discovery)
-    const defaults = resolveModelSettings(inherited ?? EMPTY_MODEL_SETTINGS, profiles, discovery)
+    const defaults = resolveModelSettings(below, profiles, discovery)
+    // A selection with no model to run, its own or inherited, shows as such, not as a catalog default it won't run.
+    const incomplete = modelRequirement(effective, profiles, statuses) === 'missing'
+    const invalidModel = invalidModelProp || incomplete
+    const invalidMessage = incomplete
+        ? 'Choose a model for this provider or profile.'
+        : 'Choose a compatible model for this provider or profile.'
+    const isUsingDefault = isInherited || (!value.model && !incomplete)
 
     const { groups, rows: allRows, unavailableProviders } = buildModelCatalog(profiles, discovery, excludeAcp)
 
@@ -165,7 +175,7 @@ export function ModelChooser({
         : []
 
     const chosen = (choice: ModelChoiceOption) =>
-        (value.model ?? '') === choice.model && value.provider === choice.provider && value.llm_profile === choice.llm_profile
+        (value.model ?? '') === choice.model && owned.provider === choice.provider && owned.llm_profile === choice.llm_profile
 
     // Give each visible model one Arrow stop when search is empty, with Pinned and Recent taking precedence over regular groups.
     const quickRefs = [...pinnedRows, ...recentRows]
@@ -244,18 +254,16 @@ export function ModelChooser({
     // A saved model the provider no longer lists, or a custom one: allowed, but worth a note in fields layout.
     const unlisted = layout === 'fields'
         && !invalidModel
-        && Boolean(value.provider)
-        && !value.llm_profile
+        && Boolean(owned.provider)
+        && !owned.llm_profile
         && Boolean(value.model)
-        && !unavailable(value.provider!)
-        && Boolean(discovery?.payload?.models.some((entry) => entry.provider === value.provider && !entry.llm_profile))
-        && !findModelMetadata(discovery, value.provider, value.model)
+        && !unavailable(owned.provider!)
+        && Boolean(discovery?.payload?.models.some((entry) => entry.provider === owned.provider && !entry.llm_profile))
+        && !findModelMetadata(discovery, owned.provider, value.model)
     const note = invalidModel ? `${id}-error` : unlisted ? `${id}-unlisted` : undefined
 
     const supported = resolved.efforts
-    const inheritsSameHarness = inheritsFromHarness(value, inherited)
-    const inheritsModelFromBelow = isInherited || (!value.model && inheritsSameHarness)
-    const savedEffort = value.reasoning_effort ?? (inheritsModelFromBelow ? inherited?.reasoning_effort ?? null : null)
+    const savedEffort = value.reasoning_effort ?? (isInherited ? inherited?.reasoning_effort ?? null : null)
     const allEfforts = [...new Set([...supported, ...(supported.length && savedEffort ? [savedEffort] : [])])]
     const effortStatus = statuses?.[resolved.provider ?? '']
     const names = effortNames(effortStatus)
@@ -277,8 +285,8 @@ export function ModelChooser({
         selectModelSettings(value, selection, profiles, discovery, inherited)
 
     const resolveEditableBase = (preserveEffort = false) => {
-        if (!inheritsModelFromBelow) return value
-        if (!resolved.pinTarget) return isInherited ? null : value
+        if (!isInherited) return value
+        if (!resolved.pinTarget) return null
         const pinnedBase = pinInheritedModelSettings(value, inherited, resolved.pinTarget)
         return preserveEffort ? { ...pinnedBase, reasoning_effort: effective.reasoning_effort } : pinnedBase
     }
@@ -303,7 +311,7 @@ export function ModelChooser({
 
     // ACP session controls & native secondary controls tucked behind "More options".
     // Keep saved secondary settings discoverable even when capability metadata or the harness is missing from discovery.
-    const activeProvider = value.provider || (isInherited ? effective.provider : null)
+    const activeProvider = owned.provider || (isInherited ? effective.provider : null)
     const harness = withControls && activeProvider ? statuses?.[activeProvider] : undefined
     const offered = sessionControls(harness)
     const effectiveSessionConfig = withControls ? (effective.session_config ?? {}) : {}
@@ -391,9 +399,10 @@ export function ModelChooser({
         : activeSecondaryLabels.length > 0
             ? activeSecondaryLabels.join(', ')
             : null
-    const modelText = resolved.model ?? inheritLabel
-    const modelSourceSummary = resolved.model
-        ? `${defaultPrefix}: ${resolved.model}${resolved.providerDisplay ? ` (${resolved.providerDisplay})` : ''}`
+    const shownModel = incomplete ? undefined : resolved.model
+    const modelText = shownModel ?? (incomplete ? 'No model' : inheritLabel)
+    const modelSourceSummary = shownModel
+        ? `${defaultPrefix}: ${shownModel}${resolved.providerDisplay ? ` (${resolved.providerDisplay})` : ''}`
         : `${defaultPrefix}: ${inheritLabel}`
     const modelTooltipBase = isUsingDefault
         ? (title ? `${modelSourceSummary}. ${title}` : modelSourceSummary)
@@ -403,7 +412,7 @@ export function ModelChooser({
         : modelTooltipBase
     const modelAriaLabel = [
         `Model: ${modelText}`,
-        resolved.model && resolved.providerDisplay ? resolved.providerDisplay : null,
+        (shownModel || incomplete) && resolved.providerDisplay ? resolved.providerDisplay : null,
         isUsingDefault ? defaultPrefix : null,
         secondarySummary,
     ].filter(Boolean).join(', ')
@@ -510,7 +519,7 @@ export function ModelChooser({
                 >
                     <span className="flex min-w-0 items-center gap-1.5">
                         <span className="truncate">{modelText}</span>
-                        {resolved.model && resolved.providerDisplay && (
+                        {(shownModel || incomplete) && resolved.providerDisplay && (
                             <span className={isCompact
                                 ? 'shrink-0 font-normal text-muted-foreground'
                                 : 'shrink-0 rounded bg-muted px-1 py-0.5 text-xs font-normal leading-none text-muted-foreground'}
@@ -518,7 +527,7 @@ export function ModelChooser({
                                 {resolved.providerDisplay}
                             </span>
                         )}
-                        {layout === 'fields' && isUsingDefault && resolved.model && (
+                        {layout === 'fields' && isUsingDefault && shownModel && (
                             <span className="shrink-0 text-xs font-normal text-muted-foreground">Default</span>
                         )}
                         {(activeSecondaryLabels.length > 0 || unavailableSecondaryCount > 0) && (
@@ -916,7 +925,7 @@ export function ModelChooser({
                 {modelControl}
                 {effortControl}
                 {controlsLocked && <p id={`${id}-effort-hint`} className="basis-full text-xs text-muted-foreground">{effortHint}</p>}
-                {invalidModel && <p id={`${id}-error`} role="alert" className="basis-full">Choose a compatible model for this provider or profile.</p>}
+                {invalidModel && <p id={`${id}-error`} role="alert" className="basis-full">{invalidMessage}</p>}
             </>
         )
     }
@@ -929,10 +938,10 @@ export function ModelChooser({
                 {effortControl}
             </div>
             {controlsLocked && <p id={`${id}-effort-hint`} className="text-xs text-muted-foreground">{effortHint}</p>}
-            {invalidModel && <p id={`${id}-error`} role="alert">Choose a compatible model for this provider or profile.</p>}
+            {invalidModel && <p id={`${id}-error`} role="alert">{invalidMessage}</p>}
             {unlisted && (
                 <p id={`${id}-unlisted`} className="text-xs text-warning">
-                    {providerLabel(value.provider!)} doesn’t list {value.model} right now. Choose a listed model unless it’s a custom one you know works.
+                    {providerLabel(owned.provider!)} doesn’t list {value.model} right now. Choose a listed model unless it’s a custom one you know works.
                 </p>
             )}
         </Field>
