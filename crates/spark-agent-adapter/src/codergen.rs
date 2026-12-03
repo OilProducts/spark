@@ -913,18 +913,12 @@ impl CodergenHandler {
         let settings = &request.settings;
         let mut metadata = request.metadata.clone();
         spark_common::settings::validate_reasoning_controls(
-            settings.thinking.as_deref(),
-            settings.thinking_budget_tokens,
-            settings.reasoning_mode.as_deref(),
             settings.reasoning_summary.as_deref(),
             settings.service_tier.as_deref(),
         )
         .map_err(CodergenError::Backend)?;
         let provider = settings.provider.clone();
         let mut reasoning = json!({
-            "thinking": settings.thinking,
-            "thinking_budget_tokens": settings.thinking_budget_tokens,
-            "reasoning_mode": settings.reasoning_mode,
             "reasoning_summary": settings.reasoning_summary,
             "service_tier": settings.service_tier,
         });

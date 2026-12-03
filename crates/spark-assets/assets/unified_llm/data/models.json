@@ -21,12 +21,7 @@
         "high",
         "max"
       ],
-      "default_reasoning_effort": "high",
-      "supported_thinking": [
-        "adaptive",
-        "budget",
-        "off"
-      ]
+      "default_reasoning_effort": "high"
     },
     {
       "id": "claude-sonnet-4-5",
@@ -43,11 +38,7 @@
         "claude-sonnet",
         "claude-sonnet-4.5"
       ],
-      "reasoning_efforts": [],
-      "supported_thinking": [
-        "budget",
-        "off"
-      ]
+      "reasoning_efforts": []
     },
     {
       "id": "gpt-5.2",
@@ -182,10 +173,6 @@
         "max"
       ],
       "aliases": [],
-      "supported_reasoning_modes": [
-        "standard",
-        "pro"
-      ],
       "supported_reasoning_summaries": [
         "auto",
         "detailed"
@@ -209,10 +196,6 @@
       ],
       "aliases": [],
       "default_reasoning_effort": "medium",
-      "supported_reasoning_modes": [
-        "standard",
-        "pro"
-      ],
       "supported_reasoning_summaries": [
         "auto",
         "detailed"
@@ -236,10 +219,6 @@
       ],
       "aliases": [],
       "default_reasoning_effort": "medium",
-      "supported_reasoning_modes": [
-        "standard",
-        "pro"
-      ],
       "supported_reasoning_summaries": [
         "auto",
         "detailed"
@@ -261,10 +240,6 @@
         "max"
       ],
       "aliases": [],
-      "supported_reasoning_modes": [
-        "standard",
-        "pro"
-      ],
       "supported_reasoning_summaries": [
         "auto",
         "detailed"
@@ -286,10 +261,6 @@
         "max"
       ],
       "aliases": [],
-      "supported_reasoning_modes": [
-        "standard",
-        "pro"
-      ],
       "supported_reasoning_summaries": [
         "auto",
         "detailed"
@@ -414,69 +385,26 @@
     ]
   },
   "discovery_notes": {
-    "anthropic": {
-      "claude-opus-5": {
-        "supported_thinking": [
-          "off"
-        ]
-      },
-      "claude-sonnet-5": {
-        "supported_thinking": [
-          "off"
-        ]
-      },
-      "claude-opus-4-8": {
-        "supported_thinking": [
-          "off"
-        ]
-      },
-      "claude-opus-4-7": {
-        "supported_thinking": [
-          "off"
-        ]
-      },
-      "claude-sonnet-4-6": {
-        "supported_thinking": [
-          "off"
-        ]
-      }
-    },
     "openai": {
       "gpt-5.6": {
-        "supported_reasoning_modes": [
-          "standard",
-          "pro"
-        ],
         "supported_reasoning_summaries": [
           "auto",
           "detailed"
         ]
       },
       "gpt-5.6-sol": {
-        "supported_reasoning_modes": [
-          "standard",
-          "pro"
-        ],
         "supported_reasoning_summaries": [
           "auto",
           "detailed"
         ]
       },
       "gpt-5.6-terra": {
-        "supported_reasoning_modes": [
-          "standard",
-          "pro"
-        ],
         "supported_reasoning_summaries": [
           "auto",
           "detailed"
         ]
       },
       "gpt-5.6-luna": {
-        "supported_reasoning_modes": [
-          "standard",
-          "pro"
-        ],
         "supported_reasoning_summaries": [
           "auto",
           "detailed"

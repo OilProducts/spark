@@ -858,12 +858,6 @@ pub struct Request {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thinking: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thinking_budget_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning_mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_summary: Option<String>,
 
     #[serde(default)]
@@ -890,9 +884,6 @@ impl Default for Request {
             max_tokens: None,
             stop_sequences: Vec::new(),
             reasoning_effort: None,
-            thinking: None,
-            thinking_budget_tokens: None,
-            reasoning_mode: None,
             reasoning_summary: None,
 
             metadata: BTreeMap::new(),
@@ -911,9 +902,6 @@ impl Request {
                 .and_then(|v| v.get("model_settings"))
         });
         if let Some(settings) = settings {
-            self.thinking = settings["thinking"].as_str().map(str::to_string);
-            self.thinking_budget_tokens = settings["thinking_budget_tokens"].as_u64();
-            self.reasoning_mode = settings["reasoning_mode"].as_str().map(str::to_string);
             self.reasoning_summary = settings["reasoning_summary"].as_str().map(str::to_string);
         }
         self

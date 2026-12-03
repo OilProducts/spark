@@ -5363,7 +5363,7 @@ describe('ProjectsPanel', () => {
 
   it.each([false, true])('serializes custom edits with revision checks and delayed saves (conflict: %s)', async (conflict) => {
     const user = userEvent.setup()
-    const initial = { provider: 'codex', llm_profile: null, model: 'gpt-5.4' as string | null, reasoning_effort: 'low', thinking: null, thinking_budget_tokens: null, reasoning_mode: null, reasoning_summary: null, service_tier: null }
+    const initial = { provider: 'codex', llm_profile: null, model: 'gpt-5.4' as string | null, reasoning_effort: 'low', reasoning_summary: null, service_tier: null }
     let effective = { ...initial }
     let revision = 1
     const requests: { expected_revision: string; model_settings: typeof initial }[] = []
@@ -5441,7 +5441,7 @@ describe('ProjectsPanel', () => {
         provider: 'claude-code', model: 'final-model', reasoning_effort: 'high',
       } })
       await act(async () => { saves[3]() })
-      expect(effective).toEqual({ provider: 'claude-code', llm_profile: null, model: 'final-model', reasoning_effort: 'high', thinking: null, thinking_budget_tokens: null, reasoning_mode: null, reasoning_summary: null, service_tier: null })
+      expect(effective).toEqual({ provider: 'claude-code', llm_profile: null, model: 'final-model', reasoning_effort: 'high', reasoning_summary: null, service_tier: null })
       expect(requests.map((request) => request.expected_revision)).toEqual(['1', '2', '3', '4'])
       expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent('final-model')
       expect(screen.getByRole('button', { name: /^Reasoning effort:/ })).toHaveTextContent('High')
@@ -5451,7 +5451,7 @@ describe('ProjectsPanel', () => {
 
   it('keeps a saved Codex summary through a model chosen while Codex checks, once its check is in', async () => {
     const user = userEvent.setup()
-    const saved = { provider: 'codex', llm_profile: null, model: 'gpt-5.4' as string | null, reasoning_effort: null, thinking: null, thinking_budget_tokens: null, reasoning_mode: null, reasoning_summary: 'detailed', service_tier: null }
+    const saved = { provider: 'codex', llm_profile: null, model: 'gpt-5.4' as string | null, reasoning_effort: null, reasoning_summary: 'detailed', service_tier: null }
     let effective = { ...saved }
     let revision = 1
     let checked = false
@@ -5904,10 +5904,8 @@ describe('ProjectsPanel', () => {
       llm_profile: null,
       model: 'claude-opus-4-6',
       reasoning_effort: 'low',
-      thinking: 'budget',
-      thinking_budget_tokens: 2048,
-      reasoning_mode: null,
-      reasoning_summary: null,
+      reasoning_summary: 'detailed',
+      service_tier: 'fast',
     }
     let stored: Record<string, unknown> | null = null
     let revision = 1
@@ -5966,7 +5964,8 @@ describe('ProjectsPanel', () => {
               display: 'Claude Opus 4.6',
               is_default: true,
               supported_reasoning_efforts: ['low', 'high'],
-              supported_thinking: ['adaptive', 'budget'],
+              supported_reasoning_summaries: ['auto', 'detailed'],
+              supported_service_tiers: ['fast'],
             },
           ],
         }), { status: 200, headers: { 'Content-Type': 'application/json' } })
@@ -6019,12 +6018,12 @@ describe('ProjectsPanel', () => {
 
     // Once workspace defaults resolve, the trigger names Workspace default and active secondary options, and Mode/Effort unlock.
     await act(async () => { resolveProjectSettings() })
-    const modelBtn = await screen.findByRole('button', { name: 'Model: Claude Opus 4.6, Anthropic, Workspace default, Budget (2048)' })
+    const modelBtn = await screen.findByRole('button', { name: 'Model: Claude Opus 4.6, Anthropic, Workspace default, Summary: Detailed, Tier: Fast' })
     expect(modelBtn).toHaveAttribute('title', expect.stringContaining('Workspace default: Claude Opus 4.6 (Anthropic)'))
     expect(screen.getByTestId('project-active-chat-mode-badge')).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Reasoning effort: Low (default)' })).toBeEnabled()
 
-    // /effort high pins the project default (preserving thinking + budget) and an immediate turn waits for settings ack.
+    // /effort high pins the project default (preserving summary + tier) and an immediate turn waits for settings ack.
     await user.clear(input)
     await user.type(input, '/effort high{Enter}')
     await waitFor(() => expect(settingsRequests).toHaveLength(1))
@@ -6034,8 +6033,8 @@ describe('ProjectsPanel', () => {
         llm_profile: null,
         model: 'claude-opus-4-6',
         reasoning_effort: 'high',
-        thinking: 'budget',
-        thinking_budget_tokens: 2048,
+        reasoning_summary: 'detailed',
+        service_tier: 'fast',
       },
     })
 
@@ -6511,7 +6510,7 @@ describe('ProjectsPanel', () => {
   describe('Send gating while model settings resolve', () => {
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
     const settingsGroup = (provider: string | null, model: string | null) => ({
-      provider, llm_profile: null, model, reasoning_effort: null, thinking: null, thinking_budget_tokens: null, reasoning_mode: null, reasoning_summary: null,
+      provider, llm_profile: null, model, reasoning_effort: null, reasoning_summary: null, service_tier: null,
     })
     const codexDefault = settingsGroup('codex', 'gpt-5.4')
     const projectDefaultView = { scope: 'workspace', source: 'workspace', revision: '1', stored: codexDefault, effective: codexDefault, validation_errors: [] }

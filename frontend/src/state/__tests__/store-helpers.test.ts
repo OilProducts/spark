@@ -26,11 +26,11 @@ describe('normalizeGraphAttrs', () => {
         const normalized = normalizeGraphAttrs({
             title: 'Nightly ',
             max_retries: 3,
-            thinking_budget_tokens: 500 as unknown as string,
+            reasoning_summary: 'detailed',
             goal: null as unknown as string,
             llm_model: undefined,
         })
-        expect(normalized).toEqual({ title: 'Nightly ', max_retries: '3', thinking_budget_tokens: '500' })
+        expect(normalized).toEqual({ title: 'Nightly ', max_retries: '3', reasoning_summary: 'detailed' })
     })
 
     it('still validates recognized settings beside structured metadata', () => {

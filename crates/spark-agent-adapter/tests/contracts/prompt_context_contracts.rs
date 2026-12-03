@@ -547,16 +547,13 @@ fn resolved_reasoning_controls_reach_session_requests() {
                 SessionConfig::default(),
             );
             let request = session.build_request("system");
-            assert_eq!(request.thinking.as_deref(), Some("budget"));
-            assert_eq!(request.thinking_budget_tokens, Some(4096));
-            assert_eq!(request.reasoning_mode.as_deref(), Some("pro"));
             assert_eq!(request.reasoning_summary.as_deref(), Some("detailed"));
             Ok(CodergenBackendOutput::text("done"))
         }
     }
     let source = json!({"schema_version":"2", "id":"flow",
-        "defaults":{"thinking":"budget", "thinking_budget_tokens":2048, "reasoning_mode":"standard", "reasoning_summary":"detailed", "service_tier":"fast"},
-        "nodes":{"start":{"kind":"start", "routes":{"next":{"to":"work", "description":"Begin."}}}, "work":{"kind":"agent_task", "config":{"kind":"agent_task", "prompt":"hello"}, "execution":{"reasoning_effort":"ultra", "reasoning_mode":"pro", "thinking_budget_tokens":4096}, "contracts":{"response":"decision_envelope"}, "routes":{"done":{"to":"end", "description":"Done."}}}, "end":{"kind":"exit", "config":{"kind":"exit", "result":{"name":"completed", "outcome":"success"}}}}
+        "defaults":{"reasoning_summary":"detailed", "service_tier":"fast"},
+        "nodes":{"start":{"kind":"start", "routes":{"next":{"to":"work", "description":"Begin."}}}, "work":{"kind":"agent_task", "config":{"kind":"agent_task", "prompt":"hello"}, "execution":{"reasoning_effort":"ultra"}, "contracts":{"response":"decision_envelope"}, "routes":{"done":{"to":"end", "description":"Done."}}}, "end":{"kind":"exit", "config":{"kind":"exit", "result":{"name":"completed", "outcome":"success"}}}}
     });
     let flow =
         attractor_dsl::validated_flow(serde_json::from_value(source.clone()).unwrap()).unwrap();
@@ -578,9 +575,6 @@ fn resolved_reasoning_controls_reach_session_requests() {
     // The node's settings as its launch resolves them over the flow defaults.
     request.settings = attractor_core::AgentSettings {
         reasoning_effort: Some("ultra".to_string()),
-        thinking: Some("budget".to_string()),
-        thinking_budget_tokens: Some(4096),
-        reasoning_mode: Some("pro".to_string()),
         reasoning_summary: Some("detailed".to_string()),
         service_tier: Some("fast".to_string()),
         ..Default::default()
@@ -588,21 +582,7 @@ fn resolved_reasoning_controls_reach_session_requests() {
     CodergenHandler::with_backend(Capture)
         .execute(request)
         .unwrap();
-    let mut off = source.clone();
-    off["nodes"]["work"]["execution"]["thinking"] = json!("off");
-    off["nodes"]["work"]["execution"]
-        .as_object_mut()
-        .unwrap()
-        .remove("thinking_budget_tokens");
-    let off = attractor_dsl::validated_flow(serde_json::from_value(off).unwrap()).unwrap();
-    let off = attractor_dsl::apply_graph_transforms(&off.to_runtime_dot_graph());
-    assert!(!off.nodes["work"]
-        .attrs
-        .contains_key("thinking_budget_tokens"));
     for (field, invalid) in [
-        ("thinking", json!("invalid")),
-        ("thinking_budget_tokens", json!(12)),
-        ("reasoning_mode", json!("fast")),
         ("reasoning_summary", json!("none")),
         ("service_tier", json!("priority")),
     ] {
@@ -619,40 +599,30 @@ fn resolved_reasoning_controls_reach_session_requests() {
 #[test]
 fn flow_parser_validates_declarations_and_resolved_reasoning_combinations() {
     let source = json!({"schema_version":"2", "id":"flow",
-        "defaults":{"thinking":"budget", "thinking_budget_tokens":2048},
-        "nodes":{"start":{"kind":"start", "routes":{"next":{"to":"work", "description":"Begin."}}}, "work":{"kind":"agent_task", "config":{"kind":"agent_task", "prompt":"hello"}, "execution":{"thinking_budget_tokens":4096}, "contracts":{"response":"decision_envelope"}, "routes":{"done":{"to":"end", "description":"Done."}}}, "end":{"kind":"exit", "config":{"kind":"exit", "result":{"name":"completed", "outcome":"success"}}}}
+        "defaults":{"reasoning_summary":"concise", "service_tier":"fast"},
+        "nodes":{"start":{"kind":"start", "routes":{"next":{"to":"work", "description":"Begin."}}}, "work":{"kind":"agent_task", "config":{"kind":"agent_task", "prompt":"hello"}, "execution":{"reasoning_summary":"detailed"}, "contracts":{"response":"decision_envelope"}, "routes":{"done":{"to":"end", "description":"Done."}}}, "end":{"kind":"exit", "config":{"kind":"exit", "result":{"name":"completed", "outcome":"success"}}}}
     });
     attractor_dsl::validated_flow(serde_json::from_value(source.clone()).unwrap()).unwrap();
     for (execution, defaults, field) in [
         (
-            json!({"thinking":"off", "thinking_budget_tokens":4096}),
-            json!({"thinking":"budget", "thinking_budget_tokens":2048}),
-            "thinking_budget_tokens",
-        ),
-        (
-            json!({"thinking":"budget"}),
-            json!({}),
-            "thinking_budget_tokens",
-        ),
-        (
-            json!({"thinking_budget_tokens":4096}),
-            json!({}),
-            "thinking_budget_tokens",
-        ),
-        (
-            json!({"reasoning_mode":"fast"}),
-            json!({"reasoning_mode":"pro"}),
-            "reasoning_mode",
+            json!({"reasoning_summary":"none"}),
+            json!({"reasoning_summary":"concise"}),
+            "reasoning_summary",
         ),
         (
             json!({}),
-            json!({"reasoning_mode":"fast"}),
-            "reasoning_mode",
+            json!({"reasoning_summary":"none"}),
+            "reasoning_summary",
         ),
         (
-            json!({"thinking_budget_tokens":12}),
-            json!({"thinking":"budget", "thinking_budget_tokens":2048}),
-            "thinking_budget_tokens",
+            json!({"service_tier":"priority"}),
+            json!({"service_tier":"fast"}),
+            "service_tier",
+        ),
+        (
+            json!({}),
+            json!({"service_tier":"priority"}),
+            "service_tier",
         ),
     ] {
         let mut invalid = source.clone();

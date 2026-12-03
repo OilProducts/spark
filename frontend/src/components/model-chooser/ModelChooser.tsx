@@ -87,7 +87,6 @@ export function ModelChooser({
     const [internalOpen, setInternalOpen] = useState(false)
     const [effortOpen, setEffortOpen] = useState(false)
     const [search, setSearch] = useState('')
-    const [budgetInput, setBudgetInput] = useState<string | null>(null)
     const [active, setActive] = useState(-1)
     const [unavailableOpen, setUnavailableOpen] = useState(false)
     const [moreOptionsOverride, setMoreOptionsOverride] = useState<boolean | null>(null)
@@ -106,7 +105,6 @@ export function ModelChooser({
             setUnavailableOpen(false)
             setMoreOptionsOverride(null)
             setExpandedGroups({})
-            setBudgetInput(null)
         }
         wasOpen.current = isOpen
     }, [isOpen, projectPath])
@@ -292,7 +290,6 @@ export function ModelChooser({
     }
 
     const commitModel = (choice: RenderChoice) => {
-        setBudgetInput(null)
         if (choice.section !== 'custom' && isChoiceAvailable(choice, profiles, discovery)) {
             recordRecentModel({ provider: choice.provider, llm_profile: choice.llm_profile, model: choice.model })
         }
@@ -338,20 +335,14 @@ export function ModelChooser({
     })
 
     const nativeSecondaryGroups = ([
-        ['thinking', 'Thinking', resolved.meta?.supported_thinking ?? []],
-        ['reasoning_mode', 'Mode', resolved.meta?.supported_reasoning_modes ?? []],
         ['reasoning_summary', 'Summary', resolved.meta?.supported_reasoning_summaries ?? []],
         ['service_tier', 'Service tier', resolved.meta?.supported_service_tiers ?? []],
     ] as const).map(([field, label, offeredOptions]) => {
         // An explicit Standard tier is the unset default.
         const current = field === 'service_tier' && effective[field] === 'standard' ? null : effective[field] ?? null
-        const hasNonDefaultSaved = field === 'reasoning_mode'
-            ? Boolean(current && current !== 'standard')
-            : Boolean(current)
+        const hasNonDefaultSaved = Boolean(current)
         const unofferedSaved = hasNonDefaultSaved && !offeredOptions.includes(current!)
-        const optionList: (string | null)[] = field === 'reasoning_mode'
-            ? [...new Set([...(offeredOptions.length ? offeredOptions : ['standard']), ...(unofferedSaved && current ? [current] : [])])]
-            : [null, ...offeredOptions, ...(unofferedSaved && current ? [current] : [])]
+        const optionList: (string | null)[] = [null, ...offeredOptions, ...(unofferedSaved && current ? [current] : [])]
         return { field, label, offeredOptions, current, hasNonDefaultSaved, unofferedSaved, optionList }
     }).filter((entry) => entry.offeredOptions.length > 0 || entry.hasNonDefaultSaved)
 
@@ -369,16 +360,6 @@ export function ModelChooser({
     const unavailableSecondaryCount = staleSessionControlCount + unofferedNativeCount
 
     const activeSecondaryLabels: string[] = []
-    if (effective.thinking) {
-        activeSecondaryLabels.push(
-            effective.thinking === 'budget'
-                ? `Budget (${effective.thinking_budget_tokens ?? 1024})`
-                : effortLabel(effective.thinking),
-        )
-    }
-    if (effective.reasoning_mode && effective.reasoning_mode !== 'standard') {
-        activeSecondaryLabels.push(effortLabel(effective.reasoning_mode))
-    }
     if (effective.reasoning_summary) {
         activeSecondaryLabels.push(`Summary: ${effortLabel(effective.reasoning_summary)}`)
     }
@@ -690,10 +671,6 @@ export function ModelChooser({
                                                     <span className="w-full text-xs text-muted-foreground">{label}</span>
                                                     {optionList.map((optionValue) => {
                                                         const isUnoffered = Boolean(optionValue && !offeredOptions.includes(optionValue))
-                                                            && !(field === 'reasoning_mode' && optionValue === 'standard')
-                                                        const nextFieldValue = field === 'reasoning_mode' && optionValue === 'standard' && offeredOptions.length === 0
-                                                            ? null
-                                                            : optionValue
                                                         return (
                                                             <Button
                                                                 key={optionValue ?? 'default'}
@@ -702,17 +679,13 @@ export function ModelChooser({
                                                                 variant="ghost"
                                                                 disabled={controlsLocked}
                                                                 className="aria-pressed:bg-accent aria-pressed:text-accent-foreground"
-                                                                aria-pressed={(current ?? (field === 'reasoning_mode' ? 'standard' : null)) === optionValue}
+                                                                aria-pressed={current === optionValue}
                                                                 onClick={() => {
                                                                     const base = resolveEditableBase(true)
                                                                     if (!base) return
-                                                                    setBudgetInput(null)
                                                                     onChange({
                                                                         ...base,
-                                                                        [field]: nextFieldValue,
-                                                                        ...(field === 'thinking'
-                                                                            ? { thinking_budget_tokens: nextFieldValue === 'budget' ? base.thinking_budget_tokens ?? 1024 : null }
-                                                                            : {}),
+                                                                        [field]: optionValue,
                                                                     })
                                                                 }}
                                                             >
@@ -722,25 +695,6 @@ export function ModelChooser({
                                                             </Button>
                                                         )
                                                     })}
-                                                    {field === 'thinking' && current === 'budget' && (
-                                                        <Input
-                                                            type="number"
-                                                            aria-label="Thinking budget tokens"
-                                                            min={1024}
-                                                            step={1}
-                                                            disabled={controlsLocked}
-                                                            value={budgetInput ?? effective.thinking_budget_tokens ?? 1024}
-                                                            onBlur={() => setBudgetInput(null)}
-                                                            onChange={(event) => {
-                                                                setBudgetInput(event.target.value)
-                                                                const tokens = event.target.valueAsNumber
-                                                                if (Number.isInteger(tokens) && tokens >= 1024) {
-                                                                    const base = resolveEditableBase(true)
-                                                                    if (base) onChange({ ...base, thinking_budget_tokens: tokens })
-                                                                }
-                                                            }}
-                                                        />
-                                                    )}
                                                 </div>
                                             ))}
                                             {(controls.length > 0 || modes.length > 0) && (

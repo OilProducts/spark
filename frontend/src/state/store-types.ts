@@ -55,9 +55,6 @@ export interface FlowDefinitionMetadata {
     llm_provider?: string
     llm_profile?: string
     reasoning_effort?: string
-    thinking?: string
-    thinking_budget_tokens?: string
-    reasoning_mode?: string
     reasoning_summary?: string
     service_tier?: string
     /** An ACP harness's session controls for `llm_provider`, as a JSON object. */
@@ -102,9 +99,6 @@ export interface UiDefaults {
     llm_provider: string
     llm_profile: string
     reasoning_effort: string
-    thinking?: string
-    thinking_budget_tokens?: string
-    reasoning_mode?: string
     reasoning_summary?: string
 }
 

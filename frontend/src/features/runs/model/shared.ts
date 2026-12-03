@@ -32,9 +32,6 @@ export interface RunAgentSettings {
     llm_profile?: string | null
     model?: string | null
     reasoning_effort?: string | null
-    thinking?: string | null
-    thinking_budget_tokens?: number | null
-    reasoning_mode?: string | null
     reasoning_summary?: string | null
     service_tier?: string | null
     session_config?: Record<string, string>

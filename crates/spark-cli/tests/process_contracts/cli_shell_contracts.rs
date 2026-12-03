@@ -685,41 +685,28 @@ fn flow_validate_dir_rejects_single_flow_files() {
 }
 
 #[test]
-fn flow_validate_dir_checks_reasoning_controls_and_inherited_budgets() {
+fn flow_validate_dir_checks_reasoning_controls() {
     let temp_dir = temp_dir("flow-validate-reasoning");
     let flow_path = temp_dir.join("flow");
-    let budget = serde_json::json!({"thinking":"budget", "thinking_budget_tokens":2048});
     for (defaults, execution, valid) in [
-        (
-            serde_json::json!({"reasoning_mode":"fast"}),
-            serde_json::json!({}),
-            false,
-        ),
-        (
-            serde_json::json!({"thinking":"invalid"}),
-            serde_json::json!({}),
-            false,
-        ),
         (
             serde_json::json!({"reasoning_summary":"none"}),
             serde_json::json!({}),
             false,
         ),
         (
-            serde_json::json!({"thinking":"budget"}),
+            serde_json::json!({"service_tier":"priority"}),
             serde_json::json!({}),
             false,
         ),
         (
-            budget.clone(),
-            serde_json::json!({"thinking_budget_tokens":4096}),
+            serde_json::json!({"reasoning_summary":"concise", "service_tier":"fast"}),
+            serde_json::json!({"reasoning_summary":"detailed"}),
             true,
         ),
-        // An explicit non-budget thinking drops the inherited budget.
-        (budget.clone(), serde_json::json!({"thinking":"off"}), true),
         (
-            budget.clone(),
-            serde_json::json!({"thinking":"off", "thinking_budget_tokens":4096}),
+            serde_json::json!({"reasoning_summary":"concise"}),
+            serde_json::json!({"reasoning_summary":"none"}),
             false,
         ),
     ] {

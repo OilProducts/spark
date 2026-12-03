@@ -84,24 +84,6 @@ function inheritUnsetSecondarySettings(
 ): Partial<ModelSettings> {
     if (!inherited) return {}
     const out: Partial<ModelSettings> = {}
-    if (value.thinking != null) {
-        out.thinking = value.thinking
-        if (value.thinking === 'budget') {
-            if (value.thinking_budget_tokens != null) {
-                out.thinking_budget_tokens = value.thinking_budget_tokens
-            } else if (inherited.thinking === 'budget' && inherited.thinking_budget_tokens !== undefined) {
-                out.thinking_budget_tokens = inherited.thinking_budget_tokens
-            }
-        }
-    } else if (inherited.thinking !== undefined) {
-        out.thinking = inherited.thinking
-        if (value.thinking_budget_tokens == null && inherited.thinking_budget_tokens !== undefined) {
-            out.thinking_budget_tokens = inherited.thinking_budget_tokens
-        }
-    }
-    if (value.reasoning_mode == null && inherited.reasoning_mode !== undefined) {
-        out.reasoning_mode = inherited.reasoning_mode
-    }
     if (value.reasoning_summary == null && inherited.reasoning_summary !== undefined) {
         out.reasoning_summary = inherited.reasoning_summary
     }
@@ -418,15 +400,11 @@ export function selectModelSettings(
     const meta = resolveModelSettings({ ...EMPTY_MODEL_SETTINGS, ...selection }, profiles, discovery).meta
     const keep = (current: string | null | undefined, offered?: string[]) =>
         same || unknown || current == null || offered?.includes(current) ? current : null
-    const thinking = keep(from.thinking, meta?.supported_thinking)
     return {
         ...from,
         provider: selection.provider,
         llm_profile: selection.llm_profile,
         model: selection.model || null,
-        thinking,
-        thinking_budget_tokens: thinking === from.thinking ? from.thinking_budget_tokens : null,
-        reasoning_mode: keep(from.reasoning_mode, meta?.supported_reasoning_modes),
         reasoning_summary: keep(from.reasoning_summary, meta?.supported_reasoning_summaries),
         service_tier: keep(from.service_tier, meta?.supported_service_tiers),
         session_config: sameProvider ? from.session_config : undefined,

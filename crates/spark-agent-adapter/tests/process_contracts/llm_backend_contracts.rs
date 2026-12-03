@@ -3304,7 +3304,7 @@ fn utility_api_call_sends_one_completion_without_tools_or_history() {
     let client = Client::from_adapters(vec![adapter], None).expect("client");
     let call = utility_call(
         "anthropic",
-        json!({"spark.execution.settings": {"model_settings": {"thinking": "budget", "thinking_budget_tokens": 2048}}}),
+        json!({"spark.execution.settings": {"model_settings": {"reasoning_summary": "concise"}}}),
     );
 
     let text = spark_agent_adapter::run_utility_call(&client, &call).expect("utility text");
@@ -3327,11 +3327,10 @@ fn utility_api_call_sends_one_completion_without_tools_or_history() {
         ]
     );
     assert_eq!(request.reasoning_effort.as_deref(), Some("low"));
-    assert_eq!(request.thinking.as_deref(), Some("budget"));
-    // Bounded output leaves room for the requested thinking budget.
+    assert_eq!(request.reasoning_summary.as_deref(), Some("concise"));
     assert_eq!(
         request.max_tokens,
-        Some(spark_agent_adapter::llm_backend::UTILITY_MAX_OUTPUT_TOKENS + 2048)
+        Some(spark_agent_adapter::llm_backend::UTILITY_MAX_OUTPUT_TOKENS)
     );
 }
 

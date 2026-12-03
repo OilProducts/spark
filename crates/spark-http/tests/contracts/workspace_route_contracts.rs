@@ -1981,7 +1981,7 @@ async fn utility_model_settings_http_round_trip_and_clear() {
     };
     let invalid = patch(
         &initial["utility_models"]["revision"],
-        json!({"provider": "codex", "thinking": "sometimes"}),
+        json!({"provider": "codex", "reasoning_summary": "sometimes"}),
     )
     .await;
     assert_eq!(invalid.0, StatusCode::BAD_REQUEST, "{}", invalid.1);
@@ -2524,7 +2524,7 @@ async fn file_edited_model_defaults_have_scoped_errors_and_workflow_rejects_befo
     for group in [
         "provider='nonexistent-provider'",
         "provider='openai'\nmodel='claude-sonnet-4-5'",
-        "provider='codex'\nthinking='invalid'",
+        "provider='codex'\nreasoning_summary='invalid'",
         "llm_profile='missing'",
         "provider='openai_compatible'",
     ] {
@@ -2959,7 +2959,7 @@ async fn reasoning_controls_round_trip_and_validate_at_settings_scopes() {
         .register_project("/projects/reasoning")
         .unwrap();
     let app = build_app(config).expect("app");
-    let group = json!({"provider":"openai", "model":"future-model", "thinking":"budget", "thinking_budget_tokens":2048, "reasoning_mode":"pro", "reasoning_summary":"concise"});
+    let group = json!({"provider":"openai", "model":"future-model", "reasoning_summary":"concise", "service_tier":"fast"});
     for (scope, query) in [
         ("models", ""),
         (
@@ -2977,34 +2977,20 @@ async fn reasoning_controls_round_trip_and_validate_at_settings_scopes() {
         let saved = request_json(app.clone(), "PATCH", "/workspace/api/settings", Some(json!({"section":scope,"expected_revision":initial.1["models"]["revision"],"value":value}))).await;
         assert_eq!(saved.0, StatusCode::OK, "{scope}: {}", saved.1);
         let read = request_json(app.clone(), "GET", &uri, None).await;
-        for field in [
-            "thinking",
-            "thinking_budget_tokens",
-            "reasoning_mode",
-            "reasoning_summary",
-        ] {
+        for field in ["reasoning_summary", "service_tier"] {
             assert_eq!(
                 read.1["models"]["effective"][field], group[field],
                 "{scope}: {field}"
             );
         }
-        for field in [
-            "thinking",
-            "thinking_budget_tokens",
-            "reasoning_mode",
-            "reasoning_summary",
-        ] {
+        for field in ["reasoning_summary", "service_tier"] {
             let mut bad = value.clone();
             let target = if scope == "models" {
                 &mut bad
             } else {
                 &mut bad["model_settings"]
             };
-            target[field] = if field == "thinking_budget_tokens" {
-                json!(1)
-            } else {
-                json!("invalid")
-            };
+            target[field] = json!("invalid");
             let rejected = request_json(app.clone(), "PATCH", "/workspace/api/settings", Some(json!({"section":scope,"expected_revision":read.1["models"]["revision"],"value":bad}))).await;
             assert_eq!(
                 rejected.0,
@@ -3371,8 +3357,8 @@ async fn missing_harness_refusal_wording_for_launch_and_standing_role_chat() {
     )
     .unwrap();
     fs::write(
-        roles_dir.join("thinking-only.md"),
-        "---\ntype: Role\nstanding: true\nexecution:\n  thinking: adaptive\n---\n\nThink adaptively.\n",
+        roles_dir.join("tier-only.md"),
+        "---\ntype: Role\nstanding: true\nexecution:\n  service_tier: fast\n---\n\nRun fast.\n",
     )
     .unwrap();
     fs::write(
@@ -3430,8 +3416,8 @@ async fn missing_harness_refusal_wording_for_launch_and_standing_role_chat() {
     assert!(!launch_err.contains("No model is selected."));
     assert!(!launch_err.contains("Select exactly one provider or LLM profile."));
 
-    // 2. Standing roles whose file sets only reasoning_effort, thinking, or reasoning_summary refuse chat with no-harness wording.
-    for role_name in ["effort-only", "thinking-only", "summary-only"] {
+    // 2. Standing roles whose file sets only reasoning_effort, service_tier, or reasoning_summary refuse chat with no-harness wording.
+    for role_name in ["effort-only", "tier-only", "summary-only"] {
         let (start_status, start_body, _) = request_json(
             app.clone(),
             "POST",
