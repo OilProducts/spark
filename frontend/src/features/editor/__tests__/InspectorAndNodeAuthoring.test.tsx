@@ -26,7 +26,7 @@ vi.mock('@/features/roles/rolesModel', async (importOriginal) => ({
 
 vi.mock('@/components/model-chooser/useModelOptions', () => ({
     refreshModelOptions: () => {},
-    useModelOptions: () => ({ projectPath: null, payload: { models: [{ provider: 'openai', id: 'gpt-5.5', display: 'gpt-5.5', is_default: false, supported_reasoning_efforts: ['high'] }, { provider: 'codex', id: 'gpt-5.4', display: 'gpt-5.4', is_default: true, supported_service_tiers: ['fast'] }], providers: { codex: { status: 'available', error: null } } } }),
+    useModelOptions: () => ({ projectPath: null, payload: { models: [{ provider: 'openai', id: 'gpt-5.5', display: 'gpt-5.5', is_default: false, supported_reasoning_efforts: ['high'] }, { provider: 'codex', id: 'gpt-5.4', display: 'gpt-5.4', is_default: true, supported_service_tiers: ['fast'] }, { provider: 'acp:fake', id: 'deep', display: 'Deep', is_default: true }], providers: { codex: { status: 'available', error: null }, 'acp:fake': { status: 'available', error: null, label: 'Fake ACP', setup_status: 'ready', config_options: ['Approval', 'Sandbox'].map((id) => ({ id, name: id, type: 'select', currentValue: 'ask', options: [{ value: 'ask', name: 'ask' }, { value: 'auto', name: 'auto' }] })) } } } }),
 }))
 
 vi.mock('@/lib/useLlmProfiles', () => ({
@@ -396,11 +396,32 @@ describe('Accessible node inspector fields', () => {
       expect(props.onPropertyChange).toHaveBeenCalledWith('service_tier', '')
       view.unmount()
 
-      // A provider-only node naming the same Codex harness owns it: it runs Codex's own default
-      // model (gpt-5.4 in discovery) and takes no tier from the workspace.
+      // A provider-only node naming the same Codex harness owns it: it takes neither the workspace's
+      // gpt-5.4 nor its tier, and shows that it runs no model.
       render(<NodeInspectorPanel {...props} selectedNode={{ ...props.selectedNode!, data: { ...props.selectedNode!.data, llm_provider: 'codex' } }} />)
-      expect(await screen.findByRole('button', { name: 'Model: gpt-5.4, codex, Default' })).toBeInTheDocument()
+      expect(await screen.findByRole('button', { name: 'Model: No model, codex' })).toHaveAttribute('aria-invalid', 'true')
       expect(screen.queryByRole('button', { name: /Tier: Fast/ })).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+      useStore.setState({ activeProjectPath: saved.activeProjectPath, flowMetadata: saved.flowMetadata })
+    }
+  })
+
+  it('pinning an inherited ACP harness keeps its inherited session controls', async () => {
+    const user = userEvent.setup()
+    const saved = useStore.getState()
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      models: { scope: 'workspace', source: 'workspace', revision: '1', stored: {}, effective: { provider: 'acp:fake', model: 'deep', session_config: { Approval: 'auto' } } },
+    })))
+    useStore.setState({ activeProjectPath: '/project', flowMetadata: {} })
+    try {
+      const props = panelProps()
+      render(<NodeInspectorPanel {...props} />)
+      await user.click(await screen.findByRole('button', { name: /^Model: Deep/ }))
+      await user.click(screen.getByRole('button', { name: /More options/ }))
+      await user.selectOptions(within(screen.getByRole('group', { name: 'Session controls' })).getByRole('combobox', { name: 'Sandbox' }), 'auto')
+      expect(props.onPropertyChange).toHaveBeenCalledWith('llm_provider', 'acp:fake')
+      expect(props.onPropertyChange).toHaveBeenCalledWith('session_config', '{"Approval":"auto","Sandbox":"auto"}')
     } finally {
       vi.unstubAllGlobals()
       useStore.setState({ activeProjectPath: saved.activeProjectPath, flowMetadata: saved.flowMetadata })

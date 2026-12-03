@@ -11,6 +11,7 @@ vi.mock('@/lib/api/projectsApi', () => ({ fetchProjectChatModelsValidated: vi.fn
 vi.mock('@/lib/useLlmProfiles', () => ({ useLlmProfiles: vi.fn() }))
 const initial: ModelSettings = { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null }
 const cleared: ModelSettings = { provider: null, llm_profile: null, model: null, reasoning_effort: null }
+const chosen: ModelSettings = { ...initial, model: 'discovered' }
 const catalog: ProjectChatModelsResponse = {
     providers: { codex: { status: 'available', error: null, label: 'Codex' }, 'claude-code': { status: 'available', error: null, label: 'Claude Code' } },
     models: [
@@ -19,7 +20,7 @@ const catalog: ProjectChatModelsResponse = {
         { provider: 'claude-code', id: 'claude-discovered', display: 'Claude', is_default: true, supported_reasoning_efforts: [] },
     ],
 }
-function Editor({ value = initial, inherited, projectPath = '/project', onChange = vi.fn(), layout = 'fields', disabled = false, invalidModel = false, defaultPrefix, title }: {
+function Editor({ value = chosen, inherited, projectPath = '/project', onChange = vi.fn(), layout = 'fields', disabled = false, invalidModel = false, defaultPrefix, title }: {
     value?: ModelSettings; inherited?: ModelSettings; projectPath?: string | null; onChange?: (value: ModelSettings) => void; layout?: 'fields' | 'compact'; disabled?: boolean; invalidModel?: boolean; defaultPrefix?: string; title?: string
 }) {
     const [draft, setDraft] = useState(value)
@@ -49,9 +50,15 @@ it('shows explicit, inherited and discovered defaults across split Model and Eff
     expect(compactInherited).toHaveAttribute('title', 'Project default: Other (Codex). Change it in project settings.')
     expect(screen.getByRole('button', { name: 'Reasoning effort: Medium (default)' })).toHaveTextContent('Medium')
 
-    view.rerender(<Editor key="discovery" />)
-    expect(screen.getByRole('button', { name: 'Model: Discovered, Codex, Default' })).toBeInTheDocument()
+    view.rerender(<Editor key="discovery" value={chosen} />)
+    expect(screen.getByRole('button', { name: 'Model: Discovered, Codex' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Reasoning effort: Low (default)' })).toBeInTheDocument()
+
+    // A provider that runs no model without one names none, rather than a catalog default it won't run.
+    view.rerender(<Editor key="incomplete" value={initial} />)
+    const incomplete = screen.getByRole('button', { name: 'Model: No model, Codex' })
+    expect(incomplete).toHaveAttribute('aria-invalid', 'true')
+    expect(incomplete).toHaveAccessibleDescription('Choose a model for this provider or profile.')
 
     view.rerender(<Editor key="unknown" value={cleared} projectPath={null} />)
     expect(screen.getByRole('button', { name: 'Model: Graph default, Default' })).toBeInTheDocument()
@@ -160,7 +167,8 @@ it('does not resolve a profile without a default to an unrelated provider model'
     vi.mocked(useLlmProfiles).mockReturnValue([{ id: 'team', provider: 'codex', configured: true, models: ['profile-only'] }])
     render(<Editor value={{ ...initial, provider: null, llm_profile: 'team' }} />)
     await waitFor(() => expect(fetchProjectChatModelsValidated).toHaveBeenCalledOnce())
-    await user.click(screen.getByRole('button', { name: 'Model: Graph default, Default' }))
+    // A profile with no default model runs none until one is chosen.
+    await user.click(screen.getByRole('button', { name: 'Model: No model, team' }))
     expect(within(screen.getByRole('group', { name: 'Codex / team' })).getByRole('option', { name: 'profile-only' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Reasoning effort:/ })).not.toBeInTheDocument()
 })
@@ -560,9 +568,10 @@ it('a scope naming the inherited harness owns its selection, taking none of the 
     const onChange = vi.fn()
     const inherited: ModelSettings = { ...initial, model: 'other', reasoning_effort: 'medium', service_tier: 'fast' }
     render(<Editor value={initial} inherited={inherited} onChange={onChange} />)
-    // Codex's own default model shows, not the inherited one, and the scope is not inherited.
-    const trigger = await screen.findByRole('button', { name: /^Model: Discovered/ })
+    // Naming Codex with no model runs no model: neither the inherited one nor a catalog default.
+    const trigger = await screen.findByRole('button', { name: 'Model: No model, Codex' })
     expect(trigger).not.toHaveAttribute('data-inherited')
+    expect(trigger).toHaveAttribute('aria-invalid', 'true')
     expect(screen.queryByRole('button', { name: /Tier: Fast/ })).not.toBeInTheDocument()
     // An effort edit keeps the scope's own selection, without the inherited model or tier.
     await user.click(screen.getByRole('button', { name: /^Reasoning effort:/ }))

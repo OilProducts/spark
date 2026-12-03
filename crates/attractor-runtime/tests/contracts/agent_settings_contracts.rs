@@ -154,6 +154,27 @@ fn controls_follow_the_owning_layer_and_budget_follows_budget_thinking() {
         ),
         (None, None, None, None, None)
     );
+    // A budget alone on the owning layer sets no thinking mode, so it does
+    // not apply, even over a lower layer of the same harness with budget
+    // thinking.
+    let budget_only = ExecutionConfig {
+        thinking_budget_tokens: Some(2000),
+        ..layer(Some("anthropic"), None, Some("claude"))
+    };
+    let budget_thinking = ExecutionConfig {
+        thinking: Some("budget".into()),
+        thinking_budget_tokens: Some(1000),
+        ..layer(Some("anthropic"), None, Some("claude"))
+    };
+    let owned = resolve_agent_settings(&[&budget_only, &budget_thinking], none).unwrap();
+    assert_eq!((owned.thinking, owned.thinking_budget_tokens), (None, None));
+    // A harness-less budget above budget thinking applies.
+    let tweak_budget = ExecutionConfig {
+        thinking_budget_tokens: Some(2000),
+        ..ExecutionConfig::default()
+    };
+    let tweaked_budget = resolve_agent_settings(&[&tweak_budget, &budget_thinking], none).unwrap();
+    assert_eq!(tweaked_budget.thinking_budget_tokens, Some(2000));
     let on_codex = resolve_agent_settings(&[&codex, &acp], none).unwrap();
     assert_eq!(on_codex.reasoning_effort.as_deref(), Some("high"));
     assert!(on_codex.session_config.is_empty());

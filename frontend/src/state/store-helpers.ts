@@ -10,6 +10,7 @@ import type {
 import type { ModelSettings } from '@/lib/api/settingsApi'
 import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 import { isAbsoluteProjectPath, normalizeProjectPath } from '@/lib/projectPaths'
+import { sessionConfigText } from '@/lib/llmSuggestions'
 
 export const DEFAULT_UI_DEFAULTS: UiDefaults = {
     llm_model: '',
@@ -39,6 +40,7 @@ export const flowStepModelDefaults = (flow: FlowDefinitionMetadata, below: Model
         reasoning_mode: flow.reasoning_mode || text(own?.reasoning_mode),
         reasoning_summary: flow.reasoning_summary || text(own?.reasoning_summary),
         service_tier: flow.service_tier || (flow.llm_model ? '' : text(own?.service_tier)),
+        session_config: flow.session_config || sessionConfigText(own?.session_config),
     }
 }
 

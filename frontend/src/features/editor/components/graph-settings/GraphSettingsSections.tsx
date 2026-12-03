@@ -442,6 +442,8 @@ const MODEL_DEFAULT_KEYS = ['llm_provider', 'llm_profile', 'llm_model', 'reasoni
 interface GraphLlmDefaultsSectionProps {
     canApplyDefaults: boolean
     defaultsReady: boolean
+    /** The defaults select a harness but no model it can run. */
+    defaultsIncomplete: boolean
     agentStepCount: number
     /** What the last "Apply to agent steps" did. */
     appliedMessage: string | null
@@ -455,6 +457,7 @@ interface GraphLlmDefaultsSectionProps {
 export function GraphLlmDefaultsSection({
     canApplyDefaults,
     defaultsReady,
+    defaultsIncomplete,
     agentStepCount,
     appliedMessage,
     flowMetadata,
@@ -490,7 +493,7 @@ export function GraphLlmDefaultsSection({
                     <Button
                         type="button"
                         onClick={applyDefaultsToNodes}
-                        disabled={!canApplyDefaults || !defaultsReady || agentStepCount === 0}
+                        disabled={!canApplyDefaults || !defaultsReady || defaultsIncomplete || agentStepCount === 0}
                         aria-describedby={canApplyDefaults && agentStepCount === 0 ? noAgentStepsId : undefined}
                         variant="outline"
                         size="sm"
@@ -499,7 +502,9 @@ export function GraphLlmDefaultsSection({
                             ? 'Switch to the editor to apply defaults.'
                             : !defaultsReady
                                 ? 'Model defaults are still loading or unavailable.'
-                                : 'Set every agent step to these model defaults.'}
+                                : defaultsIncomplete
+                                    ? 'Choose a model before applying these defaults.'
+                                    : 'Set every agent step to these model defaults.'}
                     >
                         {agentStepCount > 0 ? `Apply to ${agentStepCount} agent ${agentStepCount === 1 ? 'step' : 'steps'}` : 'Apply to agent steps'}
                     </Button>
