@@ -587,7 +587,6 @@ impl ModelSettings {
 #[serde(rename_all = "snake_case")]
 pub enum ModelSettingsSource {
     Workspace,
-    Project,
     /// A standing role's file.
     Role,
     Conversation,

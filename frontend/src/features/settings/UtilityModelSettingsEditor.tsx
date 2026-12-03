@@ -17,7 +17,7 @@ const UTILITY_DEFAULTS = [
 ]
 
 export function UtilityModelSettingsEditor({ projectPath }: { projectPath: string | null }) {
-    const editor = useModelSettingsEditor(undefined, 'utility_models')
+    const editor = useModelSettingsEditor('utility_models')
     const profiles = useLlmProfiles()
     const discovery = useModelOptions(projectPath)
     const utilityDefault = UTILITY_DEFAULTS.find(({ provider }) => discovery?.payload?.providers?.[provider]?.status === 'available') ?? EMPTY_MODEL_SETTINGS

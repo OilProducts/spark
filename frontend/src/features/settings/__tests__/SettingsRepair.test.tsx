@@ -75,15 +75,15 @@ it('treats unset workspace model defaults as valid without showing a repair erro
 })
 
 it('parses and repairs malformed model defaults when repair_defaults is null', async () => {
-    const { ProjectModelSettingsEditor } = await import('../ProjectModelSettingsEditor')
+    const { UtilityModelSettingsEditor } = await import('../UtilityModelSettingsEditor')
     let view: Record<string, unknown> = {
-        scope: 'project',
-        source: 'project',
+        scope: 'workspace',
+        source: 'workspace',
         revision: 'bad-one',
         stored: { provider: 42 },
         effective: null,
         repair_defaults: null,
-        validation_errors: ['Invalid project model_settings; check field names and types.'],
+        validation_errors: ['Invalid utility model settings; check field names and types.'],
     }
     const writes: Record<string, unknown>[] = []
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -91,37 +91,31 @@ it('parses and repairs malformed model defaults when repair_defaults is null', a
         if (init?.method === 'PATCH') {
             const body = JSON.parse(String(init.body)) as Record<string, unknown>
             writes.push(body)
-            view = { scope: 'project', source: 'workspace', revision: 'clean-two', stored: null, effective: null, validation_errors: [] }
-            return new Response(JSON.stringify({ models: view }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+            view = { scope: 'workspace', source: 'workspace', revision: 'clean-two', stored: null, effective: null, validation_errors: [] }
+            return new Response(JSON.stringify({ utility_models: view }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
         if (url.includes('/llm-profiles')) return new Response(JSON.stringify({ profiles: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
-        if (url.includes('project_path=')) return new Response(JSON.stringify({ models: view }), { status: 200, headers: { 'Content-Type': 'application/json' } })
-        return new Response(JSON.stringify({
-            models: { scope: 'workspace', source: 'workspace', revision: 'absent', stored: null, effective: null, validation_errors: [] },
-        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        if (url.includes('/settings')) return new Response(JSON.stringify({ utility_models: view }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }))
     const user = userEvent.setup()
-    render(<DialogProvider><ProjectModelSettingsEditor projectPath="/project" /></DialogProvider>)
-    await screen.findByText('Invalid project model_settings; check field names and types.')
+    render(<DialogProvider><UtilityModelSettingsEditor projectPath={null} /></DialogProvider>)
+    await screen.findByText('Invalid utility model settings; check field names and types.')
     await user.click(screen.getByRole('button', { name: 'Reset to defaults' }))
     expect(writes).toHaveLength(0)
-    await user.click(screen.getByRole('button', { name: 'Save project model defaults' }))
+    await user.click(screen.getByRole('button', { name: 'Save utility model' }))
     await waitFor(() => expect(writes).toHaveLength(1))
     expect(writes[0]).toEqual({
         expected_revision: 'bad-one',
-        section: 'project_models',
-        value: { project_path: '/project', model_settings: null },
+        section: 'utility_models',
+        value: null,
     })
 })
 
-it.each([
-    { name: 'project models', section: 'project_models', editor: 'project', save: 'Save project model defaults', value: { project_path: '/project', model_settings: null } },
-    { name: 'utility models', section: 'utility_models', editor: 'utility', save: 'Save utility model', value: null },
-])('offers Reset to defaults for a hand-edited empty $name section and saves the cleared section', async ({ section, editor, save, value }) => {
-    const { ProjectModelSettingsEditor } = await import('../ProjectModelSettingsEditor')
+it('offers Reset to defaults for a hand-edited empty utility models section and saves the cleared section', async () => {
     const { UtilityModelSettingsEditor } = await import('../UtilityModelSettingsEditor')
     const error = 'Invalid model settings; choose a provider or remove the section.'
-    let view: Record<string, unknown> = { scope: editor === 'project' ? 'project' : 'workspace', source: editor === 'project' ? 'project' : 'workspace',
+    let view: Record<string, unknown> = { scope: 'workspace', source: 'workspace',
         revision: 'empty-one', stored: {}, effective: null, repair_defaults: null, validation_errors: [error] }
     const writes: Record<string, unknown>[] = []
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -130,24 +124,21 @@ it.each([
         if (init?.method === 'PATCH') {
             writes.push(JSON.parse(String(init.body)) as Record<string, unknown>)
             view = { ...view, revision: 'clean-two', stored: null, repair_defaults: undefined, validation_errors: [] }
-            return json({ models: view, utility_models: view })
+            return json({ utility_models: view })
         }
         if (url.includes('/llm-profiles')) return json({ profiles: [] })
-        if (url.includes('/settings')) {
-            const workspace = { scope: 'workspace', source: 'workspace', revision: 'absent', stored: null, effective: null, validation_errors: [] }
-            return json({ models: editor === 'project' && url.includes('project_path=') ? view : workspace, utility_models: view })
-        }
+        if (url.includes('/settings')) return json({ utility_models: view })
         return json({})
     }))
     const user = userEvent.setup()
-    render(<DialogProvider>{editor === 'project' ? <ProjectModelSettingsEditor projectPath="/project" /> : <UtilityModelSettingsEditor projectPath={null} />}</DialogProvider>)
+    render(<DialogProvider><UtilityModelSettingsEditor projectPath={null} /></DialogProvider>)
     await screen.findByText(error)
-    expect(screen.getByRole('button', { name: save })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Save utility model' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Reset to defaults' }))
     expect(screen.queryByRole('button', { name: 'Reset to defaults' })).toBeNull()
     expect(writes).toHaveLength(0)
-    await user.click(screen.getByRole('button', { name: save }))
+    await user.click(screen.getByRole('button', { name: 'Save utility model' }))
     await waitFor(() => expect(writes).toHaveLength(1))
-    expect(writes[0]).toEqual({ expected_revision: 'empty-one', section, value })
+    expect(writes[0]).toEqual({ expected_revision: 'empty-one', section: 'utility_models', value: null })
     await waitFor(() => expect(screen.queryByText(error)).toBeNull())
 })

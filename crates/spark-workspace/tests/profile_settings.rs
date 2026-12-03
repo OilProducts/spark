@@ -337,8 +337,20 @@ fn deletion_cannot_pass_a_reference_waiting_at_the_real_document_boundary() {
     use std::time::{Duration, Instant};
 
     let (_temp, settings) = fixture();
-    let first = save(&settings, "llm_profiles", "absent", json!([llm("team")])).unwrap();
-    let profile_revision = first["llm_profiles"]["revision"].as_str().unwrap();
+    let first = save(
+        &settings,
+        "execution_profiles",
+        "absent",
+        json!({
+            "default_execution_profile_id": "native",
+            "profiles": [
+                {"id": "native", "label": "Native", "mode": "native", "enabled": true},
+                {"id": "dev", "label": "Dev", "mode": "native", "enabled": true}
+            ]
+        }),
+    )
+    .unwrap();
+    let profile_revision = first["execution_profiles"]["revision"].as_str().unwrap();
     let registry = spark_storage::ProjectRegistry::new(&settings.data_dir);
     registry.register_project("/project").unwrap();
     let revision = registry.project_settings("/project").unwrap().revision;
@@ -360,9 +372,9 @@ fn deletion_cannot_pass_a_reference_waiting_at_the_real_document_boundary() {
         let reference = scope.spawn(|| {
             save(
                 &settings,
-                "project_models",
+                "project_execution",
                 &revision,
-                json!({"project_path":"/project", "model_settings":{"llm_profile":"team"}}),
+                json!({"project_path":"/project", "execution_profile_id":"dev"}),
             )
         });
         let lock_path = settings.config_dir.join("profile-references.lock");
@@ -385,7 +397,19 @@ fn deletion_cannot_pass_a_reference_waiting_at_the_real_document_boundary() {
             );
             std::thread::yield_now();
         }
-        let deletion = scope.spawn(|| save(&settings, "llm_profiles", profile_revision, json!([])));
+        let deletion = scope.spawn(|| {
+            save(
+                &settings,
+                "execution_profiles",
+                profile_revision,
+                json!({
+                    "default_execution_profile_id": "native",
+                    "profiles": [
+                        {"id": "native", "label": "Native", "mode": "native", "enabled": true}
+                    ]
+                }),
+            )
+        });
         release_tx.send(()).unwrap();
         blocker.join().unwrap();
         reference.join().unwrap().unwrap();
@@ -394,15 +418,15 @@ fn deletion_cannot_pass_a_reference_waiting_at_the_real_document_boundary() {
             .unwrap()
             .unwrap_err()
             .to_string()
-            .contains("project defaults of /project.model_settings.llm_profile"));
+            .contains("project defaults of /project.execution_profile_id"));
     });
     assert_eq!(
         registry
             .project_settings("/project")
             .unwrap()
-            .model_settings
-            .unwrap()["llm_profile"],
-        "team"
+            .execution_profile_id
+            .as_deref(),
+        Some("dev")
     );
 }
 

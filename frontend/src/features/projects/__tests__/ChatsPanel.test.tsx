@@ -54,7 +54,7 @@ beforeEach(() => {
         }
         if (url.includes('/workspace/api/settings')) {
             const codex = { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null }
-            return json({ models: { scope: 'project', source: 'workspace', revision: '1', stored: null, effective: codex, validation_errors: [] } })
+            return json({ models: { scope: 'workspace', source: 'workspace', revision: '1', stored: codex, effective: codex, validation_errors: [] } })
         }
         if (url.includes('/projects/chat-models')) {
             return json({ providers: { codex: { status: 'available', error: null } }, models: [{ provider: 'codex', id: 'gpt-5.4', display: 'GPT-5.4', is_default: true, supported_reasoning_efforts: ['low'], default_reasoning_effort: 'low' }] })
@@ -165,7 +165,7 @@ it('shows a project\'s recent chats with a "more" link to its project page', asy
     expect(reply).toHaveTextContent(/^· Fix Run this: npm test then x\^2 and see the docs for __init__\.py and src\/\*\*\/\*\.ts\.$/)
     expect(typed).toHaveTextContent('· # of retries is wrong: arr[0](x) returns **kwargs, see ## notes const x = 1', { normalizeWhitespace: false })
     expect(within(page).getByTestId('project-settings-dialog')).toBeInTheDocument()
-    expect(within(page).getByRole('heading', { name: 'Project model defaults' })).toBeInTheDocument()
+    expect(within(page).queryByRole('heading', { name: 'Project model defaults' })).not.toBeInTheDocument()
     expect(within(page).getByTestId('project-page-remove')).toBeEnabled()
     expect(within(page).getByRole('heading', { name: 'Settings' })).not.toHaveFocus()
 

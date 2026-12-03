@@ -638,59 +638,6 @@ fn profile_selectors_name_the_profile_the_adapter_runs() {
     assert_eq!(sent, vec![profile("inherits"), profile("names")]);
 }
 
-/// A continuation into another project resolves from that project's model
-/// settings, not the source project's.
-#[test]
-fn continuation_into_another_project_uses_its_model_settings() {
-    let temp = tempfile::tempdir().unwrap();
-    let h = harness(
-        temp.path(),
-        "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n",
-    );
-    let other = temp.path().join("project-b");
-    fs::create_dir_all(&other).unwrap();
-    let other = other.to_string_lossy().into_owned();
-    let registry = spark_storage::ProjectRegistry::new(&h.settings.data_dir);
-    for (project, model) in [(&h.project, "model-a"), (&other, "model-b")] {
-        registry.ensure_project_paths(project).unwrap();
-        let revision = registry.project_settings(project).unwrap().revision;
-        registry
-            .update_project_model_settings(
-                project,
-                &revision,
-                Some(&json!({"provider": "codex", "model": model})),
-            )
-            .unwrap();
-    }
-    let task = flow("project_settings", json!({}), &[("task", json!({}))]);
-    let body = h.start(
-        "run-project-a",
-        task.clone(),
-        PipelineStartRequest::default(),
-    );
-    assert_eq!(body["status"], "started", "{body}");
-    assert_eq!(
-        h.backend.take(),
-        vec![sent("task", "codex", Some("model-a"))]
-    );
-    let continued = h.service.continue_pipeline_route(
-        "run-project-a",
-        ContinuePipelineRequest {
-            start_node: "task".into(),
-            flow_source_mode: "flow_name".into(),
-            flow_name: Some(crate::install_flow(&h.settings, task)),
-            project_path: Some(other),
-            ..Default::default()
-        },
-    );
-    assert_eq!(continued.body["status"], "started", "{}", continued.body);
-    wait_completed(&h, continued.body["run_id"].as_str().unwrap());
-    assert_eq!(
-        h.backend.take(),
-        vec![sent("task", "codex", Some("model-b"))]
-    );
-}
-
 fn checkpoint_context(h: &Harness, run_id: &str) -> attractor_core::ContextMap {
     RunStore::for_settings(&h.settings)
         .read_run_bundle(run_id)
