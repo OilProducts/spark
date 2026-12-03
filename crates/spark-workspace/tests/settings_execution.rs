@@ -9,7 +9,7 @@ use spark_storage::ProjectRegistry;
 use spark_workspace::conversations::{
     ConversationSettingsUpdate, ConversationTurnRequest, WorkspaceConversationService,
 };
-use spark_workspace::settings::{update_workspace_settings, workspace_settings};
+use spark_workspace::settings::update_workspace_settings;
 
 fn fixture() -> (tempfile::TempDir, SparkSettings) {
     let temp = tempfile::tempdir().unwrap();
@@ -172,7 +172,10 @@ fn conversation_settings_reject_stale_or_missing_revisions_and_invalid_profiles(
         .unwrap()["settings"]["models"]["revision"]
         .clone();
     assert!(service
-        .update_conversation_settings("chat", update(revision, json!({"llm_profile": "missing"})))
+        .update_conversation_settings(
+            "chat",
+            update(revision, json!({"provider": "not-a-provider"}))
+        )
         .is_err());
     assert_eq!(
         service
@@ -180,37 +183,6 @@ fn conversation_settings_reject_stale_or_missing_revisions_and_invalid_profiles(
             .unwrap()["model"],
         "one"
     );
-}
-
-#[test]
-fn selected_profile_contents_and_default_model_are_captured_and_secret_values_are_absent() {
-    let (_temp, settings) = fixture();
-    fs::create_dir_all(&settings.config_dir).unwrap();
-    let path = settings.config_dir.join("spark.toml");
-    fs::write(&path, "[llm_profiles.team]\nprovider='openai_compatible'\nbase_url='http://localhost:9999/v1'\nmodels=['first','second']\ndefault_model='first'\napi_key_env='SPARK_TEST_PROFILE_SECRET'\n").unwrap();
-    save_workspace(&settings, json!({"llm_profile": "team"}));
-    let service = conversations(settings.clone());
-    let first = start(&service, "first");
-    fs::write(&path, "[models]\nllm_profile='team'\n[llm_profiles.team]\nprovider='openai_compatible'\nbase_url='http://localhost:9998/v1'\nmodels=['second']\ndefault_model='second'\n").unwrap();
-    let second = start(&service, "second");
-    assert_eq!(first.model.as_deref(), Some("first"));
-    assert_eq!(second.model.as_deref(), Some("second"));
-    assert_eq!(
-        first.execution_settings["llm_profile"]["base_url"],
-        "http://localhost:9999/v1"
-    );
-    assert_eq!(
-        first.execution_settings["llm_profile"]["api_key_env"],
-        "SPARK_TEST_PROFILE_SECRET"
-    );
-    assert!(first.execution_settings["llm_profile"]
-        .get("api_key")
-        .is_none());
-    fs::write(&path, "secret = SECRET_DO_NOT_EXPOSE\n").unwrap();
-    assert!(!workspace_settings(&settings)
-        .unwrap_err()
-        .to_string()
-        .contains("SECRET_DO_NOT_EXPOSE"));
 }
 
 #[test]
@@ -249,115 +221,7 @@ fn project_operational_updates_preserve_execution_profile() {
 }
 
 #[test]
-fn active_turn_uses_captured_profile_after_its_document_becomes_invalid() {
-    active_turn_uses_captured_connection(true);
-}
-
-#[test]
-fn active_turn_uses_captured_provider_after_core_configuration_becomes_invalid() {
-    active_turn_uses_captured_connection(false);
-}
-
-fn active_turn_uses_captured_connection(profile: bool) {
-    use std::io::{BufRead, Read, Write};
-    use std::net::TcpListener;
-    use std::time::{Duration, Instant};
-
-    let (_temp, settings) = fixture();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let address = listener.local_addr().unwrap();
-    fs::create_dir_all(&settings.config_dir).unwrap();
-    let path = settings.config_dir.join("spark.toml");
-    if profile {
-        fs::write(&path, format!("[llm_profiles.captured]\nprovider='openai_compatible'\nbase_url='http://{address}/v1'\nmodels=['captured-model']\ndefault_model='captured-model'\n")).unwrap();
-        save_workspace(&settings, json!({"llm_profile": "captured"}));
-    } else {
-        fs::write(&path, format!("[models]\nprovider='openai_compatible'\nmodel='captured-model'\n[providers.openai_compatible]\nbase_url='http://{address}/v1'\n")).unwrap();
-    }
-    let service = conversations(settings.clone());
-    let (prepared, _) = service
-        .start_turn(
-            "captured-chat",
-            ConversationTurnRequest {
-                project_path: "/projects/inheritance".into(),
-                message: "Answer briefly".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    // If execution rereads the mutable document, it fails before reaching the endpoint.
-    fs::write(&path, "invalid = SECRET_DO_NOT_EXPOSE\n").unwrap();
-    let server = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(15);
-        let (mut stream, _) = loop {
-            match listener.accept() {
-                Ok(stream) => break stream,
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::WouldBlock
-                        && Instant::now() < deadline =>
-                {
-                    std::thread::sleep(Duration::from_millis(10))
-                }
-                Err(error) => panic!("No captured-profile request: {error}"),
-            }
-        };
-        stream.set_nonblocking(false).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
-        let mut length = 0;
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if line == "\r\n" {
-                break;
-            }
-            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                length = value.trim().parse::<usize>().unwrap();
-            }
-        }
-        let mut request = vec![0; length];
-        reader.read_exact(&mut request).unwrap();
-        // Compatible chat streams.
-        let chunk = json!({"id": "captured", "object": "chat.completion.chunk", "model": "captured-model", "choices": [{"index": 0, "delta": {"content": "captured endpoint"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}});
-        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {chunk}\n\ndata: [DONE]\n\n").unwrap();
-        serde_json::from_slice::<Value>(&request).unwrap()
-    });
-    service
-        .complete_started_turn_with_progress_payloads(prepared.clone(), |_| {})
-        .unwrap();
-    let completed = service
-        .get_snapshot(&prepared.conversation_id, Some(&prepared.project_path))
-        .unwrap();
-    let request = server.join().unwrap();
-    assert_eq!(request["model"], "captured-model");
-    let turn = completed["turns"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|turn| turn["id"] == prepared.assistant_turn_id)
-        .unwrap();
-    assert_eq!(turn["status"], "complete", "{turn}");
-    assert_eq!(turn["content"], "captured endpoint");
-    let history = service
-        .get_snapshot("captured-chat", Some("/projects/inheritance"))
-        .unwrap();
-    assert!(history["settings"]["models"]["effective"].is_null());
-    assert!(!history["settings"]["models"]["validation_errors"]
-        .as_array()
-        .unwrap()
-        .is_empty());
-    assert!(history["turns"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|turn| turn["content"] == "captured endpoint"));
-}
-
-#[test]
-fn saved_and_file_edited_provider_and_session_settings_apply_only_to_new_messages() {
+fn saved_and_file_edited_session_settings_apply_only_to_new_messages() {
     let (_temp, settings) = fixture();
     let path = settings.config_dir.join("spark.toml");
     let save = |section: &str, value: Value| {
@@ -372,11 +236,6 @@ fn saved_and_file_edited_provider_and_session_settings_apply_only_to_new_message
         )
         .unwrap()
     };
-    let view = save(
-        "providers",
-        json!({"openai_compatible": {"base_url": "http://localhost:10001", "api_key_env": "CR_PROVIDER_REFERENCE"}}),
-    );
-    assert!(view["providers"]["credential_status"]["openai_compatible"].is_boolean());
     save(
         "agents",
         json!({"max_turns": 7, "default_command_timeout_ms": 321, "max_command_timeout_ms": 999}),
@@ -386,27 +245,10 @@ fn saved_and_file_edited_provider_and_session_settings_apply_only_to_new_message
     let first = start(&service, "capture-first");
     let snapshot = first.execution_settings.clone();
     save("agents", json!({"max_turns": 11}));
-    let text = fs::read_to_string(&path)
-        .unwrap()
-        .replace("localhost:10001", "localhost:10002");
-    fs::write(&path, text).unwrap();
     let second = start(&service, "capture-second");
     let next = &second.execution_settings;
     assert_eq!(snapshot["configuration"]["agents"]["max_turns"], 7);
     assert_eq!(next["configuration"]["agents"]["max_turns"], 11);
-    assert_eq!(
-        snapshot["configuration"]["providers"]["openai_compatible"]["base_url"],
-        "http://localhost:10001"
-    );
-    assert_eq!(
-        next["configuration"]["providers"]["openai_compatible"]["base_url"],
-        "http://localhost:10002"
-    );
-    let historical = service
-        .get_snapshot("capture-first", Some("/projects/inheritance"))
-        .unwrap();
-    assert!(historical.to_string().contains("localhost:10001"));
-    assert!(!historical.to_string().contains("localhost:10002"));
     assert_eq!(first.execution_settings, snapshot);
     let before = fs::read(&path).unwrap();
     let revision = read_settings_document(&path).unwrap().revision;

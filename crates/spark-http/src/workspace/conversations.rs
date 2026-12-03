@@ -245,7 +245,6 @@ async fn update_conversation_settings(
     let request = json_payload(payload)?;
     let changes_models = request.model_settings.is_some()
         || request.provider.is_some()
-        || request.llm_profile.is_some()
         || request.model.is_some()
         || request.reasoning_effort.is_some();
     let service = WorkspaceConversationService::new((*settings).clone(), store.clone());

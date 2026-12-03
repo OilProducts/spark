@@ -10,9 +10,6 @@ use spark_common::settings::SparkSettings;
 
 use crate::errors::{WorkspaceError, WorkspaceResult};
 
-static PROVIDER_MODELS_CACHE: Mutex<
-    Option<unified_llm_adapter::model_discovery::ProviderModelCache>,
-> = Mutex::new(None);
 type NativeModels = Result<Vec<ChatModelMetadata>, String>;
 /// A native harness's models and its setup status, as one check found them.
 type NativeCheck = (NativeModels, &'static str);
@@ -119,15 +116,6 @@ where
 
 pub fn invalidate_model_discovery(section: &str) {
     match section {
-        "providers" | "llm_profiles" => {
-            if let Some(cache) = PROVIDER_MODELS_CACHE
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .as_mut()
-            {
-                cache.clear();
-            }
-        }
         "agents" => {
             CODEX_MODELS_CACHE.clear();
             CLAUDE_CODE_MODELS_CACHE.clear();
@@ -142,8 +130,6 @@ pub fn invalidate_model_discovery(section: &str) {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatModelMetadata {
     pub provider: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub llm_profile: Option<String>,
     pub id: String,
     pub display: String,
     pub is_default: bool,
@@ -299,35 +285,8 @@ fn listing(
             None,
         );
     }
-    let environment = unified_llm_adapter::ProviderEnvironment::from_env_map(
-        &configuration
-            .providers
-            .execution_environment(&spark_common::paths::utf8_env_vars()),
-        None,
-    );
-    let mut cache = PROVIDER_MODELS_CACHE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    for provider in ["anthropic", "openai", "gemini", "openrouter", "litellm"] {
-        if let Some(config) = environment.providers.get(provider) {
-            add(
-                provider,
-                None,
-                Some(
-                    cache
-                        .get_or_insert_with(Default::default)
-                        .models(config, &unified_llm_adapter::NativeHttpTransport::new())
-                        .map(|models| models.into_iter().map(unified_chat_model).collect()),
-                ),
-                None,
-                None,
-            );
-        }
-    }
-    models.extend(configured_profile_chat_models(settings)?);
     Ok(serde_json::json!({
         "models": models,
-        "provider_reasoning_efforts": unified_llm_adapter::ModelCatalog::development().provider_reasoning_efforts,
         "providers": providers,
     }))
 }
@@ -438,7 +397,6 @@ fn acp_chat_models(provider: &str, options: &[Value]) -> Vec<ChatModelMetadata> 
         .map(str::to_string);
     let model = |id: &str, display: &str, is_default: bool| ChatModelMetadata {
         provider: provider.to_string(),
-        llm_profile: None,
         id: id.to_string(),
         display: display.to_string(),
         is_default,
@@ -535,7 +493,6 @@ pub fn claude_code_chat_models_from_metadata(
         .into_iter()
         .map(|model| ChatModelMetadata {
             reasoning_unverified: false,
-            llm_profile: None,
             provider: "claude-code".to_string(),
             // The blank id is the catalog's `default` pseudo-entry: no
             // --model flag, the CLI picks.
@@ -593,7 +550,6 @@ pub fn codex_chat_models_from_metadata(
         .enumerate()
         .map(|(index, model)| ChatModelMetadata {
             reasoning_unverified: false,
-            llm_profile: None,
             provider: "codex".to_string(),
             display: model.display,
             is_default: model.is_default || (!has_default && index == 0),
@@ -605,68 +561,4 @@ pub fn codex_chat_models_from_metadata(
             id: model.id,
         })
         .collect()
-}
-
-fn configured_profile_chat_models(
-    settings: &SparkSettings,
-) -> WorkspaceResult<Vec<ChatModelMetadata>> {
-    let profiles = unified_llm_adapter::public_llm_profiles(&settings.config_dir)
-        .map_err(|error| WorkspaceError::ServiceUnavailable(error.to_string()))?;
-    let mut models = Vec::new();
-    for profile in profiles {
-        let Some(profile_id) = profile.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        let provider = profile
-            .get("provider")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or("openai_compatible");
-        let label = profile
-            .get("label")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or(profile_id);
-        let default_model = profile.get("default_model").and_then(Value::as_str);
-        let Some(profile_models) = profile.get("models").and_then(Value::as_array) else {
-            continue;
-        };
-        for model in profile_models.iter().filter_map(Value::as_str) {
-            models.push(ChatModelMetadata {
-                reasoning_unverified: false,
-                llm_profile: Some(profile_id.to_string()),
-                provider: provider.to_string(),
-                id: model.to_string(),
-                display: format!("{label} / {model}"),
-                is_default: default_model == Some(model),
-                supported_reasoning_efforts: profile
-                    .get("reasoning_efforts")
-                    .cloned()
-                    .and_then(|value| serde_json::from_value(value).ok())
-                    .unwrap_or_default(),
-                default_reasoning_effort: None,
-                supported_reasoning_summaries: vec![],
-                supported_service_tiers: vec![],
-            });
-        }
-    }
-    Ok(models)
-}
-
-fn unified_chat_model(
-    discovered: unified_llm_adapter::model_discovery::DiscoveredModel,
-) -> ChatModelMetadata {
-    let model = discovered.info;
-    ChatModelMetadata {
-        reasoning_unverified: discovered.reasoning_unverified,
-        llm_profile: None,
-        provider: model.provider,
-        id: model.id,
-        display: model.display_name,
-        is_default: false,
-        supported_reasoning_efforts: model.reasoning_efforts,
-        default_reasoning_effort: model.default_reasoning_effort,
-        supported_reasoning_summaries: model.supported_reasoning_summaries,
-        supported_service_tiers: vec![],
-    }
 }

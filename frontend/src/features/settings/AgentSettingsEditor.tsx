@@ -25,7 +25,7 @@ export function AgentSettingsEditor() {
     const editor = useAgentSettingsEditor()
     const [newToolNames, setNewToolNames] = useState({ tool_output_limits: '', line_limits: '' })
     return <Card id="agent-session-limits" className="scroll-mt-4"><CardHeader><h2 className="text-base font-semibold">Agent session limits</h2></CardHeader><CardContent className="space-y-3">
-        <p className="text-sm text-muted-foreground">Limits for Spark’s built-in agent loop (direct API providers and LLM profiles). Codex, Claude Code, and ACP harnesses manage their own turns and tools; their settings live in Models &amp; accounts › Agent harnesses.</p>
+        <p className="text-sm text-muted-foreground">Limits for Spark’s built-in agent loop. Codex, Claude Code, and ACP harnesses manage their own turns and tools; their settings live in Models &amp; accounts › Agent harnesses.</p>
         {editor.pending ? <p role="status">Updating…</p> : !editor.saved && !editor.error ? <p role="status">Loading settings…</p> : null}
         {editor.saved?.validation_errors?.map((error) => <p role="alert" key={error} className="text-sm text-destructive">{error}</p>)}
         {!editor.draft && editor.saved?.repair_defaults && <div className="space-y-1">

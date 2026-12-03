@@ -11,7 +11,7 @@ for (const theme of ['light', 'dark']) for (const width of [1440, 390]) {
             if (route.request().method() !== 'GET') return route.continue()
             const response = await route.fetch()
             const payload = await response.json()
-            const model = { provider: 'codex', llm_profile: null, model: 'gpt-5.5', reasoning_effort: null }
+            const model = { provider: 'codex', model: 'gpt-5.5', reasoning_effort: null }
             await route.fulfill({
                 response,
                 json: {

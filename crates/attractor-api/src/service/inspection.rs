@@ -284,7 +284,6 @@ fn pipeline_detail_payload(bundle: &RunBundle, children: &[RunBundle]) -> Value 
                 ("model".to_string(), json!("")),
                 ("provider".to_string(), json!("")),
                 ("llm_provider".to_string(), json!("")),
-                ("llm_profile".to_string(), Value::Null),
                 ("reasoning_effort".to_string(), Value::Null),
                 ("started_at".to_string(), json!("")),
                 ("ended_at".to_string(), Value::Null),

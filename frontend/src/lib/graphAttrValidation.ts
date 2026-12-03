@@ -10,7 +10,6 @@ const GRAPH_ATTR_STRING_KEYS: (keyof FlowDefinitionMetadata)[] = [
     'goal',
     'llm_model',
     'llm_provider',
-    'llm_profile',
     'reasoning_effort',
     'reasoning_summary',
     'service_tier',

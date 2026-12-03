@@ -10,9 +10,9 @@ provider = "codex"
 reasoning_effort = "high"
 ```
 
-A model group selects exactly one `provider` or `llm_profile`. Omitted model and reasoning fields mean provider defaults. A conversation group, kept in Spark's private state database (`$SPARK_HOME/state.sqlite3`), replaces the entire inherited group. Clearing an override restores inheritance. Conversation messages resolve workspace → role → conversation immediately before starting.
+A model group selects a `provider`. Omitted model and reasoning fields mean provider defaults. A conversation group, kept in Spark's private state database (`$SPARK_HOME/state.sqlite3`), replaces the entire inherited group. Clearing an override restores inheritance. Conversation messages resolve workspace → role → conversation immediately before starting.
 
-Workflow launches read workspace model defaults at start, below existing explicit launch, launch-context, flow and node values. The highest layer that selects a provider or profile owns the selection whole and borrows nothing from the layers below it, even ones naming the same harness; layers above it that select neither adjust its model and controls. Runs capture LLM-profile definitions and the selected execution profile in their checkpoint context. The Rust LLM backend uses captured profile definitions; retries use captured execution-profile contents. Older runs without captures retain the existing recovery compatibility checks. Profile snapshots contain environment-variable references, never resolved credential values.
+Workflow launches read workspace model defaults at start, below existing explicit launch, launch-context, flow and node values. The highest layer that selects a provider owns the selection whole and borrows nothing from the layers below it, even ones naming the same harness; layers above it that select none adjust its model and controls. Runs capture the selected execution profile in their checkpoint context, and retries use captured execution-profile contents. Older runs without captures retain the existing recovery compatibility checks.
 
 ## API and CLI
 
@@ -26,7 +26,7 @@ spark settings validate --base-url http://127.0.0.1:8000 --json settings-update.
 spark settings set --base-url http://127.0.0.1:8000 --json settings-update.json
 ```
 
-`--json` takes inline JSON, a filename, or `-` to read stdin. The corresponding endpoints are `GET /workspace/api/settings`, `POST /workspace/api/settings/validate`, and `PATCH /workspace/api/settings`. Reads accept `project_path` and `conversation_id` query parameters. Supported update sections are `runtime`, `connections`, `providers`, `agents`, `acp_harness`, `models`, `utility_models`, `project_execution`, `conversation_models`, `client_preferences`, `llm_profiles`, and `execution_profiles`.
+`--json` takes inline JSON, a filename, or `-` to read stdin. The corresponding endpoints are `GET /workspace/api/settings`, `POST /workspace/api/settings/validate`, and `PATCH /workspace/api/settings`. Reads accept `project_path` and `conversation_id` query parameters. Supported update sections are `runtime`, `connections`, `agents`, `acp_harness`, `models`, `utility_models`, `project_execution`, `conversation_models`, `client_preferences`, and `execution_profiles`.
 
 Example conversation override update:
 
@@ -45,14 +45,14 @@ Example conversation override update:
 Omitting `model_settings` leaves the override unchanged; explicit `null` restores inheritance.
 
 Conversation model and effort controls copy the complete effective model group,
-including its profile and omitted provider defaults. Explicit provider/profile
-selection replaces that selection; **Use defaults** clears the conversation group.
+including omitted provider defaults. Explicit provider selection replaces that
+selection; **Use defaults** clears the conversation group.
 
 Project reads return an `execution` section with stored/effective profile, source, and document revision. Use `project_execution` with `{ "project_path": "/absolute/project", "execution_profile_id": "profile-id" }`; omission leaves it unchanged and null restores the workspace default. The existing `PATCH /workspace/api/projects/state` adapter requires `expected_revision` when changing or clearing `execution_profile_id`. Operational updates such as favorites do not require a settings revision, but share the document lock. Registration can choose an initial profile only for a new project; use the revision-checked update for an existing project.
 
 Native Desktop saves publish through the same settings live stream as HTTP saves. The native editor refetches changes, preserves dirty drafts with their original revision, and reports external changes. Discard reloads the latest stored value.
 
-The existing `PUT /workspace/api/conversations/<id>/settings` adapter also requires `expected_revision` for model and `chat_mode` changes, including the legacy `provider`, `llm_profile`, `model`, and `reasoning_effort` selectors. Missing revisions return HTTP 400; stale revisions return HTTP 409. Read the revision from the conversation response's `settings.models.revision`. Mode-only settings updates use the same revision checks; stale settings mutations are rejected under the conversation commit lock. Operational transcript/event mutations retain rebasing.
+The existing `PUT /workspace/api/conversations/<id>/settings` adapter also requires `expected_revision` for model and `chat_mode` changes, including the legacy `provider`, `model`, and `reasoning_effort` selectors. Missing revisions return HTTP 400; stale revisions return HTTP 409. Read the revision from the conversation response's `settings.models.revision`. Mode-only settings updates use the same revision checks; stale settings mutations are rejected under the conversation commit lock. Operational transcript/event mutations retain rebasing.
 
 Flows are not settings. They resolve through a project's definitions (`<project>/.spark/definitions`) and then the bundled library in `$SPARK_HOME/bundled`, which every start rewrites; there is no flows directory setting. Registering a project writes no definitions, so a flow or role the project does not override resolves from bundled. Every flow can be launched, and a flow's execution lock is `execution_lock` in its own `flow.md`.
 
@@ -105,26 +105,16 @@ Split/sort choices and graph layouts are described below.
 
 Client preferences also store `home_sidebar_primary_split_ratio` (a finite number from 0 to 1, or omitted for automatic sizing). The home sidebar saves a drag on pointer release and keyboard adjustments on completion. The Preferences editor supports explicit Save/Discard and validates the ratio. Minimum pane heights still apply. Conversation scrolling, selected records and drafts remain session state.
 
-## Profile documents
+## Execution profiles
 
-`llm_profiles` and `execution_profiles` are workspace settings sections stored in
-`spark.toml` as `[llm_profiles.<id>]`, `[execution_profiles.<id>]` and
-`[execution_defaults]` (`execution_profile_id`). They share the document's
-revision and lock with the core sections: a save rejects a stale revision even
-when another section changed, and preserves the sections it does not replace.
-Separate `llm-profiles.toml` and `execution-profiles.toml` files are not read.
-Reads expose stored profile definitions; LLM profiles also
-report credential-reference status without resolving secrets into the response.
-The Settings screen supports explicit Save/Discard, creation and deletion, and
-keeps drafts after validation errors or conflicts. Profile pickers refresh after
-settings notifications.
-
-An LLM update's `value` is the complete list of profiles, each with `id`,
-`provider`, `base_url`, `models`, and optional `label`, `api_key_env`,
-`default_model`, and `vision` (`true` when the models take image input, so
-image attachments reach them as images as well as file references). Currently the dedicated profile format supports
-`openai_compatible`. Endpoints must use HTTP(S) without embedded credentials,
-queries or fragments; credentials use environment-variable references.
+`execution_profiles` is a workspace settings section stored in `spark.toml` as
+`[execution_profiles.<id>]` and `[execution_defaults]` (`execution_profile_id`).
+It shares the document's revision and lock with the core sections: a save
+rejects a stale revision even when another section changed, and preserves the
+sections it does not replace. Separate `execution-profiles.toml` files are not
+read. Reads expose stored profile definitions. The Settings screen supports
+explicit Save/Discard, creation and deletion, and keeps drafts after validation
+errors or conflicts. Profile pickers refresh after settings notifications.
 
 An execution update's `value` contains `profiles` and nullable
 `default_execution_profile_id`. Each profile contains `id`, `label`, `mode`,
@@ -137,27 +127,23 @@ Container launches capture portable settings without discovering host agent
 binaries. The container executor resolves binaries and agent homes in the image
 before dispatch, then retains those paths for that executor's active work.
 Explicit paths and profile mounts remain explicit. Host HOME, CODEX_HOME, XDG
-paths and Spark runtime-home defaults are not automatically forwarded. Only
-custom credential references selected by launch/flow configuration are added to
-the conventional provider allowlist. Credential values travel in the transient
-Docker process environment, not command arguments, snapshots or diagnostics.
+paths and Spark runtime-home defaults are not automatically forwarded.
 
-Both updates use the standard `expected_revision`/`section`/`value` envelope.
-Existing resource URLs also accept PATCH with `{ "expected_revision": "…",
-"value": … }`: `/attractor/api/llm-profiles` and
-`/attractor/api/execution-placement-settings`. Their GET responses preserve the
-existing fields and add the document revision. CLI `settings validate` and
-`settings set` accept the same typed sections.
+Updates use the standard `expected_revision`/`section`/`value` envelope. The
+existing resource URL `/attractor/api/execution-placement-settings` also accepts
+PATCH with `{ "expected_revision": "…", "value": … }`. Its GET response
+preserves the existing fields and adds the document revision. CLI
+`settings validate` and `settings set` accept the same typed section.
 
 Save validates before replacing the document and preserves unrelated top-level
-sections. Removing an existing profile checks workspace/conversation model
-overrides, project execution defaults, flow definitions and trigger actions.
-Rejections identify references to update first. Historical turn/run snapshots
-are not deletion references. Validate and Save check candidate contents against
-authored workspace, project, conversation, trigger and flow references, and Save
-repeats these checks under the reference and document locks. Rejected candidates
-leave the document unchanged. Explicit selections on historical runs retain their
-existing precedence even if the current workspace default is invalid.
+sections. Removing an existing profile checks project execution defaults, flow
+definitions and trigger actions. Rejections identify references to update first.
+Historical turn/run snapshots are not deletion references. Validate and Save
+check candidate contents against authored workspace, project, trigger and flow
+references, and Save repeats these checks under the reference and document
+locks. Rejected candidates leave the document unchanged. Explicit selections on
+historical runs retain their existing precedence even if the current workspace
+default is invalid.
 
 ## Server and client connections
 
@@ -228,20 +214,9 @@ persistence. Hand editing files outside these cooperating writers still requires
 valid references, just as other external configuration edits require valid data.
 
 
-## Provider connections and agents
-
-The `providers` section supports OpenAI, Anthropic, Gemini, OpenRouter, LiteLLM,
-and OpenAI-compatible connections. Fields are `base_url`, `api_key_env`, OpenAI
-`organization`/`project`, and OpenRouter `http_referer`/`title`. Standard provider
-environment variables override saved fields. Credential responses expose the
-chosen variable name and configured/missing status; values are resolved only
-into transient adapter construction data.
+## Agents
 
 ```toml
-[providers.openai]
-base_url = "https://api.openai.com/v1"
-api_key_env = "TEAM_OPENAI_KEY"
-
 [agents]
 max_turns = 20
 max_tool_rounds_per_input = 10
@@ -315,13 +290,12 @@ native agents. Tool environment inheritance retains the default core-variable
 allowlist; explicit choices may select all variables or none. Per-tool limits
 remain numeric maps consumed by the existing truncation and execution code.
 
-New conversations and workflows capture resolved provider and agent settings,
-startup runtime paths, all LLM-profile definitions, and the applicable model and
-execution-profile selections before execution. Native launchers and built-in
-sessions consume those captures. Continuations retain the original capture;
-subsequent independent messages/runs read and validate current files. Credential
-references are captured; credential values and OAuth material are not persisted
-in snapshots.
+New conversations and workflows capture resolved agent settings, startup runtime
+paths, and the applicable model and execution-profile selections before
+execution. Native launchers and built-in sessions consume those captures.
+Continuations retain the original capture; subsequent independent messages/runs
+read and validate current files. OAuth material and ACP environment values are
+not persisted in snapshots.
 
 ### ACP harnesses
 

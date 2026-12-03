@@ -85,14 +85,21 @@ pub fn serve(handler: impl Fn(Value, &mut Sse) + Send + Sync + 'static) -> Strin
     base_url
 }
 
-/// Points the native `openai_compatible` provider at `base_url`.
-pub fn configure(config_dir: &std::path::Path, base_url: &str) {
+/// Points the native `openai_compatible` provider at `base_url` and returns
+/// an in-memory client wired to that endpoint.
+pub fn configure(config_dir: &std::path::Path, base_url: &str) -> unified_llm_adapter::Client {
     std::fs::create_dir_all(config_dir).unwrap();
     std::fs::write(
         config_dir.join("spark.toml"),
-        format!(
-            "[models]\nprovider='openai_compatible'\nmodel='test-model'\n[providers.openai_compatible]\nbase_url='{base_url}'\n"
-        ),
+        "[models]\nprovider='openai_compatible'\nmodel='test-model'\n",
     )
     .unwrap();
+    let env = std::collections::BTreeMap::from([
+        (
+            "OPENAI_COMPATIBLE_BASE_URL".to_string(),
+            base_url.to_string(),
+        ),
+        ("OPENAI_COMPATIBLE_API_KEY".to_string(), "test".to_string()),
+    ]);
+    unified_llm_adapter::Client::from_env_map(&env, Some("openai_compatible")).unwrap()
 }

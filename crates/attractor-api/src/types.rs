@@ -137,8 +137,6 @@ pub struct ContinuePipelineRequest {
     #[serde(default)]
     pub llm_provider: Option<String>,
     #[serde(default)]
-    pub llm_profile: Option<String>,
-    #[serde(default)]
     pub reasoning_effort: Option<String>,
 }
 
@@ -150,8 +148,6 @@ pub struct NodeOverride {
     pub llm_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm_provider: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub llm_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
 }
@@ -171,8 +167,6 @@ pub struct PipelineStartRequest {
     pub model: Option<String>,
     #[serde(default)]
     pub llm_provider: Option<String>,
-    #[serde(default)]
-    pub llm_profile: Option<String>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
     #[serde(default)]
@@ -207,7 +201,6 @@ impl Default for PipelineStartRequest {
             project_path: None,
             model: None,
             llm_provider: None,
-            llm_profile: None,
             reasoning_effort: None,
             execution_profile_id: None,
             flow_name: None,

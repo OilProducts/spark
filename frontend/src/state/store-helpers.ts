@@ -15,7 +15,6 @@ import { sessionConfigText } from '@/lib/llmSuggestions'
 export const DEFAULT_UI_DEFAULTS: UiDefaults = {
     llm_model: '',
     llm_provider: '',
-    llm_profile: '',
     reasoning_effort: '',
 }
 
@@ -27,11 +26,10 @@ export const DEFAULT_UI_DEFAULTS: UiDefaults = {
  */
 export const flowStepModelDefaults = (flow: FlowDefinitionMetadata, below: ModelSettings | undefined) => {
     const text = (value: unknown) => value == null ? '' : String(value)
-    const flowHarness = flow.llm_profile || flow.llm_provider || ''
+    const flowHarness = flow.llm_provider || ''
     const own = flowHarness ? undefined : below
     return {
-        llm_provider: flowHarness ? (flow.llm_profile ? '' : text(flow.llm_provider)) : (below?.llm_profile ? '' : text(below?.provider)),
-        llm_profile: flowHarness ? text(flow.llm_profile) : text(below?.llm_profile),
+        llm_provider: flowHarness ? text(flow.llm_provider) : text(below?.provider),
         llm_model: flow.llm_model || text(own?.model),
         reasoning_effort: flow.reasoning_effort || text(own?.reasoning_effort),
         reasoning_summary: flow.reasoning_summary || text(own?.reasoning_summary),
@@ -60,7 +58,6 @@ const STRING_GRAPH_ATTR_KEYS: (keyof FlowDefinitionMetadata)[] = [
     'goal',
     'llm_model',
     'llm_provider',
-    'llm_profile',
     'reasoning_effort',
     'reasoning_summary',
     'service_tier',

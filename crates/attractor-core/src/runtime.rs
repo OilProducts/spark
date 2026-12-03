@@ -18,8 +18,6 @@ pub struct RunExecutionLock {
 pub struct AgentSettings {
     pub provider: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub llm_profile: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
@@ -37,7 +35,6 @@ impl Default for AgentSettings {
     fn default() -> Self {
         Self {
             provider: String::new(),
-            llm_profile: None,
             model: None,
             reasoning_effort: None,
             reasoning_summary: None,
@@ -73,8 +70,6 @@ pub struct RunRecord {
     pub provider: String,
     #[serde(default)]
     pub llm_provider: String,
-    #[serde(default)]
-    pub llm_profile: Option<String>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

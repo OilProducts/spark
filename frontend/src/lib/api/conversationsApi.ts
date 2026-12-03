@@ -158,7 +158,6 @@ export interface FlowRunRequestResponse {
     launch_context?: Record<string, unknown> | null
     model?: string | null
     llm_provider?: string | null
-    llm_profile?: string | null
     reasoning_effort?: string | null
     run_id?: string | null
     launch_error?: string | null
@@ -180,7 +179,6 @@ export interface FlowLaunchResponse {
     launch_context?: Record<string, unknown> | null
     model?: string | null
     llm_provider?: string | null
-    llm_profile?: string | null
     reasoning_effort?: string | null
     run_id?: string | null
     launch_error?: string | null
@@ -207,7 +205,6 @@ export interface RunRecoveryResponse {
     flow_name?: string | null
     model?: string | null
     llm_provider?: string | null
-    llm_profile?: string | null
     reasoning_effort?: string | null
 }
 
@@ -690,7 +687,6 @@ function parseFlowRunRequestResponse(value: unknown): FlowRunRequestResponse | n
         launch_context: asUnknownRecord(record.launch_context),
         model: asOptionalNullableString(record.model),
         llm_provider: asOptionalNullableString(record.llm_provider),
-        llm_profile: asOptionalNullableString(record.llm_profile),
         reasoning_effort: asOptionalNullableString(record.reasoning_effort),
         run_id: asOptionalNullableString(record.run_id),
         launch_error: asOptionalNullableString(record.launch_error),
@@ -732,7 +728,6 @@ function parseFlowLaunchResponse(value: unknown): FlowLaunchResponse | null {
         launch_context: asUnknownRecord(record.launch_context),
         model: asOptionalNullableString(record.model),
         llm_provider: asOptionalNullableString(record.llm_provider),
-        llm_profile: asOptionalNullableString(record.llm_profile),
         reasoning_effort: asOptionalNullableString(record.reasoning_effort),
         run_id: asOptionalNullableString(record.run_id),
         launch_error: asOptionalNullableString(record.launch_error),
@@ -774,7 +769,6 @@ function parseRunRecoveryResponse(value: unknown): RunRecoveryResponse | null {
         flow_name: asOptionalNullableString(record.flow_name),
         model: asOptionalNullableString(record.model),
         llm_provider: asOptionalNullableString(record.llm_provider),
-        llm_profile: asOptionalNullableString(record.llm_profile),
         reasoning_effort: asOptionalNullableString(record.reasoning_effort),
     }
 }
@@ -1243,7 +1237,6 @@ export async function sendConversationTurnValidated(
         client_turn_id?: string
         attachment_ids?: string[]
         provider?: string | null
-        llm_profile?: string | null
         model?: string | null
         reasoning_effort?: string | null
         chat_mode?: ConversationChatMode | null
@@ -1342,7 +1335,6 @@ export async function reviewFlowRunRequestValidated(
         flow_name?: string | null
         model?: string | null
         llm_provider?: string | null
-        llm_profile?: string | null
         reasoning_effort?: string | null
     },
     environmentId: string | null = getActiveEnvironmentId(),

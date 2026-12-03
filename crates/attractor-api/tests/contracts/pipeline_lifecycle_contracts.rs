@@ -167,8 +167,7 @@ models = ["launch-model"]
                 "title": "API Launch Context",
                 "defaults": {
                     "llm_model": "graph-model",
-                    "llm_provider": "Anthropic",
-                    "llm_profile": "graph-profile"
+                    "llm_provider": "Anthropic"
                 },
                 "nodes": {
                     "start": {
@@ -203,10 +202,6 @@ models = ["launch-model"]
                     json!("OpenAI-Compatible"),
                 ),
                 (
-                    unified_llm_adapter::RUNTIME_LAUNCH_PROFILE_KEY.to_string(),
-                    json!("launch-profile"),
-                ),
-                (
                     unified_llm_adapter::RUNTIME_LAUNCH_REASONING_EFFORT_KEY.to_string(),
                     json!("HIGH"),
                 ),
@@ -220,7 +215,6 @@ models = ["launch-model"]
     assert_eq!(response.status_code, 200);
     assert_eq!(response.body["model"], json!("launch-model"));
     assert_eq!(response.body["llm_provider"], json!("openai_compatible"));
-    assert_eq!(response.body["llm_profile"], json!("launch-profile"));
     // A launch's chosen effort is lowercased for every harness but ACP.
     assert_eq!(response.body["reasoning_effort"], json!("high"));
 
@@ -231,7 +225,6 @@ models = ["launch-model"]
     let record = bundle.record.expect("record");
     assert_eq!(record.model, "launch-model");
     assert_eq!(record.llm_provider, "openai_compatible");
-    assert_eq!(record.llm_profile.as_deref(), Some("launch-profile"));
     assert_eq!(record.reasoning_effort.as_deref(), Some("high"));
     let checkpoint = bundle.checkpoint.expect("checkpoint");
     assert_eq!(
@@ -559,7 +552,6 @@ fn settings(root: &Path) -> SparkSettings {
     SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
-        providers: Default::default(),
         agents: Default::default(),
         project_root: root.join("project"),
         data_dir: root.join("spark-home"),
@@ -783,32 +775,12 @@ fn launch_defaults_follow_precedence_and_capture_profiles_without_mutating_histo
             "native"
         );
     }
-    fs::write(&core, "[models]\nllm_profile = \"local\"\n[llm_profiles.local]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"local-model\"]\ndefault_model = \"local-model\"\n").unwrap();
-    let profile_file = core;
-    let response = service.start_pipeline(PipelineStartRequest {
-        wait: Some(true),
-        run_id: Some("profile".into()),
-        flow_name: Some(crate::install_flow(&settings, flow.clone())),
-        working_directory: project.into(),
-        ..Default::default()
-    });
-    assert_eq!(response.body["status"], "started");
-    assert_eq!(response.body["llm_profile"], "local");
-    assert_eq!(response.body["llm_provider"], "openai_compatible");
-    fs::write(profile_file, "invalid = [").unwrap();
-    let bundle = RunStore::for_settings(&settings)
-        .read_run_bundle("profile")
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        bundle.checkpoint.unwrap().context["internal.llm_profiles_snapshot"]["local"]["base_url"],
-        "http://localhost:4000/v1"
-    );
     let previous = RunStore::for_settings(&settings)
         .read_run_bundle("workspace")
         .unwrap()
         .unwrap();
     assert_eq!(previous.record.unwrap().model, "workspace-model");
+    fs::write(&core, "invalid = [").unwrap();
     let invalid = service.start_pipeline(PipelineStartRequest {
         wait: Some(true),
         flow_name: Some(crate::install_flow(&settings, flow.clone())),
@@ -968,95 +940,6 @@ fn launch_reads_installation_and_project_defaults_as_one_state() {
     assert_eq!(response.body["status"], "started", "{response:?}");
     assert_eq!(response.body["model"], "workspace-b");
     assert_eq!(response.body["execution_profile_id"], "native");
-}
-
-#[test]
-fn workflow_executes_with_captured_profile_after_profile_file_changes() {
-    workflow_executes_with_captured_connection(true);
-}
-
-#[test]
-fn workflow_executes_with_captured_provider_after_core_file_changes() {
-    workflow_executes_with_captured_connection(false);
-}
-
-fn workflow_executes_with_captured_connection(profile: bool) {
-    use std::io::{BufRead, Read, Write};
-    use std::net::TcpListener;
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
-
-    let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
-    fs::create_dir_all(&settings.config_dir).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let address = listener.local_addr().unwrap();
-    let profiles = settings.config_dir.join("spark.toml");
-    if profile {
-        fs::write(&profiles, format!("[models]\nllm_profile = 'captured'\n[llm_profiles.captured]\nprovider='openai_compatible'\nbase_url='http://{address}/v1'\nmodels=['captured-model']\ndefault_model='captured-model'\n")).unwrap();
-    } else {
-        fs::write(&profiles, format!("[models]\nprovider='openai_compatible'\nmodel='captured-model'\n[providers.openai_compatible]\nbase_url='http://{address}/v1'\n[agents]\nmax_turns=5\n")).unwrap();
-    }
-    let service = AttractorApiService::new_with_runtime_handler_runner_factory(
-        settings.clone(),
-        Arc::new(move || {
-            // The factory runs after preparation, before executing the first node.
-            fs::write(&profiles, "invalid = SECRET_DO_NOT_EXPOSE\n").unwrap();
-            attractor_runtime::RuntimeHandlerRunner::new()
-                .with_rust_llm_client(unified_llm_adapter::Client::new())
-        }),
-    );
-    let server = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(15);
-        let (mut stream, _) = loop {
-            match listener.accept() {
-                Ok(stream) => break stream,
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::WouldBlock
-                        && Instant::now() < deadline =>
-                {
-                    std::thread::sleep(Duration::from_millis(10))
-                }
-                Err(error) => panic!("No captured-profile request: {error}"),
-            }
-        };
-        stream.set_nonblocking(false).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
-        let mut length = 0;
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if line == "\r\n" {
-                break;
-            }
-            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                length = value.trim().parse::<usize>().unwrap();
-            }
-        }
-        let mut request = vec![0; length];
-        reader.read_exact(&mut request).unwrap();
-        let response = json!({"id":"captured", "object":"chat.completion", "model":"captured-model", "choices":[{"index":0,"message":{"role":"assistant","content":"{\"decision\":\"done\",\"notes\":\"captured workflow endpoint\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}).to_string();
-        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response).unwrap();
-        serde_json::from_slice::<serde_json::Value>(&request).unwrap()
-    });
-    let response = service.start_pipeline(PipelineStartRequest {
-        wait: Some(true),
-        run_id: Some("captured-workflow".into()),
-        flow_name: Some(crate::install_flow(&settings, simple_flow())),
-        working_directory: temp.path().join("project").to_string_lossy().into_owned(),
-        ..Default::default()
-    });
-    assert_eq!(server.join().unwrap()["model"], "captured-model");
-    assert_eq!(response.body["status"], "started", "{response:?}");
-    let bundle = RunStore::for_settings(&settings)
-        .read_run_bundle("captured-workflow")
-        .unwrap()
-        .unwrap();
-    assert_eq!(bundle.record.unwrap().status, "completed");
 }
 
 #[test]
@@ -1260,28 +1143,21 @@ fn node_overrides_resolve_their_nodes_and_reject_invalid_targets_and_split_sessi
             &flow_name,
             Some("M2"),
             json!({"b": {"llm_model": "M1"}}),
-            "session 's' members must use the same provider, profile and model: b=codex/-/M1, c=codex/-/M2; set the same values on every member through node_overrides".to_string(),
+            "session 's' members must use the same provider and model: b=codex/M1, c=codex/M2; set the same values on every member through node_overrides".to_string(),
         ),
         (
             "run-split-default-model",
             &flow_name,
             None,
             json!({"b": {"llm_model": "M1"}}),
-            "session 's' members must use the same provider, profile and model: b=codex/-/M1, c=codex/-/M0; set the same values on every member through node_overrides".to_string(),
-        ),
-        (
-            "run-split-profile",
-            &flow_name,
-            Some("M2"),
-            json!({"b": {"llm_profile": "gw"}}),
-            "session 's' members must use the same provider, profile and model: b=openai_compatible/gw/default, c=codex/-/M2; set the same values on every member through node_overrides".to_string(),
+            "session 's' members must use the same provider and model: b=codex/M1, c=codex/M0; set the same values on every member through node_overrides".to_string(),
         ),
         (
             "run-split-explicit",
             &explicit_name,
             Some("M2"),
             json!({"b": {"llm_model": "M1"}}),
-            "session 's' members must use the same provider, profile and model: b=codex/-/M1, c=codex/-/M0; set the same values on every member through node_overrides".to_string(),
+            "session 's' members must use the same provider and model: b=codex/M1, c=codex/M0; set the same values on every member through node_overrides".to_string(),
         ),
     ] {
         let response = launch(flow_name, run_id, model, overrides);

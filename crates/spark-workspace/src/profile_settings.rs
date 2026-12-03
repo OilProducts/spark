@@ -1,11 +1,10 @@
-//! Profile sections of the installation settings document, edited through
-//! its shared revision/lock boundary.
+//! Execution profile sections of the installation settings document, edited
+//! through its shared revision/lock boundary.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use spark_common::settings::SparkSettings;
 use spark_storage::settings::{read_settings_document, update_settings_sections, SettingsDocument};
-use unified_llm_adapter::profiles::{parse_llm_profiles, LlmProfile, ProcessLlmProfileEnvironment};
 
 use crate::{WorkspaceError, WorkspaceResult};
 
@@ -14,23 +13,6 @@ use crate::{WorkspaceError, WorkspaceResult};
 pub struct ExecutionProfilesUpdate {
     pub profiles: Vec<attractor_execution::ExecutionProfile>,
     pub default_execution_profile_id: Option<String>,
-}
-
-pub fn llm_profiles_view(document: &SettingsDocument) -> Value {
-    let profiles = match parse_llm_profiles(&document.values) {
-        Ok(profiles) => profiles,
-        Err(error) => {
-            let stored = profile_stored_values(&document.values, "llm_profiles");
-            return json!({"scope":"workspace", "revision":document.revision, "stored":stored,
-                "effective":null, "repair_defaults":[], "credential_status":{}, "restart_fields":[], "validation_errors":[error.to_string()]});
-        }
-    };
-    json!({"scope": "workspace", "revision": document.revision,
-        "stored": profiles.values().collect::<Vec<_>>(),
-        "credential_status": profiles.iter().map(|(id, profile)|
-            (id.clone(), if profile.configured(&ProcessLlmProfileEnvironment) { "configured" } else { "missing" }))
-            .collect::<std::collections::BTreeMap<_, _>>(),
-        "restart_fields": [], "validation_errors": []})
 }
 
 pub fn execution_profiles_view(document: &SettingsDocument) -> Value {
@@ -94,20 +76,6 @@ fn profiles_table<'a, T: Serialize + 'a>(
     Ok(table)
 }
 
-/// The `spark.toml` sections an LLM profile update replaces.
-pub fn llm_candidate(profiles: &[LlmProfile]) -> WorkspaceResult<toml::Table> {
-    let values = toml::Table::from_iter([(
-        "llm_profiles".into(),
-        toml::Value::Table(profiles_table(
-            profiles
-                .iter()
-                .map(|profile| (profile.id.as_str(), profile)),
-        )?),
-    )]);
-    parse_llm_profiles(&values).map_err(|error| WorkspaceError::Validation(error.to_string()))?;
-    Ok(values)
-}
-
 /// The `spark.toml` sections an execution profile update replaces.
 pub fn execution_candidate(value: &ExecutionProfilesUpdate) -> WorkspaceResult<toml::Table> {
     let mut defaults = toml::Table::new();
@@ -137,18 +105,16 @@ pub fn execution_candidate(value: &ExecutionProfilesUpdate) -> WorkspaceResult<t
 pub fn validate_profile_sections(
     settings: &SparkSettings,
     candidate: toml::Table,
-    execution: bool,
 ) -> WorkspaceResult<()> {
     let mut values = read_settings_document(&settings.config_dir.join("spark.toml"))?.values;
     values.extend(candidate);
-    validate_profile_candidate(settings, &values, execution)
+    validate_profile_candidate(settings, &values)
 }
 
 pub fn update_profiles(
     settings: &SparkSettings,
     revision: &str,
     candidate: toml::Table,
-    execution: bool,
 ) -> WorkspaceResult<Value> {
     let _references = spark_storage::settings::lock_profile_references(&settings.config_dir)?;
     let path = settings.config_dir.join("spark.toml");
@@ -159,7 +125,7 @@ pub fn update_profiles(
             .iter()
             .map(|(key, value)| (key.as_str(), Some(value.clone()))),
         |values| {
-            validate_profile_candidate(settings, values, execution).map_err(|error| {
+            validate_profile_candidate(settings, values).map_err(|error| {
                 spark_storage::StorageError::SettingsValidation {
                     path: path.clone(),
                     reason: error.to_string(),
@@ -167,61 +133,29 @@ pub fn update_profiles(
             })
         },
     )?;
-    Ok(if execution {
-        json!({"execution_profiles": execution_profiles_view(&document)})
-    } else {
-        json!({"llm_profiles": llm_profiles_view(&document)})
-    })
+    Ok(json!({"execution_profiles": execution_profiles_view(&document)}))
 }
 
 pub fn validate_profile_candidate(
     settings: &SparkSettings,
     candidate: &toml::Table,
-    execution: bool,
 ) -> WorkspaceResult<()> {
-    let llm = if execution {
-        Default::default()
-    } else {
-        parse_llm_profiles(candidate)
-            .map_err(|error| WorkspaceError::Validation(error.to_string()))?
-    };
-    let graph = if execution {
-        let graph = attractor_execution::profile::parse_execution_profiles(candidate)
-            .map_err(|error| WorkspaceError::Validation(error.to_string()))?;
-        graph
-            .validate_default()
-            .map_err(|error| WorkspaceError::Validation(error.to_string()))?;
-        Some(graph)
-    } else {
-        None
-    };
+    let graph = attractor_execution::profile::parse_execution_profiles(candidate)
+        .map_err(|error| WorkspaceError::Validation(error.to_string()))?;
+    graph
+        .validate_default()
+        .map_err(|error| WorkspaceError::Validation(error.to_string()))?;
     let mut references = Vec::new();
-    let key = if execution {
-        "execution_profile_id"
-    } else {
-        "llm_profile"
-    };
     let mut inspect = |value: Value, label: String| {
         find_references(
             &value,
             &label,
-            key,
-            &|id, fields| {
-                if let Some(graph) = &graph {
-                    return graph
-                        .profiles
-                        .get(id)
-                        .is_none_or(|profile| !profile.enabled);
-                }
-                let Some(profile) = llm.get(id) else {
-                    return true;
-                };
-                let model = fields
-                    .get("model")
-                    .or_else(|| fields.get("llm_model"))
-                    .or_else(|| fields.get("_attractor.runtime.launch_model"))
-                    .and_then(Value::as_str);
-                spark_agent_adapter::config::validate_profile_model(profile, model).is_err()
+            "execution_profile_id",
+            &|id| {
+                graph
+                    .profiles
+                    .get(id)
+                    .is_none_or(|profile| !profile.enabled)
             },
             &mut references,
         )
@@ -269,7 +203,7 @@ pub fn validate_profile_candidate(
                     "Invalid flow {name}{scope}; repair it before deleting profiles."
                 ))
             };
-            let (mut flow, roles) = roots
+            let (flow, _) = roots
                 .read_named_flow_source(&name)
                 .and_then(|source| attractor_dsl::resolve_flow_roles(&source.flow, roots))
                 .map_err(|error| {
@@ -281,32 +215,6 @@ pub fn validate_profile_candidate(
                         ))
                     }
                 })?;
-            if !execution {
-                let defaults = attractor_core::ExecutionConfig {
-                    llm_provider: flow.defaults.llm_provider.clone(),
-                    llm_profile: flow.defaults.llm_profile.clone(),
-                    llm_model: flow.defaults.llm_model.clone(),
-                    ..Default::default()
-                };
-                for (id, node) in flow.nodes.iter_mut() {
-                    let selection = node.execution.get_or_insert_with(Default::default);
-                    let none = Default::default();
-                    let layers = [&*selection, roles.get(id).unwrap_or(&none), &defaults];
-                    // Resolve authored inheritance only; runtime captures are not
-                    // references.
-                    let resolved = attractor_runtime::agent_settings::resolve_agent_settings(
-                        &layers,
-                        |selector| {
-                            llm.iter()
-                                .find(|(id, _)| id.eq_ignore_ascii_case(selector.trim()))
-                                .map(|(id, profile)| (id.clone(), profile.provider.clone()))
-                        },
-                    )
-                    .map_err(|_| invalid_flow())?;
-                    selection.llm_profile = resolved.llm_profile;
-                    selection.llm_model = resolved.model;
-                }
-            }
             inspect(json!(flow), format!("flow {name}{scope}"));
         }
     }
@@ -324,18 +232,14 @@ fn find_references(
     value: &Value,
     label: &str,
     key: &str,
-    invalid: &impl Fn(&str, &serde_json::Map<String, Value>) -> bool,
+    invalid: &impl Fn(&str) -> bool,
     result: &mut Vec<String>,
 ) {
     match value {
         Value::Object(fields) => {
             for (field, value) in fields {
                 let path = format!("{label}.{field}");
-                if (field == key
-                    || (key == "llm_profile"
-                        && field == unified_llm_adapter::RUNTIME_LAUNCH_PROFILE_KEY))
-                    && value.as_str().is_some_and(|id| invalid(id.trim(), fields))
-                {
+                if field == key && value.as_str().is_some_and(|id| invalid(id.trim())) {
                     result.push(path);
                 } else {
                     find_references(value, &path, key, invalid, result);

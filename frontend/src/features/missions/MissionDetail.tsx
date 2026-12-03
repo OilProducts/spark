@@ -36,7 +36,7 @@ type Props = {
     edit: () => void; close: () => void; archive: (value: boolean) => Promise<void>; onChange: (mission: Mission) => void
 }
 const defaultBudget: Budget = { concurrent_runs: 4, total_runs: 25 }
-const inheritedModel: ModelSettings = { provider: null, llm_profile: null, model: null, reasoning_effort: null }
+const inheritedModel: ModelSettings = { provider: null, model: null, reasoning_effort: null }
 const menuItem = 'relative flex cursor-default select-none items-center rounded-sm px-2 py-1.5 text-sm outline-none focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50'
 const closedActors: Record<string, string> = { assistant: 'the mission agent', human: 'you' }
 
@@ -171,7 +171,7 @@ export function MissionDetail({ mission, project, busy, error, narrow, focusRequ
     const used = mission.runs?.length ?? 0
     const limits = mission.fields.budget ?? defaultBudget
     const stored = conversation.record?.model_settings_view?.stored
-    const modelLabel = [stored?.model || stored?.llm_profile || stored?.provider, stored?.reasoning_effort].filter(Boolean).join(' · ') || 'Workspace default'
+    const modelLabel = [stored?.model || stored?.provider, stored?.reasoning_effort].filter(Boolean).join(' · ') || 'Workspace default'
     const objective = mission.fields.description || 'No objective'
     const closedActor = mission.closed?.actor ? closedActors[mission.closed.actor] ?? mission.closed.actor : ''
     return <section aria-label="Mission details" data-escape-pane className="flex min-h-0 min-w-0 flex-1 flex-col" onKeyDown={e => {

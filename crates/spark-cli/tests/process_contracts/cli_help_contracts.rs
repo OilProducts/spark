@@ -221,7 +221,6 @@ fn domains_list_their_commands_and_help_exits_zero() {
                 "--model",
                 "--effort",
                 "--mode",
-                "--llm-profile",
                 "SPARK_PROJECT_PATH",
             ][..],
         ),

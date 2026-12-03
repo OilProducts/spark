@@ -13,7 +13,6 @@ pub mod forms;
 pub mod logging;
 pub mod paths;
 pub mod project;
-pub mod provider_settings;
 pub mod segments;
 pub mod settings;
 pub mod source_checkout;

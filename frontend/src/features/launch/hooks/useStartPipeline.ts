@@ -125,7 +125,7 @@ export function useStartPipeline() {
 
     const continueFromRun = async (
         sourceRunId: string,
-        form: Pick<RunInitiationFormState, 'projectPath' | 'workingDirectory' | 'model' | 'llmProvider' | 'llmProfile' | 'reasoningEffort'>,
+        form: Pick<RunInitiationFormState, 'projectPath' | 'workingDirectory' | 'model' | 'llmProvider' | 'reasoningEffort'>,
         continuation: {
             startNodeId: string
             flowSourceMode: PipelineContinueFlowSourceMode

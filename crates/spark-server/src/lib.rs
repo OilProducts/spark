@@ -347,20 +347,16 @@ fn rust_llm_client_from_env() -> unified_llm_adapter::Client {
     }
 }
 
-pub fn rust_llm_client_from_settings(settings: &SparkSettings) -> unified_llm_adapter::Client {
+pub fn rust_llm_client_from_settings(_settings: &SparkSettings) -> unified_llm_adapter::Client {
     let env = spark_common::paths::utf8_env_vars();
-    unified_llm_adapter::Client::from_env_map_and_profiles(&env, &settings.config_dir, None)
-        .and_then(|client| {
-            client.with_execution_environment(&settings.providers.execution_environment(&env))
-        })
-        .unwrap_or_else(|error| {
-            tracing::warn!(
-                target: "spark_server",
-                error = %error,
-                "failed to initialize unified LLM client from environment and profiles"
-            );
-            unified_llm_adapter::Client::new()
-        })
+    unified_llm_adapter::Client::from_env_map(&env, None).unwrap_or_else(|error| {
+        tracing::warn!(
+            target: "spark_server",
+            error = %error,
+            "failed to initialize unified LLM client from environment"
+        );
+        unified_llm_adapter::Client::new()
+    })
 }
 
 fn initialize_runtime(
@@ -783,7 +779,6 @@ pub fn resolve_server_settings_with_executable_path(
     let execution =
         spark_storage::settings::read_execution_configuration(&settings.config_dir, env)
             .map_err(|error| SparkCommonError::SettingsValidation(error.to_string()))?;
-    settings.providers = execution.providers;
     let (stored_agents, _) = spark_storage::settings::agents_section(&path, &document)
         .map_err(|error| SparkCommonError::SettingsValidation(error.to_string()))?;
     for (key, variable, stored) in [

@@ -2,65 +2,6 @@ import { fetchWorkspaceJsonValidated } from '@/lib/api/apiClient'
 export { fetchProjectChatModelsValidated as fetchHarnessCatalog, type HarnessSetupStatus, type ProjectChatModelCapability, type ProjectChatModelProviderStatusResponse, type ProjectChatModelsResponse } from '@/lib/api/projectsApi'
 import { parseRepairableStored, parseSettingsFeedback, ApiSchemaError, expectObjectRecord, expectString } from '@/lib/api/shared'
 
-export const providers = ['openai', 'anthropic', 'gemini', 'openrouter', 'litellm', 'openai_compatible'] as const
-export type Provider = typeof providers[number]
-export interface ProviderConnection {
-    base_url?: string | null
-    api_key_env?: string | null
-    organization?: string | null
-    project?: string | null
-    http_referer?: string | null
-    title?: string | null
-}
-export type ProviderSettings = Partial<Record<Provider, ProviderConnection>>
-export interface ProviderSettingsView {
-    revision: string
-    stored: ProviderSettings | null
-    repair_defaults?: ProviderSettings | null
-    effective: ProviderSettings | null
-    sources?: Record<string, string>
-    validation_errors?: string[]
-    credential_status: Partial<Record<Provider, boolean>>
-}
-function parseProviders(payload: unknown, endpoint: string): ProviderSettingsView {
-    const view = expectObjectRecord(expectObjectRecord(payload, endpoint).providers, endpoint)
-    const parse = (value: unknown): ProviderSettings => {
-        const result: ProviderSettings = {}
-        for (const [name, connection] of Object.entries(expectObjectRecord(value, endpoint))) {
-            if (!providers.includes(name as Provider)) throw new ApiSchemaError(endpoint, 'Unsupported provider.')
-            const fields = expectObjectRecord(connection, endpoint)
-            const parsed: ProviderConnection = {}
-            for (const key of ['base_url', 'api_key_env', 'organization', 'project', 'http_referer', 'title'] as const) {
-                if (fields[key] != null) parsed[key] = expectString(fields[key], endpoint, key)
-            }
-            result[name as Provider] = parsed
-        }
-        return result
-    }
-    const status = expectObjectRecord(view.credential_status ?? {}, endpoint)
-    if (Object.values(status).some((value) => typeof value !== 'boolean')) throw new ApiSchemaError(endpoint, 'Invalid credential status.')
-    return { revision: expectString(view.revision, endpoint, 'revision'), ...parseRepairableStored(view, parse), effective: view.effective == null ? null : parse(view.effective), ...parseSettingsFeedback(view, endpoint), credential_status: status as ProviderSettingsView['credential_status'] }
-}
-export function providerFieldError(key: keyof ProviderConnection, value: string | null | undefined): string {
-    if (value == null || value === '') return ''
-    if (key === 'api_key_env') return /^[A-Za-z_][A-Za-z0-9_]*$/.test(value) ? '' : 'Enter an environment-variable name.'
-    if (key === 'base_url' || key === 'http_referer') {
-        try {
-            const url = new URL(value)
-            if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash) return ''
-        } catch { /* Show the same error without reflecting a credential-bearing URL. */ }
-        return 'Enter an HTTP(S) URL without credentials, query or fragment.'
-    }
-    return value.trim() && !/[\r\n\t]/.test(value) ? '' : 'Enter a nonempty single-line value.'
-}
-export function fetchProviderSettings(): Promise<ProviderSettingsView> {
-    return fetchWorkspaceJsonValidated('/settings', undefined, '/workspace/api/settings', parseProviders)
-}
-export function saveProviderSettings(revision: string, value: ProviderSettings): Promise<ProviderSettingsView> {
-    return fetchWorkspaceJsonValidated('/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ expected_revision: revision, section: 'providers', value }) }, '/workspace/api/settings', parseProviders)
-}
-
 export interface NativeAgentSettings {
     codex_binary?: string | null
     codex_runtime_root?: string | null

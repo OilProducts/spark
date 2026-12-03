@@ -120,7 +120,6 @@ pub(super) fn adapter_intervention_request_from_runtime(
         target_node_id: request.target_node_id,
         provider: None,
         model: None,
-        llm_profile: None,
         reasoning_effort: None,
     }
 }

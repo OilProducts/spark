@@ -44,7 +44,6 @@ fn request(dir: &Path, script: Value, registration: Value) -> AgentTurnRequest {
         history: Vec::new(),
         provider: Some("acp:fake".to_string()),
         model: None,
-        llm_profile: None,
         reasoning_effort: None,
         chat_mode: None,
         metadata: BTreeMap::from([(
@@ -1753,7 +1752,6 @@ fn acp_parallel_runs_of_one_flow_node_keep_separate_sessions() {
         &UtilityCall {
             provider: Some("acp:fake".to_string()),
             model: None,
-            llm_profile: None,
             reasoning_effort: None,
             instructions: "Summarize.".to_string(),
             input: "Text.".to_string(),

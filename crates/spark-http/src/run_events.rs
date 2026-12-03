@@ -258,7 +258,6 @@ mod incremental_usage_tests {
         SparkSettings {
             startup_sources: Default::default(),
             connections: Default::default(),
-            providers: Default::default(),
             agents: Default::default(),
             project_root: root.to_path_buf(),
             data_dir: data.clone(),

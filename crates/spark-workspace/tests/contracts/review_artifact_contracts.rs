@@ -37,7 +37,6 @@ fn by_handle_run_request_launches_immediately_with_an_inline_launch() {
                 launch_context: Some(json!({"context.request.id": "REQ-1"})),
                 model: Some("gpt-5".to_string()),
                 llm_provider: Some("OpenAI".to_string()),
-                llm_profile: None,
                 reasoning_effort: Some("HIGH".to_string()),
                 execution_profile_id: Some("native".to_string()),
                 node_overrides: None,
@@ -661,7 +660,6 @@ fn settings_for_project(project_root: &Path, root: &Path) -> SparkSettings {
     let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
-        providers: Default::default(),
         agents: Default::default(),
         project_root: project_root.to_path_buf(),
         data_dir: root.join("spark-home"),

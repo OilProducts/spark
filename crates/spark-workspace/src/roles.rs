@@ -118,7 +118,6 @@ pub(crate) fn role_model_settings(role: &attractor_dsl::Role) -> Option<ModelSet
     let execution = role.execution.clone()?;
     let settings = ModelSettings {
         provider: execution.llm_provider,
-        llm_profile: execution.llm_profile,
         model: execution.llm_model,
         reasoning_effort: execution.reasoning_effort,
         reasoning_summary: execution.reasoning_summary,

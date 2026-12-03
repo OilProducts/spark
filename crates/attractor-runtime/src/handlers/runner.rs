@@ -154,7 +154,6 @@ pub struct RuntimeHandlerRunner {
     custom_handlers: BTreeMap<String, RegisteredRuntimeHandler>,
     pub(super) interviewer: Arc<Mutex<Box<dyn Interviewer + Send>>>,
     pub(super) codergen_backend_factory: Option<CodergenBackendFactory>,
-    pub(super) rust_llm_client: Option<unified_llm_adapter::Client>,
     pub(super) codergen_intervention_broker:
         Option<spark_agent_adapter::CodergenSessionInterventionBroker>,
     event_append_lock: Arc<Mutex<()>>,
@@ -179,7 +178,6 @@ impl RuntimeHandlerRunner {
             custom_handlers: BTreeMap::new(),
             interviewer: Arc::new(Mutex::new(Box::<QueueInterviewer>::default())),
             codergen_backend_factory: None,
-            rust_llm_client: None,
             codergen_intervention_broker: None,
             event_append_lock: Arc::new(Mutex::new(())),
             child_run_launcher: None,
@@ -269,14 +267,12 @@ impl RuntimeHandlerRunner {
         mut self,
         factory: impl Fn() -> Box<dyn spark_agent_adapter::CodergenBackend> + Send + Sync + 'static,
     ) -> Self {
-        self.rust_llm_client = None;
         self.codergen_backend_factory = Some(Arc::new(factory));
         self.codergen_intervention_broker = None;
         self
     }
 
     pub fn with_rust_llm_client(mut self, client: unified_llm_adapter::Client) -> Self {
-        self.rust_llm_client = Some(client.clone());
         let broker = spark_agent_adapter::CodergenSessionInterventionBroker::shared();
         let factory_broker = broker.clone();
         self.codergen_backend_factory = Some(Arc::new(move || {
@@ -295,13 +291,11 @@ impl RuntimeHandlerRunner {
         &mut self,
         factory: impl Fn() -> Box<dyn spark_agent_adapter::CodergenBackend> + Send + Sync + 'static,
     ) {
-        self.rust_llm_client = None;
         self.codergen_backend_factory = Some(Arc::new(factory));
         self.codergen_intervention_broker = None;
     }
 
     pub fn set_rust_llm_client(&mut self, client: unified_llm_adapter::Client) {
-        self.rust_llm_client = Some(client.clone());
         let broker = spark_agent_adapter::CodergenSessionInterventionBroker::shared();
         let factory_broker = broker.clone();
         self.codergen_backend_factory = Some(Arc::new(move || {

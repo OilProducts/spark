@@ -1,16 +1,6 @@
 import type { ProjectChatModelProviderStatusResponse } from '@/lib/api/projectsApi'
 import { asUnknownRecord } from '@/lib/utils'
 
-export interface LlmProfileMetadata {
-    id: string
-    label?: string | null
-    provider: string
-    models: string[]
-    reasoning_efforts?: string[]
-    default_model?: string | null
-    configured: boolean
-}
-
 /** A provider's name as discovery reports it, else its selector. */
 export function providerLabel(provider: string, statuses?: Record<string, ProjectChatModelProviderStatusResponse>): string {
     return statuses?.[provider]?.label || provider
@@ -65,12 +55,6 @@ export function effortNames(status?: ProjectChatModelProviderStatusResponse): Re
     const options = (status?.config_options ?? []).map(asUnknownRecord).filter((option): option is RawOption => !!option)
     const option = selectOf(options, 'thought_level')
     return Object.fromEntries((option ? selectValues(option) : []).map((value) => [value.value, value.name]))
-}
-
-export function isModelSelectionValid(provider: string, model: string | null, profiles: LlmProfileMetadata[]): boolean {
-    const profile = profiles.find((entry) => entry.id === provider)
-    return profile ? (model ? profile.models.includes(model) : !!profile.default_model)
-        : !['openrouter', 'litellm', 'openai_compatible'].includes(provider) || !!model
 }
 
 /** Session controls as a flow stores them in its editor: a JSON object of config IDs to value IDs. */

@@ -49,7 +49,6 @@ impl RuntimeControlService {
             working_directory: request.working_directory,
             model: request.model,
             llm_provider: request.llm_provider,
-            llm_profile: request.llm_profile,
             reasoning_effort: request.reasoning_effort,
             execution_lock: resolved_flow.execution_lock,
             project_work_dir: resolved_flow.project_work_dir,

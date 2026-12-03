@@ -245,7 +245,7 @@ export function conversationRow(fixture: Json, revision = revisionOf(fixture)): 
       preview: fixture.last_message_preview ?? null, running: fixture.running ?? (fixture.turns ?? []).some((turn: Json) => turn.role === 'assistant' && ['pending', 'streaming'].includes(turn.status)), needs_attention: false,
       launched_run_ids: fixture.launched_run_ids ?? [],
       metadata: { conversation_id: fixture.conversation_id, project_path: fixture.project_path, chat_mode: fixture.chat_mode ?? 'chat', revision, ...meta },
-      effective: { ...meta, llm_profile: null },
+      effective: { ...meta },
       ...(fixture.settings ? { settings: { ...fixture.settings, models: { ...fixture.settings.models, revision } } } : {}),
       ...(fixture.standing_role !== undefined ? { standing_role: fixture.standing_role } : {}),
     },

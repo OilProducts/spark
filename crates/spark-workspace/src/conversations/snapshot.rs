@@ -122,7 +122,6 @@ impl WorkspaceConversationService {
         payload["effective"] = json!({
             "provider": view["provider"],
             "model": view["model"],
-            "llm_profile": view["llm_profile"],
             "reasoning_effort": view["reasoning_effort"],
         });
         Ok(())
@@ -434,7 +433,6 @@ pub(super) fn shell_snapshot(conversation_id: &str, project_path: &str) -> Value
         "chat_mode": "chat",
         "provider": Value::Null,
         "model": Value::Null,
-        "llm_profile": Value::Null,
         "reasoning_effort": Value::Null,
         "title": "New thread",
         "created_at": now,
@@ -488,9 +486,6 @@ pub(super) fn prepare_snapshot_core_defaults(
         .or_insert_with(|| json!("chat"));
     object.entry("provider".to_string()).or_insert(Value::Null);
     object.entry("model".to_string()).or_insert(Value::Null);
-    object
-        .entry("llm_profile".to_string())
-        .or_insert(Value::Null);
     object
         .entry("reasoning_effort".to_string())
         .or_insert(Value::Null);

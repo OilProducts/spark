@@ -53,7 +53,6 @@ export interface FlowDefinitionMetadata {
     max_retries?: number | string
     llm_model?: string
     llm_provider?: string
-    llm_profile?: string
     reasoning_effort?: string
     reasoning_summary?: string
     service_tier?: string
@@ -97,7 +96,6 @@ export interface DiagnosticEntry {
 export interface UiDefaults {
     llm_model: string
     llm_provider: string
-    llm_profile: string
     reasoning_effort: string
     reasoning_summary?: string
 }

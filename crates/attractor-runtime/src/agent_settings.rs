@@ -16,42 +16,33 @@ use spark_common::agent_settings::{
 };
 use spark_common::settings::ModelSettings;
 use unified_llm_adapter::{
-    LlmProfile, RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROFILE_KEY, RUNTIME_LAUNCH_PROVIDER_KEY,
-    RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
+    RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROVIDER_KEY, RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
 };
 
 /// The workspace model settings a launch captured.
 pub const MODEL_DEFAULTS_SNAPSHOT_KEY: &str = "internal.model_defaults_snapshot";
-/// The LLM profiles a launch captured, by ID.
-pub const LLM_PROFILES_SNAPSHOT_KEY: &str = "internal.llm_profiles_snapshot";
 /// The launch requests of the runs a continuation continues, highest
 /// priority first, below its own (`_attractor.runtime.launch_*`).
 const LAUNCH_INHERITED_KEY: &str = "_attractor.runtime.launch_inherited";
 
 /// Resolves one agent's settings from `layers`, highest priority first.
 ///
-/// The highest-priority layer that selects a harness (an LLM profile, else a
-/// provider) owns the selection wholesale: its harness, model and controls.
-/// Layers below it contribute nothing, even when they name the same harness.
-/// Harness-less layers above it apply their settings over it, each setting
-/// from the highest-priority layer that sets it. A layer that names both a
-/// profile and a provider must name the profile or the provider it runs on.
-/// `profiles` finds the captured profile a selector names: its ID and the
-/// provider it runs on.
-pub fn resolve_agent_settings(
-    layers: &[&ExecutionConfig],
-    profiles: impl Fn(&str) -> Option<(String, String)>,
-) -> Result<AgentSettings, String> {
+/// The highest-priority layer that selects a harness (provider) owns the
+/// selection wholesale: its harness, model and controls. Layers below it
+/// contribute nothing, even when they name the same harness. Harness-less
+/// layers above it apply their settings over it, each setting from the
+/// highest-priority layer that sets it.
+pub fn resolve_agent_settings(layers: &[&ExecutionConfig]) -> Result<AgentSettings, String> {
     let selections = layers
         .iter()
-        .map(|layer| selection(layer, &profiles))
+        .map(|layer| selection(layer))
         .collect::<Result<Vec<_>, _>>()?;
     // The owning layer and every (harness-less) layer above it; all layers
     // when none selects a harness.
     let owner = selections.iter().position(Option::is_some);
-    let (provider, llm_profile) = match owner.and_then(|index| selections[index].as_ref()) {
-        Some(selected) => (selected.provider.clone(), selected.profile.clone()),
-        None => (AgentSettings::default().provider, None),
+    let provider = match owner.and_then(|index| selections[index].as_ref()) {
+        Some(selected) => selected.clone(),
+        None => AgentSettings::default().provider,
     };
     let own = || {
         layers[..owner.map_or(layers.len(), |index| index + 1)]
@@ -76,7 +67,6 @@ pub fn resolve_agent_settings(
     // IDs (ACP thought levels, compatible endpoints) are opaque and kept.
     let native = matches!(provider.as_str(), "codex" | "claude-code");
     Ok(AgentSettings {
-        llm_profile,
         model: first_text(|l| &l.llm_model).map(str::to_string),
         reasoning_effort: first_text(|l| &l.reasoning_effort).map(|effort| {
             if native {
@@ -96,84 +86,15 @@ pub fn resolve_agent_settings(
     })
 }
 
-/// What a layer selects: its harness, and the provider and profile that run it.
-#[derive(Clone)]
-struct Selection {
-    harness: String,
-    provider: String,
-    profile: Option<String>,
-}
-
-/// The harness a layer selects: its profile, else its provider.
-fn selection(
-    layer: &ExecutionConfig,
-    profiles: &impl Fn(&str) -> Option<(String, String)>,
-) -> Result<Option<Selection>, String> {
-    let named = text(&layer.llm_provider)
-        .map(|provider| provider_selection(provider, profiles))
-        .transpose()?
-        .flatten();
-    let Some(profile) = text(&layer.llm_profile) else {
-        return Ok(named);
-    };
-    let selected = match profiles(profile) {
-        Some((id, runs_on)) => profile_selection(id, &runs_on)?,
-        // A profile the launch did not capture runs on the provider named
-        // beside it; with none, the launch rejects it.
-        None => Selection {
-            harness: format!("profile:{profile}"),
-            provider: named
-                .as_ref()
-                .map(|n| n.provider.clone())
-                .unwrap_or_default(),
-            profile: Some(profile.to_string()),
-        },
-    };
-    match named {
-        Some(named) if named.harness != selected.harness && named.provider != selected.provider => {
-            Err(format!(
-                "LLM profile '{profile}' runs on provider '{}', not '{}'; select the profile or a provider, not both",
-                selected.provider, named.provider
-            ))
-        }
-        _ => Ok(Some(selected)),
-    }
-}
-
-/// A provider selector's harness: a CLI or ACP harness, else the captured
-/// profile its normalized selector names, else the provider, as the adapter
-/// routes it.
-fn provider_selection(
-    provider: &str,
-    profiles: &impl Fn(&str) -> Option<(String, String)>,
-) -> Result<Option<Selection>, String> {
-    if let Some(harness) = HarnessIdentity::parse(provider)? {
-        let selector = harness.selector();
-        return Ok(Some(Selection {
-            harness: selector.clone(),
-            provider: selector,
-            profile: None,
-        }));
-    }
-    let Some(normalized) = provider_identity(provider)? else {
+/// The harness (provider selector) a layer selects, if any.
+fn selection(layer: &ExecutionConfig) -> Result<Option<String>, String> {
+    let Some(provider) = text(&layer.llm_provider) else {
         return Ok(None);
     };
-    if let Some((id, runs_on)) = profiles(&normalized) {
-        return profile_selection(id, &runs_on).map(Some);
+    if let Some(harness) = HarnessIdentity::parse(provider)? {
+        return Ok(Some(harness.selector()));
     }
-    Ok(Some(Selection {
-        harness: normalized.clone(),
-        provider: normalized,
-        profile: None,
-    }))
-}
-
-fn profile_selection(id: String, runs_on: &str) -> Result<Selection, String> {
-    Ok(Selection {
-        harness: format!("profile:{id}"),
-        provider: provider_identity(runs_on)?.unwrap_or_default(),
-        profile: Some(id),
-    })
+    provider_identity(provider)
 }
 
 /// Puts a continuation's launch request over the launch requests of the run
@@ -194,7 +115,7 @@ pub fn continue_launch_request(context: &mut ContextMap, request: &ExecutionConf
 /// the flow's defaults, then the workspace settings. `context`
 /// carries the launch request (`_attractor.runtime.launch_*`, over the
 /// requests of the runs a continuation continues) and the captured workspace
-/// settings and LLM profiles. A child flow launches under its parent's.
+/// settings. A child flow launches under its parent's.
 pub fn resolve_launch(
     flow: &FlowDefinition,
     overrides: &BTreeMap<String, ExecutionConfig>,
@@ -226,13 +147,9 @@ fn resolve_launch_in(
         .transpose()
         .map_err(|error| format!("Invalid captured model settings: {error}"))?;
     let workspace = group.as_ref().map(workspace_layer).unwrap_or_default();
-    let profiles = |selector: &str| captured_profile(context, selector);
     let mut below = launch;
     below.extend([defaults, workspace]);
-    let selections = below
-        .iter()
-        .map(|layer| selection(layer, &profiles))
-        .collect::<Result<Vec<_>, _>>()?;
+    let selections = below.iter().map(selection).collect::<Result<Vec<_>, _>>()?;
     let chosen = below.len() - 1;
     // A launch's chosen effort (its request's, the flow's default) is
     // normalized as a stored setting is, for the harness it applies to (its
@@ -241,7 +158,7 @@ fn resolve_launch_in(
     let mut harness = AgentSettings::default().provider;
     for (index, (layer, selection)) in below.iter_mut().zip(&selections).enumerate().rev() {
         if let Some(selection) = selection {
-            harness = selection.harness.clone();
+            harness = selection.clone();
         }
         if index == chosen {
             continue;
@@ -255,13 +172,6 @@ fn resolve_launch_in(
             .transpose()?;
     }
     let below = below.iter().collect::<Vec<_>>();
-    let resolve = |layers: &[&ExecutionConfig]| {
-        let settings = resolve_agent_settings(layers, profiles)?;
-        match (&settings.llm_profile, settings.provider.is_empty()) {
-            (Some(profile), true) => Err(format!("LLM profile '{profile}' does not exist.")),
-            _ => Ok(settings),
-        }
-    };
     let none = ExecutionConfig::default();
     let node_layers = flow
         .nodes
@@ -279,25 +189,24 @@ fn resolve_launch_in(
             (id, layers)
         })
         .collect::<Vec<_>>();
-    let mut run = resolve(&below)?;
+    let mut run = resolve_agent_settings(&below)?;
     let mut nodes = node_layers
         .iter()
         .map(|(id, layers)| {
-            resolve(layers)
+            resolve_agent_settings(layers)
                 .map(|settings| ((*id).clone(), settings))
                 .map_err(|error| format!("node '{id}': {error}"))
         })
         .collect::<Result<BTreeMap<_, _>, String>>()?;
-    let captured = captured_llm_profiles(context)?;
     // The stored workspace settings must still be valid when a resolution
     // takes from them, and bind no launch that takes nothing. Every resolution
     // runs over the run-wide layers, so one takes from them exactly when no
     // run-wide layer above them selects a harness. Probing an ACP harness is
     // left to check_models, for the settings that resolve to it.
     if let Some(group) = group.filter(|_| selections[..chosen].iter().all(Option::is_none)) {
-        spark_agent_adapter::config::validate_model_settings_with_profiles(&captured, &group)?;
+        spark_agent_adapter::config::validate_model_settings_fields(&group)?;
     }
-    check_models(&mut run, &mut nodes, context, &captured, work_area)?;
+    check_models(&mut run, &mut nodes, context, work_area)?;
     check_sessions(flow, &nodes)?;
     Ok((run, nodes))
 }
@@ -311,26 +220,23 @@ enum AcpModelDiscovery {
 
 /// Refuses the launch when any agent node or the run-wide settings resolve to
 /// a harness that offers a choice of model with no resolvable model (or with
-/// the opaque harness-default marker), to a captured LLM profile with a model
-/// it does not list, or when probing an uncached ACP harness fails. For an ACP
-/// harness that offers no model choice, stores either the model it revealed at
-/// discovery or the explicit harness-default marker.
+/// the opaque harness-default marker), or when probing an uncached ACP harness
+/// fails. For an ACP harness that offers no model choice, stores either the
+/// model it revealed at discovery or the explicit harness-default marker.
 fn check_models(
     run: &mut AgentSettings,
     nodes: &mut BTreeMap<String, AgentSettings>,
     context: &ContextMap,
-    profiles: &BTreeMap<String, LlmProfile>,
     work_area: Option<&Path>,
 ) -> Result<(), String> {
     let mut acp_cache: BTreeMap<String, Result<AcpModelDiscovery, String>> = BTreeMap::new();
     let mut probe_errors: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
-    let mut unsupported: Vec<String> = Vec::new();
     let mut no_selection = false;
     let mut no_harness = false;
 
     let mut check = |label: String, settings: &mut AgentSettings| {
-        if settings.provider.is_empty() && settings.llm_profile.is_none() {
+        if settings.provider.is_empty() {
             if *settings == AgentSettings::default() {
                 no_selection = true;
             } else {
@@ -342,31 +248,7 @@ fn check_models(
             .model
             .as_deref()
             .is_some_and(is_acp_harness_default_model);
-        if let (Some(profile), Some(model)) = (
-            settings.llm_profile.as_deref(),
-            settings.model.as_deref().filter(|_| !is_marker),
-        ) {
-            // A profile the launch did not capture runs on the provider named
-            // beside it, which lists no models here.
-            if let Some(captured) = profiles.get(profile) {
-                if let Err(error) =
-                    spark_agent_adapter::config::validate_profile_model(captured, Some(model))
-                {
-                    unsupported.push(format!(
-                        "{label} (profile '{profile}', model '{model}'): {error}"
-                    ));
-                }
-            }
-            return;
-        }
         if settings.model.is_some() && !is_marker {
-            return;
-        }
-        if let Some(profile) = settings.llm_profile.as_deref() {
-            if !is_marker && captured_profile_default_model(context, profile).is_some() {
-                return;
-            }
-            missing.push(format!("{label} (profile '{profile}')"));
             return;
         }
         if let Ok(Some(HarnessIdentity::Acp(harness_id))) =
@@ -416,7 +298,6 @@ fn check_models(
             missing.join(", ")
         ));
     }
-    errors.extend(unsupported);
     if errors.is_empty() {
         Ok(())
     } else {
@@ -497,7 +378,7 @@ fn resolve_acp_harness(
 }
 
 /// A shared session continues one provider session, so its members must
-/// resolve to the same provider, profile and model.
+/// resolve to the same provider and model.
 fn check_sessions(
     flow: &FlowDefinition,
     nodes: &BTreeMap<String, AgentSettings>,
@@ -507,7 +388,7 @@ fn check_sessions(
             .iter()
             .filter_map(|id| nodes.get(id).map(|settings| (id, settings)))
             .collect::<Vec<_>>();
-        let key = |s: &AgentSettings| (s.provider.clone(), s.llm_profile.clone(), s.model.clone());
+        let key = |s: &AgentSettings| (s.provider.clone(), s.model.clone());
         if members.iter().all(|(_, s)| key(s) == key(members[0].1)) {
             continue;
         }
@@ -515,16 +396,15 @@ fn check_sessions(
             .iter()
             .map(|(id, s)| {
                 format!(
-                    "{id}={}/{}/{}",
+                    "{id}={}/{}",
                     s.provider,
-                    s.llm_profile.as_deref().unwrap_or("-"),
                     s.model.as_deref().unwrap_or("default")
                 )
             })
             .collect::<Vec<_>>()
             .join(", ");
         return Err(format!(
-            "session '{session}' members must use the same provider, profile and model: {listed}; set the same values on every member through node_overrides"
+            "session '{session}' members must use the same provider and model: {listed}; set the same values on every member through node_overrides"
         ));
     }
     Ok(())
@@ -548,18 +428,9 @@ pub fn launch_record(
     .find(|path| !path.is_empty())
     .map(Path::new);
     let (run, nodes) = resolve_launch_in(flow, &overrides, &roles, context, work_area)?;
-    record.model = run
-        .model
-        .clone()
-        .or_else(|| {
-            run.llm_profile
-                .as_deref()
-                .and_then(|id| captured_profile_default_model(context, id))
-        })
-        .unwrap_or_default();
+    record.model = run.model.clone().unwrap_or_default();
     record.provider = run.provider.clone();
     record.llm_provider = run.provider.clone();
-    record.llm_profile = run.llm_profile.clone();
     record.reasoning_effort = run.reasoning_effort.clone();
     record.reasoning_summary = run.reasoning_summary.clone();
     record.service_tier = run.service_tier.clone();
@@ -577,7 +448,6 @@ fn launch_layers(context: &ContextMap) -> Vec<ExecutionConfig> {
     let value = |key| context.get(key).and_then(Value::as_str).map(str::to_string);
     let own = ExecutionConfig {
         llm_provider: value(RUNTIME_LAUNCH_PROVIDER_KEY),
-        llm_profile: value(RUNTIME_LAUNCH_PROFILE_KEY),
         llm_model: value(RUNTIME_LAUNCH_MODEL_KEY),
         reasoning_effort: value(RUNTIME_LAUNCH_REASONING_EFFORT_KEY),
         ..ExecutionConfig::default()
@@ -595,7 +465,6 @@ fn launch_layers(context: &ContextMap) -> Vec<ExecutionConfig> {
 fn set_launch_layer(context: &mut ContextMap, layer: &ExecutionConfig) {
     for (key, value) in [
         (RUNTIME_LAUNCH_PROVIDER_KEY, &layer.llm_provider),
-        (RUNTIME_LAUNCH_PROFILE_KEY, &layer.llm_profile),
         (RUNTIME_LAUNCH_MODEL_KEY, &layer.llm_model),
         (RUNTIME_LAUNCH_REASONING_EFFORT_KEY, &layer.reasoning_effort),
     ] {
@@ -606,51 +475,9 @@ fn set_launch_layer(context: &mut ContextMap, layer: &ExecutionConfig) {
     }
 }
 
-/// The LLM profiles a launch captured, by ID.
-fn captured_llm_profiles(context: &ContextMap) -> Result<BTreeMap<String, LlmProfile>, String> {
-    context
-        .get(LLM_PROFILES_SNAPSHOT_KEY)
-        .map(|profiles| serde_json::from_value(profiles.clone()))
-        .transpose()
-        .map(Option::unwrap_or_default)
-        .map_err(|error| format!("Invalid captured LLM profiles: {error}"))
-}
-
-/// The captured LLM profile `selector` names, matched as the adapter matches
-/// it (trimmed, in any case): its ID and the provider it runs on.
-fn captured_profile(context: &ContextMap, selector: &str) -> Option<(String, String)> {
-    let (id, profile) = captured_profile_entry(context, selector)?;
-    Some((id.clone(), profile.get("provider")?.as_str()?.to_string()))
-}
-
-/// The captured LLM profile `selector` names, by ID, matched as
-/// [`captured_profile`] matches it.
-fn captured_profile_entry<'a>(
-    context: &'a ContextMap,
-    selector: &str,
-) -> Option<(&'a String, &'a Value)> {
-    let selector = selector.trim();
-    context
-        .get(LLM_PROFILES_SNAPSHOT_KEY)?
-        .as_object()?
-        .iter()
-        .find(|(id, _)| id.eq_ignore_ascii_case(selector))
-}
-
-fn captured_profile_default_model(context: &ContextMap, selector: &str) -> Option<String> {
-    captured_profile_entry(context, selector)?
-        .1
-        .get("default_model")?
-        .as_str()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-}
-
 fn defaults_layer(defaults: &FlowDefaults) -> ExecutionConfig {
     ExecutionConfig {
         llm_provider: defaults.llm_provider.clone(),
-        llm_profile: defaults.llm_profile.clone(),
         llm_model: defaults.llm_model.clone(),
         reasoning_effort: defaults.reasoning_effort.clone(),
         reasoning_summary: defaults.reasoning_summary.clone(),
@@ -662,7 +489,6 @@ fn defaults_layer(defaults: &FlowDefaults) -> ExecutionConfig {
 fn workspace_layer(settings: &ModelSettings) -> ExecutionConfig {
     ExecutionConfig {
         llm_provider: settings.provider.clone(),
-        llm_profile: settings.llm_profile.clone(),
         llm_model: settings.model.clone(),
         reasoning_effort: settings.reasoning_effort.clone(),
         reasoning_summary: settings.reasoning_summary.clone(),

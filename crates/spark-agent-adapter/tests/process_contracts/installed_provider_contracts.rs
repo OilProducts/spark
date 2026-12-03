@@ -52,7 +52,6 @@ fn request(dir: &std::path::Path, provider: &str) -> AgentTurnRequest {
         history: Vec::new(),
         provider: Some(provider.to_string()),
         model: None,
-        llm_profile: None,
         reasoning_effort: None,
         chat_mode: None,
         metadata: BTreeMap::from([(AGENT_ATTACHMENTS_METADATA_KEY.to_string(), attachments(dir))]),

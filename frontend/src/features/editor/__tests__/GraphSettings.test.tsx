@@ -139,7 +139,7 @@ describe('Graph and settings behavior', () => {
     expect(useStore.getState().uiDefaults.llm_provider).toBe('openai')
     await user.click(modelDefaultsCard().getByRole('button', { name: /^Save/ }))
     await screen.findByText('Saved. Applies to the next message.')
-    expect(serverModels).toEqual({ provider: 'anthropic', llm_profile: null, model: 'claude-sonnet-4-6', reasoning_effort: 'xhigh', reasoning_summary: null, service_tier: null })
+    expect(serverModels).toEqual({ provider: 'anthropic', model: 'claude-sonnet-4-6', reasoning_effort: 'xhigh', reasoning_summary: null, service_tier: null })
     await chooseModel(user, 'Codex', 'gpt-5.5')
     await user.click(modelDefaultsCard().getByRole('button', { name: /^Discard/ }))
     await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent('claude-sonnet-4-6'))
@@ -159,21 +159,6 @@ describe('Graph and settings behavior', () => {
     expect(serverModels.model).toBe('private-model')
     await user.click(modelDefaultsCard().getByRole('button', { name: /^Discard/ }))
     await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent('private-model'))
-  })
-
-  it('uses configured profile models and saves mutually exclusive provider/profile selectors', async () => {
-    const user = userEvent.setup()
-    const originalFetch = fetch
-    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input).includes('/llm-profiles')) return Promise.resolve(Response.json({ profiles: [{
-        id: 'team', provider: 'openai_compatible', models: ['team-model'], default_model: 'team-model', configured: true,
-      }] }))
-      return originalFetch(input, init)
-    }))
-    render(<SettingsPanel />)
-    await chooseModel(user, 'openai_compatible / team', 'team-model')
-    await user.click(modelDefaultsCard().getByRole('button', { name: /^Save/ }))
-    await waitFor(() => expect(serverModels).toMatchObject({ provider: null, llm_profile: 'team', model: 'team-model' }))
   })
 
   it('loads provider-dependent discovery without changing saved defaults', async () => {
@@ -617,13 +602,9 @@ describe('Graph and settings behavior', () => {
     expect(execution.llm_model).toBeUndefined()
   })
 
-  it('Apply to agent steps refuses an ACP harness that needs a model or is still being checked, and keeps a harness or profile default', async () => {
+  it('Apply to agent steps refuses an ACP harness that needs a model or is still being checked, and keeps a harness default', async () => {
     const originalFetch = fetch
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input).includes('/llm-profiles')) return Promise.resolve(Response.json({ profiles: [
-        { id: 'gemini', provider: 'gemini', models: ['gemini-pro'], default_model: 'gemini-pro', configured: true },
-        { id: 'constructor', provider: 'openai', models: ['ctor-model'], default_model: 'ctor-model', configured: true },
-      ] }))
       if (String(input).includes('/chat-models')) {
         const acp = (state: string) => ({ status: 'available', error: null, setup_status: 'ready', capabilities: { model_selection: { state, reason: '' } } })
         return Promise.resolve(Response.json({ models: [{ provider: 'acp:choosy', id: 'deep', display: 'Deep', is_default: true }, { provider: 'acp:plain', id: '', display: 'Harness default', is_default: true }],
@@ -655,14 +636,11 @@ describe('Graph and settings behavior', () => {
     expect(apply()).toBeDisabled()
     expect(apply()).toHaveAttribute('title', 'Model defaults are still loading or unavailable.')
     rendered.unmount()
-    // The runtime's normalized selectors: an ACP prefix in any case, google routed to the gemini profile, and a
-    // custom profile ID. The flow's chooser shows the default each runs, not the workspace's.
-    for (const [provider, label] of [['ACP:plain', 'Model: Harness default, acp:plain, Default'], ['google', 'Model: gemini-pro, gemini, Default'], ['constructor', 'Model: ctor-model, constructor, Default']]) {
-      rendered = view(provider)
-      await waitFor(() => expect(apply()).toBeEnabled())
-      expect(screen.getByRole('button', { name: /^Model:/ })).toHaveAccessibleName(label)
-      rendered.unmount()
-    }
+    // The runtime's normalized selector: an ACP prefix in any case shows its harness default.
+    rendered = view('ACP:plain')
+    await waitFor(() => expect(apply()).toBeEnabled())
+    expect(screen.getByRole('button', { name: /^Model:/ })).toHaveAccessibleName('Model: Harness default, acp:plain, Default')
+    rendered.unmount()
   })
 
   it('round-trips a node session through runtime config', () => {
