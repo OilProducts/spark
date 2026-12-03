@@ -173,6 +173,34 @@ it('does not resolve a profile without a default to an unrelated provider model'
     expect(screen.queryByRole('button', { name: /^Reasoning effort:/ })).not.toBeInTheDocument()
 })
 
+it('shows an owned selection with no model as incomplete exactly when a launch would refuse it', async () => {
+    const acp = (offersChoice: boolean) => ({ status: 'available' as const, error: null, setup_status: 'ready' as const,
+        capabilities: { model_selection: { state: offersChoice ? 'supported' as const : 'unsupported' as const, reason: '' } } })
+    vi.mocked(fetchProjectChatModelsValidated).mockResolvedValue({ ...catalog,
+        providers: { ...catalog.providers, 'acp:choosy': { ...acp(true), label: 'Choosy' }, 'acp:plain': { ...acp(false), label: 'Plain' } },
+        models: [...catalog.models, { provider: 'acp:choosy', id: 'deep', display: 'Deep', is_default: true }, { provider: 'acp:plain', id: '', display: 'Harness default', is_default: true }] })
+    vi.mocked(useLlmProfiles).mockReturnValue([{ id: 'team', provider: 'codex', configured: true, models: ['discovered'], default_model: 'discovered' }])
+    const trigger = async (value: ModelSettings) => {
+        const view = render(<Editor value={value} />)
+        await waitFor(() => expect(fetchProjectChatModelsValidated).toHaveBeenCalled())
+        const button = await screen.findByRole('button', { name: /^Model:/ })
+        await waitFor(() => expect(button).not.toHaveAccessibleName(/Loading/))
+        return { button, view }
+    }
+    // An ACP harness that offers a choice of model needs one; a launch can't supply it beneath a step's harness.
+    let { button, view } = await trigger({ ...cleared, provider: 'acp:choosy' })
+    await waitFor(() => expect(button).toHaveAccessibleName('Model: No model, Choosy'))
+    expect(button).toHaveAttribute('aria-invalid', 'true')
+    view.unmount()
+    // An ACP harness that offers none runs its own default, as does a profile named by its provider selector.
+    for (const value of [{ ...cleared, provider: 'acp:plain' }, { ...cleared, provider: 'Team' }]) {
+        ({ button, view } = await trigger(value))
+        expect(button).not.toHaveAccessibleName(/No model/)
+        expect(button).toHaveAttribute('aria-invalid', 'false')
+        view.unmount()
+    }
+})
+
 it('preserves disabled and invalid styling and message', async () => {
     const user = userEvent.setup()
     render(<Editor disabled invalidModel />)
@@ -655,6 +683,20 @@ it('offers an ACP harness by its label, with a null-model harness default, exact
     expect(onChange.mock.lastCall?.[0].session_config).toBeUndefined()
     await user.click(screen.getByRole('button', { name: /^Model:/ }))
     expect(screen.queryByRole('group', { name: 'Session controls' })).not.toBeInTheDocument()
+})
+
+it('keeps the inherited ACP session controls when the inherited model is chosen from the catalog', async () => {
+    vi.mocked(fetchProjectChatModelsValidated).mockResolvedValue({
+        providers: { 'acp:fake': { status: 'available', error: null, label: 'Fake ACP', setup_status: 'ready',
+            config_options: [{ id: 'Approval', name: 'Approval', type: 'select', currentValue: 'ask', options: [{ value: 'ask', name: 'Ask' }, { value: 'auto', name: 'Auto' }] }] } },
+        models: [{ provider: 'acp:fake', id: 'deep', display: 'Deep', is_default: true }],
+    })
+    const user = userEvent.setup(), onChange = vi.fn()
+    render(<Editor value={cleared} inherited={{ ...cleared, provider: 'acp:fake', model: 'deep', session_config: { Approval: 'auto' } }} onChange={onChange} />)
+    await user.click(await screen.findByRole('button', { name: /^Model: Deep/ }))
+    await user.click(within(screen.getByRole('group', { name: 'Fake ACP', exact: true })).getByRole('option', { name: 'Deep' }))
+    // The step now owns its harness, so nothing below supplies these controls any more.
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'acp:fake', model: 'deep', session_config: { Approval: 'auto' } }))
 })
 
 it('refetches quietly on open, so values a harness acknowledged since can be chosen', async () => {

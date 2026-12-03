@@ -123,7 +123,7 @@ export function ModelChooser({
 
     const isInherited = !value.provider && !value.llm_profile
     // An owned selection with no model to run shows as such, not as a catalog default it won't run.
-    const incomplete = !isInherited && isIncompleteModelSelection(value, profiles)
+    const incomplete = !isInherited && isIncompleteModelSelection(value, profiles, statuses)
     const invalidModel = invalidModelProp || incomplete
     const invalidMessage = incomplete
         ? 'Choose a model for this provider or profile.'

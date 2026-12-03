@@ -5,6 +5,7 @@ import { flowStepModelDefaults } from '@/state/store-helpers'
 import { useInheritedModelSettingsView } from '@/components/model-chooser/useInheritedModelSettings'
 import { isIncompleteModelSelection } from '@/components/model-chooser/modelSelection'
 import { useLlmProfiles } from '@/lib/useLlmProfiles'
+import { useModelOptions } from '@/components/model-chooser/useModelOptions'
 import { buildCanonicalFlowModelFromEditorState, buildFlowDefinitionFromCanonicalFlowModel } from '@/lib/canonicalFlowModel'
 import { resolveGraphFieldDiagnostics } from '@/lib/inspectorFieldDiagnostics'
 import { toExtensionAttrEntries } from '@/lib/extensionAttrs'
@@ -150,11 +151,12 @@ export function GraphSettings() {
     const stepDefaults: Record<string, string> = flowStepModelDefaults(flowMetadata, inheritedModel)
     // Pinning a harness with no model on a step would make the step refuse to launch.
     const llmProfiles = useLlmProfiles()
+    const harnesses = useModelOptions(null)?.payload?.providers
     const defaultsIncomplete = isIncompleteModelSelection({
         provider: stepDefaults.llm_provider || null,
         llm_profile: stepDefaults.llm_profile || null,
         model: stepDefaults.llm_model || null,
-    }, llmProfiles)
+    }, llmProfiles, harnesses)
     // What the last apply did, shown while the flow, its defaults and its agent steps' model settings
     // are as the apply left them: an Undo or a step's own edit makes it stale.
     const appliedKey = (nodes: typeof flowNodes) => JSON.stringify([activeFlow, stepDefaults,
