@@ -597,6 +597,11 @@ describe('Graph and settings behavior', () => {
 
   it('Apply to agent steps keeps the session controls of the inherited ACP harness', async () => {
     const user = userEvent.setup()
+    const originalFetch = fetch
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => String(input).includes('/chat-models')
+      ? Promise.resolve(Response.json({ models: [{ provider: 'acp:fake', id: '', display: 'Harness default', is_default: true }],
+        providers: { codex: { status: 'available', error: null }, 'acp:fake': { status: 'available', error: null, setup_status: 'ready' } } }))
+      : originalFetch(input, init)))
     useStore.setState({ flowMetadata: { reasoning_effort: 'high' } })
     serverModels = { provider: 'acp:fake', llm_profile: null, model: null, reasoning_effort: null, session_config: { mode: 'auto' } } as typeof serverModels
     render(
@@ -617,13 +622,16 @@ describe('Graph and settings behavior', () => {
     expect(execution.llm_model).toBeUndefined()
   })
 
-  it('Apply to agent steps refuses an ACP harness that needs a model, and keeps one that runs its own default', async () => {
+  it('Apply to agent steps refuses an ACP harness that needs a model or is still being checked, and keeps a harness or profile default', async () => {
     const originalFetch = fetch
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/llm-profiles')) return Promise.resolve(Response.json({ profiles: [{
+        id: 'gemini', provider: 'gemini', models: ['gemini-pro'], default_model: 'gemini-pro', configured: true,
+      }] }))
       if (String(input).includes('/chat-models')) {
         const acp = (state: string) => ({ status: 'available', error: null, setup_status: 'ready', capabilities: { model_selection: { state, reason: '' } } })
         return Promise.resolve(Response.json({ models: [{ provider: 'acp:choosy', id: 'deep', display: 'Deep', is_default: true }, { provider: 'acp:plain', id: '', display: 'Harness default', is_default: true }],
-          providers: { codex: { status: 'available', error: null }, 'acp:choosy': acp('supported'), 'acp:plain': acp('unsupported') } }))
+          providers: { codex: { status: 'available', error: null }, 'acp:choosy': acp('supported'), 'acp:plain': acp('unsupported'), 'acp:slow': { status: 'checking', error: null } } }))
       }
       return originalFetch(input, init)
     }))
@@ -639,12 +647,24 @@ describe('Graph and settings behavior', () => {
       )
     }
     // A launch may name the model for a flow on a harness that offers a choice; pinned on a step, it can't.
-    const choosy = view('acp:choosy')
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply to 1 agent step' })).toHaveAttribute('title', 'Choose a model before applying these defaults.'))
-    expect(screen.getByRole('button', { name: 'Apply to 1 agent step' })).toBeDisabled()
-    choosy.unmount()
-    view('acp:plain')
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply to 1 agent step' })).toBeEnabled())
+    const apply = () => screen.getByRole('button', { name: 'Apply to 1 agent step' })
+    let rendered = view('acp:choosy')
+    await waitFor(() => expect(apply()).toHaveAttribute('title', 'Choose a model before applying these defaults.'))
+    expect(apply()).toBeDisabled()
+    rendered.unmount()
+    // Until its check ends, the harness may yet need a model.
+    rendered = view('acp:slow')
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes('/chat-models'))).toBe(true))
+    await act(async () => {})
+    expect(apply()).toBeDisabled()
+    expect(apply()).toHaveAttribute('title', 'Model defaults are still loading or unavailable.')
+    rendered.unmount()
+    // The runtime's normalized selectors: an ACP prefix in any case, and google routed to the gemini profile.
+    for (const provider of ['ACP:plain', 'google']) {
+      rendered = view(provider)
+      await waitFor(() => expect(apply()).toBeEnabled())
+      rendered.unmount()
+    }
   })
 
   it('round-trips a node session through runtime config', () => {
