@@ -615,11 +615,8 @@ it('a scope naming the inherited harness owns its selection, taking none of the 
     expect(trigger).not.toHaveAttribute('data-inherited')
     expect(trigger).toHaveAttribute('aria-invalid', 'true')
     expect(screen.queryByRole('button', { name: /Tier: Fast/ })).not.toBeInTheDocument()
-    // An effort edit keeps the scope's own selection, without the inherited model or tier.
-    await user.click(screen.getByRole('button', { name: /^Reasoning effort:/ }))
-    await user.click(screen.getByRole('menuitemradio', { name: 'Ultra', exact: true }))
-    expect(onChange.mock.lastCall?.[0]).toMatchObject({ provider: 'codex', model: null, reasoning_effort: 'ultra' })
-    expect(onChange.mock.lastCall?.[0].service_tier ?? null).toBeNull()
+    // With no model, it offers no efforts: not the inherited model's, nor the catalog default's.
+    expect(screen.queryByRole('button', { name: /^Reasoning effort:/ })).not.toBeInTheDocument()
     // Choosing a model takes no inherited tier with it.
     await user.click(screen.getByRole('button', { name: /^Model:/ }))
     await user.click(screen.getByRole('option', { name: 'Claude' }))

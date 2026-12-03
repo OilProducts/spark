@@ -236,9 +236,11 @@ export function resolveModelSettings(
     const profile = settings.llm_profile ? profiles.find((entry) => entry.id === settings.llm_profile) : undefined
     const provider = profile?.provider || settings.provider || null
     const model = settings.model || profile?.default_model || null
+    // With no model of its own, a harness runs its default only where a launch would find one.
+    const runsDefault = Boolean(settings.model) || modelRequirement(settings, profiles, statuses) === 'met'
     const meta = settings.llm_profile
         ? (profile ? discovery?.payload?.models.find((entry) => entry.llm_profile === profile.id && entry.id === model) : undefined)
-        : findModelMetadata(discovery, provider, model)
+        : runsDefault ? findModelMetadata(discovery, provider, model) : undefined
     const fallback = !settings.llm_profile && provider && !!model && !meta
         ? discovery?.payload?.provider_reasoning_efforts?.[provider]
         : undefined
