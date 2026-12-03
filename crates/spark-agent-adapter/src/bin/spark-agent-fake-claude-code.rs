@@ -490,6 +490,72 @@ fn main() {
         append_log("STDIN_CLOSED");
         return;
     }
+    if mode == "session-state" {
+        // As CLI 2.1.335 reports its session state when asked: `idle` while
+        // a background Bash task still runs, then `running` across queued
+        // task notifications after the task list empties, through a result
+        // that is not the turn's last.
+        let reads = env::var("CLAUDE_CODE_SDK_READS_SESSION_STATE").as_deref() == Ok("1");
+        let state = |out: &mut dyn Write, state: &str| {
+            if reads {
+                emit(
+                    out,
+                    json!({"type": "system", "subtype": "session_state_changed", "session_id": session_id,
+                        "state": state, "sdk_host_only": true}),
+                );
+            }
+        };
+        let tasks = |live: bool| {
+            let tasks = if live {
+                vec![json!({"task_id": "build", "task_type": "local_bash", "description": "build"})]
+            } else {
+                Vec::new()
+            };
+            json!({"type": "system", "subtype": "background_tasks_changed", "session_id": session_id, "tasks": tasks})
+        };
+        let answer = |out: &mut dyn Write, text: &str| {
+            emit(
+                out,
+                json!({"type": "assistant", "session_id": session_id, "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}),
+            );
+            emit(
+                out,
+                json!({"type": "result", "subtype": "success", "is_error": false, "result": text,
+                    "session_id": session_id, "num_turns": 1, "queued_turn_count": 0,
+                    "modelUsage": {"claude-opus-4-8": {"inputTokens": 3, "outputTokens": 30,
+                        "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "thinkingTokens": 0, "costUSD": 0.0}}}),
+            );
+        };
+        state(&mut out, "running");
+        emit(&mut out, tasks(true));
+        answer(&mut out, "Started a background build.");
+        state(&mut out, "idle");
+        emit(
+            &mut out,
+            json!({"type": "system", "subtype": "task_notification", "session_id": session_id, "task_id": "build", "status": "completed", "summary": "Build done"}),
+        );
+        emit(&mut out, tasks(false));
+        state(&mut out, "running");
+        answer(&mut out, "Noted the build.");
+        answer(&mut out, "Build finished.");
+        state(&mut out, "idle");
+        // Frames racing the context usage request must not end the turn
+        // again: a late init and an empty result before the answer.
+        let request = read_control();
+        emit(
+            &mut out,
+            json!({"type": "system", "subtype": "init", "session_id": session_id, "model": model,
+                "capabilities": ["interrupt_receipt_v1"]}),
+        );
+        emit(
+            &mut out,
+            json!({"type": "result", "subtype": "success", "is_error": false, "result": "",
+                "session_id": session_id, "num_turns": 0, "queued_turn_count": 0}),
+        );
+        assert!(answer_context_usage(&request), "{request}");
+        drain_stdin();
+        return;
+    }
     if mode.starts_with("resumed-") {
         // As CLI 2.1.296 resumes a session whose background task expired: it
         // queues the prompt, answers a task notification of its own with an
@@ -1504,7 +1570,10 @@ fn answer_context_usage(message: &Value) -> bool {
     if message["request"]["subtype"] != "get_context_usage" {
         return false;
     }
-    append_log("GET_CONTEXT_USAGE");
+    append_log(&format!(
+        "GET_CONTEXT_USAGE detail={}",
+        message["request"]["detail"]
+    ));
     println!(
         "{}",
         json!({"type": "control_response", "response": {"subtype": "success", "request_id": message["request_id"],

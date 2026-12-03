@@ -205,6 +205,11 @@ struct Control {
     stopping: bool,
     /// Live non-ambient background tasks, from the last `background_tasks_changed`.
     tasks: usize,
+    /// The latest `system/session_state_changed` state; absent from CLIs
+    /// that never report one.
+    session_state: Option<String>,
+    /// The latest result is an error, which needs no `idle` to end the turn.
+    errored: bool,
     /// This process's prompt, by uuid. Unlike a mid-turn message it has no
     /// caller message id, so it never reports delivery.
     prompt: Option<String>,
@@ -261,6 +266,8 @@ impl Control {
             interrupted: false,
             stopping: false,
             tasks: 0,
+            session_state: None,
+            errored: false,
             prompt: None,
             prompt_queued: false,
             undelivered: BTreeMap::new(),
@@ -331,7 +338,7 @@ impl Control {
         }
         self.enabled = false;
         let id = Uuid::new_v4().to_string();
-        if !self.send(json!({"type": "control_request", "request_id": id, "request": {"subtype": "get_context_usage"}})) {
+        if !self.send(json!({"type": "control_request", "request_id": id, "request": {"subtype": "get_context_usage", "detail": "summary"}})) {
             return false;
         }
         self.context_request = Some((id, Instant::now() + CONTEXT_USAGE_TIMEOUT));
@@ -508,9 +515,27 @@ impl Control {
             "system" if message["subtype"] == "background_tasks_changed" => {
                 match message["tasks"].as_array() {
                     Some(tasks) => {
-                        self.tasks = tasks.iter().filter(|task| task["ambient"] != true).count()
+                        self.tasks = tasks.iter().filter(|task| task["ambient"] != true).count();
+                        // A session-state-aware error result waits on its
+                        // tasks alone, and no `idle` need follow them. A
+                        // success result, or a CLI without session state,
+                        // waits on the next frame or result as before.
+                        if self.errored
+                            && self.session_state.is_some()
+                            && self.queued.is_some()
+                            && !self.finished()
+                        {
+                            self.settle();
+                        }
                     }
                     None => self.log("background_tasks_changed without tasks"),
+                }
+            }
+            // A result waiting only on the CLI's idle ends here.
+            "system" if message["subtype"] == "session_state_changed" => {
+                self.session_state = message["state"].as_str().map(str::to_string);
+                if self.queued.is_some() && !self.finished() {
+                    self.settle();
                 }
             }
             // Lifecycle frames carry their own uuid; command_uuid names the command.
@@ -585,6 +610,7 @@ impl Control {
                 }
                 // Queued input brings another result.
                 self.queued = Some(message["queued_turn_count"].as_u64().unwrap_or(0));
+                self.errored = message["is_error"] == true;
                 self.counted = self.waiting.clone();
                 self.settle();
             }
@@ -642,18 +668,29 @@ impl Control {
     }
 
     /// Ends the turn at the latest result unless messages or background
-    /// tasks will bring another.
+    /// tasks will bring another. An error result needs no `idle` from the
+    /// CLI: the turn has failed.
     fn settle(&mut self) {
-        if (!self.enabled || self.stopping || (self.tasks == 0 && self.idle()))
-            && !self.request_context_usage()
-        {
+        let ready = self.tasks == 0 && (self.idle() || (self.errored && self.drained()));
+        if (!self.enabled || self.stopping || ready) && !self.request_context_usage() {
             self.end();
         }
     }
 
-    /// Only background tasks are left: no model turn to interrupt.
-    fn idle(&self) -> bool {
+    /// No queued turn or undelivered message will start a model turn.
+    fn drained(&self) -> bool {
         self.queued == Some(0) && self.undelivered.is_empty()
+    }
+
+    /// Only background tasks are left: no model turn to interrupt. A CLI
+    /// that reports its session state must also report `idle`: it stays
+    /// `running` across queued task notifications that no queue count shows.
+    fn idle(&self) -> bool {
+        self.drained()
+            && self
+                .session_state
+                .as_deref()
+                .is_none_or(|state| state == "idle")
     }
 
     fn arm_silence(&mut self) {
@@ -1072,6 +1109,15 @@ impl Worker {
             self.control.log("malformed JSON on stdout");
             return;
         };
+        // The final result is in and only its context usage answer is
+        // awaited: a late frame, such as a racing init or empty result,
+        // must not reopen or end the turn again.
+        if self.control.finished() {
+            if message["type"] == "control_response" {
+                self.control.ingest(&message);
+            }
+            return;
+        }
         if message["type"] == "system" && message["subtype"] == "init" {
             self.initialized = true;
         }
@@ -1709,6 +1755,105 @@ mod tests {
         control.end();
         control.check_silence(Instant::now() + SILENCE_TIMEOUT * 2, false);
         assert!(control.failure.is_none());
+    }
+
+    #[test]
+    fn a_cli_reporting_session_state_ends_the_turn_only_once_idle() {
+        let state = |state: &str| json!({"type": "system", "subtype": "session_state_changed", "state": state, "sdk_host_only": true});
+        let tasks = |live: &[&str]| {
+            json!({"type": "system", "subtype": "background_tasks_changed",
+                "tasks": live.iter().map(|id| json!({"task_id": id})).collect::<Vec<_>>()})
+        };
+        // A CLI that never reports its state ends at a ready result.
+        let mut control = new_control();
+        control.undelivered.clear();
+        control.ingest(&result());
+        assert!(control.finished());
+
+        // `idle` with a live background task, then a result while queued
+        // task notifications keep the CLI running: only the next `idle` ends it.
+        let mut control = new_control();
+        control.undelivered.clear();
+        control.ingest(&state("running"));
+        control.ingest(&tasks(&["build"]));
+        control.ingest(&result());
+        control.ingest(&state("idle"));
+        assert!(!control.finished(), "a live task holds the turn");
+        control.ingest(&tasks(&[]));
+        control.ingest(&state("running"));
+        control.ingest(&result());
+        assert!(!control.finished(), "still running");
+        assert!(!control.idle(), "a stop interrupts the running turn");
+        control.ingest(&state("requires_action"));
+        assert!(!control.finished());
+        control.ingest(&state("idle"));
+        assert!(control.finished());
+
+        // `idle` before the result, as when it follows a turn's own frames.
+        let mut control = new_control();
+        control.undelivered.clear();
+        control.ingest(&state("idle"));
+        control.ingest(&result());
+        assert!(control.finished());
+
+        // `idle` with no result since the last model turn ends nothing.
+        let mut control = new_control();
+        control.undelivered.clear();
+        control.ingest(&state("running"));
+        control.ingest(&json!({"type": "assistant", "message": {"content": []}}));
+        control.ingest(&state("idle"));
+        assert!(!control.finished());
+    }
+
+    #[test]
+    fn an_error_result_ends_the_turn_without_waiting_for_idle() {
+        let mut error = result();
+        error["is_error"] = json!(true);
+        let running =
+            json!({"type": "system", "subtype": "session_state_changed", "state": "running"});
+        let mut control = new_control();
+        control.undelivered.clear();
+        control.ingest(&running);
+        control.ingest(&error);
+        assert!(control.finished());
+
+        // Live tasks, queued turns or an undelivered message still hold it.
+        let mut queued = error.clone();
+        queued["queued_turn_count"] = json!(1);
+        for (tasks, result, undelivered) in
+            [(1, &error, false), (0, &queued, false), (0, &error, true)]
+        {
+            let mut control = new_control();
+            if !undelivered {
+                control.undelivered.clear();
+            }
+            control.tasks = tasks;
+            control.ingest(&running);
+            control.ingest(result);
+            assert!(!control.finished(), "{tasks} {result} {undelivered}");
+        }
+
+        // The last live task ending settles a waiting error result, with no
+        // later session state frame; a success result keeps waiting for idle.
+        let drained = json!({"type": "system", "subtype": "background_tasks_changed", "tasks": []});
+        for (result, ends) in [(&error, true), (&result(), false)] {
+            let mut control = new_control();
+            control.undelivered.clear();
+            control.tasks = 1;
+            control.ingest(&running);
+            control.ingest(result);
+            assert!(!control.finished());
+            control.ingest(&drained);
+            assert_eq!(control.finished(), ends, "{result}");
+        }
+        // Without session state an error result waiting on tasks still
+        // waits for the next result, as before.
+        let mut control = new_control();
+        control.undelivered.clear();
+        control.tasks = 1;
+        control.ingest(&error);
+        control.ingest(&drained);
+        assert!(!control.finished());
     }
 
     #[test]
