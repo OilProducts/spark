@@ -183,18 +183,18 @@ export function SettingsPanel() {
 
                 <Card className="gap-4 py-4">
                     <CardHeader className="gap-1 px-4">
-                        <h2 className="text-base font-semibold">Model defaults (workspace)</h2>
+                        <h2 className="text-base font-semibold">Model defaults</h2>
                     </CardHeader>
                     <CardContent className="space-y-3 px-4 pt-0">
-                        <p className="text-sm text-muted-foreground">Used by projects and chats that don’t choose their own model. Changes apply from their next message.</p>
+                        <p className="text-sm text-muted-foreground">Used by chats, missions, and flows that don’t choose their own model. Changes apply from their next message.</p>
                         <fieldset disabled={!models.saved || models.pending} className="space-y-3">
                         {models.pending ? <p role="status">Updating…</p> : !models.saved && !models.error ? <p role="status">Loading settings…</p> : null}
                         {/* The workspace has no parent and no built-in default model until the user chooses one. */}
                         <ModelChooser disabled={!models.saved || models.pending} value={models.draft ?? EMPTY_MODEL_SETTINGS} onChange={next => models.setDraft(next.provider || next.llm_profile ? next : null)} projectPath={null} inheritLabel="No default model" invalidModel={!!invalidModel} />
                         </fieldset>
                         <div className="flex flex-wrap gap-2">
-                            <Button aria-label="Save workspace model defaults" size="sm" disabled={!models.dirty || models.pending || !!invalidModel} onClick={() => void models.save()}>Save</Button>
-                            <Button aria-label="Discard workspace model defaults changes" size="sm" variant="ghost" disabled={models.pending || (!models.dirty && !models.error)} onClick={() => void models.discard()}>Discard</Button>
+                            <Button aria-label="Save model defaults" size="sm" disabled={!models.dirty || models.pending || !!invalidModel} onClick={() => void models.save()}>Save</Button>
+                            <Button aria-label="Discard model defaults changes" size="sm" variant="ghost" disabled={models.pending || (!models.dirty && !models.error)} onClick={() => void models.discard()}>Discard</Button>
                         </div>
                         {!models.draft && models.saved?.repair_defaults !== undefined && !models.repairing && <Button variant="outline" disabled={models.pending} onClick={models.reset}>Reset to defaults</Button>}
             {models.saved?.validation_errors?.map((error) => <p role="alert" key={error}>{error}</p>)}

@@ -1913,6 +1913,11 @@ async fn model_settings_http_scopes_have_independent_conflicts_and_browser_impor
     )
     .await
     .1;
+    assert!(
+        project.get("models").is_none(),
+        "project settings should not include models: {project}"
+    );
+    assert!(project["execution"]["revision"].is_string(), "{project}");
     let group = json!({"provider": "codex", "model": "workspace-model"});
     let payload = json!({"expected_revision": workspace["models"]["revision"], "section": "models", "value": group});
     let saved = request_json(
@@ -1934,52 +1939,19 @@ async fn model_settings_http_scopes_have_independent_conflicts_and_browser_impor
         .0,
         StatusCode::CONFLICT
     );
-    let missing_model = request_json(
+    let removed_project_models = request_json(
         app.clone(),
         "PATCH",
         "/workspace/api/settings",
-        Some(json!({"expected_revision": project["models"]["revision"], "section": "project_models", "value": {"project_path": "/projects/scoped", "model_settings": {"provider": "claude-code"}}})),
+        Some(json!({"expected_revision": project["execution"]["revision"], "section": "project_models", "value": {"project_path": "/projects/scoped", "model_settings": {"provider": "claude-code", "model": "claude-sonnet"}}})),
     )
     .await;
     assert_eq!(
-        missing_model.0,
+        removed_project_models.0,
         StatusCode::BAD_REQUEST,
         "{}",
-        missing_model.1
+        removed_project_models.1
     );
-    let payload = json!({"expected_revision": project["models"]["revision"], "section": "project_models", "value": {"project_path": "/projects/scoped", "model_settings": {"provider": "claude-code", "model": "claude-sonnet"}}});
-    let saved_project = request_json(
-        app.clone(),
-        "PATCH",
-        "/workspace/api/settings",
-        Some(payload.clone()),
-    )
-    .await;
-    assert_eq!(saved_project.0, StatusCode::OK, "{}", saved_project.1);
-    assert_eq!(saved_project.1["models"]["source"], "project");
-    assert_eq!(
-        saved_project.1["models"]["effective"]["model"],
-        "claude-sonnet"
-    );
-    assert_eq!(
-        request_json(
-            app.clone(),
-            "PATCH",
-            "/workspace/api/settings",
-            Some(payload)
-        )
-        .await
-        .0,
-        StatusCode::CONFLICT
-    );
-    let unchanged = request_json(app.clone(), "PATCH", "/workspace/api/settings", Some(json!({"expected_revision": saved_project.1["models"]["revision"], "section": "project_models", "value": {"project_path": "/projects/scoped"}}))).await;
-    assert_eq!(
-        unchanged.1, saved_project.1,
-        "omission must not clear the group"
-    );
-    let cleared = request_json(app.clone(), "PATCH", "/workspace/api/settings", Some(json!({"expected_revision": saved_project.1["models"]["revision"], "section": "project_models", "value": {"project_path": "/projects/scoped", "model_settings": null}}))).await;
-    assert_eq!(cleared.1["models"]["source"], "workspace");
-    assert_eq!(cleared.1["models"]["effective"]["model"], "workspace-model");
     let bytes = fs::read(config.config_dir.join("spark.toml")).unwrap();
     let invalid = request_json(app, "PATCH", "/workspace/api/settings", Some(json!({"expected_revision": saved.1["models"]["revision"], "section": "models", "value": {"provider": "openai", "llm_profile": "SECRET_DO_NOT_EXPOSE"}}))).await;
     assert_eq!(invalid.0, StatusCode::BAD_REQUEST);
@@ -2250,17 +2222,6 @@ async fn project_settings_drafts_from_a_removed_registration_conflict() {
     let registry = spark_storage::ProjectRegistry::new(&settings.data_dir);
     let fresh = registry.project_settings(&project).unwrap();
 
-    let models = request_json(
-        app.clone(),
-        "PATCH",
-        "/workspace/api/settings",
-        Some(json!({
-            "section": "project_models", "expected_revision": stale["models"]["revision"],
-            "value": {"project_path": project, "model_settings": {"provider": "claude-code", "model": "claude-sonnet"}}
-        })),
-    )
-    .await;
-    assert_eq!(models.0, StatusCode::CONFLICT, "{models:?}");
     let execution = request_json(
         app.clone(),
         "PATCH",
@@ -2560,76 +2521,44 @@ async fn referenced_synthesized_native_profile_cannot_be_removed_and_project_sti
 
 #[tokio::test]
 async fn file_edited_model_defaults_have_scoped_errors_and_workflow_rejects_before_persistence() {
-    for scope in ["workspace", "project"] {
-        for group in [
-            "provider='nonexistent-provider'",
-            "provider='openai'\nmodel='claude-sonnet-4-5'",
-            "provider='codex'\nthinking='invalid'",
-            "llm_profile='missing'",
-            "provider='openai_compatible'",
-        ] {
-            let temp = tempfile::tempdir().unwrap();
-            let settings = settings(temp.path());
-            let project = temp.path().join("project");
-            fs::create_dir_all(&project).unwrap();
-            let registry = spark_storage::ProjectRegistry::new(&settings.data_dir);
-            registry
-                .register_project(project.to_str().unwrap())
-                .unwrap();
-            if scope == "workspace" {
-                let path = settings.config_dir.join("spark.toml");
-                fs::create_dir_all(path.parent().unwrap()).unwrap();
-                fs::write(&path, format!("[models]\n{group}\n")).unwrap();
-            } else {
-                // Stored project defaults that no longer validate.
-                let models = group
-                    .lines()
-                    .map(|line| {
-                        let (key, value) = line.split_once('=').unwrap();
-                        (key.to_string(), json!(value.trim_matches('\'')))
-                    })
-                    .collect::<serde_json::Map<_, _>>();
-                let revision = registry
-                    .project_settings(project.to_str().unwrap())
-                    .unwrap()
-                    .revision;
-                registry
-                    .update_project_model_settings(
-                        project.to_str().unwrap(),
-                        &revision,
-                        Some(&json!(models)),
-                    )
-                    .unwrap();
-            }
-            let app = build_app(settings.clone()).expect("app");
-            let uri = if scope == "workspace" {
-                "/workspace/api/settings".to_owned()
-            } else {
-                format!(
-                    "/workspace/api/settings?project_path={}",
-                    crate::encode_query(project.to_string_lossy())
-                )
-            };
-            let read = request_json(app.clone(), "GET", &uri, None).await;
-            assert_eq!(read.0, StatusCode::OK, "{scope}: {group}: {read:?}");
-            assert!(read.1["models"]["effective"].is_null());
-            assert!(!read.1["models"]["validation_errors"]
-                .as_array()
-                .unwrap()
-                .is_empty());
-            let launched = request_json(app, "POST", "/attractor/pipelines", Some(json!({
-                "run_id":"invalid-defaults", "working_directory":project, "wait":true,
-                "flow_name": crate::install_flow(&settings, json!({"schema_version": "2", "id": "invalid", "nodes": {"start": {"kind": "start", "config": {"kind": "start"}, "routes": {"next": {"to": "end", "description": "Enter the first workflow step."}}}, "end": {"kind": "exit", "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}}}}))
-            }))).await;
-            assert_eq!(
-                launched.1["status"], "validation_error",
-                "{scope}: {group}: {launched:?}"
-            );
-            assert!(attractor_runtime::RunStore::for_settings(&settings)
-                .read_run_bundle("invalid-defaults")
-                .unwrap()
-                .is_none());
-        }
+    for group in [
+        "provider='nonexistent-provider'",
+        "provider='openai'\nmodel='claude-sonnet-4-5'",
+        "provider='codex'\nthinking='invalid'",
+        "llm_profile='missing'",
+        "provider='openai_compatible'",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let settings = settings(temp.path());
+        let project = temp.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        let registry = spark_storage::ProjectRegistry::new(&settings.data_dir);
+        registry
+            .register_project(project.to_str().unwrap())
+            .unwrap();
+        let path = settings.config_dir.join("spark.toml");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, format!("[models]\n{group}\n")).unwrap();
+        let app = build_app(settings.clone()).expect("app");
+        let read = request_json(app.clone(), "GET", "/workspace/api/settings", None).await;
+        assert_eq!(read.0, StatusCode::OK, "{group}: {read:?}");
+        assert!(read.1["models"]["effective"].is_null());
+        assert!(!read.1["models"]["validation_errors"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        let launched = request_json(app, "POST", "/attractor/pipelines", Some(json!({
+            "run_id":"invalid-defaults", "working_directory":project, "wait":true,
+            "flow_name": crate::install_flow(&settings, json!({"schema_version": "2", "id": "invalid", "nodes": {"start": {"kind": "start", "config": {"kind": "start"}, "routes": {"next": {"to": "end", "description": "Enter the first workflow step."}}}, "end": {"kind": "exit", "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}}}}))
+        }))).await;
+        assert_eq!(
+            launched.1["status"], "validation_error",
+            "{group}: {launched:?}"
+        );
+        assert!(attractor_runtime::RunStore::for_settings(&settings)
+            .read_run_bundle("invalid-defaults")
+            .unwrap()
+            .is_none());
     }
 }
 
@@ -3033,7 +2962,6 @@ async fn reasoning_controls_round_trip_and_validate_at_settings_scopes() {
     let group = json!({"provider":"openai", "model":"future-model", "thinking":"budget", "thinking_budget_tokens":2048, "reasoning_mode":"pro", "reasoning_summary":"concise"});
     for (scope, query) in [
         ("models", ""),
-        ("project_models", "?project_path=/projects/reasoning"),
         (
             "conversation_models",
             "?project_path=/projects/reasoning&conversation_id=reasoning-chat",
@@ -3043,8 +2971,6 @@ async fn reasoning_controls_round_trip_and_validate_at_settings_scopes() {
         let initial = request_json(app.clone(), "GET", &uri, None).await;
         let value = if scope == "models" {
             group.clone()
-        } else if scope == "project_models" {
-            json!({"project_path":"/projects/reasoning", "model_settings":group})
         } else {
             json!({"project_path":"/projects/reasoning", "conversation_id":"reasoning-chat", "model_settings":group})
         };
@@ -3209,9 +3135,8 @@ async fn fresh_install_defaults_validate_and_refuse_chat_and_flow_until_a_model_
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{project_view}");
-    assert!(project_view["models"]["stored"].is_null());
-    assert!(project_view["models"]["effective"].is_null());
-    assert_eq!(project_view["models"]["validation_errors"], json!([]));
+    assert!(project_view.get("models").is_none());
+    assert_eq!(project_view["execution"]["validation_errors"], json!([]));
 
     // Conversation view reports no model selected rather than invalid defaults.
     let (status, conv_view, _) = request_json(
@@ -3348,22 +3273,6 @@ async fn empty_model_settings_group_is_rejected_on_save_and_on_read() {
         .unwrap()
         .to_string();
 
-    let (status, project_view, _) = request_json(
-        app.clone(),
-        "GET",
-        &format!(
-            "/workspace/api/settings?project_path={}",
-            crate::encode_query(&project_path)
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{project_view}");
-    let project_rev = project_view["models"]["revision"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
     // Saving an empty group is rejected at every scope.
     for (label, payload) in [
         (
@@ -3373,10 +3282,6 @@ async fn empty_model_settings_group_is_rejected_on_save_and_on_read() {
         (
             "workspace utility_models",
             json!({"expected_revision": workspace_rev, "section": "utility_models", "value": {}}),
-        ),
-        (
-            "project_models",
-            json!({"expected_revision": project_rev, "section": "project_models", "value": {"project_path": project_path, "model_settings": {}}}),
         ),
         (
             "conversation_models",
@@ -3420,10 +3325,10 @@ async fn empty_model_settings_group_is_rejected_on_save_and_on_read() {
     assert!(
         spark_storage::settings::load_core_settings(&config.config_dir.join("spark.toml")).is_err()
     );
-    assert!(spark_storage::settings::read_project_model_defaults(&config, &project_path).is_err());
+    assert!(spark_storage::settings::read_workspace_model_defaults(&config).is_err());
 
     let (read_status, workspace_bad, _) =
-        request_json(app.clone(), "GET", "/workspace/api/settings", None).await;
+        request_json(app, "GET", "/workspace/api/settings", None).await;
     assert_eq!(read_status, StatusCode::OK, "{workspace_bad}");
     for section in ["models", "utility_models"] {
         assert!(
@@ -3449,34 +3354,6 @@ async fn empty_model_settings_group_is_rejected_on_save_and_on_read() {
             "{section} should report validation_errors: {workspace_bad}"
         );
     }
-
-    // Reading an empty group stored directly on a project also reports a validation error and null repair_defaults.
-    fs::write(config.config_dir.join("spark.toml"), "schema_version = 1\n").unwrap();
-    spark_storage::ProjectRegistry::new(&config.data_dir)
-        .update_project_model_settings(&project_path, &project_rev, Some(&json!({})))
-        .unwrap();
-    assert!(spark_storage::settings::read_project_model_defaults(&config, &project_path).is_err());
-    let (proj_status, proj_bad, _) = request_json(
-        app,
-        "GET",
-        &format!(
-            "/workspace/api/settings?project_path={}",
-            crate::encode_query(&project_path)
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(proj_status, StatusCode::OK, "{proj_bad}");
-    assert!(proj_bad["models"]["effective"].is_null());
-    assert!(proj_bad["models"]
-        .as_object()
-        .unwrap()
-        .contains_key("repair_defaults"));
-    assert!(proj_bad["models"]["repair_defaults"].is_null());
-    assert!(!proj_bad["models"]["validation_errors"]
-        .as_array()
-        .unwrap()
-        .is_empty());
 }
 
 #[tokio::test]

@@ -102,7 +102,7 @@ export function MissionDetail({ mission, project, busy, error, narrow, focusRequ
     const { conversationId } = conversation
     const showThinking = useStore((state) => state.preferredShowThinking)
     const setShowThinking = useStore((state) => state.setPreferredShowThinking)
-    const inherited = useInheritedModelSettings(project)
+    const inherited = useInheritedModelSettings()
     const { scopedRuns } = useRunsList({ selectedRunId: null, manageSync: false })
     const runs: MissionRun[] = joinRuns(mission.runs ?? [], scopedRuns)
     const runsById = new Map(runs.map(run => [run.runId, run]))
@@ -171,7 +171,7 @@ export function MissionDetail({ mission, project, busy, error, narrow, focusRequ
     const used = mission.runs?.length ?? 0
     const limits = mission.fields.budget ?? defaultBudget
     const stored = conversation.record?.model_settings_view?.stored
-    const modelLabel = [stored?.model || stored?.llm_profile || stored?.provider, stored?.reasoning_effort].filter(Boolean).join(' · ') || 'Project default'
+    const modelLabel = [stored?.model || stored?.llm_profile || stored?.provider, stored?.reasoning_effort].filter(Boolean).join(' · ') || 'Workspace default'
     const objective = mission.fields.description || 'No objective'
     const closedActor = mission.closed?.actor ? closedActors[mission.closed.actor] ?? mission.closed.actor : ''
     return <section aria-label="Mission details" data-escape-pane className="flex min-h-0 min-w-0 flex-1 flex-col" onKeyDown={e => {
@@ -293,7 +293,7 @@ export function MissionDetail({ mission, project, busy, error, narrow, focusRequ
                         <RailSection label="Model" action={!model && <Button type="button" variant="ghost" size="xs" aria-label="Change model" disabled={disabled || closed} onClick={() => void openModel()}>Change</Button>}>
                             {model
                                 ? <form aria-label="Model" className="grid gap-3" onSubmit={e => { e.preventDefault(); void saveModel() }}>
-                                    <ModelChooser inherited={inherited} projectPath={project} inheritLabel="Project default" disabled={disabled}
+                                    <ModelChooser inherited={inherited} projectPath={project} inheritLabel="Workspace default" disabled={disabled}
                                         value={model.draft ?? inheritedModel} onChange={draft => setModel(current => current && ({ ...current, draft }))} />
                                     <p className="text-xs text-muted-foreground">Applies from the mission's next turn.</p>
                                     <div className="flex gap-2"><Button type="submit" size="sm" disabled={disabled}>Save model</Button><Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={() => setModel(null)}>Cancel</Button></div>

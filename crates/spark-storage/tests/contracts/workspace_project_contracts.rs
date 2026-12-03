@@ -52,36 +52,26 @@ fn project_registry_registers_lists_and_survives_restart_as_rows() {
         vec![record.clone()]
     );
 
-    // Private model and execution defaults are columns of the same row.
+    // Private execution defaults live on the project row.
     let path = record.project_path.as_str();
     let first = registry.project_settings(path).unwrap().revision;
-    registry
-        .update_project_model_settings(
-            path,
-            &first,
-            Some(&json!({"provider": "codex", "model": "m"})),
-        )
-        .unwrap();
-    let second = registry.project_settings(path).unwrap().revision;
-    assert_ne!(second, first);
     registry
         .update_project_record(
             path,
             ProjectRecordUpdate {
-                expected_revision: Some(second.clone()),
+                expected_revision: Some(first.clone()),
                 execution_profile_id: Some(Some("native-dev".into())),
                 ..ProjectRecordUpdate::default()
             },
         )
         .unwrap();
     let restarted = ProjectRegistry::new(&home);
-    let third = restarted.project_settings(path).unwrap().revision;
-    assert!(third != first && third != second);
+    let second = restarted.project_settings(path).unwrap().revision;
+    assert_ne!(second, first);
     assert_eq!(
         restarted.project_settings(path).unwrap(),
         spark_storage::ProjectSettings {
-            revision: third,
-            model_settings: Some(json!({"provider": "codex", "model": "m"})),
+            revision: second,
             execution_profile_id: Some("native-dev".into()),
         }
     );
@@ -95,14 +85,6 @@ fn project_registry_registers_lists_and_survives_restart_as_rows() {
         Some("native-dev")
     );
     assert!(!project_root.join("project.toml").exists());
-    // A corrupt stored selection is reported, never read as absent.
-    rusqlite::Connection::open(home.join(spark_storage::conversation::STATE_DATABASE_FILE_NAME))
-        .unwrap()
-        .execute_batch(
-            "PRAGMA ignore_check_constraints = ON; UPDATE projects SET model_settings = 'not json'",
-        )
-        .unwrap();
-    assert!(restarted.project_settings(path).is_err());
 }
 
 #[test]
@@ -130,7 +112,7 @@ fn project_registry_never_reads_project_toml() {
     assert_eq!(record.display_name, "file-created");
     assert_eq!(record.execution_profile_id, None);
     let settings = registry.project_settings(project_path).unwrap();
-    assert_eq!(settings.model_settings, None);
+    assert_eq!(settings.execution_profile_id, None);
     assert_eq!(
         fs::read_to_string(root.join("project.toml")).unwrap(),
         stray
@@ -190,24 +172,11 @@ fn project_registry_updates_optional_state_and_deletes_project_handles() {
         ),
         Err(StorageError::SettingsConflict { .. })
     ));
-    assert!(matches!(
-        registry.update_project_model_settings(project_path, &revision, Some(&json!({}))),
-        Err(StorageError::SettingsConflict { .. })
-    ));
-    let models = json!({"provider": "codex", "model": "gpt-5", "thinking": null});
-    let current = registry.project_settings(project_path).unwrap().revision;
-    registry
-        .update_project_model_settings(project_path, &current, Some(&models))
-        .unwrap();
     let stored = ProjectRegistry::new(&home)
         .project_settings(project_path)
         .unwrap();
-    assert_eq!(
-        stored.model_settings,
-        Some(json!({"provider": "codex", "model": "gpt-5"}))
-    );
     assert_eq!(stored.execution_profile_id.as_deref(), Some("native"));
-    assert_ne!(stored.revision, current);
+    assert_ne!(stored.revision, revision);
 
     // Validation alone never removes anything; the store removes the
     // conversation files after tombstoning, then `G` once it is empty.
@@ -225,10 +194,6 @@ fn project_registry_updates_optional_state_and_deletes_project_handles() {
     );
     // A revision read before the removal never matches the next registration.
     registry.ensure_project_paths(project_path).unwrap();
-    assert!(matches!(
-        registry.update_project_model_settings(project_path, &stored.revision, Some(&models)),
-        Err(StorageError::SettingsConflict { .. })
-    ));
     assert!(matches!(
         registry.update_project_record(
             project_path,

@@ -184,13 +184,13 @@ export function modelSettingsForApi(value: ModelSettings | null | undefined) {
 }
 
 export interface ModelSettingsView {
-    scope: 'workspace' | 'project' | 'conversation'
+    scope: 'workspace' | 'conversation'
     revision: string
     stored: ModelSettings | null
     repair_defaults?: ModelSettings | null
     effective: ModelSettings | null
     validation_errors?: string[]
-    source: 'workspace' | 'project' | 'role' | 'conversation'
+    source: 'workspace' | 'role' | 'conversation'
 }
 
 // `utility_models` is the workspace utility model; a null group turns utility inference off.
@@ -212,8 +212,8 @@ export function parseModelSettingsView(payload: unknown, endpoint: string, secti
     }
     const scope = record.scope
     const source = record.source
-    if (scope !== 'workspace' && scope !== 'project' && scope !== 'conversation') throw new ApiSchemaError(endpoint, 'Invalid settings scope.')
-    if (source !== 'workspace' && source !== 'project' && source !== 'role' && source !== 'conversation') throw new ApiSchemaError(endpoint, 'Invalid settings source.')
+    if (scope !== 'workspace' && scope !== 'conversation') throw new ApiSchemaError(endpoint, 'Invalid settings scope.')
+    if (source !== 'workspace' && source !== 'role' && source !== 'conversation') throw new ApiSchemaError(endpoint, 'Invalid settings source.')
     // A hand-edited empty section reads as all-unset, so nothing would differ from a draft; when the server
     // flags it and offers a repair, take the repair path like a malformed section.
     const storedGroup = (value: unknown) => {
@@ -225,16 +225,15 @@ export function parseModelSettingsView(payload: unknown, endpoint: string, secti
     return { scope, source, revision: expectString(record.revision, endpoint, 'revision'), ...parseRepairableStored(record, storedGroup), effective: record.effective == null ? null : group(record.effective), ...parseSettingsFeedback(record, endpoint) }
 }
 
-export function fetchModelSettings(projectPath?: string, section: ModelSettingsSection = 'models'): Promise<ModelSettingsView> {
-    return fetchWorkspaceJsonValidated(`/settings${projectPath ? `?project_path=${encodeURIComponent(projectPath)}` : ''}`, undefined,
+export function fetchModelSettings(section: ModelSettingsSection = 'models'): Promise<ModelSettingsView> {
+    return fetchWorkspaceJsonValidated('/settings', undefined,
         '/workspace/api/settings', (payload, endpoint) => parseModelSettingsView(payload, endpoint, section))
 }
 
-export function saveModelSettings(revision: string, value: ModelSettings | null, projectPath?: string, section: ModelSettingsSection = 'models'): Promise<ModelSettingsView> {
+export function saveModelSettings(revision: string, value: ModelSettings | null, section: ModelSettingsSection = 'models'): Promise<ModelSettingsView> {
     return fetchWorkspaceJsonValidated('/settings', {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(section === 'utility_models' ? { expected_revision: revision, section, value: modelSettingsForApi(value) } : { expected_revision: revision, section: projectPath ? 'project_models' : 'models',
-            value: projectPath ? { project_path: projectPath, model_settings: modelSettingsForApi(value) } : modelSettingsForApi(value) }),
+        body: JSON.stringify({ expected_revision: revision, section, value: modelSettingsForApi(value) }),
     }, '/workspace/api/settings', (payload, endpoint) => parseModelSettingsView(payload, endpoint, section))
 }
 

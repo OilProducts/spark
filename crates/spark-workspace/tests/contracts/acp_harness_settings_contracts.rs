@@ -182,7 +182,7 @@ fn acp_harnesses_save_one_at_a_time_keep_hidden_values_and_a_misconfigured_one_s
 }
 
 #[test]
-fn workspace_and_project_model_settings_require_models_for_choice_offering_harnesses() {
+fn workspace_model_settings_require_models_for_choice_offering_harnesses() {
     let temp = tempfile::tempdir().unwrap();
     let settings = resolve_settings_with_env(
         &SettingsOverrides {
@@ -192,12 +192,6 @@ fn workspace_and_project_model_settings_require_models_for_choice_offering_harne
         &std::collections::BTreeMap::new(),
     )
     .unwrap();
-    let project = temp.path().join("project");
-    fs::create_dir_all(&project).unwrap();
-    let project_path = project.to_string_lossy().into_owned();
-    spark_storage::ProjectRegistry::new(&settings.data_dir)
-        .register_project(&project_path)
-        .unwrap();
     let path = settings.config_dir.join("spark.toml");
     let store = super::shared_store(&settings.data_dir);
     let save_workspace = |section: &str, value: Value| {
@@ -208,20 +202,6 @@ fn workspace_and_project_model_settings_require_models_for_choice_offering_harne
             serde_json::from_value(
                 json!({"section": section, "expected_revision": revision, "value": value}),
             )
-            .unwrap(),
-        )
-    };
-    let save_project = |value: Value| {
-        let view = spark_workspace::settings::project_model_settings_view(&settings, &project_path)
-            .unwrap();
-        update_workspace_settings(
-            &settings,
-            &store,
-            serde_json::from_value(json!({
-                "section": "project_models",
-                "expected_revision": view["models"]["revision"],
-                "value": {"project_path": project_path, "model_settings": value}
-            }))
             .unwrap(),
         )
     };
@@ -268,10 +248,6 @@ fn workspace_and_project_model_settings_require_models_for_choice_offering_harne
             "workspace models should reject {provider} without a model"
         );
         assert!(
-            save_project(json!({"provider": provider})).is_err(),
-            "project models should reject {provider} without a model"
-        );
-        assert!(
             save_workspace(
                 "models",
                 json!({
@@ -282,14 +258,6 @@ fn workspace_and_project_model_settings_require_models_for_choice_offering_harne
             .is_err(),
             "workspace models should reject harness-default marker for {provider}"
         );
-        assert!(
-            save_project(json!({
-                "provider": provider,
-                "model": spark_common::agent_settings::ACP_HARNESS_DEFAULT_MODEL
-            }))
-            .is_err(),
-            "project models should reject harness-default marker for {provider}"
-        );
     }
 
     // Choice-offering harnesses succeed with an explicit model.
@@ -298,11 +266,9 @@ fn workspace_and_project_model_settings_require_models_for_choice_offering_harne
         json!({"provider": "acp:choosy", "model": "m-default"}),
     )
     .unwrap();
-    save_project(json!({"provider": "codex", "model": "gpt-5.4"})).unwrap();
 
     // An ACP harness that offers no model choice succeeds without a model.
     save_workspace("models", json!({"provider": "acp:plain"})).unwrap();
-    save_project(json!({"provider": "acp:plain"})).unwrap();
 }
 
 #[test]
@@ -445,7 +411,7 @@ fn model_only_conversation_turn_surfaces_inherited_settings_error_without_runnin
 }
 
 #[test]
-fn project_view_probes_an_inherited_workspace_acp_default_in_the_project_work_area() {
+fn conversation_view_probes_an_inherited_workspace_acp_default_in_the_project_work_area() {
     let temp = tempfile::tempdir().unwrap();
     let settings = resolve_settings_with_env(
         &SettingsOverrides {
@@ -488,8 +454,11 @@ fn project_view_probes_an_inherited_workspace_acp_default_in_the_project_work_ar
         }),
     );
     save("models", json!({"provider": "acp:plain"}));
+    let conversations = spark_workspace::WorkspaceConversationService::new(settings.clone(), store);
     let view = |path: &str| {
-        spark_workspace::settings::project_model_settings_view(&settings, path).unwrap()["models"]
+        conversations
+            .conversation_settings_view("probe-chat", path)
+            .unwrap()["models"]
             .clone()
     };
     let probed_in = || {
@@ -507,38 +476,10 @@ fn project_view_probes_an_inherited_workspace_acp_default_in_the_project_work_ar
     for spelling in [project_path.clone(), format!("{project_path} ")] {
         let models = view(&spelling);
         assert_eq!(models["source"], "workspace", "{models}");
-        assert_eq!(models["validation_errors"], json!([]), "{models}");
         assert_eq!(models["effective"]["provider"], "acp:plain", "{models}");
     }
     let probed = probed_in();
     assert!(probed.contains(&project), "{probed:?}");
     let parent = temp.path().canonicalize().unwrap();
     assert!(!probed.contains(&parent), "{probed:?}");
-
-    // A model-less ACP project override resolves while the workspace
-    // default it replaces is malformed, and no error is charged to the project.
-    let text = fs::read_to_string(&path).unwrap();
-    assert_eq!(
-        text.matches("provider = \"acp:plain\"").count(),
-        1,
-        "{text}"
-    );
-    fs::write(
-        &path,
-        text.replace("provider = \"acp:plain\"", "provider = 5"),
-    )
-    .unwrap();
-    let registry = spark_storage::ProjectRegistry::new(&settings.data_dir);
-    let revision = registry.project_settings(&project_path).unwrap().revision;
-    registry
-        .update_project_model_settings(
-            &project_path,
-            &revision,
-            Some(&json!({"provider": "acp:plain"})),
-        )
-        .unwrap();
-    let models = view(&project_path);
-    assert_eq!(models["source"], "project", "{models}");
-    assert_eq!(models["validation_errors"], json!([]), "{models}");
-    assert_eq!(models["effective"]["provider"], "acp:plain", "{models}");
 }

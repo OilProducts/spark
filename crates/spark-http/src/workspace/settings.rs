@@ -80,9 +80,7 @@ async fn settings(
             WorkspaceConversationService::new((*settings).clone(), store.clone())
                 .conversation_settings_view(&id, project_path.as_deref().unwrap_or_default())
         }
-        (Some(path), None) => {
-            spark_workspace::settings::project_model_settings_view(&settings, &path)
-        }
+        (Some(path), None) => spark_workspace::settings::project_settings_view(&settings, &path),
         (None, None) => workspace_settings(&settings),
     }
     .map(Json)
@@ -128,9 +126,6 @@ async fn patch_settings(
         spark_workspace::settings::WorkspaceSettingsSection::UtilityModels(_) => {
             ("workspace", "utility_models", None)
         }
-        spark_workspace::settings::WorkspaceSettingsSection::ProjectModels {
-            project_path, ..
-        } => ("project", "models", Some(project_path.clone())),
         spark_workspace::settings::WorkspaceSettingsSection::ConversationModels {
             project_path,
             ..

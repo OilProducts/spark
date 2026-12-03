@@ -484,7 +484,7 @@ describe('ProjectsPanel', () => {
         if (url.includes('/workspace/api/settings')) {
           return new Response(JSON.stringify({
             models: {
-              scope: 'project',
+              scope: 'workspace',
               source: 'workspace',
               revision: '1',
               stored: null,
@@ -596,7 +596,7 @@ describe('ProjectsPanel', () => {
         if (url.includes('/workspace/api/settings')) {
           return new Response(JSON.stringify({
             models: {
-              scope: 'project',
+              scope: 'workspace',
               source: 'workspace',
               revision: '1',
               stored: null,
@@ -720,7 +720,7 @@ describe('ProjectsPanel', () => {
         if (url.includes('/workspace/api/settings')) {
           return new Response(JSON.stringify({
             models: {
-              scope: 'project',
+              scope: 'workspace',
               source: 'workspace',
               revision: '1',
               stored: null,
@@ -862,7 +862,7 @@ describe('ProjectsPanel', () => {
         if (url.includes('/workspace/api/settings')) {
           return new Response(JSON.stringify({
             models: {
-              scope: 'project',
+              scope: 'workspace',
               source: 'workspace',
               revision: '1',
               stored: null,
@@ -1533,7 +1533,7 @@ describe('ProjectsPanel', () => {
         if (url.includes('/workspace/api/settings')) {
           return new Response(JSON.stringify({
             models: {
-              scope: 'project',
+              scope: 'workspace',
               source: 'workspace',
               revision: '1',
               stored: null,
@@ -2074,7 +2074,7 @@ describe('ProjectsPanel', () => {
         if (url.includes('/workspace/api/settings')) {
           return new Response(JSON.stringify({
             models: {
-              scope: 'project',
+              scope: 'workspace',
               source: 'workspace',
               revision: '1',
               stored: null,
@@ -2336,7 +2336,7 @@ describe('ProjectsPanel', () => {
         if (url.includes('/workspace/api/settings')) {
           return new Response(JSON.stringify({
             models: {
-              scope: 'project',
+              scope: 'workspace',
               source: 'workspace',
               revision: '1',
               stored: null,
@@ -2735,7 +2735,7 @@ describe('ProjectsPanel', () => {
         if (url.includes('/workspace/api/settings')) {
           return new Response(JSON.stringify({
             models: {
-              scope: 'project',
+              scope: 'workspace',
               source: 'workspace',
               revision: '1',
               stored: null,
@@ -3003,7 +3003,7 @@ describe('ProjectsPanel', () => {
         if (url.includes('/workspace/api/settings')) {
           return new Response(JSON.stringify({
             models: {
-              scope: 'project',
+              scope: 'workspace',
               source: 'workspace',
               revision: '1',
               stored: null,
@@ -3228,7 +3228,7 @@ describe('ProjectsPanel', () => {
         if (url.includes('/workspace/api/settings')) {
           return new Response(JSON.stringify({
             models: {
-              scope: 'project',
+              scope: 'workspace',
               source: 'workspace',
               revision: '1',
               stored: null,
@@ -3784,7 +3784,7 @@ describe('ProjectsPanel', () => {
         if (url.includes('/workspace/api/settings')) {
           return new Response(JSON.stringify({
             models: {
-              scope: 'project',
+              scope: 'workspace',
               source: 'workspace',
               revision: '1',
               stored: null,
@@ -4561,7 +4561,7 @@ describe('ProjectsPanel', () => {
         if (url.includes('/workspace/api/settings')) {
           return new Response(JSON.stringify({
             models: {
-              scope: 'project',
+              scope: 'workspace',
               source: 'workspace',
               revision: '1',
               stored: null,
@@ -4894,7 +4894,7 @@ describe('ProjectsPanel', () => {
         if (url.includes('/workspace/api/settings')) {
           return new Response(JSON.stringify({
             models: {
-              scope: 'project',
+              scope: 'workspace',
               source: 'workspace',
               revision: '1',
               stored: null,
@@ -4972,7 +4972,7 @@ describe('ProjectsPanel', () => {
         if (url.includes('/workspace/api/settings')) {
           return new Response(JSON.stringify({
             models: {
-              scope: 'project',
+              scope: 'workspace',
               source: 'workspace',
               revision: '1',
               stored: null,
@@ -5101,7 +5101,7 @@ describe('ProjectsPanel', () => {
         if (url.includes('/workspace/api/settings')) {
           return new Response(JSON.stringify({
             models: {
-              scope: 'project',
+              scope: 'workspace',
               source: 'workspace',
               revision: '1',
               stored: null,
@@ -5164,7 +5164,7 @@ describe('ProjectsPanel', () => {
         if (url.includes('/workspace/api/settings')) {
           return new Response(JSON.stringify({
             models: {
-              scope: 'project',
+              scope: 'workspace',
               source: 'workspace',
               revision: '1',
               stored: null,
@@ -5736,7 +5736,7 @@ describe('ProjectsPanel', () => {
         if (url.includes('/workspace/api/settings')) {
           const codex = { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null }
           return new Response(JSON.stringify({
-            models: { scope: 'project', source: 'workspace', revision: '1', stored: null, effective: codex, validation_errors: [] },
+            models: { scope: 'workspace', source: 'workspace', revision: '1', stored: null, effective: codex, validation_errors: [] },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
         return new Response(JSON.stringify({ detail: 'Unknown conversation' }), { status: 404 })
@@ -5818,7 +5818,7 @@ describe('ProjectsPanel', () => {
       if (url.includes('/workspace/api/settings')) {
         return new Response(JSON.stringify({
           models: {
-            scope: 'project',
+            scope: 'workspace',
             source: 'workspace',
             revision: '1',
             stored: null,
@@ -5933,7 +5933,7 @@ describe('ProjectsPanel', () => {
           revision: String(revision),
           stored,
           effective: stored ?? projectDefault,
-          source: stored ? 'conversation' : 'project',
+          source: stored ? 'conversation' : 'workspace',
         },
       },
     })
@@ -5944,8 +5944,8 @@ describe('ProjectsPanel', () => {
         await projectSettingsGate
         return new Response(JSON.stringify({
           models: {
-            scope: 'project',
-            source: 'project',
+            scope: 'workspace',
+            source: 'workspace',
             revision: '1',
             stored: projectDefault,
             effective: projectDefault,
@@ -6017,10 +6017,10 @@ describe('ProjectsPanel', () => {
     expect(await screen.findByTestId('project-panel-error')).toHaveTextContent(/No active model is resolved/i)
     expect(settingsRequests).toHaveLength(0)
 
-    // Once project defaults resolve, the trigger names Project default and active secondary options, and Mode/Effort unlock.
+    // Once workspace defaults resolve, the trigger names Workspace default and active secondary options, and Mode/Effort unlock.
     await act(async () => { resolveProjectSettings() })
-    const modelBtn = await screen.findByRole('button', { name: 'Model: Claude Opus 4.6, Anthropic, Project default, Budget (2048)' })
-    expect(modelBtn).toHaveAttribute('title', expect.stringContaining('Project default: Claude Opus 4.6 (Anthropic)'))
+    const modelBtn = await screen.findByRole('button', { name: 'Model: Claude Opus 4.6, Anthropic, Workspace default, Budget (2048)' })
+    expect(modelBtn).toHaveAttribute('title', expect.stringContaining('Workspace default: Claude Opus 4.6 (Anthropic)'))
     expect(screen.getByTestId('project-active-chat-mode-badge')).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Reasoning effort: Low (default)' })).toBeEnabled()
 
@@ -6050,10 +6050,10 @@ describe('ProjectsPanel', () => {
     expect(turnRequests[0]).toMatchObject({ message: 'Run with pinned project default' })
   })
 
-  it('tracks live project/workspace default changes in an open inherited chat while respecting role precedence', async () => {
+  it('tracks live workspace default changes in an open inherited chat while respecting role precedence', async () => {
     const user = userEvent.setup()
     let liveParent = {
-      source: 'workspace' as 'workspace' | 'project',
+      source: 'workspace' as const,
       effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: 'low' },
     }
     const settingsWrites: Array<Record<string, unknown>> = []
@@ -6113,10 +6113,10 @@ describe('ProjectsPanel', () => {
       if (url.includes('/workspace/api/settings')) {
         return new Response(JSON.stringify({
           models: {
-            scope: 'project',
+            scope: 'workspace',
             source: liveParent.source,
             revision: '2',
-            stored: liveParent.source === 'project' ? liveParent.effective : null,
+            stored: liveParent.effective,
             effective: liveParent.effective,
           },
         }), { status: 200, headers: { 'Content-Type': 'application/json' } })
@@ -6166,15 +6166,15 @@ describe('ProjectsPanel', () => {
     renderProjectsPanel()
     await screen.findByRole('button', { name: 'Model: GPT-5.4, Codex, Workspace default' })
 
-    // Project default changes while the inherited chat stays open.
+    // Workspace default changes while the inherited chat stays open.
     liveParent = {
-      source: 'project',
+      source: 'workspace',
       effective: { provider: 'anthropic', llm_profile: null, model: 'claude-opus-4-6', reasoning_effort: 'low' },
     }
     act(() => {
-      window.dispatchEvent(new CustomEvent('spark:settings-live-event', { detail: { payload: { section: 'project_models' } } }))
+      window.dispatchEvent(new CustomEvent('spark:settings-live-event', { detail: { payload: { section: 'models' } } }))
     })
-    await screen.findByRole('button', { name: 'Model: Claude Opus 4.6, Anthropic, Project default' })
+    await screen.findByRole('button', { name: 'Model: Claude Opus 4.6, Anthropic, Workspace default' })
 
     // /effort high pins the live project default (Anthropic), not the stale snapshot (Codex).
     const input = screen.getByTestId('project-ai-conversation-input')
@@ -6202,7 +6202,7 @@ describe('ProjectsPanel', () => {
     const settingsWrites: Record<string, unknown>[] = []
     let codexStatus: 'unavailable' | 'available' = 'unavailable'
     let liveParent = {
-      source: 'workspace' as 'workspace' | 'project',
+      source: 'workspace' as const,
       effective: { provider: 'codex', llm_profile: null as string | null, model: 'retired-codex', reasoning_effort: 'low' },
     }
 
@@ -6246,10 +6246,10 @@ describe('ProjectsPanel', () => {
       if (url.includes('/workspace/api/settings')) {
         return new Response(JSON.stringify({
           models: {
-            scope: 'project',
+            scope: 'workspace',
             source: liveParent.source,
             revision: '2',
-            stored: liveParent.source === 'project' ? liveParent.effective : null,
+            stored: liveParent.effective,
             effective: liveParent.effective,
           },
         }), { status: 200, headers: { 'Content-Type': 'application/json' } })
@@ -6333,15 +6333,15 @@ describe('ProjectsPanel', () => {
     await user.type(input, 'Check send guard')
     expect(sendButton).toBeDisabled()
 
-    // Live project default update replaces `retired-codex` with `current-codex`: warning clears and Send enables without reload.
+    // Live workspace default update replaces `retired-codex` with `current-codex`: warning clears and Send enables without reload.
     liveParent = {
-      source: 'project',
+      source: 'workspace',
       effective: { provider: 'codex', llm_profile: null, model: 'current-codex', reasoning_effort: 'low' },
     }
     act(() => {
-      window.dispatchEvent(new CustomEvent('spark:settings-live-event', { detail: { payload: { section: 'project_models' } } }))
+      window.dispatchEvent(new CustomEvent('spark:settings-live-event', { detail: { payload: { section: 'models' } } }))
     })
-    await screen.findByRole('button', { name: 'Model: Current Codex, Codex, Project default' })
+    await screen.findByRole('button', { name: 'Model: Current Codex, Codex, Workspace default' })
     await waitFor(() => {
       expect(screen.queryByTestId('project-chat-model-availability')).not.toBeInTheDocument()
     })
@@ -6475,7 +6475,7 @@ describe('ProjectsPanel', () => {
       if (url.includes('/projects/chat-models')) return availableCodexModelsResponse()
       if (url.includes('/workspace/api/settings')) {
         return new Response(JSON.stringify({
-          models: { scope: 'project', source: 'workspace', revision: '1', stored: null, effective: null, validation_errors: [] },
+          models: { scope: 'workspace', source: 'workspace', revision: '1', stored: null, effective: null, validation_errors: [] },
         }), { status: 200, headers: { 'Content-Type': 'application/json' } })
       }
       if (url.includes('/projects/metadata')) return new Response(JSON.stringify({ branch: 'main', commit: 'abc123' }), { status: 200, headers: { 'Content-Type': 'application/json' } })
@@ -6514,7 +6514,7 @@ describe('ProjectsPanel', () => {
       provider, llm_profile: null, model, reasoning_effort: null, thinking: null, thinking_budget_tokens: null, reasoning_mode: null, reasoning_summary: null,
     })
     const codexDefault = settingsGroup('codex', 'gpt-5.4')
-    const projectDefaultView = { scope: 'project', source: 'project', revision: '1', stored: codexDefault, effective: codexDefault, validation_errors: [] }
+    const projectDefaultView = { scope: 'workspace', source: 'workspace', revision: '1', stored: codexDefault, effective: codexDefault, validation_errors: [] }
     const sendButton = () => screen.getByTestId('project-ai-conversation-send-button')
     type Group = ReturnType<typeof settingsGroup>
     const conversationView = (revision: number, stored: Group | null, effective: Group | null, source = 'conversation') => (
@@ -6631,7 +6631,7 @@ describe('ProjectsPanel', () => {
             const inherits = !stored?.provider && !stored?.llm_profile
             revision += 1
             view = inherits
-              ? { scope: 'conversation', revision: String(revision), stored: null, effective: codexDefault, source: 'project', validation_errors: [] }
+              ? { scope: 'conversation', revision: String(revision), stored: null, effective: codexDefault, source: 'workspace', validation_errors: [] }
               : { scope: 'conversation', revision: String(revision), stored, effective: stored, source: 'conversation', validation_errors: [] }
             return json(conversationMutationAck(snapshot()))
           }
@@ -6703,7 +6703,7 @@ describe('ProjectsPanel', () => {
       const claude = settingsGroup('claude-code', 'claude-opus-4-6')
       const { saves } = mountChat({
         id: 'queued-back', view: conversationView(1, claude, claude),
-        answer: (stored, revision) => stored ? conversationView(revision, stored, stored) : conversationView(revision, null, codexDefault, 'project'),
+        answer: (stored, revision) => stored ? conversationView(revision, stored, stored) : conversationView(revision, null, codexDefault, 'workspace'),
       })
       await user.type(await screen.findByTestId('project-ai-conversation-input'), 'Hello')
       await waitFor(() => expect(sendButton()).toBeEnabled())
@@ -6790,7 +6790,7 @@ describe('ProjectsPanel', () => {
       const claude = settingsGroup('claude-code', 'claude-opus-4-6')
       mountChat({
         id: 'no-defaults', view: conversationView(1, claude, claude),
-        inherited: () => json({ models: { scope: 'project', source: 'workspace', revision: '1', stored: null, effective: null, validation_errors: [] } }),
+        inherited: () => json({ models: { scope: 'workspace', source: 'workspace', revision: '1', stored: null, effective: null, validation_errors: [] } }),
         answer: (stored, revision) => conversationView(revision, stored, stored),
       })
       await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent(/claude-opus-4-6/i))
@@ -6824,7 +6824,7 @@ describe('ProjectsPanel', () => {
         id: 'profile-reset', view: conversationView(1, anthropic, anthropic),
         profiles: [{ id: 'codex', label: 'Team Codex', provider: 'openai_compatible', models: ['profile-only'], default_model: 'profile-only', configured: true }],
         inherited: () => json({ models: { ...projectDefaultView, stored: profileDefault, effective: profileDefault } }),
-        answer: (stored, revision) => stored ? conversationView(revision, stored, stored) : conversationView(revision, null, profileDefault, 'project'),
+        answer: (stored, revision) => stored ? conversationView(revision, stored, stored) : conversationView(revision, null, profileDefault, 'workspace'),
       })
       await user.type(await screen.findByTestId('project-ai-conversation-input'), 'Hello')
       await waitFor(() => expect(sendButton()).toBeEnabled())
@@ -6846,13 +6846,13 @@ describe('ProjectsPanel', () => {
       const liveDefaultChange = async (next: Group) => {
         projectDefault = next
         await act(async () => {
-          window.dispatchEvent(new CustomEvent('spark:settings-live-event', { detail: { payload: { section: 'project_models' } } }))
+          window.dispatchEvent(new CustomEvent('spark:settings-live-event', { detail: { payload: { section: 'models' } } }))
         })
       }
       const { saves } = mountChat({
         id: 'live-reset', view: conversationView(1, codexDefault, codexDefault),
         inherited: () => json({ models: { ...projectDefaultView, stored: projectDefault, effective: projectDefault } }),
-        answer: (stored, revision) => stored ? conversationView(revision, stored, stored) : conversationView(revision, null, projectDefault, 'project'),
+        answer: (stored, revision) => stored ? conversationView(revision, stored, stored) : conversationView(revision, null, projectDefault, 'workspace'),
       })
       await user.type(await screen.findByTestId('project-ai-conversation-input'), 'Hello')
       await waitFor(() => expect(sendButton()).toBeEnabled())

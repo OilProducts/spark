@@ -9,9 +9,7 @@ use spark_storage::ProjectRegistry;
 use spark_workspace::conversations::{
     ConversationSettingsUpdate, ConversationTurnRequest, WorkspaceConversationService,
 };
-use spark_workspace::settings::{
-    project_model_settings_view, update_workspace_settings, workspace_settings,
-};
+use spark_workspace::settings::{update_workspace_settings, workspace_settings};
 
 fn fixture() -> (tempfile::TempDir, SparkSettings) {
     let temp = tempfile::tempdir().unwrap();
@@ -45,11 +43,6 @@ fn save_workspace(settings: &SparkSettings, value: Value) {
     .unwrap();
 }
 
-fn save_project(settings: &SparkSettings, value: Value) {
-    let view = project_model_settings_view(settings, "/projects/inheritance").unwrap();
-    update_workspace_settings(settings,&shared_store(&(settings).data_dir), serde_json::from_value(json!({"section": "project_models", "expected_revision": view["models"]["revision"], "value": {"project_path": "/projects/inheritance", "model_settings": value}})).unwrap()).unwrap();
-}
-
 fn start(
     service: &WorkspaceConversationService,
     id: &str,
@@ -68,7 +61,8 @@ fn start(
 }
 
 #[test]
-fn workspace_and_project_groups_resolve_at_the_next_message_and_clearing_restores_inheritance() {
+fn workspace_and_conversation_groups_resolve_at_the_next_message_and_clearing_restores_inheritance()
+{
     let (_temp, settings) = fixture();
     ProjectRegistry::new(&settings.data_dir)
         .register_project("/projects/inheritance")
@@ -96,6 +90,7 @@ fn workspace_and_project_groups_resolve_at_the_next_message_and_clearing_restore
         .unwrap();
     let second = start(&service, "chat");
     assert_eq!(second.model.as_deref(), Some("workspace-two"));
+    assert_eq!(second.reasoning_effort.as_deref(), Some("high"));
     let stored = service
         .get_snapshot("chat", Some("/projects/inheritance"))
         .unwrap();
@@ -110,14 +105,6 @@ fn workspace_and_project_groups_resolve_at_the_next_message_and_clearing_restore
         "workspace-one"
     );
 
-    save_project(&settings, group("claude-code", Some("claude-sonnet-4-6")));
-    let project = start(&service, "project-chat");
-    assert_eq!(project.provider, "claude-code");
-    assert_eq!(project.model.as_deref(), Some("claude-sonnet-4-6"));
-    assert_eq!(
-        project.reasoning_effort, None,
-        "omitted fields do not leak from workspace"
-    );
     let initial = service
         .get_snapshot("override-chat", Some("/projects/inheritance"))
         .unwrap();
@@ -152,14 +139,13 @@ fn workspace_and_project_groups_resolve_at_the_next_message_and_clearing_restore
         service
             .conversation_settings_view("override-chat", "/projects/inheritance")
             .unwrap()["models"]["source"],
-        "project"
+        "workspace"
     );
-    save_project(&settings, Value::Null);
     assert_eq!(
         service
             .get_snapshot("override-chat", Some("/projects/inheritance"))
-            .unwrap()["settings"]["models"]["source"],
-        "workspace"
+            .unwrap()["settings"]["models"]["effective"]["model"],
+        "workspace-two"
     );
 }
 
@@ -228,13 +214,26 @@ fn selected_profile_contents_and_default_model_are_captured_and_secret_values_ar
 }
 
 #[test]
-fn project_operational_updates_preserve_model_group() {
+fn project_operational_updates_preserve_execution_profile() {
     let (_temp, settings) = fixture();
     let registry = ProjectRegistry::new(&settings.data_dir);
     registry
         .ensure_project_paths("/projects/inheritance")
         .unwrap();
-    save_project(&settings, group("codex", Some("project")));
+    let revision = registry
+        .project_settings("/projects/inheritance")
+        .unwrap()
+        .revision;
+    registry
+        .update_project_record(
+            "/projects/inheritance",
+            spark_storage::ProjectRecordUpdate {
+                expected_revision: Some(revision),
+                execution_profile_id: Some(Some("native".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
     registry
         .update_project_record(
             "/projects/inheritance",
@@ -246,7 +245,7 @@ fn project_operational_updates_preserve_model_group() {
         .unwrap();
     registry.register_project("/projects/inheritance").unwrap();
     let stored = registry.project_settings("/projects/inheritance").unwrap();
-    assert_eq!(stored.model_settings.unwrap()["model"], "project");
+    assert_eq!(stored.execution_profile_id.as_deref(), Some("native"));
 }
 
 #[test]

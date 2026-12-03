@@ -80,7 +80,7 @@ export function useProjectsHomeController() {
     const isNarrowViewport = useNarrowViewport()
     const activeProjectScope = activeProjectPath ? projectSessionsByPath[activeProjectPath] : null
     const activeConversationId = activeProjectScope?.conversationId ?? null
-    const inheritedModelView = useInheritedModelSettingsView(activeProjectPath)
+    const inheritedModelView = useInheritedModelSettingsView()
     const llmProfiles = useLlmProfiles()
     const [modelPickerOpen, setModelPickerOpen] = useState(false)
     const {
@@ -170,7 +170,7 @@ export function useProjectsHomeController() {
     } = projectsHomeViewModel
     const recordModelView = activeConversationRecord?.model_settings_view
     const inheritsRole = recordModelView?.source === 'role'
-    const inheritsProjectOrWorkspace = Boolean(
+    const inheritsWorkspace = Boolean(
         recordModelView
         && !recordModelView.stored
         && recordModelView.source !== 'conversation'
@@ -181,11 +181,11 @@ export function useProjectsHomeController() {
     const liveInheritedSource = liveInheritedView?.source
     const activeModelView = inheritsRole
         ? recordModelView
-        : inheritsProjectOrWorkspace
+        : inheritsWorkspace
             ? (liveInheritedView ?? recordModelView)
             : (recordModelView ?? liveInheritedView)
     const effectiveModelSettings = activeModelView ? activeModelView.effective : undefined
-    // Where "Use default" lands: a role chat's role default, else the live project/workspace default. A standing
+    // Where "Use default" lands: a role chat's role default, else the live workspace default. A standing
     // role's chat with its own choice hides the role default from this view, so its reset destination is unknown.
     const roleHidesResetDestination = Boolean(activeConversationSummary?.standing_role) && recordModelView?.source === 'conversation'
     const resetDestinationView = inheritsRole ? recordModelView : roleHidesResetDestination ? undefined : liveInheritedView
@@ -331,8 +331,8 @@ export function useProjectsHomeController() {
     })
 
     const isModelSettingsLocked = isConversationHydrating || isConversationTurnStarting || isConversationUnavailable
-    // On a fresh chat, wait until the actual project/workspace default loads before resolving inherited settings.
-    // On an open inherited chat, track live project/workspace default updates while respecting role precedence.
+    // On a fresh chat, wait until the actual workspace default loads before resolving inherited settings.
+    // On an open inherited chat, track live workspace default updates while respecting role precedence.
     const isFreshInheritedChat = !activeConversationRecord && !pendingChatSettings
     const resolvedInheritedModelSettings = isFreshInheritedChat
         ? liveInheritedEffective
@@ -347,7 +347,7 @@ export function useProjectsHomeController() {
         ? (pendingInherits ? (inheritsRole || roleHidesResetDestination ? 'role' : liveInheritedSource) : 'conversation')
         : inheritsRole
             ? 'role'
-            : inheritsProjectOrWorkspace
+            : inheritsWorkspace
                 ? (liveInheritedSource ?? recordModelView?.source)
                 : (recordModelView?.source ?? liveInheritedSource)
 
