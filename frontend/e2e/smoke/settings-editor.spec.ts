@@ -96,7 +96,7 @@ test('workspace model defaults require Save and survive reload; dirty drafts sur
     try {
         await chooseModel(page, 'anthropic', 'claude-opus-4-6')
         expect((await read()).models.effective).toEqual(original)
-        await card(page, 'Model defaults (workspace)').getByRole('button', { name: /^Save\b/ }).click()
+        await card(page, 'Model defaults').getByRole('button', { name: /^Save\b/ }).click()
         await expect(page.getByText('Saved. Applies to the next message.', { exact: true })).toBeVisible()
         await page.reload()
         await expect(provider).toContainText('claude-opus-4-6')
@@ -105,14 +105,14 @@ test('workspace model defaults require Save and survive reload; dirty drafts sur
         await other.getByTestId('activity-settings').click()
         await expect(other.getByRole('button', { name: /^Model:/ })).toBeEnabled()
         await chooseModel(other, 'openai', 'gpt-5.5')
-        await card(other, 'Model defaults (workspace)').getByRole('button', { name: /^Save\b/ }).click()
+        await card(other, 'Model defaults').getByRole('button', { name: /^Save\b/ }).click()
         await expect(other.getByText('Saved. Applies to the next message.', { exact: true })).toBeVisible()
         await expect(page.getByText('Settings changed elsewhere. Your draft is retained; Discard reloads the latest values.', { exact: true })).toBeVisible()
         await expect(provider).toContainText('retained-draft')
-        await card(page, 'Model defaults (workspace)').getByRole('button', { name: /^Save\b/ }).click()
+        await card(page, 'Model defaults').getByRole('button', { name: /^Save\b/ }).click()
         await expect(page.getByText('Settings changed since this document was read. Reload before saving.', { exact: false })).toBeVisible()
         await expect(provider).toContainText('retained-draft')
-        await card(page, 'Model defaults (workspace)').getByRole('button', { name: /^Discard\b/ }).click()
+        await card(page, 'Model defaults').getByRole('button', { name: /^Discard\b/ }).click()
         await expect(provider).toContainText('gpt-5.5')
     } finally {
         const current = await read()
@@ -440,10 +440,10 @@ for (const transition of ['switch', 'chat']) {
         expect((await page.request.put(`/workspace/api/conversations/${chatId}/settings`, { data: { project_path: projects[1], expected_revision: '0' } })).ok()).toBeTruthy()
         await page.goto('/')
         await openProjectPage(page, projects[0])
-        const projectCard = page.getByTestId('project-page').locator('[data-slot=card]').filter({ has: page.getByRole('heading', { name: 'Project model defaults', exact: true }) })
-        await projectCard.getByRole('switch', { name: 'Override workspace model settings' }).click()
-        await customModel(page, 'unsaved-project-model', projectCard)
-        const model = projectCard.getByRole('button', { name: /^Model:/ })
+        const executionSelect = page.getByTestId('project-default-execution-profile')
+        await expect(executionSelect).toBeEnabled()
+        await executionSelect.click()
+        await page.getByRole('option', { name: /native/i }).first().click()
         const navigate = async () => {
             if (transition === 'switch') {
                 await chatsGroup(page, projects[1]).getByTestId('chats-project-settings').click()
@@ -455,19 +455,18 @@ for (const transition of ['switch', 'chat']) {
         }
         await navigate()
         await page.getByRole('button', { name: 'Keep editing', exact: true }).click()
-        await expect(model).toContainText('unsaved-project-model')
+        await expect(executionSelect).toContainText(/native/i)
         await expect(page.getByTestId('project-page-path')).toHaveText(projects[0])
         // Other views keep the page mounted, so visiting them keeps the draft without asking.
         await page.getByTestId('activity-runs').click()
         await page.getByTestId('activity-chats').click()
-        await expect(model).toContainText('unsaved-project-model')
+        await expect(executionSelect).toContainText(/native/i)
         const read = async () => (await page.request.get(`/workspace/api/settings?project_path=${encodeURIComponent(projects[0])}`)).json()
-        expect((await read()).models.stored).toBeNull()
+        expect((await read()).execution.stored).toBeNull()
         await navigate()
         await page.getByRole('button', { name: 'Discard and leave', exact: true }).click()
         if (transition === 'switch') await expect(page.getByTestId('project-page-path')).toHaveText(projects[1])
         else await expect(page.getByTestId('chat-project')).toContainText('project-two')
-        await expect(page.getByText('unsaved-project-model')).toHaveCount(0)
         expect((await read()).models.stored).toBeNull()
     })
 }
@@ -733,69 +732,37 @@ test('chat coalesces rapid custom model edits against real backend revisions', a
     await expect(page.getByRole('button', { name: /^Reasoning effort:/ })).toContainText('High')
 })
 
-test('picker default persists workspace and project resets', async ({ page }, testInfo) => {
-    const project = testInfo.outputPath('picker-reset-project')
-    mkdirSync(project, { recursive: true })
-    const read = async (scoped = false) => (await page.request.get('/workspace/api/settings' + (scoped ? `?project_path=${encodeURIComponent(project)}` : ''))).json()
+test('picker default persists workspace resets', async ({ page }) => {
+    const read = async () => (await page.request.get('/workspace/api/settings')).json()
     const original = (await read()).models
     await page.route('**/workspace/api/projects/chat-models**', route => route.fulfill({ json: {
         provider_reasoning_efforts: { codex: ['low', 'medium', 'high', 'xhigh'], openai: ['low', 'medium', 'high'], anthropic: ['low', 'medium', 'high'] },
         providers: { codex: { status: 'available', error: null }, anthropic: { status: 'available', error: null } },
         models: [{ provider: 'codex', id: 'discovery-default', display: 'Discovery default', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] }, { provider: 'anthropic', id: 'claude-opus-4-6', display: 'claude-opus-4-6', is_default: true, default_reasoning_effort: 'medium', supported_reasoning_efforts: ['low', 'medium', 'high'] }],
     } }))
-    expect((await page.request.post('/workspace/api/projects/register', { data: { project_path: project } })).ok()).toBeTruthy()
     try {
         await page.goto('/')
         await page.getByTestId('activity-settings').click()
-        for (const scoped of [false, true]) {
-            // Workspace defaults live in Settings; a project's model defaults live on its project page.
-            const scope = card(page, scoped ? 'Project model defaults' : 'Model defaults (workspace)')
-            if (scoped) {
-                const response = await page.request.patch('/workspace/api/settings', { data: { section: 'models', expected_revision: (await read()).models.revision,
-                    value: { provider: 'anthropic', llm_profile: null, model: 'workspace-parent', reasoning_effort: 'low' } } })
-                expect(response.ok()).toBeTruthy()
-                await page.reload()
-                await openProjectPage(page, project)
-                await page.getByRole('switch', { name: 'Override workspace model settings' }).click()
-            }
-            await chooseModel(page, 'anthropic', 'claude-opus-4-6', scope)
-            await chooseEffort(page, 'High', scope)
-            await customModel(page, 'picker-reset-custom', scope)
-            await scope.getByRole('button', { name: /^Save/ }).click()
-            await expect.poll(async () => (await read(scoped)).models.stored?.model).toBe('picker-reset-custom')
-            const expectedModel = scoped ? 'workspace-parent' : 'No default model'
-            const expectedEffort = scoped ? 'Low' : 'Effort'
-            const expected = scoped ? `${expectedModel} · ${expectedEffort}` : expectedModel
-            await expect(scope.getByRole('button', { name: /^Model:/ })).toContainText('picker-reset-custom')
-            await expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toContainText('High')
-            await openPicker(page, scope)
-            await expect(page.getByRole('button', { name: /^Use default ·/ })).toHaveText(`Use default · ${expected}`)
-            await page.getByRole('button', { name: /^Use default ·/ }).click()
-            await expect(scope.getByRole('button', { name: /^Model:/ })).toContainText(expectedModel)
-            if (scoped) {
-                await expect(scope.getByRole('button', { name: /^Model:/ })).toContainText('Default')
-                await expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toContainText(expectedEffort)
-            } else {
-                await expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toBeDisabled()
-            }
-            await scope.getByRole('button', { name: /^Save/ }).click()
-            await expect.poll(async () => (await read(scoped)).models.stored).toBeNull()
-            if (!scoped) {
-                await expect.poll(async () => (await read(scoped)).models.effective).toBeNull()
-                await page.reload()
-                await page.getByTestId('activity-settings').click()
-                await expect(scope.getByRole('button', { name: /^Model:/ })).toContainText(expectedModel)
-                await expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toBeDisabled()
-            } else {
-                await page.getByRole('switch', { name: 'Override workspace model settings' }).click()
-                await expect(scope.getByRole('button', { name: /^Model:/ })).toContainText(expectedModel)
-                await expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toContainText(expectedEffort)
-                await scope.getByRole('button', { name: /^Discard/ }).click()
-            }
-        }
+        const scope = card(page, 'Model defaults')
+        await chooseModel(page, 'anthropic', 'claude-opus-4-6', scope)
+        await chooseEffort(page, 'High', scope)
+        await customModel(page, 'picker-reset-custom', scope)
+        await scope.getByRole('button', { name: /^Save/ }).click()
+        await expect.poll(async () => (await read()).models.stored?.model).toBe('picker-reset-custom')
+        await expect(scope.getByRole('button', { name: /^Model:/ })).toContainText('picker-reset-custom')
+        await expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toContainText('High')
+        await openPicker(page, scope)
+        await expect(page.getByRole('button', { name: /^Use default ·/ })).toHaveText('Use default · No default model')
+        await page.getByRole('button', { name: /^Use default ·/ }).click()
+        await expect(scope.getByRole('button', { name: /^Model:/ })).toContainText('No default model')
+        await expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toBeDisabled()
+        await scope.getByRole('button', { name: /^Save/ }).click()
+        await expect.poll(async () => (await read()).models.stored).toBeNull()
+        await expect.poll(async () => (await read()).models.effective).toBeNull()
         await page.reload()
-        await openProjectPage(page, project)
-        await expect(page.getByRole('switch', { name: 'Override workspace model settings' })).not.toBeChecked()
+        await page.getByTestId('activity-settings').click()
+        await expect(scope.getByRole('button', { name: /^Model:/ })).toContainText('No default model')
+        await expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toBeDisabled()
     } finally {
         await page.request.patch('/workspace/api/settings', { data: { section: 'models', expected_revision: (await read()).models.revision, value: original.stored ?? original.effective } })
     }
@@ -805,45 +772,49 @@ test('mission picker default persists through the real conversation backend', as
     const project = testInfo.outputPath('mission-picker-reset')
     mkdirSync(project, { recursive: true })
     expect((await page.request.post('/workspace/api/projects/register', { data: { project_path: project } })).ok()).toBeTruthy()
-    const settings = await (await page.request.get(`/workspace/api/settings?project_path=${encodeURIComponent(project)}`)).json()
-    const parent = { provider: 'anthropic', llm_profile: null, model: 'project-parent', reasoning_effort: 'low' }
-    expect((await page.request.patch('/workspace/api/settings', { data: { section: 'project_models', expected_revision: settings.models.revision,
-        value: { project_path: project, model_settings: parent } } })).ok()).toBeTruthy()
-    const response = await page.request.post(`/workspace/api/missions?project_path=${encodeURIComponent(project)}`, { data: { fields: { title: 'Picker reset mission', description: 'Reset model', archived: false }, actor: 'human' } })
-    expect(response.ok(), await response.text()).toBeTruthy()
-    const mission = await response.json()
-    const readPage = async () => (await page.request.get(`/workspace/api/conversations/${mission.id}?project_path=${encodeURIComponent(project)}`)).json()
-    // Until the save commits, the conversation is not found and polls keep polling.
-    const read = async () => conversationRowOf(await readPage())?.payload
-    await page.goto('/')
-    await page.getByTestId('activity-missions').click()
-    await page.getByRole('button', { name: 'Picker reset mission', exact: true }).click()
-    const detail = page.getByRole('region', { name: 'Mission details' })
-    const openModel = async () => {
-        await detail.getByRole('button', { name: 'Mission actions' }).click()
-        await page.getByRole('menuitem', { name: 'Model', exact: true }).click()
+    const readSettings = async () => (await page.request.get('/workspace/api/settings')).json()
+    const original = (await readSettings()).models
+    const parent = { provider: 'anthropic', llm_profile: null, model: 'workspace-parent', reasoning_effort: 'low' }
+    expect((await page.request.patch('/workspace/api/settings', { data: { section: 'models', expected_revision: original.revision, value: parent } })).ok()).toBeTruthy()
+    try {
+        const response = await page.request.post(`/workspace/api/missions?project_path=${encodeURIComponent(project)}`, { data: { fields: { title: 'Picker reset mission', description: 'Reset model', archived: false }, actor: 'human' } })
+        expect(response.ok(), await response.text()).toBeTruthy()
+        const mission = await response.json()
+        const readPage = async () => (await page.request.get(`/workspace/api/conversations/${mission.id}?project_path=${encodeURIComponent(project)}`)).json()
+        // Until the save commits, the conversation is not found and polls keep polling.
+        const read = async () => conversationRowOf(await readPage())?.payload
+        await page.goto('/')
+        await page.getByTestId('activity-missions').click()
+        await page.getByRole('button', { name: 'Picker reset mission', exact: true }).click()
+        const detail = page.getByRole('region', { name: 'Mission details' })
+        const openModel = async () => {
+            await detail.getByRole('button', { name: 'Mission actions' }).click()
+            await page.getByRole('menuitem', { name: 'Model', exact: true }).click()
+        }
+        await openModel()
+        await expect(detail.getByRole('button', { name: /^Model:/ })).toContainText('workspace-parent')
+        await expect(detail.getByRole('button', { name: /^Reasoning effort:/ })).toContainText('Low')
+        await customModel(page, 'mission-custom', detail)
+        await chooseEffort(page, 'High', detail)
+        await detail.getByRole('button', { name: 'Save model', exact: true }).click()
+        await expect.poll(async () => (await read())?.settings?.models.stored?.model).toBe('mission-custom')
+        await openModel()
+        await expect(detail.getByRole('button', { name: /^Model:/ })).toContainText('mission-custom')
+        await expect(detail.getByRole('button', { name: /^Reasoning effort:/ })).toContainText('High')
+        await openPicker(page, detail)
+        await expect(page.getByRole('button', { name: /^Use default ·/ })).toHaveText('Use default · workspace-parent · Low')
+        await page.getByRole('button', { name: /^Use default ·/ }).click()
+        await expect(detail.getByRole('button', { name: /^Model:/ })).toContainText('workspace-parent')
+        await expect(detail.getByRole('button', { name: /^Model:/ })).toContainText('Default')
+        await expect(detail.getByRole('button', { name: /^Reasoning effort:/ })).toContainText('Low')
+        await detail.getByRole('button', { name: 'Save model', exact: true }).click()
+        await expect.poll(async () => (await read())?.settings?.models.stored).toBeNull()
+        await expect(detail.getByRole('button', { name: 'Save model', exact: true })).toHaveCount(0)
+        await openModel()
+        await expect(detail.getByRole('button', { name: /^Model:/ })).toContainText('workspace-parent')
+        await expect(detail.getByRole('button', { name: /^Reasoning effort:/ })).toContainText('Low')
+        expect(pageTurns(await readPage())).toEqual([])
+    } finally {
+        await page.request.patch('/workspace/api/settings', { data: { section: 'models', expected_revision: (await readSettings()).models.revision, value: original.stored ?? original.effective } })
     }
-    await openModel()
-    await expect(detail.getByRole('button', { name: /^Model:/ })).toContainText('project-parent')
-    await expect(detail.getByRole('button', { name: /^Reasoning effort:/ })).toContainText('Low')
-    await customModel(page, 'mission-custom', detail)
-    await chooseEffort(page, 'High', detail)
-    await detail.getByRole('button', { name: 'Save model', exact: true }).click()
-    await expect.poll(async () => (await read())?.settings?.models.stored?.model).toBe('mission-custom')
-    await openModel()
-    await expect(detail.getByRole('button', { name: /^Model:/ })).toContainText('mission-custom')
-    await expect(detail.getByRole('button', { name: /^Reasoning effort:/ })).toContainText('High')
-    await openPicker(page, detail)
-    await expect(page.getByRole('button', { name: /^Use default ·/ })).toHaveText('Use default · project-parent · Low')
-    await page.getByRole('button', { name: /^Use default ·/ }).click()
-    await expect(detail.getByRole('button', { name: /^Model:/ })).toContainText('project-parent')
-    await expect(detail.getByRole('button', { name: /^Model:/ })).toContainText('Default')
-    await expect(detail.getByRole('button', { name: /^Reasoning effort:/ })).toContainText('Low')
-    await detail.getByRole('button', { name: 'Save model', exact: true }).click()
-    await expect.poll(async () => (await read())?.settings?.models.stored).toBeNull()
-    await expect(detail.getByRole('button', { name: 'Save model', exact: true })).toHaveCount(0)
-    await openModel()
-    await expect(detail.getByRole('button', { name: /^Model:/ })).toContainText('project-parent')
-    await expect(detail.getByRole('button', { name: /^Reasoning effort:/ })).toContainText('Low')
-    expect(pageTurns(await readPage())).toEqual([])
 })

@@ -72,8 +72,8 @@ export function GraphSettings() {
     const workingDir = useStore((state) => state.workingDir)
     const setWorkingDir = useStore((state) => state.setWorkingDir)
     const viewMode = useStore((state) => state.viewMode)
-    // Steps that set no model inherit the project's settings, else the workspace's.
-    const inheritedModelState = useInheritedModelSettingsView(activeProjectPath || undefined)
+    // Steps that set no model inherit the workspace default.
+    const inheritedModelState = useInheritedModelSettingsView()
     const inheritedModel = inheritedModelState.effective
     const defaultsReady = inheritedModelState.status === 'loaded'
     const preferredAdvancedControls = useStore((state) => state.preferredAdvancedControls)

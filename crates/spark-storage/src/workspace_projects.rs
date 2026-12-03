@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use spark_common::project::{build_project_id, normalize_project_path};
 use time::OffsetDateTime;
 
@@ -57,13 +56,11 @@ pub struct ProjectRecordUpdate {
     pub execution_profile_id: Option<Option<String>>,
 }
 
-/// A project's private model and execution defaults, with the revision that
-/// guards their edits: `"absent"` for an unregistered project.
-#[derive(Debug, Clone, PartialEq)]
+/// A project's private execution default, with the revision that
+/// guards its edits: `"absent"` for an unregistered project.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectSettings {
     pub revision: String,
-    /// The whole stored model selection, as written.
-    pub model_settings: Option<Value>,
     pub execution_profile_id: Option<String>,
 }
 
@@ -263,76 +260,27 @@ impl ProjectRegistry {
         })
     }
 
-    /// The project's stored model and execution defaults.
+    /// The project's stored execution default.
     pub fn project_settings(&self, project_path: &str) -> Result<ProjectSettings> {
         let id = self.project_paths(project_path)?.project_id;
         let connection = self.connection()?;
         let row = connection
             .query_row(
-                "SELECT registration || '-' || settings_revision, model_settings, \
+                "SELECT registration || '-' || settings_revision, \
                  execution_profile_id FROM projects WHERE project_id = ?1",
                 [&id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                    ))
-                },
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
             )
             .optional()?;
-        let Some((revision, model_settings, execution_profile_id)) = row else {
+        let Some((revision, execution_profile_id)) = row else {
             return Ok(ProjectSettings {
                 revision: ABSENT_REVISION.into(),
-                model_settings: None,
                 execution_profile_id: None,
             });
         };
-        let model_settings = model_settings
-            .map(|text| {
-                serde_json::from_str(&text).map_err(|_| StorageError::SettingsValidation {
-                    path: self.database_path(),
-                    reason: format!("Invalid model_settings stored for project {project_path}."),
-                })
-            })
-            .transpose()?;
         Ok(ProjectSettings {
             revision,
-            model_settings,
             execution_profile_id,
-        })
-    }
-
-    /// Replace a registered project's whole model selection (`None` inherits
-    /// the workspace defaults) when `expected_revision` is current.
-    pub fn update_project_model_settings(
-        &self,
-        project_path: &str,
-        expected_revision: &str,
-        model_settings: Option<&Value>,
-    ) -> Result<()> {
-        let id = self.project_paths(project_path)?.project_id;
-        let stored = model_settings.map(|value| {
-            let mut value = value.clone();
-            if let Some(object) = value.as_object_mut() {
-                object.retain(|_, field| !field.is_null());
-            }
-            value.to_string()
-        });
-        self.write(|connection| {
-            if expected_revision != settings_revision(connection, &id)?
-                || expected_revision == ABSENT_REVISION
-            {
-                return Err(StorageError::SettingsConflict {
-                    path: self.database_path(),
-                });
-            }
-            connection.execute(
-                "UPDATE projects SET model_settings = ?2, settings_revision = settings_revision + 1 \
-                 WHERE project_id = ?1",
-                params![id, stored],
-            )?;
-            Ok(())
         })
     }
 

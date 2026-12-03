@@ -238,7 +238,6 @@ pub fn validate_profile_candidate(
         let stored = registry.project_settings(&project.project_path)?;
         inspect(
             json!({
-                "model_settings": stored.model_settings,
                 "execution_profile_id": stored.execution_profile_id,
             }),
             format!("project defaults of {}", project.project_path),

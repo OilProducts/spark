@@ -335,11 +335,8 @@ test('the project page shows its chats and settings, marks a missing folder, and
     await expect(projectPage.getByTestId('project-page-path')).toHaveText(alpha)
     await expect(projectPage.locator('[data-testid="project-page-chat"]:not([data-standing-role])')).toHaveCount(1)
     await expect(projectPage.getByTestId('project-default-execution-profile')).toBeVisible()
-    await expect(projectPage.getByRole('heading', { name: 'Project model defaults' })).toBeVisible()
+    await expect(projectPage.getByRole('heading', { name: 'Project model defaults' })).toHaveCount(0)
     await expect(projectPage.getByTestId('project-page-remove')).toBeEnabled()
-    // Project model defaults left Settings.
-    await page.getByTestId('activity-settings').click()
-    await expect(page.getByRole('heading', { name: 'Project model defaults' })).toHaveCount(0)
 
     await page.getByTestId('activity-chats').click()
     await group(page, home).getByTestId('chats-project-settings').click()

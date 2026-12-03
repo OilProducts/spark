@@ -1402,11 +1402,9 @@ fn turn_with_its_own_harness_ignores_an_unreachable_acp_default() {
         &spark_common::paths::ProcessEnvironment,
     )
     .expect("settings");
-    let (_, error) = spark_agent_adapter::config::read_project_model_defaults(
-        &settings,
-        &temp.path().to_string_lossy(),
-    )
-    .expect_err("the inherited ACP default is unreachable");
+    let error =
+        spark_agent_adapter::config::read_workspace_model_defaults(&settings, Some(temp.path()))
+            .expect_err("the inherited ACP default is unreachable");
     assert!(error.contains("acp:offline"), "{error}");
 
     let mut request = turn_request(temp.path(), "explicit-codex");

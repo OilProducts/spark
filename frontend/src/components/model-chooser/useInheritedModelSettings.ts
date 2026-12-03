@@ -2,27 +2,25 @@ import { useEffect, useState } from 'react'
 import { fetchModelSettings, type ModelSettings, type ModelSettingsView } from '@/lib/api/settingsApi'
 
 export interface InheritedModelSettingsState {
-    status: 'idle' | 'loading' | 'loaded' | 'failed'
+    status: 'loading' | 'loaded' | 'failed'
     view: ModelSettingsView | undefined
     effective: ModelSettings | undefined
     source: ModelSettingsView['source'] | undefined
 }
 
 type LoadedState = {
-    path: string | null | undefined
     status: 'loaded' | 'failed'
     view: ModelSettingsView | undefined
     effective: ModelSettings | undefined
     source: ModelSettingsView['source'] | undefined
 }
 
-const MODEL_SETTINGS_SECTIONS = new Set(['models', 'project_models', 'llm_profiles', 'providers'])
+const MODEL_SETTINGS_SECTIONS = new Set(['models', 'llm_profiles', 'providers'])
 
-// Read the parent scope, never the override that the picker will remove.
-export function useInheritedModelSettingsView(projectPath?: string | null): InheritedModelSettingsState {
+// Read the global workspace model defaults, never an override that the picker will remove.
+export function useInheritedModelSettingsView(): InheritedModelSettingsState {
     const [settings, setSettings] = useState<LoadedState>()
     useEffect(() => {
-        if (projectPath === null) return
         let cancelled = false
         let revision = 0
         const refresh = (event?: Event) => {
@@ -30,16 +28,15 @@ export function useInheritedModelSettingsView(projectPath?: string | null): Inhe
                 const section = (event as CustomEvent | undefined)?.detail?.payload?.section
                 if (typeof section === 'string' && !MODEL_SETTINGS_SECTIONS.has(section)) return
                 // Clear stale cached defaults while reloading after a model-settings change.
-                if (!section || section === 'models' || section === 'project_models') {
+                if (!section || section === 'models') {
                     setSettings(undefined)
                 }
             }
             const request = ++revision
-            void fetchModelSettings(projectPath || undefined).then(
+            void fetchModelSettings().then(
                 (view) => {
                     if (!cancelled && request === revision) {
                         setSettings({
-                            path: projectPath,
                             status: 'loaded',
                             view,
                             effective: view.effective ?? undefined,
@@ -50,7 +47,6 @@ export function useInheritedModelSettingsView(projectPath?: string | null): Inhe
                 () => {
                     if (!cancelled && request === revision) {
                         setSettings({
-                            path: projectPath,
                             status: 'failed',
                             view: undefined,
                             effective: undefined,
@@ -68,12 +64,9 @@ export function useInheritedModelSettingsView(projectPath?: string | null): Inhe
             window.removeEventListener('spark:settings-live-event', refresh)
             window.removeEventListener('focus', refresh)
         }
-    }, [projectPath])
+    }, [])
 
-    if (projectPath === null) {
-        return { status: 'idle', view: undefined, effective: undefined, source: undefined }
-    }
-    if (!settings || settings.path !== projectPath) {
+    if (!settings) {
         return { status: 'loading', view: undefined, effective: undefined, source: undefined }
     }
     return {
@@ -84,6 +77,6 @@ export function useInheritedModelSettingsView(projectPath?: string | null): Inhe
     }
 }
 
-export function useInheritedModelSettings(projectPath?: string | null): ModelSettings | undefined {
-    return useInheritedModelSettingsView(projectPath).effective
+export function useInheritedModelSettings(): ModelSettings | undefined {
+    return useInheritedModelSettingsView().effective
 }

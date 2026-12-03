@@ -57,14 +57,6 @@ pub enum WorkspaceSettingsSection {
         )]
         execution_profile_id: Option<Option<String>>,
     },
-    ProjectModels {
-        project_path: String,
-        #[serde(
-            default,
-            deserialize_with = "spark_common::settings::deserialize_nullable_patch"
-        )]
-        model_settings: Option<Option<ModelSettings>>,
-    },
 }
 
 pub fn workspace_settings(settings: &SparkSettings) -> WorkspaceResult<Value> {
@@ -594,11 +586,7 @@ pub fn validate_workspace_settings_update(
             .map(|value| validate_model_settings(settings, value))
             .transpose()
             .map(|_| ()),
-        WorkspaceSettingsSection::ProjectModels {
-            project_path,
-            model_settings,
-        }
-        | WorkspaceSettingsSection::ConversationModels {
+        WorkspaceSettingsSection::ConversationModels {
             project_path,
             model_settings,
             ..
@@ -629,9 +617,7 @@ pub fn update_workspace_settings(
     // Delegated project/conversation/profile operations acquire this themselves.
     let _references = if matches!(
         &request.section,
-        WorkspaceSettingsSection::Models(_)
-            | WorkspaceSettingsSection::UtilityModels(_)
-            | WorkspaceSettingsSection::ProjectModels { .. }
+        WorkspaceSettingsSection::Models(_) | WorkspaceSettingsSection::UtilityModels(_)
     ) {
         Some(spark_storage::settings::lock_profile_references(
             &settings.config_dir,
@@ -731,7 +717,7 @@ pub fn update_workspace_settings(
             execution_profile_id,
         } => {
             if execution_profile_id.is_none() {
-                let view = project_model_settings_view(settings, &project_path)?;
+                let view = project_settings_view(settings, &project_path)?;
                 if view["execution"]["revision"].as_str()
                     != Some(request.expected_revision.as_str())
                 {
@@ -750,7 +736,7 @@ pub fn update_workspace_settings(
                     ..Default::default()
                 },
             )?;
-            return project_model_settings_view(settings, &project_path);
+            return project_settings_view(settings, &project_path);
         }
         WorkspaceSettingsSection::Runtime(value) => ("runtime", toml::Value::try_from(value)),
         WorkspaceSettingsSection::Models(value) => {
@@ -808,32 +794,6 @@ pub fn update_workspace_settings(
                 },
             )?;
             return service.conversation_settings_view(&conversation_id, &project_path);
-        }
-        WorkspaceSettingsSection::ProjectModels {
-            project_path,
-            model_settings,
-        } => {
-            let registry = spark_storage::ProjectRegistry::new(&settings.data_dir);
-            if registry.read_project_record(&project_path)?.is_none() {
-                return Err(WorkspaceError::NotFound(
-                    "Register the project before editing its defaults.".into(),
-                ));
-            }
-            let Some(model_settings) = model_settings else {
-                if registry.project_settings(&project_path)?.revision != request.expected_revision {
-                    return Err(WorkspaceError::Conflict(
-                        "Project settings changed; reload before saving.".into(),
-                    ));
-                }
-                return project_model_settings_view(settings, &project_path);
-            };
-            // Validated above while holding the profile reference lock.
-            registry.update_project_model_settings(
-                &project_path,
-                &request.expected_revision,
-                model_settings.map(|value| json!(value)).as_ref(),
-            )?;
-            return project_model_settings_view(settings, &project_path);
         }
     };
     let value =
@@ -934,42 +894,13 @@ fn utility_section(
     Ok(group)
 }
 
-pub fn project_model_settings_view(
+pub fn project_settings_view(
     settings: &SparkSettings,
     project_path: &str,
 ) -> WorkspaceResult<Value> {
-    // The spelling the registry resolves, so the ACP probe runs in that folder.
     let project_path = &crate::projects::normalize_project_path_or_400(project_path)?;
     let stored =
         spark_storage::ProjectRegistry::new(&settings.data_dir).project_settings(project_path)?;
-    let source = if stored.model_settings.is_some() {
-        "project"
-    } else {
-        "workspace"
-    };
-    let mut models = json!({"scope":"project", "project_path":project_path, "revision":stored.revision,
-        "stored":stored.model_settings, "effective":null, "source":source, "restart_fields":[], "validation_errors":[]});
-    // Resolved from the row shown above, by the rules turn start and launch use
-    // (`read_project_model_defaults`): the project override first, validated in its work area.
-    let resolved = spark_storage::settings::stored_project_model_defaults(settings, &stored)
-        .map_err(|(_, error)| error.to_string())
-        .and_then(|defaults| {
-            if let Some((group, _)) = &defaults {
-                spark_agent_adapter::config::validate_model_settings_in_work_area(
-                    settings,
-                    Some(std::path::Path::new(project_path)),
-                    group,
-                )?;
-            }
-            Ok(json!(defaults.map(|(group, _)| group)))
-        });
-    match resolved {
-        Ok(effective) => models["effective"] = effective,
-        Err(error) => {
-            models["validation_errors"] = json!([error]);
-            models["repair_defaults"] = Value::Null;
-        }
-    }
     let mut execution = json!({"scope":"project", "project_path":project_path, "revision":stored.revision,
         "stored":stored.execution_profile_id, "effective":null, "source":if stored.execution_profile_id.is_some() { "project" } else { "workspace" }, "restart_fields":[], "validation_errors":[]});
     let resolved = (|| -> WorkspaceResult<Value> {
@@ -986,11 +917,11 @@ pub fn project_model_settings_view(
         Ok(effective) => execution["effective"] = effective,
         Err(error) => execution["validation_errors"] = json!([error.to_string()]),
     }
-    Ok(json!({"models":models, "execution":execution}))
+    Ok(json!({"execution":execution}))
 }
 
 /// A conversation's own settings win, then its standing role's file
-/// (`role`, unset fields `None`), then project/workspace defaults. Returns
+/// (`role`, unset fields `None`), then workspace defaults. Returns
 /// `None` when no model is chosen at any level. On error, returns the level
 /// whose settings failed alongside the error.
 pub fn conversation_model_settings(
@@ -1011,7 +942,7 @@ pub fn conversation_model_settings(
             ModelSettingsSource::Conversation,
         )));
     }
-    // A role naming its provider or profile starts from it, not from the project's model.
+    // A role naming its provider or profile starts from it, not from the workspace default.
     if let Some(role) = role {
         let mut group = if role.provider.is_some() || role.llm_profile.is_some() {
             ModelSettings {
@@ -1021,9 +952,14 @@ pub fn conversation_model_settings(
             }
         } else {
             let defaults =
-                spark_agent_adapter::config::read_project_model_defaults(settings, project_path)
-                    .map_err(|(source, error)| (source, WorkspaceError::Validation(error)))?;
-            defaults.map(|(group, _)| group).ok_or_else(|| {
+                spark_agent_adapter::config::read_workspace_model_defaults(settings, work_area)
+                    .map_err(|error| {
+                        (
+                            ModelSettingsSource::Workspace,
+                            WorkspaceError::Validation(error),
+                        )
+                    })?;
+            defaults.ok_or_else(|| {
                 (
                     ModelSettingsSource::Role,
                     WorkspaceError::Validation(role.missing_harness_or_model_error().into()),
@@ -1048,8 +984,14 @@ pub fn conversation_model_settings(
             .map_err(|error| (ModelSettingsSource::Role, error))?;
         return Ok(Some((group, ModelSettingsSource::Role)));
     }
-    spark_agent_adapter::config::read_project_model_defaults(settings, project_path)
-        .map_err(|(source, error)| (source, WorkspaceError::Validation(error)))
+    spark_agent_adapter::config::read_workspace_model_defaults(settings, work_area)
+        .map(|defaults| defaults.map(|group| (group, ModelSettingsSource::Workspace)))
+        .map_err(|error| {
+            (
+                ModelSettingsSource::Workspace,
+                WorkspaceError::Validation(error),
+            )
+        })
 }
 
 pub fn validate_model_settings(

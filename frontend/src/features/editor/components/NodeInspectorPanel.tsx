@@ -117,8 +117,8 @@ export function NodeInspectorPanel({
 }: NodeInspectorPanelProps) {
     const id = useId()
     const flowMetadata = useStore((state) => state.flowMetadata)
-    // A step that sets no model runs with the flow's defaults over the project's, else the workspace's.
-    const inheritedModel = useInheritedModelSettings(useStore((state) => state.activeProjectPath) || undefined)
+    // A step that sets no model runs with the flow's defaults over the workspace default.
+    const inheritedModel = useInheritedModelSettings()
     const graphModel = flowStepModelDefaults(flowMetadata, inheritedModel)
     const kind = (selectedNode?.data?.kind as string) || 'agent_task'
     const config = (selectedNode?.data?.config && typeof selectedNode.data.config === 'object'

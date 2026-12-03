@@ -243,27 +243,16 @@ pub fn validate_reasoning_effort(value: &str, provider: Option<&str>) -> Result<
     )
 }
 
-/// Resolve persisted defaults and apply the same domain validation used by settings edits.
-/// On error, returns the level whose settings failed alongside the error message.
-pub fn read_project_model_defaults(
+/// Resolve persisted workspace model defaults and apply the same domain
+/// validation used by settings edits, probing ACP harnesses in `work_area`.
+pub fn read_workspace_model_defaults(
     settings: &spark_common::settings::SparkSettings,
-    project_path: &str,
-) -> Result<
-    Option<(
-        spark_common::settings::ModelSettings,
-        spark_common::settings::ModelSettingsSource,
-    )>,
-    (spark_common::settings::ModelSettingsSource, String),
-> {
-    let defaults = spark_storage::settings::read_project_model_defaults(settings, project_path)
-        .map_err(|(source, error)| (source, error.to_string()))?;
-    if let Some((ref group, source)) = defaults {
-        validate_model_settings_in_work_area(
-            settings,
-            Some(std::path::Path::new(project_path)),
-            group,
-        )
-        .map_err(|error| (source, error))?;
+    work_area: Option<&std::path::Path>,
+) -> Result<Option<spark_common::settings::ModelSettings>, String> {
+    let defaults = spark_storage::settings::read_workspace_model_defaults(settings)
+        .map_err(|error| error.to_string())?;
+    if let Some(ref group) = defaults {
+        validate_model_settings_in_work_area(settings, work_area, group)?;
     }
     Ok(defaults)
 }

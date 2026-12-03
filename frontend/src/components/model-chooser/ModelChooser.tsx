@@ -43,7 +43,7 @@ interface ModelChooserProps {
     layout?: 'fields' | 'compact'
     disabled?: boolean
     invalidModel?: boolean
-    /** What an inherited choice is called in tooltips and accessible labels, such as "Project default". */
+    /** What an inherited choice is called in tooltips and accessible labels, such as "Workspace default". */
     defaultPrefix?: string
     /** Says where the model comes from and where to change it. */
     title?: string
