@@ -14,6 +14,7 @@ import {
     effortLabel,
     findModelMetadata,
     isChoiceAvailable,
+    harnessSelection,
     modelRequirement,
     isProviderChecking,
     isProviderUnavailable,
@@ -129,7 +130,9 @@ export function ModelChooser({
         ? 'Choose a model for this provider or profile.'
         : 'Choose a compatible model for this provider or profile.'
     const isUsingDefault = isInherited || (!value.model && !incomplete)
-    const effective = effectiveModelSettings(value, inherited)
+    // Lookups go by the harness and profile the selectors resolve to, as a launch resolves them.
+    const owned = { ...value, ...harnessSelection(value, profiles) }
+    const effective = effectiveModelSettings(owned, inherited && { ...inherited, ...harnessSelection(inherited, profiles) })
     const resolved = resolveModelSettings(effective, profiles, discovery)
     const defaults = resolveModelSettings(inherited ?? EMPTY_MODEL_SETTINGS, profiles, discovery)
 
@@ -171,7 +174,7 @@ export function ModelChooser({
         : []
 
     const chosen = (choice: ModelChoiceOption) =>
-        (value.model ?? '') === choice.model && value.provider === choice.provider && value.llm_profile === choice.llm_profile
+        (value.model ?? '') === choice.model && owned.provider === choice.provider && owned.llm_profile === choice.llm_profile
 
     // Give each visible model one Arrow stop when search is empty, with Pinned and Recent taking precedence over regular groups.
     const quickRefs = [...pinnedRows, ...recentRows]
@@ -250,12 +253,12 @@ export function ModelChooser({
     // A saved model the provider no longer lists, or a custom one: allowed, but worth a note in fields layout.
     const unlisted = layout === 'fields'
         && !invalidModel
-        && Boolean(value.provider)
-        && !value.llm_profile
+        && Boolean(owned.provider)
+        && !owned.llm_profile
         && Boolean(value.model)
-        && !unavailable(value.provider!)
-        && Boolean(discovery?.payload?.models.some((entry) => entry.provider === value.provider && !entry.llm_profile))
-        && !findModelMetadata(discovery, value.provider, value.model)
+        && !unavailable(owned.provider!)
+        && Boolean(discovery?.payload?.models.some((entry) => entry.provider === owned.provider && !entry.llm_profile))
+        && !findModelMetadata(discovery, owned.provider, value.model)
     const note = invalidModel ? `${id}-error` : unlisted ? `${id}-unlisted` : undefined
 
     const supported = resolved.efforts
@@ -307,7 +310,7 @@ export function ModelChooser({
 
     // ACP session controls & native secondary controls tucked behind "More options".
     // Keep saved secondary settings discoverable even when capability metadata or the harness is missing from discovery.
-    const activeProvider = value.provider || (isInherited ? effective.provider : null)
+    const activeProvider = owned.provider || (isInherited ? effective.provider : null)
     const harness = withControls && activeProvider ? statuses?.[activeProvider] : undefined
     const offered = sessionControls(harness)
     const effectiveSessionConfig = withControls ? (effective.session_config ?? {}) : {}
@@ -937,7 +940,7 @@ export function ModelChooser({
             {invalidModel && <p id={`${id}-error`} role="alert">{invalidMessage}</p>}
             {unlisted && (
                 <p id={`${id}-unlisted`} className="text-xs text-warning">
-                    {providerLabel(value.provider!)} doesn’t list {value.model} right now. Choose a listed model unless it’s a custom one you know works.
+                    {providerLabel(owned.provider!)} doesn’t list {value.model} right now. Choose a listed model unless it’s a custom one you know works.
                 </p>
             )}
         </Field>

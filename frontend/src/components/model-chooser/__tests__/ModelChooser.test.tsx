@@ -180,7 +180,8 @@ it('shows an owned selection with no model as incomplete exactly when a launch w
         providers: { ...catalog.providers, 'acp:choosy': { ...acp(true), label: 'Choosy' }, 'acp:plain': { ...acp(false), label: 'Plain' }, 'acp:slow': { status: 'checking', error: null, label: 'Slow' } },
         models: [...catalog.models, { provider: 'acp:choosy', id: 'deep', display: 'Deep', is_default: true }, { provider: 'acp:plain', id: '', display: 'Harness default', is_default: true }] })
     vi.mocked(useLlmProfiles).mockReturnValue([{ id: 'team', provider: 'codex', configured: true, models: ['discovered'], default_model: 'discovered' },
-        { id: 'gemini', provider: 'gemini', configured: true, models: ['gemini-pro'], default_model: 'gemini-pro' }])
+        { id: 'gemini', provider: 'gemini', configured: true, models: ['gemini-pro'], default_model: 'gemini-pro' },
+        { id: 'constructor', provider: 'openai', configured: true, models: ['ctor-model'], default_model: 'ctor-model' }])
     const trigger = async (value: ModelSettings) => {
         const view = render(<Editor value={value} />)
         await waitFor(() => expect(fetchProjectChatModelsValidated).toHaveBeenCalled())
@@ -198,11 +199,17 @@ it('shows an owned selection with no model as incomplete exactly when a launch w
         view.unmount()
     }
     // An ACP harness that offers none runs its own default, as does a profile named by its provider selector,
-    // through the runtime's normalization (an ACP prefix in any case, google for gemini). A harness still being
-    // checked is not yet known to need one.
-    for (const value of [{ ...cleared, provider: 'ACP:plain' }, { ...cleared, provider: 'Team' }, { ...cleared, provider: ' Google ' }, { ...cleared, provider: 'acp:slow' }]) {
+    // through the runtime's normalization (an ACP prefix in any case, google for gemini, any custom profile ID),
+    // and the chooser shows that default. A harness still being checked is not yet known to need one.
+    for (const [value, label] of [
+        [{ ...cleared, provider: 'ACP:plain' }, 'Model: Harness default, Plain, Default'],
+        [{ ...cleared, provider: 'Team' }, 'Model: discovered, team, Default'],
+        [{ ...cleared, provider: ' Google ' }, 'Model: gemini-pro, gemini, Default'],
+        [{ ...cleared, provider: 'constructor' }, 'Model: ctor-model, constructor, Default'],
+        [{ ...cleared, provider: 'acp:slow' }, 'Model: Graph default, Default'],
+    ] as const) {
         ({ button, view } = await trigger(value))
-        expect(button).not.toHaveAccessibleName(/No model/)
+        expect(button).toHaveAccessibleName(label)
         expect(button).toHaveAttribute('aria-invalid', 'false')
         view.unmount()
     }

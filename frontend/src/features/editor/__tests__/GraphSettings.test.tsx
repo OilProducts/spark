@@ -625,9 +625,10 @@ describe('Graph and settings behavior', () => {
   it('Apply to agent steps refuses an ACP harness that needs a model or is still being checked, and keeps a harness or profile default', async () => {
     const originalFetch = fetch
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input).includes('/llm-profiles')) return Promise.resolve(Response.json({ profiles: [{
-        id: 'gemini', provider: 'gemini', models: ['gemini-pro'], default_model: 'gemini-pro', configured: true,
-      }] }))
+      if (String(input).includes('/llm-profiles')) return Promise.resolve(Response.json({ profiles: [
+        { id: 'gemini', provider: 'gemini', models: ['gemini-pro'], default_model: 'gemini-pro', configured: true },
+        { id: 'constructor', provider: 'openai', models: ['ctor-model'], default_model: 'ctor-model', configured: true },
+      ] }))
       if (String(input).includes('/chat-models')) {
         const acp = (state: string) => ({ status: 'available', error: null, setup_status: 'ready', capabilities: { model_selection: { state, reason: '' } } })
         return Promise.resolve(Response.json({ models: [{ provider: 'acp:choosy', id: 'deep', display: 'Deep', is_default: true }, { provider: 'acp:plain', id: '', display: 'Harness default', is_default: true }],
@@ -659,10 +660,12 @@ describe('Graph and settings behavior', () => {
     expect(apply()).toBeDisabled()
     expect(apply()).toHaveAttribute('title', 'Model defaults are still loading or unavailable.')
     rendered.unmount()
-    // The runtime's normalized selectors: an ACP prefix in any case, and google routed to the gemini profile.
-    for (const provider of ['ACP:plain', 'google']) {
+    // The runtime's normalized selectors: an ACP prefix in any case, google routed to the gemini profile, and a
+    // custom profile ID. The flow's chooser shows the default each runs, not the workspace's.
+    for (const [provider, label] of [['ACP:plain', 'Model: Harness default, acp:plain, Default'], ['google', 'Model: gemini-pro, gemini, Default'], ['constructor', 'Model: ctor-model, constructor, Default']]) {
       rendered = view(provider)
       await waitFor(() => expect(apply()).toBeEnabled())
+      expect(screen.getByRole('button', { name: /^Model:/ })).toHaveAccessibleName(label)
       rendered.unmount()
     }
   })
