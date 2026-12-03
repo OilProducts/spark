@@ -479,20 +479,28 @@ describe('Graph and settings behavior', () => {
     expect(execution.service_tier).toBeUndefined()
   })
 
-  it('shows the workspace model and Fast tier for a provider-only flow matching the workspace harness, and Standard pins the model without a tier', async () => {
-    const user = userEvent.setup()
+  it('a provider-only flow naming the workspace harness owns it, so it runs no model, and Apply will not pin that on steps', async () => {
     useStore.setState({ flowMetadata: { llm_provider: 'codex' } })
-    serverModels = { provider: 'codex', llm_profile: null, model: 'gpt-5.5', reasoning_effort: null, service_tier: 'fast' } as typeof serverModels
-    wrapWithFlowProvider(<GraphSettings />)
-
-    await user.click(await screen.findByRole('button', { name: /^Model: gpt-5\.5.*Tier: Fast/ }))
-    await user.click(screen.getByRole('button', { name: /More options/ }))
-    await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Standard' }))
-    expect(useStore.getState().flowMetadata).toMatchObject({
-      llm_provider: 'codex',
-      llm_model: 'gpt-5.5',
-    })
-    expect(useStore.getState().flowMetadata.service_tier).toBeUndefined()
+    serverModels = { provider: 'codex', llm_profile: null, model: 'gpt-5.5', reasoning_effort: 'high', service_tier: 'fast' } as typeof serverModels
+    render(
+      <ReactFlowProvider defaultNodes={[
+        { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task' } },
+        { id: 'done', position: { x: 0, y: 100 }, data: { label: 'Done', kind: 'exit' } },
+      ]} defaultEdges={[{ id: 'review-done', source: 'review', target: 'done' }]}>
+        <GraphSettings />
+      </ReactFlowProvider>,
+    )
+    // The flow runs neither the workspace's gpt-5.5 at Fast nor a catalog default.
+    const trigger = await screen.findByRole('button', { name: /^Model: No model/ })
+    expect(trigger).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.queryByRole('button', { name: /Tier: Fast/ })).toBeNull()
+    // Steps that set no model can still take one from a launch; pinning Codex alone would stop that.
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).endsWith('/workspace/api/settings'))).toBe(true))
+    await act(async () => {})
+    const applyButton = screen.getByRole('button', { name: 'Apply to 1 agent step' })
+    expect(applyButton).toBeDisabled()
+    expect(applyButton).toHaveAttribute('title', 'Choose a model before applying these defaults.')
+    expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
   })
 
   it('keeps Apply to agent steps disabled while workspace defaults are loading or failed', async () => {
@@ -522,6 +530,27 @@ describe('Graph and settings behavior', () => {
     expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
   })
 
+  it('keeps Apply to agent steps disabled while the workspace defaults have validation errors', async () => {
+    const baseFetch = vi.mocked(fetch).getMockImplementation()!
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.endsWith('/workspace/api/settings')) {
+        return Response.json({ models: { scope: 'workspace', source: 'workspace', revision: '1', stored: serverModels, effective: serverModels, validation_errors: ['Provider openai requires an explicit model.'] } })
+      }
+      return baseFetch(input, init)
+    }))
+    render(
+      <ReactFlowProvider defaultNodes={[
+        { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task', llm_provider: 'codex', llm_model: 'gpt-5.5' } },
+      ]} defaultEdges={[]}>
+        <GraphSettings />
+      </ReactFlowProvider>,
+    )
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).endsWith('/workspace/api/settings'))).toBe(true))
+    await act(async () => {})
+    expect(screen.getByRole('button', { name: 'Apply to 1 agent step' })).toBeDisabled()
+  })
+
   it('Apply to agent steps keeps a flow model at Standard over a workspace Fast tier', async () => {
     const user = userEvent.setup()
     useStore.setState({ flowMetadata: { llm_provider: 'codex', llm_model: 'gpt-5.5' } })
@@ -544,9 +573,9 @@ describe('Graph and settings behavior', () => {
     expect(review.execution.service_tier).toBeUndefined()
   })
 
-  it('Apply to agent steps keeps a flow harness with its default model and tier over another workspace harness', async () => {
+  it('Apply to agent steps keeps a flow harness with its own model and tier over another workspace harness', async () => {
     const user = userEvent.setup()
-    useStore.setState({ flowMetadata: { llm_provider: 'claude-code', service_tier: 'fast' } })
+    useStore.setState({ flowMetadata: { llm_provider: 'claude-code', llm_model: 'claude-sonnet-4-6', service_tier: 'fast' } })
     serverModels = { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: 'high' }
     render(
       <ReactFlowProvider defaultNodes={[
@@ -562,9 +591,83 @@ describe('Graph and settings behavior', () => {
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true))
     const [, init] = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST').at(-1)!
     const execution = JSON.parse(String(init?.body)).flow.nodes.review.execution
-    expect(execution).toMatchObject({ llm_provider: 'claude-code', service_tier: 'fast' })
-    expect(execution.llm_model).toBeUndefined()
+    expect(execution).toMatchObject({ llm_provider: 'claude-code', llm_model: 'claude-sonnet-4-6', service_tier: 'fast' })
     expect(execution.reasoning_effort).toBeUndefined()
+  })
+
+  it('Apply to agent steps keeps the session controls of the inherited ACP harness', async () => {
+    const user = userEvent.setup()
+    const originalFetch = fetch
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => String(input).includes('/chat-models')
+      ? Promise.resolve(Response.json({ models: [{ provider: 'acp:fake', id: '', display: 'Harness default', is_default: true }],
+        providers: { codex: { status: 'available', error: null }, 'acp:fake': { status: 'available', error: null, setup_status: 'ready' } } }))
+      : originalFetch(input, init)))
+    useStore.setState({ flowMetadata: { reasoning_effort: 'high' } })
+    serverModels = { provider: 'acp:fake', llm_profile: null, model: null, reasoning_effort: null, session_config: { mode: 'auto' } } as typeof serverModels
+    render(
+      <ReactFlowProvider defaultNodes={[
+        { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task' } },
+        { id: 'done', position: { x: 0, y: 100 }, data: { label: 'Done', kind: 'exit' } },
+      ]} defaultEdges={[{ id: 'review-done', source: 'review', target: 'done' }]}>
+        <GraphSettings />
+      </ReactFlowProvider>,
+    )
+    const applyButton = screen.getByRole('button', { name: 'Apply to 1 agent step' })
+    await waitFor(() => expect(applyButton).toBeEnabled())
+    await user.click(applyButton)
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true))
+    const [, init] = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST').at(-1)!
+    const execution = JSON.parse(String(init?.body)).flow.nodes.review.execution
+    expect(execution).toMatchObject({ llm_provider: 'acp:fake', reasoning_effort: 'high', session_config: { mode: 'auto' } })
+    expect(execution.llm_model).toBeUndefined()
+  })
+
+  it('Apply to agent steps refuses an ACP harness that needs a model or is still being checked, and keeps a harness or profile default', async () => {
+    const originalFetch = fetch
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/llm-profiles')) return Promise.resolve(Response.json({ profiles: [
+        { id: 'gemini', provider: 'gemini', models: ['gemini-pro'], default_model: 'gemini-pro', configured: true },
+        { id: 'constructor', provider: 'openai', models: ['ctor-model'], default_model: 'ctor-model', configured: true },
+      ] }))
+      if (String(input).includes('/chat-models')) {
+        const acp = (state: string) => ({ status: 'available', error: null, setup_status: 'ready', capabilities: { model_selection: { state, reason: '' } } })
+        return Promise.resolve(Response.json({ models: [{ provider: 'acp:choosy', id: 'deep', display: 'Deep', is_default: true }, { provider: 'acp:plain', id: '', display: 'Harness default', is_default: true }],
+          providers: { codex: { status: 'available', error: null }, 'acp:choosy': acp('supported'), 'acp:plain': acp('unsupported'), 'acp:slow': { status: 'checking', error: null } } }))
+      }
+      return originalFetch(input, init)
+    }))
+    const view = (provider: string) => {
+      useStore.setState({ flowMetadata: { llm_provider: provider } })
+      return render(
+        <ReactFlowProvider defaultNodes={[
+          { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task' } },
+          { id: 'done', position: { x: 0, y: 100 }, data: { label: 'Done', kind: 'exit' } },
+        ]} defaultEdges={[{ id: 'review-done', source: 'review', target: 'done' }]}>
+          <GraphSettings />
+        </ReactFlowProvider>,
+      )
+    }
+    // A launch may name the model for a flow on a harness that offers a choice; pinned on a step, it can't.
+    const apply = () => screen.getByRole('button', { name: 'Apply to 1 agent step' })
+    let rendered = view('acp:choosy')
+    await waitFor(() => expect(apply()).toHaveAttribute('title', 'Choose a model before applying these defaults.'))
+    expect(apply()).toBeDisabled()
+    rendered.unmount()
+    // Until its check ends, the harness may yet need a model.
+    rendered = view('acp:slow')
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes('/chat-models'))).toBe(true))
+    await act(async () => {})
+    expect(apply()).toBeDisabled()
+    expect(apply()).toHaveAttribute('title', 'Model defaults are still loading or unavailable.')
+    rendered.unmount()
+    // The runtime's normalized selectors: an ACP prefix in any case, google routed to the gemini profile, and a
+    // custom profile ID. The flow's chooser shows the default each runs, not the workspace's.
+    for (const [provider, label] of [['ACP:plain', 'Model: Harness default, acp:plain, Default'], ['google', 'Model: gemini-pro, gemini, Default'], ['constructor', 'Model: ctor-model, constructor, Default']]) {
+      rendered = view(provider)
+      await waitFor(() => expect(apply()).toBeEnabled())
+      expect(screen.getByRole('button', { name: /^Model:/ })).toHaveAccessibleName(label)
+      rendered.unmount()
+    }
   })
 
   it('round-trips a node session through runtime config', () => {

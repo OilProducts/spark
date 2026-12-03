@@ -56,7 +56,6 @@ export function RunContinuationPanel({
         hydratedGraph,
         diagnostics,
         hasValidationErrors,
-        graphAttrs,
     } = useLaunchPreview(previewSource, projectPath)
 
     useEffect(() => {
@@ -100,10 +99,6 @@ export function RunContinuationPanel({
     const showValidationWarningBanner = diagnostics.some((diag) => diag.severity === 'warning') && !hasValidationErrors
     const canRetryLaunch = Boolean(draft.startNodeId) && !hasValidationErrors && !isContinuing
 
-    const selectedLlmProvider = typeof graphAttrs.llm_provider === 'string' ? graphAttrs.llm_provider : ''
-    const selectedLlmProfile = typeof graphAttrs.llm_profile === 'string' ? graphAttrs.llm_profile : ''
-    const selectedReasoningEffort = typeof graphAttrs.reasoning_effort === 'string' ? graphAttrs.reasoning_effort : ''
-
     const requestContinue = async () => {
         if (!canContinue) {
             return
@@ -117,9 +112,6 @@ export function RunContinuationPanel({
                     projectPath: projectPath || draft.sourceWorkingDirectory,
                     workingDirectory: draft.workingDir,
                     model: draft.model.trim() || null,
-                    llmProvider: selectedLlmProfile ? '' : selectedLlmProvider,
-                    llmProfile: selectedLlmProfile,
-                    reasoningEffort: selectedReasoningEffort,
                 },
                 {
                     startNodeId: draft.startNodeId || '',

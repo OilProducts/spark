@@ -341,14 +341,17 @@ with the role text.
 
 A run resolves each agent node's settings once, at launch, from these layers,
 highest first: the launch's override for the node, the node, its role, the
-launch request, the flow's `defaults`, then the project or workspace settings.
+launch request, the flow's `defaults`, then the workspace settings.
 The node's harness is the highest layer's `llm_profile`, else its
 `llm_provider`; a provider naming a profile's ID selects that profile, and a
 layer that sets both must name the profile's provider. A
-child flow or continuation resolves again with its own flow's `defaults`. Its model, reasoning effort and other controls come from the
-highest layer that sets them and belongs to that harness; a layer that selects
-no harness belongs to the one the layers below it select. So a node that
-switches harness without naming a model gets no other harness's model.
+child flow or continuation resolves again with its own flow's `defaults`. The
+layer that selects the harness owns the selection whole: its model, reasoning
+effort, service tier and other controls. Layers below it contribute nothing,
+even when they name the same harness, so a node that names a harness without
+a model gets no model from below. Layers above it that select no harness
+adjust it: each of their settings applies over the owner's, and one naming a
+model drops the owner's service tier unless it sets its own.
 
 A role may set `isolated: true`. Its nodes always run in a fresh session: a
 node using an isolated role may not set `runtime.session`. Reviewers and

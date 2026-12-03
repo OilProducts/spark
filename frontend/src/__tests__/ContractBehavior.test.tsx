@@ -487,6 +487,7 @@ describe('Frontend contract behavior', () => {
           provider: 'claude-code',
           model: 'claude-opus-5-5[1m]',
           reasoning_effort: 'high',
+          service_tier: 'fast',
         },
         review: {
           provider: 'openai',
@@ -518,6 +519,7 @@ describe('Frontend contract behavior', () => {
           provider: 'claude-code',
           model: 'claude-opus-5-5[1m]',
           reasoning_effort: 'high',
+          service_tier: 'fast',
         },
         review: {
           provider: 'openai',

@@ -18,9 +18,9 @@ const jsonResponse = (payload: unknown, init?: ResponseInit) =>
     ...init,
   })
 
-const buildPreviewPayload = (inputs: Array<Record<string, unknown>> = []) => ({
+const buildPreviewPayload = (inputs: Array<Record<string, unknown>> = [], defaults?: Record<string, unknown>) => ({
   status: 'ok',
-  flow: { inputs },
+  flow: { inputs, defaults },
   graph: {
     metadata: {},
     nodes: [
@@ -39,6 +39,7 @@ const buildPreviewPayload = (inputs: Array<Record<string, unknown>> = []) => ({
 
 const installLaunchFetchMock = (options?: {
   inputs?: Array<Record<string, unknown>>
+  defaults?: Record<string, unknown>
   projectMetadataStatus?: number
   startStatus?: 'started' | 'queued'
   pipelineId?: string
@@ -82,7 +83,7 @@ const installLaunchFetchMock = (options?: {
       })
     }
     if (url.endsWith('/attractor/preview') && init?.method === 'POST') {
-      return jsonResponse(buildPreviewPayload(inputs))
+      return jsonResponse(buildPreviewPayload(inputs, options?.defaults))
     }
     if (url.endsWith('/attractor/pipelines') && init?.method === 'POST') {
       return jsonResponse({ status: startStatus, pipeline_id: pipelineId }, { status: 202 })
@@ -375,5 +376,23 @@ useStore.getState().setRunsSelectedRunId(null);
     await user.click(startButton)
     await waitFor(() => expect(onLaunched).toHaveBeenCalledTimes(2))
     expect(startedPipelinePayload(fetchMock)).toMatchObject({ model: 'gpt-5.4' })
+  })
+
+  it('sends only explicit launch overrides, leaving the flow defaults to resolve below them', async () => {
+    const fetchMock = installLaunchFetchMock({
+      defaults: { llm_provider: 'codex', llm_profile: 'team', reasoning_effort: 'high' },
+    })
+    const user = userEvent.setup()
+    const { onLaunched } = renderLaunchPanel({ initialModel: 'gpt-5.5' })
+
+    const startButton = screen.getByTestId('launch-panel-start-button')
+    await waitFor(() => expect(startButton).toBeEnabled())
+    await user.click(startButton)
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith('run-123', false))
+    const payload = startedPipelinePayload(fetchMock)
+    expect(payload).toMatchObject({ model: 'gpt-5.5' })
+    expect(payload).not.toHaveProperty('llm_provider')
+    expect(payload).not.toHaveProperty('llm_profile')
+    expect(payload).not.toHaveProperty('reasoning_effort')
   })
 })

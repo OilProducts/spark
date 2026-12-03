@@ -12,7 +12,7 @@ reasoning_effort = "high"
 
 A model group selects exactly one `provider` or `llm_profile`. Omitted model and reasoning fields mean provider defaults. A conversation group, kept in Spark's private state database (`$SPARK_HOME/state.sqlite3`), replaces the entire inherited group. Clearing an override restores inheritance. Conversation messages resolve workspace → role → conversation immediately before starting.
 
-Workflow launches read workspace model defaults at start, below existing explicit launch, launch-context, flow and node values. Incompatible explicit provider/profile selectors do not borrow the inherited group's model. Runs capture LLM-profile definitions and the selected execution profile in their checkpoint context. The Rust LLM backend uses captured profile definitions; retries use captured execution-profile contents. Older runs without captures retain the existing recovery compatibility checks. Profile snapshots contain environment-variable references, never resolved credential values.
+Workflow launches read workspace model defaults at start, below existing explicit launch, launch-context, flow and node values. The highest layer that selects a provider or profile owns the selection whole and borrows nothing from the layers below it, even ones naming the same harness; layers above it that select neither adjust its model and controls. Runs capture LLM-profile definitions and the selected execution profile in their checkpoint context. The Rust LLM backend uses captured profile definitions; retries use captured execution-profile contents. Older runs without captures retain the existing recovery compatibility checks. Profile snapshots contain environment-variable references, never resolved credential values.
 
 ## API and CLI
 

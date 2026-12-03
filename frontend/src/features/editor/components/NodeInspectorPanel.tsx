@@ -639,7 +639,7 @@ export function NodeInspectorPanel({
 
                                 {visibility.showLlmSettings ? (
                                     <ModelChooser projectPath={null} inheritLabel="Graph default"
-                                            inherited={{ provider: graphModel.llm_provider || null, llm_profile: graphModel.llm_profile || null, model: graphModel.llm_model || null, reasoning_effort: graphModel.reasoning_effort || null, thinking: graphModel.thinking || null, thinking_budget_tokens: Number(graphModel.thinking_budget_tokens) || null, reasoning_mode: graphModel.reasoning_mode || null, reasoning_summary: graphModel.reasoning_summary || null, service_tier: graphModel.service_tier || null }}
+                                            inherited={{ provider: graphModel.llm_provider || null, llm_profile: graphModel.llm_profile || null, model: graphModel.llm_model || null, reasoning_effort: graphModel.reasoning_effort || null, thinking: graphModel.thinking || null, thinking_budget_tokens: Number(graphModel.thinking_budget_tokens) || null, reasoning_mode: graphModel.reasoning_mode || null, reasoning_summary: graphModel.reasoning_summary || null, service_tier: graphModel.service_tier || null, session_config: parseSessionConfig(graphModel.session_config) }}
                                         value={{ provider: (selectedNode?.data?.llm_provider as string) || null,
                                             llm_profile: (selectedNode?.data?.llm_profile as string) || null,
                                             model: (selectedNode?.data?.llm_model as string) || null,

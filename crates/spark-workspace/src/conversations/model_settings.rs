@@ -70,7 +70,12 @@ impl WorkspaceConversationService {
                 .0
         };
         if let Some(value) = model {
-            group.model = non_empty_string(value);
+            let next_model = non_empty_string(value);
+            // A tier is chosen with its model; a new model starts at Standard.
+            if next_model != group.model {
+                group.service_tier = None;
+            }
+            group.model = next_model;
         }
         if let Some(value) = effort {
             group.reasoning_effort = non_empty_string(&validate_reasoning_effort(

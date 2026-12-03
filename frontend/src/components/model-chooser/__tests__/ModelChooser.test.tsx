@@ -11,6 +11,7 @@ vi.mock('@/lib/api/projectsApi', () => ({ fetchProjectChatModelsValidated: vi.fn
 vi.mock('@/lib/useLlmProfiles', () => ({ useLlmProfiles: vi.fn() }))
 const initial: ModelSettings = { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null }
 const cleared: ModelSettings = { provider: null, llm_profile: null, model: null, reasoning_effort: null }
+const chosen: ModelSettings = { ...initial, model: 'discovered' }
 const catalog: ProjectChatModelsResponse = {
     providers: { codex: { status: 'available', error: null, label: 'Codex' }, 'claude-code': { status: 'available', error: null, label: 'Claude Code' } },
     models: [
@@ -19,7 +20,7 @@ const catalog: ProjectChatModelsResponse = {
         { provider: 'claude-code', id: 'claude-discovered', display: 'Claude', is_default: true, supported_reasoning_efforts: [] },
     ],
 }
-function Editor({ value = initial, inherited, projectPath = '/project', onChange = vi.fn(), layout = 'fields', disabled = false, invalidModel = false, defaultPrefix, title }: {
+function Editor({ value = chosen, inherited, projectPath = '/project', onChange = vi.fn(), layout = 'fields', disabled = false, invalidModel = false, defaultPrefix, title }: {
     value?: ModelSettings; inherited?: ModelSettings; projectPath?: string | null; onChange?: (value: ModelSettings) => void; layout?: 'fields' | 'compact'; disabled?: boolean; invalidModel?: boolean; defaultPrefix?: string; title?: string
 }) {
     const [draft, setDraft] = useState(value)
@@ -49,9 +50,15 @@ it('shows explicit, inherited and discovered defaults across split Model and Eff
     expect(compactInherited).toHaveAttribute('title', 'Project default: Other (Codex). Change it in project settings.')
     expect(screen.getByRole('button', { name: 'Reasoning effort: Medium (default)' })).toHaveTextContent('Medium')
 
-    view.rerender(<Editor key="discovery" />)
-    expect(screen.getByRole('button', { name: 'Model: Discovered, Codex, Default' })).toBeInTheDocument()
+    view.rerender(<Editor key="discovery" value={chosen} />)
+    expect(screen.getByRole('button', { name: 'Model: Discovered, Codex' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Reasoning effort: Low (default)' })).toBeInTheDocument()
+
+    // A provider that runs no model without one names none, rather than a catalog default it won't run.
+    view.rerender(<Editor key="incomplete" value={initial} />)
+    const incomplete = screen.getByRole('button', { name: 'Model: No model, Codex' })
+    expect(incomplete).toHaveAttribute('aria-invalid', 'true')
+    expect(incomplete).toHaveAccessibleDescription('Choose a model for this provider or profile.')
 
     view.rerender(<Editor key="unknown" value={cleared} projectPath={null} />)
     expect(screen.getByRole('button', { name: 'Model: Graph default, Default' })).toBeInTheDocument()
@@ -160,9 +167,52 @@ it('does not resolve a profile without a default to an unrelated provider model'
     vi.mocked(useLlmProfiles).mockReturnValue([{ id: 'team', provider: 'codex', configured: true, models: ['profile-only'] }])
     render(<Editor value={{ ...initial, provider: null, llm_profile: 'team' }} />)
     await waitFor(() => expect(fetchProjectChatModelsValidated).toHaveBeenCalledOnce())
-    await user.click(screen.getByRole('button', { name: 'Model: Graph default, Default' }))
+    // A profile with no default model runs none until one is chosen.
+    await user.click(screen.getByRole('button', { name: 'Model: No model, team' }))
     expect(within(screen.getByRole('group', { name: 'Codex / team' })).getByRole('option', { name: 'profile-only' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Reasoning effort:/ })).not.toBeInTheDocument()
+})
+
+it('shows an owned selection with no model as incomplete exactly when a launch would refuse it', async () => {
+    const acp = (offersChoice: boolean) => ({ status: 'available' as const, error: null, setup_status: 'ready' as const,
+        capabilities: { model_selection: { state: offersChoice ? 'supported' as const : 'unsupported' as const, reason: '' } } })
+    vi.mocked(fetchProjectChatModelsValidated).mockResolvedValue({ ...catalog,
+        providers: { ...catalog.providers, 'acp:choosy': { ...acp(true), label: 'Choosy' }, 'acp:plain': { ...acp(false), label: 'Plain' }, 'acp:slow': { status: 'checking', error: null, label: 'Slow' } },
+        models: [...catalog.models, { provider: 'acp:choosy', id: 'deep', display: 'Deep', is_default: true }, { provider: 'acp:plain', id: '', display: 'Harness default', is_default: true }] })
+    vi.mocked(useLlmProfiles).mockReturnValue([{ id: 'team', provider: 'codex', configured: true, models: ['discovered'], default_model: 'discovered' },
+        { id: 'gemini', provider: 'gemini', configured: true, models: ['gemini-pro'], default_model: 'gemini-pro' },
+        { id: 'constructor', provider: 'openai', configured: true, models: ['ctor-model'], default_model: 'ctor-model' }])
+    const trigger = async (value: ModelSettings) => {
+        const view = render(<Editor value={value} />)
+        await waitFor(() => expect(fetchProjectChatModelsValidated).toHaveBeenCalled())
+        const button = await screen.findByRole('button', { name: /^Model:/ })
+        await waitFor(() => expect(button).not.toHaveAccessibleName(/Loading/))
+        return { button, view }
+    }
+    // An ACP harness that offers a choice of model needs one; a launch can't supply it beneath a step's harness.
+    // The harness default marker names no model either.
+    let button: HTMLElement, view: ReturnType<typeof render>
+    for (const value of [{ ...cleared, provider: 'acp:choosy' }, { ...cleared, provider: 'ACP:choosy', model: 'Harness Default' }]) {
+        ({ button, view } = await trigger(value))
+        await waitFor(() => expect(button).toHaveAccessibleName(/^Model: No model, (Choosy|ACP:choosy)$/))
+        expect(button).toHaveAttribute('aria-invalid', 'true')
+        view.unmount()
+    }
+    // An ACP harness that offers none runs its own default, as does a profile named by its provider selector,
+    // through the runtime's normalization (an ACP prefix in any case, google for gemini, any custom profile ID),
+    // and the chooser shows that default. A harness still being checked is not yet known to need one.
+    for (const [value, label] of [
+        [{ ...cleared, provider: 'ACP:plain' }, 'Model: Harness default, Plain, Default'],
+        [{ ...cleared, provider: 'Team' }, 'Model: discovered, team, Default'],
+        [{ ...cleared, provider: ' Google ' }, 'Model: gemini-pro, gemini, Default'],
+        [{ ...cleared, provider: 'constructor' }, 'Model: ctor-model, constructor, Default'],
+        [{ ...cleared, provider: 'acp:slow' }, 'Model: Graph default, Default'],
+    ] as const) {
+        ({ button, view } = await trigger(value))
+        expect(button).toHaveAccessibleName(label)
+        expect(button).toHaveAttribute('aria-invalid', 'false')
+        view.unmount()
+    }
 })
 
 it('preserves disabled and invalid styling and message', async () => {
@@ -555,6 +605,25 @@ it('offers Service tier identically for Codex and Claude, keeping Standard as th
     expect(onChange.mock.lastCall?.[0].service_tier ?? null).toBeNull()
 })
 
+it('a scope naming the inherited harness owns its selection, taking none of the inherited model, effort or tier', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    const inherited: ModelSettings = { ...initial, model: 'other', reasoning_effort: 'medium', service_tier: 'fast' }
+    render(<Editor value={initial} inherited={inherited} onChange={onChange} />)
+    // Naming Codex with no model runs no model: neither the inherited one nor a catalog default.
+    const trigger = await screen.findByRole('button', { name: 'Model: No model, Codex' })
+    expect(trigger).not.toHaveAttribute('data-inherited')
+    expect(trigger).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.queryByRole('button', { name: /Tier: Fast/ })).not.toBeInTheDocument()
+    // With no model, it offers no efforts: not the inherited model's, nor the catalog default's.
+    expect(screen.queryByRole('button', { name: /^Reasoning effort:/ })).not.toBeInTheDocument()
+    // Choosing a model takes no inherited tier with it.
+    await user.click(screen.getByRole('button', { name: /^Model:/ }))
+    await user.click(screen.getByRole('option', { name: 'Claude' }))
+    expect(onChange.mock.lastCall?.[0]).toMatchObject({ provider: 'claude-code', model: 'claude-discovered' })
+    expect(onChange.mock.lastCall?.[0].service_tier ?? null).toBeNull()
+})
+
 it('notes a chosen model its provider no longer lists', async () => {
     const view = render(<Editor value={{ ...initial, model: 'retired' }} />)
     const button = await screen.findByRole('button', { name: 'Model: retired, Codex' })
@@ -625,6 +694,24 @@ it('offers an ACP harness by its label, with a null-model harness default, exact
     expect(onChange.mock.lastCall?.[0].session_config).toBeUndefined()
     await user.click(screen.getByRole('button', { name: /^Model:/ }))
     expect(screen.queryByRole('group', { name: 'Session controls' })).not.toBeInTheDocument()
+})
+
+it('keeps the inherited ACP session controls when the inherited model is chosen from the catalog', async () => {
+    vi.mocked(fetchProjectChatModelsValidated).mockResolvedValue({
+        providers: { 'acp:fake': { status: 'available', error: null, label: 'Fake ACP', setup_status: 'ready',
+            config_options: [{ id: 'Approval', name: 'Approval', type: 'select', currentValue: 'ask', options: [{ value: 'ask', name: 'Ask' }, { value: 'auto', name: 'Auto' }] }] } },
+        models: [{ provider: 'acp:fake', id: 'deep', display: 'Deep', is_default: true }],
+    })
+    const user = userEvent.setup(), onChange = vi.fn()
+    // The inherited selector may name the harness in another spelling than the catalog's.
+    for (const provider of ['acp:fake', 'ACP:fake']) {
+        const view = render(<Editor value={cleared} inherited={{ ...cleared, provider, model: 'deep', session_config: { Approval: 'auto' } }} onChange={onChange} />)
+        await user.click(await screen.findByRole('button', { name: /^Model: Deep/i }))
+        await user.click(within(screen.getByRole('group', { name: 'Fake ACP', exact: true })).getByRole('option', { name: 'Deep' }))
+        // The step now owns its harness, so nothing below supplies these controls any more.
+        expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'acp:fake', model: 'deep', session_config: { Approval: 'auto' } }))
+        view.unmount()
+    }
 })
 
 it('refetches quietly on open, so values a harness acknowledged since can be chosen', async () => {
