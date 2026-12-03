@@ -50,6 +50,7 @@ pub(crate) struct Finished {
     closed: Vec<(String, String)>,
     settled: Vec<String>,
     created: bool,
+    project_created: bool,
 }
 
 impl ConversationRepository {
@@ -108,6 +109,7 @@ impl ConversationRepository {
                         .iter()
                         .map(|turn_id| (conversation_id.to_string(), turn_id.clone()))
                         .collect(),
+                    projects_changed: finished.project_created,
                 });
             },
         )?;
@@ -160,6 +162,7 @@ pub(crate) struct Op<'a> {
     settings_changed: bool,
     touched: bool,
     created: bool,
+    project_created: bool,
     changes_before: u64,
     closed: Vec<(String, String)>,
     settled: Vec<String>,
@@ -184,7 +187,7 @@ impl<'a> Op<'a> {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?;
-        let (meta, created) = match row {
+        let (meta, created, project_created) = match row {
             Some((_, _, _, true)) => return Err(missing(conversation_id)),
             Some((stored_project, _, _, false)) if stored_project != project_path => {
                 return Err(commit_rejected(
@@ -197,11 +200,11 @@ impl<'a> Op<'a> {
                 meta.conversation_id = conversation_id.to_string();
                 meta.project_path = project_path.to_string();
                 meta.conversation_handle = handle;
-                (meta, false)
+                (meta, false, false)
             }
             None if open == Open::Existing => return Err(missing(conversation_id)),
             None => {
-                store
+                let (_, project_created) = store
                     .registry()
                     .ensure_project_paths_in(connection, project_path)?;
                 let mut meta = ConversationMeta::new(conversation_id, project_path);
@@ -228,7 +231,7 @@ impl<'a> Op<'a> {
                     launched_run_ids: Vec::new(),
                     metadata: to_object(&meta)?,
                 })?;
-                (meta, true)
+                (meta, true, project_created)
             }
         };
         Ok(Self {
@@ -242,6 +245,7 @@ impl<'a> Op<'a> {
             settings_changed: false,
             touched: false,
             created,
+            project_created,
             changes_before,
             closed: Vec::new(),
             settled: Vec::new(),
@@ -310,6 +314,7 @@ impl<'a> Op<'a> {
             closed: self.closed,
             settled: self.settled,
             created: self.created,
+            project_created: self.project_created,
         }))
     }
 

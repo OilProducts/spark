@@ -1315,3 +1315,50 @@ fn project_state_updates_and_deletion_never_interleave() {
     assert_eq!(registry.read_project_record(path).unwrap(), None);
     assert!(!registry.project_paths(path).unwrap().root.exists());
 }
+
+#[test]
+fn project_registry_commit_notices_fire_only_when_projects_change() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let store = ConversationStore::open(&home).unwrap();
+    let notices = std::sync::Arc::new(std::sync::Mutex::new(Vec::<
+        spark_storage::conversation::CommitNotice,
+    >::new()));
+    let sink = notices.clone();
+    store.set_commit_listener(std::sync::Arc::new(move |notice| {
+        sink.lock().unwrap().push(notice.clone());
+    }));
+    let take_projects_changed = || -> usize {
+        notices
+            .lock()
+            .unwrap()
+            .drain(..)
+            .filter(|notice| notice.projects_changed)
+            .count()
+    };
+
+    let auto_path = temp.path().join("auto").to_string_lossy().into_owned();
+    store.ensure_project_paths(&auto_path).unwrap();
+    assert_eq!(take_projects_changed(), 1);
+
+    // Repeating ensure_project_paths on an already-registered project must not notify.
+    store.ensure_project_paths(&auto_path).unwrap();
+    assert_eq!(take_projects_changed(), 0);
+
+    // Creating a conversation on a brand-new project emits projects_changed once.
+    let conv_path = temp.path().join("conv").to_string_lossy().into_owned();
+    let repo = ConversationRepository::new(store.clone());
+    repo.touch_conversation("chat-1", &conv_path).unwrap();
+    assert_eq!(take_projects_changed(), 1);
+
+    // A second conversation on the already-registered project must not emit projects_changed.
+    repo.touch_conversation("chat-2", &conv_path).unwrap();
+    assert_eq!(take_projects_changed(), 0);
+
+    // Deleting a registered project emits projects_changed.
+    let deleted = ProjectRegistry::new(&home)
+        .deletable_project(&conv_path)
+        .unwrap();
+    store.delete_project(&deleted, &|_| {}).unwrap();
+    assert_eq!(take_projects_changed(), 1);
+}

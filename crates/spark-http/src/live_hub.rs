@@ -215,6 +215,12 @@ impl WorkspaceLiveHub {
                             .any(|(settled, owner)| settled == conversation && owner == turn)
                 });
         }
+        if notice.projects_changed {
+            self.publish_projects_change();
+        }
+        if notice.conversations.is_empty() {
+            return;
+        }
         for subscriber in self.live_subscribers() {
             let Some(query) = subscriber.query.as_ref() else {
                 continue;
@@ -253,6 +259,20 @@ impl WorkspaceLiveHub {
             cursor: None,
             reason: None,
             payload: serde_json::json!({"scope": scope, "section": section, "revision": revision}),
+        });
+    }
+
+    pub(crate) fn publish_projects_change(&self) {
+        self.publish(LiveEnvelope {
+            event_type: "projects.changed".into(),
+            project_path: None,
+            resource: spark_workspace::LiveResource {
+                kind: "projects".into(),
+                id: None,
+            },
+            cursor: None,
+            reason: None,
+            payload: json!({}),
         });
     }
 
@@ -537,6 +557,7 @@ mod live_queue_tests {
                 .iter()
                 .map(|(c, t)| (c.to_string(), t.to_string()))
                 .collect(),
+            projects_changed: false,
         }
     }
 

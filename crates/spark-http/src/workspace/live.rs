@@ -347,6 +347,7 @@ fn sse_data_frame(envelope: &spark_workspace::live::LiveEnvelope) -> Bytes {
 
 fn live_query_subscribes(query: &spark_workspace::live::LiveQuery) -> bool {
     query.include_settings
+        || query.include_projects
         || query.conversation_id.is_some()
         || query.run_id.is_some()
         || query.include_runs_overview

@@ -184,8 +184,7 @@ impl WorkspaceMissionService {
         if project_path.trim().is_empty() {
             return Err(invalid("Project path is required"));
         }
-        Ok(ProjectRegistry::new(self.settings.data_dir.clone())
-            .ensure_project_paths(project_path)?)
+        Ok(self.store.ensure_project_paths(project_path)?)
     }
     fn load(
         repo: &RecordRepository,

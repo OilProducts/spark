@@ -32,6 +32,7 @@ pub struct RawLiveQuery {
     pub triggers_project_path: Option<String>,
     pub include_workflow_log: Option<String>,
     pub include_settings: Option<String>,
+    pub include_projects: Option<String>,
     pub include_missions: Option<String>,
     pub missions_project_path: Option<String>,
     pub include_conversations: Option<String>,
@@ -55,6 +56,7 @@ pub struct LiveQuery {
     pub triggers_project_path: Option<String>,
     pub include_workflow_log: bool,
     pub include_settings: bool,
+    pub include_projects: bool,
     pub include_missions: bool,
     pub missions_project_path: Option<String>,
     /// Thread-list summaries, of one project or of every project.
@@ -158,6 +160,7 @@ pub fn validate_live_query(raw: RawLiveQuery) -> WorkspaceResult<LiveQuery> {
         triggers_project_path,
         include_workflow_log,
         include_settings: parse_bool(raw.include_settings.as_deref()),
+        include_projects: parse_bool(raw.include_projects.as_deref()),
         include_missions: parse_bool(raw.include_missions.as_deref()),
         missions_project_path: normalize_project_path_opt(raw.missions_project_path.as_deref())?,
         include_conversations: parse_bool(raw.include_conversations.as_deref()),
@@ -445,6 +448,7 @@ pub fn trigger_delete_envelope(deleted: &Value, project_path: Option<String>) ->
 pub fn envelope_matches_query(envelope: &LiveEnvelope, query: &LiveQuery) -> bool {
     match envelope.resource.kind.as_str() {
         "settings" => query.include_settings,
+        "projects" => query.include_projects,
         "conversation" => {
             let Some(expected_id) = query.conversation_id.as_deref() else {
                 return false;
@@ -783,6 +787,9 @@ pub fn lagged_resync_envelopes(query: &LiveQuery) -> Vec<LiveEnvelope> {
             None,
             REASON,
         ));
+    }
+    if query.include_projects {
+        envelopes.push(resync_required("projects", None, None, REASON));
     }
     if let Some(run_id) = query.run_id.as_deref() {
         envelopes.push(resync_required(

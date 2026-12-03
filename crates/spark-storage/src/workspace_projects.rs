@@ -106,16 +106,27 @@ impl ProjectRegistry {
     }
 
     pub fn ensure_project_paths(&self, project_path: &str) -> Result<ProjectPaths> {
+        self.ensure_project_paths_with_created(project_path)
+            .map(|(paths, _)| paths)
+    }
+
+    /// `ensure_project_paths`, also reporting whether a brand-new row was
+    /// inserted into `projects`.
+    pub(crate) fn ensure_project_paths_with_created(
+        &self,
+        project_path: &str,
+    ) -> Result<(ProjectPaths, bool)> {
         self.ensure_project_paths_in(&self.connection()?, project_path)
     }
 
     /// `ensure_project_paths` on `connection`, which a caller already inside
-    /// a write transaction on the state database passes.
+    /// a write transaction on the state database passes. Returns whether a
+    /// brand-new row was inserted into `projects`.
     pub(crate) fn ensure_project_paths_in(
         &self,
         connection: &Connection,
         project_path: &str,
-    ) -> Result<ProjectPaths> {
+    ) -> Result<(ProjectPaths, bool)> {
         let project_paths = self.project_paths(project_path)?;
         for directory in [&project_paths.root, &project_paths.conversations_dir] {
             fs::create_dir_all(directory).map_err(|source| {
@@ -123,7 +134,7 @@ impl ProjectRegistry {
             })?;
         }
         let now = iso_now();
-        connection.execute(
+        let inserted = connection.execute(
             "INSERT INTO projects (project_id, project_path, display_name, created_at, \
              last_opened_at) VALUES (?1, ?2, ?3, ?4, ?4) ON CONFLICT DO NOTHING",
             params![
@@ -133,7 +144,7 @@ impl ProjectRegistry {
                 now
             ],
         )?;
-        Ok(project_paths)
+        Ok((project_paths, inserted > 0))
     }
 
     pub fn register_project(&self, project_path: &str) -> Result<ProjectRecord> {
