@@ -116,21 +116,24 @@ function inheritUnsetSecondarySettings(
 }
 
 /**
- * Whether a scope that sets its own harness runs no model: it names none, and its harness has no
- * default to run (a provider other than an ACP harness, or a profile without a default model).
- * A launch refuses such a selection, and layers below it cannot complete it.
+ * Whether a scope that sets its own harness runs no model, as a launch decides it: it names none, and
+ * its harness has no default to run. That is an ACP harness that offers a choice of model, a profile
+ * (named as either selector) with no default model, or any other provider. A launch refuses such a
+ * selection, and layers below it cannot complete it. A harness or profile not yet discovered is left
+ * to the launch to check.
  */
 export function isIncompleteModelSelection(
     value: Pick<ModelSettings, 'provider' | 'llm_profile' | 'model'>,
     profiles: LlmProfileMetadata[],
+    statuses?: ProjectChatModelsResponse['providers'],
 ): boolean {
-    if (value.model) return false
-    if (value.llm_profile) {
-        // An unknown (or not yet loaded) profile is left to the launch to check.
-        const profile = profiles.find((entry) => entry.id === value.llm_profile)
-        return Boolean(profile && !profile.default_model)
+    if (value.model || (!value.provider && !value.llm_profile)) return false
+    if (!value.llm_profile && value.provider!.startsWith('acp:')) {
+        return statuses?.[value.provider!]?.capabilities?.model_selection?.state === 'supported'
     }
-    return Boolean(value.provider) && !value.provider!.startsWith('acp:')
+    const selector = (value.llm_profile ?? value.provider!).trim().toLowerCase()
+    const profile = profiles.find((entry) => entry.id.toLowerCase() === selector)
+    return profile ? !profile.default_model : !value.llm_profile
 }
 
 /** A scope that sets no harness inherits from `inherited`; one that sets a harness owns its selection wholesale. */
@@ -358,28 +361,28 @@ export function selectModelSettings(
     discovery: ModelDiscoveryState | null,
     inherited?: ModelSettings,
 ): ModelSettings {
-    const same = selection.provider === value.provider
-        && selection.llm_profile === value.llm_profile
-        && (selection.model || null) === value.model
-    const unknown = !!selection.provider && selection.provider === value.provider && isProviderChecking(discovery, selection.provider)
+    // A scope that sets no harness starts from what it runs: the selection it saves owns its harness,
+    // so it keeps the inherited controls the chosen model offers, as an explicit selection would.
+    const from = !value.provider && !value.llm_profile ? effectiveModelSettings(value, inherited) : value
+    const same = selection.provider === from.provider
+        && selection.llm_profile === from.llm_profile
+        && (selection.model || null) === from.model
+    const unknown = !!selection.provider && selection.provider === from.provider && isProviderChecking(discovery, selection.provider)
     const meta = resolveModelSettings({ ...EMPTY_MODEL_SETTINGS, ...selection }, profiles, discovery).meta
     const keep = (current: string | null | undefined, offered?: string[]) =>
         same || unknown || current == null || offered?.includes(current) ? current : null
-    const thinking = keep(value.thinking, meta?.supported_thinking)
-    // An inherited tier goes with an inherited selection to a model that offers it.
-    const inherits = !value.provider && !value.llm_profile
-    const tier = (inherits ? effectiveModelSettings(value, inherited).service_tier : undefined) ?? value.service_tier
+    const thinking = keep(from.thinking, meta?.supported_thinking)
     return {
-        ...value,
+        ...from,
         provider: selection.provider,
         llm_profile: selection.llm_profile,
         model: selection.model || null,
         thinking,
-        thinking_budget_tokens: thinking === value.thinking ? value.thinking_budget_tokens : null,
-        reasoning_mode: keep(value.reasoning_mode, meta?.supported_reasoning_modes),
-        reasoning_summary: keep(value.reasoning_summary, meta?.supported_reasoning_summaries),
-        service_tier: keep(tier, meta?.supported_service_tiers),
-        session_config: selection.provider === value.provider ? value.session_config : undefined,
+        thinking_budget_tokens: thinking === from.thinking ? from.thinking_budget_tokens : null,
+        reasoning_mode: keep(from.reasoning_mode, meta?.supported_reasoning_modes),
+        reasoning_summary: keep(from.reasoning_summary, meta?.supported_reasoning_summaries),
+        service_tier: keep(from.service_tier, meta?.supported_service_tiers),
+        session_config: selection.provider === from.provider ? from.session_config : undefined,
     }
 }
 

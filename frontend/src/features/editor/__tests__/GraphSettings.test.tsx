@@ -617,6 +617,36 @@ describe('Graph and settings behavior', () => {
     expect(execution.llm_model).toBeUndefined()
   })
 
+  it('Apply to agent steps refuses an ACP harness that needs a model, and keeps one that runs its own default', async () => {
+    const originalFetch = fetch
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/chat-models')) {
+        const acp = (state: string) => ({ status: 'available', error: null, setup_status: 'ready', capabilities: { model_selection: { state, reason: '' } } })
+        return Promise.resolve(Response.json({ models: [{ provider: 'acp:choosy', id: 'deep', display: 'Deep', is_default: true }, { provider: 'acp:plain', id: '', display: 'Harness default', is_default: true }],
+          providers: { codex: { status: 'available', error: null }, 'acp:choosy': acp('supported'), 'acp:plain': acp('unsupported') } }))
+      }
+      return originalFetch(input, init)
+    }))
+    const view = (provider: string) => {
+      useStore.setState({ flowMetadata: { llm_provider: provider } })
+      return render(
+        <ReactFlowProvider defaultNodes={[
+          { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task' } },
+          { id: 'done', position: { x: 0, y: 100 }, data: { label: 'Done', kind: 'exit' } },
+        ]} defaultEdges={[{ id: 'review-done', source: 'review', target: 'done' }]}>
+          <GraphSettings />
+        </ReactFlowProvider>,
+      )
+    }
+    // A launch may name the model for a flow on a harness that offers a choice; pinned on a step, it can't.
+    const choosy = view('acp:choosy')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply to 1 agent step' })).toHaveAttribute('title', 'Choose a model before applying these defaults.'))
+    expect(screen.getByRole('button', { name: 'Apply to 1 agent step' })).toBeDisabled()
+    choosy.unmount()
+    view('acp:plain')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply to 1 agent step' })).toBeEnabled())
+  })
+
   it('round-trips a node session through runtime config', () => {
     const flow = buildFlow(
       [{ id: 'task', position: { x: 0, y: 0 }, data: { label: 'Task', kind: 'agent_task', session: 'work' } }],
