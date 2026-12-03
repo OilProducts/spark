@@ -460,7 +460,7 @@ it('switches a new chat\'s mode at the revision a model save before it acknowled
             { provider: 'codex', id: 'gpt-5.4', display: 'GPT-5.4', is_default: true, supported_reasoning_efforts: ['medium'], default_reasoning_effort: 'medium' },
         ] }
         if (url.endsWith('/workspace/api/settings')) return { models: { scope: 'workspace', source: 'workspace', revision: '1', stored: null,
-            effective: { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null } } }
+            effective: { provider: 'codex', model: null, reasoning_effort: null } } }
         if (method === 'PUT' && url.endsWith('/settings')) return puts().length === 1 ? modelSaved.promise : conversationMutationAck(thread(9))
         if (url.endsWith('/projects/state')) return projectSaved.promise
         return {}
@@ -472,7 +472,7 @@ it('switches a new chat\'s mode at the revision a model save before it acknowled
     })
     const { result, unmount } = renderHook(() => useProjectsHomeController())
     await waitFor(() => expect(result.current.surfaceProps.onChatModeChange).toBeDefined())
-    act(() => result.current.surfaceProps.onModelSettingsChange({ provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: 'medium' }))
+    act(() => result.current.surfaceProps.onModelSettingsChange({ provider: 'codex', model: 'gpt-5.4', reasoning_effort: 'medium' }))
     await waitFor(() => expect(puts()).toHaveLength(1))
     act(() => result.current.surfaceProps.onChatModeChange?.('plan'))
     await switchEnvironment(null)
@@ -509,7 +509,7 @@ it('leaves a newer send in the same chat pending and sending when a retired work
             { provider: 'codex', id: 'gpt-5.4', display: 'GPT-5.4', is_default: true, supported_reasoning_efforts: ['medium'], default_reasoning_effort: 'medium' },
         ] }
         if (url.endsWith('/workspace/api/settings')) return { models: { scope: 'workspace', source: 'workspace', revision: '1', stored: null,
-            effective: { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null } } }
+            effective: { provider: 'codex', model: null, reasoning_effort: null } } }
         if (method === 'POST' && url.endsWith('/turns')) return turns[posts().length - 1].promise
         return {}
     }
@@ -566,7 +566,7 @@ it('keeps a refused send\'s text, files and error for the chat it was sent in, t
             { provider: 'codex', id: 'gpt-5.4', display: 'GPT-5.4', is_default: true, supported_reasoning_efforts: ['medium'], default_reasoning_effort: 'medium' },
         ] }
         if (url.endsWith('/workspace/api/settings')) return { models: { scope: 'workspace', source: 'workspace', revision: '1', stored: null,
-            effective: { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null } } }
+            effective: { provider: 'codex', model: null, reasoning_effort: null } } }
         if (method === 'GET' && url.endsWith('/workspace/api/projects')) return projectsHeld?.promise ?? [project(PROJECT, serverChat), project('/tmp/other', null)]
         if (method === 'PATCH' && url.endsWith('/projects/state')) {
             serverChat = (bodies.at(-1) as { active_conversation_id?: string }).active_conversation_id ?? serverChat
@@ -652,7 +652,7 @@ it('opens a new chat\'s late-refused first send again once its project, with no 
             { provider: 'codex', id: 'gpt-5.4', display: 'GPT-5.4', is_default: true, supported_reasoning_efforts: ['medium'], default_reasoning_effort: 'medium' },
         ] }
         if (url.endsWith('/workspace/api/settings')) return { models: { scope: 'workspace', source: 'workspace', revision: '1', stored: null,
-            effective: { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null } } }
+            effective: { provider: 'codex', model: null, reasoning_effort: null } } }
         if (method === 'GET' && url.endsWith('/workspace/api/projects')) return [project(PROJECT, serverChat), project('/tmp/other', null)]
         if (method === 'GET' && url.includes('/workspace/api/projects/conversations')) return summarySnapshot([
             { conversation_id: 'conversation-1', project_path: PROJECT, title: 'Thread', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z', revision: 3, turns: [], segments: [] },
@@ -721,7 +721,7 @@ it('keeps a new chat\'s late-refused first send, opened again on a return, when 
             { provider: 'codex', id: 'gpt-5.4', display: 'GPT-5.4', is_default: true, supported_reasoning_efforts: ['medium'], default_reasoning_effort: 'medium' },
         ] }
         if (url.endsWith('/workspace/api/settings')) return { models: { scope: 'workspace', source: 'workspace', revision: '1', stored: null,
-            effective: { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null } } }
+            effective: { provider: 'codex', model: null, reasoning_effort: null } } }
         if (method === 'GET' && url.endsWith('/workspace/api/projects')) return [project(PROJECT, serverChat), project('/tmp/other', null)]
         if (method === 'GET' && url.includes('/workspace/api/projects/conversations')) return summarySnapshot([
             { conversation_id: 'conversation-1', project_path: PROJECT, title: 'Thread', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z', revision: 3, turns: [], segments: [] },
@@ -811,7 +811,7 @@ it.each([[0, 4, 5], [1, 5, 4], [0, 5, 6]])('keeps a restored chat open and sendi
             { provider: 'codex', id: 'gpt-5.4', display: 'GPT-5.4', is_default: true, supported_reasoning_efforts: ['medium'], default_reasoning_effort: 'medium' },
         ] }
         if (url.endsWith('/workspace/api/settings')) return { models: { scope: 'workspace', source: 'workspace', revision: '1', stored: null,
-            effective: { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null } } }
+            effective: { provider: 'codex', model: null, reasoning_effort: null } } }
         if (method === 'GET' && url.endsWith('/workspace/api/projects')) return [project(PROJECT, serverChat), project('/tmp/other', null)]
         if (method === 'GET' && url.includes('/workspace/api/projects/conversations')) return summarySnapshot([thread(3)], { project_path: PROJECT })
         if (method === 'GET' && url.includes('/workspace/api/conversations/conversation-1?')) return conversationPage(thread(3))

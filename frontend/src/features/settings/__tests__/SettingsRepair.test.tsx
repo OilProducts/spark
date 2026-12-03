@@ -94,7 +94,6 @@ it('parses and repairs malformed model defaults when repair_defaults is null', a
             view = { scope: 'workspace', source: 'workspace', revision: 'clean-two', stored: null, effective: null, validation_errors: [] }
             return new Response(JSON.stringify({ utility_models: view }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
-        if (url.includes('/llm-profiles')) return new Response(JSON.stringify({ profiles: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         if (url.includes('/settings')) return new Response(JSON.stringify({ utility_models: view }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }))
@@ -126,7 +125,6 @@ it('offers Reset to defaults for a hand-edited empty utility models section and 
             view = { ...view, revision: 'clean-two', stored: null, repair_defaults: undefined, validation_errors: [] }
             return json({ utility_models: view })
         }
-        if (url.includes('/llm-profiles')) return json({ profiles: [] })
         if (url.includes('/settings')) return json({ utility_models: view })
         return json({})
     }))

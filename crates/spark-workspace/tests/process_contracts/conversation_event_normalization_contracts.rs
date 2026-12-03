@@ -85,7 +85,6 @@ fn start_turn_persists_one_user_one_assistant_turn_settings_and_events() {
         .expect("snapshot");
     assert_eq!(snapshot["chat_mode"], "plan");
     assert_eq!(snapshot["provider"], "openai");
-    assert_eq!(snapshot["llm_profile"], Value::Null);
     assert_eq!(snapshot["reasoning_effort"], "high");
     assert_eq!(snapshot["title"], "Build this feature");
     let turns = snapshot["turns"].as_array().expect("turns");
@@ -818,7 +817,6 @@ fn start_turn_agent_history_does_not_hydrate_removed_legacy_state_turns() {
             "chat_mode": "chat",
             "provider": "codex",
             "model": null,
-            "llm_profile": null,
             "reasoning_effort": null,
             "title": "Legacy conversation",
             "created_at": "2026-01-01T00:00:00Z",

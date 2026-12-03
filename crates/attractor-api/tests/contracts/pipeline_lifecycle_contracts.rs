@@ -144,15 +144,6 @@ fn start_pipeline_uses_launch_context_llm_selection_before_graph_defaults() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     fs::create_dir_all(&settings.config_dir).expect("config dir");
-    fs::write(
-        settings.config_dir.join("spark.toml"),
-        r#"[llm_profiles.launch-profile]
-provider = "openai_compatible"
-base_url = "http://localhost:4000/v1"
-models = ["launch-model"]
-"#,
-    )
-    .unwrap();
     let project_path = temp.path().join("Project Launch Context");
     let service = AttractorApiService::new(settings.clone());
 
@@ -1034,9 +1025,9 @@ fn node_overrides_resolve_their_nodes_and_reject_invalid_targets_and_split_sessi
     fs::create_dir_all(&settings.config_dir).expect("config dir");
     fs::write(
         settings.config_dir.join("spark.toml"),
-        "[models]\nprovider = \"codex\"\nmodel = \"M0\"\n[llm_profiles.gw]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"M2\"]\ndefault_model = \"M2\"\n",
+        "[models]\nprovider = \"codex\"\nmodel = \"M0\"\n",
     )
-    .expect("profiles");
+    .expect("models");
     let roles = settings.bundled_dir().join("roles");
     fs::create_dir_all(&roles).expect("roles");
     fs::write(

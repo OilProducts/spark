@@ -398,12 +398,6 @@ fn settings_validation_rejects_choice_offering_harnesses_without_a_model() {
     )
     .expect("settings");
     std::fs::create_dir_all(&settings.config_dir).expect("config dir");
-    std::fs::write(
-        settings.config_dir.join("spark.toml"),
-        "[llm_profiles.no_default]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"m1\"]\n\
-         [llm_profiles.with_default]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"m1\"]\ndefault_model = \"m1\"\n",
-    )
-    .expect("spark.toml");
 
     for provider in [
         "codex",

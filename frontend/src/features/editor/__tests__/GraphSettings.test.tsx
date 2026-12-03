@@ -29,7 +29,7 @@ const buildFlow = (
   TEST_GRAPH_FLOW,
   buildCanonicalFlowModelFromEditorState(TEST_GRAPH_FLOW, { nodes, edges, flowMetadata, flow }),
 )
-let serverModels = { provider: 'openai' as string | null, llm_profile: null as string | null, model: 'gpt-5.3' as string | null, reasoning_effort: 'high' as string | null }
+let serverModels = { provider: 'openai' as string | null, model: 'gpt-5.3' as string | null, reasoning_effort: 'high' as string | null }
 let settingsRevision = 1
 
 const resetGraphSettingsState = () => {
@@ -94,7 +94,7 @@ describe('Graph and settings behavior', () => {
   beforeEach(() => {
     resetFlowSaveBaselines()
     resetGraphSettingsState()
-    serverModels = { provider: 'openai', llm_profile: null, model: 'gpt-5.3', reasoning_effort: 'high' }
+    serverModels = { provider: 'openai', model: 'gpt-5.3', reasoning_effort: 'high' }
     settingsRevision = 1
     vi.stubGlobal(
       'fetch',
@@ -105,7 +105,7 @@ describe('Graph and settings behavior', () => {
             ? input.toString()
             : input.url
         const method = init?.method ?? 'GET'
-        if (url.includes('/chat-models')) return Response.json({ models: [{ provider: 'anthropic', id: 'claude-sonnet-4-6', supported_reasoning_efforts: ['low', 'medium', 'high', 'xhigh', 'max'] }, { provider: 'codex', id: 'gpt-5.5', supported_service_tiers: ['fast'] }, { provider: 'openai', id: 'gpt-5.3', supported_reasoning_efforts: ['low', 'medium', 'high', 'xhigh'] }], providers: { codex: { status: 'available', error: null, label: 'Codex' } }, provider_reasoning_efforts: { openai: ['low', 'medium', 'high', 'xhigh'], anthropic: ['low', 'medium', 'high', 'xhigh', 'max'] } })
+        if (url.includes('/chat-models')) return Response.json({ models: [{ provider: 'anthropic', id: 'claude-sonnet-4-6', supported_reasoning_efforts: ['low', 'medium', 'high', 'xhigh', 'max'] }, { provider: 'codex', id: 'gpt-5.5', supported_service_tiers: ['fast'] }, { provider: 'openai', id: 'gpt-5.3', supported_reasoning_efforts: ['low', 'medium', 'high', 'xhigh'] }], providers: { codex: { status: 'available', error: null, label: 'Codex' } } })
         if (url.endsWith('/workspace/api/settings')) {
           if (method === 'PATCH') {
             const body = JSON.parse(String(init?.body))
@@ -148,7 +148,7 @@ describe('Graph and settings behavior', () => {
   it('keeps custom model drafts through failed saves and reloads persisted values on Discard', async () => {
     const user = userEvent.setup()
     useStore.setState({ activeProjectPath: null })
-    serverModels = { provider: 'openai', llm_profile: null, model: 'private-model', reasoning_effort: 'high' }
+    serverModels = { provider: 'openai', model: 'private-model', reasoning_effort: 'high' }
     render(<SettingsPanel />)
     await screen.findByRole('button', { name: /Model: private-model/ })
     await customModel(user, 'custom:next')
@@ -436,7 +436,7 @@ describe('Graph and settings behavior', () => {
 
   it('inherits the workspace default, and Standard clears the tier when pinning the workspace model', async () => {
     const user = userEvent.setup()
-    serverModels = { provider: 'codex', llm_profile: null, model: 'gpt-5.5', reasoning_effort: null, service_tier: 'fast' } as typeof serverModels
+    serverModels = { provider: 'codex', model: 'gpt-5.5', reasoning_effort: null, service_tier: 'fast' } as typeof serverModels
     render(
       <ReactFlowProvider defaultNodes={[
         { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task' } },
@@ -461,7 +461,7 @@ describe('Graph and settings behavior', () => {
 
   it('a provider-only flow naming the workspace harness owns it, so it runs no model, and Apply will not pin that on steps', async () => {
     useStore.setState({ flowMetadata: { llm_provider: 'codex' } })
-    serverModels = { provider: 'codex', llm_profile: null, model: 'gpt-5.5', reasoning_effort: 'high', service_tier: 'fast' } as typeof serverModels
+    serverModels = { provider: 'codex', model: 'gpt-5.5', reasoning_effort: 'high', service_tier: 'fast' } as typeof serverModels
     render(
       <ReactFlowProvider defaultNodes={[
         { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task' } },
@@ -534,7 +534,7 @@ describe('Graph and settings behavior', () => {
   it('Apply to agent steps keeps a flow model at Standard over a workspace Fast tier', async () => {
     const user = userEvent.setup()
     useStore.setState({ flowMetadata: { llm_provider: 'codex', llm_model: 'gpt-5.5' } })
-    serverModels = { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null, service_tier: 'fast' } as typeof serverModels
+    serverModels = { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null, service_tier: 'fast' } as typeof serverModels
     render(
       <ReactFlowProvider defaultNodes={[
         { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task', service_tier: 'fast' } },
@@ -556,7 +556,7 @@ describe('Graph and settings behavior', () => {
   it('Apply to agent steps keeps a flow harness with its own model and tier over another workspace harness', async () => {
     const user = userEvent.setup()
     useStore.setState({ flowMetadata: { llm_provider: 'claude-code', llm_model: 'claude-sonnet-4-6', service_tier: 'fast' } })
-    serverModels = { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: 'high' }
+    serverModels = { provider: 'codex', model: 'gpt-5.4', reasoning_effort: 'high' }
     render(
       <ReactFlowProvider defaultNodes={[
         { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task' } },
@@ -583,7 +583,7 @@ describe('Graph and settings behavior', () => {
         providers: { codex: { status: 'available', error: null }, 'acp:fake': { status: 'available', error: null, setup_status: 'ready' } } }))
       : originalFetch(input, init)))
     useStore.setState({ flowMetadata: { reasoning_effort: 'high' } })
-    serverModels = { provider: 'acp:fake', llm_profile: null, model: null, reasoning_effort: null, session_config: { mode: 'auto' } } as typeof serverModels
+    serverModels = { provider: 'acp:fake', model: null, reasoning_effort: null, session_config: { mode: 'auto' } } as typeof serverModels
     render(
       <ReactFlowProvider defaultNodes={[
         { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task' } },

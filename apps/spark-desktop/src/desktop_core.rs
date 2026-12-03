@@ -301,7 +301,7 @@ pub fn start_desktop_server_with_before_build(
                         return;
                     }
                 };
-                let client = spark_server::rust_llm_client_from_settings(&settings);
+                let client = spark_server::rust_llm_client_from_env();
                 // A failed build has already released the home lock and database.
                 let (app, notify) = match spark_http::build_served_app(
                     settings,

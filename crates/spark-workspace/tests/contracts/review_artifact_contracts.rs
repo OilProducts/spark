@@ -445,7 +445,6 @@ fn seed_conversation_with_requests(
             // A stale compatibility projection; turns resolve `model_settings`.
             "provider": "codex",
             "model": "stale-model",
-            "llm_profile": "stale-profile",
             "reasoning_effort": "high",
             "title": "Review thread",
             "created_at": "2026-01-01T00:00:00Z",

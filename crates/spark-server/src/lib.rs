@@ -326,28 +326,7 @@ fn attractor_runtime_handler_runner() -> attractor_runtime::RuntimeHandlerRunner
     attractor_runtime::RuntimeHandlerRunner::new().with_rust_llm_client(rust_llm_client_from_env())
 }
 
-fn rust_llm_client_from_env() -> unified_llm_adapter::Client {
-    match resolve_server_settings_with_env(&SettingsOverrides::default(), &ProcessEnvironment) {
-        Ok(settings) => rust_llm_client_from_settings(&settings),
-        Err(error) => {
-            tracing::warn!(
-                target: "spark_server",
-                error = %error,
-                "failed to resolve Spark settings for unified LLM profiles"
-            );
-            unified_llm_adapter::Client::from_env().unwrap_or_else(|error| {
-                tracing::warn!(
-                    target: "spark_server",
-                    error = %error,
-                    "failed to initialize unified LLM client from environment"
-                );
-                unified_llm_adapter::Client::new()
-            })
-        }
-    }
-}
-
-pub fn rust_llm_client_from_settings(_settings: &SparkSettings) -> unified_llm_adapter::Client {
+pub fn rust_llm_client_from_env() -> unified_llm_adapter::Client {
     let env = spark_common::paths::utf8_env_vars();
     unified_llm_adapter::Client::from_env_map(&env, None).unwrap_or_else(|error| {
         tracing::warn!(
@@ -868,7 +847,7 @@ fn run_serve_process(
         if config.port == 0 {
             settings.connections.client_api_base_url = Some(local_url.clone());
         }
-        let client = rust_llm_client_from_settings(&settings);
+        let client = rust_llm_client_from_env();
         // Fails before serving, e.g. when another server holds this home.
         let (app, _) = spark_http::build_served_app(
             settings,
