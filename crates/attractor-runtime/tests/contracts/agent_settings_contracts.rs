@@ -1,4 +1,5 @@
-//! An agent node's settings resolve from the layers of its own harness only.
+//! The highest-priority layer that selects an agent node's harness owns its
+//! settings wholesale; harness-less layers above it tweak them.
 
 use std::collections::BTreeMap;
 
@@ -31,10 +32,10 @@ fn expect(provider: &str, model: Option<&str>) -> (String, Option<String>) {
 }
 
 #[test]
-fn a_setting_applies_only_from_a_layer_of_the_resolved_harness() {
+fn the_layer_that_selects_the_harness_owns_the_selection() {
     // Nothing selected: no harness or model.
     assert_eq!(resolve(&[]), expect("", None));
-    // A model-only layer belongs to the harness below it.
+    // A model-only layer tweaks the harness below it.
     assert_eq!(
         resolve(&[
             layer(None, None, Some("m")),
@@ -42,11 +43,16 @@ fn a_setting_applies_only_from_a_layer_of_the_resolved_harness() {
         ]),
         expect("claude-code", Some("m"))
     );
-    // A switch drops the lower harness's model; a return takes it back.
+    // A switch drops the lower harness's model, and so does naming the same
+    // harness again: the lower layer contributes nothing.
     let low = layer(Some("codex"), None, Some("gpt"));
     assert_eq!(
         resolve(&[layer(Some("claude-code"), None, None), low.clone()]),
         expect("claude-code", None)
+    );
+    assert_eq!(
+        resolve(&[layer(Some("codex"), None, None), low.clone()]),
+        expect("codex", None)
     );
     assert_eq!(
         resolve(&[
@@ -54,17 +60,17 @@ fn a_setting_applies_only_from_a_layer_of_the_resolved_harness() {
             layer(Some("claude-code"), None, Some("claude")),
             low.clone()
         ]),
-        expect("codex", Some("gpt"))
+        expect("codex", None)
     );
-    // A blank selection selects nothing; aliases are one harness.
+    // A blank selection selects nothing; aliases name one harness.
     assert_eq!(
         resolve(&[layer(Some("  "), None, None), low.clone()]),
         expect("codex", Some("gpt"))
     );
     assert_eq!(
         resolve(&[
-            layer(Some("claude_code"), None, None),
-            layer(Some("claude-code"), None, Some("claude"))
+            layer(Some("claude_code"), None, Some("claude")),
+            layer(Some("codex"), None, Some("gpt"))
         ]),
         expect("claude-code", Some("claude"))
     );
@@ -76,13 +82,13 @@ fn a_setting_applies_only_from_a_layer_of_the_resolved_harness() {
     // A profile's ID in any case, or as a provider, is that profile.
     assert_eq!(
         resolve(&[
+            layer(None, None, Some("local-model")),
             layer(None, Some("LOCAL"), None),
-            layer(Some("local"), None, Some("local-model"))
         ]),
         expect("openai_compatible", Some("local-model"))
     );
     // A provider alias whose normalized ID names a profile resolves to that
-    // profile and inherits the profile layer's model.
+    // profile, and owns it: the profile layer below gives it no model.
     let alias_profile = resolve_agent_settings(
         &[
             &layer(Some("google"), None, None),
@@ -98,7 +104,7 @@ fn a_setting_applies_only_from_a_layer_of_the_resolved_harness() {
     .unwrap();
     assert_eq!(alias_profile.provider, "openai_compatible");
     assert_eq!(alias_profile.llm_profile.as_deref(), Some("gemini"));
-    assert_eq!(alias_profile.model.as_deref(), Some("profile-model"));
+    assert_eq!(alias_profile.model, None);
     // A layer naming a profile and another provider is rejected.
     assert!(
         resolve_agent_settings(&[&layer(Some("codex"), Some("local"), None)], |_| Some((
@@ -110,7 +116,7 @@ fn a_setting_applies_only_from_a_layer_of_the_resolved_harness() {
 }
 
 #[test]
-fn controls_follow_the_harness_and_budget_follows_budget_thinking() {
+fn controls_follow_the_owning_layer_and_budget_follows_budget_thinking() {
     let acp = ExecutionConfig {
         llm_provider: Some("acp:fake".into()),
         reasoning_effort: Some("Deep".into()),
@@ -122,19 +128,51 @@ fn controls_follow_the_harness_and_budget_follows_budget_thinking() {
         reasoning_effort: Some("HIGH".into()),
         thinking: Some("budget".into()),
         thinking_budget_tokens: Some(1000),
-        ..ExecutionConfig::default()
+        service_tier: Some("fast".into()),
+        ..layer(Some("codex"), None, Some("gpt"))
     };
     let none = |_: &str| None;
-    let on_acp =
-        resolve_agent_settings(&[&layer(Some("acp:fake"), None, None), &acp, &codex], none)
-            .unwrap();
+    let on_acp = resolve_agent_settings(&[&acp, &codex], none).unwrap();
     assert_eq!(on_acp.reasoning_effort.as_deref(), Some("Deep"));
     assert_eq!(on_acp.session_config, acp.session_config);
     assert_eq!(on_acp.thinking, None);
+    // A layer naming the same harness again owns it: none of the lower
+    // layer's model, controls or tier reach it.
+    let again =
+        resolve_agent_settings(&[&layer(Some("acp:fake"), None, None), &acp], none).unwrap();
+    assert_eq!(again.reasoning_effort, None);
+    assert!(again.session_config.is_empty());
+    let codex_again =
+        resolve_agent_settings(&[&layer(Some("codex"), None, None), &codex], none).unwrap();
+    assert_eq!(
+        (
+            codex_again.model,
+            codex_again.reasoning_effort,
+            codex_again.thinking,
+            codex_again.thinking_budget_tokens,
+            codex_again.service_tier
+        ),
+        (None, None, None, None, None)
+    );
     let on_codex = resolve_agent_settings(&[&codex, &acp], none).unwrap();
     assert_eq!(on_codex.reasoning_effort.as_deref(), Some("high"));
     assert!(on_codex.session_config.is_empty());
     assert_eq!(on_codex.thinking_budget_tokens, Some(1000));
+    // Harness-less layers above the owner tweak its model and controls.
+    let tweak = ExecutionConfig {
+        reasoning_effort: Some("LOW".into()),
+        ..layer(None, None, Some("gpt-mini"))
+    };
+    let tweaked = resolve_agent_settings(&[&tweak, &codex], none).unwrap();
+    assert_eq!(
+        (
+            tweaked.provider.as_str(),
+            tweaked.model.as_deref(),
+            tweaked.reasoning_effort.as_deref(),
+            tweaked.thinking_budget_tokens
+        ),
+        ("codex", Some("gpt-mini"), Some("low"), Some(1000))
+    );
     // Only native CLI harnesses normalize effort; a compatible endpoint's IDs are opaque.
     let compatible = ExecutionConfig {
         llm_provider: Some("openai_compatible".into()),
@@ -177,34 +215,33 @@ fn a_service_tier_stays_with_the_model_it_was_chosen_for() {
         reasoning_effort: Some("high".into()),
         ..ExecutionConfig::default()
     };
-    // A layer that selects nothing, or only restates the harness, keeps the
-    // model below and so its tier; another harness takes none.
+    // A harness-less layer naming no model keeps the model below and so its
+    // tier; a layer selecting a harness, even the same one, takes none.
     assert_eq!(tier(&[&effort_only, &fast]).as_deref(), Some("fast"));
-    assert_eq!(
-        tier(&[&layer(Some("codex"), None, None), &fast]).as_deref(),
-        Some("fast")
-    );
+    assert_eq!(tier(&[&layer(Some("codex"), None, None), &fast]), None);
     assert_eq!(
         tier(&[&layer(Some("claude-code"), None, None), &fast]),
         None
     );
-    // Any layer naming a model (even the same one) takes no tier from below;
-    // unset means Standard.
+    // A harness-less layer naming a model (even the same one) takes no tier
+    // from below; unset means Standard.
     assert_eq!(tier(&[&layer(None, None, Some("gpt-5.4")), &fast]), None);
-    assert_eq!(
-        tier(&[&layer(Some("codex"), None, Some("gpt-5.5")), &fast]),
-        None
-    );
-    // A layer's own tier still applies to the model below it.
+    assert_eq!(tier(&[&layer(None, None, Some("gpt-5.5")), &fast]), None);
+    // A harness-less layer's own tier applies to the model below it, and to
+    // a model named by a harness-less layer below it.
     let flex = ExecutionConfig {
         service_tier: Some("flex".into()),
         ..ExecutionConfig::default()
     };
     assert_eq!(tier(&[&flex, &fast]).as_deref(), Some("flex"));
+    assert_eq!(
+        tier(&[&flex, &layer(None, None, Some("gpt-5.4")), &fast]).as_deref(),
+        Some("flex")
+    );
 }
 
 #[test]
-fn a_launch_restating_the_flow_harness_keeps_the_flow_tier_and_a_model_override_drops_it() {
+fn flow_defaults_resolve_below_a_harness_less_launch_and_a_model_override_drops_their_tier() {
     use attractor_core::{ContextMap, FlowDefinition};
     use attractor_runtime::agent_settings::resolve_launch;
     use serde_json::json;
@@ -233,20 +270,41 @@ fn a_launch_restating_the_flow_harness_keeps_the_flow_tier_and_a_model_override_
         }
     }))
     .unwrap();
-    let launch = |model: Option<&str>| {
-        // The Run button forwards the flow's provider with any typed model override.
+    let launch = |provider: Option<&str>, model: Option<&str>| {
         let mut context = ContextMap::new();
-        context.insert(RUNTIME_LAUNCH_PROVIDER_KEY.into(), json!("codex"));
+        if let Some(provider) = provider {
+            context.insert(RUNTIME_LAUNCH_PROVIDER_KEY.into(), json!(provider));
+        }
         if let Some(model) = model {
             context.insert(RUNTIME_LAUNCH_MODEL_KEY.into(), json!(model));
         }
         let (run, nodes) =
             resolve_launch(&flow, &BTreeMap::new(), &BTreeMap::new(), &context).unwrap();
-        (run.service_tier, nodes["task"].service_tier.clone())
+        (
+            run.model.clone(),
+            run.service_tier,
+            nodes["task"].service_tier.clone(),
+        )
     };
-    assert_eq!(launch(None), (Some("fast".into()), Some("fast".into())));
-    assert_eq!(launch(Some("gpt-5.5")), (None, None));
-    assert_eq!(launch(Some("gpt-5.4")), (None, None));
+    // The Run button sends only a typed model override.
+    let flow_model = Some("gpt-5.5".to_string());
+    assert_eq!(
+        launch(None, None),
+        (flow_model, Some("fast".into()), Some("fast".into()))
+    );
+    assert_eq!(
+        launch(None, Some("gpt-5.5")),
+        (Some("gpt-5.5".into()), None, None)
+    );
+    assert_eq!(
+        launch(None, Some("gpt-5.4")),
+        (Some("gpt-5.4".into()), None, None)
+    );
+    // A launch naming the flow's harness owns it, taking none of its tier.
+    assert_eq!(
+        launch(Some("codex"), Some("gpt-5.5")),
+        (Some("gpt-5.5".into()), None, None)
+    );
 }
 
 #[test]

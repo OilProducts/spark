@@ -156,10 +156,6 @@ export function LaunchPanel({
     ].filter(Boolean).join(' · ')
     const canRetryLaunch = Boolean(projectPath) && !hasValidationErrors && !isLaunching
 
-    const selectedLlmProvider = typeof graphAttrs.llm_provider === 'string' ? graphAttrs.llm_provider : ''
-    const selectedLlmProfile = typeof graphAttrs.llm_profile === 'string' ? graphAttrs.llm_profile : ''
-    const selectedReasoningEffort = typeof graphAttrs.reasoning_effort === 'string' ? graphAttrs.reasoning_effort : ''
-
     const requestStart = async () => {
         if (!canRun || !projectPath) {
             return
@@ -196,9 +192,6 @@ export function LaunchPanel({
                     flowSource: target.flowName,
                     workingDirectory,
                     model: model.trim() || null,
-                    llmProvider: selectedLlmProfile ? '' : selectedLlmProvider,
-                    llmProfile: selectedLlmProfile,
-                    reasoningEffort: selectedReasoningEffort,
                     launchContext,
                     executionProfileId: placement.selectedProfileId || null,
                     title: runName,

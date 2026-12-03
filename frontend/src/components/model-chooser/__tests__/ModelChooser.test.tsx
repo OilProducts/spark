@@ -555,6 +555,27 @@ it('offers Service tier identically for Codex and Claude, keeping Standard as th
     expect(onChange.mock.lastCall?.[0].service_tier ?? null).toBeNull()
 })
 
+it('a scope naming the inherited harness owns its selection, taking none of the inherited model, effort or tier', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    const inherited: ModelSettings = { ...initial, model: 'other', reasoning_effort: 'medium', service_tier: 'fast' }
+    render(<Editor value={initial} inherited={inherited} onChange={onChange} />)
+    // Codex's own default model shows, not the inherited one, and the scope is not inherited.
+    const trigger = await screen.findByRole('button', { name: /^Model: Discovered/ })
+    expect(trigger).not.toHaveAttribute('data-inherited')
+    expect(screen.queryByRole('button', { name: /Tier: Fast/ })).not.toBeInTheDocument()
+    // An effort edit keeps the scope's own selection, without the inherited model or tier.
+    await user.click(screen.getByRole('button', { name: /^Reasoning effort:/ }))
+    await user.click(screen.getByRole('menuitemradio', { name: 'Ultra', exact: true }))
+    expect(onChange.mock.lastCall?.[0]).toMatchObject({ provider: 'codex', model: null, reasoning_effort: 'ultra' })
+    expect(onChange.mock.lastCall?.[0].service_tier ?? null).toBeNull()
+    // Choosing a model takes no inherited tier with it.
+    await user.click(screen.getByRole('button', { name: /^Model:/ }))
+    await user.click(screen.getByRole('option', { name: 'Claude' }))
+    expect(onChange.mock.lastCall?.[0]).toMatchObject({ provider: 'claude-code', model: 'claude-discovered' })
+    expect(onChange.mock.lastCall?.[0].service_tier ?? null).toBeNull()
+})
+
 it('notes a chosen model its provider no longer lists', async () => {
     const view = render(<Editor value={{ ...initial, model: 'retired' }} />)
     const button = await screen.findByRole('button', { name: 'Model: retired, Codex' })

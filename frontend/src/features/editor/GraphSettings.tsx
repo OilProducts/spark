@@ -75,7 +75,8 @@ export function GraphSettings() {
     // Steps that set no model inherit the workspace default.
     const inheritedModelState = useInheritedModelSettingsView()
     const inheritedModel = inheritedModelState.effective
-    const defaultsReady = inheritedModelState.status === 'loaded'
+    // Invalid workspace defaults resolve nothing a launch would run with.
+    const defaultsReady = inheritedModelState.status === 'loaded' && !inheritedModelState.view?.validation_errors?.length
     const preferredAdvancedControls = useStore((state) => state.preferredAdvancedControls)
     const editorShowAdvancedFlowMetadataByFlow = useStore((state) => state.editorShowAdvancedFlowMetadataByFlow)
     const setEditorShowAdvancedFlowMetadata = useStore((state) => state.setEditorShowAdvancedFlowMetadata)

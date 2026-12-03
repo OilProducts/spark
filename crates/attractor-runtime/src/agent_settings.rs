@@ -20,7 +20,7 @@ use unified_llm_adapter::{
     RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
 };
 
-/// The workspace or project model settings a launch captured.
+/// The workspace model settings a launch captured.
 pub const MODEL_DEFAULTS_SNAPSHOT_KEY: &str = "internal.model_defaults_snapshot";
 /// The LLM profiles a launch captured, by ID.
 pub const LLM_PROFILES_SNAPSHOT_KEY: &str = "internal.llm_profiles_snapshot";
@@ -30,15 +30,14 @@ const LAUNCH_INHERITED_KEY: &str = "_attractor.runtime.launch_inherited";
 
 /// Resolves one agent's settings from `layers`, highest priority first.
 ///
-/// The harness is the highest-priority selection: a layer's LLM profile, else
-/// its provider. Selectors the adapter routes alike are one harness: aliases
-/// (`claude_code`, `claude-code`, `google`, `gemini`), and a profile's ID in
-/// any case, or as a provider. A layer that names both a profile and a
-/// provider must name the profile or the provider it runs on. Every other
-/// setting belongs to a harness: the one its layer selects, else the one the
-/// layers below it select. Each setting comes from the highest-priority layer
-/// that sets it and belongs to the resolved harness. `profiles` finds the
-/// captured profile a selector names: its ID and the provider it runs on.
+/// The highest-priority layer that selects a harness (an LLM profile, else a
+/// provider) owns the selection wholesale: its harness, model and controls.
+/// Layers below it contribute nothing, even when they name the same harness.
+/// Harness-less layers above it apply their settings over it, each setting
+/// from the highest-priority layer that sets it. A layer that names both a
+/// profile and a provider must name the profile or the provider it runs on.
+/// `profiles` finds the captured profile a selector names: its ID and the
+/// provider it runs on.
 pub fn resolve_agent_settings(
     layers: &[&ExecutionConfig],
     profiles: impl Fn(&str) -> Option<(String, String)>,
@@ -47,29 +46,23 @@ pub fn resolve_agent_settings(
         .iter()
         .map(|layer| selection(layer, &profiles))
         .collect::<Result<Vec<_>, _>>()?;
-    let owners = owners(&selections);
-    let resolved = owners
-        .first()
-        .cloned()
-        .unwrap_or_else(|| AgentSettings::default().provider);
-    let (provider, llm_profile) = match selections.iter().flatten().next() {
+    // The owning layer and every (harness-less) layer above it; all layers
+    // when none selects a harness.
+    let owner = selections.iter().position(Option::is_some);
+    let (provider, llm_profile) = match owner.and_then(|index| selections[index].as_ref()) {
         Some(selected) => (selected.provider.clone(), selected.profile.clone()),
         None => (AgentSettings::default().provider, None),
     };
     let own = || {
-        layers
+        layers[..owner.map_or(layers.len(), |index| index + 1)]
             .iter()
-            .zip(&owners)
-            .filter(|(_, owner)| **owner == resolved)
-            .map(|(layer, _)| *layer)
+            .copied()
     };
     let first_text =
         |field: fn(&ExecutionConfig) -> &Option<String>| own().find_map(|l| text(field(l)));
     let thinking = first_text(|l| &l.thinking).map(str::to_string);
     // A tier is chosen with its model, and unset means Standard: a layer that
-    // names a model takes no tier from the layers below it. One that only
-    // restates the harness (a launch forwarding the flow's provider) keeps the
-    // model below, and so its tier.
+    // names a model takes no tier from the layers below it.
     let mut service_tier = None;
     for layer in own() {
         if let Some(tier) = text(&layer.service_tier) {
@@ -116,23 +109,6 @@ struct Selection {
     harness: String,
     provider: String,
     profile: Option<String>,
-}
-
-/// Each layer's harness: its own, else the one the layers below it select.
-fn owners(selections: &[Option<Selection>]) -> Vec<String> {
-    let mut inherited = AgentSettings::default().provider;
-    let mut owners = selections
-        .iter()
-        .rev()
-        .map(|selection| {
-            if let Some(selection) = selection {
-                inherited = selection.harness.clone();
-            }
-            inherited.clone()
-        })
-        .collect::<Vec<_>>();
-    owners.reverse();
-    owners
 }
 
 /// The harness a layer selects: its profile, else its provider.
@@ -222,7 +198,7 @@ pub fn continue_launch_request(context: &mut ContextMap, request: &ExecutionConf
 
 /// Resolves a launch: the run-wide settings (no node layers) and each agent
 /// node's, from its launch override, the node, its role, the launch request,
-/// the flow's defaults, then the workspace or project settings. `context`
+/// the flow's defaults, then the workspace settings. `context`
 /// carries the launch request (`_attractor.runtime.launch_*`, over the
 /// requests of the runs a continuation continues) and the captured workspace
 /// settings and LLM profiles. A child flow launches under its parent's.
@@ -266,14 +242,22 @@ fn resolve_launch_in(
         .collect::<Result<Vec<_>, _>>()?;
     let chosen = below.len() - 1;
     // A launch's chosen effort (its request's, the flow's default) is
-    // normalized as a stored setting is: known levels are lowercased for
-    // every harness but ACP, and other effort IDs are opaque and kept.
-    for (layer, owner) in below[..chosen].iter_mut().zip(owners(&selections)) {
+    // normalized as a stored setting is, for the harness it applies to (its
+    // layer's, else the one below): known levels are lowercased for every
+    // harness but ACP, and other effort IDs are opaque and kept.
+    let mut harness = AgentSettings::default().provider;
+    for (index, (layer, selection)) in below.iter_mut().zip(&selections).enumerate().rev() {
+        if let Some(selection) = selection {
+            harness = selection.harness.clone();
+        }
+        if index == chosen {
+            continue;
+        }
         layer.reasoning_effort = layer
             .reasoning_effort
             .as_deref()
             .map(|effort| {
-                spark_agent_adapter::config::validate_reasoning_effort(effort, Some(&owner))
+                spark_agent_adapter::config::validate_reasoning_effort(effort, Some(&harness))
             })
             .transpose()?;
     }
@@ -312,17 +296,18 @@ fn resolve_launch_in(
         })
         .collect::<Result<BTreeMap<_, _>, String>>()?;
     let captured = captured_llm_profiles(context)?;
-    // The stored workspace or project settings must still be valid when a
-    // resolution takes anything from them (its harness, model or a control),
-    // and bind no launch that takes nothing. Probing an ACP harness is left to
-    // check_models, for the settings that resolve to it.
+    // The stored workspace settings must still be valid when a resolution
+    // takes from them, which it does when no layer above them selects a
+    // harness, and bind no launch that takes nothing. Probing an ACP harness
+    // is left to check_models, for the settings that resolve to it.
     if let Some(group) = group {
         let mut inherited = false;
-        for (settings, layers) in std::iter::once((&run, &below))
-            .chain(node_layers.iter().map(|(id, layers)| (&nodes[*id], layers)))
-        {
-            let above = &layers[..layers.len() - 1];
-            inherited |= *settings != resolve_agent_settings(above, profiles)?;
+        for layers in std::iter::once(&below).chain(node_layers.iter().map(|(_, layers)| layers)) {
+            let mut selected = false;
+            for layer in &layers[..layers.len() - 1] {
+                selected |= selection(layer, &profiles)?.is_some();
+            }
+            inherited |= !selected;
         }
         if inherited {
             spark_agent_adapter::config::validate_model_settings_with_profiles(&captured, &group)?;

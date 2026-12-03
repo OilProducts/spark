@@ -479,20 +479,29 @@ describe('Graph and settings behavior', () => {
     expect(execution.service_tier).toBeUndefined()
   })
 
-  it('shows the workspace model and Fast tier for a provider-only flow matching the workspace harness, and Standard pins the model without a tier', async () => {
+  it('a provider-only flow naming the workspace harness owns it, taking none of the workspace model, effort or tier', async () => {
     const user = userEvent.setup()
     useStore.setState({ flowMetadata: { llm_provider: 'codex' } })
-    serverModels = { provider: 'codex', llm_profile: null, model: 'gpt-5.5', reasoning_effort: null, service_tier: 'fast' } as typeof serverModels
-    wrapWithFlowProvider(<GraphSettings />)
-
-    await user.click(await screen.findByRole('button', { name: /^Model: gpt-5\.5.*Tier: Fast/ }))
-    await user.click(screen.getByRole('button', { name: /More options/ }))
-    await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Standard' }))
-    expect(useStore.getState().flowMetadata).toMatchObject({
-      llm_provider: 'codex',
-      llm_model: 'gpt-5.5',
-    })
-    expect(useStore.getState().flowMetadata.service_tier).toBeUndefined()
+    serverModels = { provider: 'codex', llm_profile: null, model: 'gpt-5.5', reasoning_effort: 'high', service_tier: 'fast' } as typeof serverModels
+    render(
+      <ReactFlowProvider defaultNodes={[
+        { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task' } },
+        { id: 'done', position: { x: 0, y: 100 }, data: { label: 'Done', kind: 'exit' } },
+      ]} defaultEdges={[{ id: 'review-done', source: 'review', target: 'done' }]}>
+        <GraphSettings />
+      </ReactFlowProvider>,
+    )
+    const applyButton = screen.getByRole('button', { name: 'Apply to 1 agent step' })
+    await waitFor(() => expect(applyButton).toBeEnabled())
+    expect(screen.queryByRole('button', { name: /Tier: Fast/ })).toBeNull()
+    await user.click(applyButton)
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true))
+    const [, init] = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST').at(-1)!
+    const execution = JSON.parse(String(init?.body)).flow.nodes.review.execution
+    expect(execution).toMatchObject({ llm_provider: 'codex' })
+    expect(execution.llm_model).toBeUndefined()
+    expect(execution.reasoning_effort).toBeUndefined()
+    expect(execution.service_tier).toBeUndefined()
   })
 
   it('keeps Apply to agent steps disabled while workspace defaults are loading or failed', async () => {
@@ -520,6 +529,27 @@ describe('Graph and settings behavior', () => {
     })
     expect(applyButton).toBeDisabled()
     expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
+  })
+
+  it('keeps Apply to agent steps disabled while the workspace defaults have validation errors', async () => {
+    const baseFetch = vi.mocked(fetch).getMockImplementation()!
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.endsWith('/workspace/api/settings')) {
+        return Response.json({ models: { scope: 'workspace', source: 'workspace', revision: '1', stored: serverModels, effective: serverModels, validation_errors: ['Provider openai requires an explicit model.'] } })
+      }
+      return baseFetch(input, init)
+    }))
+    render(
+      <ReactFlowProvider defaultNodes={[
+        { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task', llm_provider: 'codex', llm_model: 'gpt-5.5' } },
+      ]} defaultEdges={[]}>
+        <GraphSettings />
+      </ReactFlowProvider>,
+    )
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).endsWith('/workspace/api/settings'))).toBe(true))
+    await act(async () => {})
+    expect(screen.getByRole('button', { name: 'Apply to 1 agent step' })).toBeDisabled()
   })
 
   it('Apply to agent steps keeps a flow model at Standard over a workspace Fast tier', async () => {

@@ -13,7 +13,6 @@ import {
     effectiveModelSettings,
     effortLabel,
     findModelMetadata,
-    inheritsFromHarness,
     isChoiceAvailable,
     isProviderChecking,
     isProviderUnavailable,
@@ -253,9 +252,7 @@ export function ModelChooser({
     const note = invalidModel ? `${id}-error` : unlisted ? `${id}-unlisted` : undefined
 
     const supported = resolved.efforts
-    const inheritsSameHarness = inheritsFromHarness(value, inherited)
-    const inheritsModelFromBelow = isInherited || (!value.model && inheritsSameHarness)
-    const savedEffort = value.reasoning_effort ?? (inheritsModelFromBelow ? inherited?.reasoning_effort ?? null : null)
+    const savedEffort = value.reasoning_effort ?? (isInherited ? inherited?.reasoning_effort ?? null : null)
     const allEfforts = [...new Set([...supported, ...(supported.length && savedEffort ? [savedEffort] : [])])]
     const effortStatus = statuses?.[resolved.provider ?? '']
     const names = effortNames(effortStatus)
@@ -277,8 +274,8 @@ export function ModelChooser({
         selectModelSettings(value, selection, profiles, discovery, inherited)
 
     const resolveEditableBase = (preserveEffort = false) => {
-        if (!inheritsModelFromBelow) return value
-        if (!resolved.pinTarget) return isInherited ? null : value
+        if (!isInherited) return value
+        if (!resolved.pinTarget) return null
         const pinnedBase = pinInheritedModelSettings(value, inherited, resolved.pinTarget)
         return preserveEffort ? { ...pinnedBase, reasoning_effort: effective.reasoning_effort } : pinnedBase
     }
