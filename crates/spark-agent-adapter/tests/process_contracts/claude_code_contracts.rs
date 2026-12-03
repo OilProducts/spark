@@ -1326,6 +1326,67 @@ fn claude_code_background_task_holds_the_turn_until_its_follow_up_result() {
 }
 
 #[test]
+fn claude_code_reporting_session_state_ends_the_turn_at_idle_and_ignores_late_frames() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = tempfile::tempdir().unwrap();
+    let log_path = temp.path().join("claude.log");
+    let _bin = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
+    let _mode = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "session-state");
+    let _log = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_LOG", log_path.as_os_str());
+
+    let output = ClaudeCodeBackend::new()
+        .run_agent_turn(agent_request(temp.path()))
+        .unwrap();
+
+    // The result while the CLI still ran its queued notification was not
+    // the turn's last, and the empty result racing the context usage
+    // request replaced nothing.
+    assert_eq!(
+        output.final_assistant_text.as_deref(),
+        Some("Build finished.")
+    );
+    assert_eq!(
+        output
+            .events
+            .iter()
+            .filter(|event| event.kind == TurnStreamEventKind::TurnCompleted)
+            .count(),
+        1
+    );
+    // The late init reached no event either; session state is raw log only.
+    let system = |subtype: &str| TurnStreamEventKind::Other(format!("system_{subtype}"));
+    assert_eq!(
+        output
+            .events
+            .iter()
+            .filter(|event| event.kind == system("init"))
+            .count(),
+        1
+    );
+    assert!(!output
+        .events
+        .iter()
+        .any(|event| event.kind == system("session_state_changed")));
+    assert!(output
+        .raw_log_lines
+        .iter()
+        .any(|line| line.line.contains("session_state_changed")));
+    // The context usage answer still arrived after the late frames.
+    assert_eq!(
+        output.token_usage.as_ref().unwrap()["context"],
+        json!({"used_tokens": 24000, "window_tokens": 1000000})
+    );
+    let log = std::fs::read_to_string(log_path).unwrap();
+    assert_eq!(
+        log.matches("GET_CONTEXT_USAGE detail=\"summary\"").count(),
+        1,
+        "{log}"
+    );
+}
+
+#[test]
 fn claude_code_interrupt_while_waiting_on_background_tasks_ends_the_turn() {
     let _lock = ENV_LOCK
         .lock()

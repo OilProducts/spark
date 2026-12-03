@@ -419,7 +419,10 @@ impl ClaudeCodeBackend {
             .env("BASH_MAX_TIMEOUT_MS", "3600000")
             // Compact well before the CLI's 1M default. A user's Claude
             // settings `env` can still override this.
-            .env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "300000");
+            .env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "300000")
+            // CLI 2.1.335+ then reports system/session_state_changed, whose
+            // `idle` the turn waits for before it ends.
+            .env("CLAUDE_CODE_SDK_READS_SESSION_STATE", "1");
 
         // Attachments are read before spawning so a missing file fails cleanly.
         let content = match continuation {
@@ -956,6 +959,8 @@ impl ClaudeCodeTurnState {
                 self.record_task_tool_use_id(message);
                 return self.subagent_update(subtype, message).into_iter().collect();
             }
+            // Turn control only; the raw log keeps it.
+            "session_state_changed" => return Vec::new(),
             _ => {}
         }
         let raw_kind = format!("system_{subtype}");
