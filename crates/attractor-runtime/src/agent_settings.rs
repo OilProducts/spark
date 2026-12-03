@@ -60,7 +60,6 @@ pub fn resolve_agent_settings(
     };
     let first_text =
         |field: fn(&ExecutionConfig) -> &Option<String>| own().find_map(|l| text(field(l)));
-    let thinking = first_text(|l| &l.thinking).map(str::to_string);
     // A tier is chosen with its model, and unset means Standard: a layer that
     // names a model takes no tier from the layers below it.
     let mut service_tier = None;
@@ -86,12 +85,6 @@ pub fn resolve_agent_settings(
                 effort.to_string()
             }
         }),
-        // A budget applies only to budget thinking.
-        thinking_budget_tokens: own()
-            .find_map(|l| l.thinking_budget_tokens)
-            .filter(|_| thinking.as_deref() == Some("budget")),
-        thinking,
-        reasoning_mode: first_text(|l| &l.reasoning_mode).map(str::to_string),
         reasoning_summary: first_text(|l| &l.reasoning_summary).map(str::to_string),
         service_tier,
         session_config: own()
@@ -568,9 +561,6 @@ pub fn launch_record(
     record.llm_provider = run.provider.clone();
     record.llm_profile = run.llm_profile.clone();
     record.reasoning_effort = run.reasoning_effort.clone();
-    record.thinking = run.thinking.clone();
-    record.thinking_budget_tokens = run.thinking_budget_tokens;
-    record.reasoning_mode = run.reasoning_mode.clone();
     record.reasoning_summary = run.reasoning_summary.clone();
     record.service_tier = run.service_tier.clone();
     record.run_settings = Some(run.clone());
@@ -663,9 +653,6 @@ fn defaults_layer(defaults: &FlowDefaults) -> ExecutionConfig {
         llm_profile: defaults.llm_profile.clone(),
         llm_model: defaults.llm_model.clone(),
         reasoning_effort: defaults.reasoning_effort.clone(),
-        thinking: defaults.thinking.clone(),
-        thinking_budget_tokens: defaults.thinking_budget_tokens,
-        reasoning_mode: defaults.reasoning_mode.clone(),
         reasoning_summary: defaults.reasoning_summary.clone(),
         service_tier: defaults.service_tier.clone(),
         session_config: defaults.session_config.clone(),
@@ -678,9 +665,6 @@ fn workspace_layer(settings: &ModelSettings) -> ExecutionConfig {
         llm_profile: settings.llm_profile.clone(),
         llm_model: settings.model.clone(),
         reasoning_effort: settings.reasoning_effort.clone(),
-        thinking: settings.thinking.clone(),
-        thinking_budget_tokens: settings.thinking_budget_tokens,
-        reasoning_mode: settings.reasoning_mode.clone(),
         reasoning_summary: settings.reasoning_summary.clone(),
         service_tier: settings.service_tier.clone(),
         session_config: settings.session_config.clone(),

@@ -47,9 +47,6 @@ export const CORE_FLOW_METADATA_KEYS = new Set<string>([
     'llm_provider',
     'llm_profile',
     'reasoning_effort',
-    'thinking',
-    'thinking_budget_tokens',
-    'reasoning_mode',
     'reasoning_summary',
     'service_tier',
     'session_config',
@@ -437,7 +434,7 @@ export function GraphAdvancedAttrsSection({
     )
 }
 
-const MODEL_DEFAULT_KEYS = ['llm_provider', 'llm_profile', 'llm_model', 'reasoning_effort', 'thinking', 'thinking_budget_tokens', 'reasoning_mode', 'reasoning_summary', 'service_tier', 'session_config'] as const satisfies readonly (keyof FlowDefinitionMetadata)[]
+const MODEL_DEFAULT_KEYS = ['llm_provider', 'llm_profile', 'llm_model', 'reasoning_effort', 'reasoning_summary', 'service_tier', 'session_config'] as const satisfies readonly (keyof FlowDefinitionMetadata)[]
 
 interface GraphLlmDefaultsSectionProps {
     canApplyDefaults: boolean
@@ -476,15 +473,12 @@ export function GraphLlmDefaultsSection({
                 <ModelChooser projectPath={projectPath} inheritLabel="Workspace default"
                     inherited={inherited}
                     value={{ provider: flowMetadata.llm_provider || null, llm_profile: flowMetadata.llm_profile || null,
-                        model: flowMetadata.llm_model || null, reasoning_effort: flowMetadata.reasoning_effort || null, thinking: flowMetadata.thinking || null, thinking_budget_tokens: Number(flowMetadata.thinking_budget_tokens) || null, reasoning_mode: flowMetadata.reasoning_mode || null, reasoning_summary: flowMetadata.reasoning_summary || null, service_tier: flowMetadata.service_tier || null, session_config: parseSessionConfig(flowMetadata.session_config) }}
+                        model: flowMetadata.llm_model || null, reasoning_effort: flowMetadata.reasoning_effort || null, reasoning_summary: flowMetadata.reasoning_summary || null, service_tier: flowMetadata.service_tier || null, session_config: parseSessionConfig(flowMetadata.session_config) }}
                     onChange={(value) => {
                         updateFlowMetadata('llm_provider', value.provider || '')
                         updateFlowMetadata('llm_profile', value.llm_profile || '')
                         updateFlowMetadata('llm_model', value.model || '')
                         updateFlowMetadata('reasoning_effort', value.reasoning_effort || '')
-                        updateFlowMetadata('thinking', value.thinking == null ? '' : String(value.thinking))
-                        updateFlowMetadata('thinking_budget_tokens', value.thinking_budget_tokens == null ? '' : String(value.thinking_budget_tokens))
-                        updateFlowMetadata('reasoning_mode', value.reasoning_mode == null ? '' : String(value.reasoning_mode))
                         updateFlowMetadata('reasoning_summary', value.reasoning_summary == null ? '' : String(value.reasoning_summary))
                         updateFlowMetadata('service_tier', value.service_tier == null ? '' : String(value.service_tier))
                         updateFlowMetadata('session_config', sessionConfigText(value.session_config))

@@ -29,12 +29,6 @@
             "null"
           ]
         },
-        "reasoning_mode": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "reasoning_summary": {
           "type": [
             "string",
@@ -53,20 +47,6 @@
           },
           "description": "An ACP harness's session controls, config ID to value ID, for the harness this node resolves.",
           "type": "object"
-        },
-        "thinking": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "thinking_budget_tokens": {
-          "format": "uint64",
-          "minimum": 0.0,
-          "type": [
-            "integer",
-            "null"
-          ]
         }
       },
       "type": "object"
@@ -134,12 +114,6 @@
             "null"
           ]
         },
-        "reasoning_mode": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "reasoning_summary": {
           "type": [
             "string",
@@ -158,20 +132,6 @@
           },
           "description": "An ACP harness's session controls, config ID to value ID, for the default `llm_provider`.",
           "type": "object"
-        },
-        "thinking": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "thinking_budget_tokens": {
-          "format": "uint64",
-          "minimum": 0.0,
-          "type": [
-            "integer",
-            "null"
-          ]
         }
       },
       "type": "object"

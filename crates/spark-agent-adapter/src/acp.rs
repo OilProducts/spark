@@ -1797,12 +1797,7 @@ fn spark_usage(usage: &agent_client_protocol::v1::schema::Usage) -> Value {
 }
 
 /// Reasoning controls a turn may carry; ACP v1 has no portable equivalent.
-const REASONING_CONTROLS: [&str; 4] = [
-    "thinking",
-    "thinking_budget_tokens",
-    "reasoning_mode",
-    "reasoning_summary",
-];
+const REASONING_CONTROLS: [&str; 1] = ["reasoning_summary"];
 
 fn turn(
     request: &AgentTurnRequest,

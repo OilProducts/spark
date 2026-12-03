@@ -476,10 +476,7 @@ pub(crate) fn resolve_flow_roles_with(
             continue;
         };
         // A role's settings pass the same checks as a node's.
-        if let Err(message) = spark_common::settings::validate_reasoning_control_fields(
-            execution.thinking.as_deref(),
-            execution.thinking_budget_tokens,
-            execution.reasoning_mode.as_deref(),
+        if let Err(message) = spark_common::settings::validate_reasoning_controls(
             execution.reasoning_summary.as_deref(),
             execution.service_tier.as_deref(),
         ) {

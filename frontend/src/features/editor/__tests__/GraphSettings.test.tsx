@@ -139,7 +139,7 @@ describe('Graph and settings behavior', () => {
     expect(useStore.getState().uiDefaults.llm_provider).toBe('openai')
     await user.click(modelDefaultsCard().getByRole('button', { name: /^Save/ }))
     await screen.findByText('Saved. Applies to the next message.')
-    expect(serverModels).toEqual({ provider: 'anthropic', llm_profile: null, model: 'claude-sonnet-4-6', reasoning_effort: 'xhigh', thinking: null, thinking_budget_tokens: null, reasoning_mode: null, reasoning_summary: null, service_tier: null })
+    expect(serverModels).toEqual({ provider: 'anthropic', llm_profile: null, model: 'claude-sonnet-4-6', reasoning_effort: 'xhigh', reasoning_summary: null, service_tier: null })
     await chooseModel(user, 'Codex', 'gpt-5.5')
     await user.click(modelDefaultsCard().getByRole('button', { name: /^Discard/ }))
     await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent('claude-sonnet-4-6'))
@@ -266,24 +266,21 @@ describe('Graph and settings behavior', () => {
   })
 
   it.each([
-    { graphThinking: 'off', workspaceThinking: 'budget', graphBudget: '', expectedThinking: 'off', expectedBudget: null },
-    { graphThinking: 'adaptive', workspaceThinking: 'budget', graphBudget: '', expectedThinking: 'adaptive', expectedBudget: null },
-    { graphThinking: '', workspaceThinking: '', graphBudget: '', expectedThinking: '', expectedBudget: null },
-    { graphThinking: '', workspaceThinking: 'budget', graphBudget: '', expectedThinking: 'budget', expectedBudget: 2048 },
-    { graphThinking: 'budget', workspaceThinking: 'budget', graphBudget: '', expectedThinking: 'budget', expectedBudget: 2048 },
-    { graphThinking: 'budget', workspaceThinking: 'budget', graphBudget: '4096', expectedThinking: 'budget', expectedBudget: 4096 },
-  ])('Apply to agent steps resolves thinking and budget: $graphThinking / $workspaceThinking / $graphBudget', async ({
-    graphThinking, workspaceThinking, graphBudget, expectedThinking, expectedBudget,
+    { graphSummary: 'concise', workspaceSummary: 'detailed', expectedSummary: 'concise' },
+    { graphSummary: '', workspaceSummary: 'detailed', expectedSummary: 'detailed' },
+    { graphSummary: '', workspaceSummary: '', expectedSummary: '' },
+  ])('Apply to agent steps resolves reasoning_summary: $graphSummary / $workspaceSummary', async ({
+    graphSummary, workspaceSummary, expectedSummary,
   }) => {
     const user = userEvent.setup()
     useStore.setState({
-      flowMetadata: { thinking: graphThinking, thinking_budget_tokens: graphBudget },
+      flowMetadata: { reasoning_summary: graphSummary },
     })
-    serverModels = { ...serverModels, thinking: workspaceThinking || null, thinking_budget_tokens: workspaceThinking ? 2048 : null } as typeof serverModels
+    serverModels = { ...serverModels, reasoning_summary: workspaceSummary || null } as typeof serverModels
     render(
       <ReactFlowProvider defaultNodes={[{
         id: 'review', position: { x: 0, y: 0 },
-        data: { label: 'Review', kind: 'agent_task', thinking: 'budget', thinking_budget_tokens: '8192' },
+        data: { label: 'Review', kind: 'agent_task', reasoning_summary: 'auto' },
       }, { id: 'check', position: { x: 0, y: 50 }, data: { label: 'Check', kind: 'tool', 'tool.command': 'true' } },
       { id: 'done', position: { x: 0, y: 100 }, data: { label: 'Done', kind: 'exit' } }]} defaultEdges={[
         { id: 'review-check', source: 'review', target: 'check' }, { id: 'check-done', source: 'check', target: 'done' },
@@ -301,27 +298,25 @@ describe('Graph and settings behavior', () => {
       const { flow } = JSON.parse(String(request![1]?.body))
       expect(Object.keys(flow.nodes)).toEqual(['review', 'check', 'done'])
       // Only agent steps run a model.
-      expect(JSON.stringify(flow.nodes.check)).not.toMatch(/llm_|reasoning|thinking/)
+      expect(JSON.stringify(flow.nodes.check)).not.toMatch(/llm_|reasoning/)
       const review = JSON.stringify(flow.nodes.review)
-      if (expectedThinking) expect(review).toContain(`"thinking":"${expectedThinking}"`)
-      else expect(review).not.toContain('"thinking"')
-      if (expectedBudget === null) expect(review).not.toContain('"thinking_budget_tokens"')
-      else expect(review).toContain(`"thinking_budget_tokens":${expectedBudget}`)
+      if (expectedSummary) expect(review).toContain(`"reasoning_summary":"${expectedSummary}"`)
+      else expect(review).not.toContain('"reasoning_summary"')
     })
     expect(screen.getByTestId('graph-apply-defaults-status')).toHaveTextContent('Set 1 agent step to these defaults.')
   })
 
   it('Apply to agent steps says so when its agent steps already use the defaults, until a step changes', async () => {
     const user = userEvent.setup()
-    useStore.setState({ flowMetadata: { thinking: 'off' } })
+    useStore.setState({ flowMetadata: { reasoning_summary: 'concise' } })
     // As an Undo or the step's own inspector would.
     function EditReview() {
       const { setNodes } = useReactFlow()
-      return <button type="button" onClick={() => setNodes((nodes) => nodes.map((node) => node.id === 'review' ? { ...node, data: { ...node.data, thinking: 'adaptive' } } : node))}>Edit review</button>
+      return <button type="button" onClick={() => setNodes((nodes) => nodes.map((node) => node.id === 'review' ? { ...node, data: { ...node.data, reasoning_summary: 'detailed' } } : node))}>Edit review</button>
     }
     render(
       <ReactFlowProvider defaultNodes={[
-        { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task', llm_model: 'gpt-5.3', llm_provider: 'openai', reasoning_effort: 'high', thinking: 'off' } },
+        { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task', llm_model: 'gpt-5.3', llm_provider: 'openai', reasoning_effort: 'high', reasoning_summary: 'concise' } },
         { id: 'done', position: { x: 0, y: 100 }, data: { label: 'Done', kind: 'exit' } },
       ]} defaultEdges={[{ id: 'review-done', source: 'review', target: 'done' }]}>
         <GraphSettings />

@@ -2642,11 +2642,11 @@ fn acp_nodes_never_resend_a_submitted_prompt_and_refuse_reasoning_controls() {
     // A reasoning control ACP cannot apply is refused before any node launch.
     let temp = tempdir().unwrap();
     let mut nodes = nodes;
-    nodes["task"]["execution"]["thinking"] = json!("off");
+    nodes["task"]["execution"]["reasoning_summary"] = json!("detailed");
     let (result, log) = run_on_acp(temp.path(), nodes, json!({}));
     assert_eq!(result.status, "failed");
     assert!(
-        result.failure_reason.contains("thinking"),
+        result.failure_reason.contains("reasoning_summary"),
         "{}",
         result.failure_reason
     );
