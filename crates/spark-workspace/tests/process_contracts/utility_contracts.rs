@@ -326,8 +326,7 @@ fn utility_setting_round_trips_validates_and_leaves_older_files_unchanged() {
     assert_eq!(view["utility_models"]["validation_errors"], json!([]));
 
     let group = json!({"provider": "anthropic", "llm_profile": null, "model": "claude-haiku-4-5",
-        "reasoning_effort": "low", "thinking": "budget", "thinking_budget_tokens": 2048,
-        "reasoning_mode": null, "reasoning_summary": null, "service_tier": null});
+        "reasoning_effort": "low", "reasoning_summary": null, "service_tier": null});
     let view = save_utility(&settings, group.clone()).unwrap();
     assert_eq!(view["utility_models"]["stored"], group);
     assert_eq!(view["utility_models"]["effective"], group);
@@ -348,7 +347,7 @@ fn utility_setting_round_trips_validates_and_leaves_older_files_unchanged() {
         json!({"provider": "openai", "model": "claude-sonnet-4-5"}),
         json!({"provider": "anthropic", "llm_profile": "team"}),
         json!({"llm_profile": "missing"}),
-        json!({"provider": "anthropic", "thinking": "budget"}),
+        json!({"provider": "codex", "service_tier": "priority"}),
         json!({"provider": "codex", "reasoning_summary": "verbose"}),
         json!({"provider": "openrouter"}),
     ] {

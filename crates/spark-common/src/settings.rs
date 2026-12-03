@@ -355,10 +355,6 @@ pub struct ModelSettings {
     pub llm_profile: Option<String>,
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
-    pub thinking: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_thinking_budget")]
-    pub thinking_budget_tokens: Option<u64>,
-    pub reasoning_mode: Option<String>,
     pub reasoning_summary: Option<String>,
     /// Native harness service tier; unset means Standard.
     pub service_tier: Option<String>,
@@ -380,32 +376,11 @@ where
     Option::<T>::deserialize(deserializer).map(Some)
 }
 
-pub fn deserialize_thinking_budget<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<Option<u64>, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    if value.is_null() {
-        return Ok(None);
-    }
-    value
-        .as_u64()
-        .filter(|v| *v >= 1024)
-        .map(Some)
-        .ok_or_else(|| {
-            serde::de::Error::custom("thinking_budget_tokens must be an integer of at least 1024")
-        })
-}
-
-pub fn validate_reasoning_control_fields(
-    thinking: Option<&str>,
-    budget: Option<u64>,
-    mode: Option<&str>,
+pub fn validate_reasoning_controls(
     summary: Option<&str>,
     service_tier: Option<&str>,
 ) -> std::result::Result<(), String> {
     for (field, value, allowed) in [
-        ("thinking", thinking, &["adaptive", "off", "budget"][..]),
-        ("reasoning_mode", mode, &["standard", "pro"][..]),
         (
             "reasoning_summary",
             summary,
@@ -420,27 +395,6 @@ pub fn validate_reasoning_control_fields(
         if value.is_some_and(|value| !allowed.contains(&value)) {
             return Err(format!("{field} must be one of: {}", allowed.join(", ")));
         }
-    }
-    if budget.is_some_and(|budget| budget < 1024) {
-        return Err("thinking_budget_tokens must be an integer of at least 1024".into());
-    }
-    Ok(())
-}
-
-pub fn validate_reasoning_controls(
-    thinking: Option<&str>,
-    budget: Option<u64>,
-    mode: Option<&str>,
-    summary: Option<&str>,
-    service_tier: Option<&str>,
-) -> std::result::Result<(), String> {
-    validate_reasoning_control_fields(thinking, budget, mode, summary, service_tier)?;
-    if thinking == Some("budget") {
-        if !budget.is_some_and(|budget| budget >= 1024) {
-            return Err("thinking_budget_tokens must be an integer of at least 1024 when thinking is budget".into());
-        }
-    } else if budget.is_some() {
-        return Err("thinking_budget_tokens must be null unless thinking is budget".into());
     }
     Ok(())
 }
@@ -470,11 +424,6 @@ impl ModelSettings {
             llm_profile: text("llm_profile"),
             model: text("model"),
             reasoning_effort: text("reasoning_effort"),
-            thinking: text("thinking"),
-            thinking_budget_tokens: value
-                .get("thinking_budget_tokens")
-                .and_then(serde_json::Value::as_u64),
-            reasoning_mode: text("reasoning_mode"),
             reasoning_summary: text("reasoning_summary"),
             service_tier: text("service_tier"),
             session_config,
@@ -488,9 +437,6 @@ impl ModelSettings {
             llm_profile: _,
             model,
             reasoning_effort,
-            thinking,
-            thinking_budget_tokens,
-            reasoning_mode,
             reasoning_summary,
             service_tier,
             session_config,
@@ -499,9 +445,6 @@ impl ModelSettings {
             |value: &Option<String>| value.as_deref().is_some_and(|v| !v.trim().is_empty());
         present(model)
             || present(reasoning_effort)
-            || present(thinking)
-            || thinking_budget_tokens.is_some()
-            || present(reasoning_mode)
             || present(reasoning_summary)
             || present(service_tier)
             || !session_config.is_empty()
@@ -519,9 +462,6 @@ impl ModelSettings {
 
     pub fn validate(&self) -> Result<()> {
         validate_reasoning_controls(
-            self.thinking.as_deref(),
-            self.thinking_budget_tokens,
-            self.reasoning_mode.as_deref(),
             self.reasoning_summary.as_deref(),
             self.service_tier.as_deref(),
         )

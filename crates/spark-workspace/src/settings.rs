@@ -968,9 +968,6 @@ pub fn conversation_model_settings(
         };
         group.model = role.model.clone().or(group.model);
         group.reasoning_effort = role.reasoning_effort.clone().or(group.reasoning_effort);
-        group.thinking = role.thinking.clone().or(group.thinking);
-        group.thinking_budget_tokens = role.thinking_budget_tokens.or(group.thinking_budget_tokens);
-        group.reasoning_mode = role.reasoning_mode.clone().or(group.reasoning_mode);
         group.reasoning_summary = role.reasoning_summary.clone().or(group.reasoning_summary);
         // A tier is chosen with its model: a role naming a model takes none from below.
         group.service_tier = match role.model {

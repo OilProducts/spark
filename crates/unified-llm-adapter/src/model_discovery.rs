@@ -210,8 +210,6 @@ fn enrich(provider: &str, id: &str, live: &Value) -> DiscoveredModel {
         supports_vision: false,
         reasoning_efforts: vec![],
         default_reasoning_effort: None,
-        supported_thinking: vec![],
-        supported_reasoning_modes: vec![],
         supported_reasoning_summaries: vec![],
         max_output: None,
         input_cost_per_million: None,
@@ -219,54 +217,22 @@ fn enrich(provider: &str, id: &str, live: &Value) -> DiscoveredModel {
         aliases: vec![],
     });
     // Notes enrich only provider-listed IDs. Never infer controls across providers.
-    if provider != info.provider || matches!(provider, "gemini" | "litellm" | "openai_compatible") {
-        info.supported_thinking.clear();
-        info.supported_reasoning_modes.clear();
+    if provider != info.provider
+        || matches!(
+            provider,
+            "gemini" | "litellm" | "openai_compatible" | "openrouter"
+        )
+    {
         info.supported_reasoning_summaries.clear();
     }
     // Notes apply before live capabilities, which win where the provider reports them.
-    // Opus 5 can reject thinking off above high effort; that pairing is left to the provider.
     if let Some(note) = catalog
         .discovery_notes
         .get(provider)
         .and_then(|notes| notes.get(id))
     {
-        if let Some(values) = &note.supported_thinking {
-            info.supported_thinking = values.clone();
-        }
-        if let Some(values) = &note.supported_reasoning_modes {
-            info.supported_reasoning_modes = values.clone();
-        }
         if let Some(values) = &note.supported_reasoning_summaries {
             info.supported_reasoning_summaries = values.clone();
-        }
-    }
-    if provider == "anthropic" {
-        if let Some(types) = live.pointer("/capabilities/thinking/types") {
-            let off = types
-                .pointer("/disabled/supported")
-                .and_then(Value::as_bool)
-                .unwrap_or_else(|| info.supported_thinking.iter().any(|v| v == "off"));
-            info.supported_thinking = [("adaptive", "adaptive"), ("enabled", "budget")]
-                .into_iter()
-                .filter(|(key, _)| types[*key]["supported"] == true)
-                .map(|(_, value)| value.to_string())
-                .collect();
-            if off {
-                info.supported_thinking.push("off".into());
-            }
-        }
-    } else if provider == "openrouter" {
-        info.supported_thinking.clear();
-        info.supported_reasoning_modes.clear();
-        info.supported_reasoning_summaries.clear();
-        if let Some(reasoning) = live.get("reasoning").filter(|v| v.is_object()) {
-            if reasoning["mandatory"] != true {
-                info.supported_thinking.push("off".into());
-            }
-            if reasoning["supports_max_tokens"] == true && !id.starts_with("google/") {
-                info.supported_thinking.push("budget".into());
-            }
         }
     }
     // Preserve the provider's callable ID even when it matched a catalog alias.

@@ -507,8 +507,8 @@ fn runtime_dot_graph_projects_handler_node_attrs() {
                 "config": {"kind": "agent_task", "prompt": "Work"},
                 "runtime": {"class": "heavy"},
                 "contracts": {"reads_context": ["context.a"]},
-                "execution": {"thinking": "high"},
-                "extensions": {"thinking": "off", "layout.x": 3}
+                "execution": {"reasoning_summary": "detailed"},
+                "extensions": {"reasoning_summary": "concise", "layout.x": 3}
             }
         }
     }))
@@ -517,9 +517,9 @@ fn runtime_dot_graph_projects_handler_node_attrs() {
     let attrs = &graph.nodes["task"].attrs;
     let text = |key| attractor_core::attr_string(attrs, key);
 
-    assert_eq!(text("thinking"), "high");
+    assert_eq!(text("reasoning_summary"), "detailed");
     assert!(
-        attrs["thinking"].line > 0,
+        attrs["reasoning_summary"].line > 0,
         "a node's own setting is authored"
     );
     assert_eq!(attrs["layout.x"].value, DotValue::Integer(3));

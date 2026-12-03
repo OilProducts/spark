@@ -463,51 +463,41 @@ it('shows a harness as checking until its check ends, then its models without a 
     expect(fetchProjectChatModelsValidated).toHaveBeenCalledTimes(fetched + 1)
 })
 
-it('tucks native controls behind More options, gates by capability, validates budget >= 1024, and surfaces active summary', async () => {
+it('tucks native controls behind More options, gates by capability, and surfaces active summary', async () => {
     const user = userEvent.setup()
     vi.mocked(fetchProjectChatModelsValidated).mockResolvedValue({ ...catalog, models: [
-        { ...catalog.models[0], supported_thinking: ['adaptive', 'budget'], supported_reasoning_modes: ['standard', 'pro'], supported_reasoning_summaries: ['auto', 'detailed'] },
+        { ...catalog.models[0], supported_reasoning_summaries: ['auto', 'detailed'], supported_service_tiers: ['fast'] },
         catalog.models[1],
     ] })
     const onChange = vi.fn()
     render(<Editor value={cleared} inherited={{ ...initial, model: 'discovered' }} onChange={onChange} />)
     await user.click(await screen.findByRole('button', { name: /Model: Discovered/ }))
     // Secondary controls are collapsed by default behind More options.
-    expect(screen.queryByRole('group', { name: 'Thinking' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Summary' })).not.toBeInTheDocument()
     const moreOptions = screen.getByRole('button', { name: /More options/ })
     expect(moreOptions).toHaveAttribute('aria-expanded', 'false')
     await user.click(moreOptions)
 
-    const thinking = screen.getByRole('group', { name: 'Thinking' })
-    expect(within(thinking).queryByRole('button', { name: 'Off' })).not.toBeInTheDocument()
+    const summary = screen.getByRole('group', { name: 'Summary' })
+    expect(within(summary).queryByRole('button', { name: 'Concise' })).not.toBeInTheDocument()
     // Inherited selection with resolved effective model atomically pins on secondary change.
-    await user.click(within(thinking).getByRole('button', { name: 'Budget' }))
-    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'codex', model: 'discovered', thinking: 'budget', thinking_budget_tokens: 1024 }))
-    const budget = screen.getByRole('spinbutton', { name: 'Thinking budget tokens' })
-    expect(budget).toHaveAttribute('min', '1024')
-    await user.clear(budget)
-    await user.type(budget, '512')
-    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ thinking_budget_tokens: 1024 }))
-    await user.clear(budget)
-    await user.type(budget, '2048')
-    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ thinking_budget_tokens: 2048 }))
-    await user.click(within(screen.getByRole('group', { name: 'Mode' })).getByRole('button', { name: 'Pro' }))
-    await user.click(within(screen.getByRole('group', { name: 'Summary' })).getByRole('button', { name: 'Detailed' }))
-    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ thinking: 'budget', thinking_budget_tokens: 2048, reasoning_mode: 'pro', reasoning_summary: 'detailed' }))
+    await user.click(within(summary).getByRole('button', { name: 'Detailed' }))
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'codex', model: 'discovered', reasoning_summary: 'detailed' }))
+    await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Fast' }))
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ reasoning_summary: 'detailed', service_tier: 'fast' }))
 
     // Active non-default secondary settings remain discoverable on the More options button when collapsed.
     await user.click(screen.getByRole('button', { name: /More options/ }))
-    expect(screen.getByRole('button', { name: /More options/ })).toHaveTextContent('Budget (2048)')
-    expect(screen.getByRole('button', { name: /More options/ })).toHaveTextContent('Pro')
     expect(screen.getByRole('button', { name: /More options/ })).toHaveTextContent('Summary: Detailed')
+    expect(screen.getByRole('button', { name: /More options/ })).toHaveTextContent('Tier: Fast')
 
     await user.click(screen.getByRole('button', { name: /More options/ }))
-    await user.click(within(screen.getByRole('group', { name: 'Thinking' })).getByRole('button', { name: 'Adaptive' }))
-    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ thinking: 'adaptive', thinking_budget_tokens: null }))
+    await user.click(within(screen.getByRole('group', { name: 'Summary' })).getByRole('button', { name: 'Auto' }))
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ reasoning_summary: 'auto', service_tier: 'fast' }))
 
     // Switching to Other closes the popover and clears unsupported native controls.
     await user.click(screen.getByRole('option', { name: 'Other' }))
-    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'other', thinking: null, thinking_budget_tokens: null, reasoning_mode: null, reasoning_summary: null }))
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'other', reasoning_summary: null, service_tier: null }))
     await user.click(screen.getByRole('button', { name: 'Model: Other, Codex' }))
     expect(screen.queryByRole('button', { name: /More options/ })).not.toBeInTheDocument()
 })
@@ -516,8 +506,8 @@ it('keeps only the native controls a newly chosen provider offers, so none stay 
     vi.mocked(fetchProjectChatModelsValidated).mockResolvedValue({
         providers: { ...catalog.providers, 'acp:fake': { status: 'available', error: null, label: 'Fake ACP', setup_status: 'ready' } },
         models: [
-            { ...catalog.models[0], supported_thinking: ['adaptive', 'budget'], supported_reasoning_modes: ['standard', 'pro'], supported_reasoning_summaries: ['auto', 'detailed'] },
-            { ...catalog.models[2], supported_thinking: ['budget'] },
+            { ...catalog.models[0], supported_reasoning_summaries: ['auto', 'detailed'], supported_service_tiers: ['fast'] },
+            { ...catalog.models[2], supported_service_tiers: ['fast'] },
             { provider: 'acp:fake', id: '', display: 'Harness default', is_default: true, supported_reasoning_efforts: [] },
         ],
     })
@@ -525,22 +515,21 @@ it('keeps only the native controls a newly chosen provider offers, so none stay 
     render(<Editor value={{ ...initial, model: 'discovered' }} onChange={onChange} />)
     await user.click(await screen.findByRole('button', { name: /Model: Discovered/ }))
     await user.click(screen.getByRole('button', { name: /More options/ }))
-    await user.click(within(screen.getByRole('group', { name: 'Thinking' })).getByRole('button', { name: 'Budget' }))
-    await user.click(within(screen.getByRole('group', { name: 'Mode' })).getByRole('button', { name: 'Pro' }))
     await user.click(within(screen.getByRole('group', { name: 'Summary' })).getByRole('button', { name: 'Detailed' }))
-    const native = { ...initial, model: 'discovered', thinking: 'budget', thinking_budget_tokens: 1024, reasoning_mode: 'pro', reasoning_summary: 'detailed' }
+    await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Fast' }))
+    const native = { ...initial, model: 'discovered', reasoning_summary: 'detailed', service_tier: 'fast' }
     expect(onChange).toHaveBeenLastCalledWith(native)
 
-    // Claude offers budget thinking only: that and its budget stay, the rest is cleared.
+    // Claude offers fast service tier only: that stays, the rest is cleared.
     await user.click(screen.getByRole('option', { name: 'Claude' }))
-    expect(onChange).toHaveBeenLastCalledWith({ ...native, provider: 'claude-code', model: 'claude-discovered', reasoning_mode: null, reasoning_summary: null })
+    expect(onChange).toHaveBeenLastCalledWith({ ...native, provider: 'claude-code', model: 'claude-discovered', reasoning_summary: null })
     await user.click(screen.getByRole('button', { name: /Model: Claude/ }))
     await user.click(screen.getByRole('button', { name: /More options/ }))
-    expect(within(screen.getByRole('group', { name: 'Thinking' })).getByRole('button', { name: 'Budget' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Fast' })).toHaveAttribute('aria-pressed', 'true')
 
     // The ACP harness offers none of them, so none is left for its turns to reject.
     await user.click(screen.getByRole('option', { name: 'Harness default' }))
-    expect(onChange).toHaveBeenLastCalledWith({ ...initial, provider: 'acp:fake', model: null, thinking: null, thinking_budget_tokens: null, reasoning_mode: null, reasoning_summary: null })
+    expect(onChange).toHaveBeenLastCalledWith({ ...initial, provider: 'acp:fake', model: null, reasoning_summary: null, service_tier: null })
     await user.click(screen.getByRole('button', { name: /Model: Harness default/ }))
     expect(screen.queryByRole('button', { name: /More options/ })).not.toBeInTheDocument()
 })
@@ -741,7 +730,7 @@ it('refetches quietly on open, so values a harness acknowledged since can be cho
     expect(onChange.mock.lastCall?.[0].session_config).toEqual({ Approval: 'auto' })
 })
 
-it('preserves inherited Thinking, Mode, Summary, Service tier, and ACP session controls when pinning the same effective model on Effort change', async () => {
+it('preserves inherited Summary, Service tier, and ACP session controls when pinning the same effective model on Effort change', async () => {
     vi.mocked(fetchProjectChatModelsValidated).mockResolvedValue({
         providers: {
             ...catalog.providers,
@@ -757,7 +746,7 @@ it('preserves inherited Thinking, Mode, Summary, Service tier, and ACP session c
             },
         },
         models: [
-            { ...catalog.models[0], supported_thinking: ['adaptive', 'budget'], supported_reasoning_modes: ['standard', 'pro'], supported_reasoning_summaries: ['auto', 'detailed'], supported_service_tiers: ['fast'] },
+            { ...catalog.models[0], supported_reasoning_summaries: ['auto', 'detailed'], supported_service_tiers: ['fast'] },
             { provider: 'acp:fake', id: 'deep', display: 'Deep', is_default: true, supported_reasoning_efforts: ['Lo', 'Hi'], default_reasoning_effort: 'Lo' },
         ],
     })
@@ -767,9 +756,6 @@ it('preserves inherited Thinking, Mode, Summary, Service tier, and ACP session c
         llm_profile: null,
         model: 'discovered',
         reasoning_effort: 'low',
-        thinking: 'budget',
-        thinking_budget_tokens: 2048,
-        reasoning_mode: 'pro',
         reasoning_summary: 'detailed',
         service_tier: 'fast',
     }
@@ -861,23 +847,18 @@ it('keeps saved ACP session controls and saved native secondary settings inspect
                 llm_profile: null,
                 model: 'unlisted-model',
                 reasoning_effort: null,
-                thinking: 'budget',
-                thinking_budget_tokens: 2048,
-                reasoning_mode: 'pro',
                 reasoning_summary: 'detailed',
+                service_tier: 'fast',
             }}
             onChange={onChange}
         />,
     )
     await user.click(screen.getByRole('button', { name: /Model: unlisted-model/ }))
-    expect(screen.getByRole('group', { name: 'Thinking' })).toBeVisible()
-    expect(screen.getByRole('spinbutton', { name: 'Thinking budget tokens' })).toHaveValue(2048)
-    await user.click(within(screen.getByRole('group', { name: 'Thinking' })).getByRole('button', { name: 'Default', exact: true }))
-    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ thinking: null, thinking_budget_tokens: null }))
-    await user.click(within(screen.getByRole('group', { name: 'Mode' })).getByRole('button', { name: 'Standard', exact: true }))
-    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ reasoning_mode: null }))
+    expect(screen.getByRole('group', { name: 'Summary' })).toBeVisible()
     await user.click(within(screen.getByRole('group', { name: 'Summary' })).getByRole('button', { name: 'Default', exact: true }))
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ reasoning_summary: null }))
+    await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Standard', exact: true }))
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ service_tier: null }))
 })
 
 it('preserves explicitly authored secondary settings when pinning an inherited model and inherits only unset fields', async () => {
@@ -886,9 +867,8 @@ it('preserves explicitly authored secondary settings when pinning an inherited m
         models: [
             {
                 ...catalog.models[0],
-                supported_thinking: ['off', 'adaptive', 'budget'],
-                supported_reasoning_modes: ['standard', 'pro'],
                 supported_reasoning_summaries: ['auto', 'concise', 'detailed'],
+                supported_service_tiers: ['fast'],
             },
         ],
     })
@@ -898,23 +878,19 @@ it('preserves explicitly authored secondary settings when pinning an inherited m
         llm_profile: null,
         model: 'discovered',
         reasoning_effort: 'low',
-        thinking: 'budget',
-        thinking_budget_tokens: 2048,
-        reasoning_mode: 'pro',
         reasoning_summary: 'detailed',
+        service_tier: 'fast',
         session_config: { Approval: 'auto' },
     }
-    // Current scope (e.g. Graph Settings or Node Inspector) inherits model, explicitly sets thinking='off' and summary='concise',
-    // and leaves reasoning_mode and session_config unset.
+    // Current scope (e.g. Graph Settings or Node Inspector) inherits model, explicitly sets summary='concise',
+    // and leaves service_tier and session_config unset.
     const currentScope: ModelSettings = {
         provider: null,
         llm_profile: null,
         model: null,
         reasoning_effort: null,
-        thinking: 'off',
-        thinking_budget_tokens: null,
-        reasoning_mode: null,
         reasoning_summary: 'concise',
+        service_tier: null,
     }
     render(<Editor value={currentScope} inherited={inheritedWithSecondary} onChange={onChange} />)
     await user.click(await screen.findByRole('button', { name: /^Reasoning effort:/ }))
@@ -924,10 +900,8 @@ it('preserves explicitly authored secondary settings when pinning an inherited m
         llm_profile: null,
         model: 'discovered',
         reasoning_effort: 'ultra',
-        thinking: 'off',
-        thinking_budget_tokens: null,
-        reasoning_mode: 'pro',
         reasoning_summary: 'concise',
+        service_tier: 'fast',
         session_config: { Approval: 'auto' },
     })
 })
@@ -1009,8 +983,8 @@ it('uses flat borderless ghost triggers in compact layout, supports keyboard nav
         models: [
             {
                 ...catalog.models[0],
-                supported_thinking: ['adaptive', 'budget'],
-                supported_reasoning_modes: ['standard', 'pro'],
+                supported_reasoning_summaries: ['auto', 'detailed'],
+                supported_service_tiers: ['fast'],
             },
             catalog.models[1],
         ],
@@ -1024,9 +998,8 @@ it('uses flat borderless ghost triggers in compact layout, supports keyboard nav
                 ...initial,
                 model: 'discovered',
                 reasoning_effort: null,
-                thinking: 'budget',
-                thinking_budget_tokens: 2048,
-                reasoning_mode: 'pro',
+                reasoning_summary: 'detailed',
+                service_tier: 'fast',
             }}
             defaultPrefix="Project default"
             title="Change in project settings."
@@ -1035,7 +1008,7 @@ it('uses flat borderless ghost triggers in compact layout, supports keyboard nav
     )
 
     const modelTrigger = await screen.findByRole('button', {
-        name: 'Model: Discovered, Codex, Project default, Budget (2048), Pro',
+        name: 'Model: Discovered, Codex, Project default, Summary: Detailed, Tier: Fast',
     })
     expect(view.container.querySelector('[data-slot="field"]')).toBeNull()
     expect(modelTrigger).toHaveAttribute('data-inherited', 'true')
@@ -1045,7 +1018,7 @@ it('uses flat borderless ghost triggers in compact layout, supports keyboard nav
     expect(modelTrigger).not.toHaveClass('text-muted-foreground')
     expect(modelTrigger).toHaveAttribute(
         'title',
-        'Project default: Discovered (Codex). Change in project settings.. Budget (2048), Pro',
+        'Project default: Discovered (Codex). Change in project settings.. Summary: Detailed, Tier: Fast',
     )
 
     // Keyboard navigation inside the Radix DropdownMenu Effort radio group.
@@ -1067,7 +1040,7 @@ it('uses flat borderless ghost triggers in compact layout, supports keyboard nav
         <Editor
             key="unavail-1"
             layout="compact"
-            value={{ ...initial, model: 'other', thinking: 'adaptive' }}
+            value={{ ...initial, model: 'other', reasoning_summary: 'detailed' }}
         />,
     )
     const singleUnavail = screen.getByRole('button', { name: 'Model: Other, Codex, 1 unavailable option' })
@@ -1077,7 +1050,7 @@ it('uses flat borderless ghost triggers in compact layout, supports keyboard nav
         <Editor
             key="unavail-2"
             layout="compact"
-            value={{ ...initial, model: 'other', thinking: 'adaptive', reasoning_mode: 'pro' }}
+            value={{ ...initial, model: 'other', reasoning_summary: 'detailed', service_tier: 'fast' }}
         />,
     )
     const pluralUnavail = screen.getByRole('button', { name: 'Model: Other, Codex, 2 unavailable options' })

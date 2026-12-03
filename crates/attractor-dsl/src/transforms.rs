@@ -1,12 +1,6 @@
 use attractor_core::{DotAttribute, DotGraph, DotValue, DotValueType};
 
-const REASONING_DEFAULT_PROPERTIES: [&str; 5] = [
-    "thinking",
-    "thinking_budget_tokens",
-    "reasoning_mode",
-    "reasoning_summary",
-    "service_tier",
-];
+const REASONING_DEFAULT_PROPERTIES: [&str; 2] = ["reasoning_summary", "service_tier"];
 
 pub trait GraphTransform: std::fmt::Debug + Send + Sync {
     fn apply(&self, graph: &mut DotGraph);
@@ -89,17 +83,6 @@ impl GraphTransform for ReasoningDefaultsTransform {
         for node in graph.nodes.values_mut() {
             for property in REASONING_DEFAULT_PROPERTIES {
                 if node.explicit_attr_keys.contains(property) {
-                    continue;
-                }
-                // A node's own non-budget thinking choice drops an inherited budget.
-                if property == "thinking_budget_tokens"
-                    && node.explicit_attr_keys.contains("thinking")
-                    && node
-                        .attrs
-                        .get("thinking")
-                        .is_some_and(|v| dot_value_text(&v.value) != "budget")
-                {
-                    node.attrs.remove(property);
                     continue;
                 }
                 let Some(attr) = graph.graph_attrs.get(property) else {
