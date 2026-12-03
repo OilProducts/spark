@@ -515,7 +515,18 @@ impl Control {
             "system" if message["subtype"] == "background_tasks_changed" => {
                 match message["tasks"].as_array() {
                     Some(tasks) => {
-                        self.tasks = tasks.iter().filter(|task| task["ambient"] != true).count()
+                        self.tasks = tasks.iter().filter(|task| task["ambient"] != true).count();
+                        // A session-state-aware error result waits on its
+                        // tasks alone, and no `idle` need follow them. A
+                        // success result, or a CLI without session state,
+                        // waits on the next frame or result as before.
+                        if self.errored
+                            && self.session_state.is_some()
+                            && self.queued.is_some()
+                            && !self.finished()
+                        {
+                            self.settle();
+                        }
                     }
                     None => self.log("background_tasks_changed without tasks"),
                 }
@@ -1821,6 +1832,28 @@ mod tests {
             control.ingest(result);
             assert!(!control.finished(), "{tasks} {result} {undelivered}");
         }
+
+        // The last live task ending settles a waiting error result, with no
+        // later session state frame; a success result keeps waiting for idle.
+        let drained = json!({"type": "system", "subtype": "background_tasks_changed", "tasks": []});
+        for (result, ends) in [(&error, true), (&result(), false)] {
+            let mut control = new_control();
+            control.undelivered.clear();
+            control.tasks = 1;
+            control.ingest(&running);
+            control.ingest(result);
+            assert!(!control.finished());
+            control.ingest(&drained);
+            assert_eq!(control.finished(), ends, "{result}");
+        }
+        // Without session state an error result waiting on tasks still
+        // waits for the next result, as before.
+        let mut control = new_control();
+        control.undelivered.clear();
+        control.tasks = 1;
+        control.ingest(&error);
+        control.ingest(&drained);
+        assert!(!control.finished());
     }
 
     #[test]
