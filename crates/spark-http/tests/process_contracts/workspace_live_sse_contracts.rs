@@ -4479,3 +4479,412 @@ fn registered_path(settings: &SparkSettings, project_path: &Path) -> String {
         .unwrap()
         .project_path
 }
+
+async fn assert_no_live_frame(stream: &mut axum::body::BodyDataStream) {
+    let next = tokio::time::timeout(Duration::from_millis(75), stream.next()).await;
+    assert!(next.is_err(), "unexpected live frame: {next:?}");
+}
+
+fn assert_projects_changed(envelope: &Value) {
+    assert_eq!(
+        envelope,
+        &json!({
+            "type": "projects.changed",
+            "project_path": null,
+            "resource": { "kind": "projects", "id": null },
+            "cursor": null,
+            "payload": {}
+        })
+    );
+}
+
+#[tokio::test]
+async fn live_projects_invalidation_covers_register_state_updates_and_delete() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    fs::create_dir_all(&settings.config_dir).expect("config dir");
+    fs::write(
+        settings.config_dir.join("spark.toml"),
+        "[execution_profiles.dev]\nlabel = 'Development'\nmode = 'native'\n",
+    )
+    .expect("spark.toml");
+    let project_a = temp.path().join("project-a");
+    let project_b = temp.path().join("project-b");
+    fs::create_dir_all(&project_a).expect("project a");
+    fs::create_dir_all(&project_b).expect("project b");
+
+    let app = crate::store_app_default(settings.clone());
+
+    let mut projects_stream = request(
+        app.clone(),
+        "GET",
+        "/workspace/api/live/events?include_projects=true",
+        None,
+    )
+    .await
+    .into_body()
+    .into_data_stream();
+    assert_eq!(
+        next_sse_chunk(&mut projects_stream).await,
+        ": keepalive\n\n"
+    );
+
+    let mut settings_stream = request(
+        app.clone(),
+        "GET",
+        "/workspace/api/live/events?include_settings=true",
+        None,
+    )
+    .await
+    .into_body()
+    .into_data_stream();
+    assert_eq!(
+        next_sse_chunk(&mut settings_stream).await,
+        ": keepalive\n\n"
+    );
+
+    let mut excluded_stream = request(
+        app.clone(),
+        "GET",
+        "/workspace/api/live/events?include_projects=false",
+        None,
+    )
+    .await
+    .into_body()
+    .into_data_stream();
+    assert_eq!(
+        next_sse_chunk(&mut excluded_stream).await,
+        ": keepalive\n\n"
+    );
+
+    // 1. Registering a project without an execution profile emits projects.changed,
+    //    not settings.changed, and is hidden when include_projects is omitted or false.
+    let registered = request(
+        app.clone(),
+        "POST",
+        "/workspace/api/projects/register",
+        Some(json!({ "project_path": project_a })),
+    )
+    .await;
+    assert_eq!(registered.status(), StatusCode::OK);
+    let registered_a = json_body(registered).await;
+    let path_a = registered_a["project_path"].as_str().expect("project_path");
+    assert_projects_changed(&next_envelope(&mut projects_stream).await);
+    assert_no_live_frame(&mut settings_stream).await;
+    assert_no_live_frame(&mut excluded_stream).await;
+
+    // 2. Per-tab state updates (last_accessed_at, active_conversation_id) do NOT fire.
+    let tab_only = request(
+        app.clone(),
+        "PATCH",
+        "/workspace/api/projects/state",
+        Some(json!({
+            "project_path": path_a,
+            "last_accessed_at": "2026-12-03T10:00:00Z",
+            "active_conversation_id": "chat-tab-1"
+        })),
+    )
+    .await;
+    assert_eq!(tab_only.status(), StatusCode::OK);
+    assert_no_live_frame(&mut projects_stream).await;
+    assert_no_live_frame(&mut settings_stream).await;
+
+    // 3. Shared metadata update (is_favorite) emits projects.changed, not settings.changed.
+    let favorited = request(
+        app.clone(),
+        "PATCH",
+        "/workspace/api/projects/state",
+        Some(json!({
+            "project_path": path_a,
+            "is_favorite": true
+        })),
+    )
+    .await;
+    assert_eq!(favorited.status(), StatusCode::OK);
+    assert_projects_changed(&next_envelope(&mut projects_stream).await);
+    assert_no_live_frame(&mut settings_stream).await;
+    assert_no_live_frame(&mut excluded_stream).await;
+
+    // 4. Changing execution_profile_id via PATCH /projects/state emits projects.changed
+    //    AND preserves existing settings.changed behavior.
+    let settings_view = json_body(
+        request(
+            app.clone(),
+            "GET",
+            &format!(
+                "/workspace/api/settings?project_path={}",
+                url_encode(path_a)
+            ),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let rev = settings_view["execution"]["revision"]
+        .as_str()
+        .expect("revision");
+    let profiled = request(
+        app.clone(),
+        "PATCH",
+        "/workspace/api/projects/state",
+        Some(json!({
+            "project_path": path_a,
+            "execution_profile_id": "dev",
+            "expected_revision": rev
+        })),
+    )
+    .await;
+    assert_eq!(profiled.status(), StatusCode::OK);
+    assert_projects_changed(&next_envelope(&mut projects_stream).await);
+    let settings_event = next_envelope(&mut settings_stream).await;
+    assert_eq!(settings_event["type"], "settings.changed");
+    assert_eq!(settings_event["resource"]["kind"], "settings");
+    assert_eq!(settings_event["payload"]["scope"], "project");
+    assert_eq!(settings_event["payload"]["section"], "execution");
+    assert_no_live_frame(&mut excluded_stream).await;
+
+    // 5. Clearing execution_profile_id via PATCH /settings (project_execution) also
+    //    emits projects.changed and settings.changed.
+    let settings_view = json_body(
+        request(
+            app.clone(),
+            "GET",
+            &format!(
+                "/workspace/api/settings?project_path={}",
+                url_encode(path_a)
+            ),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let rev = settings_view["execution"]["revision"]
+        .as_str()
+        .expect("revision");
+    let cleared = request(
+        app.clone(),
+        "PATCH",
+        "/workspace/api/settings",
+        Some(json!({
+            "section": "project_execution",
+            "expected_revision": rev,
+            "value": { "project_path": path_a, "execution_profile_id": null }
+        })),
+    )
+    .await;
+    assert_eq!(cleared.status(), StatusCode::OK);
+    assert_projects_changed(&next_envelope(&mut projects_stream).await);
+    let settings_event = next_envelope(&mut settings_stream).await;
+    assert_eq!(settings_event["type"], "settings.changed");
+    assert_eq!(settings_event["payload"]["section"], "execution");
+
+    // 6. Deleting a project emits projects.changed, not settings.changed.
+    let deleted = request(
+        app.clone(),
+        "DELETE",
+        &format!(
+            "/workspace/api/projects?project_path={}",
+            url_encode(path_a)
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(deleted.status(), StatusCode::OK);
+    assert_projects_changed(&next_envelope(&mut projects_stream).await);
+    assert_no_live_frame(&mut settings_stream).await;
+    assert_no_live_frame(&mut excluded_stream).await;
+
+    // 7. Registering with an initial execution_profile_id emits both projects.changed
+    //    and settings.changed.
+    let registered_b = request(
+        app.clone(),
+        "POST",
+        "/workspace/api/projects/register",
+        Some(json!({
+            "project_path": project_b,
+            "execution_profile_id": "dev"
+        })),
+    )
+    .await;
+    assert_eq!(registered_b.status(), StatusCode::OK);
+    assert_projects_changed(&next_envelope(&mut projects_stream).await);
+    let settings_event = next_envelope(&mut settings_stream).await;
+    assert_eq!(settings_event["type"], "settings.changed");
+    assert_eq!(settings_event["payload"]["scope"], "project");
+    assert_eq!(settings_event["payload"]["section"], "execution");
+    assert_no_live_frame(&mut excluded_stream).await;
+}
+
+#[tokio::test]
+async fn live_projects_invalidation_covers_implicit_auto_registration_only_when_inserted() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_conv = temp.path().join("auto-conv");
+    let project_att = temp.path().join("auto-att");
+    let project_mission = temp.path().join("auto-mission");
+    let project_role = temp.path().join("auto-role");
+    for dir in [&project_conv, &project_att, &project_mission, &project_role] {
+        fs::create_dir_all(dir).expect("project dir");
+    }
+
+    let app = crate::store_app_default(settings.clone());
+    let store = crate::shared_store(&settings.data_dir);
+    let repository = ConversationRepository::new(store.clone());
+
+    let mut projects_stream = request(
+        app.clone(),
+        "GET",
+        "/workspace/api/live/events?include_projects=true",
+        None,
+    )
+    .await
+    .into_body()
+    .into_data_stream();
+    assert_eq!(
+        next_sse_chunk(&mut projects_stream).await,
+        ": keepalive\n\n"
+    );
+
+    let mut settings_stream = request(
+        app.clone(),
+        "GET",
+        "/workspace/api/live/events?include_settings=true",
+        None,
+    )
+    .await
+    .into_body()
+    .into_data_stream();
+    assert_eq!(
+        next_sse_chunk(&mut settings_stream).await,
+        ": keepalive\n\n"
+    );
+
+    // Implicit auto-registration via creating a conversation on an unregistered path.
+    repository
+        .touch_conversation("chat-auto-1", &project_conv.to_string_lossy())
+        .expect("touch first conversation");
+    assert_projects_changed(&next_envelope(&mut projects_stream).await);
+
+    // Touching another conversation on the now-registered path does NOT fire again.
+    repository
+        .touch_conversation("chat-auto-2", &project_conv.to_string_lossy())
+        .expect("touch second conversation");
+    assert_no_live_frame(&mut projects_stream).await;
+
+    // Implicit auto-registration via uploading a draft attachment on an unregistered path.
+    repository
+        .create_attachment(
+            "chat-att-1",
+            &project_att.to_string_lossy(),
+            "note.txt",
+            b"hello",
+        )
+        .expect("upload first attachment");
+    assert_projects_changed(&next_envelope(&mut projects_stream).await);
+
+    // Uploading another attachment on the now-registered path does NOT fire again.
+    repository
+        .create_attachment(
+            "chat-att-2",
+            &project_att.to_string_lossy(),
+            "note2.txt",
+            b"world",
+        )
+        .expect("upload second attachment");
+    assert_no_live_frame(&mut projects_stream).await;
+
+    // Implicit auto-registration via creating a mission on an unregistered path.
+    let mission_uri = format!(
+        "/workspace/api/missions?project_path={}",
+        url_encode(&project_mission.to_string_lossy())
+    );
+    let created_mission = request(
+        app.clone(),
+        "POST",
+        &mission_uri,
+        Some(json!({ "actor": "human", "fields": { "title": "First mission" } })),
+    )
+    .await;
+    assert_eq!(created_mission.status(), StatusCode::OK);
+    assert_projects_changed(&next_envelope(&mut projects_stream).await);
+
+    // Creating a second mission on the now-registered path does NOT fire again.
+    let second_mission = request(
+        app.clone(),
+        "POST",
+        &mission_uri,
+        Some(json!({ "actor": "human", "fields": { "title": "Second mission" } })),
+    )
+    .await;
+    assert_eq!(second_mission.status(), StatusCode::OK);
+    assert_no_live_frame(&mut projects_stream).await;
+
+    // Implicit auto-registration via store.ensure_project_paths (shared by roles/missions).
+    store
+        .ensure_project_paths(&project_role.to_string_lossy())
+        .expect("ensure role project");
+    assert_projects_changed(&next_envelope(&mut projects_stream).await);
+
+    // Calling ensure_project_paths on an already-registered project does NOT fire again.
+    store
+        .ensure_project_paths(&project_role.to_string_lossy())
+        .expect("re-ensure role project");
+    assert_no_live_frame(&mut projects_stream).await;
+
+    // None of the implicit auto-registrations emitted settings.changed.
+    assert_no_live_frame(&mut settings_stream).await;
+}
+
+#[tokio::test]
+async fn live_projects_lagged_subscriber_receives_resync_required() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let app = crate::store_app_default(settings.clone());
+    let store = crate::shared_store(&settings.data_dir);
+
+    let mut projects_stream = request(
+        app.clone(),
+        "GET",
+        "/workspace/api/live/events?include_projects=true",
+        None,
+    )
+    .await
+    .into_body()
+    .into_data_stream();
+    assert_eq!(
+        next_sse_chunk(&mut projects_stream).await,
+        ": keepalive\n\n"
+    );
+
+    // Overflow the subscriber queue (capacity 256) without reading.
+    for _ in 0..300 {
+        store.notify_projects_changed();
+    }
+
+    let resync = next_envelope(&mut projects_stream).await;
+    assert_eq!(resync["type"], "resync_required");
+    assert_eq!(resync["project_path"], Value::Null);
+    assert_eq!(
+        resync["resource"],
+        json!({ "kind": "projects", "id": null })
+    );
+    assert_eq!(resync["cursor"], Value::Null);
+    assert!(
+        resync["reason"]
+            .as_str()
+            .is_some_and(|reason| !reason.is_empty()),
+        "{resync}"
+    );
+
+    // Without include_projects, lagged_resync_envelopes omits projects.
+    let without_projects =
+        spark_workspace::live::validate_live_query(spark_workspace::live::RawLiveQuery {
+            include_settings: Some("true".into()),
+            ..Default::default()
+        })
+        .expect("valid query");
+    let resyncs = spark_workspace::live::lagged_resync_envelopes(&without_projects);
+    assert!(resyncs
+        .iter()
+        .all(|envelope| envelope.resource.kind != "projects"));
+}

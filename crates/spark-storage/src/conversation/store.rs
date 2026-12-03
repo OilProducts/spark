@@ -45,6 +45,8 @@ pub struct CommitNotice {
     pub closed_segments: Vec<(String, String, String)>,
     /// Executions this commit settled or removed: (conversation, owning turn).
     pub settled_executions: Vec<(String, String)>,
+    /// Whether this commit changed the project registry.
+    pub projects_changed: bool,
 }
 
 /// The one conversation store of a running Spark app.
@@ -217,6 +219,26 @@ impl ConversationStore {
         }
     }
 
+    /// Notify live subscribers that the project registry changed.
+    pub fn notify_projects_changed(&self) {
+        self.notify_commit(CommitNotice {
+            projects_changed: true,
+            ..CommitNotice::default()
+        });
+    }
+
+    /// Ensure a project's storage directories and registry row exist,
+    /// notifying live subscribers when a brand-new row is inserted.
+    pub fn ensure_project_paths(&self, project_path: &str) -> Result<crate::ProjectPaths> {
+        let (paths, created) = self
+            .registry
+            .ensure_project_paths_with_created(project_path)?;
+        if created {
+            self.notify_projects_changed();
+        }
+        Ok(paths)
+    }
+
     pub fn database(&self) -> &ConversationDatabase {
         &self.database
     }
@@ -250,12 +272,13 @@ impl ConversationStore {
                     }
                 })?,
             };
-            let (_, (tombstoned, _)) = self.database.write_if_changed(
+            let (_, (tombstoned, _, _)) = self.database.write_if_changed(
                 |tx| {
                     let open = open_executions(tx.connection(), &deleted.project_path, None)?;
-                    Ok((tx.delete_project(&marker)?, open))
+                    let (tombstoned, project_deleted) = tx.delete_project(&marker)?;
+                    Ok((tombstoned, open, project_deleted))
                 },
-                |revision, (tombstoned, open)| {
+                |revision, (tombstoned, open, project_deleted)| {
                     self.notify_commit(CommitNotice {
                         revision,
                         conversations: tombstoned
@@ -264,6 +287,7 @@ impl ConversationStore {
                             .collect(),
                         closed_segments: Vec::new(),
                         settled_executions: open.clone(),
+                        projects_changed: *project_deleted,
                     })
                 },
             )?;
@@ -320,7 +344,9 @@ impl ConversationStore {
         if self.pending_deletions().contains(project_path) {
             self.finish_project_deletion_locked(project_path)?;
         }
-        register()
+        let value = register()?;
+        self.notify_projects_changed();
+        Ok(value)
     }
 
     /// Run a change to an existing project's record under its lifecycle

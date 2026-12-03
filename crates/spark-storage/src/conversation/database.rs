@@ -1399,8 +1399,12 @@ impl WriteTransaction<'_> {
     }
 
     /// Tombstone every live conversation of a project and record the
-    /// pending filesystem cleanup. Returns the tombstoned conversation ids.
-    pub(crate) fn delete_project(&self, marker: &ProjectDeletionMarker) -> Result<Vec<String>> {
+    /// pending filesystem cleanup. Returns the tombstoned conversation ids
+    /// and whether a row was removed from `projects`.
+    pub(crate) fn delete_project(
+        &self,
+        marker: &ProjectDeletionMarker,
+    ) -> Result<(Vec<String>, bool)> {
         let ids = {
             let mut statement = self.tx.prepare(
                 "SELECT id FROM conversations WHERE project_path = ?1 AND deleted = 0 ORDER BY id",
@@ -1415,12 +1419,11 @@ impl WriteTransaction<'_> {
         }
         // The project's private records go in the same commit; workflow
         // milestones are global and stay.
-        for table in [
-            "projects",
-            "standing_roles",
-            "missions",
-            "trigger_activations",
-        ] {
+        let project_deleted = self.tx.execute(
+            "DELETE FROM projects WHERE project_id = ?1",
+            [&marker.project_id],
+        )? > 0;
+        for table in ["standing_roles", "missions", "trigger_activations"] {
             self.tx.execute(
                 &format!("DELETE FROM {table} WHERE project_id = ?1"),
                 [&marker.project_id],
@@ -1438,7 +1441,7 @@ impl WriteTransaction<'_> {
                 marker.response.to_string()
             ],
         )?;
-        Ok(ids)
+        Ok((ids, project_deleted))
     }
 
     fn tombstone(

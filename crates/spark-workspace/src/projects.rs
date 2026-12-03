@@ -152,28 +152,29 @@ impl WorkspaceProjectService {
             ));
         }
         store.update_project(&project_path, || {
-            if self
-                .registry()
-                .read_project_record(&project_path)?
-                .is_none()
-            {
+            let Some(before) = self.registry().read_project_record(&project_path)? else {
                 return Err(WorkspaceError::NotFound(
                     "Unknown project. Register it first.".into(),
                 ));
+            };
+            let after = self.registry().update_project_record(
+                &project_path,
+                ProjectRecordUpdate {
+                    expected_revision: request.expected_revision,
+                    last_accessed_at: request.last_accessed_at,
+                    is_favorite: request.is_favorite,
+                    active_conversation_id: request.active_conversation_id,
+                    execution_profile_id,
+                    ..ProjectRecordUpdate::default()
+                },
+            )?;
+            if before.is_favorite != after.is_favorite
+                || before.execution_profile_id != after.execution_profile_id
+                || before.display_name != after.display_name
+            {
+                store.notify_projects_changed();
             }
-            self.registry()
-                .update_project_record(
-                    &project_path,
-                    ProjectRecordUpdate {
-                        expected_revision: request.expected_revision,
-                        last_accessed_at: request.last_accessed_at,
-                        is_favorite: request.is_favorite,
-                        active_conversation_id: request.active_conversation_id,
-                        execution_profile_id,
-                        ..ProjectRecordUpdate::default()
-                    },
-                )
-                .map_err(Into::into)
+            Ok(after)
         })
     }
 

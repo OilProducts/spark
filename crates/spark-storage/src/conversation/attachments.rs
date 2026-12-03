@@ -97,7 +97,7 @@ impl ConversationRepository {
                         |row| Ok((row.get(0)?, row.get(1)?)),
                     )
                     .optional()?;
-                let created = match existing {
+                let (created, project_created) = match existing {
                     Some((_, true)) => return Err(missing(conversation_id)),
                     Some((bound, false)) if bound != project_path => {
                         return Err(commit_rejected(
@@ -105,9 +105,9 @@ impl ConversationRepository {
                             "Conversation is already bound to a different project path.",
                         ))
                     }
-                    Some(_) => false,
+                    Some(_) => (false, false),
                     None => {
-                        store
+                        let (_, project_created) = store
                             .registry()
                             .ensure_project_paths_in(connection, &project_path)?;
                         let mut meta = ConversationMeta::new(conversation_id, &project_path);
@@ -135,7 +135,7 @@ impl ConversationRepository {
                             launched_run_ids: Vec::new(),
                             metadata: to_object(&meta)?,
                         })?;
-                        true
+                        (true, project_created)
                     }
                 };
                 // Admitted: publish the blob before the row that references it.
@@ -149,15 +149,16 @@ impl ConversationRepository {
                     payload: payload.clone(),
                 })?;
                 tx.put_blob_reference(conversation_id, "attachment", &record.id, &blob_path)?;
-                Ok(created)
+                Ok((created, project_created))
             },
-            |revision, created| {
+            |revision, (created, project_created)| {
                 if *created {
                     store.release_handle(conversation_id);
                 }
                 store.notify_commit(CommitNotice {
                     revision,
                     conversations: vec![(conversation_id.to_string(), project_path.clone())],
+                    projects_changed: *project_created,
                     ..CommitNotice::default()
                 });
             },

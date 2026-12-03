@@ -151,8 +151,7 @@ impl WorkspaceRoleService {
         if project_path.trim().is_empty() {
             return Err(invalid("Project path is required"));
         }
-        Ok(ProjectRegistry::new(self.settings.data_dir.clone())
-            .ensure_project_paths(project_path)?)
+        Ok(self.store.ensure_project_paths(project_path)?)
     }
     /// A role being started. Its default conversation, if deleted with an
     /// earlier removal of the project, stays deleted: the role gets a new one.
