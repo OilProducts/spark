@@ -39,15 +39,27 @@ fn route_dispatch_keeps_root_and_api_subroutes_distinct() {
     assert_eq!(status.status_code, 200);
     assert_eq!(status.body["status"], json!("idle"));
 
-    let profiles =
-        handle_attractor_request("GET", "/attractor/api/llm-profiles", "", settings.clone());
-    assert_eq!(profiles.status_code, 200);
-    assert_eq!(profiles.body, json!({"profiles": [], "revision": "absent"}));
+    let placement = handle_attractor_request(
+        "GET",
+        "/attractor/api/execution-placement-settings",
+        "",
+        settings.clone(),
+    );
+    assert_eq!(placement.status_code, 200);
 
-    let moved = handle_attractor_request("GET", "/attractor/llm-profiles", "", settings);
+    let moved = handle_attractor_request(
+        "GET",
+        "/attractor/execution-placement-settings",
+        "",
+        settings.clone(),
+    );
     assert_eq!(moved.status_code, 404);
     assert_eq!(moved.content_type, "application/json");
     assert_eq!(moved.body, json!({"detail": "Not Found"}));
+
+    let removed_profiles =
+        handle_attractor_request("GET", "/attractor/api/llm-profiles", "", settings);
+    assert_eq!(removed_profiles.status_code, 404);
 }
 
 fn fixture_json(relative: &str) -> Value {
@@ -75,7 +87,6 @@ fn settings(root: &Path) -> SparkSettings {
     SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
-        providers: Default::default(),
         agents: Default::default(),
         project_root: root.join("project"),
         data_dir: root.join("spark-home"),

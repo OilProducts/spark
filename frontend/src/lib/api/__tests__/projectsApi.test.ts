@@ -28,9 +28,8 @@ describe('projectsApi parsing', () => {
     const payload = parseProjectChatModelsResponse({
       providers: {
         codex: { status: 'available', error: null },
-        anthropic: { status: 'unavailable', error: 'HTTP 401' },
+        'claude-code': { status: 'unavailable', error: 'HTTP 401' },
       },
-      provider_reasoning_efforts: { openai: ['none', 'minimal', 'high', 42] },
       models: [
         {
           id: 'gpt-5.4',
@@ -52,9 +51,8 @@ describe('projectsApi parsing', () => {
         default_reasoning_effort: 'medium',
       },
     ])
-    expect(payload.provider_reasoning_efforts).toEqual({ openai: ['none', 'minimal', 'high'] })
     expect(payload.providers.codex).toEqual({ status: 'available', error: null })
-    expect(payload.providers.anthropic).toEqual({ status: 'unavailable', error: 'HTTP 401' })
+    expect(payload.providers['claude-code']).toEqual({ status: 'unavailable', error: 'HTTP 401' })
   })
 
   it('keeps an ACP harness status, its capability reasons and raw config options', () => {

@@ -771,7 +771,6 @@ fn settings(root: &Path) -> SparkSettings {
     let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
-        providers: Default::default(),
         agents: Default::default(),
         project_root: root.join("source"),
         data_dir: root.join("spark-home"),

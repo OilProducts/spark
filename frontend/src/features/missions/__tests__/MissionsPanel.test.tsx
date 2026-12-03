@@ -316,7 +316,7 @@ it('sets a draft mission\'s model on its conversation before Start', async () =>
     fireEvent.click(screen.getByRole('menuitemradio', { name: 'High', exact: true }))
     fireEvent.click(form.getByRole('button', { name: 'Save model' }))
     await waitFor(() => expect(detail().queryByRole('form', { name: 'Model' })).not.toBeInTheDocument())
-    expect(calls.at(-1)).toEqual({ url: '/workspace/api/conversations/task-1/settings', body: { project_path: '/project', expected_revision: '0', model_settings: { provider: 'claude-code', llm_profile: null, model: 'opus', reasoning_effort: 'high' } } })
+    expect(calls.at(-1)).toEqual({ url: '/workspace/api/conversations/task-1/settings', body: { project_path: '/project', expected_revision: '0', model_settings: { provider: 'claude-code', model: 'opus', reasoning_effort: 'high' } } })
 })
 
 it('starts a clean pane with its own transcript when another mission is selected, keeping each one\'s drafts', async () => {

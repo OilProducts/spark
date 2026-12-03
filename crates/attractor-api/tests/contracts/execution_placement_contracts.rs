@@ -422,7 +422,6 @@ fn seed_retry(settings: &SparkSettings, run_id: &str) {
                     json!(spark_common::settings::ExecutionConfiguration {
                         runtime: Default::default(),
                         config_dir: "/captured/config".into(),
-                        providers: Default::default(),
                         agents: Default::default(),
                         misconfigured_acp_harnesses: Default::default(),
                     }),
@@ -591,7 +590,6 @@ fn settings(root: &std::path::Path) -> SparkSettings {
     SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
-        providers: Default::default(),
         agents: Default::default(),
         project_root: root.join("project"),
         data_dir: root.join("spark-home"),

@@ -435,28 +435,6 @@ fn settings_validation_rejects_choice_offering_harnesses_without_a_model() {
             "{provider} with an explicit model must pass"
         );
     }
-
-    let missing_profile_model = spark_common::settings::ModelSettings {
-        provider: None,
-        llm_profile: Some("no_default".into()),
-        model: None,
-        ..Default::default()
-    };
-    assert!(spark_agent_adapter::config::validate_model_settings(
-        &settings,
-        &missing_profile_model
-    )
-    .is_err());
-    let profile_default_model = spark_common::settings::ModelSettings {
-        provider: None,
-        llm_profile: Some("with_default".into()),
-        model: None,
-        ..Default::default()
-    };
-    assert_eq!(
-        spark_agent_adapter::config::validate_model_settings(&settings, &profile_default_model),
-        Ok(())
-    );
 }
 
 #[test]

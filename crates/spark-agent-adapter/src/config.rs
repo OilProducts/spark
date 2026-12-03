@@ -84,22 +84,7 @@ pub fn validate_model_settings_in_work_area(
     work_area: Option<&std::path::Path>,
     value: &spark_common::settings::ModelSettings,
 ) -> Result<(), String> {
-    // An unloadable profile section fails only a selection that needs it.
-    let profiles = match value.llm_profile {
-        Some(_) => unified_llm_adapter::load_llm_profiles(&settings.config_dir).unwrap_or_default(),
-        None => Default::default(),
-    };
-    validate_model_settings_with_profiles_in_work_area(settings, work_area, &profiles, value)
-}
-
-/// [`validate_model_settings_in_work_area`] against already-loaded profile contents.
-pub fn validate_model_settings_with_profiles_in_work_area(
-    settings: &spark_common::settings::SparkSettings,
-    work_area: Option<&std::path::Path>,
-    profiles: &std::collections::BTreeMap<String, unified_llm_adapter::LlmProfile>,
-    value: &spark_common::settings::ModelSettings,
-) -> Result<(), String> {
-    validate_model_settings_with_profiles(profiles, value)?;
+    validate_model_settings_fields(value)?;
     let needs_acp_probe = value.model.is_none()
         || value
             .model
@@ -151,9 +136,8 @@ pub fn validate_model_settings_with_profiles_in_work_area(
     Ok(())
 }
 
-/// `validate_model_settings` against already-loaded profile contents.
-pub fn validate_model_settings_with_profiles(
-    profiles: &std::collections::BTreeMap<String, unified_llm_adapter::LlmProfile>,
+/// Validates `ModelSettings` fields without probing ACP harnesses.
+pub fn validate_model_settings_fields(
     value: &spark_common::settings::ModelSettings,
 ) -> Result<(), String> {
     value.validate().map_err(|error| error.to_string())?;
@@ -197,13 +181,6 @@ pub fn validate_model_settings_with_profiles(
             "Model '{}' is only valid for an ACP harness that offers no model choice.",
             spark_common::agent_settings::ACP_HARNESS_DEFAULT_MODEL
         ));
-    }
-    if let Some(profile_id) = value.llm_profile.as_deref() {
-        let profile = profiles.get(profile_id.trim()).ok_or_else(|| {
-            "Unable to load the selected LLM profile; check [llm_profiles] in spark.toml."
-                .to_string()
-        })?;
-        validate_profile_model(profile, value.model.as_deref())?;
     }
     if let Some(effort) = value.reasoning_effort.as_deref() {
         validate_reasoning_effort(effort, value.provider.as_deref())?;
@@ -255,18 +232,4 @@ pub fn read_workspace_model_defaults(
         validate_model_settings_in_work_area(settings, work_area, group)?;
     }
     Ok(defaults)
-}
-
-/// Validate a selection against either stored or candidate profile contents.
-pub fn validate_profile_model(
-    profile: &unified_llm_adapter::LlmProfile,
-    model: Option<&str>,
-) -> Result<(), String> {
-    if model.is_some_and(|model| !profile.models.iter().any(|entry| entry == model)) {
-        return Err("Select a model supported by the LLM profile.".into());
-    }
-    if model.is_none() && profile.default_model.is_none() {
-        return Err("The LLM profile has no default model; select a model.".into());
-    }
-    Ok(())
 }

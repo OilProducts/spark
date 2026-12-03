@@ -23,22 +23,14 @@ pub fn utility_complete(
     let Some(group) = crate::settings::workspace_utility_model_settings(settings)? else {
         return Ok(None);
     };
-    let (execution_settings, profile) = capture_execution_settings(settings, &group)?;
+    let execution_settings = capture_execution_settings(settings, &group)?;
     let metadata = BTreeMap::from([("spark.execution.settings".to_string(), execution_settings)]);
     let client = EnvironmentAgentTurnBackend::new(settings.config_dir.clone())
         .client_for_execution(&metadata, &spark_common::paths::utf8_env_vars())
         .map_err(|error| WorkspaceError::ServiceUnavailable(error.message))?;
     let call = spark_agent_adapter::UtilityCall {
-        provider: group
-            .provider
-            .clone()
-            .or_else(|| profile.as_ref().map(|profile| profile.provider.clone())),
-        model: group.model.clone().or_else(|| {
-            profile
-                .as_ref()
-                .and_then(|profile| profile.default_model.clone())
-        }),
-        llm_profile: group.llm_profile.clone(),
+        provider: group.provider.clone(),
+        model: group.model.clone(),
         reasoning_effort: group.reasoning_effort.clone(),
         instructions: instructions.to_string(),
         input: input.to_string(),

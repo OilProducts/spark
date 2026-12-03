@@ -1146,7 +1146,6 @@ fn settings(root: &Path) -> SparkSettings {
     SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
-        providers: Default::default(),
         agents: Default::default(),
         project_root: root.join("source"),
         data_dir: root.join("spark-home"),
@@ -2017,7 +2016,6 @@ async fn conversation_resource_requires_revisions_for_every_model_selector() {
         json!({"provider": "openai"}),
         json!({"model": "new-model"}),
         json!({"reasoning_effort": "high"}),
-        json!({"llm_profile": "profile"}),
         json!({"model_settings": {"provider": "openai"}}),
         json!({"model_settings": null}),
     ];
@@ -2400,27 +2398,8 @@ async fn profile_resource_adapters_share_settings_revisions_and_validation() {
     let temp = tempfile::tempdir().unwrap();
     let settings = settings(temp.path());
     let app = build_app(settings.clone()).expect("app");
-    let profile = json!({"id":"team", "provider":"openai_compatible", "base_url":"http://localhost:9999/v1", "models":["model"], "api_key_env":"SPARK_ROUTE_PROFILE_MISSING"});
-    let created = request_json(
-        app.clone(),
-        "PATCH",
-        "/attractor/api/llm-profiles",
-        Some(json!({"expected_revision":"absent", "value":[profile]})),
-    )
-    .await;
-    assert_eq!(created.0, StatusCode::OK, "{}", created.1);
-    let revision = &created.1["llm_profiles"]["revision"];
-    let resource = request_json(app.clone(), "GET", "/attractor/api/llm-profiles", None).await;
-    assert_eq!(&resource.1["revision"], revision);
-    assert_eq!(resource.1["profiles"][0]["id"], "team");
-    let stale = request_json(
-        app.clone(),
-        "PATCH",
-        "/workspace/api/settings",
-        Some(json!({"section":"llm_profiles", "expected_revision":"absent", "value":[]})),
-    )
-    .await;
-    assert_eq!(stale.0, StatusCode::CONFLICT);
+    let removed = request_json(app.clone(), "GET", "/attractor/api/llm-profiles", None).await;
+    assert_eq!(removed.0, StatusCode::NOT_FOUND);
     let placement = request_json(
         app.clone(),
         "GET",
@@ -2436,14 +2415,6 @@ async fn profile_resource_adapters_share_settings_revisions_and_validation() {
     );
     let invalid = request_json(app.clone(), "PATCH", "/attractor/api/execution-placement-settings", Some(json!({"expected_revision":"absent", "value":{"profiles":[{"id":"bad", "label":"Bad", "mode":"local_container", "image":"worker:test", "metadata":{"container.mounts":["bad"]}}], "default_execution_profile_id":null}}))).await;
     assert_eq!(invalid.0, StatusCode::BAD_REQUEST, "{}", invalid.1);
-    let removed = request_json(
-        app.clone(),
-        "PATCH",
-        "/attractor/api/llm-profiles",
-        Some(json!({"expected_revision":revision, "value":[]})),
-    )
-    .await;
-    assert_eq!(removed.0, StatusCode::OK, "{}", removed.1);
     drop(app);
     let restarted = request_json(
         build_app(settings).expect("app"),
@@ -2453,7 +2424,7 @@ async fn profile_resource_adapters_share_settings_revisions_and_validation() {
     )
     .await;
     assert_eq!(restarted.0, StatusCode::OK);
-    assert_eq!(restarted.1["llm_profiles"]["stored"], json!([]));
+    assert!(restarted.1.get("llm_profiles").is_none());
     assert_eq!(
         restarted.1["execution_placement"]["execution_modes"],
         placement.1["execution_modes"]
@@ -2648,18 +2619,13 @@ where
 #[tokio::test]
 async fn chat_model_route_exposes_efforts_with_or_without_a_project() {
     use futures_util::StreamExt;
-    use std::io::{BufRead, Write};
-    use std::sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    };
     use std::time::Duration;
 
     const CHILD: &str = "SPARK_REACHABLE_MODELS_TEST";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "workspace_route_contracts::chat_model_route_exposes_efforts_with_or_without_a_project", "--nocapture"])
-            .env_clear().env(CHILD, "1").env("SPARK_FIXTURE_KEY", "fixture-secret").output().unwrap();
+            .env_clear().env(CHILD, "1").output().unwrap();
         assert!(
             output.status.success(),
             "{}\n{}",
@@ -2715,6 +2681,18 @@ async fn chat_model_route_exposes_efforts_with_or_without_a_project() {
             .iter()
             .any(|model| model["provider"] == provider));
     }
+    assert!(initial.get("provider_reasoning_efforts").is_none());
+    assert_eq!(
+        initial,
+        request_json(
+            app.clone(),
+            "GET",
+            "/workspace/api/projects/chat-models?project_path=%2Fproject",
+            None
+        )
+        .await
+        .1
+    );
     let count_native = || {
         let codex = fs::read_to_string(&codex_log)
             .unwrap()
@@ -2738,165 +2716,25 @@ async fn chat_model_route_exposes_efforts_with_or_without_a_project() {
         assert_eq!(count_native(), (1, 1));
         assert_no_live_event(&mut events).await;
     }
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let address = listener.local_addr().unwrap();
-    let counts = Arc::new(Mutex::new(
-        std::collections::BTreeMap::<String, usize>::new(),
-    ));
-    let stop = Arc::new(AtomicBool::new(false));
-    let server_counts = counts.clone();
-    let server_stop = stop.clone();
-    let server = std::thread::spawn(move || {
-        while !server_stop.load(Ordering::Relaxed) {
-            let (mut stream, _) = match listener.accept() {
-                Ok(stream) => stream,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(5));
-                    continue;
-                }
-                Err(error) => panic!("{error}"),
-            };
-            stream.set_nonblocking(false).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(120)))
-                .unwrap();
-            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
-            let mut headers = String::new();
-            loop {
-                let mut line = String::new();
-                assert!(reader.read_line(&mut line).unwrap() > 0);
-                if line == "\r\n" {
-                    break;
-                }
-                headers.push_str(&line);
-            }
-            let path = headers.split_whitespace().nth(1).unwrap();
-            let provider = path.split('/').nth(1).unwrap();
-            let count = {
-                let mut counts = server_counts.lock().unwrap();
-                let count = counts.entry(provider.into()).or_default();
-                *count += 1;
-                *count
-            };
-            let auth = match provider {
-                "anthropic" => "x-api-key: fixture-secret",
-                "gemini" => "x-goog-api-key: fixture-secret",
-                _ => "authorization: bearer fixture-secret",
-            };
-            if provider != "litellm" {
-                assert!(headers.to_lowercase().contains(auth), "{headers}");
-            }
-            assert!(path.contains(if provider == "gemini" {
-                "/v1beta/models"
-            } else {
-                "/v1/models"
-            }));
-            let (status, body) = match provider {
-                "anthropic" => (
-                    200,
-                    json!({"data":[{"id":"claude-opus-4-6", "display_name":"Live Opus", "capabilities":{"effort":{"low":{"supported":true}}}}], "has_more":false}),
-                ),
-                "openai" => (
-                    200,
-                    json!({"data":[{"id":"gpt-6-astra"}, {"id":"text-embedding-3-small"}]}),
-                ),
-                "gemini" => (
-                    200,
-                    json!({"models":[{"name":"models/gemini-3.1-pro-preview", "thinking":false, "supportedGenerationMethods":["generateContent"]}, {"name":"models/embed", "supportedGenerationMethods":["embedContent"]}]}),
-                ),
-                "openrouter" if count == 1 => (401, json!({"error":"fixture unauthorized"})),
-                "openrouter" => (
-                    200,
-                    json!({"data":[{"id":"live-router", "reasoning":{"supported_efforts":["high"], "default_effort":"high"}}]}),
-                ),
-                "litellm" => (200, json!({"data":[{"id":"proxy-model"}]})),
-                _ => panic!("unexpected provider {provider}"),
-            };
-            let body = body.to_string();
-            write!(stream, "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-        }
-    });
-    let providers: serde_json::Map<String, Value> = ["anthropic", "openai", "gemini", "openrouter", "litellm"].into_iter().map(|provider| {
-        (provider.into(), json!({"base_url":format!("http://{address}/{provider}"), "api_key_env": if provider == "litellm" { "MISSING_OPTIONAL_KEY" } else { "SPARK_FIXTURE_KEY" }}))
-    }).collect();
     let view = request_json(app.clone(), "GET", "/workspace/api/settings", None)
         .await
         .1;
-    let saved = request_json(app.clone(), "PATCH", "/workspace/api/settings", Some(json!({"section":"providers", "expected_revision":view["providers"]["revision"], "value": providers}))).await;
+    let saved = request_json(
+        app.clone(),
+        "PATCH",
+        "/workspace/api/settings",
+        Some(json!({"section":"agents", "expected_revision":view["agents"]["revision"], "value":view["agents"]["stored"]})),
+    )
+    .await;
     assert_eq!(saved.0, StatusCode::OK, "{}", saved.1);
     let event = next_live_event(&mut events).await;
     assert!(event.contains("settings.changed"), "{event}");
-    let first = request_json(app.clone(), "GET", uri, None).await.1;
-    assert_eq!(first["providers"]["openrouter"]["status"], "unavailable");
-    assert!(first["providers"]["openrouter"]["error"]
-        .as_str()
-        .unwrap()
-        .contains("401"));
-    assert!(!first.to_string().contains("fixture-secret"));
-    let models = first["models"].as_array().unwrap();
-    assert!(!models.iter().any(|model| model["provider"] == "openrouter"
-        || model["id"] == "text-embedding-3-small"
-        || model["id"] == "embed"));
+    let refreshed = settled_models(&app, uri, &mut events).await;
     assert_eq!(
-        models
-            .iter()
-            .find(|model| model["provider"] == "gemini")
-            .unwrap()["supported_reasoning_efforts"],
-        json!([])
+        refreshed,
+        request_json(app.clone(), "GET", uri, None).await.1
     );
-    assert_eq!(
-        models
-            .iter()
-            .find(|model| model["provider"] == "openai")
-            .unwrap()["supported_reasoning_efforts"],
-        json!(["low", "medium", "high", "xhigh", "max"])
-    );
-    assert_eq!(
-        first,
-        request_json(
-            app.clone(),
-            "GET",
-            "/workspace/api/projects/chat-models?project_path=%2Fproject",
-            None
-        )
-        .await
-        .1
-    );
-    assert!(counts.lock().unwrap().values().all(|count| *count == 1));
-    assert_eq!(count_native(), (1, 1));
-    for (index, section) in ["providers", "llm_profiles", "agents"]
-        .into_iter()
-        .enumerate()
-    {
-        let view = request_json(app.clone(), "GET", "/workspace/api/settings", None)
-            .await
-            .1;
-        let saved = request_json(app.clone(), "PATCH", "/workspace/api/settings", Some(json!({"section":section, "expected_revision":view[section]["revision"], "value":view[section]["stored"]}))).await;
-        assert_eq!(saved.0, StatusCode::OK, "{}", saved.1);
-        let event = next_live_event(&mut events).await;
-        assert!(event.contains("settings.changed"), "{event}");
-        let refreshed = settled_models(&app, uri, &mut events).await;
-        assert_eq!(refreshed["providers"]["openrouter"]["status"], "available");
-        assert_eq!(
-            refreshed,
-            request_json(app.clone(), "GET", uri, None).await.1
-        );
-        let expected = if section == "agents" { 3 } else { index + 2 };
-        assert!(
-            counts
-                .lock()
-                .unwrap()
-                .values()
-                .all(|count| *count == expected),
-            "{:?}",
-            counts
-        );
-        assert_eq!(
-            count_native(),
-            if section == "agents" { (2, 2) } else { (1, 1) }
-        );
-    }
+    assert_eq!(count_native(), (2, 2));
     // Completion refreshes without depending on the dialog's status polling.
     let login = request_json(
         app.clone(),
@@ -2935,9 +2773,6 @@ async fn chat_model_route_exposes_efforts_with_or_without_a_project() {
     request_json(app.clone(), "GET", uri, None).await;
     assert_eq!(count_native(), (4, 2));
     assert_no_live_event(&mut events).await;
-    assert!(counts.lock().unwrap().values().all(|count| *count == 3));
-    stop.store(true, Ordering::Relaxed);
-    server.join().unwrap();
     assert_eq!(
         request_json(
             app,
@@ -3088,7 +2923,6 @@ async fn fresh_install_defaults_validate_and_refuse_chat_and_flow_until_a_model_
 
     let defaults = ModelSettings::default();
     assert_eq!(defaults.provider, None);
-    assert_eq!(defaults.llm_profile, None);
     assert_eq!(defaults.model, None);
     assert!(defaults.validate().is_err());
 

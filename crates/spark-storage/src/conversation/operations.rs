@@ -46,7 +46,6 @@ pub struct ConversationMetadataPatch {
     pub chat_mode: Option<String>,
     pub provider: Option<String>,
     pub model: Option<Option<String>>,
-    pub llm_profile: Option<Option<String>>,
     pub reasoning_effort: Option<Option<String>>,
 }
 
@@ -68,9 +67,6 @@ impl ConversationMetadataPatch {
         }
         if self.model.as_ref() == Some(&meta.model) {
             self.model = None;
-        }
-        if self.llm_profile.as_ref() == Some(&meta.llm_profile) {
-            self.llm_profile = None;
         }
         if self.reasoning_effort.as_ref() == Some(&meta.reasoning_effort) {
             self.reasoning_effort = None;
@@ -249,7 +245,6 @@ pub struct FlowRequestApproval {
     pub flow_name: String,
     pub model: Option<Option<String>>,
     pub llm_provider: Option<Option<String>>,
-    pub llm_profile: Option<Option<String>>,
     pub reasoning_effort: Option<Option<String>>,
     pub execution_profile_id: Option<Option<String>>,
 }
@@ -799,9 +794,6 @@ impl Op<'_> {
         }
         if let Some(model) = patch.model {
             self.meta.model = model;
-        }
-        if let Some(llm_profile) = patch.llm_profile {
-            self.meta.llm_profile = llm_profile;
         }
         if let Some(reasoning_effort) = patch.reasoning_effort {
             self.meta.reasoning_effort = reasoning_effort;
@@ -1964,7 +1956,6 @@ impl Op<'_> {
                     for (key, value) in [
                         ("model", approval.model),
                         ("llm_provider", approval.llm_provider),
-                        ("llm_profile", approval.llm_profile),
                         ("reasoning_effort", approval.reasoning_effort),
                         ("execution_profile_id", approval.execution_profile_id),
                     ] {

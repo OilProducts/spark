@@ -45,7 +45,6 @@ export const CORE_FLOW_METADATA_KEYS = new Set<string>([
     'max_retries',
     'llm_model',
     'llm_provider',
-    'llm_profile',
     'reasoning_effort',
     'reasoning_summary',
     'service_tier',
@@ -434,7 +433,7 @@ export function GraphAdvancedAttrsSection({
     )
 }
 
-const MODEL_DEFAULT_KEYS = ['llm_provider', 'llm_profile', 'llm_model', 'reasoning_effort', 'reasoning_summary', 'service_tier', 'session_config'] as const satisfies readonly (keyof FlowDefinitionMetadata)[]
+const MODEL_DEFAULT_KEYS = ['llm_provider', 'llm_model', 'reasoning_effort', 'reasoning_summary', 'service_tier', 'session_config'] as const satisfies readonly (keyof FlowDefinitionMetadata)[]
 
 interface GraphLlmDefaultsSectionProps {
     canApplyDefaults: boolean
@@ -472,11 +471,10 @@ export function GraphLlmDefaultsSection({
             <div className="space-y-3">
                 <ModelChooser projectPath={projectPath} inheritLabel="Workspace default"
                     inherited={inherited}
-                    value={{ provider: flowMetadata.llm_provider || null, llm_profile: flowMetadata.llm_profile || null,
+                    value={{ provider: flowMetadata.llm_provider || null,
                         model: flowMetadata.llm_model || null, reasoning_effort: flowMetadata.reasoning_effort || null, reasoning_summary: flowMetadata.reasoning_summary || null, service_tier: flowMetadata.service_tier || null, session_config: parseSessionConfig(flowMetadata.session_config) }}
                     onChange={(value) => {
                         updateFlowMetadata('llm_provider', value.provider || '')
-                        updateFlowMetadata('llm_profile', value.llm_profile || '')
                         updateFlowMetadata('llm_model', value.model || '')
                         updateFlowMetadata('reasoning_effort', value.reasoning_effort || '')
                         updateFlowMetadata('reasoning_summary', value.reasoning_summary == null ? '' : String(value.reasoning_summary))

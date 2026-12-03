@@ -49,55 +49,14 @@ pub(crate) fn models_text(payload: &Value) -> String {
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let (profiles, direct): (Vec<_>, Vec<_>) = models.iter().partition(|model| {
-        model["llm_profile"]
-            .as_str()
-            .is_some_and(|value| !value.trim().is_empty())
-    });
 
-    if !direct.is_empty() {
+    if !models.is_empty() {
         if !text.is_empty() {
             text.push('\n');
         }
         writeln!(&mut text, "Models:").expect("writing to String cannot fail");
-        for model in direct {
-            write_model_line(&mut text, model, false);
-        }
-    }
-
-    if !profiles.is_empty() {
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        writeln!(&mut text, "Profiles:").expect("writing to String cannot fail");
-        for model in profiles {
-            write_model_line(&mut text, model, true);
-        }
-    }
-
-    if let Some(efforts) = payload["provider_reasoning_efforts"].as_object() {
-        let mut entries = efforts
-            .iter()
-            .filter_map(|(provider, values)| {
-                let levels = values
-                    .as_array()?
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>();
-                (!levels.is_empty()).then_some((provider.as_str(), levels))
-            })
-            .collect::<Vec<_>>();
-        entries.sort_by_key(|(provider, _)| *provider);
-        if !entries.is_empty() {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            writeln!(&mut text, "Reasoning efforts by provider:")
-                .expect("writing to String cannot fail");
-            for (provider, levels) in entries {
-                writeln!(&mut text, "- {provider}: {}", levels.join(", "))
-                    .expect("writing to String cannot fail");
-            }
+        for model in models {
+            write_model_line(&mut text, model);
         }
     }
 
@@ -108,7 +67,7 @@ pub(crate) fn models_text(payload: &Value) -> String {
     }
 }
 
-fn write_model_line(text: &mut String, model: &Value, is_profile: bool) {
+fn write_model_line(text: &mut String, model: &Value) {
     let provider = model["provider"].as_str().unwrap_or_default().trim();
     let id = model["id"].as_str().unwrap_or_default().trim();
     let display = model["display"].as_str().unwrap_or_default().trim();
@@ -135,15 +94,9 @@ fn write_model_line(text: &mut String, model: &Value, is_profile: bool) {
         .unwrap_or_default();
 
     let shown_id = if id.is_empty() { "(default)" } else { id };
-    if is_profile {
-        let profile = model["llm_profile"].as_str().unwrap_or_default().trim();
-        write!(text, "- {profile} ({provider}) / {shown_id}")
-            .expect("writing to String cannot fail");
-    } else {
-        write!(text, "- {provider} / {shown_id}").expect("writing to String cannot fail");
-        if !display.is_empty() && display != id {
-            write!(text, " ({display})").expect("writing to String cannot fail");
-        }
+    write!(text, "- {provider} / {shown_id}").expect("writing to String cannot fail");
+    if !display.is_empty() && display != id {
+        write!(text, " ({display})").expect("writing to String cannot fail");
     }
     if is_default {
         text.push_str(" [default]");

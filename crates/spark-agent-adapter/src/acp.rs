@@ -5447,7 +5447,6 @@ done
             history: Vec::new(),
             provider: Some("acp:shell".to_string()),
             model: None,
-            llm_profile: None,
             reasoning_effort: None,
             chat_mode: None,
             metadata: BTreeMap::from([
@@ -5563,7 +5562,6 @@ done
                 history: Vec::new(),
                 provider: Some("acp:shell".to_string()),
                 model: None,
-                llm_profile: None,
                 reasoning_effort: None,
                 chat_mode: None,
                 metadata: BTreeMap::from([

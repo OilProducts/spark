@@ -144,7 +144,6 @@ impl WorkspaceConversationService {
             history,
             provider: Some(prepared.provider.clone()),
             model: prepared.model.clone(),
-            llm_profile: prepared.llm_profile.clone(),
             reasoning_effort: prepared.reasoning_effort.clone(),
             chat_mode: Some(prepared.chat_mode.clone()),
             metadata,

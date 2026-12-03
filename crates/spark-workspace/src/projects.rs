@@ -534,7 +534,6 @@ mod tests {
         let settings = SparkSettings {
             startup_sources: Default::default(),
             connections: Default::default(),
-            providers: Default::default(),
             agents: Default::default(),
             project_root: data_dir.join("source"),
             data_dir: data_dir.clone(),

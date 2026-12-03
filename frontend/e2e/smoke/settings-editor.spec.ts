@@ -174,43 +174,13 @@ test('client preferences save explicitly, survive reload, and stay isolated betw
     } finally { await otherContext.close() }
 })
 
-test('profile CRUD saves explicitly, retains conflicts, validates mounts, and survives reload', async ({ page }) => {
+test('execution profile CRUD saves explicitly, validates mounts, and survives reload', async ({ page }) => {
     const read = async () => (await page.request.get('/workspace/api/settings')).json()
     const initial = await read()
     const id = `settings-e2e-${Date.now()}`
     await page.goto('/')
     await page.getByTestId('activity-settings').click()
     try {
-        await page.getByRole('button', { name: 'Add LLM profile', exact: true }).click()
-        const profile = page.locator('details').filter({ has: page.locator(`[aria-label="LLM profile ${initial.llm_profiles.stored.length + 1} ID"]`) })
-        await profile.getByRole('textbox', { name: `LLM profile ${initial.llm_profiles.stored.length + 1} ID` }).fill(id)
-        await profile.getByLabel('Endpoint', { exact: true }).fill('http://localhost:9999/v1')
-        await profile.getByLabel('Models (one per line)').fill('test-model')
-        await profile.getByLabel('Default model', { exact: true }).selectOption('test-model')
-        await profile.getByLabel('Credential environment variable').fill('SPARK_E2E_MISSING_CREDENTIAL')
-        expect((await read()).llm_profiles.stored).toEqual(initial.llm_profiles.stored)
-        await card(page, 'LLM profiles').getByRole('button', { name: /^Save\b/ }).click()
-        await expect(card(page, 'LLM profiles').getByText('Saved. New work uses these settings.')).toBeVisible()
-        await page.reload()
-        await profile.locator('summary').click()
-        await expect(profile.getByLabel('Endpoint', { exact: true })).toHaveValue('http://localhost:9999/v1')
-        await profile.getByLabel('Label', { exact: true }).fill('Retained draft')
-        let latest = await read()
-        const external = await page.request.patch('/attractor/api/llm-profiles', { data: {
-            expected_revision: latest.llm_profiles.revision,
-            value: latest.llm_profiles.stored.map((entry: { id: string }) => entry.id === id ? { ...entry, label: 'External update' } : entry),
-        } })
-        expect(external.ok()).toBeTruthy()
-        await expect(card(page, 'LLM profiles').getByText('Settings changed elsewhere. Your draft is retained; Discard reloads the latest values.')).toBeVisible()
-        await card(page, 'LLM profiles').getByRole('button', { name: /^Save\b/ }).click()
-        await expect(profile.getByLabel('Label', { exact: true })).toHaveValue('Retained draft')
-        await expect(page.getByText('Settings changed since this document was read. Reload before saving.', { exact: false })).toBeVisible()
-        await card(page, 'LLM profiles').getByRole('button', { name: /^Discard\b/ }).click()
-        await expect(profile.getByLabel('Label', { exact: true })).toHaveValue('External update')
-        await page.getByRole('button', { name: `Delete LLM profile ${id}`, exact: true }).click()
-        await card(page, 'LLM profiles').getByRole('button', { name: /^Save\b/ }).click()
-        await expect.poll(async () => (await read()).llm_profiles.stored.some((entry: { id: string }) => entry.id === id)).toBe(false)
-
         await page.getByRole('tab', { name: 'Execution', exact: true }).click()
         await page.getByRole('button', { name: 'Add execution profile', exact: true }).click()
         const execution = page.locator('[data-slot=card]').filter({ has: page.getByRole('heading', { name: 'Execution profiles', exact: true }) }).locator(':scope > [data-slot=card-content] > fieldset > details').nth(initial.execution_profiles.stored.profiles.length)
@@ -231,12 +201,10 @@ test('profile CRUD saves explicitly, retains conflicts, validates mounts, and su
         await page.getByRole('tab', { name: 'Execution', exact: true }).click()
         await execution.locator(':scope > summary').click()
         await expect(execution.getByLabel('Container image')).toHaveValue('worker:test')
-        latest = await read()
+        const latest = await read()
         expect(latest.execution_profiles.stored.profiles.find((entry: { id: string }) => entry.id === id).metadata['container.mounts']).toEqual(['/tmp:/workspace:ro'])
     } finally {
-        let latest = await read()
-        expect((await page.request.patch('/workspace/api/settings', { data: { section: 'llm_profiles', expected_revision: latest.llm_profiles.revision, value: initial.llm_profiles.stored } })).ok()).toBeTruthy()
-        latest = await read()
+        const latest = await read()
         expect((await page.request.patch('/workspace/api/settings', { data: { section: 'execution_profiles', expected_revision: latest.execution_profiles.revision, value: initial.execution_profiles.stored } })).ok()).toBeTruthy()
     }
 })
@@ -277,26 +245,12 @@ test('connection settings validate, save, preserve running binding, and reload',
     }
 })
 
-test('provider and agent sections validate, save, report references and restart requirements, and survive reload', async ({ page }) => {
+test('agent sections validate, save, report restart requirements, and survive reload', async ({ page }) => {
     const read = async () => (await page.request.get('/workspace/api/settings')).json()
     const original = await read()
     await page.goto('/')
     await page.getByTestId('activity-settings').click()
-    await page.locator('summary').filter({ hasText: /^OpenAI ·/ }).click()
-    const group = page.getByRole('group', { name: 'OpenAI', exact: true })
-    const endpoint = group.getByLabel('Base URL', { exact: true })
-    await expect(endpoint).toBeVisible()
     try {
-        await endpoint.fill('https://user:SECRET@example.com')
-        await expect(card(page, 'Provider connections').getByRole('button', { name: /^Save\b/ })).toBeDisabled()
-        await endpoint.fill('https://example.com/v1')
-        await group.getByLabel('Credential environment variable').fill('CR_SETTINGS_TEST_REFERENCE')
-        expect((await read()).providers.stored).toEqual(original.providers.stored)
-        await card(page, 'Provider connections').getByRole('button', { name: /^Save\b/ }).click()
-        await expect.poll(async () => (await read()).providers.stored.openai.api_key_env).toBe('CR_SETTINGS_TEST_REFERENCE')
-        await expect(card(page, 'Provider connections').locator('summary').filter({ hasText: /^OpenAI · (Configured|Missing credentials)$/ })).toBeVisible()
-        // Both sections share a document revision; load the new revision before the next edit.
-        await page.reload()
         const codex = page.getByRole('group', { name: 'Codex', exact: true })
         await openDetails(codex.locator('summary').filter({ hasText: /^Settings and sign-in$/ }))
         await openDetails(codex.locator('summary').filter({ hasText: /^Paths and diagnostics$/ }))
@@ -317,24 +271,17 @@ test('provider and agent sections validate, save, report references and restart 
         const saved = await read()
         expect(saved.agents.effective.native.codex_runtime_root).toEqual(original.agents.effective.native.codex_runtime_root)
         expect(saved.agents.stored.native.codex_runtime_root).toBe('/tmp/spark-cr-native-home')
-        expect(saved.providers.stored.openai.api_key_env).toBe('CR_SETTINGS_TEST_REFERENCE')
-        expect(typeof saved.providers.credential_status.openai).toBe('boolean')
-        expect(JSON.stringify(saved)).not.toContain('SECRET')
         // A reload reopens the category you were on.
         await page.reload()
         await expect(timeout).toHaveValue('12.5')
         await page.getByRole('tab', { name: 'Models & accounts', exact: true }).click()
-        await page.locator('summary').filter({ hasText: /^OpenAI ·/ }).click()
-        await expect(endpoint).toHaveValue('https://example.com/v1')
         await openDetails(codex.locator('summary').filter({ hasText: /^Settings and sign-in$/ }))
         await openDetails(codex.locator('summary').filter({ hasText: /^Paths and diagnostics$/ }))
         await expect(runtimeRoot).toHaveValue('/tmp/spark-cr-native-home')
     } finally {
-        for (const section of ['providers', 'agents']) {
-            const current = await read()
-            const response = await page.request.patch('/workspace/api/settings', { data: { section, expected_revision: current[section].revision, value: original[section].stored } })
-            expect(response.ok()).toBeTruthy()
-        }
+        const current = await read()
+        const response = await page.request.patch('/workspace/api/settings', { data: { section: 'agents', expected_revision: current.agents.revision, value: original.agents.stored } })
+        expect(response.ok()).toBeTruthy()
     }
 })
 
@@ -514,64 +461,6 @@ test('project page execution settings protect leaving and handle clean and dirty
     await expect(page.getByTestId('project-page-path')).toHaveText(home.project_path)
     expect((await read()).execution.stored).toBeNull()
 })
-
-test('conversation effort and model edits preserve an inherited profile; selection and reset work without a model call', async ({ page }, testInfo) => {
-    const project = testInfo.outputPath('profile-conversation-project')
-    mkdirSync(project, { recursive: true })
-    const read = async () => (await page.request.get('/workspace/api/settings')).json()
-    const original = await read()
-    const save = async (section: string, value: unknown) => {
-        const current = await read()
-        const response = await page.request.patch('/workspace/api/settings', {data:{section, value, expected_revision:current[section].revision}})
-        expect(response.ok(), await response.text()).toBeTruthy()
-    }
-    const id = 'cr0118-browser-profile'
-    const conversationPath = '/workspace/api/conversations/cr0118-browser-conversation'
-    const conversationPage = async () => (await page.request.get(`${conversationPath}?project_path=${encodeURIComponent(project)}`)).json()
-    const conversation = async () => conversationRowOf(await conversationPage())?.payload
-    try {
-        expect((await page.request.post('/workspace/api/projects/register', {data:{project_path:project}})).ok()).toBeTruthy()
-        await save('llm_profiles', [...original.llm_profiles.stored, {id, provider:'openai_compatible', base_url:'http://127.0.0.1:1', models:['model-one','model-two'], default_model:'model-one', reasoning_efforts:['low','medium','high']}])
-        await save('models', {llm_profile:id, model:null, reasoning_effort:'low'})
-        const created = await page.request.put(`${conversationPath}/settings`, {data:{project_path:project, expected_revision:'0', model_settings:null}})
-        expect(created.ok(), await created.text()).toBeTruthy()
-        const title = conversationRowOf(await created.json())!.payload.title as string
-        await page.goto('/')
-        await openChat(page, project, title)
-        const provider = page.getByRole('button', { name: /^Model:/ })
-        await expect(provider).toContainText('model-one')
-        // Inheriting a resolved profile unlocks effort and atomically pins the effective model.
-        await chooseEffort(page, 'High')
-        await expect.poll(async () => (await conversation()).settings.models.stored).toMatchObject({provider:null,llm_profile:id,model:'model-one',reasoning_effort:'high'})
-        await chooseModel(page, `openai_compatible / ${id}`, 'model-two')
-        await expect.poll(async () => (await conversation()).settings.models.stored).toMatchObject({provider:null,llm_profile:id,model:'model-two',reasoning_effort:'high'})
-        await chooseModel(page, 'anthropic', 'claude-opus-4-6')
-        await expect.poll(async () => (await conversation()).settings.models.stored.provider).toBe('anthropic')
-        await expect(provider).toContainText('claude-opus-4-6')
-        await expect(page.getByRole('button', { name: /^Reasoning effort:/ })).toContainText('High')
-        await openPicker(page)
-        await expect(page.getByRole('button', { name: /^Use default ·/ })).toHaveText('Use default · model-one · Low')
-        let releaseReset!: () => void
-        const resetGate = new Promise<void>(resolve => { releaseReset = resolve })
-        await page.route(`**${conversationPath}/settings`, async route => { await resetGate; await route.continue() })
-        await page.getByRole('button', { name: /^Use default ·/ }).click()
-        try {
-            await expect(provider).toContainText('model-one')
-            await expect(page.getByRole('button', { name: /^Reasoning effort:/ })).toContainText('Low')
-            expect((await conversation()).settings.models.stored.provider).toBe('anthropic')
-        } finally { releaseReset() }
-        await expect.poll(async () => (await conversation()).settings.models.stored).toBeNull()
-        await expect(provider).toContainText('model-one')
-        await expect(page.getByRole('button', { name: /^Reasoning effort:/ })).toContainText('Low')
-        expect(pageTurns(await conversationPage())).toEqual([])
-    } finally {
-        const current = await conversation()
-        if (current?.settings?.models) await page.request.put(`${conversationPath}/settings`, {data:{project_path:project,expected_revision:current.settings.models.revision,model_settings:null}})
-        await save('models', original.models.effective)
-        await save('llm_profiles', original.llm_profiles.stored)
-    }
-})
-
 
 for (const width of [1440, 390]) {
     test(`Settings categories retain drafts and support keyboard access without overflow at ${width}px`, async ({ page }, testInfo) => {

@@ -873,7 +873,6 @@ fn public_run_record(record: attractor_core::RunRecord) -> Value {
         "model": record.model,
         "provider": record.provider,
         "llm_provider": record.llm_provider,
-        "llm_profile": record.llm_profile,
         "reasoning_effort": record.reasoning_effort,
         "started_at": record.started_at,
         "ended_at": record.ended_at,

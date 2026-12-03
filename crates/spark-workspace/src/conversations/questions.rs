@@ -72,15 +72,8 @@ impl WorkspaceConversationService {
         let mut selection = snapshot.clone();
         if let Some(captured) = captured.as_ref() {
             let group = &captured["model_settings"];
-            selection["provider"] = group["provider"]
-                .as_str()
-                .map(|value| json!(value))
-                .unwrap_or_else(|| captured["llm_profile"]["provider"].clone());
-            selection["model"] = group["model"]
-                .as_str()
-                .map(|value| json!(value))
-                .unwrap_or_else(|| captured["llm_profile"]["default_model"].clone());
-            selection["llm_profile"] = group["llm_profile"].clone();
+            selection["provider"] = group["provider"].clone();
+            selection["model"] = group["model"].clone();
             selection["reasoning_effort"] = group["reasoning_effort"].clone();
             selection["chat_mode"] = captured["chat_mode"].clone();
         }
@@ -101,10 +94,6 @@ impl WorkspaceConversationService {
             })?;
         let effective_model = selection
             .get("model")
-            .and_then(Value::as_str)
-            .and_then(non_empty_string);
-        let effective_profile = selection
-            .get("llm_profile")
             .and_then(Value::as_str)
             .and_then(non_empty_string);
         let effective_reasoning_effort = selection
@@ -161,7 +150,6 @@ impl WorkspaceConversationService {
             history,
             provider: Some(effective_provider),
             model: effective_model,
-            llm_profile: effective_profile,
             reasoning_effort: effective_reasoning_effort,
             chat_mode: Some(effective_chat_mode),
             metadata: answer_metadata,

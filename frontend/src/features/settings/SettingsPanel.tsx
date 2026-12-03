@@ -1,16 +1,14 @@
-import { isModelSelectionValid } from '@/lib/llmSuggestions'
 import { ModelChooser } from '@/components/model-chooser/ModelChooser'
-import { EMPTY_MODEL_SETTINGS } from '@/components/model-chooser/modelSelection'
+import { EMPTY_MODEL_SETTINGS, modelRequirement } from '@/components/model-chooser/modelSelection'
+import { useModelOptions } from '@/components/model-chooser/useModelOptions'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
-import { ProviderSettingsEditor } from "./ProviderSettingsEditor"
 import { HarnessSettings } from "./HarnessSettings"
 import { AgentSettingsEditor } from "./AgentSettingsEditor"
-import { LlmProfilesEditor, ExecutionProfilesEditor } from "./ProfileSettingsEditors"
+import { ExecutionProfilesEditor } from "./ProfileSettingsEditors"
 import { ClientPreferencesEditor } from "./ClientPreferencesEditor"
 import { UtilityModelSettingsEditor } from "./UtilityModelSettingsEditor"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useStore } from "@/store"
-import { useLlmProfiles } from "@/lib/useLlmProfiles"
 import { Card, CardContent, CardHeader } from "@/components/ui/card"
 import { Switch } from "@/components/ui/switch"
 import { useDialogController } from "@/components/app/dialog-controller"
@@ -67,7 +65,7 @@ const categoryRow = 'h-auto flex-none justify-start rounded-lg px-2.5 py-2 text-
 export function SettingsPanel() {
     const models = useModelSettingsEditor()
     const { confirm } = useDialogController()
-    const llmProfiles = useLlmProfiles()
+    const discovery = useModelOptions(null)
     const { activeEnvironmentId } = useActiveEnvironment()
     const isRemoteEnvironment = activeEnvironmentId !== null
     const [desktopSettings, setDesktopSettings] = useState<DesktopServerSettings | null>(null)
@@ -79,7 +77,7 @@ export function SettingsPanel() {
     const desktopDirty = remoteDraft !== null && remoteDraft !== desktopSettings?.remote_access_enabled
     useSettingsNavigationProtection(desktopDirty, isSavingDesktopSettings)
 
-    const invalidModel = !!models.draft && !isModelSelectionValid(models.draft.llm_profile || models.draft.provider || '', models.draft.model, llmProfiles)
+    const invalidModel = !!models.draft && modelRequirement(models.draft, discovery?.payload?.providers) === 'missing'
     // The category is route state, so it survives leaving Settings and reloads.
     const storedCategory = useStore(state => state.settingsCategory)
     const category = Object.hasOwn(categories, storedCategory) ? storedCategory as keyof typeof categories : 'models'
@@ -190,7 +188,7 @@ export function SettingsPanel() {
                         <fieldset disabled={!models.saved || models.pending} className="space-y-3">
                         {models.pending ? <p role="status">Updating…</p> : !models.saved && !models.error ? <p role="status">Loading settings…</p> : null}
                         {/* The workspace has no parent and no built-in default model until the user chooses one. */}
-                        <ModelChooser disabled={!models.saved || models.pending} value={models.draft ?? EMPTY_MODEL_SETTINGS} onChange={next => models.setDraft(next.provider || next.llm_profile ? next : null)} projectPath={null} inheritLabel="No default model" invalidModel={!!invalidModel} />
+                        <ModelChooser disabled={!models.saved || models.pending} value={models.draft ?? EMPTY_MODEL_SETTINGS} onChange={next => models.setDraft(next.provider ? next : null)} projectPath={null} inheritLabel="No default model" invalidModel={!!invalidModel} />
                         </fieldset>
                         <div className="flex flex-wrap gap-2">
                             <Button aria-label="Save model defaults" size="sm" disabled={!models.dirty || models.pending || !!invalidModel} onClick={() => void models.save()}>Save</Button>
@@ -203,8 +201,6 @@ export function SettingsPanel() {
                 </Card>
 
                 <UtilityModelSettingsEditor projectPath={null} />
-                <ProviderSettingsEditor />
-                <LlmProfilesEditor />
                 </TabsContent>
                 <TabsContent value="preferences" forceMount hidden={category !== 'preferences'} className="space-y-6"><ClientPreferencesEditor /></TabsContent>
                 <TabsContent value="execution" forceMount hidden={category !== 'execution'} className="space-y-6">

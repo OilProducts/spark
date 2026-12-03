@@ -15,7 +15,6 @@ import {
     selectEnvironment,
     useActiveEnvironment,
 } from '@/lib/activeEnvironment'
-import { resetLlmProfilesCache } from '@/lib/useLlmProfiles'
 import { cn } from '@/lib/utils'
 import { resetStoreForEnvironmentSwitch } from '@/store'
 import { resetAttentionState } from './useAttention'
@@ -31,7 +30,6 @@ function ensureEnvironmentResetHandler() {
         useRunTranscriptStore.setState({ byRunId: {} })
         useLiveThinkingStore.getState().clear()
         resetAttentionState()
-        resetLlmProfilesCache()
         resetModelOptionsCache()
     })
 }

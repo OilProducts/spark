@@ -10,7 +10,6 @@ import {
 } from '@/components/model-chooser/modelSelection'
 import { getActiveEnvironmentId, getActiveEnvironmentState, subscribeActiveEnvironment } from '@/lib/activeEnvironment'
 import type { ModelSettings } from '@/lib/api/settingsApi'
-import type { LlmProfileMetadata } from '@/lib/llmSuggestions'
 import {
     retryConversationTurnValidated,
     sendConversationTurnValidated,
@@ -154,7 +153,6 @@ type UseConversationComposerArgs = {
     modelSettings?: ModelSettings
     inheritedModelSettings?: ModelSettings
     modelDiscovery?: ModelDiscoveryState | null
-    llmProfiles?: LlmProfileMetadata[]
     onModelSettingsChange?: (value: ModelSettings) => void
     onOpenModelPicker?: () => void
     /**
@@ -192,7 +190,6 @@ export function useConversationComposer({
     modelSettings = EMPTY_MODEL_SETTINGS,
     inheritedModelSettings,
     modelDiscovery = null,
-    llmProfiles = [],
     onModelSettingsChange,
     onOpenModelPicker,
     waitForPendingSettingsSave,
@@ -301,19 +298,18 @@ export function useConversationComposer({
                 return
             }
             if (parsedCommand.kind === 'set_model') {
-                const { rows } = buildModelCatalog(llmProfiles, modelDiscovery, false)
-                const matched = matchAvailableModel(parsedCommand.query, rows, modelDiscovery, llmProfiles)
+                const { rows } = buildModelCatalog(modelDiscovery, false)
+                const matched = matchAvailableModel(parsedCommand.query, rows, modelDiscovery)
                 if (!matched.ok) {
                     setPanelError(matched.error)
                     return
                 }
                 const next = {
-                    ...selectModelSettings(modelSettings, matched.choice, llmProfiles, modelDiscovery, inheritedModelSettings),
+                    ...selectModelSettings(modelSettings, matched.choice, modelDiscovery, inheritedModelSettings),
                     reasoning_effort: modelSettings.reasoning_effort,
                 }
                 recordRecentModel({
                     provider: matched.choice.provider,
-                    llm_profile: matched.choice.llm_profile,
                     model: matched.choice.model,
                 })
                 setPanelError(null)
@@ -325,7 +321,6 @@ export function useConversationComposer({
                 parsedCommand.effort,
                 modelSettings,
                 inheritedModelSettings,
-                llmProfiles,
                 modelDiscovery,
             )
             if (!resolved.ok) {

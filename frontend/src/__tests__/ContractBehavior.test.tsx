@@ -491,7 +491,6 @@ describe('Frontend contract behavior', () => {
         },
         review: {
           provider: 'openai',
-          llm_profile: 'team-profile',
           model: 'gpt-5.4',
         },
         acp_step: {
@@ -523,7 +522,6 @@ describe('Frontend contract behavior', () => {
         },
         review: {
           provider: 'openai',
-          llm_profile: 'team-profile',
           model: 'gpt-5.4',
         },
         acp_step: {

@@ -306,13 +306,10 @@ fn editor_sees_the_authored_form_and_launches_execute_the_resolved_form() {
 
     // Settings a role contributes are validated like the node's own.
     fs::create_dir_all(settings.bundled_dir().join("roles")).expect("roles");
-    for (execution, expected) in [
-        (
-            "reasoning_summary: turbo",
-            "reasoning_summary must be one of",
-        ),
-        ("llm_profile: missing-profile", "Unknown profile reference"),
-    ] {
+    for (execution, expected) in [(
+        "reasoning_summary: turbo",
+        "reasoning_summary must be one of",
+    )] {
         fs::write(
             settings.bundled_dir().join("roles").join("reviewer.md"),
             format!("---\ntype: Role\nexecution:\n  {execution}\n---\n\nPersona.\n"),
@@ -867,7 +864,6 @@ fn settings(root: &Path) -> SparkSettings {
     let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
-        providers: Default::default(),
         agents: Default::default(),
         project_root: root.join("project"),
         data_dir: root.join("spark-home"),
@@ -901,14 +897,24 @@ fn named_launches_execute_the_resolved_form() {
     let address = listener.local_addr().expect("address");
     fs::write(
         settings.config_dir.join("spark.toml"),
-        format!("[models]\nprovider='openai_compatible'\nmodel='config-model'\n[providers.openai_compatible]\nbase_url='http://{address}/v1'\n[agents]\nmax_turns=5\n"),
+        "[models]\nprovider='openai_compatible'\nmodel='config-model'\n[agents]\nmax_turns=5\n",
     )
     .expect("spark.toml");
+    let client = unified_llm_adapter::Client::from_env_map(
+        &std::collections::BTreeMap::from([
+            (
+                "OPENAI_COMPATIBLE_BASE_URL".to_string(),
+                format!("http://{address}/v1"),
+            ),
+            ("OPENAI_COMPATIBLE_API_KEY".to_string(), "test".to_string()),
+        ]),
+        Some("openai_compatible"),
+    )
+    .expect("client");
     let service = AttractorApiService::new_with_runtime_handler_runner_factory(
         settings.clone(),
-        Arc::new(|| {
-            attractor_runtime::RuntimeHandlerRunner::new()
-                .with_rust_llm_client(unified_llm_adapter::Client::new())
+        Arc::new(move || {
+            attractor_runtime::RuntimeHandlerRunner::new().with_rust_llm_client(client.clone())
         }),
     );
     let flow = json!({

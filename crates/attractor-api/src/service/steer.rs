@@ -140,7 +140,6 @@ impl AttractorApiService {
                         target_node_id: Some(node_id.clone()),
                         provider: None,
                         model: None,
-                        llm_profile: None,
                         reasoning_effort: None,
                     })
                 }

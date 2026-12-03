@@ -245,7 +245,6 @@ fn run_record_round_trips_nulls_aliases_and_unknown_python_fields() {
     assert_eq!(loaded.llm_provider, "openai");
     assert_eq!(loaded.launch_context, None);
     loaded.outcome = Some("success".to_string());
-    loaded.llm_profile = None;
     loaded.launch_context = Some(
         [("context.topic".to_string(), json!("legacy"))]
             .into_iter()
@@ -259,7 +258,6 @@ fn run_record_round_trips_nulls_aliases_and_unknown_python_fields() {
     assert_eq!(raw["python_extra"], json!({"kept": true}));
     assert_eq!(raw["provider"], "openai");
     assert_eq!(raw["llm_provider"], "openai");
-    assert!(raw["llm_profile"].is_null());
     assert!(raw["continued_from_run_id"].is_null());
     assert_eq!(raw["launch_context"], json!({"context.topic": "legacy"}));
 }

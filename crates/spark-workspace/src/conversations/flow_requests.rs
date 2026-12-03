@@ -45,7 +45,6 @@ impl WorkspaceConversationService {
             launch_context: request.launch_context,
             model: request.model,
             llm_provider: request.llm_provider,
-            llm_profile: request.llm_profile,
             reasoning_effort: request.reasoning_effort,
             execution_profile_id: request.execution_profile_id,
             node_overrides: request.node_overrides,
@@ -165,7 +164,6 @@ impl WorkspaceConversationService {
                 .and_then(non_empty_string)
                 .map(Some),
             llm_provider: lowercase(request.llm_provider.as_ref()),
-            llm_profile: text(request.llm_profile.as_ref()),
             reasoning_effort: request
                 .reasoning_effort
                 .as_ref()

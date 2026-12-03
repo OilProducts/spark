@@ -12,8 +12,8 @@ use spark_http::build_app_with_rust_llm_client;
 use spark_storage::{ConversationRepository, ProjectRegistry};
 use tower::ServiceExt;
 use unified_llm_adapter::{
-    ActiveLlmProfile, AdapterError, Client, FinishReason, Message, ProviderAdapter,
-    Request as LlmRequest, Response, StreamEvents, Usage,
+    AdapterError, Client, FinishReason, Message, ProviderAdapter, Request as LlmRequest, Response,
+    StreamEvents, Usage,
 };
 
 #[tokio::test]
@@ -248,13 +248,7 @@ async fn run_launch_route_executes_codergen_through_injected_rust_llm_client() {
         "openai_compatible",
         Arc::clone(&calls),
     ));
-    let client = Client::new()
-        .with_llm_profile_adapter(
-            "frontier",
-            ActiveLlmProfile::new("openai_compatible", Some("gpt-route-boundary".to_string())),
-            adapter,
-        )
-        .expect("client");
+    let client = Client::from_adapters(vec![adapter], Some("openai_compatible")).expect("client");
     let app = build_app_with_rust_llm_client(settings, client).expect("app");
 
     let launched = request_json(
@@ -267,7 +261,6 @@ async fn run_launch_route_executes_codergen_through_injected_rust_llm_client() {
             "project_path": project_path.to_string_lossy(),
             "model": "gpt-route-boundary",
             "llm_provider": "openai_compatible",
-            "llm_profile": "frontier",
             "reasoning_effort": "HIGH"
         })),
     )
@@ -297,10 +290,6 @@ async fn run_launch_route_executes_codergen_through_injected_rust_llm_client() {
     assert_eq!(
         request.metadata["spark.runtime.model"],
         json!("gpt-route-boundary")
-    );
-    assert_eq!(
-        request.metadata["spark.runtime.llm_profile"],
-        json!("frontier")
     );
     assert_eq!(
         request.metadata["spark.runtime.reasoning_effort"],
@@ -502,7 +491,7 @@ async fn typed_json_routes_need_a_json_media_type() {
         ("POST", "/workspace/api/projects/register"),
         ("PATCH", "/workspace/api/settings"),
         ("POST", "/workspace/api/settings/validate"),
-        ("PATCH", "/attractor/api/llm-profiles"),
+        ("PATCH", "/attractor/api/execution-placement-settings"),
     ] {
         for content_type in [None, Some("text/plain")] {
             let mut builder = Request::builder().method(method).uri(uri);
@@ -696,7 +685,6 @@ fn settings(root: &Path) -> SparkSettings {
     let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
-        providers: Default::default(),
         agents: Default::default(),
         project_root: root.join("project"),
         data_dir: root.join("spark-home"),

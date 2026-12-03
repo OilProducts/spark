@@ -639,14 +639,12 @@ export function NodeInspectorPanel({
 
                                 {visibility.showLlmSettings ? (
                                     <ModelChooser projectPath={null} inheritLabel="Graph default"
-                                            inherited={{ provider: graphModel.llm_provider || null, llm_profile: graphModel.llm_profile || null, model: graphModel.llm_model || null, reasoning_effort: graphModel.reasoning_effort || null, reasoning_summary: graphModel.reasoning_summary || null, service_tier: graphModel.service_tier || null, session_config: parseSessionConfig(graphModel.session_config) }}
+                                            inherited={{ provider: graphModel.llm_provider || null, model: graphModel.llm_model || null, reasoning_effort: graphModel.reasoning_effort || null, reasoning_summary: graphModel.reasoning_summary || null, service_tier: graphModel.service_tier || null, session_config: parseSessionConfig(graphModel.session_config) }}
                                         value={{ provider: (selectedNode?.data?.llm_provider as string) || null,
-                                            llm_profile: (selectedNode?.data?.llm_profile as string) || null,
                                             model: (selectedNode?.data?.llm_model as string) || null,
                                             reasoning_effort: (selectedNode?.data?.reasoning_effort as string) || null, reasoning_summary: (selectedNode?.data?.reasoning_summary as string) || null, service_tier: (selectedNode?.data?.service_tier as string) || null, session_config: parseSessionConfig(selectedNode?.data?.session_config) }}
                                         onChange={(value) => {
                                             onPropertyChange('llm_provider', value.provider || '')
-                                            onPropertyChange('llm_profile', value.llm_profile || '')
                                             onPropertyChange('llm_model', value.model || '')
                                             onPropertyChange('reasoning_effort', value.reasoning_effort || '')
                         onPropertyChange('reasoning_summary', value.reasoning_summary == null ? '' : String(value.reasoning_summary))

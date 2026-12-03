@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 fn selection(provider: &str, model: Option<&str>) -> ModelSettings {
     ModelSettings {
         provider: Some(provider.into()),
-        llm_profile: None,
         model: model.map(Into::into),
         reasoning_effort: None,
         ..ModelSettings::default()
@@ -16,15 +15,14 @@ fn selection(provider: &str, model: Option<&str>) -> ModelSettings {
 }
 
 #[test]
-fn model_settings_validate_profile_and_model_fields() {
+fn model_settings_validate_provider_and_model_fields() {
     assert!(selection("openai", Some("workspace-model"))
         .validate()
         .is_ok());
     let mut invalid = selection("anthropic", None);
-    invalid.llm_profile = Some("profile".into());
-    assert!(invalid.validate().is_err());
     invalid.provider = None;
-    assert!(invalid.validate().is_ok());
+    assert!(invalid.validate().is_err());
+    invalid.provider = Some("anthropic".into());
     invalid.model = Some(" ".into());
     assert!(invalid.validate().is_err());
 }

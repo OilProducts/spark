@@ -792,19 +792,17 @@ fn acp_selectors_own_their_namespace_and_normalize_native_aliases() {
         assert!(HarnessIdentity::parse(selector).is_err(), "{selector}");
     }
 
-    let selection = |provider: Option<&str>, profile: Option<&str>| ModelSettings {
+    let selection = |provider: Option<&str>| ModelSettings {
         provider: provider.map(str::to_string),
-        llm_profile: profile.map(str::to_string),
         ..ModelSettings::default()
     };
-    assert!(selection(Some("acp:agent"), None).validate().is_ok());
-    assert!(selection(Some("acp:Bad"), None).validate().is_err());
-    assert!(selection(None, Some("ACP:agent")).validate().is_err());
-    assert!(selection(None, Some("team-profile")).validate().is_ok());
+    assert!(selection(Some("acp:agent")).validate().is_ok());
+    assert!(selection(Some("acp:Bad")).validate().is_err());
+    assert!(selection(None).validate().is_err());
     // Session controls belong to the ACP harness they were chosen for.
     let controls = |provider: &str, id: &str, value: &str| ModelSettings {
         session_config: [(id.to_string(), value.to_string())].into(),
-        ..selection(Some(provider), None)
+        ..selection(Some(provider))
     };
     assert!(controls("acp:agent", "Mode/ID", "Auto Edit")
         .validate()

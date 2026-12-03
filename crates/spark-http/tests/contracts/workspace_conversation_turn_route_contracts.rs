@@ -17,7 +17,7 @@ use spark_workspace::ConversationTurnRequest;
 use tokio::time::{sleep, Duration};
 use tower::ServiceExt;
 use unified_llm_adapter::{
-    stream_events, ActiveLlmProfile, AdapterError, Client, FinishReason, Message, ProviderAdapter,
+    stream_events, AdapterError, Client, FinishReason, Message, ProviderAdapter,
     Request as LlmRequest, Response, StreamEvent, StreamEvents, Usage,
 };
 
@@ -244,7 +244,6 @@ async fn conversation_turn_route_executes_injected_backend_and_preserves_validat
     );
     assert_eq!(backend_request.provider.as_deref(), Some("openai"));
     assert_eq!(backend_request.model.as_deref(), Some("gpt-5"));
-    assert_eq!(backend_request.llm_profile.as_deref(), None);
     assert_eq!(backend_request.reasoning_effort.as_deref(), Some("high"));
     assert_eq!(backend_request.chat_mode.as_deref(), Some("chat"));
     let user_turn_id = backend_request.metadata["spark.workspace.user_turn_id"]
@@ -361,23 +360,16 @@ async fn conversation_turn_route_executes_injected_backend_and_preserves_validat
 }
 
 #[tokio::test]
-async fn conversation_turn_route_uses_rust_llm_client_backend_for_openai_compatible_profile() {
+async fn conversation_turn_route_uses_rust_llm_client_backend_for_openai_compatible() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     std::fs::create_dir_all(&settings.config_dir).unwrap();
-    std::fs::write(settings.config_dir.join("spark.toml"), "[llm_profiles.frontier]\nprovider = 'openai_compatible'\nbase_url = 'http://localhost:9999/v1'\nmodels = ['gpt-route-agent', 'profile-default']\ndefault_model = 'profile-default'\n").unwrap();
     let calls = Arc::new(Mutex::new(Vec::new()));
     let adapter: Arc<dyn ProviderAdapter> = Arc::new(RecordingAdapter::new(
         "openai_compatible",
         Arc::clone(&calls),
     ));
-    let client = Client::new()
-        .with_llm_profile_adapter(
-            "frontier",
-            ActiveLlmProfile::new("openai_compatible", Some("profile-default".to_string())),
-            adapter,
-        )
-        .expect("client");
+    let client = Client::from_adapters(vec![adapter], Some("openai_compatible")).expect("client");
     let app = crate::store_app(
         settings.clone(),
         Arc::new(spark_agent_adapter::RustLlmAgentTurnBackend::new(client)),
@@ -392,7 +384,6 @@ async fn conversation_turn_route_uses_rust_llm_client_backend_for_openai_compati
             "message": "Route through the Rust agent backend.",
             "provider": "openai_compatible",
             "model": "gpt-route-agent",
-            "llm_profile": "frontier",
             "reasoning_effort": "HIGH",
             "chat_mode": "chat"
         })),
@@ -467,10 +458,6 @@ async fn conversation_turn_route_uses_rust_llm_client_backend_for_openai_compati
     assert_eq!(
         request.metadata["spark.runtime.model"],
         json!("gpt-route-agent")
-    );
-    assert_eq!(
-        request.metadata["spark.runtime.llm_profile"],
-        json!("frontier")
     );
     assert_eq!(
         request.metadata["spark.runtime.reasoning_effort"],
@@ -793,7 +780,6 @@ async fn request_user_input_answer_route_continues_pending_requests() {
                 message: "Need input".to_string(),
                 provider: Some("openrouter".to_string()),
                 model: Some("openrouter/route-input".to_string()),
-                llm_profile: None,
                 reasoning_effort: Some("HIGH".to_string()),
                 chat_mode: Some("chat".to_string()),
                 ..ConversationTurnRequest::default()
@@ -858,7 +844,6 @@ async fn request_user_input_answer_route_continues_pending_requests() {
         answer_requests[0].model.as_deref(),
         Some("openrouter/route-input")
     );
-    assert_eq!(answer_requests[0].llm_profile.as_deref(), None);
     assert_eq!(answer_requests[0].reasoning_effort.as_deref(), Some("high"));
     assert_eq!(answer_requests[0].chat_mode.as_deref(), Some("chat"));
     drop(answer_requests);
@@ -1567,7 +1552,6 @@ pub(super) fn settings(root: &Path) -> SparkSettings {
     let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
-        providers: Default::default(),
         agents: Default::default(),
         project_root: root.join("source"),
         data_dir: root.join("spark-home"),

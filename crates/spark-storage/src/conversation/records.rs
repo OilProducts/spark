@@ -27,8 +27,6 @@ pub struct ConversationMeta {
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
-    pub llm_profile: Option<String>,
-    #[serde(default)]
     pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub model_settings: Option<spark_common::settings::ModelSettings>,
@@ -61,7 +59,6 @@ impl ConversationMeta {
             chat_mode: default_chat_mode(),
             provider: String::new(),
             model: None,
-            llm_profile: None,
             reasoning_effort: None,
             model_settings: None,
             title: default_title(),

@@ -264,7 +264,6 @@ fn continue_starts_a_new_run_without_retry_authority_or_execution_bases() {
             working_directory: None,
             model: Some("test-model".into()),
             llm_provider: Some("codex".into()),
-            llm_profile: None,
             reasoning_effort: None,
             execution_lock: None,
             project_work_dir: None,

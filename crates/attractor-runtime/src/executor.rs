@@ -1012,8 +1012,7 @@ fn launch_fresh_run(
     runtime_context: &ContextMap,
 ) -> Result<ContextMap> {
     use unified_llm_adapter::{
-        RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROFILE_KEY, RUNTIME_LAUNCH_PROVIDER_KEY,
-        RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
+        RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROVIDER_KEY, RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
     };
     let mut context = launch_context.values().clone();
     context.extend(runtime_context.clone());
@@ -1024,7 +1023,6 @@ fn launch_fresh_run(
             RUNTIME_LAUNCH_PROVIDER_KEY,
             Some(record.llm_provider.as_str()),
         ),
-        (RUNTIME_LAUNCH_PROFILE_KEY, record.llm_profile.as_deref()),
         (
             RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
             record.reasoning_effort.as_deref(),

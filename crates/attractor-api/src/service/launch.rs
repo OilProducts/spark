@@ -28,11 +28,11 @@ const RUN_TITLE_MAX_CHARS: usize = 120;
 
 impl AttractorApiService {
     /// One read of the installation document and of `project_path`'s private
-    /// row, with the model settings and LLM profiles a launch there resolves
-    /// from, as the context entries it captures. Every model/execution default
-    /// writer holds the profile-reference lock, so holding it here keeps the
-    /// row unchanged across both reads and the pair is one state of the
-    /// installation and the project.
+    /// row, with the model settings a launch there resolves from, as the
+    /// context entries it captures. Every model/execution default writer holds
+    /// the profile-reference lock, so holding it here keeps the row unchanged
+    /// across both reads and the pair is one state of the installation and
+    /// the project.
     pub(super) fn launch_settings(
         &self,
         project_path: &str,
@@ -60,12 +60,7 @@ impl AttractorApiService {
         // The launch validates the defaults only if it inherits them.
         let defaults = spark_storage::settings::workspace_model_defaults(&self.settings, &core)
             .map_err(|error| error.to_string())?;
-        let profiles = unified_llm_adapter::profiles::parse_llm_profiles(&core.values)
-            .map_err(|_| "Invalid LLM profiles; check [llm_profiles] in spark.toml.".to_string())?;
-        let mut captured = ContextMap::from([(
-            attractor_runtime::agent_settings::LLM_PROFILES_SNAPSHOT_KEY.into(),
-            json!(profiles),
-        )]);
+        let mut captured = ContextMap::new();
         if let Some(defaults) = defaults {
             captured.insert(
                 attractor_runtime::agent_settings::MODEL_DEFAULTS_SNAPSHOT_KEY.into(),
@@ -243,10 +238,6 @@ impl AttractorApiService {
                 &request.llm_provider,
             ),
             (
-                unified_llm_adapter::RUNTIME_LAUNCH_PROFILE_KEY,
-                &request.llm_profile,
-            ),
-            (
                 unified_llm_adapter::RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
                 &request.reasoning_effort,
             ),
@@ -400,7 +391,6 @@ impl AttractorApiService {
                 &working_directory,
                 &display_model,
                 &run.provider,
-                run.llm_profile.as_deref(),
                 run.reasoning_effort.as_deref(),
                 execution_metadata_value,
                 diagnostic_payloads,
@@ -466,7 +456,6 @@ fn node_override_layers(
         for (field, value) in [
             ("llm_model", &patch.llm_model),
             ("llm_provider", &patch.llm_provider),
-            ("llm_profile", &patch.llm_profile),
             ("reasoning_effort", &patch.reasoning_effort),
         ] {
             if value
@@ -483,7 +472,6 @@ fn node_override_layers(
             ExecutionConfig {
                 llm_model: patch.llm_model.clone(),
                 llm_provider: patch.llm_provider.clone(),
-                llm_profile: patch.llm_profile.clone(),
                 reasoning_effort: patch.reasoning_effort.clone(),
                 ..ExecutionConfig::default()
             },
@@ -551,7 +539,6 @@ fn start_response_payload(
     working_directory: &str,
     display_model: &str,
     provider: &str,
-    llm_profile: Option<&str>,
     reasoning_effort: Option<&str>,
     execution_metadata: Value,
     diagnostics: Vec<Value>,
@@ -567,7 +554,6 @@ fn start_response_payload(
     payload.insert("model".to_string(), json!(display_model));
     payload.insert("provider".to_string(), json!(provider));
     payload.insert("llm_provider".to_string(), json!(provider));
-    payload.insert("llm_profile".to_string(), option_str_json(llm_profile));
     payload.insert(
         "reasoning_effort".to_string(),
         option_str_json(reasoning_effort),

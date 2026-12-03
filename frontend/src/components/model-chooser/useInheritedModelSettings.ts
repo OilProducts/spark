@@ -15,7 +15,7 @@ type LoadedState = {
     source: ModelSettingsView['source'] | undefined
 }
 
-const MODEL_SETTINGS_SECTIONS = new Set(['models', 'llm_profiles', 'providers'])
+const MODEL_SETTINGS_SECTIONS = new Set(['models'])
 
 // Read the global workspace model defaults, never an override that the picker will remove.
 export function useInheritedModelSettingsView(): InheritedModelSettingsState {
