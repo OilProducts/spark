@@ -301,3 +301,63 @@ it('signals model listings to refetch when a harness check ends, without a setti
     expect(checked).toHaveBeenCalledTimes(1)
     expect(settings).not.toHaveBeenCalled()
 })
+
+it('subscribes with include_projects=true and dispatches spark:projects-live-event on projects.changed, resync_required, and reconnect after disconnect', async () => {
+    render(<WorkspaceLiveEventsController />)
+    const first = latest()
+    expect(params(first).get('include_projects')).toBe('true')
+
+    const events: Event[] = []
+    const onProjectsEvent = (event: Event) => events.push(event)
+    window.addEventListener('spark:projects-live-event', onProjectsEvent)
+    try {
+        // Initial open must not trigger a duplicate projects fetch.
+        act(() => first.onopen!())
+        expect(events).toHaveLength(0)
+
+        const changed = {
+            type: 'projects.changed',
+            project_path: null,
+            resource: { kind: 'projects', id: null },
+            cursor: null,
+            payload: {},
+        }
+        emit(changed, first)
+        expect(events).toHaveLength(1)
+        expect((events[0] as CustomEvent).detail).toEqual(changed)
+
+        const resync = {
+            type: 'resync_required',
+            project_path: null,
+            resource: { kind: 'projects', id: null },
+            cursor: null,
+            reason: 'lagged',
+            payload: {},
+        }
+        emit(resync, first)
+        expect(events).toHaveLength(2)
+        expect((events[1] as CustomEvent).detail).toEqual(resync)
+
+        // Unrelated resync_required must not trigger a projects refresh.
+        emit({
+            type: 'resync_required',
+            project_path: null,
+            resource: { kind: 'settings', id: null },
+            payload: {},
+        }, first)
+        expect(events).toHaveLength(2)
+
+        // Reconnect after a disconnect dispatches once when the stream opens again.
+        const reconnected = await reconnect()
+        expect(params(reconnected).get('include_projects')).toBe('true')
+        expect(events).toHaveLength(2)
+        act(() => reconnected.onopen!())
+        expect(events).toHaveLength(3)
+
+        // A repeat onopen without an intervening error does not double-dispatch.
+        act(() => reconnected.onopen!())
+        expect(events).toHaveLength(3)
+    } finally {
+        window.removeEventListener('spark:projects-live-event', onProjectsEvent)
+    }
+})

@@ -26,6 +26,7 @@ import type { ConversationBatch } from '@/lib/api/workspaceApi'
 import { useStore } from '@/store'
 import type { AppState } from '@/state/store-types'
 import { openByItself, opensByItself } from '@/state/homeSessionSlice'
+import { isHydratingProjectRegistry } from '@/state/workspaceSlice'
 import { getActiveEnvironmentId, getActiveEnvironmentState, isFinalCheck, reverifyActiveEnvironment, subscribeActiveEnvironment } from '@/lib/activeEnvironment'
 import { resolveRunJournalLiveCursor, useRunJournalStore } from '@/features/runs/state/runJournalStore'
 import { reportRunsTransportLost, requestRunsTransportReconnect, useRunsTransportReconnectSignal } from '@/features/runs/services/runsTransportReconnect'
@@ -307,6 +308,7 @@ export function WorkspaceLiveEventsController() {
         params.set('include_missions', 'true')
         params.set('include_conversations', 'true')
         params.set('include_settings', 'true')
+        params.set('include_projects', 'true')
         return buildWorkspaceLiveEventsUrl(params)
     }, [
         activeConversationId,
@@ -436,6 +438,13 @@ export function WorkspaceLiveEventsController() {
                 }
                 if (envelope.type === 'settings.changed' || (envelope.type === 'resync_required' && envelope.resource?.kind === 'settings')) {
                     window.dispatchEvent(new CustomEvent('spark:settings-live-event', { detail: envelope }))
+                    return
+                }
+                if (
+                    envelope.resource?.kind === 'projects'
+                    && (envelope.type === 'projects.changed' || envelope.type === 'resync_required')
+                ) {
+                    window.dispatchEvent(new CustomEvent('spark:projects-live-event', { detail: envelope }))
                     return
                 }
                 if (envelope.type === 'resync_required') {
@@ -582,6 +591,10 @@ export function WorkspaceLiveEventsController() {
                 // This connection's first frames restore whatever is still thinking; the rest ended unseen.
                 useLiveThinkingStore.getState().clear()
                 window.dispatchEvent(new Event('spark:settings-live-event'))
+                // Reconnected after a drop/outage: refetch projects in case changes landed while disconnected.
+                if (unverified.current) {
+                    window.dispatchEvent(new Event('spark:projects-live-event'))
+                }
                 // Back after an outage: reload what failed meanwhile, as Reconnect would.
                 if (failedConnects >= 2) {
                     refreshAttention()
@@ -665,8 +678,7 @@ const isForeignPlace = (place: Place) => (place.envId ?? null) !== getActiveEnvi
  * What you choose here that no place names: the project open in Chats, the settings category, a project's
  * Settings, the New Trigger form. Its chat is `openChat`.
  */
-function chosenHere() {
-    const state = useStore.getState()
+function chosenHere(state: AppState = useStore.getState()) {
     return [state.activeProjectPath, state.settingsCategory, state.projectPageSettingsRequest, state.triggersSession.createFormOpen]
 }
 
@@ -762,37 +774,37 @@ export function HistoryRoutingController() {
         // One click can change the view and its selection in separate updates; they make one entry.
         let scheduled = false
         let chatChosen = false
+        const isForeignShowing = () => {
+            const entry = window.history.state?.sparkPlace as Place | undefined
+            const shown = parsePlaceHash(window.location.hash)
+            return Boolean((entry && isForeignPlace(entry)) || (shown && isForeignPlace(shown)))
+        }
         const record = () => {
             scheduled = false
             if (retired()) return
             const state = useStore.getState()
             const next = placeOf(state)
-            const entry = window.history.state?.sparkPlace as Place | undefined
-            const shown = parsePlaceHash(window.location.hash)
-            if ((entry && isForeignPlace(entry)) || (shown && isForeignPlace(shown))) {
+            if (isForeignShowing()) {
                 // Back or Forward left another environment's entry showing: a move here follows it, never
-                // rewriting it. What moves by itself leaves history as it is: the projects loading, which
-                // can open a project and its chat, a project's saved state answering, and what `addsEntry`
-                // finds opened by itself, such as a run. The projects have loaded once they hold Home, as a
-                // loaded list always does, so the first project added before then or without it is yours.
-                const loading = !Object.values(projects).some((project) => project.isDefault)
-                    && Object.values(state.projectRegistry).some((project) => project.isDefault)
+                // rewriting it. What moves by itself leaves history as it is: the projects loading or
+                // refreshing from the server, a project's saved state answering, and what `addsEntry`
+                // finds opened by itself, such as a run.
                 const moved = addsEntry(state, current, next)
                     // Only you choose a node of the open run, close a trigger the list still has, and what no place names.
                     || (next.runId === current.runId && next.nodeId !== current.nodeId)
                     || closesTrigger(state, current, next)
-                    || chosenHere().some((value, index) => value !== chosen[index])
+                    || chosenHere(state).some((value, index) => value !== chosen[index])
                     || chatChosen
                     // A project added or removed; an answer saving one's state only updates it.
                     || Object.keys(state.projectRegistry).join('\n') !== Object.keys(projects).join('\n')
-                if (moved && !loading) window.history.pushState({ sparkPlace: next }, '', placeHash(next))
+                if (moved) window.history.pushState({ sparkPlace: next }, '', placeHash(next))
             } else if (addsEntry(state, current, next)) {
                 window.history.pushState({ sparkPlace: next }, '', placeHash(next))
             } else if (placeHash(next) !== window.location.hash) {
                 window.history.replaceState({ sparkPlace: next }, '', placeHash(next))
             }
             current = next
-            chosen = chosenHere()
+            chosen = chosenHere(state)
             projects = state.projectRegistry
             chatChosen = false
         }
@@ -801,9 +813,23 @@ export function HistoryRoutingController() {
         // `previous`; against this, it counts once, as it was made.
         let seen = useStore.getState()
         const unsubscribe = useStore.subscribe((state) => {
-            // A chat you choose opens alone; one the projects loading or a project's saved state answering
-            // opens comes with the projects, and the app's own choice of a project's latest is no one's.
-            if (state.projectRegistry === seen.projectRegistry && openChat(state) !== openChat(seen) && !opensByItself()) chatChosen = true
+            if (isHydratingProjectRegistry()) {
+                // Server project-registry sync (initial bootstrap or live refresh) is never a user navigation,
+                // so advance the foreign-entry baseline unless a user move is already queued in this microtask.
+                const hasPendingMove = chatChosen
+                    || chosenHere(seen).some((value, index) => value !== chosen[index])
+                    || Object.keys(seen.projectRegistry).join('\n') !== Object.keys(projects).join('\n')
+                    || JSON.stringify(placeOf(seen)) !== JSON.stringify(current)
+                if (isForeignShowing() && !hasPendingMove) {
+                    current = placeOf(state)
+                    chosen = chosenHere(state)
+                    projects = state.projectRegistry
+                }
+            } else if (state.projectRegistry === seen.projectRegistry && openChat(state) !== openChat(seen) && !opensByItself()) {
+                // A chat you choose opens alone; one the projects loading or a project's saved state answering
+                // opens comes with the projects, and the app's own choice of a project's latest is no one's.
+                chatChosen = true
+            }
             seen = state
             if (scheduled) return
             scheduled = true
