@@ -115,6 +115,24 @@ function inheritUnsetSecondarySettings(
     return out
 }
 
+/**
+ * Whether a scope that sets its own harness runs no model: it names none, and its harness has no
+ * default to run (a provider other than an ACP harness, or a profile without a default model).
+ * A launch refuses such a selection, and layers below it cannot complete it.
+ */
+export function isIncompleteModelSelection(
+    value: Pick<ModelSettings, 'provider' | 'llm_profile' | 'model'>,
+    profiles: LlmProfileMetadata[],
+): boolean {
+    if (value.model) return false
+    if (value.llm_profile) {
+        // An unknown (or not yet loaded) profile is left to the launch to check.
+        const profile = profiles.find((entry) => entry.id === value.llm_profile)
+        return Boolean(profile && !profile.default_model)
+    }
+    return Boolean(value.provider) && !value.provider!.startsWith('acp:')
+}
+
 /** A scope that sets no harness inherits from `inherited`; one that sets a harness owns its selection wholesale. */
 export function effectiveModelSettings(value: ModelSettings, inherited?: ModelSettings): ModelSettings {
     const inherits = !value.provider && !value.llm_profile

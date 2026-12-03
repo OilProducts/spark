@@ -89,7 +89,7 @@ pub fn resolve_agent_settings(
         // A budget applies only to budget thinking.
         thinking_budget_tokens: own()
             .find_map(|l| l.thinking_budget_tokens)
-            .filter(|_| thinking.as_deref().is_none_or(|t| t == "budget")),
+            .filter(|_| thinking.as_deref() == Some("budget")),
         thinking,
         reasoning_mode: first_text(|l| &l.reasoning_mode).map(str::to_string),
         reasoning_summary: first_text(|l| &l.reasoning_summary).map(str::to_string),
@@ -297,21 +297,12 @@ fn resolve_launch_in(
         .collect::<Result<BTreeMap<_, _>, String>>()?;
     let captured = captured_llm_profiles(context)?;
     // The stored workspace settings must still be valid when a resolution
-    // takes from them, which it does when no layer above them selects a
-    // harness, and bind no launch that takes nothing. Probing an ACP harness
-    // is left to check_models, for the settings that resolve to it.
-    if let Some(group) = group {
-        let mut inherited = false;
-        for layers in std::iter::once(&below).chain(node_layers.iter().map(|(_, layers)| layers)) {
-            let mut selected = false;
-            for layer in &layers[..layers.len() - 1] {
-                selected |= selection(layer, &profiles)?.is_some();
-            }
-            inherited |= !selected;
-        }
-        if inherited {
-            spark_agent_adapter::config::validate_model_settings_with_profiles(&captured, &group)?;
-        }
+    // takes from them, and bind no launch that takes nothing. Every resolution
+    // runs over the run-wide layers, so one takes from them exactly when no
+    // run-wide layer above them selects a harness. Probing an ACP harness is
+    // left to check_models, for the settings that resolve to it.
+    if let Some(group) = group.filter(|_| selections[..chosen].iter().all(Option::is_none)) {
+        spark_agent_adapter::config::validate_model_settings_with_profiles(&captured, &group)?;
     }
     check_models(&mut run, &mut nodes, context, &captured, work_area)?;
     check_sessions(flow, &nodes)?;
