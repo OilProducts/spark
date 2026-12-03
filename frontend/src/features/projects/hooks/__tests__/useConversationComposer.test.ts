@@ -1381,16 +1381,14 @@ describe('/model and /effort slash commands', () => {
         expect(sendConversationTurnValidated).not.toHaveBeenCalled()
     })
 
-    it('preserves inherited Thinking, Mode, Summary, and ACP session controls when /effort pins the inherited model', async () => {
+    it('preserves inherited Summary, Service tier, and ACP session controls when /effort pins the inherited model', async () => {
         const inherited = {
             provider: 'codex',
             llm_profile: null,
             model: 'gpt-5.4',
             reasoning_effort: 'low',
-            thinking: 'budget',
-            thinking_budget_tokens: 4096,
-            reasoning_mode: 'pro',
             reasoning_summary: 'detailed',
+            service_tier: 'fast',
             session_config: { Approval: 'auto' },
         }
         const c = createComposer({

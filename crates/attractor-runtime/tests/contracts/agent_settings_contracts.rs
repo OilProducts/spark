@@ -116,7 +116,7 @@ fn the_layer_that_selects_the_harness_owns_the_selection() {
 }
 
 #[test]
-fn controls_follow_the_owning_layer_and_budget_follows_budget_thinking() {
+fn controls_follow_the_owning_layer() {
     let acp = ExecutionConfig {
         llm_provider: Some("acp:fake".into()),
         reasoning_effort: Some("Deep".into()),
@@ -126,8 +126,7 @@ fn controls_follow_the_owning_layer_and_budget_follows_budget_thinking() {
     let codex = ExecutionConfig {
         llm_provider: Some("codex".into()),
         reasoning_effort: Some("HIGH".into()),
-        thinking: Some("budget".into()),
-        thinking_budget_tokens: Some(1000),
+        reasoning_summary: Some("detailed".into()),
         service_tier: Some("fast".into()),
         ..layer(Some("codex"), None, Some("gpt"))
     };
@@ -135,7 +134,7 @@ fn controls_follow_the_owning_layer_and_budget_follows_budget_thinking() {
     let on_acp = resolve_agent_settings(&[&acp, &codex], none).unwrap();
     assert_eq!(on_acp.reasoning_effort.as_deref(), Some("Deep"));
     assert_eq!(on_acp.session_config, acp.session_config);
-    assert_eq!(on_acp.thinking, None);
+    assert_eq!(on_acp.reasoning_summary, None);
     // A layer naming the same harness again owns it: none of the lower
     // layer's model, controls or tier reach it.
     let again =
@@ -148,37 +147,15 @@ fn controls_follow_the_owning_layer_and_budget_follows_budget_thinking() {
         (
             codex_again.model,
             codex_again.reasoning_effort,
-            codex_again.thinking,
-            codex_again.thinking_budget_tokens,
+            codex_again.reasoning_summary,
             codex_again.service_tier
         ),
-        (None, None, None, None, None)
+        (None, None, None, None)
     );
-    // A budget alone on the owning layer sets no thinking mode, so it does
-    // not apply, even over a lower layer of the same harness with budget
-    // thinking.
-    let budget_only = ExecutionConfig {
-        thinking_budget_tokens: Some(2000),
-        ..layer(Some("anthropic"), None, Some("claude"))
-    };
-    let budget_thinking = ExecutionConfig {
-        thinking: Some("budget".into()),
-        thinking_budget_tokens: Some(1000),
-        ..layer(Some("anthropic"), None, Some("claude"))
-    };
-    let owned = resolve_agent_settings(&[&budget_only, &budget_thinking], none).unwrap();
-    assert_eq!((owned.thinking, owned.thinking_budget_tokens), (None, None));
-    // A harness-less budget above budget thinking applies.
-    let tweak_budget = ExecutionConfig {
-        thinking_budget_tokens: Some(2000),
-        ..ExecutionConfig::default()
-    };
-    let tweaked_budget = resolve_agent_settings(&[&tweak_budget, &budget_thinking], none).unwrap();
-    assert_eq!(tweaked_budget.thinking_budget_tokens, Some(2000));
     let on_codex = resolve_agent_settings(&[&codex, &acp], none).unwrap();
     assert_eq!(on_codex.reasoning_effort.as_deref(), Some("high"));
     assert!(on_codex.session_config.is_empty());
-    assert_eq!(on_codex.thinking_budget_tokens, Some(1000));
+    assert_eq!(on_codex.reasoning_summary.as_deref(), Some("detailed"));
     // Harness-less layers above the owner tweak its model and controls.
     let tweak = ExecutionConfig {
         reasoning_effort: Some("LOW".into()),
@@ -190,9 +167,9 @@ fn controls_follow_the_owning_layer_and_budget_follows_budget_thinking() {
             tweaked.provider.as_str(),
             tweaked.model.as_deref(),
             tweaked.reasoning_effort.as_deref(),
-            tweaked.thinking_budget_tokens
+            tweaked.reasoning_summary.as_deref()
         ),
-        ("codex", Some("gpt-mini"), Some("low"), Some(1000))
+        ("codex", Some("gpt-mini"), Some("low"), Some("detailed"))
     );
     // Only native CLI harnesses normalize effort; a compatible endpoint's IDs are opaque.
     let compatible = ExecutionConfig {
@@ -205,13 +182,12 @@ fn controls_follow_the_owning_layer_and_budget_follows_budget_thinking() {
         on_compatible.reasoning_effort.as_deref(),
         Some("FutureEffort")
     );
-    let adaptive = ExecutionConfig {
-        thinking: Some("adaptive".into()),
+    let concise = ExecutionConfig {
+        reasoning_summary: Some("concise".into()),
         ..ExecutionConfig::default()
     };
-    let on_adaptive = resolve_agent_settings(&[&adaptive, &codex], none).unwrap();
-    assert_eq!(on_adaptive.thinking.as_deref(), Some("adaptive"));
-    assert_eq!(on_adaptive.thinking_budget_tokens, None);
+    let on_concise = resolve_agent_settings(&[&concise, &codex], none).unwrap();
+    assert_eq!(on_concise.reasoning_summary.as_deref(), Some("concise"));
     // A profile the launch did not capture runs on no known provider (a
     // launch rejects it).
     let gone = resolve_agent_settings(&[&layer(None, Some("gone"), None)], none).unwrap();

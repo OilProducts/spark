@@ -48,45 +48,16 @@ impl Diagnostic {
 // spark-cli's warning-only flow contract asserts it. Drop both together.
 pub fn validate_graph(graph: &DotGraph) -> Vec<Diagnostic> {
     let mut diagnostics = validate_prompt_on_llm_nodes(graph);
-    let resolved = crate::transforms::apply_graph_transforms(graph);
-    // Validate every declaration even when overridden, then check resolved combinations.
-    for (id, attrs, resolved_controls) in std::iter::once((None, &graph.graph_attrs, false))
-        .chain(
-            graph
-                .nodes
-                .iter()
-                .map(|(id, node)| (Some(id), &node.attrs, false)),
-        )
-        .chain(
-            resolved
-                .nodes
-                .iter()
-                .map(|(id, node)| (Some(id), &node.attrs, true)),
-        )
+    // Validate every declaration even when overridden.
+    for (id, attrs) in std::iter::once((None, &graph.graph_attrs))
+        .chain(graph.nodes.iter().map(|(id, node)| (Some(id), &node.attrs)))
     {
         let text = |key| attrs.get(key).map(attr_text);
-        let thinking = text("thinking");
-        let budget = text("thinking_budget_tokens");
-        let mode = text("reasoning_mode");
         let summary = text("reasoning_summary");
         let tier = text("service_tier");
-        let result = if budget.as_ref().is_some_and(|v| v.parse::<u64>().is_err()) {
-            Err("thinking_budget_tokens must be an integer of at least 1024".into())
-        } else {
-            let validate = if resolved_controls {
-                spark_common::settings::validate_reasoning_controls
-            } else {
-                spark_common::settings::validate_reasoning_control_fields
-            };
-            validate(
-                thinking.as_deref(),
-                budget.and_then(|v| v.parse().ok()),
-                mode.as_deref(),
-                summary.as_deref(),
-                tier.as_deref(),
-            )
-        };
-        if let Err(message) = result {
+        if let Err(message) =
+            spark_common::settings::validate_reasoning_controls(summary.as_deref(), tier.as_deref())
+        {
             diagnostics.push(Diagnostic::new(
                 "reasoning_controls",
                 DiagnosticSeverity::Error,

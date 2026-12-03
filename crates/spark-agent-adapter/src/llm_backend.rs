@@ -2305,14 +2305,7 @@ pub fn utility_llm_request(client: &Client, call: &UtilityCall) -> Result<Reques
         },
         call.metadata.clone(),
     )?;
-    built.request.max_tokens = Some(
-        UTILITY_MAX_OUTPUT_TOKENS
-            + built
-                .request
-                .thinking_budget_tokens
-                .filter(|_| built.request.thinking.as_deref() == Some("budget"))
-                .unwrap_or(0),
-    );
+    built.request.max_tokens = Some(UTILITY_MAX_OUTPUT_TOKENS);
     Ok(built.request)
 }
 

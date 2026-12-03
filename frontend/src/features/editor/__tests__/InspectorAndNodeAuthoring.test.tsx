@@ -611,7 +611,7 @@ describe('Accessible node inspector fields', () => {
 
   it('keeps attributes with their own fields out of the extension rows', () => {
     expect(toExtensionAttrEntries({
-      role: 'adversarial-reviewer', description: '', thinking: '', 'tool.hooks.pre': './pre.sh', status: 'idle', shape: 'box', x_custom: 'kept',
+      role: 'adversarial-reviewer', description: '', reasoning_summary: '', 'tool.hooks.pre': './pre.sh', status: 'idle', shape: 'box', x_custom: 'kept',
     }, NODE_CORE_ATTR_KEYS)).toEqual([{ key: 'x_custom', value: 'kept' }])
   })
 

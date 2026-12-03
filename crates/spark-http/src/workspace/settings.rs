@@ -157,15 +157,9 @@ async fn validate_settings_update(
 
 fn settings_update_detail(rejection: &JsonRejection) -> String {
     let detail = rejection.body_text();
-    let field = [
-        "thinking_budget_tokens",
-        "thinking",
-        "reasoning_mode",
-        "reasoning_summary",
-        "service_tier",
-    ]
-    .into_iter()
-    .find(|field| detail.contains(field));
+    let field = ["reasoning_summary", "service_tier"]
+        .into_iter()
+        .find(|field| detail.contains(field));
     match field {
         Some(field) => format!("Invalid {field}; check its value and type."),
         None => "Invalid settings update; check section, revision, and field types.".into(),

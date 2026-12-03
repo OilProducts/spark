@@ -442,31 +442,19 @@ fn reasoning_settings_are_nullable_backward_compatible_and_field_validated() {
         serde_json::from_value(serde_json::json!({"provider":"openai"})).unwrap();
     old.validate().unwrap();
     let value = serde_json::to_value(&old).unwrap();
-    for field in [
-        "thinking",
-        "thinking_budget_tokens",
-        "reasoning_mode",
-        "reasoning_summary",
-        "service_tier",
-    ] {
+    for field in ["reasoning_summary", "service_tier"] {
         assert!(value[field].is_null());
     }
-    let valid = serde_json::json!({"provider":"anthropic", "thinking":"budget", "thinking_budget_tokens":1024,"reasoning_mode":"pro","reasoning_summary":"detailed","service_tier":"fast"});
+    let valid = serde_json::json!({"provider":"anthropic", "reasoning_summary":"detailed","service_tier":"fast"});
     let settings: ModelSettings = serde_json::from_value(valid.clone()).unwrap();
     settings.validate().unwrap();
     let restored: ModelSettings =
         serde_json::from_value(serde_json::to_value(settings.clone()).unwrap()).unwrap();
     assert_eq!(settings, restored);
     for (field, bad) in [
-        ("thinking", serde_json::json!("enabled")),
-        ("reasoning_mode", serde_json::json!("fast")),
         ("reasoning_summary", serde_json::json!("none")),
         ("service_tier", serde_json::json!("priority")),
         ("service_tier", serde_json::json!("")),
-        ("thinking_budget_tokens", serde_json::json!(100)),
-        ("thinking_budget_tokens", serde_json::json!(1024.5)),
-        ("thinking_budget_tokens", serde_json::json!(-1)),
-        ("thinking_budget_tokens", serde_json::Value::Null),
     ] {
         let mut value = valid.clone();
         value[field] = bad;
@@ -475,13 +463,6 @@ fn reasoning_settings_are_nullable_backward_compatible_and_field_validated() {
             .and_then(|s| s.validate().map_err(|e| e.to_string()));
         assert!(result.unwrap_err().contains(field));
     }
-    let mut invalid = restored;
-    invalid.thinking = None;
-    assert!(invalid
-        .validate()
-        .unwrap_err()
-        .to_string()
-        .contains("thinking_budget_tokens"));
 }
 
 #[test]

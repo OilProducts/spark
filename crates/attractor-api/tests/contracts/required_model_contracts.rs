@@ -956,16 +956,11 @@ fn launch_with_only_model_or_effort_without_harness_reports_no_harness_selected(
     assert!(!error.contains("Select exactly one provider or LLM profile."));
 
     for (run_id, execution) in [
-        ("run-only-thinking", json!({"thinking": "adaptive"})),
         (
             "run-only-reasoning-summary",
             json!({"reasoning_summary": "concise"}),
         ),
-        (
-            "run-only-thinking-budget",
-            json!({"thinking": "budget", "thinking_budget_tokens": 2048}),
-        ),
-        ("run-only-reasoning-mode", json!({"reasoning_mode": "pro"})),
+        ("run-only-service-tier", json!({"service_tier": "fast"})),
     ] {
         let refused = f.start(
             run_id,

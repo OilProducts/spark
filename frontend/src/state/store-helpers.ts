@@ -29,15 +29,11 @@ export const flowStepModelDefaults = (flow: FlowDefinitionMetadata, below: Model
     const text = (value: unknown) => value == null ? '' : String(value)
     const flowHarness = flow.llm_profile || flow.llm_provider || ''
     const own = flowHarness ? undefined : below
-    const thinking = flow.thinking || text(own?.thinking)
     return {
         llm_provider: flowHarness ? (flow.llm_profile ? '' : text(flow.llm_provider)) : (below?.llm_profile ? '' : text(below?.provider)),
         llm_profile: flowHarness ? text(flow.llm_profile) : text(below?.llm_profile),
         llm_model: flow.llm_model || text(own?.model),
         reasoning_effort: flow.reasoning_effort || text(own?.reasoning_effort),
-        thinking,
-        thinking_budget_tokens: thinking === 'budget' ? flow.thinking_budget_tokens || text(own?.thinking_budget_tokens) : '',
-        reasoning_mode: flow.reasoning_mode || text(own?.reasoning_mode),
         reasoning_summary: flow.reasoning_summary || text(own?.reasoning_summary),
         service_tier: flow.service_tier || (flow.llm_model ? '' : text(own?.service_tier)),
         session_config: flow.session_config || sessionConfigText(own?.session_config),
@@ -66,9 +62,6 @@ const STRING_GRAPH_ATTR_KEYS: (keyof FlowDefinitionMetadata)[] = [
     'llm_provider',
     'llm_profile',
     'reasoning_effort',
-    'thinking',
-    'thinking_budget_tokens',
-    'reasoning_mode',
     'reasoning_summary',
     'service_tier',
     'session_config',

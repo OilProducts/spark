@@ -1152,7 +1152,7 @@ fn mission_reasoning_settings_are_validated_and_captured_for_turns() {
     let harness = Harness::new();
     let mission = harness.create(json!({"title":"Reasoning"}));
     let conversations = crate::conversations(harness.settings.clone());
-    let group = json!({"provider":"openai", "model":"future", "thinking":"budget", "thinking_budget_tokens":2048, "reasoning_mode":"pro", "reasoning_summary":"detailed"});
+    let group = json!({"provider":"openai", "model":"future", "reasoning_summary":"detailed", "service_tier":"fast"});
     conversations
         .update_conversation_settings(
             &mission.id,
@@ -1165,22 +1165,13 @@ fn mission_reasoning_settings_are_validated_and_captured_for_turns() {
     let saved = conversations
         .get_snapshot(&mission.id, Some(&harness.project))
         .unwrap();
-    for field in [
-        "thinking",
-        "thinking_budget_tokens",
-        "reasoning_mode",
-        "reasoning_summary",
-    ] {
+    for field in ["reasoning_summary", "service_tier"] {
         assert_eq!(
             saved["settings"]["models"]["effective"][field],
             group[field]
         );
         let mut bad = group.clone();
-        bad[field] = if field == "thinking_budget_tokens" {
-            json!(null)
-        } else {
-            json!("invalid")
-        };
+        bad[field] = json!("invalid");
         let rejected = conversations.update_conversation_settings(&mission.id, serde_json::from_value(json!({
             "project_path":harness.project, "expected_revision":saved["settings"]["models"]["revision"], "model_settings":bad
         })).unwrap());
@@ -1194,12 +1185,7 @@ fn mission_reasoning_settings_are_validated_and_captured_for_turns() {
     {
         let requests = harness.agent.requests.lock().unwrap();
         let captured = &requests[0].metadata["spark.execution.settings"]["model_settings"];
-        for field in [
-            "thinking",
-            "thinking_budget_tokens",
-            "reasoning_mode",
-            "reasoning_summary",
-        ] {
+        for field in ["reasoning_summary", "service_tier"] {
             assert_eq!(captured[field], group[field]);
         }
     }

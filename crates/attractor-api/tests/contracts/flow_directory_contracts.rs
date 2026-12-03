@@ -307,7 +307,10 @@ fn editor_sees_the_authored_form_and_launches_execute_the_resolved_form() {
     // Settings a role contributes are validated like the node's own.
     fs::create_dir_all(settings.bundled_dir().join("roles")).expect("roles");
     for (execution, expected) in [
-        ("reasoning_mode: turbo", "reasoning_mode must be one of"),
+        (
+            "reasoning_summary: turbo",
+            "reasoning_summary must be one of",
+        ),
         ("llm_profile: missing-profile", "Unknown profile reference"),
     ] {
         fs::write(

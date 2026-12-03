@@ -1830,12 +1830,7 @@ fn acp_chat_cancel_settles_once_and_explicit_reasoning_controls_are_refused() {
     assert_eq!(terminals(&seen), [Some("interrupted".to_string())]);
     assert_eq!(terminals(&output.events), [Some("interrupted".to_string())]);
 
-    for (key, value) in [
-        ("thinking", json!("off")),
-        ("thinking_budget_tokens", json!(2048)),
-        ("reasoning_mode", json!("adaptive")),
-        ("reasoning_summary", json!("auto")),
-    ] {
+    for (key, value) in [("reasoning_summary", json!("auto"))] {
         let dir = tempfile::tempdir().unwrap();
         let mut request = request(dir.path(), json!({}), json!({}));
         request

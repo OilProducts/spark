@@ -356,9 +356,6 @@ export interface RunAgentSettingsResponse {
     llm_profile?: string | null
     model?: string | null
     reasoning_effort?: string | null
-    thinking?: string | null
-    thinking_budget_tokens?: number | null
-    reasoning_mode?: string | null
     reasoning_summary?: string | null
     service_tier?: string | null
     session_config?: Record<string, string>
@@ -843,13 +840,6 @@ function parseRunAgentSettings(value: unknown): Record<string, RunAgentSettingsR
             llm_profile: asOptionalNullableString(entry.llm_profile),
             model: asOptionalNullableString(entry.model),
             reasoning_effort: asOptionalNullableString(entry.reasoning_effort),
-            thinking: asOptionalNullableString(entry.thinking),
-            thinking_budget_tokens: typeof entry.thinking_budget_tokens === 'number'
-                ? entry.thinking_budget_tokens
-                : entry.thinking_budget_tokens === null
-                    ? null
-                    : undefined,
-            reasoning_mode: asOptionalNullableString(entry.reasoning_mode),
             reasoning_summary: asOptionalNullableString(entry.reasoning_summary),
             service_tier: asOptionalNullableString(entry.service_tier),
             ...(sessionConfig && Object.keys(sessionConfig).length > 0 ? { session_config: sessionConfig } : {}),
