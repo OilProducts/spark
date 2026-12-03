@@ -78,24 +78,6 @@ export function findModelMetadata(
     )
 }
 
-function canonicalHarness(settings: Pick<ModelSettings, 'provider' | 'llm_profile'> | undefined): string | null {
-    if (!settings) return null
-    if (settings.llm_profile) return `profile:${settings.llm_profile.trim().toLowerCase()}`
-    const provider = settings.provider?.trim().toLowerCase()
-    if (!provider) return null
-    if (provider === 'claude_code') return 'claude-code'
-    if (provider === 'google') return 'gemini'
-    return provider
-}
-
-/** Whether `value` inherits unset model/controls from `inherited` (no harness set, or the same harness). */
-export function inheritsFromHarness(value: ModelSettings, inherited: ModelSettings | undefined): boolean {
-    if (!inherited) return false
-    const own = canonicalHarness(value)
-    if (!own) return true
-    return own === canonicalHarness(inherited)
-}
-
 function inheritUnsetSecondarySettings(
     value: ModelSettings,
     inherited: ModelSettings | undefined,
@@ -133,21 +115,22 @@ function inheritUnsetSecondarySettings(
     return out
 }
 
+/** A scope that sets no harness inherits from `inherited`; one that sets a harness owns its selection wholesale. */
 export function effectiveModelSettings(value: ModelSettings, inherited?: ModelSettings): ModelSettings {
-    const inherits = (!value.provider && !value.llm_profile) || (!value.model && inheritsFromHarness(value, inherited))
+    const inherits = !value.provider && !value.llm_profile
     return {
         ...value,
         ...(inherits ? inheritUnsetSecondarySettings(value, inherited) : {}),
-        provider: value.provider || (!value.llm_profile ? inherited?.provider : null) || null,
-        llm_profile: value.llm_profile || (!value.provider ? inherited?.llm_profile : null) || null,
+        provider: value.provider || (inherits ? inherited?.provider : null) || null,
+        llm_profile: value.llm_profile || (inherits ? inherited?.llm_profile : null) || null,
         model: value.model || (inherits ? inherited?.model : null) || null,
         reasoning_effort: value.reasoning_effort || (inherits ? inherited?.reasoning_effort : null) || null,
     }
 }
 
 /**
- * Pins the same inherited effective model, preserving any secondary settings explicitly authored on
- * the current scope while inheriting only fields the current scope leaves unset.
+ * Pins the inherited effective model on a scope that sets no harness, preserving any secondary
+ * settings explicitly authored on the scope while inheriting only fields it leaves unset.
  * Actual provider/model switches use `selectModelSettings`.
  */
 export function pinInheritedModelSettings(
@@ -366,7 +349,8 @@ export function selectModelSettings(
         same || unknown || current == null || offered?.includes(current) ? current : null
     const thinking = keep(value.thinking, meta?.supported_thinking)
     // An inherited tier goes with an inherited selection to a model that offers it.
-    const tier = (inheritsFromHarness(value, inherited) ? effectiveModelSettings(value, inherited).service_tier : undefined) ?? value.service_tier
+    const inherits = !value.provider && !value.llm_profile
+    const tier = (inherits ? effectiveModelSettings(value, inherited).service_tier : undefined) ?? value.service_tier
     return {
         ...value,
         provider: selection.provider,

@@ -378,7 +378,7 @@ describe('Accessible node inspector fields', () => {
     expectLabelsAndReferences()
   })
 
-  it('shows the workspace Fast tier inherited through an unset or provider-only step and clears it when pinning to Standard', async () => {
+  it('shows the workspace Fast tier inherited through an unset step and clears it when pinning to Standard, while a provider-only step owns its harness', async () => {
     const user = userEvent.setup()
     const saved = useStore.getState()
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({
@@ -396,15 +396,11 @@ describe('Accessible node inspector fields', () => {
       expect(props.onPropertyChange).toHaveBeenCalledWith('service_tier', '')
       view.unmount()
 
-      // A provider-only node naming the same Codex harness also inherits gpt-5.4 at Fast.
-      props.onPropertyChange.mockClear()
+      // A provider-only node naming the same Codex harness owns it: it runs Codex's own default
+      // model (gpt-5.4 in discovery) and takes no tier from the workspace.
       render(<NodeInspectorPanel {...props} selectedNode={{ ...props.selectedNode!, data: { ...props.selectedNode!.data, llm_provider: 'codex' } }} />)
-      await user.click(await screen.findByRole('button', { name: 'Model: gpt-5.4, codex, Default, Tier: Fast' }))
-      await user.click(screen.getByRole('button', { name: /More options/ }))
-      await user.click(within(screen.getByRole('group', { name: 'Service tier' })).getByRole('button', { name: 'Standard' }))
-      expect(props.onPropertyChange).toHaveBeenCalledWith('llm_provider', 'codex')
-      expect(props.onPropertyChange).toHaveBeenCalledWith('llm_model', 'gpt-5.4')
-      expect(props.onPropertyChange).toHaveBeenCalledWith('service_tier', '')
+      expect(await screen.findByRole('button', { name: 'Model: gpt-5.4, codex, Default' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Tier: Fast/ })).toBeNull()
     } finally {
       vi.unstubAllGlobals()
       useStore.setState({ activeProjectPath: saved.activeProjectPath, flowMetadata: saved.flowMetadata })

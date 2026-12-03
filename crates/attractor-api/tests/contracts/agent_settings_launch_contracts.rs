@@ -186,10 +186,12 @@ fn sent(node: &str, provider: &str, model: Option<&str>) -> (String, String, Opt
     (node.into(), provider.into(), model.map(Into::into))
 }
 
-/// Each node's harness is the highest selection; its model and controls come
-/// only from layers of that harness, through roles, overrides and aliases.
+/// Each node's harness is the highest selection, and the layer that selects
+/// it owns its model and controls wholesale: layers below it contribute
+/// nothing, even when they name the same harness, and harness-less layers
+/// above it tweak it.
 #[test]
-fn nodes_run_with_settings_only_from_layers_of_their_harness() {
+fn nodes_run_with_the_settings_of_the_layer_that_selects_their_harness() {
     let temp = tempfile::tempdir().unwrap();
     let h = harness(
         temp.path(),
@@ -200,53 +202,48 @@ fn nodes_run_with_settings_only_from_layers_of_their_harness() {
     );
     let nodes = [
         // Switching away from the launch's harness drops its model.
-        ("switch", json!({"execution": {"llm_provider": "codex"}})),
-        // A model alone keeps the inherited harness.
         (
-            "model_only",
-            json!({"execution": {"llm_model": "node-model"}}),
-        ),
-        // A model-only role under a node naming the launch harness.
-        (
-            "role_model",
-            json!({"role": "model-only", "execution": {"llm_provider": "claude-code"}}),
+            "switch",
+            json!({"execution": {"llm_provider": "codex", "llm_model": "node-model"}}),
         ),
         // A role's model stays with the role's harness.
         (
             "role_switched",
-            json!({"role": "claude", "execution": {"llm_provider": "codex"}}),
+            json!({"role": "claude", "execution": {"llm_provider": "codex", "llm_model": "node-model"}}),
         ),
         // A blank provider selects nothing: the role's harness and model hold.
         (
             "role_blank",
             json!({"role": "claude", "execution": {"llm_provider": "  "}}),
         ),
-        // Overridden below: a blank provider under a selector of another
-        // harness than the role's takes none of the role's settings.
-        (
-            "role_blank_over",
-            json!({"role": "claude", "execution": {"llm_provider": "\t"}}),
-        ),
-        // Overridden below: provider-only over a model-only node.
+        // Overridden below: a harness-less override tweaks the node's model.
         (
             "over_model",
-            json!({"execution": {"llm_model": "node-model"}}),
+            json!({"execution": {"llm_provider": "codex", "llm_model": "node-model"}}),
         ),
-        // Overridden below: back to the role's harness.
-        (
-            "over_back",
-            json!({"role": "claude", "execution": {"llm_provider": "codex"}}),
-        ),
-        // An alias of the launch harness keeps its model.
+        // An alias names its harness.
         (
             "alias",
-            json!({"execution": {"llm_provider": "claude_code"}}),
+            json!({"execution": {"llm_provider": "claude_code", "llm_model": "node-model"}}),
         ),
-        // Overridden below with the same ACP harness.
+        // An ACP node's own controls.
         (
             "acp",
             json!({"execution": {"llm_provider": "acp:fake", "session_config": {"mode": "plan"}}}),
         ),
+        // Overridden below with the same ACP harness: the override owns the
+        // selection, so the node's controls do not reach it.
+        (
+            "acp_over",
+            json!({"execution": {"llm_provider": "acp:fake", "session_config": {"mode": "plan"}}}),
+        ),
+        // A model alone tweaks the launch's harness.
+        (
+            "model_only",
+            json!({"execution": {"llm_model": "node-model"}}),
+        ),
+        // So does a model-only role.
+        ("role_model", json!({"role": "model-only"})),
     ];
     let body = h.start(
         "run-harness",
@@ -255,10 +252,8 @@ fn nodes_run_with_settings_only_from_layers_of_their_harness() {
             llm_provider: Some("claude-code".into()),
             model: Some("launch-model".into()),
             node_overrides: serde_json::from_value(json!({
-                "role_blank_over": {"llm_provider": "codex"},
-                "over_model": {"llm_provider": "claude_code"},
-                "over_back": {"llm_provider": "claude-code"},
-                "acp": {"llm_provider": "acp:fake"},
+                "over_model": {"llm_model": "override-model"},
+                "acp_over": {"llm_provider": "acp:fake"},
             }))
             .unwrap(),
             ..Default::default()
@@ -266,42 +261,75 @@ fn nodes_run_with_settings_only_from_layers_of_their_harness() {
     );
     assert_eq!(body["status"], "started", "{body}");
     assert_eq!(h.status("run-harness"), "completed");
-    let requests = h.backend.0.lock().unwrap().clone();
+    let controls = h
+        .backend
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(node, ..)| node.starts_with("acp"))
+        .map(|(node, _, _, controls, ..)| (node.clone(), controls.clone()))
+        .collect::<Vec<_>>();
     assert_eq!(
-        requests
-            .last()
-            .map(|(node, _, _, controls, ..)| (node.as_str(), controls)),
-        Some(("acp", &json!({"mode": "plan"})))
+        controls,
+        vec![
+            ("acp".to_string(), json!({"mode": "plan"})),
+            ("acp_over".to_string(), Value::Null),
+        ]
     );
+    let acp_default = Some(spark_common::agent_settings::ACP_HARNESS_DEFAULT_MODEL);
     assert_eq!(
         h.backend.take(),
         vec![
-            sent("switch", "codex", Some("workspace-model")),
+            sent("switch", "codex", Some("node-model")),
+            sent("role_switched", "codex", Some("node-model")),
+            sent("role_blank", "claude-code", Some("claude-role")),
+            sent("over_model", "codex", Some("override-model")),
+            sent("alias", "claude-code", Some("node-model")),
+            sent("acp", "acp:fake", acp_default),
+            sent("acp_over", "acp:fake", acp_default),
             sent("model_only", "claude-code", Some("node-model")),
             sent("role_model", "claude-code", Some("role-model")),
-            sent("role_switched", "codex", Some("workspace-model")),
-            sent("role_blank", "claude-code", Some("claude-role")),
-            sent("role_blank_over", "codex", Some("workspace-model")),
-            sent("over_model", "claude-code", Some("node-model")),
-            sent("over_back", "claude-code", Some("claude-role")),
-            sent("alias", "claude-code", Some("launch-model")),
-            sent(
-                "acp",
-                "acp:fake",
-                Some(spark_common::agent_settings::ACP_HARNESS_DEFAULT_MODEL),
-            ),
         ]
     );
 
+    // A node naming the launch's harness owns it, so it takes neither the
+    // launch's model nor the workspace's, and is refused with none.
+    let body = h.start(
+        "run-same-harness",
+        flow(
+            "same_harness",
+            json!({}),
+            &[(
+                "task",
+                json!({"execution": {"llm_provider": "claude_code"}}),
+            )],
+        ),
+        PipelineStartRequest {
+            llm_provider: Some("claude-code".into()),
+            model: Some("launch-model".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(body["status"], "validation_error", "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("No model resolved for node 'task' (claude-code)"),
+        "{body}"
+    );
+    assert!(h.backend.take().is_empty());
+
     // A continuation is a new launch whose request is a layer over the
-    // source's: a node switched away from the request's harness keeps the
-    // source request's model for its own, and one that follows it gets none.
+    // source's: harness-less nodes follow the request's harness.
     let continued = h.service.continue_pipeline_route(
         "run-harness",
         ContinuePipelineRequest {
-            start_node: "over_back".into(),
+            start_node: "model_only".into(),
             flow_source_mode: "snapshot".into(),
             llm_provider: Some("codex".into()),
+            model: Some("continued-model".into()),
             ..Default::default()
         },
     );
@@ -310,23 +338,17 @@ fn nodes_run_with_settings_only_from_layers_of_their_harness() {
     assert_eq!(
         h.backend.take(),
         vec![
-            sent("over_back", "claude-code", Some("claude-role")),
-            sent("alias", "claude-code", Some("launch-model")),
-            sent(
-                "acp",
-                "acp:fake",
-                Some(spark_common::agent_settings::ACP_HARNESS_DEFAULT_MODEL),
-            ),
+            sent("model_only", "codex", Some("node-model")),
+            sent("role_model", "codex", Some("role-model")),
         ]
     );
 }
 
-/// The flow's defaults are a layer of their own harness, between the launch
-/// request and the workspace's settings.
+/// The flow's defaults are a layer between the launch request and the
+/// workspace's settings, owning the harness they select.
 #[test]
-fn flow_defaults_belong_to_the_harness_they_inherit() {
-    // An explicit launch harness over a provider-only flow default keeps the
-    // workspace's model for that harness.
+fn flow_defaults_are_a_layer_below_the_launch_request() {
+    // A model-only launch tweaks the flow's harness.
     let temp = tempfile::tempdir().unwrap();
     let h = harness(
         temp.path(),
@@ -336,20 +358,34 @@ fn flow_defaults_belong_to_the_harness_they_inherit() {
         "run-default-provider",
         flow(
             "default_provider",
-            json!({"llm_provider": "claude-code"}),
+            json!({"llm_provider": "claude-code", "llm_model": "flow-model"}),
             &[("task", json!({}))],
         ),
         PipelineStartRequest {
-            llm_provider: Some("codex".into()),
+            model: Some("launch-model".into()),
             ..Default::default()
         },
     );
     assert_eq!(body["status"], "started", "{body}");
-    assert_eq!(body["model"], "workspace-model");
+    assert_eq!(body["model"], "launch-model");
     assert_eq!(
         h.backend.take(),
-        vec![sent("task", "codex", Some("workspace-model"))]
+        vec![sent("task", "claude-code", Some("launch-model"))]
     );
+
+    // A flow naming the workspace's harness owns it, taking none of the
+    // workspace's model, and is refused with none.
+    let body = h.start(
+        "run-default-same-harness",
+        flow(
+            "default_same_harness",
+            json!({"llm_provider": "codex"}),
+            &[("task", json!({}))],
+        ),
+        PipelineStartRequest::default(),
+    );
+    assert_eq!(body["status"], "validation_error", "{body}");
+    assert!(h.backend.take().is_empty());
 
     // A model-only flow default over a workspace profile is that profile's,
     // so a Codex launch does not inherit it and refuses with no model.
@@ -393,10 +429,10 @@ fn session_members_must_resolve_the_settings_they_run_with() {
             json!({"runtime": {"session": "s"},
                 "execution": {"llm_provider": "codex", "llm_model": "shared-model"}}),
         ),
-        // Codex under a Claude launch: the launch's model is not Codex's.
         (
             "c",
-            json!({"runtime": {"session": "s"}, "execution": {"llm_provider": "codex"}}),
+            json!({"runtime": {"session": "s"},
+                "execution": {"llm_provider": "codex", "llm_model": "c-model"}}),
         ),
     ];
     let launch = |run_id: &str, overrides: Value| {
@@ -413,7 +449,7 @@ fn session_members_must_resolve_the_settings_they_run_with() {
     };
     assert_eq!(
         launch("run-split", json!(null)),
-        json!({"status": "validation_error", "error": "session 's' members must use the same provider, profile and model: b=codex/-/shared-model, c=codex/-/workspace-model; set the same values on every member through node_overrides"})
+        json!({"status": "validation_error", "error": "session 's' members must use the same provider, profile and model: b=codex/-/shared-model, c=codex/-/c-model; set the same values on every member through node_overrides"})
     );
     let body = launch("run-together", json!({"c": {"llm_model": "shared-model"}}));
     assert_eq!(body["status"], "started", "{body}");
@@ -435,19 +471,17 @@ fn session_members_must_resolve_the_settings_they_run_with() {
             &[
                 (
                     "b",
-                    json!({"runtime": {"session": "s"}, "execution": {"llm_provider": "claude_code"}}),
+                    json!({"runtime": {"session": "s"},
+                        "execution": {"llm_provider": "claude_code", "llm_model": "shared-model"}}),
                 ),
                 (
                     "c",
-                    json!({"runtime": {"session": "s"}, "execution": {"llm_provider": "claude-code"}}),
+                    json!({"runtime": {"session": "s"},
+                        "execution": {"llm_provider": "claude-code", "llm_model": "shared-model"}}),
                 ),
             ],
         ),
-        PipelineStartRequest {
-            llm_provider: Some("claude-code".into()),
-            model: Some("shared-model".into()),
-            ..Default::default()
-        },
+        PipelineStartRequest::default(),
     );
     assert_eq!(body["status"], "started", "{body}");
     assert_eq!(h.status("run-aliases"), "completed");
@@ -497,15 +531,11 @@ fn selectors_name_the_harness_dispatch_runs() {
         vec![sent("task", "openai_compatible", None)]
     );
 
-    // `google` is Gemini, so a Gemini launch's model is its model.
+    // `google` is Gemini.
     let body = h.start(
         "run-google",
-        task(json!({"llm_provider": "google"})),
-        PipelineStartRequest {
-            llm_provider: Some("gemini".into()),
-            model: Some("gemini-model".into()),
-            ..Default::default()
-        },
+        task(json!({"llm_provider": "google", "llm_model": "gemini-model"})),
+        PipelineStartRequest::default(),
     );
     assert_eq!(body["status"], "started", "{body}");
     assert_eq!(
@@ -609,7 +639,7 @@ fn profile_selectors_name_the_profile_the_adapter_runs() {
                 ("inherits", json!({})),
                 (
                     "names",
-                    json!({"execution": {"llm_profile": "Implementation"}}),
+                    json!({"execution": {"llm_profile": "Implementation", "llm_model": "local-explicit"}}),
                 ),
             ],
         ),
@@ -806,9 +836,9 @@ fn unreachable_acp_default_does_not_block_an_explicit_launch() {
     );
 }
 
-/// Stored defaults are validated for what a launch takes from them: a request
-/// naming their provider but no model inherits their invalid model and is
-/// refused, while requests that take nothing from them launch.
+/// Stored defaults are validated when a launch takes from them: a request
+/// naming no harness takes theirs, with their invalid model, and is refused,
+/// while requests naming a harness, even theirs, take nothing from them.
 #[test]
 fn stored_defaults_are_validated_when_a_launch_inherits_from_them() {
     let temp = tempfile::tempdir().unwrap();
@@ -817,35 +847,37 @@ fn stored_defaults_are_validated_when_a_launch_inherits_from_them() {
         "[models]\nprovider = \"openai\"\nmodel = \"claude-sonnet-4-5\"\n",
     );
     let task = || flow("invalid_default", json!({}), &[("task", json!({}))]);
-    let launch = |run_id: &str, provider: &str, model: Option<&str>| {
+    let launch = |run_id: &str, provider: Option<&str>, model: Option<&str>| {
         h.start(
             run_id,
             task(),
             PipelineStartRequest {
-                llm_provider: Some(provider.into()),
+                llm_provider: provider.map(Into::into),
                 model: model.map(Into::into),
                 ..Default::default()
             },
         )
     };
-    let inherits_model = launch("run-inherits-model", "openai", None);
-    assert_eq!(
-        inherits_model["status"], "validation_error",
-        "{inherits_model}"
-    );
-    assert!(
-        inherits_model["error"]
-            .as_str()
-            .unwrap()
-            .contains("different provider"),
-        "{inherits_model}"
-    );
-    assert_eq!(h.status("run-inherits-model"), "");
+    for (run_id, model) in [
+        ("run-inherits-all", None),
+        ("run-inherits-harness", Some("gpt-explicit")),
+    ] {
+        let body = launch(run_id, None, model);
+        assert_eq!(body["status"], "validation_error", "{run_id}: {body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("different provider"),
+            "{run_id}: {body}"
+        );
+        assert_eq!(h.status(run_id), "");
+    }
     for (run_id, provider, model) in [
         ("run-same-provider-model", "openai", "gpt-explicit"),
         ("run-other-provider", "codex", "explicit-model"),
     ] {
-        let body = launch(run_id, provider, Some(model));
+        let body = launch(run_id, Some(provider), Some(model));
         assert_eq!(body["status"], "started", "{run_id}: {body}");
     }
     assert_eq!(
@@ -1303,10 +1335,10 @@ api_key_env = "SPARK_TEST_CONTAINER_UNUSED_PROF_KEY"
 }
 
 /// When a normalized provider alias (`google` -> `gemini`) is also a configured
-/// LLM profile ID, launch resolves it to that profile so inherited models,
-/// shared-session validation, and worker backend routing all agree.
+/// LLM profile ID, launch resolves it to that profile so the profile's default
+/// model, shared-session validation, and worker backend routing all agree.
 #[test]
-fn normalized_provider_alias_routes_to_profile_with_inherited_model() {
+fn normalized_provider_alias_routes_to_profile() {
     use std::collections::BTreeMap;
     use std::io::{BufRead, Read, Write};
     use std::net::TcpListener;
@@ -1432,7 +1464,8 @@ fn normalized_provider_alias_routes_to_profile_with_inherited_model() {
 
     // Two shared-session nodes: one selects `llm_provider: google`, the other
     // `llm_profile: gemini`. Neither sets a model; both must resolve to the
-    // `gemini` profile and inherit `inherited-model`.
+    // `gemini` profile, which they own, so they take its default model and
+    // not the workspace's `inherited-model`.
     let alias_flow = flow(
         "alias_profile_route",
         json!({}),
@@ -1476,11 +1509,7 @@ fn normalized_provider_alias_routes_to_profile_with_inherited_model() {
         let resolved = &record.agent_settings[node_id];
         assert_eq!(resolved.provider, "openai_compatible", "{node_id}");
         assert_eq!(resolved.llm_profile.as_deref(), Some("gemini"), "{node_id}");
-        assert_eq!(
-            resolved.model.as_deref(),
-            Some("inherited-model"),
-            "{node_id}"
-        );
+        assert_eq!(resolved.model, None, "{node_id}");
     }
 
     // Exercise the worker boundary directly with the stored agent_settings to
@@ -1538,6 +1567,6 @@ fn normalized_provider_alias_routes_to_profile_with_inherited_model() {
     let received = server.join().unwrap();
     assert_eq!(received.len(), 3);
     for (idx, req) in received.iter().enumerate() {
-        assert_eq!(req["model"], "inherited-model", "request {idx}: {req}");
+        assert_eq!(req["model"], "profile-default", "request {idx}: {req}");
     }
 }

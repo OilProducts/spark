@@ -1052,9 +1052,20 @@ fn flow_default_effort_reaches_the_cli_on_every_launch_path() {
     .unwrap();
     let service = service(&settings);
     let log = log_path("SPARK_FAKE_CLAUDE_CODE_LOG");
+    // As the Run button does, a launch names only a model; the workspace's
+    // harness resolves below it, and the flow's defaults between them.
+    let start = |run_id: &str, request: PipelineStartRequest| {
+        let started = service.start_pipeline(PipelineStartRequest {
+            run_id: Some(run_id.into()),
+            working_directory: settings.project_root.to_string_lossy().into(),
+            model: Some("test-model".into()),
+            ..request
+        });
+        assert_eq!(started.body["status"], "started", "{}", started.body);
+    };
     let launch = |run_id: &str, request: PipelineStartRequest| {
         launched_efforts(&log, &settings, run_id, "completed", || {
-            start(&service, &settings, run_id, "claude-code", request)
+            start(run_id, request)
         })
     };
     let flow = crate::install_flow(&settings, xhigh_flow("effort_flow"));
@@ -1220,13 +1231,7 @@ fn flow_default_effort_reaches_the_cli_on_every_launch_path() {
         "routes": {"done": {"to": "work", "description": "The gate passed."}}
     });
     let failed = launched_efforts(&log, &settings, "effort-retry", "failed", || {
-        start(
-            &service,
-            &settings,
-            "effort-retry",
-            "claude-code",
-            content(&settings, retried),
-        )
+        start("effort-retry", content(&settings, retried))
     });
     assert!(failed.is_empty(), "{failed:?}");
     fs::write(settings.project_root.join("retry-ok"), "").unwrap();
