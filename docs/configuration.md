@@ -10,9 +10,9 @@ provider = "codex"
 reasoning_effort = "high"
 ```
 
-A model group selects exactly one `provider` or `llm_profile`. Omitted model and reasoning fields mean provider defaults. A project group or a conversation group, both kept in Spark's private state database (`$SPARK_HOME/state.sqlite3`), replaces the entire inherited group. Clearing an override restores inheritance. Conversation messages resolve workspace → project → conversation immediately before starting.
+A model group selects exactly one `provider` or `llm_profile`. Omitted model and reasoning fields mean provider defaults. A conversation group, kept in Spark's private state database (`$SPARK_HOME/state.sqlite3`), replaces the entire inherited group. Clearing an override restores inheritance. Conversation messages resolve workspace → role → conversation immediately before starting.
 
-Workflow launches read project/workspace defaults at start, below existing explicit launch, launch-context, flow and node values. Incompatible explicit provider/profile selectors do not borrow the inherited group's model. Runs capture LLM-profile definitions and the selected execution profile in their checkpoint context. The Rust LLM backend uses captured profile definitions; retries use captured execution-profile contents. Older runs without captures retain the existing recovery compatibility checks. Profile snapshots contain environment-variable references, never resolved credential values.
+Workflow launches read workspace model defaults at start, below existing explicit launch, launch-context, flow and node values. Incompatible explicit provider/profile selectors do not borrow the inherited group's model. Runs capture LLM-profile definitions and the selected execution profile in their checkpoint context. The Rust LLM backend uses captured profile definitions; retries use captured execution-profile contents. Older runs without captures retain the existing recovery compatibility checks. Profile snapshots contain environment-variable references, never resolved credential values.
 
 ## API and CLI
 
@@ -26,7 +26,7 @@ spark settings validate --base-url http://127.0.0.1:8000 --json settings-update.
 spark settings set --base-url http://127.0.0.1:8000 --json settings-update.json
 ```
 
-`--json` takes inline JSON, a filename, or `-` to read stdin. The corresponding endpoints are `GET /workspace/api/settings`, `POST /workspace/api/settings/validate`, and `PATCH /workspace/api/settings`. Reads accept `project_path` and `conversation_id` query parameters. Supported update sections are `runtime`, `connections`, `providers`, `agents`, `acp_harness`, `models`, `utility_models`, `project_models`, `project_execution`, `conversation_models`, `client_preferences`, `llm_profiles`, and `execution_profiles`.
+`--json` takes inline JSON, a filename, or `-` to read stdin. The corresponding endpoints are `GET /workspace/api/settings`, `POST /workspace/api/settings/validate`, and `PATCH /workspace/api/settings`. Reads accept `project_path` and `conversation_id` query parameters. Supported update sections are `runtime`, `connections`, `providers`, `agents`, `acp_harness`, `models`, `utility_models`, `project_execution`, `conversation_models`, `client_preferences`, `llm_profiles`, and `execution_profiles`.
 
 Example conversation override update:
 
@@ -42,13 +42,13 @@ Example conversation override update:
 }
 ```
 
-Omitting `model_settings` leaves the override unchanged; explicit `null` restores inheritance. Project updates use the same payload without `conversation_id`, with section `project_models`.
+Omitting `model_settings` leaves the override unchanged; explicit `null` restores inheritance.
 
 Conversation model and effort controls copy the complete effective model group,
 including its profile and omitted provider defaults. Explicit provider/profile
 selection replaces that selection; **Use defaults** clears the conversation group.
 
-Project reads also return an `execution` section with stored/effective profile, source, and document revision. Use `project_execution` with `{ "project_path": "/absolute/project", "execution_profile_id": "profile-id" }`; omission leaves it unchanged and null restores the workspace default. The existing `PATCH /workspace/api/projects/state` adapter requires `expected_revision` when changing or clearing `execution_profile_id`. Operational updates such as favorites do not require a settings revision, but share the document lock. Registration can choose an initial profile only for a new project; use the revision-checked update for an existing project.
+Project reads return an `execution` section with stored/effective profile, source, and document revision. Use `project_execution` with `{ "project_path": "/absolute/project", "execution_profile_id": "profile-id" }`; omission leaves it unchanged and null restores the workspace default. The existing `PATCH /workspace/api/projects/state` adapter requires `expected_revision` when changing or clearing `execution_profile_id`. Operational updates such as favorites do not require a settings revision, but share the document lock. Registration can choose an initial profile only for a new project; use the revision-checked update for an existing project.
 
 Native Desktop saves publish through the same settings live stream as HTTP saves. The native editor refetches changes, preserves dirty drafts with their original revision, and reports external changes. Discard reloads the latest stored value.
 
@@ -150,7 +150,7 @@ existing fields and add the document revision. CLI `settings validate` and
 `settings set` accept the same typed sections.
 
 Save validates before replacing the document and preserves unrelated top-level
-sections. Removing an existing profile checks core/project/conversation model
+sections. Removing an existing profile checks workspace/conversation model
 overrides, project execution defaults, flow definitions and trigger actions.
 Rejections identify references to update first. Historical turn/run snapshots
 are not deletion references. Validate and Save check candidate contents against
