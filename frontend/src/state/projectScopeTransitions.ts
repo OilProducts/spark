@@ -76,20 +76,21 @@ const runBelongsToProject = (
     ? normalizeProjectPath(run.project_path) === projectPath
     : pathBelongsToProject(run?.working_directory, projectPath, registry))
 
-const pruneRunsSessionsForProject = (
+const pruneRunsSessionsForProjects = (
     state: Pick<AppState, 'runsListSession' | 'runDetailSessionsByRunId' | 'projectRegistry'>,
-    projectPath: string,
+    removedPaths: string[],
 ) => {
+    const removedPathSet = new Set(removedPaths)
     const removedRunIds = new Set<string>()
 
     state.runsListSession.runs.forEach((run) => {
-        if (runBelongsToProject(run, projectPath, state.projectRegistry)) {
+        if (removedPaths.some((projectPath) => runBelongsToProject(run, projectPath, state.projectRegistry))) {
             removedRunIds.add(run.run_id)
         }
     })
 
     Object.entries(state.runDetailSessionsByRunId).forEach(([runId, session]) => {
-        if (runBelongsToProject(session.record, projectPath, state.projectRegistry)) {
+        if (removedPaths.some((projectPath) => runBelongsToProject(session.record, projectPath, state.projectRegistry))) {
             removedRunIds.add(runId)
         }
     })
@@ -100,11 +101,82 @@ const pruneRunsSessionsForProject = (
             ...state.runsListSession,
             runs: state.runsListSession.runs.filter((run) => !removedRunIds.has(run.run_id)),
             selectedRunId: selectedRunId && removedRunIds.has(selectedRunId) ? null : selectedRunId,
-            projectFilter: projectFilter === projectPath ? null : projectFilter,
+            projectFilter: projectFilter && removedPathSet.has(projectFilter) ? null : projectFilter,
         },
         runDetailSessionsByRunId: Object.fromEntries(
             Object.entries(state.runDetailSessionsByRunId).filter(([runId]) => !removedRunIds.has(runId)),
         ),
+    }
+}
+
+const pruneRemovedProjectsState = (
+    state: AppState,
+    removedPaths: string[],
+    projectSessionsByPath: Record<string, ProjectSessionState>,
+) => {
+    if (removedPaths.length === 0) {
+        return {
+            projectSessionsByPath,
+            runsListSession: state.runsListSession,
+            runDetailSessionsByRunId: state.runDetailSessionsByRunId,
+        }
+    }
+
+    const removedPathSet = new Set(removedPaths)
+    const nextProjectSessionStates = { ...projectSessionsByPath }
+    const nextHomeProjectSessionsByPath = { ...state.homeProjectSessionsByPath }
+    const nextHomeThreadSummariesStatusByProjectPath = { ...state.homeThreadSummariesStatusByProjectPath }
+    const nextHomeThreadSummariesErrorByProjectPath = { ...state.homeThreadSummariesErrorByProjectPath }
+    const nextHomeProjectGitMetadataByPath = { ...state.homeProjectGitMetadataByPath }
+    const nextHomeSummariesByProjectPath = { ...state.homeConversationCache.summariesByProjectPath }
+    const removedConversationIds = new Set<string>()
+
+    removedPaths.forEach((removedPath) => {
+        delete nextProjectSessionStates[removedPath]
+        delete nextHomeProjectSessionsByPath[removedPath]
+        delete nextHomeThreadSummariesStatusByProjectPath[removedPath]
+        delete nextHomeThreadSummariesErrorByProjectPath[removedPath]
+        delete nextHomeProjectGitMetadataByPath[removedPath]
+        ;(nextHomeSummariesByProjectPath[removedPath] ?? []).forEach((summary) => {
+            removedConversationIds.add(summary.conversation_id)
+        })
+        delete nextHomeSummariesByProjectPath[removedPath]
+    })
+
+    const nextHomeConversationsById = { ...state.homeConversationCache.conversationsById }
+    Object.entries(state.homeConversationCache.conversationsById).forEach(([conversationId, conversation]) => {
+        if (removedPathSet.has(normalizeProjectPath(conversation.project_path))) {
+            removedConversationIds.add(conversationId)
+            delete nextHomeConversationsById[conversationId]
+        }
+    })
+    const nextHomeConversationSessionsById = { ...state.homeConversationSessionsById }
+    removedConversationIds.forEach((conversationId) => {
+        delete nextHomeConversationSessionsById[conversationId]
+    })
+
+    return {
+        projectSessionsByPath: nextProjectSessionStates,
+        selectedMission: removedPathSet.has(normalizeProjectPath(state.selectedMission?.projectPath ?? ''))
+            ? null
+            : state.selectedMission,
+        selectedRole: state.selectedRole && removedPathSet.has(normalizeProjectPath(state.selectedRole.projectPath))
+            ? null
+            : state.selectedRole,
+        missionBoard: state.missionBoard.filter(
+            (mission) => !removedPathSet.has(normalizeProjectPath(mission.project_path)),
+        ),
+        ...pruneRunsSessionsForProjects(state, removedPaths),
+        homeConversationCache: {
+            ...state.homeConversationCache,
+            conversationsById: nextHomeConversationsById,
+            summariesByProjectPath: nextHomeSummariesByProjectPath,
+        },
+        homeConversationSessionsById: nextHomeConversationSessionsById,
+        homeThreadSummariesStatusByProjectPath: nextHomeThreadSummariesStatusByProjectPath,
+        homeThreadSummariesErrorByProjectPath: nextHomeThreadSummariesErrorByProjectPath,
+        homeProjectSessionsByPath: nextHomeProjectSessionsByPath,
+        homeProjectGitMetadataByPath: nextHomeProjectGitMetadataByPath,
     }
 }
 
@@ -148,19 +220,25 @@ const updateProjectSessionRegistry = (
     projectSessionsByPath: Record<string, ProjectSessionState>,
     projectPath: string,
     activeConversationId: string | null | undefined,
-) => ({
-    ...projectSessionsByPath,
-    [projectPath]: resolveProjectSessionState(
-        {
-            ...projectSessionsByPath[projectPath],
-            conversationId:
-                typeof activeConversationId === 'string'
-                    ? activeConversationId
-                    : projectSessionsByPath[projectPath]?.conversationId ?? null,
-        },
-        projectPath,
-    ),
-})
+) => {
+    const existingConversationId = projectSessionsByPath[projectPath]?.conversationId ?? null
+    return {
+        ...projectSessionsByPath,
+        [projectPath]: resolveProjectSessionState(
+            {
+                ...projectSessionsByPath[projectPath],
+                // Preserve an already-selected local chat on background refreshes; seed from server only when unset.
+                conversationId:
+                    existingConversationId !== null
+                        ? existingConversationId
+                        : typeof activeConversationId === 'string'
+                            ? activeConversationId
+                            : null,
+            },
+            projectPath,
+        ),
+    }
+}
 
 export const buildHydrateProjectRegistryTransition = (
     state: AppState,
@@ -182,25 +260,28 @@ export const buildHydrateProjectRegistryTransition = (
         )
     })
 
+    const removedPaths = Object.keys(state.projectRegistry).filter(
+        (projectPath) => !nextProjectRegistry[projectPath],
+    )
+    const pruned = pruneRemovedProjectsState(state, removedPaths, nextProjectSessionStates)
+
     // A fresh session reopens the project used last, on the chat it records as open; else Home.
     const nextActiveProjectPath =
         state.activeProjectPath && nextProjectRegistry[state.activeProjectPath]
             ? state.activeProjectPath
             : lastUsedProjectPath(nextProjectRegistry)
     const nextActiveProjectScope = nextActiveProjectPath
-        ? resolveProjectSessionState(nextProjectSessionStates[nextActiveProjectPath], nextActiveProjectPath)
+        ? resolveProjectSessionState(pruned.projectSessionsByPath[nextActiveProjectPath], nextActiveProjectPath)
         : null
     return {
         ...preserveEditorSession(state, nextActiveProjectPath),
+        ...pruned,
         projectRegistry: nextProjectRegistry,
-        projectSessionsByPath: nextProjectSessionStates,
         activeProjectPath: nextActiveProjectPath,
         projectPagePath: state.projectPagePath && nextProjectRegistry[state.projectPagePath] ? state.projectPagePath : null,
         workingDir: nextActiveProjectPath
             ? nextActiveProjectScope?.workingDir || DEFAULT_WORKING_DIRECTORY
             : DEFAULT_WORKING_DIRECTORY,
-        runsListSession: state.runsListSession,
-        runDetailSessionsByRunId: state.runDetailSessionsByRunId,
     }
 }
 
@@ -217,38 +298,7 @@ export const buildRemoveProjectTransition = (
     const nextProjectRegistry = { ...state.projectRegistry }
     delete nextProjectRegistry[normalizedPath]
 
-    const nextProjectSessionStates = { ...state.projectSessionsByPath }
-    delete nextProjectSessionStates[normalizedPath]
-
-    const nextHomeProjectSessionsByPath = { ...state.homeProjectSessionsByPath }
-    delete nextHomeProjectSessionsByPath[normalizedPath]
-
-    const nextHomeThreadSummariesStatusByProjectPath = { ...state.homeThreadSummariesStatusByProjectPath }
-    delete nextHomeThreadSummariesStatusByProjectPath[normalizedPath]
-
-    const nextHomeThreadSummariesErrorByProjectPath = { ...state.homeThreadSummariesErrorByProjectPath }
-    delete nextHomeThreadSummariesErrorByProjectPath[normalizedPath]
-
-    const nextHomeProjectGitMetadataByPath = { ...state.homeProjectGitMetadataByPath }
-    delete nextHomeProjectGitMetadataByPath[normalizedPath]
-
-    const nextHomeSummariesByProjectPath = { ...state.homeConversationCache.summariesByProjectPath }
-    const removedConversationIds = new Set(
-        (nextHomeSummariesByProjectPath[normalizedPath] ?? []).map((summary) => summary.conversation_id),
-    )
-    delete nextHomeSummariesByProjectPath[normalizedPath]
-
-    const nextHomeConversationsById = { ...state.homeConversationCache.conversationsById }
-    Object.entries(state.homeConversationCache.conversationsById).forEach(([conversationId, conversation]) => {
-        if (normalizeProjectPath(conversation.project_path) === normalizedPath) {
-            removedConversationIds.add(conversationId)
-            delete nextHomeConversationsById[conversationId]
-        }
-    })
-    const nextHomeConversationSessionsById = { ...state.homeConversationSessionsById }
-    removedConversationIds.forEach((conversationId) => {
-        delete nextHomeConversationSessionsById[conversationId]
-    })
+    const pruned = pruneRemovedProjectsState(state, [normalizedPath], state.projectSessionsByPath)
 
     const normalizedFallbackPath = nextActiveProjectPath ? normalizeProjectPath(nextActiveProjectPath) : null
     const derivedFallbackPath =
@@ -260,34 +310,19 @@ export const buildRemoveProjectTransition = (
         state.activeProjectPath === normalizedPath ? derivedFallbackPath : state.activeProjectPath
     const nextActiveProjectScope = nextResolvedActiveProjectPath
         ? resolveProjectSessionState(
-            nextProjectSessionStates[nextResolvedActiveProjectPath],
+            pruned.projectSessionsByPath[nextResolvedActiveProjectPath],
             nextResolvedActiveProjectPath,
         )
         : null
-    const nextRunsSessions = pruneRunsSessionsForProject(state, normalizedPath)
     return {
         ...preserveEditorSession(state, nextResolvedActiveProjectPath),
+        ...pruned,
         projectRegistry: nextProjectRegistry,
-        projectSessionsByPath: nextProjectSessionStates,
         activeProjectPath: nextResolvedActiveProjectPath,
         projectPagePath: state.projectPagePath === normalizedPath ? null : state.projectPagePath,
-        selectedMission: normalizeProjectPath(state.selectedMission?.projectPath ?? '') === normalizedPath ? null : state.selectedMission,
-        selectedRole: state.selectedRole?.projectPath === normalizedPath ? null : state.selectedRole,
-        missionBoard: state.missionBoard.filter((mission) => normalizeProjectPath(mission.project_path) !== normalizedPath),
-        ...nextRunsSessions,
         workingDir: nextResolvedActiveProjectPath
             ? nextActiveProjectScope?.workingDir || DEFAULT_WORKING_DIRECTORY
             : DEFAULT_WORKING_DIRECTORY,
-        homeConversationCache: {
-            ...state.homeConversationCache,
-            conversationsById: nextHomeConversationsById,
-            summariesByProjectPath: nextHomeSummariesByProjectPath,
-        },
-        homeConversationSessionsById: nextHomeConversationSessionsById,
-        homeThreadSummariesStatusByProjectPath: nextHomeThreadSummariesStatusByProjectPath,
-        homeThreadSummariesErrorByProjectPath: nextHomeThreadSummariesErrorByProjectPath,
-        homeProjectSessionsByPath: nextHomeProjectSessionsByPath,
-        homeProjectGitMetadataByPath: nextHomeProjectGitMetadataByPath,
     }
 }
 

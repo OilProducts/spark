@@ -47,13 +47,21 @@ export const initialWorkspaceState = (route: RouteState = DEFAULT_ROUTE_STATE) =
 
 export { requestNavigation }
 
+// Set while the store is applying a server project-registry hydration (bootstrap or live refresh), not a user action.
+let hydratingProjectRegistryDepth = 0
+/** Whether the store update in progress is hydrating the project registry from the server. */
+export const isHydratingProjectRegistry = () => hydratingProjectRegistryDepth > 0
+
 export const createWorkspaceSlice: StateCreator<AppState, [], [], WorkspaceSlice> = (rawSet, get) => {
     // Leaving Settings or a project page unmounts their editors, and opening another
     // flow replaces the editor's, so those transitions ask first and unsaved edits can
     // block them. Other views stay mounted and keep their drafts.
-    const set = (update: Partial<AppState> | ((state: AppState) => Partial<AppState>)) => {
+    const set = (
+        update: Partial<AppState> | ((state: AppState) => Partial<AppState>),
+        apply: (commit: () => void) => void = (commit) => commit(),
+    ) => {
         const next = typeof update === 'function' ? update(get()) : update
-        const proceed = () => rawSet((state) => typeof update === 'function' ? update(state) : update)
+        const proceed = () => apply(() => rawSet((state) => typeof update === 'function' ? update(state) : update))
         const current = get()
         const navigates = (next.projectPagePath !== undefined && next.projectPagePath !== current.projectPagePath)
             || (current.viewMode === 'settings' && next.viewMode !== undefined && next.viewMode !== current.viewMode)
@@ -78,10 +86,17 @@ export const createWorkspaceSlice: StateCreator<AppState, [], [], WorkspaceSlice
     setSettingsCategory: (category) => set({ settingsCategory: category }),
     setMissionBoard: (update) => rawSet((state) => ({ missionBoard: update(state.missionBoard) })),
     hydrateProjectRegistry: (projects) =>
-        set((state) => {
-            const nextState = buildHydrateProjectRegistryTransition(state, projects)
-            return nextState
-        }),
+        set(
+            (state) => buildHydrateProjectRegistryTransition(state, projects),
+            (commit) => {
+                hydratingProjectRegistryDepth += 1
+                try {
+                    commit()
+                } finally {
+                    hydratingProjectRegistryDepth -= 1
+                }
+            },
+        ),
     upsertProjectRegistryEntry: (project) =>
         set((state) => {
             const registeredProject = buildRegisteredProject(project)

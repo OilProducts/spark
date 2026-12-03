@@ -954,6 +954,58 @@ describe('routing across environments', () => {
         expect(window.history.state?.sparkPlace).toMatchObject({ envId: null, view: 'home' })
     })
 
+    it('leaves Back and Forward as they are when a background project registry refresh adds or removes projects while a remote environment\'s entry shows', async () => {
+        render(<><EnvironmentBootstrap /><Workspace /></>)
+        await showEnvironment('env-r')
+        selectRun('remote-run')
+        const remote = `${buildRunsHash('remote-run')}?env=env-r`
+        await waitFor(() => expect(window.location.hash).toBe(remote))
+        await showEnvironment(null)
+        act(() => {
+            useStore.getState().hydrateProjectRegistry([
+                toHydratedProjectRecord({ project_path: '/tmp/home', is_favorite: false, is_default: true }),
+                toHydratedProjectRecord({ project_path: '/tmp/project-a', is_favorite: false, last_accessed_at: '2026-09-01T00:00:00Z' }),
+            ])
+            useStore.getState().openProjectPage('/tmp/project-a')
+        })
+        await waitFor(() => expect(window.history.state?.sparkPlace).toMatchObject({ envId: null, projectPagePath: '/tmp/project-a' }))
+        const entries = window.history.length
+        act(() => window.history.go(-2))
+        await waitFor(() => expect(window.location.hash).toBe(remote))
+
+        // Background live refresh adds a new project: foreign history entry and Forward stack stay intact.
+        act(() => useStore.getState().hydrateProjectRegistry([
+            toHydratedProjectRecord({ project_path: '/tmp/home', is_favorite: false, is_default: true }),
+            toHydratedProjectRecord({ project_path: '/tmp/project-a', is_favorite: false, last_accessed_at: '2026-09-01T00:00:00Z' }),
+            toHydratedProjectRecord({ project_path: '/tmp/project-b', is_favorite: false }),
+        ]))
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(Object.keys(useStore.getState().projectRegistry)).toEqual(['/tmp/home', '/tmp/project-a', '/tmp/project-b'])
+        expect(window.history.length).toBe(entries)
+        expect(window.location.hash).toBe(remote)
+        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', runId: 'remote-run' })
+
+        // Background live refresh removes the active/open project: falls back without clobbering foreign history.
+        act(() => useStore.getState().hydrateProjectRegistry([
+            toHydratedProjectRecord({ project_path: '/tmp/home', is_favorite: false, is_default: true }),
+            toHydratedProjectRecord({ project_path: '/tmp/project-b', is_favorite: false }),
+        ]))
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(useStore.getState().activeProjectPath).toBe('/tmp/home')
+        expect(useStore.getState().projectPagePath).toBeNull()
+        expect(window.history.length).toBe(entries)
+        expect(window.location.hash).toBe(remote)
+        expect(window.history.state?.sparkPlace).toMatchObject({ envId: 'env-r', runId: 'remote-run' })
+
+        // Forward still reaches this machine's existing entry, and a real user action afterward still pushes.
+        act(() => window.history.forward())
+        await waitFor(() => expect(window.location.hash).toBe('#/chats'))
+        act(() => window.history.back())
+        await waitFor(() => expect(window.location.hash).toBe(remote))
+        act(() => useStore.getState().openProjectPage('/tmp/project-b'))
+        await waitFor(() => expect(window.history.state?.sparkPlace).toMatchObject({ envId: null, projectPagePath: '/tmp/project-b' }))
+    })
+
     it('leaves Back and Forward as they are when a project with no chat saved opens its latest once its list loads while a remote environment\'s entry shows', async () => {
         const listed = deferred<void>()
         vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {

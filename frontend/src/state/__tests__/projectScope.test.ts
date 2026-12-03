@@ -438,4 +438,111 @@ describe('project scope store behavior', () => {
     expect(next.homeConversationCache.conversationsById['conversation-b']?.project_path).toBe('/tmp/project-b')
     expect(next.homeConversationSessionsById['conversation-b']?.scrollTop).toBe(240)
   })
+
+  it('preserves an already-selected local conversationId on re-hydration while seeding null projects from the server', () => {
+    const store = useStore.getState()
+    store.hydrateProjectRegistry([
+      {
+        directoryPath: '/tmp/project-a',
+        isFavorite: false,
+        lastAccessedAt: '2026-03-22T00:00:00Z',
+        activeConversationId: 'server-chat-1',
+      },
+    ])
+    expect(useStore.getState().projectSessionsByPath['/tmp/project-a']?.conversationId).toBe('server-chat-1')
+
+    // User switches locally to another conversation; a background refresh carries a stale/other server value.
+    store.updateProjectSessionState('/tmp/project-a', { conversationId: 'local-chat-2' })
+    store.hydrateProjectRegistry([
+      {
+        directoryPath: '/tmp/project-a',
+        isFavorite: true,
+        lastAccessedAt: '2026-03-22T00:05:00Z',
+        activeConversationId: 'server-chat-1',
+      },
+      {
+        directoryPath: '/tmp/project-b',
+        isFavorite: false,
+        lastAccessedAt: null,
+        activeConversationId: 'server-chat-b',
+      },
+    ])
+
+    const next = useStore.getState()
+    expect(next.projectRegistry['/tmp/project-a']?.isFavorite).toBe(true)
+    expect(next.projectSessionsByPath['/tmp/project-a']?.conversationId).toBe('local-chat-2')
+    expect(next.projectSessionsByPath['/tmp/project-b']?.conversationId).toBe('server-chat-b')
+  })
+
+  it('cleans up externally removed projects on hydrateProjectRegistry consistently with removeProject', () => {
+    const store = useStore.getState()
+    store.hydrateProjectRegistry([
+      { directoryPath: '/tmp/home', displayName: 'Home', isDefault: true, isFavorite: false, lastAccessedAt: '2026-03-20T00:00:00Z' },
+      { directoryPath: '/tmp/work', isFavorite: false, lastAccessedAt: '2026-03-22T00:00:00Z', activeConversationId: 'conv-work' },
+      { directoryPath: '/tmp/work/child', isFavorite: false, lastAccessedAt: '2026-03-21T00:00:00Z', activeConversationId: 'conv-child' },
+    ])
+    store.setActiveProjectPath('/tmp/work')
+    store.setActiveFlow('work.dot')
+    store.openProjectPage('/tmp/work')
+    store.updateHomeProjectSession('/tmp/work', { chatDraft: 'stale draft' })
+    store.updateHomeProjectSession('/tmp/work/child', { chatDraft: 'child draft' })
+    store.setHomeThreadSummariesStatus('/tmp/work', 'ready')
+    store.setHomeThreadSummariesStatus('/tmp/work/child', 'ready')
+    store.setHomeProjectGitMetadata('/tmp/work', { branch: 'main', commit: '111' })
+    store.setHomeProjectGitMetadata('/tmp/work/child', { branch: 'dev', commit: '222' })
+    store.commitHomeConversationCache((cache) => {
+      const withWork = applyConversationWindow(cache, 'conv-work', '/tmp/work')
+      return applyConversationWindow(withWork, 'conv-child', '/tmp/work/child')
+    })
+    store.updateHomeConversationSession('conv-work', { scrollTop: 100 })
+    store.updateHomeConversationSession('conv-child', { scrollTop: 200 })
+
+    const mission = (id: string, projectPath: string) => ({
+      id, project_path: projectPath, revision: 1,
+      fields: { title: id, description: '', archived: false }, activity: [],
+    })
+    store.setMissionBoard(() => [mission('m-work', '/tmp/work'), mission('m-child', '/tmp/work/child')])
+    store.setSelectedMission({ id: 'm-work', projectPath: '/tmp/work' })
+    store.setSelectedRole({ name: 'reviewer', projectPath: '/tmp/work' })
+
+    const workRun = buildRunRecord('run-work', '/tmp/work', 'work.dot')
+    const childRun = buildRunRecord('run-child', '/tmp/work/child', 'child.dot')
+    store.updateRunsListSession({ projectFilter: '/tmp/work', runs: [workRun, childRun] })
+    store.updateRunDetailSession('run-work', { record: workRun })
+    store.updateRunDetailSession('run-child', { record: childRun })
+    store.setRunsSelectedRunId('run-work')
+
+    // Re-hydrate without /tmp/work; /tmp/work/child and /tmp/home remain.
+    store.hydrateProjectRegistry([
+      { directoryPath: '/tmp/home', displayName: 'Home', isDefault: true, isFavorite: false, lastAccessedAt: '2026-03-20T00:00:00Z' },
+      { directoryPath: '/tmp/work/child', isFavorite: false, lastAccessedAt: '2026-03-21T00:00:00Z', activeConversationId: 'conv-child' },
+    ])
+
+    const next = useStore.getState()
+    expect(next.projectRegistry['/tmp/work']).toBeUndefined()
+    expect(next.projectSessionsByPath['/tmp/work']).toBeUndefined()
+    expect(next.projectSessionsByPath['/tmp/work/child']?.conversationId).toBe('conv-child')
+    expect(next.activeProjectPath).toBe('/tmp/work/child')
+    expect(next.projectPagePath).toBeNull()
+    expect(next.activeFlow).toBeNull()
+    expect(next.homeProjectSessionsByPath['/tmp/work']).toBeUndefined()
+    expect(next.homeProjectSessionsByPath['/tmp/work/child']?.chatDraft).toBe('child draft')
+    expect(next.homeThreadSummariesStatusByProjectPath['/tmp/work']).toBeUndefined()
+    expect(next.homeThreadSummariesStatusByProjectPath['/tmp/work/child']).toBe('ready')
+    expect(next.homeProjectGitMetadataByPath['/tmp/work']).toBeUndefined()
+    expect(next.homeProjectGitMetadataByPath['/tmp/work/child']).toEqual({ branch: 'dev', commit: '222' })
+    expect(next.homeConversationCache.conversationsById['conv-work']).toBeUndefined()
+    expect(next.homeConversationCache.summariesByProjectPath['/tmp/work']).toBeUndefined()
+    expect(next.homeConversationSessionsById['conv-work']).toBeUndefined()
+    expect(next.homeConversationCache.conversationsById['conv-child']?.project_path).toBe('/tmp/work/child')
+    expect(next.homeConversationSessionsById['conv-child']?.scrollTop).toBe(200)
+    expect(next.selectedMission).toBeNull()
+    expect(next.selectedRole).toBeNull()
+    expect(next.missionBoard.map((entry) => entry.id)).toEqual(['m-child'])
+    expect(next.runsListSession.runs.map((run) => run.run_id)).toEqual(['run-child'])
+    expect(selectSelectedRunId(next)).toBeNull()
+    expect(next.runsListSession.projectFilter).toBeNull()
+    expect(next.runDetailSessionsByRunId['run-work']).toBeUndefined()
+    expect(next.runDetailSessionsByRunId['run-child']?.record?.run_id).toBe('run-child')
+  })
 })
