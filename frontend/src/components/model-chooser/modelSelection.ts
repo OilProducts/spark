@@ -126,8 +126,28 @@ export function providerIdentity(provider: string | null | undefined): string | 
     if (selector.slice(0, 4).toLowerCase() === 'acp:') return `acp:${selector.slice(4)}`
     const name = selector.toLowerCase()
     if (name === 'claude-code' || name === 'claude_code') return 'claude-code'
-    const aliases: Record<string, string> = { claude: 'anthropic', google: 'gemini', google_gemini: 'gemini', compatible: 'openai_compatible', openai_compatible: 'openai_compatible' }
-    return aliases[name.replace(/-/g, '_')] ?? name
+    return PROVIDER_ALIASES.get(name.replace(/-/g, '_')) ?? name
+}
+
+const PROVIDER_ALIASES = new Map([['claude', 'anthropic'], ['google', 'gemini'], ['google_gemini', 'gemini'], ['compatible', 'openai_compatible'], ['openai_compatible', 'openai_compatible']])
+
+/**
+ * The provider and profile a selection runs on, as the runtime resolves its selectors (`selection` in
+ * agent_settings.rs): the profile `llm_profile` names, else a configured profile a provider selector other
+ * than a native or ACP harness names, else the provider by its identity. A profile not configured here
+ * keeps the name it was given.
+ */
+export function harnessSelection(
+    value: Pick<ModelSettings, 'provider' | 'llm_profile'>,
+    profiles: LlmProfileMetadata[],
+): { provider: string | null; llm_profile: string | null } {
+    const provider = providerIdentity(value.provider)
+    const named = value.llm_profile?.trim() || null
+    const harness = provider === 'codex' || provider === 'claude-code' || provider?.startsWith('acp:')
+    const selector = named ?? (harness ? null : provider)
+    const profile = selector ? profiles.find((entry) => entry.id.toLowerCase() === selector.toLowerCase()) : undefined
+    if (profile) return { provider: named ? provider : null, llm_profile: profile.id }
+    return { provider, llm_profile: named }
 }
 
 /**
@@ -145,19 +165,19 @@ export function modelRequirement(
 ): 'met' | 'missing' | 'pending' {
     const model = value.model?.trim()
     const marker = model?.toLowerCase() === 'harness default'
-    const provider = providerIdentity(value.provider)
-    const profileId = value.llm_profile?.trim()
-    if ((model && !marker) || (!provider && !profileId)) return 'met'
-    if (!profileId && provider!.startsWith('acp:')) {
+    const { provider, llm_profile } = harnessSelection(value, profiles)
+    if ((model && !marker) || (!provider && !llm_profile)) return 'met'
+    if (llm_profile) {
+        const profile = profiles.find((entry) => entry.id === llm_profile)
+        if (!profile) return 'pending'
+        return profile.default_model?.trim() && !marker ? 'met' : 'missing'
+    }
+    if (provider!.startsWith('acp:')) {
         const harness = statuses?.[provider!]
         if (harness?.status !== 'available') return 'pending'
         return harness.capabilities?.model_selection?.state === 'supported' ? 'missing' : 'met'
     }
-    // A native harness is never a profile.
-    const selector = profileId || (provider === 'codex' || provider === 'claude-code' ? null : provider)
-    const profile = selector ? profiles.find((entry) => entry.id.toLowerCase() === selector.toLowerCase()) : undefined
-    if (profile) return profile.default_model?.trim() && !marker ? 'met' : 'missing'
-    return profileId ? 'pending' : 'missing'
+    return 'missing'
 }
 
 /** A scope that sets no harness inherits from `inherited`; one that sets a harness owns its selection wholesale. */
