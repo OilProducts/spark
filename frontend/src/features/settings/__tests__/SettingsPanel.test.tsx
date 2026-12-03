@@ -9,10 +9,6 @@ import { fetchModelSettings, saveModelSettings, type ModelSettings } from '@/lib
 import { fetchClientPreferences } from '../services/clientPreferences'
 import { useModelOptions } from '@/components/model-chooser/useModelOptions'
 import { SettingsPanel } from '../SettingsPanel'
-import { ProjectModelSettingsEditor } from '../ProjectModelSettingsEditor'
-
-// Project model defaults live on the project page; these tests edit them beside the workspace defaults.
-const WithProject = () => <><SettingsPanel /><ProjectModelSettingsEditor projectPath="/project" /></>
 
 vi.mock('@/lib/api/settingsApi', () => ({ fetchModelSettings: vi.fn(), saveModelSettings: vi.fn() }))
 vi.mock('../services/clientPreferences', async (original) => ({ ...await original<object>(), fetchClientPreferences: vi.fn() }))
@@ -30,9 +26,9 @@ const card = (name: string) => within(screen.getByRole('heading', { name, exact:
 beforeEach(() => {
     vi.resetAllMocks()
     useStore.setState({ viewMode: 'settings', settingsCategory: 'models', activeProjectPath: '/project', projectRegistry: { '/project': { directoryPath: '/project', isFavorite: false, lastAccessedAt: null } } })
-    vi.mocked(fetchModelSettings).mockImplementation(async (path, section) => section === 'utility_models'
+    vi.mocked(fetchModelSettings).mockImplementation(async (section) => section === 'utility_models'
         ? { scope: 'workspace', source: 'workspace', revision: 'utility-one', stored: null, effective: null }
-        : { scope: path ? 'project' : 'workspace', source: 'workspace', revision: 'one', stored: path ? null : savedModel, effective: savedModel })
+        : { scope: 'workspace', source: 'workspace', revision: 'one', stored: savedModel, effective: savedModel })
     vi.mocked(fetchClientPreferences).mockResolvedValue({ client_id: 'browser-test', revision: 'one', stored: { editor_mode: null, editor_sidebar_width: null }, effective: { editor_mode: 'structured', editor_sidebar_width: 288 } })
     vi.mocked(useModelOptions).mockReturnValue({ projectPath: '/project', failed: true, payload: { models: [], providers: { codex: { status: 'unavailable', error: 'offline' } } } })
 })
@@ -58,7 +54,7 @@ it('leaves the System cards unfetched on other tabs and loads them on entering S
     const systemRequests = () => fetchMock.mock.calls.map(([url]) => url).filter((url) => url in replies).sort()
 
     render(<DialogProvider><SettingsPanel /></DialogProvider>)
-    await waitFor(() => expect(card('Model defaults (workspace)').getByRole('button', { name: /^Model:/ })).toBeEnabled())
+    await waitFor(() => expect(card('Model defaults').getByRole('button', { name: /^Model:/ })).toBeEnabled())
     expect(systemRequests()).toEqual([])
     await user.click(screen.getByRole('tab', { name: 'Preferences' }))
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Show advanced controls' })).toBeEnabled())
@@ -75,7 +71,7 @@ it('leaves the System cards unfetched on other tabs and loads them on entering S
 it('has local default selection, semantic headings, keyboard tabs, and mounted hidden panels', async () => {
     const user = userEvent.setup()
     const view = render(<DialogProvider><SettingsPanel /></DialogProvider>)
-    await waitFor(() => expect(card('Model defaults (workspace)').getByRole('button', { name: /^Model:/ })).toBeEnabled())
+    await waitFor(() => expect(card('Model defaults').getByRole('button', { name: /^Model:/ })).toBeEnabled())
     const first = screen.getByRole('tab', { name: 'Models & accounts' })
     expect(first).toHaveAttribute('aria-selected', 'true')
     expect(screen.getAllByRole('tabpanel')).toHaveLength(1)
@@ -123,34 +119,24 @@ it('retains hidden dirty drafts, protects leaving, and discards per editor', asy
     expect(useStore.getState().viewMode).toBe('runs')
 })
 
-it('shares discovery fallback, profiles, custom values and compatibility with project overrides and labels saved values', async () => {
+it('validates discovery fallback, profiles, custom values and compatibility in workspace model defaults', async () => {
     const user = userEvent.setup()
-    render(<DialogProvider><WithProject /></DialogProvider>)
-    const workspace = card('Model defaults (workspace)')
-    const project = card('Project model defaults')
-    await waitFor(() => expect(project.getByRole('switch')).toBeEnabled())
-    expect(project.getByText(/Saved effective:/)).toHaveTextContent('saved-model')
-    expect(project.queryByLabelText('Model')).toBeNull()
-    await user.click(project.getByRole('switch'))
-    const selectors = screen.getAllByRole('button', { name: /^Model:/ })
-    expect(new Set(selectors.map((select) => select.id)).size).toBe(2)
-    for (const editor of [workspace, project]) {
-        expect(editor.getByRole('button', { name: /^Model:/ })).toHaveTextContent('saved-model')
-        await openPicker(user, editor)
-        await user.click(screen.getByRole('button', { name: /unavailable provider/ }))
-        expect(screen.getAllByText(/Model discovery unavailable\./).length).toBeGreaterThan(0)
-        await user.keyboard('{Escape}')
-        await chooseModel(user, 'openai_compatible / Team models', 'team-one', editor)
-        await customModel(user, 'incompatible', editor)
-        expect(editor.getByRole('button', { name: /^Model:/ })).toHaveAccessibleDescription('Choose a compatible model for this provider or profile.')
-        expect(editor.getByRole('button', { name: /^Save/ })).toBeDisabled()
-        await chooseModel(user, 'openai_compatible / Team models', 'team-one', editor)
-        expect(editor.getByRole('button', { name: /^Save/ })).toBeEnabled()
-    }
-    expect(project.getByText(/Saved effective:/)).toHaveTextContent('saved-model')
+    render(<DialogProvider><SettingsPanel /></DialogProvider>)
+    const workspace = card('Model defaults')
+    await waitFor(() => expect(workspace.getByRole('button', { name: /^Model:/ })).toBeEnabled())
+    expect(workspace.getByRole('button', { name: /^Model:/ })).toHaveTextContent('saved-model')
+    await openPicker(user, workspace)
+    await user.click(screen.getByRole('button', { name: /unavailable provider/ }))
+    expect(screen.getAllByText(/Model discovery unavailable\./).length).toBeGreaterThan(0)
+    await user.keyboard('{Escape}')
+    await chooseModel(user, 'openai_compatible / Team models', 'team-one', workspace)
+    await customModel(user, 'incompatible', workspace)
+    expect(workspace.getByRole('button', { name: /^Model:/ })).toHaveAccessibleDescription('Choose a compatible model for this provider or profile.')
+    expect(workspace.getByRole('button', { name: /^Save/ })).toBeDisabled()
+    await chooseModel(user, 'openai_compatible / Team models', 'team-one', workspace)
+    expect(workspace.getByRole('button', { name: /^Save/ })).toBeEnabled()
     await user.click(screen.getByRole('tab', { name: 'System' }))
     await user.click(screen.getByRole('tab', { name: 'Models & accounts' }))
-    expect(project.getByRole('button', { name: /^Model:/ })).toHaveTextContent('team-one')
     expect(workspace.getByRole('button', { name: /^Model:/ })).toHaveTextContent('team-one')
 })
 
@@ -166,8 +152,8 @@ it('keeps hidden requests mounted and blocks navigation before another dirty edi
     await waitFor(() => expect(toggle).toBeEnabled())
     await user.click(toggle)
     await user.click(screen.getByRole('tab', { name: 'Models & accounts' }))
-    await chooseModel(user, 'anthropic', 'claude-sonnet-4-6', card('Model defaults (workspace)'))
-    await user.click(card('Model defaults (workspace)').getByRole('button', { name: /^Save/ }))
+    await chooseModel(user, 'anthropic', 'claude-sonnet-4-6', card('Model defaults'))
+    await user.click(card('Model defaults').getByRole('button', { name: /^Save/ }))
     await user.click(screen.getByRole('tab', { name: 'Execution' }))
     act(() => useStore.getState().setViewMode('editor'))
     act(() => useStore.getState().setViewMode('runs'))
@@ -177,32 +163,26 @@ it('keeps hidden requests mounted and blocks navigation before another dirty edi
     await act(async () => reject(new Error('Save conflict')))
     await user.click(screen.getByRole('tab', { name: 'Models & accounts' }))
     expect(screen.getByText('Save conflict')).toBeVisible()
-    expect(card('Model defaults (workspace)').getByRole('button', { name: /^Model:/ })).toHaveTextContent('claude-sonnet-4-6')
+    expect(card('Model defaults').getByRole('button', { name: /^Model:/ })).toHaveTextContent('claude-sonnet-4-6')
 })
 
-it('uses discovered suggestions in both editors and displays inherited saved profile labels and defaults', async () => {
+it('uses discovered suggestions in the workspace model defaults editor', async () => {
     const user = userEvent.setup()
     const effective = { provider: null, llm_profile: 'team', model: null, reasoning_effort: 'low' }
-    vi.mocked(fetchModelSettings).mockImplementation(async (path) => ({ scope: path ? 'project' : 'workspace', source: 'workspace', revision: 'one', stored: path ? null : effective, effective }))
+    vi.mocked(fetchModelSettings).mockImplementation(async () => ({ scope: 'workspace', source: 'workspace', revision: 'one', stored: effective, effective }))
     vi.mocked(useModelOptions).mockReturnValue({ projectPath: '/project', payload: { models: [{ provider: 'codex', id: 'discovered', display: 'Discovered' }], providers: { codex: { status: 'available', error: null, label: 'Codex' } } } })
-    render(<DialogProvider><WithProject /></DialogProvider>)
-    const project = card('Project model defaults')
-    await waitFor(() => expect(project.getByRole('switch')).toBeEnabled())
-    expect(project.getByText(/Saved effective:/)).toHaveTextContent('Team models team · Model: team-one · Reasoning effort: low')
-    await user.click(project.getByRole('switch'))
-    for (const editor of [card('Model defaults (workspace)'), project]) {
-        await chooseModel(user, 'Codex', 'Discovered', editor)
-        expect(editor.getByRole('button', { name: /^Model:/ })).toHaveTextContent('Discovered')
-    }
-    expect(project.getByText(/Saved effective:/)).toHaveTextContent('Team models team')
+    render(<DialogProvider><SettingsPanel /></DialogProvider>)
+    const editor = card('Model defaults')
+    await waitFor(() => expect(editor.getByRole('button', { name: /^Model:/ })).toBeEnabled())
+    await chooseModel(user, 'Codex', 'Discovered', editor)
+    expect(editor.getByRole('button', { name: /^Model:/ })).toHaveTextContent('Discovered')
 })
 
-it.each([false, true])('resolves reset from the parent instead of the saved override (project: %s)', async projectScope => {
+it('clears the saved workspace default to No default model on Use default', async () => {
     const user = userEvent.setup()
-    const workspace = { provider: 'anthropic', llm_profile: null, model: 'workspace-parent', reasoning_effort: 'low' }
     const override = { provider: 'anthropic', llm_profile: null, model: 'saved-override', reasoning_effort: 'high' }
-    vi.mocked(fetchModelSettings).mockImplementation(async path => ({ scope: path ? 'project' : 'workspace', source: path ? 'project' : 'workspace', revision: 'one',
-        stored: path || !projectScope ? override : workspace, effective: path || !projectScope ? override : workspace }))
+    vi.mocked(fetchModelSettings).mockImplementation(async () => ({ scope: 'workspace', source: 'workspace', revision: 'one',
+        stored: override, effective: override }))
     vi.mocked(useModelOptions).mockReturnValue({ projectPath: '/project', payload: {
         models: [
             { provider: 'codex', id: 'discovered', display: 'Discovered', is_default: true, default_reasoning_effort: 'medium' },
@@ -210,24 +190,18 @@ it.each([false, true])('resolves reset from the parent instead of the saved over
         ],
         providers: { codex: { status: 'available', error: null }, anthropic: { status: 'available', error: null } },
     } })
-    render(<DialogProvider><WithProject /></DialogProvider>)
-    const scope = card(projectScope ? 'Project model defaults' : 'Model defaults (workspace)')
+    render(<DialogProvider><SettingsPanel /></DialogProvider>)
+    const scope = card('Model defaults')
     await waitFor(() => {
         expect(scope.getByRole('button', { name: /^Model:/ })).toHaveTextContent('saved-override')
         expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toHaveTextContent('High')
     })
     await openPicker(user, scope)
-    const expected = projectScope ? 'workspace-parent · Low' : 'No default model'
     const reset = screen.getByRole('button', { name: /^Use default ·/ })
-    expect(reset).toHaveTextContent(`Use default · ${expected}`)
+    expect(reset).toHaveTextContent('Use default · No default model')
     await user.click(reset)
-    expect(scope.getByRole('button', { name: /^Model:/ })).toHaveTextContent(projectScope ? 'workspace-parent' : 'No default model')
-    if (projectScope) {
-        expect(scope.getByRole('button', { name: /^Model:/ })).toHaveTextContent('Default')
-        expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toHaveTextContent('Low')
-    } else {
-        expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toBeDisabled()
-    }
+    expect(scope.getByRole('button', { name: /^Model:/ })).toHaveTextContent('No default model')
+    expect(scope.getByRole('button', { name: /^Reasoning effort:/ })).toBeDisabled()
 })
 
 it('keeps the utility model off until chosen, excludes ACP harnesses, and saves or clears it', async () => {
@@ -240,7 +214,7 @@ it('keeps the utility model off until chosen, excludes ACP harnesses, and saves 
     const chosen = { provider: 'anthropic', llm_profile: null, model: 'claude-haiku-4-5', reasoning_effort: null }
     let saved = { scope: 'workspace' as const, source: 'workspace' as const, revision: 'utility-one', stored: null as ModelSettings | null, effective: null as ModelSettings | null }
     const models = vi.mocked(fetchModelSettings).getMockImplementation()!
-    vi.mocked(fetchModelSettings).mockImplementation(async (path, section) => section === 'utility_models' ? saved : models(path, section))
+    vi.mocked(fetchModelSettings).mockImplementation(async (section) => section === 'utility_models' ? saved : models(section))
     vi.mocked(saveModelSettings).mockImplementation(async (revision, value) => {
         saved = { ...saved, revision: `${revision}+`, stored: value, effective: value }
         return saved
@@ -258,18 +232,18 @@ it('keeps the utility model off until chosen, excludes ACP harnesses, and saves 
         await user.keyboard('{Escape}')
         return names
     }
-    const workspaceOptions = await options(card('Model defaults (workspace)'))
+    const workspaceOptions = await options(card('Model defaults'))
     const utilityOptions = await options(utility)
     expect(workspaceOptions).toContain('ACP Model')
     expect(utilityOptions).not.toContain('ACP Model')
     expect(utilityOptions).toEqual(workspaceOptions.filter((name) => name !== 'ACP Model'))
     await chooseModel(user, 'anthropic', 'claude-haiku-4-5', utility)
     await user.click(utility.getByRole('button', { name: 'Save utility model' }))
-    expect(saveModelSettings).toHaveBeenCalledWith('utility-one', expect.objectContaining(chosen), undefined, 'utility_models')
+    expect(saveModelSettings).toHaveBeenCalledWith('utility-one', expect.objectContaining(chosen), 'utility_models')
 
     await user.click(utility.getByRole('switch'))
     await user.click(utility.getByRole('button', { name: 'Save utility model' }))
-    expect(saveModelSettings).toHaveBeenLastCalledWith('utility-one+', null, undefined, 'utility_models')
+    expect(saveModelSettings).toHaveBeenLastCalledWith('utility-one+', null, 'utility_models')
     await waitFor(() => expect(utility.getByRole('switch')).not.toBeChecked())
 })
 
@@ -286,7 +260,7 @@ it.each([
     await waitFor(() => expect(utility.getByRole('switch')).toBeEnabled())
     await user.click(utility.getByRole('switch'))
     await user.click(utility.getByRole('button', { name: 'Save utility model' }))
-    expect(saveModelSettings).toHaveBeenLastCalledWith('utility-one', expect.objectContaining(expected), undefined, 'utility_models')
+    expect(saveModelSettings).toHaveBeenLastCalledWith('utility-one', expect.objectContaining(expected), 'utility_models')
 })
 
 it('turning the utility model on chooses no provider when neither native harness is available', async () => {

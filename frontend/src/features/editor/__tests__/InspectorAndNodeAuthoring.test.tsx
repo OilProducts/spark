@@ -378,13 +378,12 @@ describe('Accessible node inspector fields', () => {
     expectLabelsAndReferences()
   })
 
-  it('shows the project Fast tier inherited through an unset or provider-only step and clears it when pinning to Standard', async () => {
+  it('shows the workspace Fast tier inherited through an unset or provider-only step and clears it when pinning to Standard', async () => {
     const user = userEvent.setup()
     const saved = useStore.getState()
-    // The project overrides the workspace's OpenAI model with Codex Fast.
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json({ models: url.includes('project_path=%2Fproject')
-      ? { scope: 'project', source: 'project', revision: '1', stored: {}, effective: { provider: 'codex', model: 'gpt-5.4', service_tier: 'fast' } }
-      : { scope: 'workspace', source: 'workspace', revision: '1', stored: {}, effective: { provider: 'openai', model: 'gpt-5.5' } } })))
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      models: { scope: 'workspace', source: 'workspace', revision: '1', stored: {}, effective: { provider: 'codex', model: 'gpt-5.4', service_tier: 'fast' } },
+    })))
     useStore.setState({ activeProjectPath: '/project', flowMetadata: {} })
     try {
       const props = panelProps()

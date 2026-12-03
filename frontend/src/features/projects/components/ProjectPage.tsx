@@ -6,7 +6,6 @@ import { InlineError } from '@/components/app/inline-error'
 import { SectionHeading } from '@/components/app/section-heading'
 import { Well } from '@/components/app/well'
 import { Button } from '@/components/ui/button'
-import { ProjectModelSettingsEditor } from '@/features/settings/ProjectModelSettingsEditor'
 
 import { ProjectExecutionSettings } from './ProjectExecutionSettings'
 import { RECENT_CHATS_PER_PROJECT, StandingRoleChip } from './ProjectsSidebar'
@@ -180,7 +179,6 @@ export function ProjectPage({
                     <section aria-label="Settings" className="flex scroll-mt-5 flex-col gap-4">
                         <SectionHeading ref={settingsHeadingRef} tabIndex={-1} className="rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">Settings</SectionHeading>
                         <ProjectExecutionSettings key={projectPath} projectPath={projectPath} />
-                        <ProjectModelSettingsEditor key={`model:${projectPath}`} projectPath={projectPath} />
                         <Well className="flex flex-col gap-3">
                             <SectionHeading as="h3">Remove project</SectionHeading>
                             {project.isDefault ? (

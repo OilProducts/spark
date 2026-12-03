@@ -79,7 +79,7 @@ interface ProjectConversationSurfaceProps {
     onStopTurn?: () => void
     onChatComposerSubmit: () => void
     onChatDraftChange: (value: string) => void
-    modelSettingsSource?: 'workspace' | 'project' | 'role' | 'conversation'
+    modelSettingsSource?: 'workspace' | 'role' | 'conversation'
     modelPickerOpen?: boolean
     onModelPickerOpenChange?: (open: boolean) => void
 }
@@ -88,7 +88,6 @@ interface ProjectConversationSurfaceProps {
 const MODEL_SOURCES = {
     conversation: { prefix: 'Default', title: 'Chosen for this chat with the model picker.' },
     role: { prefix: 'Role default', title: "Set by this chat's role. Pick a model to use another one in this chat." },
-    project: { prefix: 'Project default', title: "Change it in this project's settings, or pick a model for this chat." },
     workspace: { prefix: 'Workspace default', title: 'Change it in Settings, or pick a model for this chat.' },
 } as const
 

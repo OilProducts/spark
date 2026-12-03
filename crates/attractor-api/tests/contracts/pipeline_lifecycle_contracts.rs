@@ -704,14 +704,6 @@ fn launch_defaults_follow_precedence_and_capture_profiles_without_mutating_histo
     let project = project.to_str().unwrap();
     let registry = spark_storage::ProjectRegistry::new(&settings.data_dir);
     registry.ensure_project_paths(project).unwrap();
-    let revision = registry.project_settings(project).unwrap().revision;
-    registry
-        .update_project_model_settings(
-            project,
-            &revision,
-            Some(&json!({"provider": "codex", "model": "project-model"})),
-        )
-        .unwrap();
     let service = AttractorApiService::new(settings.clone());
     let flow = json!({
         "schema_version": "2",
@@ -749,7 +741,7 @@ fn launch_defaults_follow_precedence_and_capture_profiles_without_mutating_histo
             "context-model",
         ),
         ("flow", None, None, Some("flow-model"), "flow-model"),
-        ("project", None, None, None, "project-model"),
+        ("workspace", None, None, None, "workspace-model"),
     ] {
         let response = service.start_pipeline(PipelineStartRequest {
             wait: Some(true),
@@ -774,6 +766,9 @@ fn launch_defaults_follow_precedence_and_capture_profiles_without_mutating_histo
         });
         assert_eq!(response.body["status"], "started", "{response:?}");
         assert_eq!(response.body["model"], expected);
+        if id == "workspace" {
+            assert_eq!(response.body["reasoning_effort"], "high");
+        }
         let bundle = RunStore::for_settings(&settings)
             .read_run_bundle(id)
             .unwrap()
@@ -781,26 +776,13 @@ fn launch_defaults_follow_precedence_and_capture_profiles_without_mutating_histo
         let context = bundle.checkpoint.unwrap().context;
         assert_eq!(
             context["internal.model_defaults_snapshot"]["source"],
-            "project"
+            "workspace"
         );
         assert_eq!(
             context["internal.execution_profile_snapshot"]["profile"]["id"],
             "native"
         );
     }
-    let revision = registry.project_settings(project).unwrap().revision;
-    registry
-        .update_project_model_settings(project, &revision, None)
-        .unwrap();
-    let response = service.start_pipeline(PipelineStartRequest {
-        wait: Some(true),
-        run_id: Some("workspace".into()),
-        flow_name: Some(crate::install_flow(&settings, flow.clone())),
-        working_directory: project.into(),
-        ..Default::default()
-    });
-    assert_eq!(response.body["model"], "workspace-model");
-    assert_eq!(response.body["reasoning_effort"], "high");
     fs::write(&core, "[models]\nllm_profile = \"local\"\n[llm_profiles.local]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"local-model\"]\ndefault_model = \"local-model\"\n").unwrap();
     let profile_file = core;
     let response = service.start_pipeline(PipelineStartRequest {
@@ -823,10 +805,10 @@ fn launch_defaults_follow_precedence_and_capture_profiles_without_mutating_histo
         "http://localhost:4000/v1"
     );
     let previous = RunStore::for_settings(&settings)
-        .read_run_bundle("project")
+        .read_run_bundle("workspace")
         .unwrap()
         .unwrap();
-    assert_eq!(previous.record.unwrap().model, "project-model");
+    assert_eq!(previous.record.unwrap().model, "workspace-model");
     let invalid = service.start_pipeline(PipelineStartRequest {
         wait: Some(true),
         flow_name: Some(crate::install_flow(&settings, flow.clone())),
@@ -854,14 +836,6 @@ fn worktree_launch_takes_private_defaults_from_the_owning_project() {
     for (path, name) in [(&owner, "owner"), (&worktree, "worktree")] {
         let path = path.to_str().unwrap();
         registry.ensure_project_paths(path).unwrap();
-        let revision = registry.project_settings(path).unwrap().revision;
-        registry
-            .update_project_model_settings(
-                path,
-                &revision,
-                Some(&json!({"provider": "codex", "model": format!("{name}-model")})),
-            )
-            .unwrap();
         let revision = registry.project_settings(path).unwrap().revision;
         registry
             .update_project_record(
@@ -902,14 +876,14 @@ fn worktree_launch_takes_private_defaults_from_the_owning_project() {
             ..Default::default()
         });
         assert_eq!(response.body["status"], "started", "{response:?}");
-        assert_eq!(response.body["model"], format!("{expected}-model"));
+        assert_eq!(response.body["model"], "workspace-model");
         assert_eq!(response.body["execution_profile_id"], expected);
     }
 }
 
 /// A launch that starts while a default writer holds the profile-reference
-/// lock observes that writer's whole result: never the old installation model
-/// with the project's reset default.
+/// lock observes that writer's whole result: never the old installation
+/// profiles with the project's reset execution profile.
 #[test]
 fn launch_reads_installation_and_project_defaults_as_one_state() {
     let temp = tempfile::tempdir().unwrap();
@@ -918,7 +892,8 @@ fn launch_reads_installation_and_project_defaults_as_one_state() {
     let core = settings.config_dir.join("spark.toml");
     fs::write(
         &core,
-        "[models]\nprovider = 'codex'\nmodel = 'workspace-a'\n",
+        "[models]\nprovider = 'codex'\nmodel = 'workspace-a'\n\
+         [execution_profiles.owner]\nlabel = 'Owner'\nmode = 'native'\n",
     )
     .unwrap();
     let project = temp.path().join("project");
@@ -927,10 +902,13 @@ fn launch_reads_installation_and_project_defaults_as_one_state() {
     registry.ensure_project_paths(project).unwrap();
     let revision = registry.project_settings(project).unwrap().revision;
     registry
-        .update_project_model_settings(
+        .update_project_record(
             project,
-            &revision,
-            Some(&json!({"provider": "codex", "model": "project-model"})),
+            spark_storage::ProjectRecordUpdate {
+                expected_revision: Some(revision),
+                execution_profile_id: Some(Some("owner".into())),
+                ..Default::default()
+            },
         )
         .unwrap();
     let flow = crate::install_flow(
@@ -975,13 +953,21 @@ fn launch_reads_installation_and_project_defaults_as_one_state() {
         .unwrap();
         let revision = registry.project_settings(project).unwrap().revision;
         registry
-            .update_project_model_settings(project, &revision, None)
+            .update_project_record(
+                project,
+                spark_storage::ProjectRecordUpdate {
+                    expected_revision: Some(revision),
+                    execution_profile_id: Some(None),
+                    ..Default::default()
+                },
+            )
             .unwrap();
         drop(writer);
         launch.join().unwrap()
     });
     assert_eq!(response.body["status"], "started", "{response:?}");
     assert_eq!(response.body["model"], "workspace-b");
+    assert_eq!(response.body["execution_profile_id"], "native");
 }
 
 #[test]

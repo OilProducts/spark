@@ -219,8 +219,7 @@ fn project_operational_updates_wait_for_a_concurrent_settings_transaction() {
         "writer bypassed the database write lock"
     );
     tx.execute(
-        "UPDATE projects SET execution_profile_id = 'new-profile', \
-         model_settings = '{\"provider\":\"openai\"}'",
+        "UPDATE projects SET execution_profile_id = 'new-profile'",
         [],
     )
     .unwrap();
@@ -236,8 +235,9 @@ fn project_operational_updates_wait_for_a_concurrent_settings_transaction() {
         registry
             .project_settings("/projects/locked")
             .unwrap()
-            .model_settings,
-        Some(serde_json::json!({"provider": "openai"}))
+            .execution_profile_id
+            .as_deref(),
+        Some("new-profile")
     );
 }
 

@@ -194,10 +194,8 @@ CREATE TABLE projects (
     is_favorite INTEGER NOT NULL DEFAULT 0 CHECK (is_favorite IN (0, 1)),
     is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
     active_conversation_id TEXT,
-    -- The whole model selection, as one JSON object, or NULL to inherit.
-    model_settings TEXT CHECK (model_settings IS NULL OR json_type(model_settings) = 'object'),
     execution_profile_id TEXT,
-    -- Bumped by every change to model_settings or execution_profile_id.
+    -- Bumped by every change to execution_profile_id.
     settings_revision INTEGER NOT NULL DEFAULT 1 CHECK (settings_revision >= 1),
     -- Fresh for each registration, so a revision read before a removal never
     -- matches the re-registered project's settings.

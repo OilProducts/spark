@@ -756,7 +756,7 @@ fn settings_command() -> Command {
              conversation's project from --project or SPARK_PROJECT_PATH.\n\n\
              To update a setting, pass as expected_revision the revision of its section read \
              at the same scope: runtime.revision from --workspace for runtime, or \
-             models.revision from --project for project_models.\n\n\
+             execution.revision from --project for project_execution.\n\n\
              Examples:\n  \
              spark settings get --workspace\n  \
              spark settings get --project /path/to/repo",
@@ -766,14 +766,14 @@ fn settings_command() -> Command {
             .after_help(
                 "Examples:\n  \
                  spark settings validate --json '{\"expected_revision\":\"<REVISION>\",\"section\":\"models\",\"value\":{\"provider\":\"codex\",\"model\":\"gpt-5.4\",\"reasoning_effort\":\"high\"}}'\n  \
-                 spark settings validate --json '{\"expected_revision\":\"<REVISION>\",\"section\":\"project_models\",\"value\":{\"project_path\":\"/path/to/repo\",\"model_settings\":{\"provider\":\"codex\",\"model\":\"gpt-5.4\"}}}'",
+                 spark settings validate --json '{\"expected_revision\":\"<REVISION>\",\"section\":\"project_execution\",\"value\":{\"project_path\":\"/path/to/repo\",\"execution_profile_id\":\"native\"}}'",
             ),
         leaf("set", "Save settings.")
             .arg(json())
             .after_help(
                 "Examples:\n  \
                  spark settings set --json '{\"expected_revision\":\"<REVISION>\",\"section\":\"models\",\"value\":{\"provider\":\"codex\",\"model\":\"gpt-5.4\",\"reasoning_effort\":\"high\"}}'\n  \
-                 spark settings set --json '{\"expected_revision\":\"<REVISION>\",\"section\":\"project_models\",\"value\":{\"project_path\":\"/path/to/repo\",\"model_settings\":{\"provider\":\"codex\",\"model\":\"gpt-5.4\"}}}'",
+                 spark settings set --json '{\"expected_revision\":\"<REVISION>\",\"section\":\"project_execution\",\"value\":{\"project_path\":\"/path/to/repo\",\"execution_profile_id\":\"native\"}}'",
             ),
     ])
 }

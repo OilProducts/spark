@@ -58,22 +58,18 @@ impl AttractorApiService {
             (core, project_settings)
         };
         // The launch validates the defaults only if it inherits them.
-        let defaults = spark_storage::settings::project_model_defaults(
-            &self.settings,
-            &core,
-            &project_settings,
-        )
-        .map_err(|(_, error)| error.to_string())?;
+        let defaults = spark_storage::settings::workspace_model_defaults(&self.settings, &core)
+            .map_err(|error| error.to_string())?;
         let profiles = unified_llm_adapter::profiles::parse_llm_profiles(&core.values)
             .map_err(|_| "Invalid LLM profiles; check [llm_profiles] in spark.toml.".to_string())?;
         let mut captured = ContextMap::from([(
             attractor_runtime::agent_settings::LLM_PROFILES_SNAPSHOT_KEY.into(),
             json!(profiles),
         )]);
-        if let Some((defaults, defaults_source)) = defaults {
+        if let Some(defaults) = defaults {
             captured.insert(
                 attractor_runtime::agent_settings::MODEL_DEFAULTS_SNAPSHOT_KEY.into(),
-                json!({"group": defaults, "source": defaults_source}),
+                json!({"group": defaults, "source": spark_common::settings::ModelSettingsSource::Workspace}),
             );
         }
         Ok((core, project_settings, captured))
