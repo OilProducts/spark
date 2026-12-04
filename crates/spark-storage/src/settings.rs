@@ -318,6 +318,21 @@ fn validate_execution_sections(path: &Path, values: &toml::Table) -> Result<()> 
 pub type MisconfiguredHarnesses =
     std::collections::BTreeMap<String, spark_common::agent_settings::MisconfiguredHarness>;
 
+/// Retired built-in agent-loop keys ignored when loading existing `spark.toml`
+/// `[agents]` tables so upgrades do not fail under `deny_unknown_fields`.
+const RETIRED_AGENT_KEYS: &[&str] = &[
+    "max_turns",
+    "max_tool_rounds_per_input",
+    "default_command_timeout_ms",
+    "max_command_timeout_ms",
+    "reasoning_effort",
+    "tool_output_limits",
+    "line_limits",
+    "enable_loop_detection",
+    "loop_detection_window",
+    "max_subagent_depth",
+];
+
 /// The agents section with each ACP registration read and checked on its
 /// own: one that cannot be read or is invalid is left out and reported, so it
 /// stops neither the native harnesses nor the other registrations.
@@ -334,7 +349,12 @@ pub fn agents_section(
         .values
         .get_mut("agents")
         .and_then(toml::Value::as_table_mut)
-        .and_then(|agents| agents.remove("acp_harnesses"));
+        .and_then(|agents| {
+            for key in RETIRED_AGENT_KEYS {
+                agents.remove(*key);
+            }
+            agents.remove("acp_harnesses")
+        });
     let mut agents: spark_common::agent_settings::SessionConfig =
         values.section(path, "agents")?.unwrap_or_default();
     let mut misconfigured = MisconfiguredHarnesses::new();

@@ -284,12 +284,10 @@ fn send_message_reaches_turn_steer_on_the_running_turn() {
         metadata: BTreeMap::new(),
     };
     let path = request.project_path.clone();
-    let backend = RustLlmAgentTurnBackend::new(unified_llm_adapter::Client::new());
+    let backend = RustLlmAgentTurnBackend::new();
     assert!(!backend.send_message(&path, "codex-steer", "note-1", "Use the docs."));
 
-    let turn = thread::spawn(move || {
-        RustLlmAgentTurnBackend::new(unified_llm_adapter::Client::new()).run_turn(request)
-    });
+    let turn = thread::spawn(move || RustLlmAgentTurnBackend::new().run_turn(request));
     let started = std::time::Instant::now();
     while !fs::read_to_string(&log_path)
         .unwrap_or_default()
@@ -1116,7 +1114,7 @@ fn flow_question_is_answered_from_state_the_turn_is_not_woken_for() {
             fs::write(answer_path, "A").expect("record answer");
         })
     };
-    let mut backend = RustLlmCodergenBackend::new(unified_llm_adapter::Client::new());
+    let mut backend = RustLlmCodergenBackend::new();
     backend.set_clarification_handler(Arc::new(move |params: Value| {
         raised.send(params).expect("raise question");
         let answer_path = answer_path.clone();
@@ -1157,7 +1155,7 @@ fn flow_question_is_answered_from_state_the_turn_is_not_woken_for() {
     );
 
     // A poll that cannot read the run's state fails the turn.
-    let mut backend = RustLlmCodergenBackend::new(unified_llm_adapter::Client::new());
+    let mut backend = RustLlmCodergenBackend::new();
     backend.set_clarification_handler(Arc::new(|_| {
         Ok(Box::new(|| Err("run record unavailable".to_string()))
             as spark_agent_adapter::codergen::ClarificationPoll)
@@ -1311,7 +1309,7 @@ fn agent_turn_preserves_plan_mode_and_resolves_default_model() {
     request.chat_mode = Some("plan".to_string());
     request.reasoning_effort = Some("high".to_string());
 
-    let output = RustLlmAgentTurnBackend::new(unified_llm_adapter::Client::new())
+    let output = RustLlmAgentTurnBackend::new()
         .run_turn(request)
         .expect("turn completes");
     assert_eq!(output.final_assistant_text.as_deref(), Some("Ack"));
@@ -1410,7 +1408,7 @@ fn turn_with_its_own_harness_ignores_an_unreachable_acp_default() {
         json!(config.to_string_lossy()),
     );
 
-    let output = RustLlmAgentTurnBackend::new(unified_llm_adapter::Client::new())
+    let output = RustLlmAgentTurnBackend::new()
         .run_turn(request)
         .expect("turn completes");
     assert_eq!(output.final_assistant_text.as_deref(), Some("Ack"));
@@ -3273,11 +3271,9 @@ fn workflow_native_tracing_uses_saved_settings_and_retains_captured_choice() {
             "metadata": {"spark.execution.settings": {"configuration": configuration}}
         }))
         .unwrap();
-        let result = CodergenHandler::with_backend(RustLlmCodergenBackend::new(
-            unified_llm_adapter::Client::new(),
-        ))
-        .execute(request)
-        .expect("workflow native launch");
+        let result = CodergenHandler::with_backend(RustLlmCodergenBackend::new())
+            .execute(request)
+            .expect("workflow native launch");
         assert_eq!(result.response_text, "Ack");
         let trace = logs.join("task").join(CODEX_JSONRPC_TRACE_FILE_NAME);
         assert_eq!(trace.exists(), expected, "{name}");

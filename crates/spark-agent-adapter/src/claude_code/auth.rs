@@ -2,7 +2,7 @@
 //! relays the sign-in link and a pasted code; it never reads or stores tokens.
 
 use super::{claude_command, launch_error, ClaudeCodeError};
-use crate::local_environment::{spawn_process_group, terminate_process_group};
+use crate::process_env::{spawn_process_group, terminate_process_group};
 use serde::Serialize;
 use serde_json::Value;
 use spark_common::agent_settings::NativeAgentSettings;

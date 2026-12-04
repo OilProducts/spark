@@ -10,12 +10,12 @@ use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use crate::Usage;
 use serde_json::{json, Value};
 use spark_common::agent_settings::NativeAgentSettings;
 use spark_common::events::{
     TurnStreamChannel, TurnStreamEvent, TurnStreamEventKind, TurnStreamSource,
 };
-use unified_llm_adapter::Usage;
 use uuid::Uuid;
 
 use crate::agent::{
@@ -1912,7 +1912,7 @@ pub(crate) fn claude_code_executable() -> PathBuf {
 /// [`claude_code_executable`], named as discovery finds it, so a Windows
 /// `claude.cmd` shim runs.
 pub(crate) fn claude_program(native: Option<&NativeAgentSettings>) -> PathBuf {
-    crate::local_environment::launch_program(
+    crate::process_env::launch_program(
         native
             .and_then(|config| config.claude_binary.as_ref())
             .map(PathBuf::from)
@@ -1926,7 +1926,7 @@ pub(crate) fn claude_command(native: Option<&NativeAgentSettings>) -> (PathBuf, 
     let executable = claude_program(native);
     let mut command = Command::new(&executable);
     // Its own process group, so a forced stop also ends the agent's tools.
-    crate::local_environment::configure_process_group(&mut command);
+    crate::process_env::configure_process_group(&mut command);
     // The agent's shell runs the spark CLI against this Spark, as Codex sessions do.
     command.envs(crate::process_env::spark_agent_environment(
         env::var("PATH").ok().as_deref(),

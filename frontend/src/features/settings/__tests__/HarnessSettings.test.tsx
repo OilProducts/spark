@@ -16,9 +16,9 @@ vi.mock('../CodexConnectionSettings', () => ({ CodexConnectionControls: SignIn }
 vi.mock('../ClaudeCodeConnectionSettings', () => ({ ClaudeCodeConnectionControls: SignIn }))
 afterEach(() => { cleanup(); vi.resetAllMocks() })
 
-const limits = { max_turns: 0, max_tool_rounds_per_input: 0, default_command_timeout_ms: 1000, max_command_timeout_ms: 1000, tool_output_limits: {}, line_limits: {}, enable_loop_detection: true, loop_detection_window: 10, max_subagent_depth: 1 }
+const agentDefaults = { environment_inheritance: 'inherit_core_only' as const }
 const view: AgentSettingsView = {
-    revision: 'one', stored: { ...limits, native: { claude_binary: '/missing/claude' } }, effective: { ...limits, native: { claude_binary: '/missing/claude' } },
+    revision: 'one', stored: { ...agentDefaults, native: { claude_binary: '/missing/claude' } }, effective: { ...agentDefaults, native: { claude_binary: '/missing/claude' } },
     acp_harnesses: {
         helper: { registration: { name: 'Helper', executable: '/bin/helper', args: ['--acp'], env: { API_TOKEN: HIDDEN_ENV_VALUE } }, error: null },
         broken: { registration: { name: 'Broken', executable: '/bin/broken', env: { SPARK_HOME: HIDDEN_ENV_VALUE } }, error: 'SPARK_HOME is bound by Spark and cannot be overridden.' },
@@ -119,7 +119,7 @@ it('signs in to an ACP harness with a method it offers, then checks it again', a
     expect(fetchHarnessCatalog).toHaveBeenCalledTimes(2)
 
     // A check that fails doesn't leave it showing as the last check found it.
-    vi.mocked(fetchHarnessCatalog).mockRejectedValueOnce(new Error('agents.max_turns is invalid'))
+    vi.mocked(fetchHarnessCatalog).mockRejectedValueOnce(new Error('agents.environment_inheritance is invalid'))
     await user.click(within(helper).getByRole('button', { name: 'Check Helper again' }))
     expect(await within(helper).findByText('Not checked')).toBeInTheDocument()
 })
@@ -183,7 +183,7 @@ it('keeps a misconfigured registration’s values in its form, and stops a save 
         wrong: { registration: { name: 'Wrong', executable: '/bin/wrong', args: '--acp --verbose' as unknown as string[] }, error: '`args` has the wrong type: expected a sequence, found string.' },
     } }
     vi.mocked(fetchAgentSettings).mockResolvedValue(wrong)
-    vi.mocked(fetchHarnessCatalog).mockRejectedValue(new Error('agents.max_turns is invalid'))
+    vi.mocked(fetchHarnessCatalog).mockRejectedValue(new Error('agents.environment_inheritance is invalid'))
     vi.mocked(saveAcpHarness).mockResolvedValue(wrong)
     const user = userEvent.setup()
     render(<DialogProvider><HarnessSettings /></DialogProvider>)

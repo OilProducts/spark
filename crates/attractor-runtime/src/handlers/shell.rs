@@ -108,7 +108,7 @@ fn every_on_path<'a>(
     name: &'a str,
 ) -> impl Iterator<Item = PathBuf> + 'a {
     std::env::split_paths(path).filter_map(move |directory| {
-        spark_agent_adapter::local_environment::find_executable_in_directories(name, [directory])
+        spark_agent_adapter::process_env::find_executable_in_directories(name, [directory])
     })
 }
 
@@ -215,7 +215,7 @@ fn run_shell_command(
     let mut command_line = Command::new(resolve_posix_shell()?);
     // Its own process group, so a timeout or cancellation stops every
     // descendant, not just the shell.
-    spark_agent_adapter::local_environment::configure_process_group(&mut command_line);
+    spark_agent_adapter::process_env::configure_process_group(&mut command_line);
     #[cfg(unix)]
     if let Some((owner, _)) = owner {
         use std::os::unix::process::CommandExt;
@@ -264,7 +264,7 @@ fn run_shell_command(
         .stderr(err_writer);
     // It goes with the spawn, since it keeps copies of the write ends, which
     // would hold the output open.
-    let mut child = spark_agent_adapter::local_environment::spawn_process_group(command_line)?;
+    let mut child = spark_agent_adapter::process_env::spawn_process_group(command_line)?;
 
     if timeout.is_none() && stop.is_none() {
         let output = child.wait_with_output()?;
@@ -315,10 +315,7 @@ fn run_shell_command(
                 None => Some(child.id()),
             };
             if let Some(group) = group {
-                spark_agent_adapter::local_environment::terminate_process_group(
-                    group,
-                    Some(&mut child),
-                );
+                spark_agent_adapter::process_env::terminate_process_group(group, Some(&mut child));
             }
             let _ = child.kill();
             let status = child.wait();
@@ -337,9 +334,7 @@ fn run_shell_command(
                 // may be anyone's, and only the marks still lead to the tool.
                 while let Err(error) = owner.live_group().and_then(|group| {
                     if let Some(group) = group.filter(|_| retrying) {
-                        spark_agent_adapter::local_environment::terminate_process_group(
-                            group, None,
-                        );
+                        spark_agent_adapter::process_env::terminate_process_group(group, None);
                     }
                     settle_tool(group, &marks)?;
                     output_closed()
@@ -431,7 +426,7 @@ impl ToolOwner {
             std::io::Error::other(format!("tool ownership could not be recorded: {error}"))
         };
         let mut command = Command::new("sh");
-        spark_agent_adapter::local_environment::configure_process_group(&mut command);
+        spark_agent_adapter::process_env::configure_process_group(&mut command);
         // A plain spawn: Spark's end closes its input, which ends it once its
         // group is empty, and the tool brings a lifeline into the group.
         let mut anchor = command
@@ -649,7 +644,7 @@ fn settle_tool(group: Option<u32>, marks: &[PathBuf]) -> std::io::Result<()> {
         groups.sort_unstable();
         groups.dedup();
         for group in groups {
-            spark_agent_adapter::local_environment::terminate_process_group(group, None);
+            spark_agent_adapter::process_env::terminate_process_group(group, None);
             stopped.push(group);
         }
     }
@@ -697,7 +692,7 @@ pub(crate) fn stop_orphaned_tools(paths: &RunRootPaths) -> std::io::Result<()> {
         let mut owned = None;
         if let Some(group) = group {
             if process_started_at(group)?.as_deref() == Some(recorded.as_str()) {
-                spark_agent_adapter::local_environment::terminate_process_group(group, None);
+                spark_agent_adapter::process_env::terminate_process_group(group, None);
                 owned = Some(group);
             }
         }

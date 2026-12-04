@@ -852,11 +852,11 @@ fn default_subflow_launch_maps_child_inputs_by_exact_key() {
                     json!(temp.path().to_string_lossy().to_string()),
                 ),
                 (
-                    unified_llm_adapter::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
+                    attractor_core::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
                     json!("codex"),
                 ),
                 (
-                    unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
+                    attractor_core::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
                     json!("test-model"),
                 ),
             ]),
@@ -1043,11 +1043,11 @@ fn default_child_launch_inherits_parent_project_and_keeps_worktree() {
                 ("internal.run_workdir".to_string(), json!(project)),
                 ("internal.bundled_root".to_string(), json!(project)),
                 (
-                    unified_llm_adapter::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
+                    attractor_core::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
                     json!("codex"),
                 ),
                 (
-                    unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
+                    attractor_core::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
                     json!("test-model"),
                 ),
             ]),
@@ -1853,11 +1853,11 @@ fn reentry_context(temp: &std::path::Path, run_id: &str) -> ContextMap {
             json!(temp.to_string_lossy().to_string()),
         ),
         (
-            unified_llm_adapter::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
+            attractor_core::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
             json!("codex"),
         ),
         (
-            unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
+            attractor_core::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
             json!("test-model"),
         ),
     ])

@@ -13,7 +13,6 @@ use spark_agent_adapter::{
     AGENT_ATTACHMENTS_METADATA_KEY, AGENT_INSTRUCTIONS_METADATA_KEY,
 };
 use spark_common::events::{TurnStreamChannel, TurnStreamEvent, TurnStreamEventKind};
-use unified_llm_adapter::Client;
 
 use super::test_support::ENV_LOCK;
 
@@ -38,7 +37,7 @@ fn claude_code_chat_dispatch_resumes_then_retries_once_fresh() {
         json!("sess-dead"),
     );
 
-    let output = RustLlmAgentTurnBackend::new(Client::new())
+    let output = RustLlmAgentTurnBackend::new()
         .run_turn(request)
         .expect("fresh retry succeeds");
 
@@ -79,7 +78,7 @@ fn claude_code_pins_instructions_on_every_spawn_as_a_system_prompt_file() {
         json!("Mission frame: pinned."),
     );
 
-    RustLlmAgentTurnBackend::new(Client::new())
+    RustLlmAgentTurnBackend::new()
         .run_turn(request)
         .expect("fresh retry succeeds");
 
@@ -110,7 +109,7 @@ fn claude_code_rebuilds_the_system_prompt_on_fresh_and_resumed_spawns() {
         json!("sess-dead"),
     );
 
-    RustLlmAgentTurnBackend::new(Client::new())
+    RustLlmAgentTurnBackend::new()
         .run_turn(request)
         .expect("fresh retry succeeds");
 
@@ -672,8 +671,7 @@ fn claude_code_codergen_streams_prefix_and_reports_completed_event_with_usage() 
     let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
     let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "default");
 
-    let client = Client::new();
-    let mut backend = RustLlmCodergenBackend::new(client);
+    let mut backend = RustLlmCodergenBackend::new();
     let streamed = Arc::new(Mutex::new(Vec::new()));
     let sink_events = Arc::clone(&streamed);
     let request = CodergenBackendRequest {
@@ -740,7 +738,7 @@ fn codergen_rejects_an_unrepresentable_timeout_before_starting_the_agent() {
     let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
     let _log_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_LOG", log_path.as_os_str());
     for seconds in [1e100, f64::INFINITY, f64::NAN, -1.0, 0.0] {
-        let error = RustLlmCodergenBackend::new(Client::new())
+        let error = RustLlmCodergenBackend::new()
             .run(CodergenBackendRequest {
                 node_id: "implement".to_string(),
                 prompt: "Prepare the change.".to_string(),
@@ -903,8 +901,7 @@ fn claude_code_error_result_surfaces_as_backend_error() {
     let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
     let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "error");
 
-    let client = Client::new();
-    let mut backend = RustLlmCodergenBackend::new(client);
+    let mut backend = RustLlmCodergenBackend::new();
     let request = CodergenBackendRequest {
         node_id: "implement".to_string(),
         prompt: "Prepare the change.".to_string(),
@@ -980,7 +977,7 @@ fn claude_code_question_round_trip_routes_answers_and_rejects_dead_requests() {
     let request = agent_request(temp.path());
     let answer = answer_request(&request);
     let live_answer = answer.clone();
-    let output = RustLlmAgentTurnBackend::new(Client::new())
+    let output = RustLlmAgentTurnBackend::new()
         .run_turn_with_event_sink(
             request,
             Some(Arc::new(move |event| {
@@ -995,7 +992,7 @@ fn claude_code_question_round_trip_routes_answers_and_rejects_dead_requests() {
                     event.request_user_input.as_ref().unwrap()["questions"][0]["id"],
                     "question-1"
                 );
-                let backend = RustLlmAgentTurnBackend::new(Client::new());
+                let backend = RustLlmAgentTurnBackend::new();
                 let mut wrong = live_answer.clone();
                 wrong.request_id = "unrelated".into();
                 assert!(backend
@@ -1031,7 +1028,7 @@ fn claude_code_question_round_trip_routes_answers_and_rejects_dead_requests() {
         .raw_log_lines
         .iter()
         .any(|line| line.direction == "stdin" && line.line.contains("updatedInput")));
-    let dead = RustLlmAgentTurnBackend::new(Client::new())
+    let dead = RustLlmAgentTurnBackend::new()
         .answer_request_user_input(answer)
         .unwrap();
     assert_eq!(
@@ -1164,7 +1161,7 @@ fn claude_code_question_without_a_handler_is_denied() {
         ClaudeCodeBackend::new()
             .run_agent_turn(agent_request(temp.path()))
             .unwrap(),
-        RustLlmAgentTurnBackend::new(Client::new())
+        RustLlmAgentTurnBackend::new()
             .run_turn(agent_request(temp.path()))
             .unwrap(),
     ];
@@ -1497,7 +1494,7 @@ fn claude_code_message_sent_mid_turn_folds_in_and_holds_the_turn_until_delivered
         request.project_path.clone(),
         request.conversation_id.clone(),
     );
-    let backend = || RustLlmAgentTurnBackend::new(Client::new());
+    let backend = || RustLlmAgentTurnBackend::new();
     assert!(!backend().send_message(&path, &id, "note-1", "Also check the docs."));
     let sent = std::sync::atomic::AtomicBool::new(false);
     let output = backend()
@@ -2186,11 +2183,11 @@ fn claude_code_sends_images_as_base64_blocks_and_files_as_references() {
         AGENT_ATTACHMENTS_METADATA_KEY.to_string(),
         json!([screenshot, animation, photo, log]),
     );
-    RustLlmAgentTurnBackend::new(Client::new())
+    RustLlmAgentTurnBackend::new()
         .run_turn(request)
         .expect("attachment turn");
     // Text-only input stays a plain string.
-    RustLlmAgentTurnBackend::new(Client::new())
+    RustLlmAgentTurnBackend::new()
         .run_turn(agent_request(temp.path()))
         .expect("text turn");
 
@@ -2303,11 +2300,10 @@ fn claude_code_decision_envelope_node_passes_its_schema_and_decides_from_the_str
         &attractor_core::resolve_context_write_contract(&request.node.attrs),
     );
 
-    let execution = spark_agent_adapter::CodergenHandler::with_backend(
-        RustLlmCodergenBackend::new(Client::new()),
-    )
-    .execute(request)
-    .expect("execution");
+    let execution =
+        spark_agent_adapter::CodergenHandler::with_backend(RustLlmCodergenBackend::new())
+            .execute(request)
+            .expect("execution");
 
     assert_eq!(
         execution.outcome.status,
@@ -2329,7 +2325,7 @@ fn claude_code_decision_envelope_node_passes_its_schema_and_decides_from_the_str
 
     // A node without the envelope contract passes no schema.
     std::fs::remove_file(&log_path).unwrap();
-    spark_agent_adapter::CodergenHandler::with_backend(RustLlmCodergenBackend::new(Client::new()))
+    spark_agent_adapter::CodergenHandler::with_backend(RustLlmCodergenBackend::new())
         .execute(envelope_node_request(temp.path(), None))
         .expect("execution");
     let invocations = logged_invocations(&log_path);
@@ -2356,14 +2352,13 @@ fn claude_code_envelope_repairs_resume_the_first_attempts_session() {
         let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", mode);
         let _ = std::fs::remove_file(&log_path);
 
-        let execution = spark_agent_adapter::CodergenHandler::with_backend(
-            RustLlmCodergenBackend::new(Client::new()),
-        )
-        .execute(envelope_node_request(
-            temp.path(),
-            Some("decision_envelope"),
-        ))
-        .expect("execution");
+        let execution =
+            spark_agent_adapter::CodergenHandler::with_backend(RustLlmCodergenBackend::new())
+                .execute(envelope_node_request(
+                    temp.path(),
+                    Some("decision_envelope"),
+                ))
+                .expect("execution");
 
         assert_eq!(
             execution.outcome.status,
@@ -2427,14 +2422,13 @@ fn claude_code_envelope_repairs_stop_at_the_limit_when_retries_stay_exhausted() 
         "structured-retries-result-text-always",
     );
 
-    let execution = spark_agent_adapter::CodergenHandler::with_backend(
-        RustLlmCodergenBackend::new(Client::new()),
-    )
-    .execute(envelope_node_request(
-        temp.path(),
-        Some("decision_envelope"),
-    ))
-    .expect("execution");
+    let execution =
+        spark_agent_adapter::CodergenHandler::with_backend(RustLlmCodergenBackend::new())
+            .execute(envelope_node_request(
+                temp.path(),
+                Some("decision_envelope"),
+            ))
+            .expect("execution");
 
     assert_eq!(
         execution.outcome.status,
@@ -2473,11 +2467,10 @@ fn real_claude_code_decision_envelope_node_returns_a_schema_valid_decision() {
         "Do not use any tools. Finish with the decision rework.".to_string(),
     );
 
-    let execution = spark_agent_adapter::CodergenHandler::with_backend(
-        RustLlmCodergenBackend::new(Client::new()),
-    )
-    .execute(request)
-    .expect("execution");
+    let execution =
+        spark_agent_adapter::CodergenHandler::with_backend(RustLlmCodergenBackend::new())
+            .execute(request)
+            .expect("execution");
 
     assert_eq!(
         execution.outcome.status,
@@ -2684,11 +2677,10 @@ fn claude_code_session_nodes_resume_the_stored_session_with_its_usage() {
             handle,
             history_path: None,
         });
-        let execution = spark_agent_adapter::CodergenHandler::with_backend(
-            RustLlmCodergenBackend::new(Client::new()),
-        )
-        .execute(request)
-        .expect("execution");
+        let execution =
+            spark_agent_adapter::CodergenHandler::with_backend(RustLlmCodergenBackend::new())
+                .execute(request)
+                .expect("execution");
         (execution, logged_invocations(&log_path))
     };
 
@@ -2792,12 +2784,12 @@ fn claude_code_resumed_prompt_waits_past_results_of_commands_queued_ahead_of_it(
             let case = format!("{mode} {operation}");
             let _ = std::fs::remove_file(&log_path);
             let response = if operation == "agent-turn" {
-                let output = RustLlmAgentTurnBackend::new(Client::new())
+                let output = RustLlmAgentTurnBackend::new()
                     .run_turn(agent_turn.clone())
                     .unwrap_or_else(|error| panic!("{case}: {error:?}"));
                 serde_json::to_value(output).unwrap()
             } else {
-                let output = RustLlmCodergenBackend::new(Client::new())
+                let output = RustLlmCodergenBackend::new()
                     .run(codergen.clone())
                     .unwrap_or_else(|error| panic!("{case}: {error:?}"));
                 serde_json::to_value(output).unwrap()

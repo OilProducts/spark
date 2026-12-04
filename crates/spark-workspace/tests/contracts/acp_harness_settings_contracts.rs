@@ -66,9 +66,9 @@ fn acp_harnesses_save_one_at_a_time_keep_hidden_values_and_a_misconfigured_one_s
         json!({"id": "agent", "registration": edited}),
     )
     .unwrap();
-    let mut limits = view["agents"]["stored"].clone();
-    limits["max_turns"] = json!(5);
-    save("agents", limits).unwrap();
+    let mut agent_settings = view["agents"]["stored"].clone();
+    agent_settings["environment_inheritance"] = json!("inherit_all");
+    save("agents", agent_settings).unwrap();
     let kept = stored("agent");
     assert_eq!(kept["name"], "Renamed");
     assert_eq!(kept["env"]["AGENT_TOKEN"], "token-sentinel");
@@ -143,17 +143,27 @@ fn acp_harnesses_save_one_at_a_time_keep_hidden_values_and_a_misconfigured_one_s
 
     // An agents section that can't be read still shows each registration's
     // problem, and its repair resets only what can't be read.
-    let mut limits = view["agents"]["stored"].clone();
-    limits["max_tool_rounds_per_input"] = json!(7);
-    save("agents", limits).unwrap();
+    let mut agent_settings = view["agents"]["stored"].clone();
+    agent_settings["native"]["agent_trace"] = json!(true);
+    save("agents", agent_settings).unwrap();
     let text = fs::read_to_string(&path).unwrap();
-    assert!(text.contains("max_turns = 5"), "{text}");
-    fs::write(&path, text.replace("max_turns = 5", "max_turns = 'nine'")).unwrap();
+    assert!(
+        text.contains("environment_inheritance = \"inherit_all\""),
+        "{text}"
+    );
+    fs::write(
+        &path,
+        text.replace(
+            "environment_inheritance = \"inherit_all\"",
+            "environment_inheritance = \"bogus\"",
+        ),
+    )
+    .unwrap();
     let view = workspace_settings(&settings).unwrap();
     assert!(view["agents"]["validation_errors"][0]
         .as_str()
         .unwrap()
-        .contains("max_turns"));
+        .contains("bogus"));
     assert!(view["agents"]["acp_harnesses"]["wrongtype"]["error"]
         .as_str()
         .unwrap()
@@ -170,8 +180,8 @@ fn acp_harnesses_save_one_at_a_time_keep_hidden_values_and_a_misconfigured_one_s
     assert!(!view.to_string().contains("token-sentinel"), "{view}");
     let repair = view["agents"]["repair_defaults"].clone();
     assert!(repair.get("acp_harnesses").is_none(), "{repair}");
-    assert_eq!(repair["max_turns"], 0);
-    assert_eq!(repair["max_tool_rounds_per_input"], 7);
+    assert_eq!(repair["environment_inheritance"], "inherit_core_only");
+    assert_eq!(repair["native"]["agent_trace"], true);
     save("agents", repair).unwrap();
     assert_eq!(stored("agent"), kept);
     assert_eq!(
@@ -179,6 +189,24 @@ fn acp_harnesses_save_one_at_a_time_keep_hidden_values_and_a_misconfigured_one_s
         json!([])
     );
     assert!(workspace_settings(&settings).unwrap()["agents"]["detected_acp_harnesses"].is_array());
+
+    // Existing spark.toml files that still carry retired native-loop keys load cleanly.
+    let with_retired = fs::read_to_string(&path).unwrap().replace(
+        "[agents]\n",
+        "[agents]\nmax_turns = 20\nmax_tool_rounds_per_input = 10\n\
+         default_command_timeout_ms = 10000\nmax_command_timeout_ms = 600000\n\
+         enable_loop_detection = true\nloop_detection_window = 10\nmax_subagent_depth = 1\n",
+    )
+        + "\n[agents.tool_output_limits]\nshell = 20000\n[agents.line_limits]\nshell = 200\n";
+    fs::write(&path, with_retired).unwrap();
+    let loaded = workspace_settings(&settings).unwrap();
+    assert_eq!(loaded["agents"]["validation_errors"], json!([]), "{loaded}");
+    assert_eq!(
+        loaded["agents"]["stored"]["environment_inheritance"],
+        "inherit_core_only"
+    );
+    assert_eq!(loaded["agents"]["stored"]["native"]["agent_trace"], true);
+    assert_eq!(stored("agent"), kept);
 }
 
 #[test]

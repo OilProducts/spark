@@ -3,6 +3,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::status_envelope::{
+    build_contract_repair_prompt, build_decision_envelope_prompt_appendix,
+    build_in_session_contract_repair_prompt, coerce_structured_text_outcome,
+    contract_failure_outcome, decision_envelope_json_schema, declared_decisions,
+    validate_write_contract_violation, StructuredContractViolation, StructuredTextOutcome,
+};
+use crate::Usage;
 use attractor_core::{
     attr_bool, attr_string, attr_text, dot_value_text, node_has_explicit_attr,
     resolve_context_read_contract, resolve_context_write_contract, AgentSettings, ContextMap,
@@ -13,15 +20,6 @@ use serde_json::{json, Value};
 use spark_common::debug::{CODEX_JSONRPC_TRACE_FILE_NAME, CODEX_JSONRPC_TRACE_PATH_METADATA_KEY};
 use spark_storage::{write_json_atomic, write_text_atomic, JsonWriteOptions};
 use thiserror::Error;
-use unified_llm_adapter::Usage;
-
-use crate::session::SessionSteeringHandle;
-use crate::status_envelope::{
-    build_contract_repair_prompt, build_decision_envelope_prompt_appendix,
-    build_in_session_contract_repair_prompt, coerce_structured_text_outcome,
-    contract_failure_outcome, decision_envelope_json_schema, declared_decisions,
-    validate_write_contract_violation, StructuredContractViolation, StructuredTextOutcome,
-};
 
 pub const DECLARED_CONTEXT_MISSING_SENTINEL: &str = "<missing>";
 pub const DECISION_ENVELOPE_RESPONSE_CONTRACT: &str = attractor_core::DECISION_ENVELOPE;
@@ -249,9 +247,8 @@ pub struct ActiveCodergenSession {
     pub reasoning_effort: Option<String>,
     pub project_path: Option<PathBuf>,
     pub metadata: BTreeMap<String, Value>,
-    pub steering: SessionSteeringHandle,
-    /// `(project_path, conversation_id)` of the node's agent turn, which
-    /// takes steering as a live message instead of through `steering`.
+    /// `(project_path, conversation_id)` of the node's live harness turn, which
+    /// takes steering as a live message.
     pub live_turn: Option<(String, String)>,
 }
 
@@ -299,28 +296,21 @@ pub struct ActiveCodergenSessionGuard {
 
 impl Drop for ActiveCodergenSessionGuard {
     fn drop(&mut self) {
-        let active = {
-            let mut state = self
-                .broker
-                .inner
-                .lock()
-                .expect("codergen intervention broker lock");
-            if let Some(key) = self.key.as_ref() {
-                if state
-                    .active
-                    .get(key)
-                    .is_some_and(|entry| entry.generation == self.generation)
-                {
-                    state.active.remove(key)
-                } else {
-                    None
-                }
-            } else {
-                state.unkeyed_active.remove(&self.generation)
+        let mut state = self
+            .broker
+            .inner
+            .lock()
+            .expect("codergen intervention broker lock");
+        if let Some(key) = self.key.as_ref() {
+            if state
+                .active
+                .get(key)
+                .is_some_and(|entry| entry.generation == self.generation)
+            {
+                state.active.remove(key);
             }
-        };
-        if let Some(active) = active {
-            active.session.steering.close();
+        } else {
+            state.unkeyed_active.remove(&self.generation);
         }
     }
 }
@@ -346,15 +336,12 @@ impl CodergenSessionInterventionBroker {
             generation,
             session,
         };
-        let replaced = if let Some(key) = key.clone() {
-            state.active.insert(key, entry)
+        if let Some(key) = key.clone() {
+            state.active.insert(key, entry);
         } else {
-            state.unkeyed_active.insert(generation, entry)
-        };
-        drop(state);
-        if let Some(replaced) = replaced {
-            replaced.session.steering.close();
+            state.unkeyed_active.insert(generation, entry);
         }
+        drop(state);
         ActiveCodergenSessionGuard {
             broker: self.clone(),
             generation,
@@ -491,62 +478,48 @@ impl CodergenSessionInterventionBroker {
             active
         };
 
-        if let Some((project_path, conversation_id)) = active.live_turn.as_ref() {
-            if let Ok(Some(spark_common::agent_settings::HarnessIdentity::Acp(id))) =
-                spark_common::agent_settings::HarnessIdentity::parse(&active.provider)
-            {
-                return rejected_intervention(
-                    &request,
-                    "backend_steering_unsupported",
-                    "live_turn",
-                    format!("ACP harness {id} does not accept messages during a turn."),
-                );
-            }
-            let provider = match active.provider.as_str() {
-                "claude-code" => "Claude Code",
-                "codex" => "Codex app-server",
-                _ => "agent",
-            };
-            if !crate::llm_backend::RustLlmAgentTurnBackend::send_live_message(
-                project_path,
-                conversation_id,
-                &uuid::Uuid::new_v4().to_string(),
-                &request.message,
-            ) {
-                return rejected_intervention(
-                    &request,
-                    "no_live_session",
-                    "live_turn",
-                    format!("The {provider} turn for this node is not running or is stopping."),
-                );
-            }
-            return CodergenChildInterventionResult {
-                run_id: request.child_run_id,
-                status: "delivered".to_string(),
-                delivery_mode: "live_turn".to_string(),
-                reason: request.reason,
-                message: format!("Sent to the running {provider} turn."),
-                target_node_id: request.target_node_id,
-            };
-        }
-        let payload = intervention_steering_payload(&request, &active);
-        if !active
-            .steering
-            .queue_steering_with_metadata(request.message.clone(), payload)
-        {
+        let Some((project_path, conversation_id)) = active.live_turn.as_ref() else {
             return rejected_intervention(
                 &request,
                 "backend_steering_unsupported",
                 "rust_session",
-                "Active Rust codergen session is no longer accepting steering.",
+                "Active codergen session does not support live steering.",
+            );
+        };
+        if let Ok(Some(spark_common::agent_settings::HarnessIdentity::Acp(id))) =
+            spark_common::agent_settings::HarnessIdentity::parse(&active.provider)
+        {
+            return rejected_intervention(
+                &request,
+                "backend_steering_unsupported",
+                "live_turn",
+                format!("ACP harness {id} does not accept messages during a turn."),
+            );
+        }
+        let provider = match active.provider.as_str() {
+            "claude-code" => "Claude Code",
+            "codex" => "Codex app-server",
+            _ => "agent",
+        };
+        if !crate::llm_backend::RustLlmAgentTurnBackend::send_live_message(
+            project_path,
+            conversation_id,
+            &uuid::Uuid::new_v4().to_string(),
+            &request.message,
+        ) {
+            return rejected_intervention(
+                &request,
+                "no_live_session",
+                "live_turn",
+                format!("The {provider} turn for this node is not running or is stopping."),
             );
         }
         CodergenChildInterventionResult {
             run_id: request.child_run_id,
             status: "delivered".to_string(),
-            delivery_mode: "rust_boundary_codergen_turn".to_string(),
+            delivery_mode: "live_turn".to_string(),
             reason: request.reason,
-            message: "Sent to the running agent session.".to_string(),
+            message: format!("Sent to the running {provider} turn."),
             target_node_id: request.target_node_id,
         }
     }
@@ -566,59 +539,6 @@ fn rejected_intervention(
         message: message.into(),
         target_node_id: request.target_node_id.clone(),
     }
-}
-
-fn intervention_steering_payload(
-    request: &CodergenChildInterventionRequest,
-    active: &ActiveCodergenSession,
-) -> BTreeMap<String, Value> {
-    let provider = request
-        .provider
-        .clone()
-        .or_else(|| normalized_optional(Some(active.provider.as_str())));
-    let model = request.model.clone().or_else(|| active.model.clone());
-    let reasoning_effort = request
-        .reasoning_effort
-        .clone()
-        .or_else(|| active.reasoning_effort.clone());
-    BTreeMap::from([
-        ("node_id".to_string(), json!(active.node_id.clone())),
-        ("message".to_string(), json!(request.message.clone())),
-        ("reason".to_string(), json!(request.reason.clone())),
-        ("source".to_string(), json!(request.source.clone())),
-        ("cycle".to_string(), json!(request.cycle)),
-        (
-            "child_run_id".to_string(),
-            json!(request.child_run_id.clone()),
-        ),
-        (
-            "parent_run_id".to_string(),
-            json!(request.parent_run_id.clone()),
-        ),
-        (
-            "parent_node_id".to_string(),
-            json!(request.parent_node_id.clone()),
-        ),
-        (
-            "root_run_id".to_string(),
-            json!(request.root_run_id.clone()),
-        ),
-        (
-            "target_node_id".to_string(),
-            json!(request.target_node_id.clone()),
-        ),
-        ("provider".to_string(), json!(provider)),
-        ("model".to_string(), json!(model)),
-        ("reasoning_effort".to_string(), json!(reasoning_effort)),
-        (
-            "project_path".to_string(),
-            json!(active
-                .project_path
-                .as_ref()
-                .map(|path| path.to_string_lossy().to_string())),
-        ),
-        ("metadata".to_string(), json!(active.metadata.clone())),
-    ])
 }
 
 fn default_manager_loop_source() -> String {

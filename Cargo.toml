@@ -15,7 +15,6 @@ members = [
     "crates/attractor-execution",
     "crates/attractor-api",
     "crates/spark-agent-adapter",
-    "crates/unified-llm-adapter",
 ]
 resolver = "2"
 

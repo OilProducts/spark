@@ -134,12 +134,10 @@ pub fn default_runtime_handler_runner_factory() -> RuntimeHandlerRunnerFactory {
     Arc::new(RuntimeHandlerRunner::new)
 }
 
-pub fn rust_llm_runtime_handler_runner_factory(
-    client: unified_llm_adapter::Client,
-) -> RuntimeHandlerRunnerFactory {
-    Arc::new(move || {
+pub fn harness_runtime_handler_runner_factory() -> RuntimeHandlerRunnerFactory {
+    Arc::new(|| {
         RuntimeHandlerRunner::new()
-            .with_rust_llm_client(client.clone())
+            .with_harness_codergen_backend()
             // Real deployments block human gates until answered; the default
             // factory (tests) keeps skip semantics.
             .with_blocking_human_gates()

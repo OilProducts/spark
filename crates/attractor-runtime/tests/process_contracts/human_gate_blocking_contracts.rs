@@ -87,11 +87,11 @@ fn spawn_flow_run(
     let mut run_record = record(run_id, &project_path);
     let launch_context = attractor_core::ContextMap::from([
         (
-            unified_llm_adapter::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
+            attractor_core::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
             serde_json::json!("codex"),
         ),
         (
-            unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
+            attractor_core::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
             serde_json::json!("compat-model"),
         ),
     ]);

@@ -22,7 +22,6 @@ spark-agent-adapter = { path = "../spark-agent-adapter" }
 spark-storage = { path = "../spark-storage" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
 tracing = "0.1"
-unified-llm-adapter = { path = "../unified-llm-adapter" }
 
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }

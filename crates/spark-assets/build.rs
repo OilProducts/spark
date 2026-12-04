@@ -25,7 +25,6 @@ fn main() {
         "assets/guides",
         "assets/playbooks",
         "assets/roles",
-        "assets/unified_llm/data/models.json",
     ] {
         println!("cargo:rerun-if-changed={path}");
     }

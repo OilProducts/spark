@@ -58,7 +58,6 @@ pub async fn serve(
 /// loopback URL, whose start clears any earlier token.
 pub fn build_served_app(
     settings: SparkSettings,
-    client: unified_llm_adapter::Client,
     listener: std::net::SocketAddr,
     companion: Option<std::net::SocketAddr>,
     install_agent_api: impl FnOnce(spark_agent_adapter::AgentApi) -> Result<(), String>,
@@ -86,8 +85,8 @@ pub fn build_served_app(
     let (app, publisher) = build_app_on_store(
         settings,
         conversation_store,
-        attractor_api::rust_llm_runtime_handler_runner_factory(client.clone()),
-        Arc::new(RustLlmAgentTurnBackend::new(client)),
+        attractor_api::harness_runtime_handler_runner_factory(),
+        Arc::new(RustLlmAgentTurnBackend::new()),
     );
     Ok((app, move |revision: &str| {
         publisher.publish_settings_change(
@@ -114,19 +113,6 @@ pub fn build_app(settings: SparkSettings) -> Result<Router, spark_storage::Stora
     build_app_with_runtime_handler_runner_factory_and_agent_turn_backend(
         settings,
         attractor_api::default_runtime_handler_runner_factory(),
-        agent_turn_backend,
-    )
-}
-
-pub fn build_app_with_rust_llm_client(
-    settings: SparkSettings,
-    client: unified_llm_adapter::Client,
-) -> Result<Router, spark_storage::StorageError> {
-    let agent_turn_backend: Arc<dyn AgentTurnBackend> =
-        Arc::new(RustLlmAgentTurnBackend::new(client.clone()));
-    build_app_with_runtime_handler_runner_factory_and_agent_turn_backend(
-        settings,
-        attractor_api::rust_llm_runtime_handler_runner_factory(client),
         agent_turn_backend,
     )
 }

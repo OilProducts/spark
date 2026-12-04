@@ -36,7 +36,7 @@ fn resolve_codex_executable(
     // An npm install on Windows has only shims, which a launch of `codex.exe`
     // never finds.
     if cfg!(windows) {
-        if let Some(shim) = find_codex_shim(path, &crate::local_environment::own_pathext()) {
+        if let Some(shim) = find_codex_shim(path, &crate::process_env::own_pathext()) {
             return shim;
         }
     }
@@ -56,12 +56,12 @@ fn find_codex_shim(path: Option<&OsStr>, pathext: &OsStr) -> Option<PathBuf> {
         })
         .map(|extension| format!("codex{extension}"))
         .collect::<Vec<_>>();
-    crate::local_environment::path_directories(path?).find_map(|directory| {
+    crate::process_env::path_directories(path?).find_map(|directory| {
         shims
             .iter()
             .map(|shim| directory.join(shim))
             .find(|shim| shim.is_file())
-            .map(crate::local_environment::launched)
+            .map(crate::process_env::launched)
     })
 }
 
@@ -71,7 +71,7 @@ fn find_codex_shim(path: Option<&OsStr>, pathext: &OsStr) -> Option<PathBuf> {
 pub(crate) fn codex_program(
     native: Option<&spark_common::agent_settings::NativeAgentSettings>,
 ) -> PathBuf {
-    crate::local_environment::launch_program(
+    crate::process_env::launch_program(
         native
             .and_then(|config| config.codex_binary.as_ref())
             .map(PathBuf::from)
@@ -80,7 +80,7 @@ pub(crate) fn codex_program(
 }
 
 fn find_complete_codex_on_path(path: Option<&OsStr>) -> Option<PathBuf> {
-    crate::local_environment::path_directories(path?)
+    crate::process_env::path_directories(path?)
         .map(|directory| directory.join(codex_binary_name()))
         .find_map(|candidate| complete_codex_candidate(&candidate))
 }
@@ -267,7 +267,7 @@ mod tests {
             let bin = env::split_paths(&path).last().unwrap();
             assert_eq!(shim, bin.join("codex.cmd"));
             let resolved = resolve_codex_executable(None, Some(&path), &[]);
-            let bare = crate::local_environment::find_executable_on_path("codex", Some(&path))
+            let bare = crate::process_env::find_executable_on_path("codex", Some(&path))
                 .expect("bare codex");
             for found in [resolved, bare] {
                 assert!(found.as_os_str().eq_ignore_ascii_case(&shim), "{found:?}");
@@ -307,8 +307,8 @@ mod tests {
         let path = env::join_paths([&earlier, &bin]).expect("PATH");
         let resolved = resolve_codex_executable(None, Some(&path), &[]);
         same(&resolved, earlier.join("codex.bat"));
-        let bare = crate::local_environment::find_executable_on_path("codex", Some(&path))
-            .expect("bare codex");
+        let bare =
+            crate::process_env::find_executable_on_path("codex", Some(&path)).expect("bare codex");
         same(&bare, resolved);
         // A complete bundle still wins.
         let complete = create_codex(&temp.path().join("complete"), true);

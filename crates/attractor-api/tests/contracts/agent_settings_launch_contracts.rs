@@ -501,17 +501,23 @@ fn selectors_name_the_harness_dispatch_runs() {
         )
     };
 
-    // `google` is Gemini.
+    // `claude_code` is `claude-code`, and direct-API providers are rejected.
     let body = h.start(
-        "run-google",
-        task(json!({"llm_provider": "google", "llm_model": "gemini-model"})),
+        "run-claude-alias",
+        task(json!({"llm_provider": "claude_code", "llm_model": "claude-model"})),
         PipelineStartRequest::default(),
     );
     assert_eq!(body["status"], "started", "{body}");
     assert_eq!(
         h.backend.take(),
-        vec![sent("task", "gemini", Some("gemini-model"))]
+        vec![sent("task", "claude-code", Some("claude-model"))]
     );
+    let rejected = h.start(
+        "run-google",
+        task(json!({"llm_provider": "google", "llm_model": "gemini-model"})),
+        PipelineStartRequest::default(),
+    );
+    assert_eq!(rejected["status"], "validation_error", "{rejected}");
 }
 
 /// A child flow and a continuation into another installed flow launch with
@@ -687,7 +693,7 @@ fn stored_defaults_are_validated_when_a_launch_inherits_from_them() {
     let temp = tempfile::tempdir().unwrap();
     let h = harness(
         temp.path(),
-        "[models]\nprovider = \"openai\"\nmodel = \"claude-sonnet-4-5\"\n",
+        "[models]\nprovider = \"openai\"\nmodel = \"gpt-5\"\n",
     );
     let task = || flow("invalid_default", json!({}), &[("task", json!({}))]);
     let launch = |run_id: &str, provider: Option<&str>, model: Option<&str>| {
@@ -708,16 +714,13 @@ fn stored_defaults_are_validated_when_a_launch_inherits_from_them() {
         let body = launch(run_id, None, model);
         assert_eq!(body["status"], "validation_error", "{run_id}: {body}");
         assert!(
-            body["error"]
-                .as_str()
-                .unwrap()
-                .contains("different provider"),
+            body["error"].as_str().unwrap().contains("codex"),
             "{run_id}: {body}"
         );
         assert_eq!(h.status(run_id), "");
     }
     for (run_id, provider, model) in [
-        ("run-same-provider-model", "openai", "gpt-explicit"),
+        ("run-claude-code", "claude-code", "claude-explicit"),
         ("run-other-provider", "codex", "explicit-model"),
     ] {
         let body = launch(run_id, Some(provider), Some(model));
@@ -726,7 +729,7 @@ fn stored_defaults_are_validated_when_a_launch_inherits_from_them() {
     assert_eq!(
         h.backend.take(),
         vec![
-            sent("task", "openai", Some("gpt-explicit")),
+            sent("task", "claude-code", Some("claude-explicit")),
             sent("task", "codex", Some("explicit-model")),
         ]
     );
@@ -826,7 +829,7 @@ fn result_summary_runs_with_the_launch_resolved_run_settings() {
     assert_eq!(summaries, vec![routed.clone(), routed]);
 }
 
-/// A launch's chosen effort level is lowercased for a direct API provider,
+/// A launch's chosen effort level is lowercased for native harnesses,
 /// and an ACP harness's or an unknown effort ID is kept exactly.
 #[test]
 fn launch_effort_is_normalized_for_every_harness_but_acp() {
@@ -836,15 +839,11 @@ fn launch_effort_is_normalized_for_every_harness_but_acp() {
         "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n",
     );
     for (run_id, provider, effort, expected) in [
-        ("run-effort-openai", "openai", "HIGH", "high"),
+        ("run-effort-codex", "codex", "HIGH", "high"),
+        ("run-effort-claude", "claude-code", "HIGH", "high"),
         ("run-effort-acp", "acp:fake", "HIGH", "HIGH"),
         // Effort IDs that are not a known level are opaque and kept.
-        (
-            "run-effort-opaque",
-            "openai",
-            "FutureEffort",
-            "FutureEffort",
-        ),
+        ("run-effort-opaque", "codex", "FutureEffort", "FutureEffort"),
     ] {
         let body = h.start(
             run_id,

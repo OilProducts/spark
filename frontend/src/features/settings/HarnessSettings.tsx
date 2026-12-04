@@ -205,8 +205,8 @@ export function HarnessSettings() {
                 <p>Agent settings can’t be read, so programs can’t be changed here and nothing can be checked: {view.validation_errors?.join(' ')}</p>
                 <Button size="sm" variant="outline" onClick={() => {
                     useStore.getState().setSettingsCategory('execution')
-                    requestAnimationFrame(() => document.getElementById('agent-session-limits')?.scrollIntoView({ block: 'start' }))
-                }}>Fix it in Execution › Agent session limits</Button>
+                    requestAnimationFrame(() => document.getElementById('agent-environment')?.scrollIntoView({ block: 'start' }))
+                }}>Fix it in Execution › Agent environment and diagnostics</Button>
             </div>}
             {catalogError && <p role="alert" className="text-sm text-destructive">Unable to check harnesses: {catalogError}</p>}
             {nativeRows.map(([id, status]) => <NativeHarness key={id} id={id} view={view} provider={providers[id]} status={status}

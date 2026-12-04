@@ -3,7 +3,6 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use unified_llm_adapter::Message;
 
 pub(crate) const INITIAL_CONTEXT_PATH_METADATA_KEY: &str = "spark.runtime.initial_context_path";
 
@@ -15,14 +14,6 @@ pub(crate) fn path_from_metadata(
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty())
         .map(PathBuf::from)
-}
-
-pub(crate) fn assembled_message_text(messages: &[Message]) -> String {
-    messages
-        .iter()
-        .flat_map(|message| message.content.iter())
-        .filter_map(|part| part.text_content())
-        .collect()
 }
 
 pub(crate) fn capture_if_configured(

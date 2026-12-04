@@ -7,8 +7,59 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use spark_common::events::TurnStreamEvent;
 use spark_common::forms::FormReply;
+use time::OffsetDateTime;
 
-use crate::history::HistoryTurn;
+use crate::attachments::AgentAttachment;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UserTurn {
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AgentAttachment>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub timestamp: OffsetDateTime,
+}
+
+impl UserTurn {
+    pub fn new(content: impl Into<String>) -> Self {
+        Self {
+            content: content.into(),
+            attachments: Vec::new(),
+            timestamp: OffsetDateTime::now_utc(),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        self.content.clone()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AssistantTurn {
+    pub content: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub timestamp: OffsetDateTime,
+}
+
+impl AssistantTurn {
+    pub fn new(content: impl Into<String>) -> Self {
+        Self {
+            content: content.into(),
+            timestamp: OffsetDateTime::now_utc(),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        self.content.clone()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "role", rename_all = "snake_case")]
+pub enum HistoryTurn {
+    User(UserTurn),
+    Assistant(AssistantTurn),
+}
 
 /// Metadata key for system instructions pinned to every turn of a
 /// conversation. Backends pass them as system instructions, never as prompt

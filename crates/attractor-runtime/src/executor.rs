@@ -1011,7 +1011,7 @@ fn launch_fresh_run(
     launch_context: &LaunchContext,
     runtime_context: &ContextMap,
 ) -> Result<ContextMap> {
-    use unified_llm_adapter::{
+    use attractor_core::{
         RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROVIDER_KEY, RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
     };
     let mut context = launch_context.values().clone();

@@ -315,7 +315,7 @@ fn utility_setting_round_trips_validates_and_leaves_older_files_unchanged() {
     let _env = claude_env();
     let (_temp, settings) = fixture();
     let older =
-        "schema_version = 1\n\n[models]\nprovider = 'anthropic'\nmodel = 'claude-sonnet-4-5'\n";
+        "schema_version = 1\n\n[models]\nprovider = 'claude-code'\nmodel = 'claude-sonnet-4-5'\n";
     fs::write(core(&settings), older).unwrap();
     load_core_settings(&core(&settings)).unwrap();
     let view = workspace_settings(&settings).unwrap();
@@ -325,7 +325,7 @@ fn utility_setting_round_trips_validates_and_leaves_older_files_unchanged() {
     assert_eq!(view["utility_models"]["effective"], Value::Null);
     assert_eq!(view["utility_models"]["validation_errors"], json!([]));
 
-    let group = json!({"provider": "anthropic", "model": "claude-haiku-4-5",
+    let group = json!({"provider": "claude-code", "model": "claude-haiku-4-5",
         "reasoning_effort": "low", "reasoning_summary": null, "service_tier": null});
     let view = save_utility(&settings, group.clone()).unwrap();
     assert_eq!(view["utility_models"]["stored"], group);

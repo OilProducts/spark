@@ -2013,10 +2013,10 @@ async fn conversation_resource_requires_revisions_for_every_model_selector() {
     assert_eq!(initial.0, StatusCode::OK);
     let initial_revision = initial.1["models"]["revision"].clone();
     let selectors = [
-        json!({"provider": "openai"}),
+        json!({"provider": "codex"}),
         json!({"model": "new-model"}),
         json!({"reasoning_effort": "high"}),
-        json!({"model_settings": {"provider": "openai"}}),
+        json!({"model_settings": {"provider": "codex"}}),
         json!({"model_settings": null}),
     ];
     for mut payload in selectors.clone() {
@@ -2034,7 +2034,7 @@ async fn conversation_resource_requires_revisions_for_every_model_selector() {
         uri,
         Some(json!({
             "project_path": "/projects/revisions", "expected_revision": initial_revision,
-            "provider": "openai", "model": "gpt-5"
+            "provider": "codex", "model": "gpt-5"
         })),
     )
     .await;
@@ -2794,7 +2794,7 @@ async fn reasoning_controls_round_trip_and_validate_at_settings_scopes() {
         .register_project("/projects/reasoning")
         .unwrap();
     let app = build_app(config).expect("app");
-    let group = json!({"provider":"openai", "model":"future-model", "reasoning_summary":"concise", "service_tier":"fast"});
+    let group = json!({"provider":"codex", "model":"future-model", "reasoning_summary":"concise", "service_tier":"fast"});
     for (scope, query) in [
         ("models", ""),
         (
@@ -3248,7 +3248,6 @@ async fn missing_harness_refusal_wording_for_launch_and_standing_role_chat() {
     let launch_err = launch_body["error"].as_str().unwrap();
     assert_eq!(launch_err, NO_HARNESS_SELECTED_ERROR);
     assert!(!launch_err.contains("No model is selected."));
-    assert!(!launch_err.contains("Select exactly one provider or LLM profile."));
 
     // 2. Standing roles whose file sets only reasoning_effort, service_tier, or reasoning_summary refuse chat with no-harness wording.
     for role_name in ["effort-only", "tier-only", "summary-only"] {
@@ -3316,7 +3315,6 @@ async fn missing_harness_refusal_wording_for_launch_and_standing_role_chat() {
             "{role_name}: {turn_err}"
         );
         assert!(!turn_err.contains("No model is selected."));
-        assert!(!turn_err.contains("Select exactly one provider or LLM profile."));
     }
 
     // 3. Standing role whose file sets no model fields contributes nothing and is never the reported source.
