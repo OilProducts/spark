@@ -361,7 +361,7 @@ export function formatDecisionMap(map: unknown): string {
 // Decisions never contain `=`, so the last `=` separates key from decision.
 // A nonblank line without both parts, or a key given twice, is an error: the
 // map is never silently reduced.
-export function parseDecisionMap(text: string): { map: Record<string, string>; errors: string[] } {
+export function parseDecisionMap(text: string, syntaxHint = 'key = decision'): { map: Record<string, string>; errors: string[] } {
     const map = new Map<string, string>()
     const errors: string[] = []
     text.split('\n').forEach((line, index) => {
@@ -370,7 +370,7 @@ export function parseDecisionMap(text: string): { map: Record<string, string>; e
         const key = separator < 0 ? '' : line.slice(0, separator).trim()
         const decision = separator < 0 ? '' : line.slice(separator + 1).trim()
         if (!key || !decision) {
-            errors.push(`Line ${index + 1} needs \`key = decision\`.`)
+            errors.push(`Line ${index + 1} needs \`${syntaxHint}\`.`)
         } else if (map.has(key)) {
             errors.push(`Line ${index + 1} repeats key ${key}.`)
         } else {

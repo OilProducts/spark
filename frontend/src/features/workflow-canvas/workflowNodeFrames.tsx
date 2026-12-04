@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
-import { Bot, Flag, GitFork, Merge, Play, Split, UserRound, Workflow, Wrench, type LucideIcon } from 'lucide-react';
+import { Bot, Flag, GitFork, Layers, Merge, Play, Split, UserRound, Workflow, Wrench, type LucideIcon } from 'lucide-react';
 
 import {
     getShapeNodeDimensions,
@@ -73,6 +73,7 @@ export const WORKFLOW_NODE_KINDS: Record<WorkflowNodeShape, { Icon: LucideIcon; 
     tripleoctagon: { Icon: Merge, caption: 'Fan in' },
     parallelogram: { Icon: Wrench, caption: 'Tool' },
     house: { Icon: Workflow, caption: 'Subflow' },
+    layers: { Icon: Layers, caption: 'Map' },
 };
 
 export function getWorkflowNodeContainerStyle(shape: WorkflowNodeShape): CSSProperties {
@@ -100,6 +101,8 @@ export function getWorkflowNodeContentClassName(shape: WorkflowNodeShape): strin
             return 'px-7 py-3';
         case 'house':
             return 'px-7 pt-7 pb-1.5';
+        case 'layers':
+            return 'pl-4 pr-6 pt-3 pb-2';
         case 'box':
         default:
             return 'px-4 py-1.5';
@@ -281,6 +284,40 @@ function ManagerNodeFrame({ palette, dimensions }: { palette: WorkflowNodeFrameP
     );
 }
 
+function MapNodeFrame({ palette, dimensions }: { palette: WorkflowNodeFramePalette; dimensions: WorkflowNodeDimensions }) {
+    const offset = 8;
+    const cardWidth = dimensions.width - offset - 3;
+    const cardHeight = dimensions.height - offset - 3;
+    return (
+        <SvgFrame
+            viewBoxWidth={dimensions.width}
+            viewBoxHeight={dimensions.height}
+            testId="workflow-node-frame-layers"
+        >
+            <rect
+                x={offset + 1.5}
+                y={1.5}
+                width={cardWidth}
+                height={cardHeight}
+                rx={8}
+                fill={palette.fillColor}
+                stroke={palette.nestedStrokeColor}
+                strokeWidth={FRAME_STROKE_WIDTH}
+            />
+            <rect
+                x={1.5}
+                y={offset + 1.5}
+                width={cardWidth}
+                height={cardHeight}
+                rx={8}
+                fill={palette.fillColor}
+                stroke={palette.strokeColor}
+                strokeWidth={FRAME_STROKE_WIDTH}
+            />
+        </SvgFrame>
+    );
+}
+
 export function WorkflowNodeFrame({
     shape,
     palette,
@@ -308,6 +345,8 @@ export function WorkflowNodeFrame({
             return <ToolNodeFrame palette={palette} dimensions={dimensions} />;
         case 'house':
             return <ManagerNodeFrame palette={palette} dimensions={dimensions} />;
+        case 'layers':
+            return <MapNodeFrame palette={palette} dimensions={dimensions} />;
         case 'box':
         default:
             return <BoxNodeFrame palette={palette} />;

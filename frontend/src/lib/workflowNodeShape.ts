@@ -10,6 +10,7 @@ export type WorkflowNodeShape =
     | 'tripleoctagon'
     | 'parallelogram'
     | 'house'
+    | 'layers'
 
 export type WorkflowNodeType =
     | 'startNode'
@@ -21,6 +22,20 @@ export type WorkflowNodeType =
     | 'fanInNode'
     | 'toolNode'
     | 'managerNode'
+    | 'mapNode'
+
+export const NODE_KIND_TO_SHAPE: Record<string, WorkflowNodeShape> = {
+    start: 'Mdiamond',
+    exit: 'Msquare',
+    agent_task: 'box',
+    human_gate: 'hexagon',
+    switch: 'diamond',
+    parallel: 'component',
+    fan_in: 'tripleoctagon',
+    tool: 'parallelogram',
+    subflow: 'house',
+    map: 'layers',
+}
 
 export type WorkflowNodeDimensions = {
     width: number
@@ -41,6 +56,7 @@ const SHAPE_NODE_TYPE: Record<WorkflowNodeShape, WorkflowNodeType> = {
     tripleoctagon: 'fanInNode',
     parallelogram: 'toolNode',
     house: 'managerNode',
+    layers: 'mapNode',
 }
 
 const SHAPE_DIMENSIONS: Record<WorkflowNodeShape, WorkflowNodeDimensions> = {
@@ -53,6 +69,7 @@ const SHAPE_DIMENSIONS: Record<WorkflowNodeShape, WorkflowNodeDimensions> = {
     tripleoctagon: { width: 220, height: 100 },
     parallelogram: { width: 212, height: 84 },
     house: { width: 212, height: 104 },
+    layers: { width: 216, height: 96 },
 }
 
 export function isWorkflowNodeShape(value?: string | null): value is WorkflowNodeShape {

@@ -385,6 +385,50 @@ describe('RunGraphCard', () => {
         expect(within(implementNode).queryByTestId('node-agent-settings')).not.toBeInTheDocument()
         expect(implementNode.querySelector('[data-node-id="implement"]')).not.toHaveAttribute('title')
     })
+
+    it('renders map nodes with their distinct frame and expands their child_previews', async () => {
+        const run = makeRun('run-map-graph', {
+            status: 'completed',
+            outcome: 'success',
+            current_node: 'done',
+        })
+        useStore.getState().setRunsSelectedRunId(run.run_id)
+        useStore.getState().updateRunDetailSession(run.run_id, { expandChildFlows: true })
+        loadRunGraphPreviewMock.mockResolvedValue({
+            status: 'ok',
+            graph: {
+                graph_attrs: {},
+                nodes: [
+                    { id: 'start', label: 'Start', kind: 'start' },
+                    { id: 'fan_items', label: 'Fan Items', kind: 'map' },
+                    { id: 'done', label: 'Done', kind: 'exit' },
+                ],
+                edges: [
+                    { from: 'start', to: 'fan_items' },
+                    { from: 'fan_items', to: 'done' },
+                ],
+                child_previews: {
+                    fan_items: {
+                        flow_name: 'workers/item',
+                        flow_label: 'Item Worker',
+                        graph: {
+                            nodes: [{ id: 'work', label: 'Work Item', kind: 'agent_task' }],
+                            edges: [],
+                        },
+                    },
+                },
+            },
+            diagnostics: [],
+            errors: [],
+        })
+
+        render(<RunGraphCard run={run} nodeStatusesById={{ fan_items: 'success' }} selectedNodeId={null} onSelectNode={vi.fn()} />)
+
+        const mapNode = await screen.findByTestId('rf__node-fan_items')
+        expect(within(mapNode).getByTestId('workflow-node-frame-layers')).toBeInTheDocument()
+        expect(within(mapNode).getByText('Fan Items')).toBeInTheDocument()
+        expect(screen.getByTestId('rf__node-__child_preview__fan_items__work')).toBeInTheDocument()
+    })
 })
 
 

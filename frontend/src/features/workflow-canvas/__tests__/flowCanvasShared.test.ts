@@ -1028,6 +1028,166 @@ describe('schema-2 routes and fork structure', () => {
         const gate = hydrated.nodes.map((node) => node.id === 'work' ? { ...node, data: { ...node.data, kind: 'human_gate' } } : node)
         expect(buildFlow('kinds', gate, hydrated.edges, hydrated.flowMetadata, saved).nodes.work.contracts).toBeUndefined()
     })
+
+    it('hydrates map nodes with distinct visual identity, expands child previews, and round-trips all map config fields losslessly', () => {
+        const mapFlow = {
+            schema_version: '2',
+            id: 'map_parent',
+            title: 'Map Parent',
+            nodes: {
+                start: {
+                    kind: 'start',
+                    label: 'Start',
+                    config: { kind: 'start' },
+                    routes: { next: { to: 'fan_out_items', description: 'Enter the map step.' } },
+                },
+                fan_out_items: {
+                    kind: 'map',
+                    label: 'Fan Out Items',
+                    config: {
+                        kind: 'map',
+                        flow_ref: 'workers/item',
+                        items_from: 'context.items',
+                        outputs_to: 'context.item_results',
+                        max_parallel: 3,
+                        id_field: 'id',
+                        depends_on_field: 'depends_on',
+                        execution_field: 'exec',
+                        on_item_failure: 'continue',
+                        input_map: {
+                            'context.item': 'item',
+                            'context.title': 'item.title',
+                            'context.idx': 'index',
+                            'context.deps': 'dependency_outputs',
+                            'context.branch': 'context.branch',
+                        },
+                        output_map: {
+                            'context.worker_summary': 'summary',
+                        },
+                    },
+                    contracts: {
+                        writes_context: ['context.item_results'],
+                    },
+                    routes: {
+                        done: { to: 'done', description: 'All items succeeded.' },
+                        empty: { to: 'done', description: 'No items to process.' },
+                        partial: { to: 'done', description: 'Some items succeeded.' },
+                        failed: { to: 'failed', description: 'No items succeeded.' },
+                    },
+                },
+                done: exitNode('completed', 'success'),
+                failed: exitNode('blocked', 'failure'),
+            },
+        }
+        const workerFlow = {
+            schema_version: '2',
+            id: 'worker_item',
+            title: 'Item Worker',
+            nodes: {
+                worker_start: {
+                    kind: 'start',
+                    label: 'Start',
+                    config: { kind: 'start' },
+                    routes: { next: { to: 'worker_done', description: 'Begin.' } },
+                },
+                worker_done: exitNode('completed', 'success'),
+            },
+        }
+        const preview: PreviewResponsePayload = {
+            status: 'ok',
+            flow: mapFlow,
+            graph: {
+                ...flowDefinitionToPreviewGraph(mapFlow),
+                child_previews: {
+                    fan_out_items: {
+                        flow_name: 'workers/item',
+                        flow_path: '/tmp/workers/item',
+                        flow_label: 'Item Worker',
+                        graph: flowDefinitionToPreviewGraph(workerFlow),
+                    },
+                },
+            },
+        }
+
+        const hydrated = buildHydratedFlowGraph('map-parent', preview, {
+            llm_model: '',
+            llm_provider: '',
+            reasoning_effort: '',
+        }, { expandChildren: true })
+
+        expect(hydrated).not.toBeNull()
+        const mapNode = hydrated?.nodes.find((node) => node.id === 'fan_out_items')
+        expect(mapNode).toMatchObject({
+            type: 'mapNode',
+            style: { width: 216, height: 96 },
+            data: {
+                kind: 'map',
+                shape: 'layers',
+                flow_ref: 'workers/item',
+                items_from: 'context.items',
+                outputs_to: 'context.item_results',
+                max_parallel: 3,
+                id_field: 'id',
+                depends_on_field: 'depends_on',
+                execution_field: 'exec',
+                on_item_failure: 'continue',
+            },
+        })
+        expect(hydrated?.nodes.some((node) => node.id === '__child_preview__fan_out_items__worker_start')).toBe(true)
+        expect(hydrated?.edges.find((edge) => edge.id === 'e-fan_out_items-child-preview-link')).toMatchObject({
+            source: 'fan_out_items',
+            target: '__child_preview__fan_out_items__worker_start',
+        })
+
+        const saved = buildFlow(
+            'map-parent',
+            filterAuthoredNodes(hydrated?.nodes ?? []),
+            filterAuthoredEdges(hydrated?.edges ?? []),
+            hydrated?.flowMetadata ?? {},
+            hydrated?.flow,
+        )
+        expect(saved.nodes.fan_out_items).toEqual(mapFlow.nodes.fan_out_items)
+
+        // Clearing optional fields omits them cleanly while preserving required map fields.
+        const clearedNodes = filterAuthoredNodes(hydrated?.nodes ?? []).map((node) => (
+            node.id === 'fan_out_items'
+                ? {
+                    ...node,
+                    data: {
+                        ...node.data,
+                        config: {
+                            kind: 'map',
+                            flow_ref: 'workers/item',
+                            items_from: 'context.items',
+                            outputs_to: 'context.item_results',
+                            on_item_failure: 'fail_fast',
+                        },
+                        max_parallel: '',
+                        id_field: '',
+                        depends_on_field: '',
+                        execution_field: '',
+                        on_item_failure: 'fail_fast',
+                        input_map: {},
+                        output_map: {},
+                    },
+                }
+                : node
+        ))
+        const savedCleared = buildFlow(
+            'map-parent',
+            clearedNodes,
+            filterAuthoredEdges(hydrated?.edges ?? []),
+            hydrated?.flowMetadata ?? {},
+            hydrated?.flow,
+        )
+        expect(savedCleared.nodes.fan_out_items.config).toEqual({
+            kind: 'map',
+            flow_ref: 'workers/item',
+            items_from: 'context.items',
+            outputs_to: 'context.item_results',
+            on_item_failure: 'fail_fast',
+        })
+    })
 })
 
 describe('routeLabels', () => {
