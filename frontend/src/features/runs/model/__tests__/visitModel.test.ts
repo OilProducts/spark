@@ -81,6 +81,7 @@ const flowNodes = visitFlowNodesFromSnapshot({
     validate: { kind: 'tool', label: 'Validate', config: { kind: 'tool', command: 'just test' } },
     diagnose: { kind: 'agent_task', label: 'Diagnose' },
     fan_out: { kind: 'parallel', label: 'Fan out' },
+    map_items: { kind: 'map', label: 'Map Items', config: { kind: 'map' } },
     lint: { kind: 'tool', label: 'Lint' },
     typecheck: { kind: 'tool', label: 'Typecheck' },
     ask: { kind: 'human', label: 'Ask', routes: { approve: { to: 'done', label: 'Approve' }, revise: { to: 'evaluate' } } },
@@ -241,6 +242,52 @@ describe('buildRunVisits', () => {
     expect(visits[0].childRun?.endedAt).not.toBeNull()
     // The runtime's "Child completed" note is not a reason; the child summary says what happened.
     expect(visits[0].reason).toBeNull()
+  })
+
+  it('links a map visit to all 0..N child runs even when they complete out of order', () => {
+    const journal = [
+      started('map_items', 0),
+      event('ChildRunStarted', { parent_node_id: 'map_items', child_run_id: 'child-a', child_flow_name: 'Worker' }),
+      event('ChildRunStarted', { parent_node_id: 'map_items', child_run_id: 'child-b', child_flow_name: 'Worker' }),
+      event('ChildRunCompleted', { parent_node_id: 'map_items', child_run_id: 'child-b', status: 'completed', outcome: 'success' }),
+      event('ChildRunCompleted', { parent_node_id: 'map_items', child_run_id: 'child-a', status: 'failed', outcome: 'failure', failure_reason: 'Worker timed out' }),
+      completed('map_items', 0, { decision: 'partial', notes: '1 of 2 items completed' }),
+    ]
+    const visits = build({
+      journal,
+      childRuns: [{
+        run_id: 'child-b',
+        executions: [{ run_id: 'child-b', node_id: 'work', stage_index: 1, attempt: 0, status: { status: 'completed', decision: 'done', notes: 'Processed item B.' } }],
+      }],
+    })
+    expect(visits).toHaveLength(1)
+    expect(visits[0].kind).toBe('map')
+    expect(visits[0].decision).toBe('partial')
+    expect(visits[0].reason).toBe('1 of 2 items completed')
+    expect(visits[0].childRuns).toHaveLength(2)
+    expect(visits[0].childRuns[0]).toMatchObject({
+      runId: 'child-a',
+      flowName: 'Worker',
+      status: 'failed',
+      outcome: 'failure',
+      summary: 'Worker timed out',
+    })
+    expect(visits[0].childRuns[0].endedAt).not.toBeNull()
+    expect(visits[0].childRuns[1]).toMatchObject({
+      runId: 'child-b',
+      flowName: 'Worker',
+      status: 'completed',
+      outcome: 'success',
+      summary: 'Processed item B.',
+    })
+    expect(visits[0].childRuns[1].endedAt).not.toBeNull()
+
+    // An empty map run records 0 child runs cleanly.
+    const emptyVisits = build({
+      journal: [started('map_items', 0), completed('map_items', 0, { decision: 'empty', notes: '0 items' })],
+    })
+    expect(emptyVisits[0].childRuns).toEqual([])
+    expect(emptyVisits[0].reason).toBe('0 items')
   })
 
   it('makes visits only of executions the journal started or the flow declares', () => {

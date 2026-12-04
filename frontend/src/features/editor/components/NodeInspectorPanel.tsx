@@ -28,6 +28,7 @@ type VisibilityConfig = {
     showToolCommand: boolean
     showParallelOptions: boolean
     showManagerOptions: boolean
+    showMapOptions?: boolean
     showAdvanced: boolean
     showGeneralAdvanced: boolean
     showLlmSettings: boolean
@@ -86,6 +87,7 @@ const NODE_KIND_OPTIONS = [
     { value: 'fan_in', label: 'Fan in' },
     { value: 'tool', label: 'Tool' },
     { value: 'subflow', label: 'Subflow' },
+    { value: 'map', label: 'Map' },
 ]
 
 export function NodeInspectorPanel({
@@ -497,11 +499,123 @@ export function NodeInspectorPanel({
                             />
                         ) : null}
 
+                        {kind === 'map' || visibility.showMapOptions ? (
+                            <>
+                                <div className="space-y-1.5">
+                                    <Label htmlFor={`${id}-map-flow-ref`}>Child flow reference</Label>
+                                    <Input
+                                        id={`${id}-map-flow-ref`}
+                                        value={(typeof config.flow_ref === 'string' ? config.flow_ref : (selectedNode?.data?.flow_ref as string)) || ''}
+                                        onChange={(event) => onPropertyChange('flow_ref', event.target.value)}
+                                        className="font-mono text-sm"
+                                        placeholder="workers/item"
+                                    />
+                                </div>
+                                <div className="space-y-1.5">
+                                    <Label htmlFor={`${id}-map-items-from`}>Items from</Label>
+                                    <Input
+                                        id={`${id}-map-items-from`}
+                                        value={(typeof config.items_from === 'string' ? config.items_from : (selectedNode?.data?.items_from as string)) || ''}
+                                        onChange={(event) => onPropertyChange('config.items_from', event.target.value)}
+                                        className="font-mono text-sm"
+                                        placeholder="context.items"
+                                    />
+                                </div>
+                                <div className="space-y-1.5">
+                                    <Label htmlFor={`${id}-map-outputs-to`}>Outputs to</Label>
+                                    <Input
+                                        id={`${id}-map-outputs-to`}
+                                        value={(typeof config.outputs_to === 'string' ? config.outputs_to : (selectedNode?.data?.outputs_to as string)) || ''}
+                                        onChange={(event) => onPropertyChange('config.outputs_to', event.target.value)}
+                                        className="font-mono text-sm"
+                                        placeholder="context.results"
+                                    />
+                                </div>
+                                <div className="grid grid-cols-2 gap-3">
+                                    <div className="space-y-1.5">
+                                        <Label htmlFor={`${id}-map-max-parallel`}>Max parallel</Label>
+                                        <Input
+                                            id={`${id}-map-max-parallel`}
+                                            value={
+                                                config.max_parallel !== undefined && config.max_parallel !== null
+                                                    ? String(config.max_parallel)
+                                                    : (selectedNode?.data?.max_parallel as number | string | undefined) ?? ''
+                                            }
+                                            onChange={(event) => onPropertyChange('config.max_parallel', event.target.value)}
+                                            placeholder="4"
+                                        />
+                                    </div>
+                                    <div className="space-y-1.5">
+                                        <Label htmlFor={`${id}-map-on-item-failure`}>On item failure</Label>
+                                        <NativeSelect
+                                            id={`${id}-map-on-item-failure`}
+                                            value={(config.on_item_failure ?? selectedNode?.data?.on_item_failure) === 'continue' ? 'continue' : 'fail_fast'}
+                                            onChange={(event) => onPropertyChange('config.on_item_failure', event.target.value)}
+                                        >
+                                            <option value="fail_fast">Fail fast</option>
+                                            <option value="continue">Continue</option>
+                                        </NativeSelect>
+                                    </div>
+                                </div>
+                                <div className="space-y-1.5">
+                                    <Label htmlFor={`${id}-map-id-field`}>ID field</Label>
+                                    <Input
+                                        id={`${id}-map-id-field`}
+                                        value={(typeof config.id_field === 'string' ? config.id_field : (selectedNode?.data?.id_field as string)) || ''}
+                                        onChange={(event) => onPropertyChange('config.id_field', event.target.value)}
+                                        className="font-mono text-sm"
+                                        placeholder="id"
+                                    />
+                                </div>
+                                <div className="space-y-1.5">
+                                    <Label htmlFor={`${id}-map-depends-on-field`}>Depends-on field</Label>
+                                    <Input
+                                        id={`${id}-map-depends-on-field`}
+                                        value={(typeof config.depends_on_field === 'string' ? config.depends_on_field : (selectedNode?.data?.depends_on_field as string)) || ''}
+                                        onChange={(event) => onPropertyChange('config.depends_on_field', event.target.value)}
+                                        className="font-mono text-sm"
+                                        placeholder="depends_on"
+                                    />
+                                </div>
+                                <div className="space-y-1.5">
+                                    <Label htmlFor={`${id}-map-execution-field`}>Execution field</Label>
+                                    <Input
+                                        id={`${id}-map-execution-field`}
+                                        value={(typeof config.execution_field === 'string' ? config.execution_field : (selectedNode?.data?.execution_field as string)) || ''}
+                                        onChange={(event) => onPropertyChange('config.execution_field', event.target.value)}
+                                        className="font-mono text-sm"
+                                        placeholder="execution"
+                                    />
+                                </div>
+                                <DecisionMapEditor
+                                    key={`${selectedNodeId}-input-map`}
+                                    label="Input map"
+                                    help="One `context.child_key = source` per line (`item`, `item.<path>`, `index`, `dependency_outputs`, or `context.*`)."
+                                    syntaxHint="child_key = source"
+                                    value={config.input_map ?? selectedNode?.data?.input_map}
+                                    onChange={(map) => onPropertyChange('config.input_map', map)}
+                                />
+                                <DecisionMapEditor
+                                    key={`${selectedNodeId}-output-map`}
+                                    label="Output map"
+                                    help="One `context.child_key = field` per line."
+                                    syntaxHint="child_key = field"
+                                    value={config.output_map ?? selectedNode?.data?.output_map}
+                                    onChange={(map) => onPropertyChange('config.output_map', map)}
+                                />
+                            </>
+                        ) : null}
+
                         {kind === 'exit' ? null : (
                             <StepRoutes
                                 key={selectedNodeId}
                                 kind={kind}
                                 stepId={selectedNodeId}
+                                mapFailurePolicy={
+                                    kind === 'map'
+                                        ? ((config.on_item_failure ?? selectedNode?.data?.on_item_failure) === 'continue' ? 'continue' : 'fail_fast')
+                                        : undefined
+                                }
                                 routes={selectedNodeRoutes}
                                 targets={routeTargets}
                                 onOpenRoute={onOpenRoute}
@@ -678,11 +792,13 @@ export function NodeInspectorPanel({
 function DecisionMapEditor({
     label,
     help,
+    syntaxHint = 'key = decision',
     value,
     onChange,
 }: {
     label: string
     help: string
+    syntaxHint?: string
     value: unknown
     onChange: (map: Record<string, string>) => void
 }) {
@@ -693,9 +809,9 @@ function DecisionMapEditor({
     const [lastShown, setLastShown] = useState(shown)
     if (shown !== lastShown) {
         setLastShown(shown)
-        if (shown !== formatDecisionMap(parseDecisionMap(draft).map)) setDraft(shown)
+        if (shown !== formatDecisionMap(parseDecisionMap(draft, syntaxHint).map)) setDraft(shown)
     }
-    const errors = parseDecisionMap(draft).errors
+    const errors = parseDecisionMap(draft, syntaxHint).errors
     const error = errors.length > 0 ? `${label}: ${errors.join(' ')}` : null
     useEffect(() => {
         setInvalidDraft(id, error)
@@ -711,7 +827,7 @@ function DecisionMapEditor({
                 value={draft}
                 onChange={(event) => {
                     setDraft(event.target.value)
-                    const parsed = parseDecisionMap(event.target.value)
+                    const parsed = parseDecisionMap(event.target.value, syntaxHint)
                     if (parsed.errors.length === 0) onChange(parsed.map)
                 }}
                 rows={3}
@@ -772,6 +888,7 @@ function RoleField({ value, onChange }: { value: string; onChange: (role: string
 function StepRoutes({
     kind,
     stepId,
+    mapFailurePolicy,
     routes,
     targets,
     onOpenRoute,
@@ -779,6 +896,7 @@ function StepRoutes({
 }: {
     kind: string
     stepId: string
+    mapFailurePolicy?: 'fail_fast' | 'continue'
     routes: StepRoute[]
     targets: { id: string; title: string }[]
     onOpenRoute: (edgeId: string) => void
@@ -789,9 +907,14 @@ function StepRoutes({
     const [decision, setDecision] = useState('')
     const targetRef = useRef<HTMLSelectElement>(null)
     const isFork = kind === 'parallel'
+    const isMap = kind === 'map'
+    const mapDecisions: readonly string[] = mapFailurePolicy === 'continue'
+        ? ['done', 'empty', 'partial', 'failed']
+        : ['done', 'empty', 'failed']
     // Start and fan-in steps have exactly one route, `next`.
     const single = kind === 'start' || kind === 'fan_in'
-    const key = isFork || single ? '' : decision.trim()
+    const selectedDecision = isMap && decision && !mapDecisions.includes(decision) ? '' : decision
+    const key = isFork || single ? '' : selectedDecision.trim()
     const duplicate = key !== '' && routes.some((route) => route.name === key)
     const add = () => {
         onAddRoute(target, key)
@@ -803,6 +926,11 @@ function StepRoutes({
         <section aria-labelledby={`${id}-title`} data-testid="node-routes" className="space-y-2 rounded-xl bg-muted p-3">
             <h3 id={`${id}-title`} className="text-sm font-semibold text-foreground">{isFork ? 'Branches' : 'Routes'}</h3>
             {isFork ? <p className="text-xs text-muted-foreground">Open a branch to make it the join.</p> : null}
+            {isMap ? (
+                <p className="text-xs text-muted-foreground">
+                    Allowed decisions: <code>done</code> (required), <code>empty</code>, {mapFailurePolicy === 'continue' ? <><code>partial</code>, </> : null}<code>failed</code>.
+                </p>
+            ) : null}
             {routes.length === 0 ? (
                 <p className="text-xs text-muted-foreground">{isFork ? 'No branches yet.' : 'No routes yet.'}</p>
             ) : (
@@ -841,14 +969,35 @@ function StepRoutes({
                             ))}
                         </NativeSelect>
                     </div>
-                    {isFork || single ? null : (
+                    {isFork || single ? null : isMap ? (
+                        <div className="space-y-1.5">
+                            <Label htmlFor={`${id}-decision`}>Decision ID</Label>
+                            <NativeSelect
+                                id={`${id}-decision`}
+                                aria-describedby={duplicate ? `${id}-duplicate` : undefined}
+                                aria-invalid={duplicate || undefined}
+                                value={selectedDecision}
+                                onChange={(event) => setDecision(event.target.value)}
+                            >
+                                <option value="">Auto (first unused)</option>
+                                {mapDecisions.map((option) => (
+                                    <option key={option} value={option}>
+                                        {option}
+                                    </option>
+                                ))}
+                            </NativeSelect>
+                            {duplicate ? (
+                                <p id={`${id}-duplicate`} className="text-xs text-warning">This step already has a {key} route.</p>
+                            ) : null}
+                        </div>
+                    ) : (
                         <div className="space-y-1.5">
                             <Label htmlFor={`${id}-decision`}>Decision ID (optional)</Label>
                             <Input
                                 id={`${id}-decision`}
                                 aria-describedby={duplicate ? `${id}-duplicate` : undefined}
                                 aria-invalid={duplicate || undefined}
-                                value={decision}
+                                value={selectedDecision}
                                 onChange={(event) => setDecision(event.target.value)}
                                 className="font-mono text-sm"
                                 placeholder="next"

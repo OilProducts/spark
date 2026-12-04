@@ -180,7 +180,7 @@ Each node is `<node id>.md`. Node ids use letters, digits, `_`, or `-`; `flow`,
 `index`, and `log` are reserved.
 
 - `type` is the node kind: `start`, `exit`, `agent_task`, `human_gate`,
-  `switch`, `parallel`, `fan_in`, `tool`, or `subflow`.
+  `switch`, `parallel`, `fan_in`, `tool`, `subflow`, or `map`.
 - `title` is the node label.
 - `description`, `config`, `runtime`, `contracts`, `manager`, `retry`,
   `execution`, `ui`, and `extensions` keep the `FlowNode` field names
@@ -208,13 +208,14 @@ nested-object lookup and no trimming. A flow owns every `context.*` key;
 Spark owns every other key.
 
 - A flow writes only `context.*` keys: its `inputs`,
-  `contracts.writes_context`, tool `output_map` destinations and subflow
-  `output_map` parent keys.
+  `contracts.writes_context`, tool `output_map` destinations, subflow
+  `output_map` parent keys and map `config.outputs_to`.
 - A node reads through `contracts.reads_context`, a switch's `config.on`,
   tool `env_map` values, `runtime.workdir_from`,
-  `manager.child_workdir_from`, subflow `input_map` values and the keys in
-  `manager.stop_condition`. It may read `context.*` keys and the Spark keys
-  below; every other Spark key is private.
+  `manager.child_workdir_from`, subflow `input_map` values, map
+  `config.items_from`, `context.*` entries in map `config.input_map`, and the
+  keys in `manager.stop_condition`. It may read `context.*` keys and the Spark
+  keys below; every other Spark key is private.
 - Every `context.*` key a node reads needs a possible source: a flow input,
   or a write on a node that can run before it. A parallel branch's writes
   are visible only later in that branch, never to a sibling, the join or
@@ -267,6 +268,7 @@ Where each decision comes from depends on the kind:
 | `parallel` | None; the fork enters its join (see Parallel Branches). |
 | `fan_in` | Built-in `next`, its only route. |
 | `subflow` | The child's result, mapped through `config.results` (see Subflows). |
+| `map` | Built-in `done`, `empty`, `partial`, or `failed` (see Dynamic Map). |
 | `exit` | None; it ends the run with its declared result. |
 
 ### Agent Decisions
@@ -755,6 +757,104 @@ completed entry's `context` and reports missing or failed branches instead of
 counting them as covered. Branches themselves start without `parallel.results`,
 so an entry never contains an earlier fork's results.
 
+## Dynamic Map
+
+A `map` node fans out over a runtime JSON array in parent context, running one
+child flow per item and writing the ordered results back to `config.outputs_to`.
+Unlike `parallel`, the item count and dependencies come from context at runtime
+rather than fixed branches in the flow definition.
+
+```yaml
+type: map
+title: Run Tasks
+config:
+  flow_ref: workers/task
+  items_from: context.tasks
+  outputs_to: context.task_results
+  max_parallel: 2
+  id_field: id
+  depends_on_field: depends_on
+  execution_field: execution
+  on_item_failure: continue
+  input_map:
+    context.task.id: item.id
+    context.task.title: item.title
+    context.task.index: index
+    context.task.deps: dependency_outputs
+    context.repo.branch: context.repo.branch
+  output_map:
+    context.worker.summary: summary
+contracts:
+  writes_context:
+  - context.task_results
+routes:
+  done:
+    to: synthesize
+    description: Every item child run succeeded.
+  empty:
+    to: done
+    description: The input array was empty; nothing to run.
+  partial:
+    to: synthesize
+    description: Some items succeeded and others failed or were skipped.
+  failed:
+    to: failed
+    description: No item completed successfully.
+```
+
+Required `config` fields:
+
+- `flow_ref`: child flow reference, resolved relative to the parent flow's
+  directory like `subflow`.
+- `items_from`: `context.*` key holding a JSON array (must have an upstream
+  source; a missing or non-array value fails the node).
+- `outputs_to`: `context.*` key where the ordered result array is written (must
+  be listed in `contracts.writes_context`).
+
+Optional `config` fields:
+
+- `max_parallel`: positive integer concurrency cap (default `4`). Set `1` to run
+  items strictly sequentially in array order; values greater than `1` run ready
+  items concurrently up to the cap.
+- `id_field`: item object field carrying a unique, non-empty string ID per item.
+- `depends_on_field`: item object field carrying an array of dependency item IDs
+  (requires `id_field`). Items run as a DAG once every declared dependency has
+  completed successfully; unknown IDs, self-dependencies, duplicates, or cycles
+  fail the node before any child launches.
+- `execution_field`: item object field holding an optional per-item execution
+  override object (`llm_provider`, `llm_model`, `reasoning_effort`,
+  `reasoning_summary`, `service_tier`, `session_config`, and `node_overrides`
+  keyed by child node ID).
+- `on_item_failure`: `fail_fast` (default) cancels in-flight siblings and skips
+  unstarted items on the first failure; `continue` keeps scheduling ready items
+  and marks transitive dependents of failed items `skipped`.
+- `input_map`: maps child `context.*` keys to item or parent sources. Supported
+  sources are `item` (whole item value), `item.<path>` (dotted field path on an
+  item object; missing paths are omitted), `index` (0-based array index),
+  `dependency_outputs` (object keyed by dependency item ID mapping to each
+  dependency's extracted `outputs`; requires `depends_on_field`), and
+  `context.*` (parent context key, validated as a declared read).
+- `output_map`: maps child `context.*` keys to field names extracted into each
+  item record's `outputs` object.
+
+Each entry written to `outputs_to` matches the original `items_from` order and
+records `index`, optional `id`, `status` (`completed`, `failed`, `skipped`, or
+`canceled`), `outcome`, optional `run_id`, optional `failure_reason`, and
+`outputs`.
+
+Allowed routes on a `map` node:
+
+- `done` (required): every item succeeded; also taken when `items_from` is empty
+  and `empty` is not declared, or when some items succeeded under `continue` and
+  `partial` is not declared.
+- `empty` (optional): `items_from` is `[]` (writes `[]` to `outputs_to`).
+- `partial` (optional, allowed only when `on_item_failure: continue`): some
+  items succeeded while others failed or were skipped (or all failed when
+  `failed` is not declared).
+- `failed` (optional): an item failed under `fail_fast`, or zero items succeeded
+  under `continue`. When neither `failed` (nor `partial` under `continue`) is
+  declared, the node fails with an execution error.
+
 ## Loops and Visit Limits
 
 A visit is one entry into a node through routing. Every node may be visited
@@ -840,7 +940,7 @@ spark flow validate --dir <project>/.spark/definitions/flows/examples/my-flow --
 Validation assembles the directory into a `FlowDefinition`, applies semantic
 rules, and then verifies the runtime graph derived from the typed model. It
 checks decision IDs and descriptions, route targets, each kind's decision
-domain, exit results, tool, switch and subflow mappings, fork structure,
+domain, exit results, tool, switch, subflow and map mappings, fork structure,
 reachability from start and a path from every node to an exit. Removed
 settings — `condition` and `weight` on routes, `conditional` nodes,
 `runtime.error_policy`, `allow_partial`, `auto_status`, `goal_gate`,

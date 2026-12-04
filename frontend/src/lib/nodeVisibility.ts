@@ -8,6 +8,7 @@ export type HandlerType =
     | 'parallel.fan_in'
     | 'tool'
     | 'stack.manager_loop'
+    | 'map'
     | 'unknown'
 
 const NODE_KIND_HANDLER_TYPE: Record<string, HandlerType> = {
@@ -20,6 +21,7 @@ const NODE_KIND_HANDLER_TYPE: Record<string, HandlerType> = {
     fan_in: 'parallel.fan_in',
     tool: 'tool',
     subflow: 'stack.manager_loop',
+    map: 'map',
 }
 
 export function getHandlerType(kind?: string): HandlerType {
@@ -35,6 +37,7 @@ export function getNodeFieldVisibility(handlerType: HandlerType) {
     const showToolCommand = handlerType === 'tool'
     const showParallelOptions = handlerType === 'parallel'
     const showManagerOptions = handlerType === 'stack.manager_loop'
+    const showMapOptions = handlerType === 'map'
     const showLlmSettings = handlerType === 'codergen'
     const showAdvanced = !(isStartOrExit || isHumanOrSwitch)
     const showGeneralAdvanced = showAdvanced
@@ -44,6 +47,7 @@ export function getNodeFieldVisibility(handlerType: HandlerType) {
         showToolCommand,
         showParallelOptions,
         showManagerOptions,
+        showMapOptions,
         showAdvanced,
         showGeneralAdvanced,
         showLlmSettings,

@@ -1412,11 +1412,21 @@ fn guide_model_icon_and_provider_template_resources_are_available() {
             "spark-operations.md".to_string()
         ]
     );
-    assert!(guides::flow_definition_authoring_guide()
-        .expect("flow authoring")
-        .text()
-        .expect("guide utf-8")
-        .contains("type: Flow"));
+    let flow_guide_asset = guides::flow_definition_authoring_guide().expect("flow authoring");
+    let flow_guide = flow_guide_asset.text().expect("guide utf-8");
+    for expected in [
+        "type: Flow",
+        "type: map",
+        "items_from",
+        "outputs_to",
+        "dependency_outputs",
+        "on_item_failure",
+    ] {
+        assert!(
+            flow_guide.contains(expected),
+            "flow-definition-authoring.md lacks {expected}"
+        );
+    }
     let operations_guide = guides::spark_operations_guide().expect("operations");
     let operations = operations_guide.text().expect("guide utf-8");
     for expected in [

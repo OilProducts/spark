@@ -14,6 +14,7 @@ import { toExtensionAttrEntries } from "@/lib/extensionAttrs"
 import {
     getReactFlowNodeTypeForShape,
     getShapeNodeStyle,
+    NODE_KIND_TO_SHAPE,
     normalizeWorkflowNodeShape,
 } from '@/lib/workflowNodeShape'
 import { useNarrowViewport } from '@/lib/useNarrowViewport'
@@ -43,17 +44,6 @@ const INSPECTOR_SAVE_DEBOUNCE_MS = 600
 type FlowGraphSnapshot = {
     nodes: Node[]
     edges: Edge[]
-}
-const NODE_KIND_TO_SHAPE: Record<string, string> = {
-    start: 'Mdiamond',
-    exit: 'Msquare',
-    agent_task: 'box',
-    human_gate: 'hexagon',
-    switch: 'diamond',
-    parallel: 'component',
-    fan_in: 'tripleoctagon',
-    tool: 'parallelogram',
-    subflow: 'house',
 }
 
 function resolveInspectorScope({
@@ -86,12 +76,21 @@ export function applyNodePropertyChangeToData(
     if (key.startsWith('config.')) {
         const nextConfig = { ...existingConfig }
         const field = key.slice('config.'.length)
-        if (value === '' || value === false) {
+        const isEmptyObject = typeof value === 'object' && value !== null && Object.keys(value).length === 0
+        if (value === '' || value === false || isEmptyObject) {
             delete nextConfig[field]
         } else {
             nextConfig[field] = value
         }
-        return { ...data, config: nextConfig }
+        const nextData: Record<string, unknown> = { ...data, config: nextConfig }
+        if (field in nextData && field !== 'kind') {
+            if (value === '' || value === false || isEmptyObject) {
+                delete nextData[field]
+            } else {
+                nextData[field] = value
+            }
+        }
+        return nextData
     }
     const nextData = { ...data, [key]: value }
     if (key === 'kind' && typeof value === 'string') {
@@ -101,12 +100,32 @@ export function applyNodePropertyChangeToData(
         if (value === 'subflow' && typeof nextData.flow_ref !== 'string') {
             nextData.flow_ref = typeof existingConfig.flow_ref === 'string' ? existingConfig.flow_ref : 'child'
         }
+        if (value === 'map') {
+            nextData.config = {
+                kind: 'map',
+                flow_ref: '',
+                items_from: '',
+                outputs_to: '',
+                on_item_failure: 'fail_fast',
+            }
+            nextData.flow_ref = ''
+            nextData.items_from = ''
+            nextData.outputs_to = ''
+            nextData.on_item_failure = 'fail_fast'
+            delete nextData.max_parallel
+            delete nextData.id_field
+            delete nextData.depends_on_field
+            delete nextData.execution_field
+            delete nextData.input_map
+            delete nextData.output_map
+        }
     }
     if (key === 'flow_ref') {
-        const existingConfig = nextData.config && typeof nextData.config === 'object'
+        const currentConfig = nextData.config && typeof nextData.config === 'object'
             ? nextData.config as Record<string, unknown>
             : {}
-        nextData.config = { ...existingConfig, kind: 'subflow', flow_ref: value }
+        const configKind = nextData.kind === 'map' || currentConfig.kind === 'map' ? 'map' : 'subflow'
+        nextData.config = { ...currentConfig, kind: configKind, flow_ref: value }
     }
     return nextData
 }

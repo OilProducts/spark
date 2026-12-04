@@ -133,6 +133,12 @@ describe('Sidebar node shape authoring', () => {
         await waitFor(() => {
             expect(screen.getByTestId('workflow-node-frame-hexagon')).toBeInTheDocument()
         })
+
+        fireEvent.change(kindSelect as HTMLSelectElement, { target: { value: 'map' } })
+
+        await waitFor(() => {
+            expect(screen.getByTestId('workflow-node-frame-layers')).toBeInTheDocument()
+        })
     })
 
     it('does not expose shape/type drift warnings in the kind-based inspector', async () => {
