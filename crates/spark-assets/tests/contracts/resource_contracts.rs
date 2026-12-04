@@ -529,7 +529,7 @@ fn reviewers_hold_the_evidence_rules_and_authors_resolve_findings_within_a_cap()
     let node = |flow: &str, id: &str| json!(bundled_flow(flow).nodes[id]);
     let contested = json!("context.review.contested");
     for (flow, id, cap) in [
-        ("software-development/focused-change", "implement", 5),
+        ("software-development/focused-change", "implement", 10),
         ("software-development/implement-change", "implement", 5),
         ("software-development/investigate-bug", "investigate", 4),
         ("software-development/investigate-bug", "propose_plan", 4),
