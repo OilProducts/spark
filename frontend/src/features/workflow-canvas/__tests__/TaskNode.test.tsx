@@ -104,7 +104,7 @@ describe('TaskNode', () => {
     })
 
     it('draws the canonical frame on each step in a mixed graph', () => {
-        const shapes = ['Mdiamond', 'Msquare', 'box', 'hexagon', 'diamond', 'component', 'tripleoctagon', 'parallelogram', 'house'] as const
+        const shapes = ['Mdiamond', 'Msquare', 'box', 'hexagon', 'diamond', 'component', 'tripleoctagon', 'parallelogram', 'house', 'layers'] as const
         const nodes = shapes.map((shape, index) => ({
             id: shape,
             type: getReactFlowNodeTypeForShape(shape),
@@ -120,6 +120,8 @@ describe('TaskNode', () => {
                 expect(frame.querySelector('path[d]:not([d=""]), rect[width][height]')).not.toBeNull()
             }
         }
+        expect(screen.getByTestId('workflow-node-layers')).toHaveTextContent('Map')
+        expect(screen.getByTestId('workflow-node-frame-layers').querySelectorAll('rect')).toHaveLength(2)
         const humanGateOutline = screen.getByTestId('workflow-node-frame-hexagon').querySelector('path')?.getAttribute('d') ?? ''
         expect(humanGateOutline.match(/[MLHV]/g)).toHaveLength(6)
 

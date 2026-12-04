@@ -589,9 +589,15 @@ function RunVisitView({
     const outcomePill = (
         <StatusPill data-testid="run-visit-view-outcome" tone={OUTCOME_TONES[visit.outcome]}>{outcomeLabel}</StatusPill>
     )
-    const workTitle = visit.kind === 'tool' ? 'Command' : visit.kind === 'subflow' ? 'Child run' : 'Transcript'
-    // Only agents, tools and subflows do work of their own; a gate, switch or fan-out has only its result.
-    const hasWork = visit.kind === 'agent_task' || visit.kind === 'tool' || visit.kind === 'subflow' || entries.length > 0
+    const workTitle = visit.kind === 'tool'
+        ? 'Command'
+        : visit.kind === 'subflow'
+            ? 'Child run'
+            : visit.kind === 'map'
+                ? 'Child runs'
+                : 'Transcript'
+    // Only agents, tools, subflows and maps do work of their own; a gate, switch or fan-out has only its result.
+    const hasWork = visit.kind === 'agent_task' || visit.kind === 'tool' || visit.kind === 'subflow' || visit.kind === 'map' || entries.length > 0
 
     return (
         <article ref={articleRef} data-testid="run-visit-view" data-visit-key={visit.key} className="flex flex-col gap-5 pb-6">
@@ -738,6 +744,7 @@ function RunVisitView({
             {hasWork ? <section data-testid="run-visit-work" className="flex flex-col gap-3">
                 <SectionHeading
                     as="h3"
+                    count={visit.kind === 'map' && visit.childRuns.length > 0 ? visit.childRuns.length : undefined}
                     action={hasThinking ? <ShowThinkingToggle pressed={showThinking} onPressedChange={setShowThinking} /> : null}
                 >
                     {workTitle}
@@ -769,6 +776,55 @@ function RunVisitView({
                         </div>
                     ) : (
                         <p className="text-sm text-muted-foreground">No child run was recorded for this visit.</p>
+                    )
+                ) : visit.kind === 'map' ? (
+                    visit.childRuns.length > 0 ? (
+                        <ul data-testid="run-visit-child-runs" className="space-y-2.5 text-sm">
+                            {visit.childRuns.map((child) => {
+                                const childTone: StatusTone = child.outcome === 'failure' || child.status === 'failed'
+                                    ? 'destructive'
+                                    : child.status === 'canceled' || child.status === 'cancelled'
+                                        ? 'warning'
+                                        : child.endedAt
+                                            ? 'success'
+                                            : 'info'
+                                const childStatusLabel = child.outcome === 'failure' || child.status === 'failed'
+                                    ? 'Failed'
+                                    : child.status === 'canceled' || child.status === 'cancelled'
+                                        ? 'Canceled'
+                                        : child.endedAt
+                                            ? 'Completed'
+                                            : 'Running'
+                                const childDuration = formatVisitDuration(visitDurationMs({ startedAt: child.startedAt, endedAt: child.endedAt }, now))
+                                return (
+                                    <li key={child.runId} data-testid="run-visit-child-run" data-child-run-id={child.runId} className="space-y-1">
+                                        <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                            <StatusPill tone={childTone}>{childStatusLabel}</StatusPill>
+                                            <span className="text-foreground">{child.flowName ?? 'Child run'}</span>
+                                            <code className="font-mono text-xs text-muted-foreground">{child.runId}</code>
+                                            {childDuration ? (
+                                                <span className="text-muted-foreground tabular-nums">{childDuration}</span>
+                                            ) : null}
+                                            <Button
+                                                type="button"
+                                                variant="link"
+                                                size="sm"
+                                                className="h-auto p-0 align-baseline"
+                                                data-testid="run-visit-open-child-run"
+                                                onClick={() => onOpenRun(child.runId)}
+                                            >
+                                                Open child run
+                                            </Button>
+                                        </p>
+                                        {child.summary ? (
+                                            <p className="max-w-[72ch] whitespace-pre-wrap text-foreground/90">{child.summary}</p>
+                                        ) : null}
+                                    </li>
+                                )
+                            })}
+                        </ul>
+                    ) : (
+                        <p data-testid="run-visit-child-runs-empty" className="text-sm text-muted-foreground">No child runs were recorded for this visit.</p>
                     )
                 ) : (
                     <Transcript

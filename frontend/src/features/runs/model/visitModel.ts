@@ -50,6 +50,7 @@ export interface VisitChildRun {
     flowName: string | null
     startedAt: string
     endedAt: string | null
+    status?: string | null
     outcome: string | null
     summary: string | null
 }
@@ -80,6 +81,8 @@ export interface RunVisit {
      */
     next: { key: string; loopBack: boolean; retry: boolean } | null
     childRun: VisitChildRun | null
+    /** All child runs started by this visit in launch order (0..1 for subflow, 0..N for map). */
+    childRuns: VisitChildRun[]
     /** The fan-out visit a parallel branch visit belongs to. */
     parentKey: string | null
     /**
@@ -185,6 +188,7 @@ export function buildRunVisits({
                     status: null,
                     next: null,
                     childRun: null,
+                    childRuns: [],
                     parentKey: null,
                 },
                 startSequence,
@@ -267,6 +271,7 @@ export function buildRunVisits({
             status: null,
             next: null,
             childRun: null,
+            childRuns: [],
             parentKey: parent.visit.key,
             executionIdentity: null,
         },
@@ -302,22 +307,35 @@ export function buildRunVisits({
             const childRunId = asString(event.payload.child_run_id)
             const parent = latestRootVisitBefore(asString(event.payload.parent_node_id), event.sequence)
             if (childRunId && parent) {
-                parent.visit.childRun = {
-                    runId: childRunId,
-                    flowName: asString(event.payload.child_flow_name),
-                    startedAt: event.receivedAt,
-                    endedAt: null,
-                    outcome: null,
-                    summary: childRunSummary(childRuns, childRunId),
+                const existing = parent.visit.childRuns.find((candidate) => candidate.runId === childRunId)
+                if (!existing) {
+                    const child: VisitChildRun = {
+                        runId: childRunId,
+                        flowName: asString(event.payload.child_flow_name),
+                        startedAt: event.receivedAt,
+                        endedAt: null,
+                        status: 'running',
+                        outcome: null,
+                        summary: childRunSummary(childRuns, childRunId),
+                    }
+                    parent.visit.childRuns.push(child)
+                    parent.visit.childRun = child
                 }
             }
         } else if (event.type === 'ChildRunCompleted') {
             const childRunId = asString(event.payload.child_run_id)
-            const parent = journalRoots.find((draft) => draft.visit.childRun?.runId === childRunId)
-            if (parent?.visit.childRun) {
-                parent.visit.childRun.endedAt = event.receivedAt
-                parent.visit.childRun.outcome = asString(event.payload.outcome)
-                parent.visit.childRun.summary ??= asString(event.payload.failure_reason)
+            let matched: VisitChildRun | undefined
+            for (const draft of journalRoots) {
+                matched = draft.visit.childRuns.find((candidate) => candidate.runId === childRunId)
+                if (matched) {
+                    break
+                }
+            }
+            if (matched) {
+                matched.endedAt = event.receivedAt
+                matched.status = asString(event.payload.status) ?? matched.status
+                matched.outcome = asString(event.payload.outcome)
+                matched.summary ??= asString(event.payload.failure_reason)
             }
         } else if (event.type === 'ParallelBranchStarted') {
             const branch = asString(event.payload.branch)
@@ -432,7 +450,7 @@ export function buildRunVisits({
         visit.decision = asString(status?.decision) ?? draft.journalDecision
         visit.failureKind = asString(status?.failure_kind)
         visit.reason = asString(status?.failure_reason)
-            ?? (visit.childRun ? null : asString(status?.notes) ?? draft.journalReason)
+            ?? (visit.kind === 'subflow' && visit.childRun ? null : asString(status?.notes) ?? draft.journalReason)
     }
     rootDrafts.forEach((draft, index) => settle(draft, index === rootDrafts.length - 1))
     const runCanceled = runStatus !== null && CANCELED_RUN_STATUSES.has(runStatus)

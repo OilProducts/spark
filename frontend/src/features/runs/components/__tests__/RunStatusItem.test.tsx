@@ -44,6 +44,7 @@ const visit = (nodeId: string, number: number, outcome: VisitOutcome, extra: Par
   status: null,
   next: null,
   childRun: null,
+  childRuns: [],
   parentKey: null,
   ...extra,
 })
@@ -765,6 +766,84 @@ describe('RunVisitsCard', () => {
     fireEvent.click(screen.getByTestId('run-visit-row'))
     fireEvent.click(screen.getByTestId('run-visit-item-context'))
     expect(screen.getByTestId('run-context-search-input')).toHaveValue('objective')
+  })
+
+  it('lists all 0..N child runs for a map visit and opens each child run on click', () => {
+    const onOpenRun = vi.fn()
+    const mapVisit = visit('fan_items', 1, 'completed', {
+      kind: 'map',
+      label: 'Fan Items',
+      decision: 'partial',
+      reason: '1 of 2 items completed',
+      childRuns: [
+        {
+          runId: 'child-run-1',
+          flowName: 'workers/item',
+          startedAt: '2026-09-29T10:00:00Z',
+          endedAt: '2026-09-29T10:00:12Z',
+          status: 'completed',
+          outcome: 'success',
+          summary: 'Finished item 1.',
+        },
+        {
+          runId: 'child-run-2',
+          flowName: 'workers/item',
+          startedAt: '2026-09-29T10:00:01Z',
+          endedAt: '2026-09-29T10:00:15Z',
+          status: 'failed',
+          outcome: 'failure',
+          summary: 'Item 2 failed validation.',
+        },
+      ],
+    })
+    const emptyMapVisit = visit('empty_map', 2, 'completed', {
+      kind: 'map',
+      label: 'Empty Map',
+      decision: 'empty',
+      reason: '0 items',
+      childRuns: [],
+    })
+    render(
+      <SelectingVisitsCard
+        visits={[mapVisit, emptyMapVisit]}
+        flowNodes={{}}
+        segments={[]}
+        prompts={[]}
+        journal={[]}
+        now={Date.parse('2026-09-29T10:01:00Z')}
+        isNarrowViewport={false}
+        isLive={false}
+        timelineError={null}
+        onOpenRun={onOpenRun}
+        statusRow={{ label: 'Result' }}
+        contextKeyCount={0}
+        renderStatus={() => null}
+        renderContext={() => null}
+        artifactEntries={[]}
+        onViewArtifact={vi.fn()}
+      />,
+    )
+
+    const rows = screen.getAllByTestId('run-visit-row')
+    fireEvent.click(rows[0])
+    const childList = screen.getByTestId('run-visit-child-runs')
+    const childItems = within(childList).getAllByTestId('run-visit-child-run')
+    expect(childItems).toHaveLength(2)
+    expect(childItems[0]).toHaveTextContent('Completed')
+    expect(childItems[0]).toHaveTextContent('child-run-1')
+    expect(childItems[0]).toHaveTextContent('Finished item 1.')
+    expect(childItems[1]).toHaveTextContent('Failed')
+    expect(childItems[1]).toHaveTextContent('child-run-2')
+    expect(childItems[1]).toHaveTextContent('Item 2 failed validation.')
+
+    const openButtons = within(childList).getAllByTestId('run-visit-open-child-run')
+    fireEvent.click(openButtons[0])
+    fireEvent.click(openButtons[1])
+    expect(onOpenRun).toHaveBeenNthCalledWith(1, 'child-run-1')
+    expect(onOpenRun).toHaveBeenNthCalledWith(2, 'child-run-2')
+
+    fireEvent.click(rows[1])
+    expect(screen.getByTestId('run-visit-child-runs-empty')).toHaveTextContent('No child runs were recorded for this visit.')
   })
 })
 

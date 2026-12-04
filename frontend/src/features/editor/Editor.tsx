@@ -1044,7 +1044,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                         return;
                     }
                     if (
-                        previewed.preview.graph?.nodes?.some((node) => node.kind === 'subflow')
+                        previewed.preview.graph?.nodes?.some((node) => node.kind === 'subflow' || node.kind === 'map')
                         || Boolean(previewed.preview.graph?.child_previews && Object.keys(previewed.preview.graph.child_previews).length > 0)
                     ) {
                         setLoadingPreviewHasChildFlows(true);
@@ -1442,10 +1442,22 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
             pushEdit({ kind: 'route', edgeId, previous: canvasGraphRef.current.edges.find((edge) => edge.id === edgeId) ?? null })
             setEdges((currentEdges) => {
                 // A route is named by its decision: show the one it saves under, as the flow does.
-                const isFork = nodes.find((node) => node.id === params.source)?.data?.kind === 'parallel'
+                const sourceNode = nodes.find((node) => node.id === params.source)
+                const sourceKind = sourceNode?.data?.kind
+                const isFork = sourceKind === 'parallel'
                 const taken = new Set(currentEdges.filter((edge) => edge.source === params.source).map((edge) => edge.data?.decision))
                 let decision = 'next'
-                for (let suffix = 2; taken.has(decision); suffix += 1) decision = `next_${suffix}`
+                if (sourceKind === 'map') {
+                    const sourceConfig = sourceNode?.data?.config as Record<string, unknown> | undefined
+                    const onItemFailure = sourceConfig?.on_item_failure ?? sourceNode?.data?.on_item_failure
+                    const preferred = onItemFailure === 'continue'
+                        ? ['done', 'empty', 'partial', 'failed']
+                        : ['done', 'empty', 'failed']
+                    decision = preferred.find((candidate) => !taken.has(candidate)) ?? 'next'
+                }
+                if (taken.has(decision)) {
+                    for (let suffix = 2; taken.has(decision); suffix += 1) decision = `next_${suffix}`
+                }
                 // A route saves only with a description; a new one starts with a plain one to edit.
                 const target = nodes.find((node) => node.id === params.target)
                 const description = `Continue to ${String(target?.data?.label || params.target)}.`
@@ -1890,7 +1902,7 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                     switchingMode={switchingEditorMode}
                     childFlowsExpanded={expandChildFlows}
                     awaitingGraph={awaitingParentGraph}
-                    hasChildFlows={nodes.some((node) => node.data?.kind === 'subflow') || (!isHydrated && loadingPreviewHasChildFlows)}
+                    hasChildFlows={nodes.some((node) => node.data?.kind === 'subflow' || node.data?.kind === 'map') || (!isHydrated && loadingPreviewHasChildFlows)}
                     runDisabledReason={runDisabledReason}
                     onSelectStructured={() => void selectEditorMode('structured')}
                     onSelectFiles={() => void selectEditorMode('files')}
