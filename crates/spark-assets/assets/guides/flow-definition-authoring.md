@@ -891,16 +891,21 @@ in the prompt, for example a reviewer that chooses between `rereview` and
 
 ### Author and Isolated Reviewers
 
-The bundled `software-development/design-change` flow combines parallel drafts,
+The bundled `software-development/design-change` flow combines dynamic map drafts,
 sessions, isolated roles and a visit limit:
 
-- `explore` forks four drafters, two aims across two models, each setting its
-  model under `execution`. They write short approaches to
-  `context.approach.draft` in their own branch contexts and change no files.
+- `prepare_drafts` builds `context.explore.items`: two items (`smallest` and
+  `cleanest`) inheriting the default model when `context.request.models` is
+  unset or empty, or two per entry with per-item `execution` overrides when
+  `context.request.models` is provided. `explore` (`type: map`) runs
+  `software-development/draft-approach` for each item in parallel without a role
+  or hardcoded model, writing short approaches to `context.explore.drafts`
+  without changing any files.
 - `choose`, using the isolated `adversarial-reviewer` role, picks one draft
-  against the request, recording why the others lost and any facts from them the
-  design should use. `route_request` skips
-  both steps when `context.request.artifact_path` names an existing design.
+  from `context.explore.drafts` against the request, recording why the others
+  lost and any facts from them the design should use. `route_request` skips
+  `prepare_drafts`, `explore`, and `choose` when `context.request.artifact_path`
+  names an existing design.
 - `draft` and `resolve` use the `author` role and share `session: designer`,
   so the author keeps everything it learned while drafting.
 - A `parallel` node, `review`, forks into reviewer branches that use the

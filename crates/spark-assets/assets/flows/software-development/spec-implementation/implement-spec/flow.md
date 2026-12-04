@@ -35,10 +35,6 @@ inputs:
   type: string
   description: Optional preferred repo-wide validation command. Milestone workers should treat it as the primary gate when it is deterministic and truthful, and use narrower checks only as supplements or when no stronger gate exists.
   required: false
-defaults:
-  llm_provider: codex
-  llm_model: gpt-6.2-sol
-  reasoning_effort: xhigh
 metadata:
   software_development:
     launcher: true

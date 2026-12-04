@@ -233,3 +233,102 @@ fn implement_change_validate_reports_the_wrapped_command_status_as_data() {
     );
     assert_execution_error(TOOL, &output);
 }
+
+#[test]
+fn design_change_prepare_drafts_emits_default_or_multi_model_items() {
+    const TOOL: &str = "software-development/design-change/prepare_drafts";
+    if !have(&["jq"], "design_change_prepare_drafts") {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let run = |models: &str| run_tool(TOOL, temp.path(), &[("context.request.models", models)]);
+
+    for empty in ["", "[]", "null", " [ ] "] {
+        let output = run(empty);
+        assert!(
+            output.status.success(),
+            "{empty:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let parsed: Value = serde_json::from_slice(&output.stdout).expect("json");
+        assert_eq!(
+            parsed,
+            json!({
+                "items": [
+                    {"id": "smallest", "aim": "smallest"},
+                    {"id": "cleanest", "aim": "cleanest"},
+                ]
+            }),
+            "{empty:?}"
+        );
+    }
+
+    let multi = run(r#"[
+        {"label": "alpha", "llm_provider": "claude-code", "llm_model": "model-a", "reasoning_effort": "high"},
+        {"label": "beta", "llm_provider": "codex", "llm_model": "model-b"}
+    ]"#);
+    assert!(
+        multi.status.success(),
+        "{}",
+        String::from_utf8_lossy(&multi.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&multi.stdout).expect("json");
+    assert_eq!(
+        parsed,
+        json!({
+            "items": [
+                {
+                    "id": "smallest_alpha",
+                    "aim": "smallest",
+                    "execution": {"llm_provider": "claude-code", "llm_model": "model-a", "reasoning_effort": "high"}
+                },
+                {
+                    "id": "cleanest_alpha",
+                    "aim": "cleanest",
+                    "execution": {"llm_provider": "claude-code", "llm_model": "model-a", "reasoning_effort": "high"}
+                },
+                {
+                    "id": "smallest_beta",
+                    "aim": "smallest",
+                    "execution": {"llm_provider": "codex", "llm_model": "model-b"}
+                },
+                {
+                    "id": "cleanest_beta",
+                    "aim": "cleanest",
+                    "execution": {"llm_provider": "codex", "llm_model": "model-b"}
+                }
+            ]
+        })
+    );
+
+    // Duplicate models without labels still get unique IDs.
+    let dup = run(r#"[
+        {"llm_provider": "codex", "llm_model": "m1", "reasoning_effort": "medium"},
+        {"llm_provider": "codex", "llm_model": "m1", "reasoning_effort": "high"}
+    ]"#);
+    assert!(
+        dup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dup.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&dup.stdout).expect("json");
+    let ids = parsed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids,
+        vec![
+            "smallest_m1_1",
+            "cleanest_m1_1",
+            "smallest_m1_2",
+            "cleanest_m1_2"
+        ]
+    );
+
+    for invalid in [r#""not-an-array""#, r#"["bad"]"#, "{"] {
+        assert!(!run(invalid).status.success(), "{invalid}");
+    }
+}

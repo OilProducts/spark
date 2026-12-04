@@ -7,8 +7,6 @@ config:
     '1': rejected
     '2': blocked
 runtime: {}
-execution:
-  reasoning_effort: xhigh
 extensions:
   tool.artifacts.stderr: validate-node.stderr.txt
   tool.artifacts.stdout: validate-node.stdout.txt

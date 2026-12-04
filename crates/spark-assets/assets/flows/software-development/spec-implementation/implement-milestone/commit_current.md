@@ -5,8 +5,6 @@ config:
   exit_codes:
     '0': done
 runtime: {}
-execution:
-  reasoning_effort: xhigh
 extensions:
   tool.artifacts.stderr: commit-item-node.stderr.txt
   tool.artifacts.stdout: commit-item-node.stdout.txt

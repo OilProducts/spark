@@ -2,7 +2,7 @@
 type: Flow
 id: design_change
 title: Design Change
-description: Draft competing approaches with two aims across two models, choose one, write it up as a design, review it with isolated single-lens reviewers, and resolve the findings in the author's session, re-reviewing up to twice if anything changed. The run ends with a design at a known path, listing any changes no reviewer saw under Open questions.
+description: Draft competing approaches with two aims (optionally across multiple models), choose one, write it up as a design, review it with isolated single-lens reviewers, and resolve the findings in the author's session, re-reviewing up to twice if anything changed. The run ends with a design at a known path, listing any changes no reviewer saw under Open questions.
 schema_version: '2'
 inputs:
 - key: context.request.objective
@@ -31,13 +31,15 @@ inputs:
   type: string
   description: An existing design to review instead of drafting one.
   required: false
-defaults:
-  llm_provider: codex
-  llm_model: gpt-6.2-sol
-  reasoning_effort: high
+- key: context.request.models
+  label: Models
+  type: json
+  description: Optional list of model execution objects ({ label?, llm_provider, llm_model, reasoning_effort? }) to draft approaches across multiple models. When unset or empty, both aims draft on the default model.
+  required: false
+  default: []
 metadata:
   software_development:
     launcher: true
 ---
 
-Draft competing approaches with two aims across two models, choose one, write it up as a design, review it with isolated single-lens reviewers, and resolve the findings in the author's session, re-reviewing up to twice if anything changed. The run ends with a design at a known path, listing any changes no reviewer saw under Open questions.
+Draft competing approaches with two aims (optionally across multiple models), choose one, write it up as a design, review it with isolated single-lens reviewers, and resolve the findings in the author's session, re-reviewing up to twice if anything changed. The run ends with a design at a known path, listing any changes no reviewer saw under Open questions.

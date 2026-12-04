@@ -12,8 +12,6 @@ manager:
   actions:
   - observe
   - wait
-execution:
-  reasoning_effort: xhigh
 routes:
   child_blocked:
     to: summarize_failure

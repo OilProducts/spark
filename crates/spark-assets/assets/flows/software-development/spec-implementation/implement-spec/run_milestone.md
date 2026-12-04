@@ -10,8 +10,6 @@ runtime: {}
 manager:
   poll_interval: 0ms
   max_cycles: 1
-execution:
-  reasoning_effort: xhigh
 routes:
   child_blocked:
     to: audit_milestone

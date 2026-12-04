@@ -1075,6 +1075,13 @@ fn build_fresh_run_state(
     let start_node = resolve_start_node(flow)?;
     let mut context = initialize_runtime_context(flow, &start_node, launch_context)?;
     context.apply_updates(runtime_context)?;
+    for input in &flow.inputs {
+        if context.get(&input.key).is_none() {
+            if let Some(default) = input.default.as_ref().filter(|value| !value.is_null()) {
+                context.set(&input.key, default.clone())?;
+            }
+        }
+    }
     seed_execution_record_context(&mut context, record)?;
     clear_runtime_retry_context(&mut context)?;
     let checkpoint = checkpoint_from_context(
