@@ -1,7 +1,7 @@
 import { workspaceUrl } from '@/lib/api/apiClient'
 import { fetchSpark } from '@/lib/fetchSpark'
 import { runHasEnded } from '@/features/runs/model/shared'
-export type DefinitionLayer = 'bundled' | 'project' | 'project_copy'
+export type DefinitionLayer = 'bundled' | 'user' | 'user_copy' | 'project' | 'project_copy'
 export type DefinitionKind = 'flow' | 'role'
 export type InboxEvent = { seq: number; id: string; at: string; kind: string; source: string; payload?: unknown }
 /** A started role's record and its newest inbox events. */
@@ -49,7 +49,7 @@ const rolePath = (role: string, rest: string) => `/roles/${encodeURIComponent(ro
 /** The project's flows and roles by layer. */
 export const fetchDefinitions = (project: string) => workspaceRequest<DefinitionList>('/definitions', project)
 
-/** A role's winning file and, for a project copy, its diff from bundled. */
+/** A role's winning file and, when shadowing a bundled file, its diff from bundled. */
 export const fetchRoleFile = (project: string, role: string) => workspaceRequest<RoleFileDetail>(rolePath(role, 'file'), project)
 
 /** A role's memory files, or one file's text. */
@@ -91,9 +91,12 @@ export function frontmatterFields(text: string): { fields: [string, string][]; b
     return { fields, body }
 }
 
-/** An item's origin when it is not bundled only: the project's own, or a project copy that overrides a bundled one. */
+/** An item's origin when it is not bundled only: project, user, or a copy shadowing a lower layer. */
 export function definitionBadges(item: Pick<DefinitionItem, 'layer'>): string[] {
-    return item.layer === 'project' ? ['project'] : item.layer === 'project_copy' ? ['customized'] : []
+    if (item.layer === 'project') return ['project']
+    if (item.layer === 'user') return ['user']
+    if (item.layer === 'user_copy' || item.layer === 'project_copy') return ['customized']
+    return []
 }
 
 /** A role's flow steps, grouped by flow in first-seen order. */

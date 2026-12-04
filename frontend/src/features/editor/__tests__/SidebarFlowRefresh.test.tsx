@@ -428,20 +428,30 @@ describe('Flows panel layer badges', () => {
         expect(screen.getByRole('button', { name: 'release' })).toBeVisible()
     })
 
-    it('marks only customized bundled flows; the project heading already marks the project\'s own', async () => {
+    it('marks user flows and customized copies while keeping project flows under the project heading', async () => {
         resetSidebarState()
         fetchFlowListMock.mockReset()
-        fetchFlowListMock.mockResolvedValue(['plain', 'local', 'shared'])
+        fetchFlowListMock.mockResolvedValue(['plain', 'local', 'shared', 'user-flow', 'user-custom'])
         vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ items: [
             { kind: 'flow', name: 'plain', layer: 'bundled', path: 'flows/plain' },
             { kind: 'flow', name: 'local', layer: 'project', path: 'flows/local' },
             { kind: 'flow', name: 'shared', layer: 'project_copy', path: 'flows/shared' },
+            { kind: 'flow', name: 'user-flow', layer: 'user', path: 'flows/user-flow' },
+            { kind: 'flow', name: 'user-custom', layer: 'user_copy', path: 'flows/user-custom' },
         ] }) })))
         renderWithFlowProvider(<FlowsPanelHarness />)
         const badges = async (flow: string) => within(await screen.findByRole('button', { name: flow })).queryAllByTestId('definition-badge').map((badge) => badge.textContent)
         await waitFor(async () => expect(await badges('shared')).toEqual(['customized']))
         expect(await badges('local')).toEqual([])
         expect(await badges('plain')).toEqual([])
+        expect(await badges('user-flow')).toEqual(['user'])
+        expect(await badges('user-custom')).toEqual(['customized'])
+        // User and bundled flows are not deletable from a project; project and project_copy are.
+        expect(screen.queryByRole('button', { name: 'Delete plain' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Delete user-flow' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Delete user-custom' })).not.toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Delete local' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Delete shared' })).toBeInTheDocument()
     })
 })
 

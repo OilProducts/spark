@@ -85,7 +85,7 @@ export function useOwnFlows(projectPath: string | null) {
         if (!projectPath) return
         let cancelled = false
         fetchDefinitions(projectPath)
-            .then((list) => new Set(list.items.filter((item) => item.kind === 'flow' && item.layer !== 'bundled').map((item) => item.name)))
+            .then((list) => new Set(list.items.filter((item) => item.kind === 'flow' && (item.layer === 'project' || item.layer === 'project_copy')).map((item) => item.name)))
             .then(
                 (names) => { if (!cancelled) setOwn({ projectPath, names }) },
                 // Without the list, flows group by folder alone.

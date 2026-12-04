@@ -115,7 +115,7 @@ impl AttractorApiService {
     }
 
     /// The roots flows resolve through for `project_path`: its definitions,
-    /// then the bundled library; none means bundled only.
+    /// then user definitions, then the bundled library.
     pub fn flow_roots(&self, project_path: Option<&str>) -> FlowRoots {
         flow_roots(&self.settings, project_path)
     }
@@ -144,13 +144,14 @@ pub fn harness_runtime_handler_runner_factory() -> RuntimeHandlerRunnerFactory {
     })
 }
 
-/// The roots flows resolve through for `project_path` (none: bundled only).
+/// The roots flows resolve through for `project_path`: project definitions
+/// (when given), then user definitions, then bundled.
 pub fn flow_roots(settings: &SparkSettings, project_path: Option<&str>) -> FlowRoots {
     let project = project_path
         .map(str::trim)
         .filter(|path| !path.is_empty())
         .map(Path::new);
-    FlowRoots::new(settings.bundled_dir(), project)
+    FlowRoots::new(settings.bundled_dir(), project).with_user(settings.user_definitions_dir())
 }
 
 /// The project a run's flows resolve through. `record.project_path` is always

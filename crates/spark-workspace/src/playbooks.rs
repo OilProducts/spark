@@ -1,10 +1,10 @@
 //! Mission playbooks: `playbooks/<name>.md`, resolved project first (its
-//! `.spark/definitions`), then bundled (`$SPARK_HOME/bundled/playbooks`). Markdown with YAML
+//! `.spark/definitions`), then user definitions (`$SPARK_HOME/definitions`),
+//! then bundled (`$SPARK_HOME/bundled/playbooks`). Markdown with YAML
 //! frontmatter (`title`, `description`) and free-form instructions in the body.
 use crate::{WorkspaceError, WorkspaceResult};
 use serde::{Deserialize, Serialize};
 use spark_common::settings::SparkSettings;
-use std::path::Path;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Playbook {
@@ -20,10 +20,9 @@ pub struct Playbook {
     pub text: String,
 }
 
-/// The roots for `project` (none or blank: bundled only).
+/// The roots for `project` (none or blank: user over bundled).
 fn roots(settings: &SparkSettings, project: Option<&str>) -> attractor_dsl::FlowRoots {
-    let project = project.map(str::trim).filter(|path| !path.is_empty());
-    attractor_dsl::FlowRoots::new(settings.bundled_dir(), project.map(Path::new))
+    attractor_api::flow_roots(settings, project)
 }
 
 fn parse(name: &str, source: &str) -> WorkspaceResult<Playbook> {
@@ -42,7 +41,7 @@ fn parse(name: &str, source: &str) -> WorkspaceResult<Playbook> {
     Ok(playbook)
 }
 
-/// The playbooks `project` sees (none: bundled only), without their text,
+/// The playbooks `project` sees (none: user over bundled), without their text,
 /// sorted by name; unreadable files are skipped.
 pub fn list(settings: &SparkSettings, project: Option<&str>) -> WorkspaceResult<Vec<Playbook>> {
     Ok(roots(settings, project)

@@ -88,6 +88,10 @@ fn settings_resolution_preserves_precedence_and_derived_paths() {
         cli_home.join("elsewhere/demo-0123456789ab")
     );
     assert_eq!(settings.bundled_dir(), settings.data_dir.join("bundled"));
+    assert_eq!(
+        settings.user_definitions_dir(),
+        settings.data_dir.join("definitions")
+    );
     assert_eq!(settings.ui_dir, Some(ui));
 }
 
