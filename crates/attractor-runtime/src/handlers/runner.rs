@@ -439,10 +439,7 @@ impl RuntimeHandlerRunner {
             HANDLER_FAN_IN => self.execute_fan_in(runtime),
             HANDLER_CODERGEN => self.execute_codergen(runtime),
             HANDLER_MANAGER_LOOP => crate::manager_loop::execute_manager_loop(self, runtime),
-            HANDLER_MAP => Err(RuntimeNodeError::terminal(format!(
-                "map node '{}' execution is not implemented yet",
-                runtime.node_id
-            ))),
+            HANDLER_MAP => self.execute_map(runtime),
             _ => self.execute_codergen(runtime),
         }
     }

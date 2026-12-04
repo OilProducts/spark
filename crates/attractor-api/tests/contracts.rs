@@ -10,6 +10,8 @@ mod flow_crud_contracts;
 mod flow_directory_contracts;
 #[path = "../../test-fixtures/isolated_spark_env.rs"]
 mod isolated_spark_env;
+#[path = "contracts/map_api_contracts.rs"]
+mod map_api_contracts;
 #[path = "contracts/pipeline_control_contracts.rs"]
 mod pipeline_control_contracts;
 #[path = "contracts/pipeline_inspection_contracts.rs"]
