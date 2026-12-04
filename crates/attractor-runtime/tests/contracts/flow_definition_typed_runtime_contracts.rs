@@ -3769,7 +3769,7 @@ fn resume_after_a_branch_routing_error_status_write_fails_without_continuing() {
 }
 
 #[test]
-fn map_node_resolves_to_map_handler_and_reports_unimplemented_error() {
+fn map_node_resolves_to_map_handler_and_executes_empty_array() {
     let temp = tempfile::tempdir().expect("tempdir");
     let map_node = FlowNode {
         kind: NodeKind::Map,
@@ -3797,7 +3797,7 @@ fn map_node_resolves_to_map_handler_and_reports_unimplemented_error() {
         attractor_runtime::HANDLER_MAP
     );
 
-    let flow = flow_of("map-unimplemented", vec![("fan", map_node)]);
+    let flow = flow_of("map-empty", vec![("fan", map_node)]);
     let mut runner = RuntimeHandlerRunner::new();
     let outcome = runner
         .execute(node_request(
@@ -3809,11 +3809,10 @@ fn map_node_resolves_to_map_handler_and_reports_unimplemented_error() {
             "run-map",
         ))
         .expect("map outcome");
-    assert_eq!(outcome.status, OutcomeStatus::Error);
-    assert_eq!(outcome.retryable, Some(false));
-    assert_eq!(outcome.failure_kind, Some(FailureKind::Runtime));
-    assert!(
-        outcome.failure_reason.contains("not implemented"),
-        "{outcome:?}"
+    assert_eq!(outcome.status, OutcomeStatus::Completed);
+    assert_eq!(outcome.decision, "done");
+    assert_eq!(
+        outcome.context_updates.get("context.results"),
+        Some(&json!([]))
     );
 }

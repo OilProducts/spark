@@ -20,11 +20,21 @@ pub struct ChildRunRequest {
     pub child_workdir: PathBuf,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub input_map: BTreeMap<String, String>,
+    /// Pre-resolved child context inputs (used by `map` for `item`, `item.<path>`,
+    /// `index`, `dependency_outputs`, and parent `context.*` mappings).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resolved_inputs: ContextMap,
     #[serde(default)]
     pub parent_context: ContextMap,
     pub parent_run_id: String,
     pub parent_node_id: String,
     pub root_run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_override: Option<attractor_core::ExecutionConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub node_overrides: BTreeMap<String, attractor_core::ExecutionConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_invocation_index: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

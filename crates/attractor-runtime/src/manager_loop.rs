@@ -375,49 +375,17 @@ fn autostart_child_pipeline(
     };
     // Children resolve by name through the same roots as their root run and
     // execute the resolved form.
-    let Some(child_flow_name_ref) = attractor_dsl::flow_ref_name(
-        non_empty(context_string(context, "internal.flow_name")).as_deref(),
-        &child_flow_ref,
-    ) else {
-        return Ok(Some(fail_outcome(format!(
-            "Invalid child flow_ref: {child_flow_ref}"
-        ))));
+    let loaded = match load_child_flow(context, &child_flow_ref) {
+        Ok(loaded) => loaded,
+        Err(reason) => return Ok(Some(fail_outcome(reason))),
     };
-    let Some(bundled_root) = context_path(context, "internal.bundled_root") else {
-        return Ok(Some(fail_outcome(
-            "Child flow not found: this run records no flow roots".to_string(),
-        )));
-    };
-    let roots = attractor_dsl::FlowRoots {
-        org: context_path(context, "internal.org_root"),
-        bundled: bundled_root,
-    };
-    let (child_flow, child_roles, child_flow_files) =
-        match attractor_dsl::load_flow(&roots, &child_flow_name_ref) {
-            Ok(loaded) => (loaded.flow, loaded.roles, loaded.manifest),
-            Err(error) if error.status_code() == 404 => {
-                return Ok(Some(fail_outcome(format!(
-                    "Child flow not found: {child_flow_name_ref}"
-                ))));
-            }
-            Err(error) => {
-                return Ok(Some(fail_outcome(format!(
-                    "Child flow is invalid: {}",
-                    error.detail()
-                ))));
-            }
-        };
-    let child_flow_name = (!child_flow.title.trim().is_empty())
-        .then(|| child_flow.title.trim().to_string())
-        .or_else(|| {
-            child_flow_name_ref
-                .rsplit('/')
-                .next()
-                .filter(|value| !value.trim().is_empty())
-                .map(str::to_string)
-        })
-        .or_else(|| (!child_flow.id.trim().is_empty()).then(|| child_flow.id.clone()))
-        .unwrap_or_else(|| "child".to_string());
+    let LoadedChildFlow {
+        flow: child_flow,
+        roles: child_roles,
+        files: child_flow_files,
+        flow_ref: child_flow_name_ref,
+        flow_name: child_flow_name,
+    } = loaded;
     let parent_run_id = context_string(context, "internal.run_id")
         .trim()
         .to_string();
@@ -456,10 +424,14 @@ fn autostart_child_pipeline(
         child_flow_ref: child_flow_name_ref.clone(),
         child_workdir: child_workdir_path.clone(),
         input_map,
+        resolved_inputs: ContextMap::new(),
         parent_context: child_launch_context,
         parent_run_id: parent_run_id.clone(),
         parent_node_id: runtime.node_id.clone(),
         root_run_id: root_run_id.clone(),
+        launch_override: None,
+        node_overrides: BTreeMap::new(),
+        child_invocation_index: None,
     };
     let child_result = if let Some(launcher) = runner.child_run_launcher() {
         // A launcher may run the child before returning; a stop reaches it
@@ -669,12 +641,66 @@ fn request_child_cancel(runtime: &HandlerRuntime, context: &ContextMap) -> bool 
         .is_ok()
 }
 
+pub(crate) struct LoadedChildFlow {
+    pub(crate) flow: attractor_core::FlowDefinition,
+    pub(crate) roles: BTreeMap<String, attractor_core::ExecutionConfig>,
+    pub(crate) files: attractor_dsl::FlowManifest,
+    pub(crate) flow_ref: String,
+    pub(crate) flow_name: String,
+}
+
+pub(crate) fn load_child_flow(
+    context: &ContextMap,
+    child_flow_ref: &str,
+) -> std::result::Result<LoadedChildFlow, String> {
+    let Some(flow_ref) = attractor_dsl::flow_ref_name(
+        non_empty(context_string(context, "internal.flow_name")).as_deref(),
+        child_flow_ref,
+    ) else {
+        return Err(format!("Invalid child flow_ref: {child_flow_ref}"));
+    };
+    let Some(bundled_root) = context_path(context, "internal.bundled_root") else {
+        return Err("Child flow not found: this run records no flow roots".to_string());
+    };
+    let roots = attractor_dsl::FlowRoots {
+        org: context_path(context, "internal.org_root"),
+        bundled: bundled_root,
+    };
+    let loaded = match attractor_dsl::load_flow(&roots, &flow_ref) {
+        Ok(loaded) => loaded,
+        Err(error) if error.status_code() == 404 => {
+            return Err(format!("Child flow not found: {flow_ref}"));
+        }
+        Err(error) => {
+            return Err(format!("Child flow is invalid: {}", error.detail()));
+        }
+    };
+    let flow_name = (!loaded.flow.title.trim().is_empty())
+        .then(|| loaded.flow.title.trim().to_string())
+        .or_else(|| {
+            flow_ref
+                .rsplit('/')
+                .next()
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_string)
+        })
+        .or_else(|| (!loaded.flow.id.trim().is_empty()).then(|| loaded.flow.id.clone()))
+        .unwrap_or_else(|| "child".to_string());
+    Ok(LoadedChildFlow {
+        flow: loaded.flow,
+        roles: loaded.roles,
+        files: loaded.manifest,
+        flow_ref,
+        flow_name,
+    })
+}
+
 /// Runs a child invocation. If the owning fork or the user cancels this
 /// invocation while the child runs, the child's cancellation is requested
 /// through the run controls and the child settles before this returns. The
 /// child's own result then decides: only a canceled child marks the invocation
 /// interrupted, so its independent failure stays an error.
-fn watch_owner_cancel<T>(
+pub(crate) fn watch_owner_cancel<T>(
     runtime: &HandlerRuntime,
     store: &RunStore,
     child_run_id: &str,
@@ -832,7 +858,7 @@ fn resume_existing_child(
         .unwrap_or(result))
 }
 
-fn launch_default_child_run(
+pub(crate) fn launch_default_child_run(
     runner: RuntimeHandlerRunner,
     runtime: &HandlerRuntime,
     request: ChildRunRequest,
@@ -850,11 +876,17 @@ fn launch_default_child_run(
     };
     let start_node = resolve_start_node(&request.child_flow).map_err(|error| error.to_string())?;
     let mut child_context = request.parent_context.clone();
-    apply_child_input_map(
-        &mut child_context,
-        &request.parent_context,
-        &request.input_map,
-    );
+    if request.resolved_inputs.is_empty() {
+        apply_child_input_map(
+            &mut child_context,
+            &request.parent_context,
+            &request.input_map,
+        );
+    } else {
+        for (child_key, value) in &request.resolved_inputs {
+            set_context(&mut child_context, child_key, value.clone());
+        }
+    }
     clear_child_snapshot(&mut child_context);
     for (key, value) in crate::flow_runtime::flow_context_seed(&request.child_flow) {
         child_context.insert(key, value);
@@ -898,10 +930,38 @@ fn launch_default_child_run(
         "internal.flow_name",
         json!(request.child_flow_ref.clone()),
     );
+    if let Some(launch_override) = request
+        .launch_override
+        .as_ref()
+        .filter(|cfg| **cfg != attractor_core::ExecutionConfig::default())
+    {
+        crate::agent_settings::continue_launch_request(&mut child_context, launch_override);
+    }
+    for node_id in request.node_overrides.keys() {
+        let Some(node) = request.child_flow.nodes.get(node_id) else {
+            return Err(format!(
+                "Child flow cannot launch: node_overrides names unknown node '{node_id}'"
+            ));
+        };
+        if node.kind != attractor_core::NodeKind::AgentTask {
+            return Err(format!(
+                "Child flow cannot launch: node_overrides target '{node_id}' is {}; only agent_task nodes can be overridden",
+                node.kind.as_str()
+            ));
+        }
+    }
 
-    let child_invocation_index = store
-        .next_child_invocation_index(&request.parent_run_id, &request.parent_node_id)
-        .map_err(|error| error.to_string())?;
+    let child_invocation_index = match request.child_invocation_index {
+        Some(index) => {
+            if index == 0 {
+                return Err("child_invocation_index must be at least 1".to_string());
+            }
+            index
+        }
+        None => store
+            .next_child_invocation_index(&request.parent_run_id, &request.parent_node_id)
+            .map_err(|error| error.to_string())?,
+    };
     let mut record = RunRecord::new(
         request.child_run_id.clone(),
         request.child_workdir.to_string_lossy().to_string(),
@@ -925,7 +985,7 @@ fn launch_default_child_run(
     crate::agent_settings::launch_record(
         &mut record,
         &request.child_flow,
-        BTreeMap::new(),
+        request.node_overrides,
         request.child_roles.clone(),
         &child_context,
     )
@@ -1586,7 +1646,7 @@ fn apply_child_input_map(
     }
 }
 
-fn resolve_child_workdir_path(
+pub(crate) fn resolve_child_workdir_path(
     context: &ContextMap,
     run_workdir: &Path,
     authored_child_workdir: &str,
@@ -1960,7 +2020,7 @@ fn set_context(context: &mut ContextMap, key: impl Into<String>, value: Value) {
     context.insert(key.into(), value);
 }
 
-fn generated_child_run_id() -> String {
+pub(crate) fn generated_child_run_id() -> String {
     let first: u128 = rand::random();
     format!("{first:032x}")
 }

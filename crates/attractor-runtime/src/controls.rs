@@ -375,7 +375,10 @@ impl RuntimeControls {
                     flow.nodes.get(node).is_some_and(|node| {
                         matches!(
                             node.config,
-                            Some(attractor_core::NodeConfig::Subflow { .. })
+                            Some(
+                                attractor_core::NodeConfig::Subflow { .. }
+                                    | attractor_core::NodeConfig::Map { .. }
+                            )
                         )
                     })
                 })
@@ -522,6 +525,32 @@ impl RuntimeControls {
                     ));
                 }
                 target.child = Some(Box::new(self.validate_retry_target(&child_id, seen)?));
+            }
+        } else if matches!(node.config, Some(attractor_core::NodeConfig::Map { .. })) {
+            let children = self.store.list_child_run_bundles(run_id)?;
+            let root = record.root_run_id.as_deref().unwrap_or(run_id);
+            let mut invocation_indices = std::collections::BTreeSet::new();
+            for child_bundle in children {
+                let Some(child) = child_bundle.record else {
+                    continue;
+                };
+                if child.parent_node_id.as_deref() != Some(&checkpoint.current_node) {
+                    continue;
+                }
+                if child.parent_run_id.as_deref() != Some(run_id)
+                    || child.root_run_id.as_deref() != Some(root)
+                {
+                    return Err(RuntimeControlError::Conflict(
+                        "retry_invalid_lineage: child parent/node/root mismatch".to_string(),
+                    ));
+                }
+                if let Some(index) = child.child_invocation_index {
+                    if index == 0 || !invocation_indices.insert(index) {
+                        return Err(RuntimeControlError::Conflict(
+                            "retry_ambiguous_child_invocation".to_string(),
+                        ));
+                    }
+                }
             }
         }
         Ok(target)
