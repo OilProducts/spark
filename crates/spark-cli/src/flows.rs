@@ -30,7 +30,8 @@ pub(crate) fn flow_inputs_output(payload: &Value) -> CommandOutput {
 
 /// Validates a flow directory as the loader assembles it, resolving roles
 /// through `project` (else the project whose `.spark/definitions` holds the
-/// directory, else `SPARK_PROJECT_PATH`), then the bundled library.
+/// directory, else `SPARK_PROJECT_PATH`), then user definitions
+/// (`$SPARK_HOME/definitions`), then the bundled library.
 pub(crate) fn validate_flow_dir(
     dir: &str,
     project: Option<&str>,
@@ -75,7 +76,8 @@ pub(crate) fn validate_flow_dir(
         })
         .or_else(|| env_project_path(env).map(|project| expand_user_path(&project, env)));
     let roots = match spark_common::settings::resolve_settings_with_env(&Default::default(), env) {
-        Ok(settings) => attractor_dsl::FlowRoots::new(settings.bundled_dir(), project.as_deref()),
+        Ok(settings) => attractor_dsl::FlowRoots::new(settings.bundled_dir(), project.as_deref())
+            .with_user(settings.user_definitions_dir()),
         Err(error) => return json_error(error.to_string(), EXIT_GENERAL_FAILURE),
     };
     let loaded = attractor_dsl::read_flow_dir(&flow_path);

@@ -419,12 +419,18 @@ impl AttractorApiService {
 }
 
 /// Run context for subflow resolution: the org root (when the run has a
-/// project) and the bundled root.
+/// project), the user root (when set), and the bundled root.
 fn flow_roots_context(roots: &FlowRoots, context: &mut ContextMap) {
     if let Some(org) = roots.org.as_ref() {
         context.insert(
             "internal.org_root".to_string(),
             json!(org.to_string_lossy().to_string()),
+        );
+    }
+    if let Some(user) = roots.user.as_ref() {
+        context.insert(
+            "internal.user_root".to_string(),
+            json!(user.to_string_lossy().to_string()),
         );
     }
     context.insert(

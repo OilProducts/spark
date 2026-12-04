@@ -275,7 +275,11 @@ export function FlowsPanelActions({ catalog }: { catalog: ReturnType<typeof useF
 export function FlowsPanelList({ catalog }: { catalog: ReturnType<typeof useFlowCatalogPanel> }) {
     const registry = useStore((state) => state.projectRegistry)
     const projectFlows = useMemo(
-        () => new Set(Object.values(catalog.flowDefinitions).filter((item) => item.layer !== 'bundled').map((item) => item.name)),
+        () => new Set(
+            Object.values(catalog.flowDefinitions)
+                .filter((item) => item.layer === 'project' || item.layer === 'project_copy')
+                .map((item) => item.name),
+        ),
         [catalog.flowDefinitions],
     )
     const project = catalog.activeProjectPath
@@ -344,11 +348,17 @@ export function FlowsPanelList({ catalog }: { catalog: ReturnType<typeof useFlow
                     ? useStore.setState({ selectedNodeId: null, selectedEdgeId: null })
                     : catalog.setActiveFlow(flow)}
                 onDeleteFlow={catalog.handleDeleteFlow}
-                // Bundled flows can't be deleted; a project's copy of one can, which brings the bundled flow back.
-                canDeleteFlow={(flow) => catalog.flowDefinitions[flow]?.layer !== 'bundled'}
-                // The project heading already says a flow is the project's; only a customized bundled flow needs a mark.
-                renderFlowIndicator={(flow) => catalog.flowDefinitions[flow]?.layer === 'project_copy'
-                    && <span className="flex shrink-0 gap-1"><DefinitionBadges item={catalog.flowDefinitions[flow]} /></span>}
+                // Bundled and user-level flows can't be deleted from a project; a project's copy can, reverting to the lower layer.
+                canDeleteFlow={(flow) => {
+                    const layer = catalog.flowDefinitions[flow]?.layer
+                    return layer !== 'bundled' && layer !== 'user' && layer !== 'user_copy'
+                }}
+                // The project heading already says a flow is the project's; user flows and customized copies get a badge.
+                renderFlowIndicator={(flow) => {
+                    const item = catalog.flowDefinitions[flow]
+                    return item && item.layer !== 'bundled' && item.layer !== 'project'
+                        && <span className="flex shrink-0 gap-1"><DefinitionBadges item={item} /></span>
+                }}
             />
         </div>
     )

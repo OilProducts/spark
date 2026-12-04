@@ -488,6 +488,219 @@ async fn workspace_definition_routes_show_layers_copies_and_memory_read_only() {
 }
 
 #[tokio::test]
+async fn workspace_definition_routes_surface_user_user_copy_and_project_copy_layers() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let bundled = settings.bundled_dir();
+    let user = settings.user_definitions_dir();
+    let project = temp.path().join("project");
+    let org = spark_common::project::definitions_dir(&project);
+
+    // Flows covering all five layer states.
+    write_flow(
+        &settings,
+        "bundled-only",
+        simple_flow("bundled-only", "Bundled"),
+    );
+    write_flow(
+        &settings,
+        "user-override",
+        simple_flow("user-override", "Bundled"),
+    );
+    write_flow(&settings, "all-three", simple_flow("all-three", "Bundled"));
+    write_flow_at(&user.join("flows/user-only"), reviewed_flow("user-only"));
+    write_flow_at(
+        &user.join("flows/user-override"),
+        simple_flow("user-override", "User Override"),
+    );
+    write_flow_at(
+        &user.join("flows/user-shadowed-by-project"),
+        simple_flow("user-shadowed-by-project", "User"),
+    );
+    write_flow_at(
+        &user.join("flows/all-three"),
+        simple_flow("all-three", "User"),
+    );
+    write_flow_at(
+        &org.join("flows/project-only"),
+        simple_flow("project-only", "Project"),
+    );
+    write_flow_at(
+        &org.join("flows/user-shadowed-by-project"),
+        simple_flow("user-shadowed-by-project", "Project Over User"),
+    );
+    write_flow_at(
+        &org.join("flows/all-three"),
+        simple_flow("all-three", "Project Over All"),
+    );
+
+    // Roles covering all five layer states.
+    std::fs::create_dir_all(bundled.join("roles")).expect("bundled roles");
+    std::fs::create_dir_all(user.join("roles")).expect("user roles");
+    std::fs::create_dir_all(org.join("roles")).expect("org roles");
+    std::fs::write(
+        bundled.join("roles/reviewer.md"),
+        "---\ntype: Role\ntitle: Bundled Reviewer\n---\n\nBundled reviewer.\n",
+    )
+    .expect("bundled reviewer");
+    std::fs::write(
+        bundled.join("roles/author.md"),
+        "---\ntype: Role\ntitle: Bundled Author\n---\n\nBundled author.\n",
+    )
+    .expect("bundled author");
+    std::fs::write(
+        bundled.join("roles/planner.md"),
+        "---\ntype: Role\ntitle: Bundled Planner\n---\n\nBundled planner.\n",
+    )
+    .expect("bundled planner");
+    std::fs::write(
+        user.join("roles/author.md"),
+        "---\ntype: Role\ntitle: User Author\n---\n\nUser author.\n",
+    )
+    .expect("user author");
+    std::fs::write(
+        user.join("roles/planner.md"),
+        "---\ntype: Role\ntitle: User Planner\n---\n\nUser planner.\n",
+    )
+    .expect("user planner");
+    std::fs::write(
+        user.join("roles/user-only-role.md"),
+        "---\ntype: Role\ntitle: User Only\n---\n\nUser only role.\n",
+    )
+    .expect("user only role");
+    std::fs::write(
+        user.join("roles/user-then-project.md"),
+        "---\ntype: Role\ntitle: User Base\n---\n\nUser base.\n",
+    )
+    .expect("user base");
+    std::fs::write(
+        org.join("roles/user-then-project.md"),
+        "---\ntype: Role\ntitle: Project Over User\n---\n\nProject over user.\n",
+    )
+    .expect("project over user");
+    std::fs::write(
+        org.join("roles/planner.md"),
+        "---\ntype: Role\ntitle: Project Planner\n---\n\nProject planner.\n",
+    )
+    .expect("project planner");
+    std::fs::write(
+        org.join("roles/project-only-role.md"),
+        "---\ntype: Role\ntitle: Project Only\n---\n\nProject only.\n",
+    )
+    .expect("project only role");
+
+    let app = build_app(settings.clone()).expect("app");
+    let query = format!("project_path={}", project.display());
+    let get = |uri: String| {
+        let app = app.clone();
+        async move { request_json(app, "GET", &uri, None).await }
+    };
+
+    let (status, list, _) = get(format!("/workspace/api/definitions?{query}")).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let items = list["items"].as_array().expect("items");
+    let find = |kind: &str, name: &str| {
+        items
+            .iter()
+            .find(|item| item["kind"] == kind && item["name"] == name)
+            .unwrap_or_else(|| panic!("{kind} {name} in {list}"))
+            .clone()
+    };
+
+    assert_eq!(find("flow", "bundled-only")["layer"], "bundled");
+    assert_eq!(find("flow", "user-only")["layer"], "user");
+    assert_eq!(find("flow", "user-override")["layer"], "user_copy");
+    assert_eq!(find("flow", "project-only")["layer"], "project");
+    assert_eq!(
+        find("flow", "user-shadowed-by-project")["layer"],
+        "project_copy"
+    );
+    assert_eq!(find("flow", "all-three")["layer"], "project_copy");
+
+    // Role usage extracts roles from user-layer flows too.
+    assert_eq!(
+        find("role", "reviewer")["usage"],
+        json!([{"flow": "user-only", "node": "review", "label": "review"}])
+    );
+    assert_eq!(find("role", "reviewer")["layer"], "bundled");
+    assert_eq!(find("role", "user-only-role")["layer"], "user");
+    assert_eq!(find("role", "author")["layer"], "user_copy");
+    assert_eq!(find("role", "author")["title"], "User Author");
+    assert_eq!(find("role", "project-only-role")["layer"], "project");
+    assert_eq!(find("role", "user-then-project")["layer"], "project_copy");
+    assert_eq!(find("role", "planner")["layer"], "project_copy");
+    assert_eq!(find("role", "planner")["title"], "Project Planner");
+
+    // `user_copy` returns the user file and its diff from bundled.
+    let (status, user_copy, _) = get(format!("/workspace/api/roles/author/file?{query}")).await;
+    assert_eq!(status, StatusCode::OK, "{user_copy}");
+    assert_eq!(user_copy["layer"], "user_copy");
+    let user_diff = user_copy["bundled_diff"].as_str().expect("user_copy diff");
+    assert!(
+        user_diff.contains("-Bundled author.") && user_diff.contains("+User author."),
+        "{user_diff}"
+    );
+
+    // `user` has no bundled file so `bundled_diff` is null.
+    let (status, user_only, _) =
+        get(format!("/workspace/api/roles/user-only-role/file?{query}")).await;
+    assert_eq!(status, StatusCode::OK, "{user_only}");
+    assert_eq!(user_only["layer"], "user");
+    assert_eq!(user_only["bundled_diff"], Value::Null);
+
+    // `project_copy` shadowing user only (no bundled) has `bundled_diff: null`.
+    let (status, proj_over_user, _) = get(format!(
+        "/workspace/api/roles/user-then-project/file?{query}"
+    ))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{proj_over_user}");
+    assert_eq!(proj_over_user["layer"], "project_copy");
+    assert_eq!(proj_over_user["bundled_diff"], Value::Null);
+
+    // `project_copy` shadowing user + bundled diffs against bundled.
+    let (status, proj_over_all, _) =
+        get(format!("/workspace/api/roles/planner/file?{query}")).await;
+    assert_eq!(status, StatusCode::OK, "{proj_over_all}");
+    assert_eq!(proj_over_all["layer"], "project_copy");
+    let planner_diff = proj_over_all["bundled_diff"]
+        .as_str()
+        .expect("project_copy diff against bundled");
+    assert!(
+        planner_diff.contains("-Bundled planner.") && planner_diff.contains("+Project planner."),
+        "{planner_diff}"
+    );
+
+    // When a project's `.spark/definitions` coincides with `$SPARK_HOME/definitions`
+    // (as Home does with default `~/.spark`), files unique to that dir are `project`, not `project_copy`.
+    let mut home_settings = settings.clone();
+    let home = temp.path().join("home");
+    home_settings.data_dir = home.join(".spark");
+    std::fs::create_dir_all(home_settings.bundled_dir().join("roles")).expect("home bundled");
+    std::fs::create_dir_all(home_settings.user_definitions_dir().join("roles")).expect("home defs");
+    std::fs::write(
+        home_settings.user_definitions_dir().join("roles/solo.md"),
+        "---\ntype: Role\n---\n\nSolo.\n",
+    )
+    .expect("solo");
+    let home_app = build_app(home_settings).expect("home app");
+    let (status, home_list, _) = request_json(
+        home_app,
+        "GET",
+        &format!("/workspace/api/definitions?project_path={}", home.display()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{home_list}");
+    let solo = home_list["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["kind"] == "role" && item["name"] == "solo")
+        .expect("solo");
+    assert_eq!(solo["layer"], "project");
+}
+
+#[tokio::test]
 async fn workspace_definition_routes_read_wildcard_and_unicode_role_names_literally() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());

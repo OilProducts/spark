@@ -1224,3 +1224,38 @@ fn a_roles_memory_lives_outside_the_project_where_its_prompt_and_the_memory_api_
     let lookalike = api.memory(&harness.project, "index.md", None).unwrap();
     assert_eq!(lookalike["files"], serde_json::json!([]));
 }
+
+#[test]
+fn standing_roles_resolve_project_over_user_over_bundled() {
+    let harness = Harness::new();
+    // User-level override replaces the bundled role without a project copy.
+    let user_roles = harness.settings.user_definitions_dir().join("roles");
+    std::fs::create_dir_all(&user_roles).unwrap();
+    std::fs::write(
+        user_roles.join("coordinator.md"),
+        "---\ntype: Role\ntitle: User Coordinator\nstanding: true\nbudget:\n  concurrent_runs: 7\n---\n\nUser coordinator persona.\n",
+    )
+    .unwrap();
+    harness.start(COORDINATOR_ROLE);
+    let started = harness.get(COORDINATOR_ROLE);
+    assert_eq!(started.title, "User Coordinator");
+    assert_eq!(started.budget.concurrent_runs, 7);
+    let first_frame = frame(&harness.request(0));
+    assert!(
+        first_frame.contains("User coordinator persona."),
+        "{first_frame}"
+    );
+    assert!(
+        first_frame.contains("$SPARK_HOME/definitions"),
+        "{first_frame}"
+    );
+
+    // Project override wins over the user-level override.
+    harness.org_role(
+        COORDINATOR_ROLE,
+        "---\ntype: Role\ntitle: Project Coordinator\nstanding: true\nbudget:\n  concurrent_runs: 2\n---\n\nProject coordinator persona.\n",
+    );
+    let overridden = harness.get(COORDINATOR_ROLE);
+    assert_eq!(overridden.title, "Project Coordinator");
+    assert_eq!(overridden.budget.concurrent_runs, 2);
+}

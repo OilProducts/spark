@@ -548,6 +548,37 @@ fn playbooks_resolve_through_the_missions_project_then_bundled() {
         get(&harness.project, "bug-report").unwrap().text,
         "Org bug report text."
     );
+
+    // User-level playbooks sit between project and bundled.
+    let user_playbooks = harness.settings.user_definitions_dir().join("playbooks");
+    write(&user_playbooks, "bug-report", "User bug report");
+    write(&user_playbooks, "triage", "User triage");
+    write(&user_playbooks, "user-only", "User only");
+    // Project beats user, user beats bundled, and user-only is visible everywhere.
+    assert_eq!(
+        titles(Some(&harness.project)),
+        [
+            "bug-report=Org bug report",
+            "release=Org release",
+            "triage=User triage",
+            "user-only=User only",
+        ]
+    );
+    let user_over_bundled = [
+        "bug-report=User bug report",
+        "triage=User triage",
+        "user-only=User only",
+    ];
+    assert_eq!(titles(None), user_over_bundled);
+    assert_eq!(titles(no_org.to_str()), user_over_bundled);
+    assert_eq!(
+        get(&harness.project, "triage").unwrap().text,
+        "User triage text."
+    );
+    assert_eq!(
+        get(no_org.to_str().unwrap(), "bug-report").unwrap().text,
+        "User bug report text."
+    );
     for name in ["../secret", ".hidden", "a/b", ""] {
         assert!(
             matches!(get(&harness.project, name), Err(WorkspaceError::Validation(message)) if message.contains("Invalid playbook name")),
