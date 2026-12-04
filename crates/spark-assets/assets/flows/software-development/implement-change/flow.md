@@ -41,10 +41,6 @@ inputs:
   type: string
   description: ''
   required: false
-defaults:
-  llm_provider: claude-code
-  llm_model: claude-opus-5-5[1m]
-  reasoning_effort: xhigh
 metadata:
   software_development:
     launcher: true

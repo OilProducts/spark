@@ -1455,16 +1455,17 @@ fn bundled_implement_change_evaluate_prompt_lists_its_decisions() {
 /// Records the Claude Code session id each node is asked to resume and
 /// hands out a new one per call (`h-<call>`). `check` answers `again` once,
 /// then `done`; `resolve` answers `rereview` until its prompt marks that
-/// target as out of visits (always, with `ignore_visit_budget`). A
-/// design-change drafter records `<node> draft`, and `choose` picks
-/// [`CHOSEN_DRAFT`]. A reviewer records [`lens_findings`]; `synthesize` forwards
-/// every branch's findings from `parallel.results`. `route_request` follows
-/// `context.request.artifact_path`. The first call of `flaky` fails retryably.
-/// Every other node answers `done`.
+/// target as out of visits (always, with `ignore_visit_budget`). The mapped
+/// `draft_approach` node records `<aim> draft` (plus model when set), and
+/// `choose` picks [`CHOSEN_DRAFT`]. A reviewer records [`lens_findings`];
+/// `synthesize` forwards every branch's findings from `parallel.results`.
+/// `route_request` follows `context.request.artifact_path`. The first call of
+/// `flaky` fails retryably. Every other node answers `done`.
 #[derive(Clone, Default)]
 struct SessionBackend {
     calls: Arc<Mutex<Vec<(String, Option<String>)>>>,
     prompts: Arc<Mutex<Vec<String>>>,
+    models: Arc<Mutex<Vec<(String, String, Option<String>, Option<String>)>>>,
     ignore_visit_budget: bool,
 }
 
@@ -1478,6 +1479,12 @@ impl spark_agent_adapter::CodergenBackend for SessionBackend {
     {
         let key = "spark.runtime.claude_code.session_id";
         self.prompts.lock().unwrap().push(request.prompt.clone());
+        self.models.lock().unwrap().push((
+            request.node_id.clone(),
+            request.provider.clone(),
+            request.model.clone(),
+            request.reasoning_effort.clone(),
+        ));
         let mut calls = self.calls.lock().unwrap();
         calls.push((
             request.node_id.clone(),
@@ -1506,10 +1513,15 @@ impl spark_agent_adapter::CodergenBackend for SessionBackend {
             // agent_written_runtime_sessions_are_contract_violations_not_dropped_keys);
             // the runtime alone records the handle the backend resumes.
             envelope("done", json!({}))
-        } else if DESIGN_DRAFTERS.contains(&request.node_id.as_str()) {
+        } else if request.node_id == "draft_approach" {
+            let aim = request
+                .context
+                .get("context.draft.aim")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
             envelope(
                 "done",
-                json!({"context.approach.draft": format!("{} draft", request.node_id)}),
+                json!({"context.approach.draft": format!("{aim} draft")}),
             )
         } else if request.node_id == "choose" {
             envelope(
@@ -1568,13 +1580,8 @@ impl spark_agent_adapter::CodergenBackend for SessionBackend {
     }
 }
 
-const DESIGN_DRAFTERS: [&str; 4] = [
-    "cleanest_opus",
-    "cleanest_sol",
-    "smallest_opus",
-    "smallest_sol",
-];
-const CHOSEN_DRAFT: &str = "smallest_sol draft";
+const DESIGN_AIMS: [&str; 2] = ["smallest", "cleanest"];
+const CHOSEN_DRAFT: &str = "smallest draft";
 
 const DESIGN_REVIEWERS: [&str; 5] = [
     "codebase_check",
@@ -1665,10 +1672,9 @@ fn run_sessions_with_context(
     start: attractor_runtime::ExecutionStart,
     mut context: ContextMap,
 ) -> attractor_runtime::PipelineExecutionResult {
-    context.insert(
-        "internal.bundled_root".to_string(),
-        json!(temp.to_string_lossy()),
-    );
+    context
+        .entry("internal.bundled_root".to_string())
+        .or_insert_with(|| json!(temp.to_string_lossy()));
     let backend = backend.clone();
     let runner = RuntimeHandlerRunner::new()
         .with_codergen_backend_factory(move || Box::new(backend.clone()));
@@ -1770,6 +1776,20 @@ fn bundled_design_change() -> FlowDefinition {
     .0
 }
 
+fn bundled_design_change_context() -> ContextMap {
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../spark-assets/assets");
+    ContextMap::from([
+        (
+            "internal.bundled_root".to_string(),
+            json!(assets.to_string_lossy()),
+        ),
+        (
+            "internal.flow_name".to_string(),
+            json!("software-development/design-change"),
+        ),
+    ])
+}
+
 #[test]
 fn bundled_design_change_resolves_in_the_drafters_session_until_review_visits_run_out() {
     let flow = bundled_design_change();
@@ -1778,12 +1798,13 @@ fn bundled_design_change_resolves_in_the_drafters_session_until_review_visits_ru
     let backend = SessionBackend::default();
     // `resolve` asks for a re-review until its prompt says `review` is out
     // of visits, then chooses `done`.
-    let result = run_sessions(
+    let result = run_sessions_with_context(
         temp.path(),
         "run-design",
         flow,
         &backend,
         Default::default(),
+        bundled_design_change_context(),
     );
     assert_eq!(result.status, "completed", "{}", result.failure_reason);
     assert_eq!(result.current_node, "done");
@@ -1823,14 +1844,15 @@ fn bundled_design_change_resolves_in_the_drafters_session_until_review_visits_ru
             .map(|(_, prompt)| prompt.clone())
             .collect::<Vec<_>>()
     };
-    // Each drafter runs once in a fresh session, every draft reaches `choose`,
-    // and the chosen draft reaches `draft`.
-    for id in DESIGN_DRAFTERS {
-        let runs = handles(id);
-        assert_eq!(runs.len(), 1, "{id} {calls:?}");
-        assert!(runs[0].1.is_none(), "{id}");
-        let choose = prompts_of("choose");
-        assert!(choose[0].contains(&format!("{id} draft")), "{}", choose[0]);
+    // Without `context.request.models`, `explore` maps two fresh child runs
+    // (`smallest` and `cleanest`), both drafts reach `choose`, and the chosen
+    // draft reaches `draft`.
+    let draft_runs = handles("draft_approach");
+    assert_eq!(draft_runs.len(), DESIGN_AIMS.len(), "{calls:?}");
+    assert!(draft_runs.iter().all(|(_, handle)| handle.is_none()));
+    let choose = prompts_of("choose");
+    for aim in DESIGN_AIMS {
+        assert!(choose[0].contains(&format!("{aim} draft")), "{}", choose[0]);
     }
     let draft_prompt = &prompts_of("draft")[0];
     assert!(draft_prompt.contains(CHOSEN_DRAFT), "{draft_prompt}");
@@ -1859,28 +1881,101 @@ fn bundled_design_change_resolves_in_the_drafters_session_until_review_visits_ru
 }
 
 #[test]
+fn bundled_design_change_with_models_runs_two_drafts_per_model_with_overrides() {
+    let temp = tempdir().unwrap();
+    let backend = SessionBackend::default();
+    let mut context = bundled_design_change_context();
+    context.insert(
+        "context.request.models".to_string(),
+        json!([
+            {
+                "label": "alpha",
+                "llm_provider": "claude-code",
+                "llm_model": "model-alpha",
+                "reasoning_effort": "high"
+            },
+            {
+                "label": "beta",
+                "llm_provider": "codex",
+                "llm_model": "model-beta"
+            }
+        ]),
+    );
+    let result = run_sessions_with_context(
+        temp.path(),
+        "run-design-multi-model",
+        bundled_design_change(),
+        &backend,
+        Default::default(),
+        context,
+    );
+    assert_eq!(result.status, "completed", "{}", result.failure_reason);
+
+    let draft_models = backend
+        .models
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(node, _, _, _)| node == "draft_approach")
+        .map(|(_, provider, model, effort)| (provider.clone(), model.clone(), effort.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(draft_models.len(), 4, "{draft_models:?}");
+    let alpha_count = draft_models
+        .iter()
+        .filter(|(p, m, e)| {
+            p == "claude-code"
+                && m.as_deref() == Some("model-alpha")
+                && e.as_deref() == Some("high")
+        })
+        .count();
+    let beta_count = draft_models
+        .iter()
+        .filter(|(p, m, e)| p == "codex" && m.as_deref() == Some("model-beta") && e.is_none())
+        .count();
+    assert_eq!(alpha_count, 2, "{draft_models:?}");
+    assert_eq!(beta_count, 2, "{draft_models:?}");
+
+    let drafts = result.context["context.explore.drafts"]
+        .as_array()
+        .expect("context.explore.drafts");
+    let ids = drafts
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids,
+        vec![
+            "smallest_alpha",
+            "cleanest_alpha",
+            "smallest_beta",
+            "cleanest_beta"
+        ]
+    );
+}
+
+#[test]
 fn bundled_design_change_reviewing_an_existing_design_skips_the_drafts() {
     let temp = tempdir().unwrap();
     let backend = SessionBackend::default();
+    let mut context = bundled_design_change_context();
+    context.insert(
+        "context.request.artifact_path".to_string(),
+        json!("design.md"),
+    );
     let result = run_sessions_with_context(
         temp.path(),
         "run-design-existing",
         bundled_design_change(),
         &backend,
         Default::default(),
-        ContextMap::from([(
-            "context.request.artifact_path".to_string(),
-            json!("design.md"),
-        )]),
+        context,
     );
     assert_eq!(result.status, "completed", "{}", result.failure_reason);
     let calls = backend.calls.lock().unwrap().clone();
     let ran = |id: &str| calls.iter().any(|(node, _)| node == id);
     assert!(ran("draft"), "{calls:?}");
     assert!(!ran("choose"), "{calls:?}");
-    for id in DESIGN_DRAFTERS {
-        assert!(!ran(id), "{calls:?}");
-    }
+    assert!(!ran("draft_approach"), "{calls:?}");
 }
 
 #[test]
@@ -1892,12 +1987,13 @@ fn choosing_an_exhausted_route_fails_the_run_instead_of_rerouting() {
         ignore_visit_budget: true,
         ..SessionBackend::default()
     };
-    let result = run_sessions(
+    let result = run_sessions_with_context(
         temp.path(),
         "run-design-exhausted",
         flow,
         &backend,
         Default::default(),
+        bundled_design_change_context(),
     );
 
     assert_eq!(result.status, "failed");

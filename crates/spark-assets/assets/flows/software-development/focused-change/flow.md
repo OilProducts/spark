@@ -21,10 +21,6 @@ inputs:
   type: string
   description: Optional shell command to verify the change. Leave blank to let the implementer select a focused check.
   required: false
-defaults:
-  llm_provider: claude-code
-  llm_model: claude-opus-5-5[1m]
-  reasoning_effort: high
 metadata:
   software_development:
     launcher: true

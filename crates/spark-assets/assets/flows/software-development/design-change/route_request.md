@@ -5,8 +5,6 @@ contracts:
   reads_context:
   - context.request.artifact_path
   response: decision_envelope
-execution:
-  reasoning_effort: low
 routes:
   blocked:
     to: failed
@@ -15,7 +13,7 @@ routes:
     to: draft
     description: context.request.artifact_path names an existing design, so no approaches are drafted.
   new:
-    to: explore
+    to: prepare_drafts
     description: No existing design was given, so competing approaches are drafted.
   unfinished:
     to: route_request

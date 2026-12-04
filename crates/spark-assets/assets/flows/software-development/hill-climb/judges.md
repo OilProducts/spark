@@ -3,8 +3,8 @@ type: parallel
 title: Judges
 config:
   branches:
-  - opus
-  - sol
+  - judge_a
+  - judge_b
   join: judges_join
   max_parallel: 2
 runtime:

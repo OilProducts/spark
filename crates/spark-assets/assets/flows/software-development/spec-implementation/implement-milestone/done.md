@@ -7,6 +7,4 @@ config:
     outcome: success
   result_summary: true
 runtime: {}
-execution:
-  reasoning_effort: xhigh
 ---

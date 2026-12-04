@@ -11,9 +11,6 @@ contracts:
   - context.review.required_changes
   - context.review.blockers
   response: decision_envelope
-execution:
-  llm_model: gpt-6.2-sol
-  reasoning_effort: xhigh
 routes:
   blocked:
     to: failed

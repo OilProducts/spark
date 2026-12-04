@@ -19,6 +19,7 @@ const STARTER_FLOW_NAMES: &[&str] = &[
     "math-research/research-program",
     "software-development/audit-codebase",
     "software-development/design-change",
+    "software-development/draft-approach",
     "software-development/focused-change",
     "software-development/hill-climb",
     "software-development/implement-change",
@@ -137,7 +138,7 @@ fn frontend_asset_lookup_rejects_unsafe_paths_and_symlink_escapes() {
 #[test]
 fn starter_flow_inventory_is_packaged_sorted_and_assembles() {
     let names = flows::starter_flow_names().expect("starter flow names");
-    assert_eq!(names.len(), 22);
+    assert_eq!(names.len(), 23);
     assert_eq!(
         names,
         STARTER_FLOW_NAMES
@@ -681,17 +682,46 @@ fn analysis_flows_end_with_their_result_and_investigate_bug_verifies_its_plan() 
 }
 
 #[test]
+fn bundled_flows_are_model_and_harness_agnostic() {
+    for name in flows::starter_flow_names().expect("names") {
+        let flow = bundled_flow(&name);
+        assert!(
+            flow.defaults.llm_provider.is_none()
+                && flow.defaults.llm_model.is_none()
+                && flow.defaults.reasoning_effort.is_none(),
+            "{name}/flow.md must not hardcode provider, model, or reasoning_effort in defaults: {:?}",
+            flow.defaults
+        );
+        for (node_id, node) in &flow.nodes {
+            if let Some(execution) = &node.execution {
+                assert!(
+                    execution.llm_provider.is_none()
+                        && execution.llm_model.is_none()
+                        && execution.reasoning_effort.is_none(),
+                    "{name}/{node_id}.md must not hardcode provider, model, or reasoning_effort in execution: {:?}",
+                    execution
+                );
+            }
+        }
+        for (file, text) in flows::starter_flow_files(&name).expect("files") {
+            let (frontmatter, _) = text[4..].split_once("\n---").expect("frontmatter");
+            assert!(
+                frontmatter.lines().all(|line| {
+                    let key = line.trim_start().split(':').next().unwrap_or_default();
+                    !matches!(key, "llm_provider" | "llm_model" | "reasoning_effort")
+                }),
+                "{name}/{file} frontmatter still declares a hardcoded model or effort key"
+            );
+        }
+    }
+}
+
+#[test]
 fn design_change_chooses_among_drafts_then_reviews_with_isolated_lenses() {
     let flow = bundled_flow("software-development/design-change");
     let node = |id: &str| json!(flow.nodes[id]);
     let mut ids = flow.nodes.keys().map(String::as_str).collect::<Vec<_>>();
     ids.sort();
-    let drafters = [
-        "cleanest_opus",
-        "cleanest_sol",
-        "smallest_opus",
-        "smallest_sol",
-    ];
     let reviewers = [
         "codebase_check",
         "critic",
@@ -704,44 +734,105 @@ fn design_change_chooses_among_drafts_then_reviews_with_isolated_lenses() {
         "done",
         "draft",
         "explore",
-        "explore_join",
         "failed",
         "fan_in",
+        "prepare_drafts",
         "resolve",
         "review",
         "route_request",
         "start",
         "synthesize",
     ];
-    expected.extend(drafters);
     expected.extend(reviewers);
     expected.sort();
     assert_eq!(ids, expected);
 
-    // Two aims across two models. A drafter's fresh session and role-free
-    // prompt keep the author's review instructions out of its contract.
-    for id in drafters {
-        let drafter = node(id);
-        let (provider, model) = if id.ends_with("opus") {
-            ("claude-code", "claude-opus-5-5[1m]")
-        } else {
-            ("codex", "gpt-6.2-sol")
-        };
-        assert_eq!(
-            drafter["execution"]["llm_provider"],
-            json!(provider),
-            "{id}"
-        );
-        assert_eq!(drafter["execution"]["llm_model"], json!(model), "{id}");
-        assert!(drafter["role"].is_null(), "{id}");
-        assert!(drafter["runtime"]["session"].is_null(), "{id}");
-        assert_eq!(
-            drafter["contracts"]["writes_context"],
-            json!(["context.approach.draft"]),
-            "{id}"
-        );
-    }
+    // Optional `context.request.models` input defaults to an empty list so
+    // `prepare_drafts` can bind it cleanly when omitted.
+    let models_input = flow
+        .inputs
+        .iter()
+        .find(|input| input.key == "context.request.models")
+        .expect("context.request.models input");
+    assert_eq!(models_input.r#type, "json");
+    assert!(!models_input.required);
+    assert_eq!(models_input.default, Some(json!([])));
+
+    let prepare = node("prepare_drafts");
+    assert_eq!(prepare["kind"], json!("tool"));
+    assert_eq!(
+        prepare["config"]["env_map"],
+        json!({"SPARK_MODELS": "context.request.models"})
+    );
+    assert_eq!(
+        prepare["contracts"]["writes_context"],
+        json!(["context.explore.items"])
+    );
+
+    let explore = node("explore");
+    assert_eq!(explore["kind"], json!("map"));
+    assert_eq!(explore["config"]["flow_ref"], json!("draft-approach"));
+    assert_eq!(
+        explore["config"]["items_from"],
+        json!("context.explore.items")
+    );
+    assert_eq!(explore["config"]["id_field"], json!("id"));
+    assert_eq!(explore["config"]["execution_field"], json!("execution"));
+    assert_eq!(explore["config"]["max_parallel"], json!(4));
+    assert_eq!(explore["config"]["on_item_failure"], json!("continue"));
+    assert_eq!(
+        explore["config"]["input_map"],
+        json!({
+            "context.draft.aim": "item.aim",
+            "context.request.constraints": "context.request.constraints",
+            "context.request.objective": "context.request.objective",
+            "context.request.target_paths": "context.request.target_paths",
+        })
+    );
+    assert_eq!(
+        explore["config"]["output_map"],
+        json!({"context.approach.draft": "draft"})
+    );
+    assert_eq!(
+        explore["config"]["outputs_to"],
+        json!("context.explore.drafts")
+    );
+    assert_eq!(
+        explore["contracts"]["writes_context"],
+        json!(["context.explore.drafts"])
+    );
+
+    // The mapped child flow drafts one approach in a fresh, role-free session
+    // with no hardcoded model.
+    let child = bundled_flow("software-development/draft-approach");
+    let drafter = json!(child.nodes["draft_approach"]);
+    assert_eq!(drafter["kind"], json!("agent_task"));
+    assert!(drafter["role"].is_null());
+    assert!(drafter["runtime"]["session"].is_null());
+    assert!(drafter["execution"].is_null());
+    assert_eq!(
+        drafter["contracts"]["reads_context"],
+        json!([
+            "context.request.objective",
+            "context.request.target_paths",
+            "context.request.constraints",
+            "context.draft.aim",
+        ])
+    );
+    assert_eq!(
+        drafter["contracts"]["writes_context"],
+        json!(["context.approach.draft"])
+    );
+
     assert_eq!(node("choose")["role"], json!("adversarial-reviewer"));
+    assert_eq!(
+        node("choose")["contracts"]["reads_context"],
+        json!([
+            "context.explore.drafts",
+            "context.request.objective",
+            "context.request.constraints",
+        ])
+    );
 
     for id in ["draft", "resolve"] {
         assert_eq!(node(id)["role"], json!("author"), "{id}");
@@ -794,11 +885,12 @@ fn design_change_chooses_among_drafts_then_reviews_with_isolated_lenses() {
     let mut expected = vec![
         ("start", "route_request"),
         ("route_request", "draft"),
-        ("route_request", "explore"),
+        ("route_request", "prepare_drafts"),
         ("route_request", "failed"),
         ("route_request", "route_request"),
-        ("explore", "explore_join"),
-        ("explore_join", "choose"),
+        ("prepare_drafts", "explore"),
+        ("explore", "choose"),
+        ("explore", "failed"),
         ("choose", "choose"),
         ("choose", "draft"),
         ("choose", "failed"),
@@ -815,14 +907,6 @@ fn design_change_chooses_among_drafts_then_reviews_with_isolated_lenses() {
         ("resolve", "review"),
         ("review", "fan_in"),
     ];
-    for id in drafters {
-        expected.extend([
-            ("explore", id),
-            (id, "explore_join"),
-            (id, "failed"),
-            (id, id),
-        ]);
-    }
     for id in reviewers {
         expected.extend([("review", id), (id, "fan_in"), (id, "failed"), (id, id)]);
     }

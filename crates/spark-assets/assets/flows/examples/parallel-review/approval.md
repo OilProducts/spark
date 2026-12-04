@@ -1,8 +1,6 @@
 ---
 type: human_gate
 title: approval
-execution:
-  reasoning_effort: xhigh
 routes:
   cancel:
     to: failed

@@ -21,10 +21,6 @@ inputs:
   type: number
   description: Rounds of judging before the run stops without reaching the target.
   required: true
-defaults:
-  llm_provider: claude-code
-  llm_model: claude-opus-5-5[1m]
-  reasoning_effort: xhigh
 ---
 
 Improve the work in an isolated worktree until every judge scores it at or above the target, or stop honestly when the rounds run out.
