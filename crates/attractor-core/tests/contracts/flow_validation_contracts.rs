@@ -934,3 +934,431 @@ fn canonical_json_rejects_duplicate_keys_before_insertion() {
         .to_string()
         .contains("duplicate key \"a\""));
 }
+
+fn map_flow(
+    map_config: Value,
+    map_routes: Value,
+    writes_context: Value,
+    with_inputs: bool,
+) -> Value {
+    let mut value = flow(json!({
+        "start": start("fan"),
+        "fan": {
+            "kind": "map",
+            "label": "Fan Items",
+            "config": map_config,
+            "contracts": {"writes_context": writes_context},
+            "routes": map_routes,
+        },
+        "summarize": {
+            "kind": "agent_task",
+            "contracts": {
+                "response": "decision_envelope",
+                "reads_context": ["context.map.results"],
+            },
+            "routes": {"done": route("done"), "blocked": route("failed")},
+        },
+        "done": exit("completed", "success"),
+        "failed": exit("blocked", "failure"),
+    }));
+    if with_inputs {
+        value["inputs"] = json!([
+            {"key": "context.plan.items", "label": "Items"},
+            {"key": "context.parent.shared", "label": "Shared"},
+        ]);
+    }
+    value
+}
+
+#[test]
+fn map_node_json_round_trip_handler_attrs_and_schema() {
+    assert_eq!(attractor_core::NodeKind::Map.as_str(), "map");
+    assert_eq!(
+        attractor_core::MapFailurePolicy::default(),
+        attractor_core::MapFailurePolicy::FailFast
+    );
+    assert_eq!(
+        attractor_core::MapFailurePolicy::FailFast.as_str(),
+        "fail_fast"
+    );
+    assert_eq!(
+        attractor_core::MapFailurePolicy::Continue.as_str(),
+        "continue"
+    );
+
+    let full = map_flow(
+        json!({
+            "kind": "map",
+            "flow_ref": "workers/item",
+            "items_from": "context.plan.items",
+            "max_parallel": 4,
+            "id_field": "id",
+            "depends_on_field": "depends_on",
+            "execution_field": "execution",
+            "on_item_failure": "continue",
+            "input_map": {
+                "context.item.raw": "item",
+                "context.item.title": "item.meta.title",
+                "context.item.index": "index",
+                "context.item.deps": "dependency_outputs",
+                "context.item.shared": "context.parent.shared",
+            },
+            "output_map": {
+                "context.child.summary": "summary",
+                "context.child.score": "score",
+            },
+            "outputs_to": "context.map.results",
+        }),
+        json!({
+            "done": route("summarize"),
+            "empty": route("done"),
+            "partial": route("summarize"),
+            "failed": route("failed"),
+        }),
+        json!(["context.map.results"]),
+        true,
+    );
+    assert_eq!(rules(full.clone()), Vec::new());
+
+    let parsed: FlowDefinition = serde_json::from_value(full).expect("parse map flow");
+    let canonical = parsed.to_canonical_json_value();
+    let reparsed: FlowDefinition = serde_json::from_value(canonical).expect("reparse map flow");
+    assert_eq!(reparsed, parsed.normalize());
+
+    let attrs = attractor_core::node_attrs_for_handler("fan", &parsed.nodes["fan"]);
+    assert_eq!(
+        attractor_core::attr_text(&attrs, "type").as_deref(),
+        Some("map")
+    );
+    assert_eq!(
+        attractor_core::attr_text(&attrs, "shape").as_deref(),
+        Some("component")
+    );
+    assert_eq!(attractor_core::attr_i64(&attrs, "max_parallel", 0), 4);
+
+    // Omitted optional fields default cleanly and stay omitted in canonical JSON.
+    let minimal = map_flow(
+        json!({
+            "kind": "map",
+            "flow_ref": "workers/item",
+            "items_from": "context.plan.items",
+            "outputs_to": "context.map.results",
+        }),
+        json!({"done": route("summarize")}),
+        json!(["context.map.results"]),
+        true,
+    );
+    assert_eq!(rules(minimal.clone()), Vec::new());
+    let minimal_parsed: FlowDefinition = serde_json::from_value(minimal).expect("minimal map");
+    let minimal_config = &minimal_parsed.to_canonical_json_value()["nodes"]["fan"]["config"];
+    assert_eq!(minimal_config["on_item_failure"], json!("fail_fast"));
+    for omitted in [
+        "max_parallel",
+        "id_field",
+        "depends_on_field",
+        "execution_field",
+        "input_map",
+        "output_map",
+    ] {
+        assert!(
+            minimal_config.get(omitted).is_none(),
+            "{omitted}: {minimal_config}"
+        );
+    }
+
+    // Unknown fields inside NodeConfig::Map are rejected by deny_unknown_fields.
+    let mut unknown_field = map_flow(
+        json!({
+            "kind": "map",
+            "flow_ref": "workers/item",
+            "items_from": "context.plan.items",
+            "outputs_to": "context.map.results",
+            "typo_field": true,
+        }),
+        json!({"done": route("summarize")}),
+        json!(["context.map.results"]),
+        true,
+    );
+    let err = FlowDefinition::from_json_str(&unknown_field.to_string()).unwrap_err();
+    assert!(
+        err.detail.contains("unknown field `typo_field`"),
+        "{}",
+        err.detail
+    );
+    unknown_field["nodes"]["fan"]["config"]
+        .as_object_mut()
+        .unwrap()
+        .remove("typo_field");
+    assert!(FlowDefinition::from_json_str(&unknown_field.to_string()).is_ok());
+
+    let schema = attractor_core::flow_definition_schema_value();
+    assert!(schema["definitions"]["NodeKind"]["enum"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("map")));
+    assert_eq!(
+        schema["definitions"]["MapFailurePolicy"]["enum"],
+        json!(["fail_fast", "continue"])
+    );
+    assert!(schema["definitions"]["NodeConfig"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|variant| variant["properties"]["kind"]["enum"] == json!(["map"])));
+}
+
+#[test]
+fn map_node_validation_rejects_invalid_configs_sources_and_routes() {
+    let base_config = || {
+        json!({
+            "kind": "map",
+            "flow_ref": "workers/item",
+            "items_from": "context.plan.items",
+            "outputs_to": "context.map.results",
+        })
+    };
+
+    // max_parallel: 0
+    let mut cfg = base_config();
+    cfg["max_parallel"] = json!(0);
+    let found = rules(map_flow(
+        cfg,
+        json!({"done": route("summarize")}),
+        json!(["context.map.results"]),
+        true,
+    ));
+    assert!(
+        has(&found, "map_config", "max_parallel must be at least 1"),
+        "{found:?}"
+    );
+
+    // id_field, depends_on_field, execution_field must be non-empty trimmed strings.
+    for field in ["id_field", "depends_on_field", "execution_field"] {
+        for bad in ["", "   ", " id", "id "] {
+            let mut cfg = base_config();
+            if field == "depends_on_field" {
+                cfg["id_field"] = json!("id");
+            }
+            cfg[field] = json!(bad);
+            let found = rules(map_flow(
+                cfg,
+                json!({"done": route("summarize")}),
+                json!(["context.map.results"]),
+                true,
+            ));
+            assert!(
+                has(
+                    &found,
+                    "map_config",
+                    &format!("config.{field} must be a non-empty trimmed string")
+                ),
+                "{field}={bad:?}: {found:?}"
+            );
+        }
+    }
+
+    // depends_on_field requires id_field.
+    let mut cfg = base_config();
+    cfg["depends_on_field"] = json!("deps");
+    let found = rules(map_flow(
+        cfg,
+        json!({"done": route("summarize")}),
+        json!(["context.map.results"]),
+        true,
+    ));
+    assert!(
+        has(
+            &found,
+            "map_config",
+            "depends_on_field requires config.id_field"
+        ),
+        "{found:?}"
+    );
+
+    // dependency_outputs in input_map requires depends_on_field.
+    let mut cfg = base_config();
+    cfg["id_field"] = json!("id");
+    cfg["input_map"] = json!({"context.deps": "dependency_outputs"});
+    let found = rules(map_flow(
+        cfg,
+        json!({"done": route("summarize")}),
+        json!(["context.map.results"]),
+        true,
+    ));
+    assert!(
+        has(&found, "map_input_map", "requires config.depends_on_field"),
+        "{found:?}"
+    );
+
+    // Invalid item.<path> dot segments and unknown input_map sources.
+    for bad_source in [
+        "item.",
+        "item..a",
+        "item.a.",
+        "item.a..b",
+        "item. a",
+        "item.a ",
+        "",
+        "unknown",
+        "tool.output",
+        "internal.run_id",
+    ] {
+        let mut cfg = base_config();
+        cfg["input_map"] = json!({"context.val": bad_source});
+        let found = rules(map_flow(
+            cfg,
+            json!({"done": route("summarize")}),
+            json!(["context.map.results"]),
+            true,
+        ));
+        assert!(
+            has(&found, "map_input_map", bad_source),
+            "source={bad_source:?}: {found:?}"
+        );
+    }
+
+    // Unsourced items_from and unsourced parent context.* input_map source fail context_source.
+    let mut cfg = base_config();
+    cfg["input_map"] = json!({"context.shared": "context.parent.shared"});
+    let found = rules(map_flow(
+        cfg,
+        json!({"done": route("summarize")}),
+        json!(["context.map.results"]),
+        false,
+    ));
+    assert!(
+        has(
+            &found,
+            "context_source",
+            "config.items_from reads 'context.plan.items'"
+        ),
+        "{found:?}"
+    );
+    assert!(
+        has(
+            &found,
+            "context_source",
+            "config.input_map reads 'context.parent.shared'"
+        ),
+        "{found:?}"
+    );
+
+    // items_from must be a context.* key (Spark keys and bare keys rejected).
+    for bad_items in ["items", "tool.output", "context.items "] {
+        let mut cfg = base_config();
+        cfg["items_from"] = json!(bad_items);
+        let found = rules(map_flow(
+            cfg,
+            json!({"done": route("summarize")}),
+            json!(["context.map.results"]),
+            true,
+        ));
+        assert!(
+            has(&found, "context_key", "config.items_from"),
+            "items_from={bad_items:?}: {found:?}"
+        );
+    }
+
+    // outputs_to must be a context.* key and listed in writes_context.
+    let found = rules(map_flow(
+        base_config(),
+        json!({"done": route("summarize")}),
+        json!([]),
+        true,
+    ));
+    assert!(
+        has(
+            &found,
+            "map_outputs_to",
+            "must be listed in the node's writes_context"
+        ),
+        "{found:?}"
+    );
+    let mut cfg = base_config();
+    cfg["outputs_to"] = json!("tool.output");
+    let found = rules(map_flow(
+        cfg,
+        json!({"done": route("summarize")}),
+        json!([]),
+        true,
+    ));
+    assert!(
+        has(&found, "context_write", "config.outputs_to"),
+        "{found:?}"
+    );
+
+    // output_map keys must be valid child context.* keys and values non-empty trimmed strings.
+    let mut cfg = base_config();
+    cfg["output_map"] = json!({
+        "summary": "summary",
+        "tool.output": "raw",
+        "context.good": "  ",
+    });
+    let found = rules(map_flow(
+        cfg,
+        json!({"done": route("summarize")}),
+        json!(["context.map.results"]),
+        true,
+    ));
+    assert!(has(&found, "context_key", "'summary'"), "{found:?}");
+    assert!(has(&found, "context_key", "'tool.output'"), "{found:?}");
+    assert!(has(&found, "map_output_map", "'context.good'"), "{found:?}");
+
+    // Invalid flow_ref values.
+    for bad_ref in ["", "  ", "../escape", "/abs/flow", "workers/item.yaml"] {
+        let mut cfg = base_config();
+        cfg["flow_ref"] = json!(bad_ref);
+        let found = rules(map_flow(
+            cfg,
+            json!({"done": route("summarize")}),
+            json!(["context.map.results"]),
+            true,
+        ));
+        assert!(
+            has(&found, "map_ref", bad_ref),
+            "flow_ref={bad_ref:?}: {found:?}"
+        );
+    }
+
+    // Route decisions: done is required; partial requires on_item_failure == continue; unknown rejected.
+    let found = rules(map_flow(
+        base_config(),
+        json!({"empty": route("done")}),
+        json!(["context.map.results"]),
+        true,
+    ));
+    assert!(
+        has(&found, "decision_domain", "must declare a 'done' route"),
+        "{found:?}"
+    );
+
+    let found = rules(map_flow(
+        base_config(),
+        json!({"done": route("summarize"), "partial": route("summarize")}),
+        json!(["context.map.results"]),
+        true,
+    ));
+    assert!(
+        has(
+            &found,
+            "decision_domain",
+            "decision 'partial' is only allowed when config.on_item_failure is 'continue'"
+        ),
+        "{found:?}"
+    );
+
+    let found = rules(map_flow(
+        base_config(),
+        json!({"done": route("summarize"), "other": route("done")}),
+        json!(["context.map.results"]),
+        true,
+    ));
+    assert!(
+        has(
+            &found,
+            "decision_domain",
+            "decision 'other' is not allowed on map nodes"
+        ),
+        "{found:?}"
+    );
+}

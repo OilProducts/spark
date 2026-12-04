@@ -604,3 +604,43 @@ fn workspace_launch_refuses_missing_required_flow_input_with_key_type_and_descri
     assert!(err.contains("Describe the change."), "{err}");
     assert!(err.contains("--input <key>=<value>"), "{err}");
 }
+
+#[test]
+fn workspace_describe_flow_marks_map_flows_as_having_subflows() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let map_flow = json!({
+        "schema_version": "2",
+        "id": "map-flow",
+        "title": "Map Flow",
+        "inputs": [{"key": "context.items", "label": "Items"}],
+        "nodes": {
+            "start": {
+                "kind": "start",
+                "config": {"kind": "start"},
+                "routes": {"next": {"to": "fan", "description": "Run items."}}
+            },
+            "fan": {
+                "kind": "map",
+                "config": {
+                    "kind": "map",
+                    "flow_ref": "child",
+                    "items_from": "context.items",
+                    "outputs_to": "context.results"
+                },
+                "contracts": {"writes_context": ["context.results"]},
+                "routes": {"done": {"to": "done", "description": "Done."}}
+            },
+            "done": {
+                "kind": "exit",
+                "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}
+            }
+        }
+    });
+    crate::install_named_flow(&settings, "ops/map-flow", map_flow);
+    let described = spark_workspace::WorkspaceFlowService::new(settings)
+        .describe_flow("ops/map-flow", None)
+        .expect("describe");
+    assert!(described.features.has_manager_loop);
+    assert!(!described.features.has_human_gate);
+}

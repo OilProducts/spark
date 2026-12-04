@@ -367,6 +367,14 @@
       },
       "type": "object"
     },
+    "MapFailurePolicy": {
+      "description": "How a `map` node handles an item child run that fails.",
+      "enum": [
+        "fail_fast",
+        "continue"
+      ],
+      "type": "string"
+    },
     "NodeConfig": {
       "oneOf": [
         {
@@ -619,6 +627,80 @@
             "kind"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Runs one child flow per item in a parent context array and collects the ordered results into `outputs_to`.",
+          "properties": {
+            "depends_on_field": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "execution_field": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "flow_ref": {
+              "type": "string"
+            },
+            "id_field": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "input_map": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "items_from": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "map"
+              ],
+              "type": "string"
+            },
+            "max_parallel": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "on_item_failure": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/MapFailurePolicy"
+                }
+              ],
+              "default": "fail_fast"
+            },
+            "output_map": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "outputs_to": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "flow_ref",
+            "items_from",
+            "kind",
+            "outputs_to"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -670,7 +752,8 @@
         "parallel",
         "fan_in",
         "tool",
-        "subflow"
+        "subflow",
+        "map"
       ],
       "type": "string"
     },
