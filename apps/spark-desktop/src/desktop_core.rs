@@ -301,22 +301,16 @@ pub fn start_desktop_server_with_before_build(
                         return;
                     }
                 };
-                let client = spark_server::rust_llm_client_from_env();
                 // A failed build has already released the home lock and database.
-                let (app, notify) = match spark_http::build_served_app(
-                    settings,
-                    client,
-                    local_addr,
-                    None,
-                    before_build,
-                ) {
-                    Ok(built) => built,
-                    Err(error) => {
-                        let _ = startup_tx
-                            .send(Err(format!("Unable to initialize desktop server: {error}")));
-                        return;
-                    }
-                };
+                let (app, notify) =
+                    match spark_http::build_served_app(settings, local_addr, None, before_build) {
+                        Ok(built) => built,
+                        Err(error) => {
+                            let _ = startup_tx
+                                .send(Err(format!("Unable to initialize desktop server: {error}")));
+                            return;
+                        }
+                    };
                 let _ = startup_tx.send(Ok(Box::new(notify)));
                 let _ = spark_http::serve(listener, app, async {
                     let _ = shutdown_rx.await;

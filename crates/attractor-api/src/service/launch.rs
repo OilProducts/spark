@@ -229,16 +229,13 @@ impl AttractorApiService {
         runtime_context.extend(captured_settings);
         // The launch request: its fields, else a caller's launch_context keys.
         for (key, value) in [
+            (attractor_core::RUNTIME_LAUNCH_MODEL_KEY, &request.model),
             (
-                unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY,
-                &request.model,
-            ),
-            (
-                unified_llm_adapter::RUNTIME_LAUNCH_PROVIDER_KEY,
+                attractor_core::RUNTIME_LAUNCH_PROVIDER_KEY,
                 &request.llm_provider,
             ),
             (
-                unified_llm_adapter::RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
+                attractor_core::RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
                 &request.reasoning_effort,
             ),
         ] {

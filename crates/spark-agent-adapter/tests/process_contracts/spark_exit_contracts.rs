@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use spark_agent_adapter::local_environment::{
+use spark_agent_adapter::process_env::{
     configure_process_group, spawn_process_group, terminate_process_group,
 };
 

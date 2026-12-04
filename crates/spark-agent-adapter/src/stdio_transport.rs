@@ -30,9 +30,7 @@ use tokio::time::Instant;
 use tokio_util::bytes::BytesMut;
 use tokio_util::codec::{Decoder, FramedRead, FramedWrite, LinesCodec, LinesCodecError};
 
-use crate::local_environment::{
-    configure_process_group, spawn_process_group, terminate_process_group,
-};
+use crate::process_env::{configure_process_group, spawn_process_group, terminate_process_group};
 
 /// Fixed internal bounds. Tests pass smaller ones to exercise pressure.
 #[derive(Clone, Copy, Debug)]

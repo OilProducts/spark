@@ -119,17 +119,20 @@ fn controls_follow_the_owning_layer() {
         ),
         ("codex", Some("gpt-mini"), Some("low"), Some("detailed"))
     );
-    // Only native CLI harnesses normalize effort; a compatible endpoint's IDs are opaque.
-    let compatible = ExecutionConfig {
-        llm_provider: Some("openai_compatible".into()),
+    // Only native CLI harnesses normalize effort; an ACP harness's IDs are opaque.
+    let acp = ExecutionConfig {
+        llm_provider: Some("acp:custom".into()),
         reasoning_effort: Some("FutureEffort".into()),
         ..ExecutionConfig::default()
     };
-    let on_compatible = resolve_agent_settings(&[&compatible]).unwrap();
-    assert_eq!(
-        on_compatible.reasoning_effort.as_deref(),
-        Some("FutureEffort")
-    );
+    let on_acp = resolve_agent_settings(&[&acp]).unwrap();
+    assert_eq!(on_acp.reasoning_effort.as_deref(), Some("FutureEffort"));
+    // Direct-API providers are rejected.
+    let direct = ExecutionConfig {
+        llm_provider: Some("openai_compatible".into()),
+        ..ExecutionConfig::default()
+    };
+    assert!(resolve_agent_settings(&[&direct]).is_err());
     let concise = ExecutionConfig {
         reasoning_summary: Some("concise".into()),
         ..ExecutionConfig::default()
@@ -174,9 +177,9 @@ fn a_service_tier_stays_with_the_model_it_was_chosen_for() {
 #[test]
 fn flow_defaults_resolve_below_a_harness_less_launch_and_a_model_override_drops_their_tier() {
     use attractor_core::{ContextMap, FlowDefinition};
+    use attractor_core::{RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROVIDER_KEY};
     use attractor_runtime::agent_settings::resolve_launch;
     use serde_json::json;
-    use unified_llm_adapter::{RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROVIDER_KEY};
 
     let flow: FlowDefinition = serde_json::from_value(json!({
         "schema_version": "2",

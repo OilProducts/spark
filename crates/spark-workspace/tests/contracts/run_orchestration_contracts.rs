@@ -67,7 +67,7 @@ fn direct_launch_by_conversation_handle_creates_flow_launch_and_starts_run() {
             goal: Some("Implement the approved scope.".to_string()),
             launch_context: Some(json!({"context.request.summary": "Implement"})),
             model: Some("compat-model".to_string()),
-            llm_provider: Some("Anthropic".to_string()),
+            llm_provider: Some("Claude-Code".to_string()),
             reasoning_effort: Some("LOW".to_string()),
             ..RunLaunchRequest::default()
         })
@@ -94,7 +94,7 @@ fn direct_launch_by_conversation_handle_creates_flow_launch_and_starts_run() {
         .expect("flow launch");
     assert_eq!(launch["status"], "launched");
     assert_eq!(launch["run_id"], run_id);
-    assert_eq!(launch["llm_provider"], "anthropic");
+    assert_eq!(launch["llm_provider"], "claude-code");
     assert_eq!(launch["reasoning_effort"], "low");
     assert_eq!(launch["goal"], "Implement the approved scope.");
     let segment = snapshot["segments"]
@@ -121,7 +121,7 @@ fn direct_launch_by_conversation_handle_creates_flow_launch_and_starts_run() {
             .expect("canonical")
             .to_string_lossy()
     );
-    assert_eq!(run.llm_provider, "anthropic");
+    assert_eq!(run.llm_provider, "claude-code");
     assert_eq!(run.reasoning_effort.as_deref(), Some("low"));
 }
 
@@ -366,7 +366,7 @@ fn retry_and_continue_record_recovery_artifacts_and_delegate_to_attractor() {
                 project_path: Some(project_path.to_string_lossy().into_owned()),
                 conversation_handle: Some("amber-anchor".to_string()),
                 model: Some("gpt-5".to_string()),
-                llm_provider: Some("openai".to_string()),
+                llm_provider: Some("codex".to_string()),
                 reasoning_effort: Some("high".to_string()),
                 flow_name: Some("ignored".to_string()),
             },
@@ -400,7 +400,7 @@ fn retry_and_continue_record_recovery_artifacts_and_delegate_to_attractor() {
         continued_record.continued_from_flow_mode.as_deref(),
         Some("snapshot")
     );
-    assert_eq!(continued_record.llm_provider, "openai");
+    assert_eq!(continued_record.llm_provider, "codex");
     assert_eq!(continued_record.reasoning_effort.as_deref(), Some("high"));
 
     let continue_snapshot = service

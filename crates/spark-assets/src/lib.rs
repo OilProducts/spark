@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! Bundled resource discovery: the frontend build, starter flows, roles,
-//! guides, playbooks and the model catalog.
+//! guides, and playbooks.
 
 use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
@@ -13,10 +13,6 @@ static STARTER_FLOWS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/flows")
 static GUIDES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/guides");
 static PLAYBOOKS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/playbooks");
 static ROLES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/roles");
-static MODEL_CATALOG_JSON: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/assets/unified_llm/data/models.json"
-));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResourceSource {
@@ -55,10 +51,6 @@ impl ResourceFile {
             filesystem_path: None,
             bytes: Cow::Borrowed(bytes),
         }
-    }
-
-    fn from_packaged_text(logical_path: impl Into<String>, text: &'static str) -> Self {
-        Self::from_packaged(logical_path, text.as_bytes())
     }
 
     pub fn logical_path(&self) -> &str {
@@ -386,19 +378,4 @@ fn markdown_assets(dir: &'static Dir<'static>) -> Vec<(String, String)> {
         .collect();
     assets.sort();
     assets
-}
-
-/// Model and provider resource boundary.
-pub mod models {
-    use super::{ResourceFile, MODEL_CATALOG_JSON};
-
-    pub const MODEL_CATALOG_NAME: &str = "unified_llm/data/models.json";
-
-    pub fn model_catalog_json() -> &'static str {
-        MODEL_CATALOG_JSON
-    }
-
-    pub fn model_catalog_resource() -> ResourceFile {
-        ResourceFile::from_packaged_text(MODEL_CATALOG_NAME, MODEL_CATALOG_JSON)
-    }
 }

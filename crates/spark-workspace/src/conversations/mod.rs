@@ -16,7 +16,7 @@ mod titles;
 mod turns;
 mod types;
 
-pub(crate) use backend::{capture_execution_settings, EnvironmentAgentTurnBackend};
+pub(crate) use backend::capture_execution_settings;
 pub(crate) use frame::{
     playbook_instructions, project_storage_instructions, run_question_instructions,
     spark_control_surface,

@@ -20,7 +20,7 @@
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="#how-it-fits-together">How it fits together</a> ·
-  <a href="#provider-configuration">Providers</a> ·
+  <a href="#agent-harnesses">Agent harnesses</a> ·
   <a href="#development">Development</a> ·
   <a href="docs/first-flow-tutorial.md">First flow tutorial</a>
 </p>
@@ -49,7 +49,7 @@ Spark is a Cargo-built workspace workbench for AI-assisted software delivery. It
   <tr>
     <td width="33%" valign="top">
       <h3>🤖 Your agents, your models</h3>
-      Codex, Claude Code and ACP harnesses, plus OpenAI, Anthropic, Gemini, OpenRouter, LiteLLM and OpenAI-compatible APIs.
+      Built-in Codex and Claude Code harnesses, plus any coding agent that speaks the Agent Client Protocol (ACP).
     </td>
     <td width="33%" valign="top">
       <h3>🖥️ Three ways in</h3>
@@ -85,7 +85,6 @@ flowchart LR
     server["spark-server"]
     engine["Flow engine"]
     agents["Coding agents<br/>Codex · Claude Code · ACP"]
-    apis["Model APIs<br/>OpenAI · Anthropic · Gemini<br/>OpenRouter · LiteLLM"]
     home[("SPARK_HOME")]
 
     desktop --> server
@@ -93,7 +92,6 @@ flowchart LR
     cli --> server
     server --> engine
     engine --> agents
-    engine --> apis
     server --- home
 ```
 
@@ -138,9 +136,11 @@ spark-server service remove
 > [!TIP]
 > New to flows? The [first flow tutorial](docs/first-flow-tutorial.md) walks through editing, validating and launching one.
 
-## Provider configuration
+## Agent harnesses
 
-Provider keys for service and foreground runs should live outside project repositories in `$SPARK_HOME/config/provider.env`:
+Codex and Claude Code are built in; sign in or configure their binaries in **Settings → Models & accounts → Agent harnesses**. To add another coding agent that speaks the Agent Client Protocol (ACP) — such as OpenCode, Antigravity (`agy`), Gemini CLI, or Goose — click **Add ACP harness** (starter templates are included), or configure `[agents.acp_harnesses.<id>]` in `$SPARK_HOME/config/spark.toml`. See [ACP harnesses](docs/configuration.md#acp-harnesses) for fields, pinned-instruction templates, and CLI updates.
+
+For ACP harnesses, store harness-specific secrets in `[agents.acp_harnesses.<id>.env]`. For background `spark-server` service runs, any extra host environment variables needed by your harness CLIs can live outside project repositories in `$SPARK_HOME/config/provider.env` (loaded automatically by the service when present):
 
 ```bash
 mkdir -p ~/.spark/config
@@ -148,21 +148,6 @@ chmod 700 ~/.spark/config
 $EDITOR ~/.spark/config/provider.env
 chmod 600 ~/.spark/config/provider.env
 ```
-
-Supported provider variables:
-
-| Provider | Variables |
-| --- | --- |
-| OpenAI | `OPENAI_API_KEY` |
-| Anthropic | `ANTHROPIC_API_KEY` |
-| Google Gemini | `GEMINI_API_KEY`, `GOOGLE_API_KEY` |
-| OpenRouter | `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL`, `OPENROUTER_HTTP_REFERER`, `OPENROUTER_TITLE` |
-| LiteLLM | `LITELLM_BASE_URL`, `LITELLM_API_KEY` |
-| OpenAI-compatible | `OPENAI_COMPATIBLE_BASE_URL`, `OPENAI_COMPATIBLE_API_KEY` |
-
-### Agent harnesses (ACP)
-
-Codex and Claude Code are built in. To add another coding agent that speaks the Agent Client Protocol (ACP) — such as OpenCode, Antigravity (`agy`), Gemini CLI, or Goose — open **Settings → Models & accounts → Agent harnesses** and click **Add ACP harness** (starter templates are included), or configure `[agents.acp_harnesses.<id>]` in `$SPARK_HOME/config/spark.toml`. See [ACP harnesses](docs/configuration.md#acp-harnesses) for fields, pinned-instruction templates, and CLI updates.
 
 ## Development
 
@@ -195,8 +180,7 @@ Runtime package data is Rust-owned:
 | --- | --- |
 | Packaged flows | [crates/spark-assets/assets/flows](crates/spark-assets/assets/flows) |
 | Packaged guides | [crates/spark-assets/assets/guides](crates/spark-assets/assets/guides) |
-| Model catalog | [crates/spark-assets/assets/unified_llm/data/models.json](crates/spark-assets/assets/unified_llm/data/models.json) |
 | Shared Rust test fixtures | [crates/test-fixtures](crates/test-fixtures) |
 | Frontend source | [frontend](frontend) |
 
-The asset crate embeds authored flows, guides, the model catalog, icons, and the built frontend. No Python package tree, wheel, sdist, or virtual environment is part of the supported runtime or install path.
+The asset crate embeds authored flows, guides, icons, and the built frontend. No Python package tree, wheel, sdist, or virtual environment is part of the supported runtime or install path.

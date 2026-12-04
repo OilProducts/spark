@@ -158,7 +158,7 @@ fn start_pipeline_uses_launch_context_llm_selection_before_graph_defaults() {
                 "title": "API Launch Context",
                 "defaults": {
                     "llm_model": "graph-model",
-                    "llm_provider": "Anthropic"
+                    "llm_provider": "codex"
                 },
                 "nodes": {
                     "start": {
@@ -185,15 +185,15 @@ fn start_pipeline_uses_launch_context_llm_selection_before_graph_defaults() {
         launch_context: Some(
             [
                 (
-                    unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
+                    attractor_core::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
                     json!("launch-model"),
                 ),
                 (
-                    unified_llm_adapter::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
-                    json!("OpenAI-Compatible"),
+                    attractor_core::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
+                    json!("Claude_Code"),
                 ),
                 (
-                    unified_llm_adapter::RUNTIME_LAUNCH_REASONING_EFFORT_KEY.to_string(),
+                    attractor_core::RUNTIME_LAUNCH_REASONING_EFFORT_KEY.to_string(),
                     json!("HIGH"),
                 ),
             ]
@@ -205,7 +205,7 @@ fn start_pipeline_uses_launch_context_llm_selection_before_graph_defaults() {
 
     assert_eq!(response.status_code, 200);
     assert_eq!(response.body["model"], json!("launch-model"));
-    assert_eq!(response.body["llm_provider"], json!("openai_compatible"));
+    assert_eq!(response.body["llm_provider"], json!("claude-code"));
     // A launch's chosen effort is lowercased for every harness but ACP.
     assert_eq!(response.body["reasoning_effort"], json!("high"));
 
@@ -215,19 +215,19 @@ fn start_pipeline_uses_launch_context_llm_selection_before_graph_defaults() {
         .expect("run exists");
     let record = bundle.record.expect("record");
     assert_eq!(record.model, "launch-model");
-    assert_eq!(record.llm_provider, "openai_compatible");
+    assert_eq!(record.llm_provider, "claude-code");
     assert_eq!(record.reasoning_effort.as_deref(), Some("high"));
     let checkpoint = bundle.checkpoint.expect("checkpoint");
     assert_eq!(
-        checkpoint.context[unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY],
+        checkpoint.context[attractor_core::RUNTIME_LAUNCH_MODEL_KEY],
         json!("launch-model")
     );
     assert_eq!(
-        checkpoint.context[unified_llm_adapter::RUNTIME_LAUNCH_PROVIDER_KEY],
-        json!("OpenAI-Compatible")
+        checkpoint.context[attractor_core::RUNTIME_LAUNCH_PROVIDER_KEY],
+        json!("Claude_Code")
     );
     assert_eq!(
-        checkpoint.context[unified_llm_adapter::RUNTIME_LAUNCH_REASONING_EFFORT_KEY],
+        checkpoint.context[attractor_core::RUNTIME_LAUNCH_REASONING_EFFORT_KEY],
         json!("HIGH")
     );
 }
@@ -740,7 +740,7 @@ fn launch_defaults_follow_precedence_and_capture_profiles_without_mutating_histo
             model: explicit.map(Into::into),
             launch_context: context.map(|model| {
                 [(
-                    unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.into(),
+                    attractor_core::RUNTIME_LAUNCH_MODEL_KEY.into(),
                     json!(model),
                 )]
                 .into()
@@ -1253,8 +1253,7 @@ fn fake_acp_service(
     AttractorApiService::new_with_runtime_handler_runner_factory(
         settings.clone(),
         std::sync::Arc::new(|| {
-            attractor_runtime::RuntimeHandlerRunner::new()
-                .with_rust_llm_client(unified_llm_adapter::Client::new())
+            attractor_runtime::RuntimeHandlerRunner::new().with_harness_codergen_backend()
         }),
     )
 }

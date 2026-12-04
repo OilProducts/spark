@@ -7,8 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::history::{HistoryTurn, TurnContent};
-use unified_llm_adapter::{ContentPart, ImageData};
+use crate::agent::HistoryTurn;
 
 /// Metadata key holding the current turn's `Vec<AgentAttachment>`.
 pub const AGENT_ATTACHMENTS_METADATA_KEY: &str = "spark.agent.attachments";
@@ -52,7 +51,7 @@ pub fn history_attachments(history: &[HistoryTurn]) -> Vec<AgentAttachment> {
         .iter()
         .flat_map(|turn| match turn {
             HistoryTurn::User(turn) => turn.attachments.clone(),
-            _ => Vec::new(),
+            HistoryTurn::Assistant(_) => Vec::new(),
         })
         .collect()
 }
@@ -105,32 +104,6 @@ pub fn message_with_attachment_references(
     } else {
         format!("{message}\n\n{block}")
     }
-}
-
-/// A native turn's input: every attachment as a file reference, which any
-/// model can open with its tools, plus image parts for a vision model.
-pub fn native_turn_input(
-    prompt: &str,
-    attachments: &[AgentAttachment],
-    vision: bool,
-) -> TurnContent {
-    let text = message_with_attachment_references(prompt, attachments);
-    let images = attachments
-        .iter()
-        .filter(|attachment| vision && attachment.is_native_image())
-        .filter_map(|attachment| {
-            let bytes = std::fs::read(&attachment.path).ok()?;
-            Some(ContentPart::Image {
-                image: ImageData::data(bytes, Some(attachment.media_type.clone())),
-            })
-        })
-        .collect::<Vec<_>>();
-    if images.is_empty() {
-        return TurnContent::Text(text);
-    }
-    let mut parts = vec![ContentPart::text(text)];
-    parts.extend(images);
-    TurnContent::Parts(parts)
 }
 
 pub(crate) fn reference_block<'a>(
