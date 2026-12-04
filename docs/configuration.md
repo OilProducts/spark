@@ -218,20 +218,7 @@ valid references, just as other external configuration edits require valid data.
 
 ```toml
 [agents]
-max_turns = 20
-max_tool_rounds_per_input = 10
-default_command_timeout_ms = 10000
-max_command_timeout_ms = 600000
-enable_loop_detection = true
-loop_detection_window = 10
-max_subagent_depth = 1
 environment_inheritance = "inherit_core_only"
-
-[agents.tool_output_limits]
-shell = 20000
-
-[agents.line_limits]
-shell = 200
 
 [agents.native]
 claude_permission_mode = "bypassPermissions"
@@ -286,13 +273,14 @@ these choices and keys its short-lived operational cache by configuration.
 
 The existing Codex standard service tier, approval policy, and sandbox policy
 remain fixed and are reported by the editor. OAuth files remain owned by the
-native agents. Tool environment inheritance retains the default core-variable
-allowlist; explicit choices may select all variables or none. Per-tool limits
-remain numeric maps consumed by the existing truncation and execution code.
+native agents. ACP harness environment inheritance (`environment_inheritance`)
+retains the default core-variable allowlist; explicit choices may select all
+variables or none. Retired native-loop limit keys in existing `spark.toml` files
+are ignored on load.
 
 New conversations and workflows capture resolved agent settings, startup runtime
 paths, and the applicable model and execution-profile selections before
-execution. Native launchers and built-in sessions consume those captures.
+execution. Harness launchers consume those captures.
 Continuations retain the original capture; subsequent independent messages/runs
 read and validate current files. OAuth material and ACP environment values are
 not persisted in snapshots.

@@ -186,11 +186,11 @@ Spark conversation handling preserves four distinct layers:
 
 The frontend consumes normalized workspace events and snapshots, not raw protocol messages.
 
-`TurnStreamEvent` is the canonical live LLM and node-output stream model between raw backend protocols and durable workspace state. Both in-process agent sessions and Codex app-server turns normalize into this backend-neutral shape before Home chat materializes content into conversation segments.
+`TurnStreamEvent` is the canonical live agent and node-output stream model between raw harness protocols and durable workspace state. Codex app-server, Claude Code, and ACP harness turns normalize into this harness-neutral shape before Home chat materializes content into conversation segments.
 
 `TurnStreamEvent` content uses `content_delta` or `content_completed` plus a `channel` of `assistant`, `reasoning`, or `plan`. Backend-specific correlation such as app turn IDs, item IDs, response IDs, summary indexes, and raw event kind belongs in `source` metadata rather than top-level workspace event fields.
 
-`SessionEvent` is the generic agent runtime stream. Spark consumes `SessionEvent` from in-process agent sessions and converts it at the Spark boundary into `TurnStreamEvent`; Spark chat rendering does not adapt `unified_llm.StreamEvent` directly. Codex app-server JSON-RPC notifications are a peer runtime path and normalize directly into `TurnStreamEvent` with `source.backend = "codex_app_server"`.
+Each harness adapter (Codex app-server JSON-RPC notifications with `source.backend = "codex_app_server"`, Claude Code stream-json events, and ACP session updates) normalizes directly into `TurnStreamEvent` at the adapter boundary.
 
 The canonical live workspace events are:
 - `turn_upsert`

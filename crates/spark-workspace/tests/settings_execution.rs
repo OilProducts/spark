@@ -236,23 +236,36 @@ fn saved_and_file_edited_session_settings_apply_only_to_new_messages() {
         )
         .unwrap()
     };
-    save(
-        "agents",
-        json!({"max_turns": 7, "default_command_timeout_ms": 321, "max_command_timeout_ms": 999}),
-    );
+    save("agents", json!({"environment_inheritance": "inherit_all"}));
     save("models", group("codex", Some("gpt-5.4")));
     let service = conversations(settings.clone());
     let first = start(&service, "capture-first");
     let snapshot = first.execution_settings.clone();
-    save("agents", json!({"max_turns": 11}));
+    save("agents", json!({"environment_inheritance": "inherit_none"}));
     let second = start(&service, "capture-second");
     let next = &second.execution_settings;
-    assert_eq!(snapshot["configuration"]["agents"]["max_turns"], 7);
-    assert_eq!(next["configuration"]["agents"]["max_turns"], 11);
+    assert_eq!(
+        snapshot["configuration"]["agents"]["environment_inheritance"],
+        "inherit_all"
+    );
+    assert_eq!(
+        next["configuration"]["agents"]["environment_inheritance"],
+        "inherit_none"
+    );
     assert_eq!(first.execution_settings, snapshot);
     let before = fs::read(&path).unwrap();
     let revision = read_settings_document(&path).unwrap().revision;
-    assert!(update_workspace_settings(&settings,&shared_store(&(&settings).data_dir), serde_json::from_value(json!({"section": "agents", "expected_revision": revision, "value": {"default_command_timeout_ms": 0}})).unwrap()).is_err());
+    assert!(update_workspace_settings(
+        &settings,
+        &shared_store(&(&settings).data_dir),
+        serde_json::from_value(json!({
+            "section": "agents",
+            "expected_revision": revision,
+            "value": {"native": {"claude_permission_mode": "invalid"}}
+        }))
+        .unwrap()
+    )
+    .is_err());
     assert_eq!(fs::read(&path).unwrap(), before);
 }
 
