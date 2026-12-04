@@ -22,6 +22,9 @@ pub const MODEL_DEFAULTS_SNAPSHOT_KEY: &str = "internal.model_defaults_snapshot"
 /// The launch requests of the runs a continuation continues, highest
 /// priority first, below its own (`_attractor.runtime.launch_*`).
 const LAUNCH_INHERITED_KEY: &str = "_attractor.runtime.launch_inherited";
+/// Launch-layer fields beyond provider/model/reasoning_effort (`reasoning_summary`,
+/// `service_tier`, `session_config`).
+const LAUNCH_EXTRAS_KEY: &str = "_attractor.runtime.launch_extras";
 
 /// Resolves one agent's settings from `layers`, highest priority first.
 ///
@@ -457,11 +460,17 @@ pub fn launch_record(
 /// are layers; no launch's resolved selection is.
 fn launch_layers(context: &ContextMap) -> Vec<ExecutionConfig> {
     let value = |key| context.get(key).and_then(Value::as_str).map(str::to_string);
+    let extras = context
+        .get(LAUNCH_EXTRAS_KEY)
+        .and_then(|value| serde_json::from_value::<ExecutionConfig>(value.clone()).ok())
+        .unwrap_or_default();
     let own = ExecutionConfig {
         llm_provider: value(RUNTIME_LAUNCH_PROVIDER_KEY),
         llm_model: value(RUNTIME_LAUNCH_MODEL_KEY),
         reasoning_effort: value(RUNTIME_LAUNCH_REASONING_EFFORT_KEY),
-        ..ExecutionConfig::default()
+        reasoning_summary: extras.reasoning_summary,
+        service_tier: extras.service_tier,
+        session_config: extras.session_config,
     };
     let inherited = context
         .get(LAUNCH_INHERITED_KEY)
@@ -483,6 +492,20 @@ fn set_launch_layer(context: &mut ContextMap, layer: &ExecutionConfig) {
             Some(value) => context.insert(key.to_string(), Value::String(value.to_string())),
             None => context.remove(key),
         };
+    }
+    let extras = ExecutionConfig {
+        reasoning_summary: text(&layer.reasoning_summary).map(str::to_string),
+        service_tier: text(&layer.service_tier).map(str::to_string),
+        session_config: layer.session_config.clone(),
+        ..ExecutionConfig::default()
+    };
+    if extras == ExecutionConfig::default() {
+        context.remove(LAUNCH_EXTRAS_KEY);
+    } else {
+        context.insert(
+            LAUNCH_EXTRAS_KEY.to_string(),
+            serde_json::to_value(&extras).expect("launch extras serialize"),
+        );
     }
 }
 

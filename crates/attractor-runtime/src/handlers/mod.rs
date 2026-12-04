@@ -4,6 +4,7 @@
 mod agent;
 mod child_runs;
 mod human;
+mod map;
 mod parallel;
 mod runner;
 mod shell;
