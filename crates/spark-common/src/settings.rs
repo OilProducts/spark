@@ -538,6 +538,12 @@ impl SparkSettings {
         self.data_dir.join("bundled")
     }
 
+    /// The user-level definitions directory (`$SPARK_HOME/definitions`), shared
+    /// across all projects and never rewritten or deleted on startup.
+    pub fn user_definitions_dir(&self) -> PathBuf {
+        self.data_dir.join("definitions")
+    }
+
     pub fn runs_root(&self) -> crate::project::RunsRoot {
         match &self.runs_dir {
             Some(root) => crate::project::RunsRoot::External(root.clone()),

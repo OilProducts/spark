@@ -7,6 +7,7 @@ use attractor_core::FlowDefinition;
 use attractor_dsl::{
     assemble_flow_files, flow_file_list, resolve_flow_roles, validated_flow, write_flow_dir,
     write_flow_files, FlowFileText, FlowRoots, FlowSourceError, BUNDLED_LAYER, FLOW_FILE,
+    USER_LAYER,
 };
 use serde_json::json;
 
@@ -134,8 +135,9 @@ impl AttractorApiService {
         })
     }
 
-    /// Deletes a project's copy of a flow, which reverts it to the bundled
-    /// flow of the same name if there is one. Bundled flows are read-only.
+    /// Deletes a project's copy of a flow, which reverts it to the user or
+    /// bundled flow of the same name if there is one. User and bundled flows
+    /// are not deleted from a project.
     pub fn delete_flow(&self, name: &str, project_path: Option<&str>) -> RuntimeRouteResponse {
         let roots = self.flow_roots(project_path);
         let resolved = match roots.resolve_flow(name) {
@@ -146,6 +148,12 @@ impl AttractorApiService {
             return RuntimeRouteResponse::json(
                 409,
                 json!({"detail": format!("{} is a bundled flow; bundled flows cannot be deleted.", resolved.name)}),
+            );
+        }
+        if resolved.layer == USER_LAYER {
+            return RuntimeRouteResponse::json(
+                409,
+                json!({"detail": format!("{} is a user flow; user flows cannot be deleted from a project.", resolved.name)}),
             );
         }
         // Only a real directory inside `<definitions>/flows` is deleted: no
@@ -221,14 +229,18 @@ fn save_flow_request(
             json!({"detail": format!("{name} is not a flow directory: it holds other flows or sits inside one.")}),
         );
     }
-    // The first save of a bundled flow edits a copy of it.
+    // The first save of a user or bundled flow edits a project copy of it.
     if !flow_path.join(FLOW_FILE).is_file() {
-        let bundled = FlowRoots::new(roots.bundled.clone(), None)
-            .find_flow(&name)
-            .ok()
-            .flatten();
-        if let Some(bundled) = bundled {
-            if let Err(error) = copy_flow_files(&bundled.path, &flow_path) {
+        let base = FlowRoots {
+            org: None,
+            user: roots.user.clone(),
+            bundled: roots.bundled.clone(),
+        }
+        .find_flow(&name)
+        .ok()
+        .flatten();
+        if let Some(base) = base {
+            if let Err(error) = copy_flow_files(&base.path, &flow_path) {
                 return RuntimeRouteResponse::json(500, json!({"detail": error}));
             }
         }

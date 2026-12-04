@@ -1,8 +1,9 @@
 //! A read-only view of a project's definitions: its flows and roles by
-//! layer (bundled, project, or a project copy shadowing bundled) under
-//! `.spark/definitions`, and the started roles' memory. Nothing here writes;
+//! layer (`bundled`, `user`, `user_copy`, `project`, or `project_copy`) across
+//! `<project>/.spark/definitions`, `$SPARK_HOME/definitions`, and
+//! `$SPARK_HOME/bundled`, and the started roles' memory. Nothing here writes;
 //! the flow editor and agents change the files.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -42,7 +43,8 @@ pub struct DefinitionItem {
     /// `flow` or `role`.
     pub kind: &'static str,
     pub name: String,
-    /// `bundled`, `project`, or `project_copy` (a project file shadowing a bundled one).
+    /// `bundled`, `user`, `user_copy`, `project`, or `project_copy` (a copy
+    /// shadowing a lower layer).
     pub layer: &'static str,
     /// Relative to the layer's root: `flows/<name>` or `roles/<name>.md`.
     pub path: String,
@@ -77,7 +79,8 @@ pub struct RoleFileDetail {
     #[serde(flatten)]
     pub item: DefinitionItem,
     pub files: Vec<DefinitionFile>,
-    /// For a project copy: `git diff` from today's bundled version to the copy.
+    /// For a `user_copy`, or a `project_copy` when a bundled file exists:
+    /// `git diff` from today's bundled version to the winning file.
     pub bundled_diff: Option<String>,
 }
 
@@ -95,25 +98,20 @@ impl WorkspaceDefinitionService {
         if project.trim().is_empty() {
             return Err(invalid("Project path is required"));
         }
-        Ok(FlowRoots::new(
-            self.settings.bundled_dir(),
-            Some(Path::new(project.trim())),
+        Ok(attractor_api::flow_roots(
+            &self.settings,
+            Some(project.trim()),
         ))
     }
 
     /// The project's flows and roles, flows first, each sorted by name.
     pub fn list(&self, project: &str) -> WorkspaceResult<Value> {
         let roots = self.roots(project)?;
-        let org = roots.org.clone().unwrap();
         let mut items = Vec::new();
         let mut usage: BTreeMap<String, Vec<RoleUsage>> = BTreeMap::new();
         for name in roots.list_flow_names().map_err(flow_error)? {
             let flow = item(&roots, "flow", name)?;
-            let root = if flow.layer == "bundled" {
-                &roots.bundled
-            } else {
-                &org
-            };
+            let root = winning_root(&roots, flow.layer);
             // A flow whose files lead outside its root, or do not parse, uses no roles.
             if let Ok(definition) = item_files(root, &flow.path, "flow")
                 .and_then(|files| attractor_dsl::assemble_flow_files(&files).map_err(flow_error))
@@ -135,7 +133,7 @@ impl WorkspaceDefinitionService {
             items.push(flow);
         }
         let mut live = self.live_roles(project)?;
-        for name in role_names(&roots) {
+        for name in roots.list_role_names() {
             let mut role = item(&roots, "role", name)?;
             // A role file that does not parse has no title or description
             // and cannot be started.
@@ -173,30 +171,27 @@ impl WorkspaceDefinitionService {
             .collect()
     }
 
-    /// A role's file as its winning layer has it; for a project copy, also
-    /// its diff from bundled.
+    /// A role's file as its winning layer has it; for a user or project copy
+    /// shadowing a bundled file, also its diff from bundled.
     pub fn role_file(&self, project: &str, name: &str) -> WorkspaceResult<RoleFileDetail> {
         let roots = self.roots(project)?;
-        let org = roots.org.clone().unwrap();
         if !valid_role_name(name) {
             return Err(invalid(format!("Invalid role name: {name}")));
         }
         let item = item(&roots, "role", name.to_string())?;
-        let root = if item.layer == "bundled" {
-            &roots.bundled
-        } else {
-            &org
-        };
+        let root = winning_root(&roots, item.layer);
         let files = item_files(root, &item.path, "role")?
             .into_iter()
             .map(|(name, content)| DefinitionFile { name, content })
             .collect();
-        let bundled_diff = if item.layer == "project_copy" {
+        let bundled_diff = if matches!(item.layer, "project_copy" | "user_copy")
+            && exists(&roots.bundled, "role", &item.path)
+        {
             // Read (and so contain) the bundled file before diffing it.
             item_files(&roots.bundled, &item.path, "role")?;
             Some(diff_no_index(
                 &roots.bundled.join(&item.path),
-                &org.join(&item.path),
+                &root.join(&item.path),
             )?)
         } else {
             None
@@ -287,17 +282,34 @@ fn exists(root: &Path, kind: &str, rel: &str) -> bool {
     }
 }
 
+fn winning_root<'a>(roots: &'a FlowRoots, layer: &str) -> &'a Path {
+    match layer {
+        "project" | "project_copy" => roots.org.as_deref().expect("project roots have org"),
+        "user" | "user_copy" => roots
+            .user
+            .as_deref()
+            .expect("user layer requires user root"),
+        _ => &roots.bundled,
+    }
+}
+
 fn item(roots: &FlowRoots, kind: &'static str, name: String) -> WorkspaceResult<DefinitionItem> {
     let path = item_rel_path(kind, &name);
     let in_org = roots
         .org
         .as_deref()
         .is_some_and(|org| exists(org, kind, &path));
-    let layer = match (in_org, exists(&roots.bundled, kind, &path)) {
-        (true, true) => "project_copy",
-        (true, false) => "project",
-        (false, true) => "bundled",
-        (false, false) => {
+    let in_user = roots
+        .distinct_user()
+        .is_some_and(|user| exists(user, kind, &path));
+    let in_bundled = exists(&roots.bundled, kind, &path);
+    let layer = match (in_org, in_user, in_bundled) {
+        (true, true, _) | (true, false, true) => "project_copy",
+        (true, false, false) => "project",
+        (false, true, true) => "user_copy",
+        (false, true, false) => "user",
+        (false, false, true) => "bundled",
+        (false, false, false) => {
             return Err(WorkspaceError::NotFound(format!("No {kind} named {name}")));
         }
     };
@@ -308,22 +320,6 @@ fn item(roots: &FlowRoots, kind: &'static str, name: String) -> WorkspaceResult<
         path,
         role: None,
     })
-}
-
-fn role_names(roots: &FlowRoots) -> BTreeSet<String> {
-    roots
-        .org
-        .iter()
-        .chain(std::iter::once(&roots.bundled))
-        .filter_map(|root| fs::read_dir(root.join("roles")).ok())
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().to_string();
-            let stem = name.strip_suffix(".md")?.to_string();
-            (entry.path().is_file() && valid_role_name(&stem)).then_some(stem)
-        })
-        .collect()
 }
 
 /// Whether `path`, symlinks resolved, exists inside `root`.

@@ -1777,3 +1777,197 @@ fn map_node_okf_round_trip_child_validation_and_previews() {
         "{err:?}"
     );
 }
+
+#[test]
+fn user_layer_resolves_between_project_and_bundled_for_flows_roles_and_children() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let bundled = settings.bundled_dir();
+    let user = settings.user_definitions_dir();
+    let project = temp.path().join("project");
+    let org = spark_common::project::definitions_dir(&project);
+
+    let titled_flow = |id: &str, title: &str, role: Option<&str>| {
+        let mut nodes = json!({
+            "start": {
+                "kind": "start",
+                "config": {"kind": "start"},
+                "routes": {
+                    "next": {
+                        "to": if role.is_some() { "work" } else { "done" },
+                        "description": "Enter the first workflow step."
+                    }
+                }
+            },
+            "done": {
+                "kind": "exit",
+                "config": {
+                    "kind": "exit",
+                    "result": {"name": "completed", "outcome": "success"}
+                }
+            }
+        });
+        if let Some(role) = role {
+            nodes["work"] = json!({
+                "kind": "agent_task",
+                "role": role,
+                "config": {"kind": "agent_task", "prompt": "Work."},
+                "contracts": {"response": "decision_envelope"},
+                "routes": {"done": {"to": "done", "description": "Done."}}
+            });
+        }
+        flow_json(json!({
+            "schema_version": "2",
+            "id": id,
+            "title": title,
+            "nodes": nodes
+        }))
+        .expect("flow")
+    };
+
+    // Flows across all three layers.
+    write_flow_dir(
+        &bundled.join("flows/shared"),
+        &titled_flow("shared", "Bundled Shared", Some("author")),
+    )
+    .expect("bundled shared");
+    write_flow_dir(
+        &bundled.join("flows/bundled-only"),
+        &titled_flow("bundled-only", "Bundled Only", None),
+    )
+    .expect("bundled only");
+    write_flow_dir(
+        &user.join("flows/shared"),
+        &titled_flow("shared", "User Shared", Some("author")),
+    )
+    .expect("user shared");
+    write_flow_dir(
+        &user.join("flows/user-only"),
+        &titled_flow("user-only", "User Only", None),
+    )
+    .expect("user only");
+
+    // Roles across bundled and user layers.
+    fs::create_dir_all(bundled.join("roles")).expect("bundled roles");
+    fs::create_dir_all(user.join("roles")).expect("user roles");
+    fs::write(
+        bundled.join("roles/author.md"),
+        "---\ntype: Role\n---\n\nBundled author.\n",
+    )
+    .expect("bundled author");
+    fs::write(
+        user.join("roles/author.md"),
+        "---\ntype: Role\n---\n\nUser author.\n",
+    )
+    .expect("user author");
+    fs::write(
+        user.join("roles/user-role.md"),
+        "---\ntype: Role\n---\n\nUser-only role.\n",
+    )
+    .expect("user role");
+
+    // Without a project override, user wins over bundled and records user/... manifest keys.
+    let roots = attractor_api::flow_roots(&settings, Some(&project.to_string_lossy()));
+    assert_eq!(
+        roots.list_flow_names().expect("list"),
+        vec!["bundled-only", "shared", "user-only"]
+    );
+    assert_eq!(
+        roots.list_role_names().into_iter().collect::<Vec<_>>(),
+        vec!["author", "user-role"]
+    );
+    let resolved = roots.resolve_flow("shared").expect("resolve user shared");
+    assert_eq!(resolved.layer, attractor_dsl::USER_LAYER);
+    let loaded = load_flow(&roots, "shared").expect("load user shared");
+    assert_eq!(loaded.flow.title, "User Shared");
+    assert!(loaded
+        .manifest
+        .files
+        .contains_key("user/flows/shared/flow.md"));
+    assert!(loaded.manifest.files.contains_key("user/roles/author.md"));
+
+    // A broken user flow directory missing flow.md is reported instead of falling back to bundled.
+    write_flow_dir(
+        &bundled.join("flows/broken-user"),
+        &titled_flow("broken-user", "Bundled Fallback", None),
+    )
+    .expect("bundled fallback");
+    fs::create_dir_all(user.join("flows/broken-user")).expect("broken dir");
+    fs::write(
+        user.join("flows/broken-user/step.md"),
+        "---\ntype: Node\n---\nOrphan step.\n",
+    )
+    .expect("orphan step");
+    let broken_resolved = roots
+        .resolve_flow("broken-user")
+        .expect("detect broken user");
+    assert_eq!(broken_resolved.layer, attractor_dsl::USER_LAYER);
+    assert!(
+        load_flow(&roots, "broken-user").is_err(),
+        "broken user flow must not fall through to bundled"
+    );
+    fs::remove_dir_all(user.join("flows/broken-user")).expect("cleanup broken");
+
+    // Project overrides win over user.
+    write_flow_dir(
+        &org.join("flows/shared"),
+        &titled_flow("shared", "Project Shared", Some("author")),
+    )
+    .expect("project shared");
+    fs::create_dir_all(org.join("roles")).expect("org roles");
+    fs::write(
+        org.join("roles/author.md"),
+        "---\ntype: Role\n---\n\nProject author.\n",
+    )
+    .expect("org author");
+    let loaded_org = load_flow(&roots, "shared").expect("load org shared");
+    assert_eq!(loaded_org.flow.title, "Project Shared");
+    assert!(loaded_org
+        .manifest
+        .files
+        .contains_key("org/flows/shared/flow.md"));
+    assert!(loaded_org
+        .manifest
+        .files
+        .contains_key("org/roles/author.md"));
+
+    // Flow editor saves write to project definitions without modifying user definitions;
+    // deleting a project copy reverts to user, and deleting a user flow is refused (409).
+    let service = AttractorApiService::new(settings.clone());
+    let project_str = project.to_string_lossy().into_owned();
+    let delete_user_only = service.delete_flow("user-only", Some(&project_str));
+    assert_eq!(
+        delete_user_only.status_code, 409,
+        "{}",
+        delete_user_only.body
+    );
+    assert!(user.join("flows/user-only/flow.md").is_file());
+
+    let edited = titled_flow("user-only", "Project Copy of User Flow", None);
+    let saved = service.save_flow(attractor_api::SaveFlowRequest {
+        name: "user-only".to_string(),
+        flow: Some(edited),
+        files: None,
+        deleted_files: Vec::new(),
+        project_path: Some(project_str.clone()),
+    });
+    assert_eq!(saved.status_code, 200, "{}", saved.body);
+    assert_eq!(
+        read_flow_dir(&org.join("flows/user-only"))
+            .expect("project copy")
+            .title,
+        "Project Copy of User Flow"
+    );
+    assert_eq!(
+        read_flow_dir(&user.join("flows/user-only"))
+            .expect("user untouched")
+            .title,
+        "User Only"
+    );
+    let reverted = service.delete_flow("user-only", Some(&project_str));
+    assert_eq!(reverted.status_code, 200, "{}", reverted.body);
+    assert_eq!(
+        roots.resolve_flow("user-only").expect("reverted").layer,
+        attractor_dsl::USER_LAYER
+    );
+}

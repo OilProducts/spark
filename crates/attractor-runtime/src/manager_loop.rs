@@ -664,6 +664,7 @@ pub(crate) fn load_child_flow(
     };
     let roots = attractor_dsl::FlowRoots {
         org: context_path(context, "internal.org_root"),
+        user: context_path(context, "internal.user_root"),
         bundled: bundled_root,
     };
     let loaded = match attractor_dsl::load_flow(&roots, &flow_ref) {

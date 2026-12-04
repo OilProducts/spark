@@ -20,7 +20,7 @@ pub use flow_sources::{
     flow_diagnostics_payload, flow_preview_graph, flow_preview_payload, flow_ref_name,
     flow_validation_error_payload, normalize_flow_name, validate_flow_children,
     validate_flow_definition, validated_flow, FlowManifest, FlowRoots, FlowSourceError,
-    NamedFlowSource, ResolvedFlowDir, BUNDLED_LAYER, ORG_LAYER,
+    NamedFlowSource, ResolvedFlowDir, BUNDLED_LAYER, ORG_LAYER, USER_LAYER,
 };
 pub use transforms::{
     apply_graph_transforms, build_transform_pipeline, GoalVariableTransform, GraphTransform,

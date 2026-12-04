@@ -866,3 +866,214 @@ fn launch_effort_is_normalized_for_every_harness_but_acp() {
         assert_eq!(efforts, vec![Some(expected.to_string())], "{run_id}");
     }
 }
+
+/// A role customized in `$SPARK_HOME/definitions/roles/` applies its execution
+/// settings to root, subflow, and map child runs without any project copy, and
+/// a project copy overrides it when present.
+#[test]
+fn user_layer_role_model_override_applies_to_root_subflow_and_map_runs_without_project_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let h = harness(
+        temp.path(),
+        "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n",
+    );
+    fs::create_dir_all(&h.project).unwrap();
+
+    // Bundled role sets no model; user layer overrides provider, model, and effort.
+    let bundled_roles = h.settings.bundled_dir().join("roles");
+    fs::create_dir_all(&bundled_roles).unwrap();
+    fs::write(
+        bundled_roles.join("author.md"),
+        "---\ntype: Role\n---\n\nBundled author.\n",
+    )
+    .unwrap();
+    let user_roles = h.settings.user_definitions_dir().join("roles");
+    fs::create_dir_all(&user_roles).unwrap();
+    fs::write(
+        user_roles.join("author.md"),
+        "---\ntype: Role\nexecution:\n  llm_provider: claude-code\n  llm_model: user-author-model\n  reasoning_effort: high\n---\n\nUser author.\n",
+    )
+    .unwrap();
+
+    // Bundled child flows (for subflow and map) and bundled parent flow using `author`.
+    let write_bundled_flow = |name: &str, value: Value| {
+        let def: attractor_core::FlowDefinition = serde_json::from_value(value).unwrap();
+        let def = attractor_dsl::validated_flow(def).unwrap();
+        attractor_dsl::write_flow_dir(&h.settings.bundled_dir().join("flows").join(name), &def)
+            .unwrap();
+    };
+    write_bundled_flow(
+        "suite/sub-worker",
+        flow(
+            "sub_worker",
+            json!({}),
+            &[("sub_step", json!({"role": "author"}))],
+        ),
+    );
+    write_bundled_flow(
+        "suite/map-worker",
+        flow(
+            "map_worker",
+            json!({}),
+            &[("map_step", json!({"role": "author"}))],
+        ),
+    );
+    write_bundled_flow(
+        "suite/parent",
+        json!({
+            "schema_version": "2",
+            "id": "suite_parent",
+            "inputs": [{"key": "context.items", "type": "json", "required": true}],
+            "nodes": {
+                "start": {
+                    "kind": "start",
+                    "config": {"kind": "start"},
+                    "routes": {"next": {"to": "root_step", "description": "Start."}}
+                },
+                "root_step": {
+                    "kind": "agent_task",
+                    "role": "author",
+                    "config": {"kind": "agent_task", "prompt": "Root."},
+                    "contracts": {"response": "decision_envelope"},
+                    "routes": {"done": {"to": "call_sub", "description": "Next."}}
+                },
+                "call_sub": {
+                    "kind": "subflow",
+                    "config": {
+                        "kind": "subflow",
+                        "flow_ref": "sub-worker",
+                        "results": {"completed": "done"}
+                    },
+                    "manager": {"max_cycles": 1, "child_autostart": true},
+                    "routes": {"done": {"to": "call_map", "description": "Next."}}
+                },
+                "call_map": {
+                    "kind": "map",
+                    "config": {
+                        "kind": "map",
+                        "flow_ref": "map-worker",
+                        "items_from": "context.items",
+                        "outputs_to": "context.results",
+                        "max_parallel": 1,
+                        "on_item_failure": "fail_fast"
+                    },
+                    "contracts": {"writes_context": ["context.results"]},
+                    "routes": {
+                        "done": {"to": "done", "description": "Done."},
+                        "failed": {"to": "done", "description": "Done."}
+                    }
+                },
+                "done": {
+                    "kind": "exit",
+                    "config": {
+                        "kind": "exit",
+                        "result": {"name": "completed", "outcome": "success"}
+                    }
+                }
+            }
+        }),
+    );
+
+    let started = h.service.start_pipeline(PipelineStartRequest {
+        wait: Some(true),
+        run_id: Some("run-user-role-override".into()),
+        flow_name: Some("suite/parent".into()),
+        working_directory: h.project.clone(),
+        project_path: Some(h.project.clone()),
+        launch_context: Some(
+            [("context.items".to_string(), json!([{"id": 1}]))]
+                .into_iter()
+                .collect(),
+        ),
+        ..Default::default()
+    });
+    assert_eq!(started.body["status"], "started", "{}", started.body);
+    assert_eq!(h.status("run-user-role-override"), "completed");
+
+    let sent: Vec<(String, String, Option<String>, Option<String>)> = h
+        .backend
+        .take_all()
+        .into_iter()
+        .map(|(node, provider, model, _, effort)| (node, provider, model, effort))
+        .collect();
+    assert_eq!(
+        sent,
+        vec![
+            (
+                "root_step".into(),
+                "claude-code".into(),
+                Some("user-author-model".into()),
+                Some("high".into()),
+            ),
+            (
+                "sub_step".into(),
+                "claude-code".into(),
+                Some("user-author-model".into()),
+                Some("high".into()),
+            ),
+            (
+                "map_step".into(),
+                "claude-code".into(),
+                Some("user-author-model".into()),
+                Some("high".into()),
+            ),
+        ]
+    );
+
+    // Adding a project copy of `author` overrides the user-layer role for root and children.
+    let org_roles = spark_common::project::definitions_dir(Path::new(&h.project)).join("roles");
+    fs::create_dir_all(&org_roles).unwrap();
+    fs::write(
+        org_roles.join("author.md"),
+        "---\ntype: Role\nexecution:\n  llm_provider: codex\n  llm_model: project-author-model\n  reasoning_effort: low\n---\n\nProject author.\n",
+    )
+    .unwrap();
+    let started_org = h.service.start_pipeline(PipelineStartRequest {
+        wait: Some(true),
+        run_id: Some("run-project-role-override".into()),
+        flow_name: Some("suite/parent".into()),
+        working_directory: h.project.clone(),
+        project_path: Some(h.project.clone()),
+        launch_context: Some(
+            [("context.items".to_string(), json!([{"id": 1}]))]
+                .into_iter()
+                .collect(),
+        ),
+        ..Default::default()
+    });
+    assert_eq!(
+        started_org.body["status"], "started",
+        "{}",
+        started_org.body
+    );
+    assert_eq!(h.status("run-project-role-override"), "completed");
+    let sent_org: Vec<(String, String, Option<String>, Option<String>)> = h
+        .backend
+        .take_all()
+        .into_iter()
+        .map(|(node, provider, model, _, effort)| (node, provider, model, effort))
+        .collect();
+    assert_eq!(
+        sent_org,
+        vec![
+            (
+                "root_step".into(),
+                "codex".into(),
+                Some("project-author-model".into()),
+                Some("low".into()),
+            ),
+            (
+                "sub_step".into(),
+                "codex".into(),
+                Some("project-author-model".into()),
+                Some("low".into()),
+            ),
+            (
+                "map_step".into(),
+                "codex".into(),
+                Some("project-author-model".into()),
+                Some("low".into()),
+            ),
+        ]
+    );
+}

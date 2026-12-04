@@ -17,6 +17,9 @@ const items = [
         usage: [{ flow: 'local', node: 'review' }, { flow: 'other', node: 'check' }, { flow: 'local', node: 'recheck', label: 'Check again' }] }),
     role('helper', { layer: 'project' }),
     role('author', { layer: 'project_copy' }),
+    role('user-role', { layer: 'user' }),
+    role('user-copy-role', { layer: 'user_copy' }),
+    role('project-over-user', { layer: 'project_copy' }),
     role('keeper', { title: 'Keeper', standing: true, live: live('keeper', 'keeper-1') }),
     // A saved record whose conversation is gone.
     role('lapsed', { title: 'Lapsed', standing: true, live: live('lapsed', null) }),
@@ -49,7 +52,8 @@ beforeEach(() => {
         if (route?.[2] === 'memory') return json(params.get('file') ? { role: route[1], file: 'index.md', content: '# Known\n\nThe build is slow.' } : { role: route[1], files: ['index.md'] })
         if (route?.[2] === 'file') {
             const item = items.find((entry) => entry.name === route[1])!
-            return json({ ...item, files: [{ name: `${item.name}.md`, content: '---\ntype: Role\ntitle: Author\n---\nYou **write**.' }], bundled_diff: item.layer === 'project_copy' ? '-title: Author v2\n+title: Author' : null })
+            const hasDiff = (item.layer === 'project_copy' && item.name !== 'project-over-user') || item.layer === 'user_copy'
+            return json({ ...item, files: [{ name: `${item.name}.md`, content: '---\ntype: Role\ntitle: Author\n---\nYou **write**.' }], bundled_diff: hasDiff ? '-title: Author v2\n+title: Author' : null })
         }
         return json({})
     }))
@@ -66,14 +70,21 @@ const respond = (status: number, body: unknown) => ({ ok: status < 400, status, 
 it('groups roles by their file\'s standing flag, started or not, with badges and no status line', async () => {
     render(<RolesPanel />)
     await screen.findByRole('region', { name: 'Standing' })
-    expect(screen.getAllByTestId('roles-item').map((button) => button.dataset.name)).toEqual(['keeper', 'lapsed', 'watcher', 'reviewer', 'helper', 'author'])
+    expect(screen.getAllByTestId('roles-item').map((button) => button.dataset.name)).toEqual(['keeper', 'lapsed', 'watcher', 'reviewer', 'helper', 'author', 'user-role', 'user-copy-role', 'project-over-user'])
     expect(within(screen.getByRole('region', { name: 'Standing' })).getAllByTestId('roles-item')).toHaveLength(3)
     expect(screen.queryByText('local')).not.toBeInTheDocument()
     expect(row('keeper')).toHaveTextContent('idle · 0/4 concurrent')
     expect(row('keeper')).toHaveTextContent('Last wake run_completed')
     expect(row('watcher')).toHaveTextContent('Watches.')
     expect(row('reviewer')).toHaveTextContent('used in 3 steps across 2 flows')
-    expect([badges('reviewer'), badges('helper'), badges('author')]).toEqual([[], ['project'], ['customized']])
+    expect([
+        badges('reviewer'),
+        badges('helper'),
+        badges('author'),
+        badges('user-role'),
+        badges('user-copy-role'),
+        badges('project-over-user'),
+    ]).toEqual([[], ['project'], ['customized'], ['user'], ['customized'], ['customized']])
     // Open for a conversation, Start for a standing role without one, nothing for the rest.
     expect(screen.getByRole('button', { name: 'Open conversation with Keeper' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Start Lapsed' })).toBeInTheDocument()
@@ -93,6 +104,12 @@ it('shows a copy with its prompt and bundled diff', async () => {
     expect(within(screen.getByTestId('role-file')).getByText('write').tagName).toBe('STRONG')
     expect(calls.some((call) => call.url === '/workspace/api/roles/author/file?project_path=%2Fproject')).toBe(true)
     expect(detail().queryByRole('button', { name: /Start|Open conversation/ })).not.toBeInTheDocument()
+    // A user_copy also shows its bundled diff; a project_copy shadowing only a user role hides it once loaded.
+    fireEvent.click(row('user-copy-role'))
+    expect(await within(screen.getByRole('region', { name: 'Diff from bundled' })).findByTestId('roles-diff')).toHaveTextContent('-title: Author v2')
+    fireEvent.click(row('project-over-user'))
+    await screen.findByTestId('role-file')
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Diff from bundled' })).not.toBeInTheDocument())
 })
 
 it('groups usage by flow and shows a started role\'s live status once, with its memory', async () => {
@@ -205,6 +222,9 @@ it('builds actions, badges, usage summaries and frontmatter fields', () => {
     expect(renderableMarkdown('---\ntype: Role\n---\nPersona.')).toBe('```yaml\ntype: Role\n```\n\nPersona.')
     expect(renderableMarkdown('No frontmatter')).toBe('No frontmatter')
     expect(definitionBadges({ layer: 'project_copy' })).toEqual(['customized'])
+    expect(definitionBadges({ layer: 'user_copy' })).toEqual(['customized'])
+    expect(definitionBadges({ layer: 'user' })).toEqual(['user'])
+    expect(definitionBadges({ layer: 'project' })).toEqual(['project'])
     expect(definitionBadges({ layer: 'bundled' })).toEqual([])
     expect(usageSummary([{ flow: 'a', node: 'x' }])).toBe('used in 1 step across 1 flow')
     expect(frontmatterFields('---\ntype: Role\nbudget:\n  concurrent_runs: 3\n---\nBody')).toEqual({ fields: [['type', 'Role'], ['budget', 'concurrent_runs: 3']], body: 'Body' })

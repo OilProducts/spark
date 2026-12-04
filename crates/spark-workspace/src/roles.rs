@@ -1,6 +1,7 @@
 //! Standing roles: a role file (`roles/<name>.md`, resolved project first,
-//! then bundled) bound to one long-lived conversation per project and woken
-//! by its inbox (see `inbox`). A role exists only once it is started.
+//! then user definitions, then bundled) bound to one long-lived conversation
+//! per project and woken by its inbox (see `inbox`). A role exists only once it
+//! is started.
 use crate::conversations::{RunLaunchRequest, WorkspaceConversationService};
 use crate::inbox::{self, decode, invalid, now, Inbox};
 use crate::{WorkspaceError, WorkspaceResult};
@@ -11,7 +12,6 @@ use spark_storage::{
     workspace_records::{LoadedRecord, RecordRepository},
     ConversationStore, ProjectPaths, ProjectRegistry,
 };
-use std::path::Path;
 use std::sync::Arc;
 
 /// The persona of ordinary chats; not a standing role.
@@ -106,7 +106,7 @@ pub(crate) fn role_file(
     project_path: &str,
     name: &str,
 ) -> WorkspaceResult<attractor_dsl::Role> {
-    attractor_dsl::FlowRoots::new(settings.bundled_dir(), Some(Path::new(project_path)))
+    attractor_api::flow_roots(settings, Some(project_path))
         .role_text(name)
         .and_then(|(_, text)| attractor_dsl::parse_role(name, &text))
         .map_err(WorkspaceError::Validation)
