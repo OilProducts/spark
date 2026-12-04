@@ -5,12 +5,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ModelChooser } from '../ModelChooser'
 import { fetchProjectChatModelsValidated, type ProjectChatModelsResponse } from '@/lib/api/projectsApi'
 import type { ModelSettings } from '@/lib/api/settingsApi'
-import { useLlmProfiles } from '@/lib/useLlmProfiles'
 
 vi.mock('@/lib/api/projectsApi', () => ({ fetchProjectChatModelsValidated: vi.fn() }))
-vi.mock('@/lib/useLlmProfiles', () => ({ useLlmProfiles: vi.fn() }))
-const initial: ModelSettings = { provider: 'codex', llm_profile: null, model: null, reasoning_effort: null }
-const cleared: ModelSettings = { provider: null, llm_profile: null, model: null, reasoning_effort: null }
+const initial: ModelSettings = { provider: 'codex', model: null, reasoning_effort: null }
+const cleared: ModelSettings = { provider: null, model: null, reasoning_effort: null }
 const chosen: ModelSettings = { ...initial, model: 'discovered' }
 const catalog: ProjectChatModelsResponse = {
     providers: { codex: { status: 'available', error: null, label: 'Codex' }, 'claude-code': { status: 'available', error: null, label: 'Claude Code' } },
@@ -30,7 +28,6 @@ function Editor({ value = chosen, inherited, projectPath = '/project', onChange 
 }
 beforeEach(() => {
     vi.mocked(fetchProjectChatModelsValidated).mockResolvedValue(catalog)
-    vi.mocked(useLlmProfiles).mockReturnValue([{ id: 'team', label: 'Team', provider: 'openai', configured: true, models: ['team-one', 'team-two'], reasoning_efforts: ['high'] }])
 })
 afterEach(async () => { cleanup(); await Promise.resolve(); vi.resetAllMocks() })
 
@@ -58,7 +55,7 @@ it('shows explicit, inherited and discovered defaults across split Model and Eff
     view.rerender(<Editor key="incomplete" value={initial} />)
     const incomplete = screen.getByRole('button', { name: 'Model: No model, Codex' })
     expect(incomplete).toHaveAttribute('aria-invalid', 'true')
-    expect(incomplete).toHaveAccessibleDescription('Choose a model for this provider or profile.')
+    expect(incomplete).toHaveAccessibleDescription('Choose a model for this provider.')
 
     view.rerender(<Editor key="unknown" value={cleared} projectPath={null} />)
     expect(screen.getByRole('button', { name: 'Model: Graph default, Default' })).toBeInTheDocument()
@@ -67,27 +64,27 @@ it('shows explicit, inherited and discovered defaults across split Model and Eff
     expect(lockedEffort).toHaveAccessibleDescription('Choose a model to set reasoning effort.')
 })
 
-it('filters across provider, display, id and profile without emitting and commits atomic model/profile choices in 1 click', async () => {
+it('filters across provider, display and id without emitting and commits atomic model choices in 1 click', async () => {
     const user = userEvent.setup(), onChange = vi.fn()
     render(<Editor onChange={onChange} />)
     await user.click(await screen.findByRole('button', { name: /Model: Discovered/ }))
     const search = screen.getByRole('combobox', { name: 'Search models' })
     expect(search).toHaveFocus()
-    for (const [query, result] of [['claude-code', 'Claude'], ['Other', 'Other'], ['team', 'team-one']]) {
+    for (const [query, result] of [['claude-code', 'Claude'], ['Other', 'Other']]) {
         await user.clear(search); await user.type(search, query)
         expect(screen.getByRole('option', { name: result })).toBeInTheDocument()
         expect(screen.queryByRole('option', { name: 'Discovered' })).not.toBeInTheDocument()
     }
     expect(onChange).not.toHaveBeenCalled()
     // 1-click commit closes the Model popover immediately.
-    await user.click(screen.getByRole('option', { name: 'team-two' }))
-    expect(onChange).toHaveBeenCalledExactlyOnceWith({ ...initial, provider: null, llm_profile: 'team', model: 'team-two' })
+    await user.click(screen.getByRole('option', { name: 'Other' }))
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ ...initial, provider: 'codex', model: 'other' })
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
 
     // Effort has its own adjacent trigger and closes immediately on selection.
     await user.click(screen.getByRole('button', { name: /^Reasoning effort:/ }))
-    await user.click(screen.getByRole('menuitemradio', { name: 'High', exact: true }))
-    expect(onChange).toHaveBeenLastCalledWith({ ...initial, provider: null, llm_profile: 'team', model: 'team-two', reasoning_effort: 'high' })
+    await user.click(screen.getByRole('menuitemradio', { name: 'Medium', exact: true }))
+    expect(onChange).toHaveBeenLastCalledWith({ ...initial, provider: 'codex', model: 'other', reasoning_effort: 'medium' })
     expect(screen.queryByRole('menu', { name: 'Reasoning effort' })).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: /^Model:/ }))
@@ -148,10 +145,9 @@ it('pre-highlights first search match so open -> type -> Enter commits and close
     expect(onChange).toHaveBeenCalledTimes(1)
 })
 
-it('uses declared profile efforts and hides Effort trigger when a known model supports no efforts', async () => {
+it('hides Effort trigger when a known model supports no efforts', async () => {
     const user = userEvent.setup()
-    vi.mocked(useLlmProfiles).mockReturnValue([{ id: 'team', provider: 'codex', configured: true, models: ['discovered'], default_model: 'discovered', reasoning_efforts: ['ultra'] }])
-    render(<Editor value={{ ...initial, provider: null, llm_profile: 'team' }} />)
+    render(<Editor value={{ ...initial, model: 'discovered' }} />)
     await user.click(await screen.findByRole('button', { name: /^Reasoning effort:/ }))
     expect(screen.getByRole('menuitemradio', { name: 'Ultra' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitemradio', { name: 'High' })).not.toBeInTheDocument()
@@ -162,26 +158,12 @@ it('uses declared profile efforts and hides Effort trigger when a known model su
     expect(screen.queryByRole('button', { name: /^Reasoning effort:/ })).not.toBeInTheDocument()
 })
 
-it('does not resolve a profile without a default to an unrelated provider model', async () => {
-    const user = userEvent.setup()
-    vi.mocked(useLlmProfiles).mockReturnValue([{ id: 'team', provider: 'codex', configured: true, models: ['profile-only'] }])
-    render(<Editor value={{ ...initial, provider: null, llm_profile: 'team' }} />)
-    await waitFor(() => expect(fetchProjectChatModelsValidated).toHaveBeenCalledOnce())
-    // A profile with no default model runs none until one is chosen.
-    await user.click(screen.getByRole('button', { name: 'Model: No model, team' }))
-    expect(within(screen.getByRole('group', { name: 'Codex / team' })).getByRole('option', { name: 'profile-only' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /^Reasoning effort:/ })).not.toBeInTheDocument()
-})
-
 it('shows an owned selection with no model as incomplete exactly when a launch would refuse it', async () => {
     const acp = (offersChoice: boolean) => ({ status: 'available' as const, error: null, setup_status: 'ready' as const,
         capabilities: { model_selection: { state: offersChoice ? 'supported' as const : 'unsupported' as const, reason: '' } } })
     vi.mocked(fetchProjectChatModelsValidated).mockResolvedValue({ ...catalog,
         providers: { ...catalog.providers, 'acp:choosy': { ...acp(true), label: 'Choosy' }, 'acp:plain': { ...acp(false), label: 'Plain' }, 'acp:slow': { status: 'checking', error: null, label: 'Slow' } },
         models: [...catalog.models, { provider: 'acp:choosy', id: 'deep', display: 'Deep', is_default: true }, { provider: 'acp:plain', id: '', display: 'Harness default', is_default: true }] })
-    vi.mocked(useLlmProfiles).mockReturnValue([{ id: 'team', provider: 'codex', configured: true, models: ['discovered'], default_model: 'discovered' },
-        { id: 'gemini', provider: 'gemini', configured: true, models: ['gemini-pro'], default_model: 'gemini-pro' },
-        { id: 'constructor', provider: 'openai', configured: true, models: ['ctor-model'], default_model: 'ctor-model' }])
     const trigger = async (value: ModelSettings) => {
         const view = render(<Editor value={value} />)
         await waitFor(() => expect(fetchProjectChatModelsValidated).toHaveBeenCalled())
@@ -198,14 +180,10 @@ it('shows an owned selection with no model as incomplete exactly when a launch w
         expect(button).toHaveAttribute('aria-invalid', 'true')
         view.unmount()
     }
-    // An ACP harness that offers none runs its own default, as does a profile named by its provider selector,
-    // through the runtime's normalization (an ACP prefix in any case, google for gemini, any custom profile ID),
-    // and the chooser shows that default. A harness still being checked is not yet known to need one.
+    // An ACP harness that offers none runs its own default, through the runtime's normalization
+    // (an ACP prefix in any case). A harness still being checked is not yet known to need one.
     for (const [value, label] of [
         [{ ...cleared, provider: 'ACP:plain' }, 'Model: Harness default, Plain, Default'],
-        [{ ...cleared, provider: 'Team' }, 'Model: discovered, team, Default'],
-        [{ ...cleared, provider: ' Google ' }, 'Model: gemini-pro, gemini, Default'],
-        [{ ...cleared, provider: 'constructor' }, 'Model: ctor-model, constructor, Default'],
         [{ ...cleared, provider: 'acp:slow' }, 'Model: Graph default, Default'],
     ] as const) {
         ({ button, view } = await trigger(value))
@@ -221,7 +199,7 @@ it('preserves disabled and invalid styling and message', async () => {
     const trigger = screen.getByRole('button', { name: /^Model:/ })
     expect(trigger).toBeDisabled()
     expect(trigger).toHaveAttribute('aria-invalid', 'true')
-    expect(trigger).toHaveAccessibleDescription('Choose a compatible model for this provider or profile.')
+    expect(trigger).toHaveAccessibleDescription('Choose a compatible model for this provider.')
     await user.click(trigger)
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
 })
@@ -291,7 +269,7 @@ it('unlocks effort while inheriting when effective model is resolved and atomica
     await user.click(effortTrigger)
     await user.click(screen.getByRole('menuitemradio', { name: 'Ultra', exact: true }))
     expect(onChange).toHaveBeenCalledExactlyOnceWith({
-        provider: 'codex', llm_profile: null, model: 'discovered', reasoning_effort: 'ultra',
+        provider: 'codex', model: 'discovered', reasoning_effort: 'ultra',
     })
     expect(screen.queryByRole('menu', { name: 'Reasoning effort' })).not.toBeInTheDocument()
 })
@@ -309,17 +287,16 @@ it('keeps effort disabled with a clear hint when no effective model is known', a
     expect(effortTrigger).toHaveAccessibleDescription('Choose a model to set reasoning effort.')
 })
 
-it('keeps a saved effort on a model with no levels and uses fallbacks only for unlisted models', async () => {
+it('keeps a saved effort on a model with no levels and hides effort for unlisted models', async () => {
     const user = userEvent.setup()
     vi.mocked(fetchProjectChatModelsValidated).mockResolvedValue({
         ...catalog,
-        provider_reasoning_efforts: { openai: ['none', 'minimal', 'high'] },
         models: [...catalog.models,
-            { provider: 'openai', id: 'known', display: 'Known', is_default: false, supported_reasoning_efforts: ['none', 'minimal'], default_reasoning_effort: 'none' },
-            { provider: 'openai', id: 'empty', display: 'Empty', is_default: false, supported_reasoning_efforts: [] },
+            { provider: 'codex', id: 'known', display: 'Known', is_default: false, supported_reasoning_efforts: ['none', 'minimal'], default_reasoning_effort: 'none' },
+            { provider: 'codex', id: 'empty', display: 'Empty', is_default: false, supported_reasoning_efforts: [] },
         ],
     })
-    render(<Editor value={{ ...initial, provider: 'openai', model: 'empty', reasoning_effort: 'high' }} />)
+    render(<Editor value={{ ...initial, provider: 'codex', model: 'empty', reasoning_effort: 'high' }} />)
     await user.click(await screen.findByRole('button', { name: 'Reasoning effort: High' }))
     const items = () => within(screen.getByRole('menu', { name: 'Reasoning effort' })).getAllByRole('menuitemradio').map(item => item.textContent)
     expect(items()).toEqual(['Default'])
@@ -328,39 +305,20 @@ it('keeps a saved effort on a model with no levels and uses fallbacks only for u
     await user.click(screen.getByRole('menuitemradio', { name: 'Default', exact: true }))
     expect(screen.queryByRole('button', { name: /^Reasoning effort:/ })).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Model: Empty, openai' }))
+    await user.click(screen.getByRole('button', { name: 'Model: Empty, Codex' }))
     await user.click(screen.getByRole('option', { name: 'Known', exact: true }))
     await user.click(screen.getByRole('button', { name: 'Reasoning effort: None (default)' }))
     expect(items()).toEqual(['Default · None', 'None', 'Minimal'])
     expect(screen.getByRole('menuitemradio', { name: 'Default · None' })).toHaveAttribute('aria-checked', 'true')
     await user.keyboard('{Escape}')
 
-    await user.click(screen.getByRole('button', { name: 'Model: Known, openai' }))
+    await user.click(screen.getByRole('button', { name: 'Model: Known, Codex' }))
     await user.type(screen.getByRole('combobox'), 'unlisted')
     await user.click(screen.getByRole('option', { name: 'Use "unlisted" as a custom model' }))
-    await user.click(screen.getByRole('button', { name: /^Reasoning effort:/ }))
-    expect(items()).toEqual(['Default', 'None', 'Minimal', 'High'])
-    expect(screen.getByText('Provider levels; unverified for this model.')).toBeInTheDocument()
-})
-
-it('keeps declarations separate for profiles sharing a provider and model', async () => {
-    const user = userEvent.setup()
-    vi.mocked(useLlmProfiles).mockReturnValue([
-        { id: 'first', provider: 'openai_compatible', configured: true, models: ['shared'], reasoning_efforts: ['minimal'] },
-        { id: 'second', provider: 'openai_compatible', configured: true, models: ['shared'] },
-    ])
-    render(<Editor value={{ ...initial, provider: null, llm_profile: 'first', model: 'shared' }} />)
-    await user.click(screen.getByRole('button', { name: /^Reasoning effort:/ }))
-    expect(screen.getByRole('menuitemradio', { name: 'Minimal', exact: true })).toBeInTheDocument()
-    await user.keyboard('{Escape}')
-
-    await user.click(screen.getByRole('button', { name: /^Model:/ }))
-    await user.click(within(screen.getByRole('group', { name: 'openai_compatible / second' })).getByRole('option'))
     expect(screen.queryByRole('button', { name: /^Reasoning effort:/ })).not.toBeInTheDocument()
 })
 
 it('lists only discovered providers, collapses unavailable errors into expandable footer, and marks fallback efforts unverified', async () => {
-    vi.mocked(useLlmProfiles).mockReturnValue([])
     vi.mocked(fetchProjectChatModelsValidated).mockResolvedValue({
         providers: { codex: { status: 'unavailable', error: 'CLI missing' }, openai: { status: 'unavailable', error: 'HTTP 401' }, gemini: { status: 'available', error: null } },
         models: [{ provider: 'gemini', id: 'new', display: 'New', is_default: false, supported_reasoning_efforts: ['high'], reasoning_unverified: true }],
@@ -418,11 +376,11 @@ it('persists pinned favorites and recent models in localStorage, shows them at t
     // Unavailable / removed models in localStorage are omitted.
     reloaded.unmount()
     localStorage.setItem('spark.model_chooser.pinned', JSON.stringify([
-        { provider: 'codex', llm_profile: null, model: 'removed-model' },
-        { provider: 'codex', llm_profile: null, model: 'discovered' },
+        { provider: 'codex', model: 'removed-model' },
+        { provider: 'codex', model: 'discovered' },
     ]))
     localStorage.setItem('spark.model_chooser.recents', JSON.stringify([
-        { provider: 'missing-provider', llm_profile: null, model: 'ghost' },
+        { provider: 'missing-provider', model: 'ghost' },
     ]))
     render(<Editor />)
     await user.click(await screen.findByRole('button', { name: /Model: Discovered/ }))
@@ -435,16 +393,15 @@ it('persists pinned favorites and recent models in localStorage, shows them at t
 it('fetches once per project for each affected settings event and ignores unrelated saves', async () => {
     render(<StrictMode><Editor /><Editor layout="compact" /></StrictMode>)
     await waitFor(() => expect(fetchProjectChatModelsValidated).toHaveBeenCalledTimes(1))
-    for (const [index, section] of ['providers', 'llm_profiles', 'agents', 'codex'].entries()) {
+    for (const [index, section] of ['agents', 'codex'].entries()) {
         act(() => window.dispatchEvent(new CustomEvent('spark:settings-live-event', { detail: { payload: { section } } })))
         await waitFor(() => expect(fetchProjectChatModelsValidated).toHaveBeenCalledTimes(index + 2))
     }
     act(() => window.dispatchEvent(new CustomEvent('spark:settings-live-event', { detail: { payload: { section: 'preferences' } } })))
-    expect(fetchProjectChatModelsValidated).toHaveBeenCalledTimes(5)
+    expect(fetchProjectChatModelsValidated).toHaveBeenCalledTimes(3)
 })
 
 it('shows a harness as checking until its check ends, then its models without a reload', async () => {
-    vi.mocked(useLlmProfiles).mockReturnValue([])
     vi.mocked(fetchProjectChatModelsValidated).mockResolvedValue({ ...catalog, providers: { ...catalog.providers, 'acp:slow': { status: 'checking', error: null, label: 'Slow' } } })
     const user = userEvent.setup()
     render(<Editor />)
@@ -753,7 +710,6 @@ it('preserves inherited Summary, Service tier, and ACP session controls when pin
     const user = userEvent.setup(), onChange = vi.fn()
     const inheritedNative: ModelSettings = {
         provider: 'codex',
-        llm_profile: null,
         model: 'discovered',
         reasoning_effort: 'low',
         reasoning_summary: 'detailed',
@@ -770,7 +726,6 @@ it('preserves inherited Summary, Service tier, and ACP session controls when pin
     // Also preserve ACP session_config when pinning an inherited ACP model for effort.
     const inheritedAcp: ModelSettings = {
         provider: 'acp:fake',
-        llm_profile: null,
         model: 'deep',
         reasoning_effort: 'Lo',
         session_config: { Approval: 'auto' },
@@ -801,33 +756,12 @@ it('does not pre-highlight custom model on mistyped search + Enter, requiring ex
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
 })
 
-it('omits unconfigured profiles from Pinned and Recent quick sections', async () => {
-    vi.mocked(useLlmProfiles).mockReturnValue([
-        { id: 'ready', label: 'Ready', provider: 'openai', configured: true, models: ['ready-one'] },
-        { id: 'missing-creds', label: 'Missing Creds', provider: 'openai', configured: false, models: ['secret-one'] },
-    ])
-    localStorage.setItem('spark.model_chooser.pinned', JSON.stringify([
-        { provider: null, llm_profile: 'missing-creds', model: 'secret-one' },
-        { provider: null, llm_profile: 'ready', model: 'ready-one' },
-    ]))
-    localStorage.setItem('spark.model_chooser.recents', JSON.stringify([
-        { provider: null, llm_profile: 'missing-creds', model: 'secret-one' },
-    ]))
-    const user = userEvent.setup()
-    render(<Editor />)
-    await user.click(await screen.findByRole('button', { name: /Model: Discovered/ }))
-    const pinnedGroup = screen.getByRole('group', { name: 'Pinned' })
-    expect(within(pinnedGroup).getByRole('option', { name: /ready-one/ })).toBeInTheDocument()
-    expect(within(pinnedGroup).queryByRole('option', { name: /secret-one/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('group', { name: 'Recent' })).not.toBeInTheDocument()
-})
-
 it('keeps saved ACP session controls and saved native secondary settings inspectable and clearable when discovery metadata is missing', async () => {
     const user = userEvent.setup(), onChange = vi.fn()
     // Harness 'acp:removed' is completely absent from discovery.providers.
     const view = render(
         <Editor
-            value={{ provider: 'acp:removed', llm_profile: null, model: 'gone-model', reasoning_effort: null, session_config: { Approval: 'auto' } }}
+            value={{ provider: 'acp:removed', model: 'gone-model', reasoning_effort: null, session_config: { Approval: 'auto' } }}
             onChange={onChange}
         />,
     )
@@ -844,7 +778,6 @@ it('keeps saved ACP session controls and saved native secondary settings inspect
             key="missing-meta"
             value={{
                 provider: 'codex',
-                llm_profile: null,
                 model: 'unlisted-model',
                 reasoning_effort: null,
                 reasoning_summary: 'detailed',
@@ -875,7 +808,6 @@ it('preserves explicitly authored secondary settings when pinning an inherited m
     const user = userEvent.setup(), onChange = vi.fn()
     const inheritedWithSecondary: ModelSettings = {
         provider: 'codex',
-        llm_profile: null,
         model: 'discovered',
         reasoning_effort: 'low',
         reasoning_summary: 'detailed',
@@ -886,7 +818,6 @@ it('preserves explicitly authored secondary settings when pinning an inherited m
     // and leaves service_tier and session_config unset.
     const currentScope: ModelSettings = {
         provider: null,
-        llm_profile: null,
         model: null,
         reasoning_effort: null,
         reasoning_summary: 'concise',
@@ -897,7 +828,6 @@ it('preserves explicitly authored secondary settings when pinning an inherited m
     await user.click(screen.getByRole('menuitemradio', { name: 'Ultra', exact: true }))
     expect(onChange).toHaveBeenCalledExactlyOnceWith({
         provider: 'codex',
-        llm_profile: null,
         model: 'discovered',
         reasoning_effort: 'ultra',
         reasoning_summary: 'concise',
@@ -907,12 +837,11 @@ it('preserves explicitly authored secondary settings when pinning an inherited m
 })
 
 it('gives each model one Arrow stop when search is empty, prioritizing Pinned and Recent over regular groups', async () => {
-    vi.mocked(useLlmProfiles).mockReturnValue([])
     localStorage.setItem('spark.model_chooser.pinned', JSON.stringify([
-        { provider: 'claude-code', llm_profile: null, model: 'claude-discovered' },
+        { provider: 'claude-code', model: 'claude-discovered' },
     ]))
     localStorage.setItem('spark.model_chooser.recents', JSON.stringify([
-        { provider: 'codex', llm_profile: null, model: 'other' },
+        { provider: 'codex', model: 'other' },
     ]))
     const user = userEvent.setup()
     render(<Editor />)
@@ -931,34 +860,28 @@ it('gives each model one Arrow stop when search is empty, prioritizing Pinned an
 })
 
 it('shows appropriate Settings guidance in the expanded footer even when discovery omits setup_status', async () => {
-    vi.mocked(useLlmProfiles).mockReturnValue([])
     vi.mocked(fetchProjectChatModelsValidated).mockResolvedValue({
         providers: {
             codex: { status: 'unavailable', error: 'CLI missing' },
-            openai: { status: 'unavailable', error: 'HTTP 401' },
-            gemini: { status: 'available', error: null },
+            'claude-code': { status: 'unavailable', error: 'Not signed in' },
+            'acp:fake': { status: 'available', error: null, label: 'Fake ACP' },
         },
-        models: [{ provider: 'gemini', id: 'new', display: 'New', is_default: false, supported_reasoning_efforts: [] }],
+        models: [{ provider: 'acp:fake', id: 'new', display: 'New', is_default: false, supported_reasoning_efforts: [] }],
     })
     const user = userEvent.setup()
-    render(<Editor value={{ ...initial, provider: 'gemini', model: 'new' }} />)
-    await user.click(await screen.findByRole('button', { name: 'Model: New, gemini' }))
+    render(<Editor value={{ ...initial, provider: 'acp:fake', model: 'new' }} />)
+    await user.click(await screen.findByRole('button', { name: 'Model: New, Fake ACP' }))
     await user.click(screen.getByRole('button', { name: '2 unavailable providers' }))
     expect(within(screen.getByRole('group', { name: 'codex', exact: true })).getByRole('status'))
         .toHaveTextContent('Settings › Models & accounts › Agent harnesses.')
-    expect(within(screen.getByRole('group', { name: 'openai', exact: true })).getByRole('status'))
-        .toHaveTextContent('Settings › Models & accounts › Provider connections.')
+    expect(within(screen.getByRole('group', { name: 'claude-code', exact: true })).getByRole('status'))
+        .toHaveTextContent('Settings › Models & accounts › Agent harnesses.')
 })
 
-it('renders a visible hint and hoverable tooltip wrapper for disabled Effort, and avoids duplicating profile labels on the trigger', async () => {
-    vi.mocked(useLlmProfiles).mockReturnValue([
-        { id: 'local', label: 'Reviewer Local', provider: 'openai_compatible', configured: true, models: ['review-profile-model'], default_model: 'review-profile-model' },
-    ])
+it('renders a visible hint and hoverable tooltip wrapper for disabled Effort', async () => {
     vi.mocked(fetchProjectChatModelsValidated).mockResolvedValue({
         providers: { codex: { status: 'unavailable', error: 'CLI missing', label: 'Codex' } },
-        models: [
-            { llm_profile: 'local', provider: 'openai_compatible', id: 'review-profile-model', display: 'Reviewer Local / review-profile-model', is_default: true, supported_reasoning_efforts: [] },
-        ],
+        models: [],
     })
 
     const view = render(<Editor layout="compact" value={cleared} inherited={{ ...initial, model: null }} />)
@@ -971,10 +894,6 @@ it('renders a visible hint and hoverable tooltip wrapper for disabled Effort, an
     expect(hint).toBeVisible()
     expect(hint).not.toHaveClass('sr-only')
     expect(hint).toHaveClass('basis-full')
-
-    view.rerender(<Editor key="profile" layout="compact" value={{ ...initial, provider: null, llm_profile: 'local', model: 'review-profile-model' }} />)
-    const modelTrigger = screen.getByRole('button', { name: 'Model: review-profile-model, Reviewer Local' })
-    expect(modelTrigger.textContent).toBe('review-profile-modelReviewer Local')
 })
 
 it('uses flat borderless ghost triggers in compact layout, supports keyboard navigation in Effort menu, and announces secondary options', async () => {
@@ -1058,7 +977,6 @@ it('uses flat borderless ghost triggers in compact layout, supports keyboard nav
 })
 
 it('shows only the latest generation per family by default, expands older models per provider, and keeps selected or searched older models visible', async () => {
-    vi.mocked(useLlmProfiles).mockReturnValue([])
     vi.mocked(fetchProjectChatModelsValidated).mockResolvedValue({
         providers: {
             codex: { status: 'available', error: null, label: 'Codex' },

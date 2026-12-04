@@ -1128,7 +1128,6 @@ fn settings(root: &Path) -> SparkSettings {
     let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
-        providers: Default::default(),
         agents: Default::default(),
         project_root: root.join("project"),
         data_dir: root.join("spark-home"),
@@ -1321,7 +1320,6 @@ fn pipeline_detail_and_runs_list_expose_stored_agent_settings() {
             "implement".to_string(),
             attractor_core::AgentSettings {
                 provider: "claude-code".to_string(),
-                llm_profile: None,
                 model: Some("claude-opus-5-5[1m]".to_string()),
                 reasoning_effort: Some("high".to_string()),
                 ..Default::default()
@@ -1331,7 +1329,6 @@ fn pipeline_detail_and_runs_list_expose_stored_agent_settings() {
             "review".to_string(),
             attractor_core::AgentSettings {
                 provider: "openai".to_string(),
-                llm_profile: Some("team-profile".to_string()),
                 model: Some("gpt-5.4".to_string()),
                 reasoning_effort: None,
                 ..Default::default()
@@ -1341,7 +1338,6 @@ fn pipeline_detail_and_runs_list_expose_stored_agent_settings() {
             "acp_step".to_string(),
             attractor_core::AgentSettings {
                 provider: "acp:fake".to_string(),
-                llm_profile: None,
                 model: Some(spark_common::agent_settings::ACP_HARNESS_DEFAULT_MODEL.to_string()),
                 reasoning_effort: None,
                 ..Default::default()
@@ -1384,7 +1380,6 @@ fn pipeline_detail_and_runs_list_expose_stored_agent_settings() {
             },
             "review": {
                 "provider": "openai",
-                "llm_profile": "team-profile",
                 "model": "gpt-5.4"
             },
             "acp_step": {

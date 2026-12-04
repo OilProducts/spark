@@ -15,9 +15,9 @@ use spark_agent_adapter::{
 };
 use spark_common::events::{TurnStreamChannel, TurnStreamEventKind};
 use unified_llm_adapter::{
-    stream_events, ActiveLlmProfile, AdapterError, AdapterErrorKind, Client, ContentPart,
-    FinishReason, Message, MessageRole, ProviderAdapter, Request, Response, StreamEvent,
-    StreamEventType, StreamEvents, ToolCall, Usage,
+    stream_events, AdapterError, AdapterErrorKind, Client, ContentPart, FinishReason, Message,
+    MessageRole, ProviderAdapter, Request, Response, StreamEvent, StreamEventType, StreamEvents,
+    ToolCall, Usage,
 };
 
 use super::test_support::ENV_LOCK;
@@ -77,7 +77,6 @@ fn codex_codergen_request(
         write_contract: Default::default(),
         provider: "codex".to_string(),
         model: Some("gpt-codex-test".to_string()),
-        llm_profile: None,
         reasoning_effort: Some("HIGH".to_string()),
         repair_attempt: None,
         runtime_mode: Default::default(),
@@ -125,7 +124,6 @@ fn agent_turn_request_round_trips_selector_metadata_and_history() {
         ],
         provider: Some("openrouter".to_string()),
         model: Some("openrouter/model".to_string()),
-        llm_profile: Some("implementation".to_string()),
         reasoning_effort: Some("HIGH".to_string()),
         chat_mode: Some("agent".to_string()),
         metadata: BTreeMap::from([("caller".to_string(), json!("workspace"))]),
@@ -137,7 +135,6 @@ fn agent_turn_request_round_trips_selector_metadata_and_history() {
     assert_eq!(encoded["prompt"], "Continue from here");
     assert_eq!(encoded["provider"], "openrouter");
     assert_eq!(encoded["model"], "openrouter/model");
-    assert_eq!(encoded["llm_profile"], "implementation");
     assert_eq!(encoded["reasoning_effort"], "HIGH");
     assert_eq!(encoded["chat_mode"], "agent");
     assert_eq!(encoded["metadata"]["caller"], "workspace");
@@ -183,7 +180,6 @@ fn request_user_input_answer_request_round_trips_resume_lifecycle_fields() {
         ],
         provider: Some("codex".to_string()),
         model: Some("gpt-agent".to_string()),
-        llm_profile: Some("implementation".to_string()),
         reasoning_effort: Some("HIGH".to_string()),
         chat_mode: Some("agent".to_string()),
         metadata: BTreeMap::from([("caller".to_string(), json!("workspace"))]),
@@ -202,7 +198,6 @@ fn request_user_input_answer_request_round_trips_resume_lifecycle_fields() {
     assert_eq!(encoded["history"][0]["role"], "user");
     assert_eq!(encoded["provider"], "codex");
     assert_eq!(encoded["model"], "gpt-agent");
-    assert_eq!(encoded["llm_profile"], "implementation");
     assert_eq!(encoded["reasoning_effort"], "HIGH");
     assert_eq!(encoded["chat_mode"], "agent");
     assert_eq!(encoded["metadata"]["caller"], "workspace");
@@ -231,7 +226,6 @@ fn codergen_backend_enters_rust_unified_llm_adapter_boundary() {
             write_contract: Default::default(),
             provider: "OpenAI".to_string(),
             model: Some("gpt-boundary".to_string()),
-            llm_profile: None,
             reasoning_effort: Some("HIGH".to_string()),
             repair_attempt: None,
             runtime_mode: Default::default(),
@@ -304,7 +298,6 @@ fn codergen_backend_routes_codex_selector_through_app_server() {
             write_contract: Default::default(),
             provider: "codex".to_string(),
             model: Some("gpt-codex-test".to_string()),
-            llm_profile: None,
             reasoning_effort: Some("HIGH".to_string()),
             repair_attempt: None,
             runtime_mode: Default::default(),
@@ -559,7 +552,6 @@ fn codergen_backend_agent_mode_uses_rust_session_boundary() {
             write_contract: Default::default(),
             provider: "openai-compatible".to_string(),
             model: Some("agent-model".to_string()),
-            llm_profile: None,
             reasoning_effort: Some("HIGH".to_string()),
             repair_attempt: None,
             runtime_mode: CodergenRuntimeMode {
@@ -702,7 +694,6 @@ fn codergen_backend_agent_mode_delivers_child_intervention_to_active_session() {
             write_contract: Default::default(),
             provider: "OpenAI".to_string(),
             model: Some("gpt-steer".to_string()),
-            llm_profile: None,
             reasoning_effort: Some("medium".to_string()),
             repair_attempt: None,
             runtime_mode: CodergenRuntimeMode::agent(),
@@ -798,7 +789,6 @@ fn codergen_backend_agent_mode_delivers_child_intervention_to_active_session() {
         target_node_id: Some("agent_task".to_string()),
         provider: None,
         model: None,
-        llm_profile: None,
         reasoning_effort: None,
     });
     assert_eq!(inactive.status, "rejected");
@@ -832,7 +822,6 @@ fn codergen_backend_agent_mode_rejects_stale_child_run_intervention() {
             write_contract: Default::default(),
             provider: "OpenAI".to_string(),
             model: Some("gpt-steer".to_string()),
-            llm_profile: None,
             reasoning_effort: Some("medium".to_string()),
             repair_attempt: None,
             runtime_mode: CodergenRuntimeMode::agent(),
@@ -891,7 +880,6 @@ fn codergen_backend_agent_mode_rejects_target_mismatch_intervention() {
             write_contract: Default::default(),
             provider: "OpenAI".to_string(),
             model: Some("gpt-steer".to_string()),
-            llm_profile: None,
             reasoning_effort: Some("medium".to_string()),
             repair_attempt: None,
             runtime_mode: CodergenRuntimeMode::agent(),
@@ -1050,7 +1038,6 @@ fn codergen_broker_rejects_late_intervention_after_session_completion_while_regi
         root_run_id: Some("root-1".to_string()),
         provider: "openai".to_string(),
         model: Some("gpt-late".to_string()),
-        llm_profile: None,
         reasoning_effort: None,
         project_path: None,
         metadata: BTreeMap::new(),
@@ -1097,7 +1084,6 @@ fn codergen_backend_agent_mode_propagates_session_model_usage_update() {
             write_contract: Default::default(),
             provider: "OpenAI".to_string(),
             model: Some("gpt-stream".to_string()),
-            llm_profile: None,
             reasoning_effort: None,
             repair_attempt: None,
             runtime_mode: CodergenRuntimeMode::agent(),
@@ -1147,7 +1133,6 @@ fn codergen_backend_agent_mode_uses_model_usage_update_when_final_text_is_empty(
             write_contract: Default::default(),
             provider: "OpenAI".to_string(),
             model: Some("gpt-usage-only".to_string()),
-            llm_profile: None,
             reasoning_effort: None,
             repair_attempt: None,
             runtime_mode: CodergenRuntimeMode::agent(),
@@ -1197,7 +1182,6 @@ fn codergen_backend_agent_mode_keeps_tool_failures_model_visible_and_distinguish
             write_contract: Default::default(),
             provider: "openai-compatible".to_string(),
             model: Some("agent-tool-model".to_string()),
-            llm_profile: None,
             reasoning_effort: Some("low".to_string()),
             repair_attempt: None,
             runtime_mode: CodergenRuntimeMode::agent(),
@@ -1297,7 +1281,6 @@ fn codergen_backend_agent_mode_surfaces_provider_failures_with_session_error_eve
             write_contract: Default::default(),
             provider: "openai-compatible".to_string(),
             model: Some("agent-auth-model".to_string()),
-            llm_profile: None,
             reasoning_effort: None,
             repair_attempt: None,
             runtime_mode: CodergenRuntimeMode::agent(),
@@ -1363,7 +1346,6 @@ fn agent_turn_backend_builds_session_and_preserves_metadata_and_output_contract(
             history: Vec::new(),
             provider: None,
             model: Some("gpt-agent".to_string()),
-            llm_profile: None,
             reasoning_effort: Some("HIGH".to_string()),
             chat_mode: Some("agent".to_string()),
             metadata: BTreeMap::from([("caller".to_string(), json!("workspace"))]),
@@ -1512,7 +1494,6 @@ fn agent_turn_backend_seeds_session_from_request_history_before_current_prompt()
             ],
             provider: Some("openai".to_string()),
             model: Some("gpt-agent".to_string()),
-            llm_profile: None,
             reasoning_effort: None,
             chat_mode: Some("agent".to_string()),
             metadata: BTreeMap::new(),
@@ -1578,7 +1559,6 @@ fn agent_turn_backend_answers_request_user_input_through_rust_session_lifecycle(
             ],
             provider: None,
             model: Some("gpt-agent".to_string()),
-            llm_profile: None,
             reasoning_effort: Some("HIGH".to_string()),
             chat_mode: Some("agent".to_string()),
             metadata: BTreeMap::from([("caller".to_string(), json!("workspace"))]),
@@ -1668,94 +1648,6 @@ fn agent_turn_backend_answers_request_user_input_through_rust_session_lifecycle(
 }
 
 #[test]
-fn agent_turn_backend_answer_preserves_profile_selector_semantics() {
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let adapter: Arc<dyn ProviderAdapter> = Arc::new(RecordingAdapter::new(
-        "openai_compatible",
-        Arc::clone(&calls),
-    ));
-    let client = Client::new()
-        .with_llm_profile_adapter(
-            "implementation",
-            ActiveLlmProfile::new("openai_compatible", Some("local-default".to_string())),
-            adapter,
-        )
-        .expect("profile client");
-    let backend = RustLlmAgentTurnBackend::new(client);
-
-    backend
-        .answer_request_user_input(AgentRequestUserInputAnswerRequest {
-            form: None,
-            conversation_id: "conversation-profile-answer".to_string(),
-            project_path: "/repo".to_string(),
-            request_id: "request-1".to_string(),
-            assistant_turn_id: "assistant-turn-profile".to_string(),
-            answers: BTreeMap::from([("path_choice".to_string(), "Inline card".to_string())]),
-            request_user_input: Some(json!({
-                "itemId": "request-1",
-                "questions": [
-                    {
-                        "id": "path_choice",
-                        "question": "Which path should I take?",
-                        "options": [{"label": "Inline card"}]
-                    }
-                ]
-            })),
-            history: vec![HistoryTurn::Assistant(AssistantTurn::new(
-                "Which path should I take?",
-            ))],
-            provider: None,
-            model: None,
-            llm_profile: Some("implementation".to_string()),
-            reasoning_effort: None,
-            chat_mode: Some("chat".to_string()),
-            metadata: BTreeMap::new(),
-        })
-        .expect("answer output");
-
-    let requests = calls.lock().expect("calls");
-    assert_eq!(requests.len(), 1);
-    let request = &requests[0];
-    assert_eq!(request.provider.as_deref(), Some("openai_compatible"));
-    assert_eq!(request.model, "local-default");
-    assert_eq!(
-        tool_names(request),
-        [
-            "read_file",
-            "apply_patch",
-            "write_file",
-            "shell",
-            "grep",
-            "glob",
-            "spawn_agent",
-            "send_input",
-            "wait",
-            "close_agent",
-        ]
-    );
-    assert_eq!(
-        request.provider_options,
-        BTreeMap::from([("openai_compatible".to_string(), json!({}))])
-    );
-    assert_eq!(
-        request.metadata["spark.runtime.source"],
-        json!("request_user_input_answer")
-    );
-    assert_eq!(
-        request.metadata["spark.runtime.llm_profile"],
-        json!("implementation")
-    );
-    assert_eq!(
-        request.metadata["spark.runtime.llm_profile_selector"],
-        json!("implementation")
-    );
-    assert!(request
-        .metadata
-        .get("spark.runtime.provider_selector")
-        .is_none());
-}
-
-#[test]
 fn agent_turn_backend_starts_codex_workspace_chat_threads_as_durable() {
     let _lock = ENV_LOCK
         .lock()
@@ -1779,7 +1671,6 @@ fn agent_turn_backend_starts_codex_workspace_chat_threads_as_durable() {
             history: Vec::new(),
             provider: Some("codex".to_string()),
             model: Some("gpt-codex-test".to_string()),
-            llm_profile: None,
             reasoning_effort: None,
             chat_mode: Some("chat".to_string()),
             metadata: BTreeMap::new(),
@@ -1823,7 +1714,6 @@ fn agent_turn_backend_answer_reports_recoverable_resume_failure_as_output() {
             history: Vec::new(),
             provider: None,
             model: Some("gpt-agent".to_string()),
-            llm_profile: None,
             reasoning_effort: None,
             chat_mode: Some("agent".to_string()),
             metadata: BTreeMap::new(),
@@ -1871,7 +1761,6 @@ fn agent_turn_backend_does_not_reuse_prior_history_as_current_final_text_after_s
             ],
             provider: Some("openai".to_string()),
             model: Some("gpt-agent".to_string()),
-            llm_profile: None,
             reasoning_effort: None,
             chat_mode: Some("agent".to_string()),
             metadata: BTreeMap::new(),
@@ -1894,87 +1783,6 @@ fn agent_turn_backend_does_not_reuse_prior_history_as_current_final_text_after_s
 }
 
 #[test]
-fn agent_turn_backend_routes_llm_profile_through_session_boundary() {
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let adapter: Arc<dyn ProviderAdapter> = Arc::new(RecordingAdapter::new(
-        "openai_compatible",
-        Arc::clone(&calls),
-    ));
-    let client = Client::new()
-        .with_llm_profile_adapter(
-            "implementation",
-            ActiveLlmProfile::new("openai_compatible", Some("local-default".to_string())),
-            adapter,
-        )
-        .expect("profile client");
-    let backend = RustLlmAgentTurnBackend::new(client);
-
-    let output = backend
-        .run_turn(AgentTurnRequest {
-            conversation_id: "conversation-2".to_string(),
-            project_path: "/repo".to_string(),
-            prompt: "Use the selected profile".to_string(),
-            history: Vec::new(),
-            provider: None,
-            model: None,
-            llm_profile: Some("implementation".to_string()),
-            reasoning_effort: None,
-            chat_mode: Some("chat".to_string()),
-            metadata: BTreeMap::new(),
-        })
-        .expect("agent output");
-
-    assert_eq!(
-        output.final_assistant_text.as_deref(),
-        Some("adapter response for local-default")
-    );
-    let requests = calls.lock().expect("calls");
-    assert_eq!(requests.len(), 1);
-    let request = &requests[0];
-    assert_eq!(request.provider.as_deref(), Some("openai_compatible"));
-    assert_eq!(request.model, "local-default");
-    assert_eq!(request.messages.len(), 2);
-    assert!(!request.messages[0].text().trim().is_empty());
-    assert!(request.messages[0].text().contains("OpenAI-compatible"));
-    assert!(request.messages[0].text().contains("apply_patch"));
-    assert_eq!(
-        request.messages[1],
-        Message::user("Use the selected profile")
-    );
-    assert_eq!(
-        tool_names(request),
-        [
-            "read_file",
-            "apply_patch",
-            "write_file",
-            "shell",
-            "grep",
-            "glob",
-            "spawn_agent",
-            "send_input",
-            "wait",
-            "close_agent",
-        ]
-    );
-    assert_eq!(
-        request.metadata["spark.runtime.provider"],
-        json!("openai_compatible")
-    );
-    assert_eq!(
-        request.metadata["spark.runtime.llm_profile"],
-        json!("implementation")
-    );
-    assert_eq!(
-        request.metadata["spark.runtime.llm_profile_selector"],
-        json!("implementation")
-    );
-    assert_eq!(
-        request.metadata["spark.runtime.conversation_id"],
-        json!("conversation-2")
-    );
-}
-
-#[test]
 fn agent_turn_backend_uses_anthropic_native_profile_at_adapter_boundary() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let adapter: Arc<dyn ProviderAdapter> =
@@ -1990,7 +1798,6 @@ fn agent_turn_backend_uses_anthropic_native_profile_at_adapter_boundary() {
             history: Vec::new(),
             provider: Some("Claude".to_string()),
             model: Some("claude-sonnet-4-5".to_string()),
-            llm_profile: None,
             reasoning_effort: None,
             chat_mode: Some("agent".to_string()),
             metadata: BTreeMap::new(),
@@ -2052,7 +1859,6 @@ fn agent_turn_backend_uses_gemini_native_profile_at_adapter_boundary() {
             history: Vec::new(),
             provider: Some("Google-Gemini".to_string()),
             model: Some("gemini-3.1-pro-preview".to_string()),
-            llm_profile: None,
             reasoning_effort: None,
             chat_mode: Some("agent".to_string()),
             metadata: BTreeMap::new(),
@@ -2122,7 +1928,6 @@ fn agent_turn_backend_normalizes_openai_compatible_selectors_at_adapter_boundary
                 history: Vec::new(),
                 provider: Some(selector.to_string()),
                 model: Some("explicit-model".to_string()),
-                llm_profile: None,
                 reasoning_effort: Some("HIGH".to_string()),
                 chat_mode: Some("agent".to_string()),
                 metadata: BTreeMap::new(),
@@ -2158,296 +1963,6 @@ fn agent_turn_backend_normalizes_openai_compatible_selectors_at_adapter_boundary
 }
 
 #[test]
-fn agent_turn_backend_preserves_configured_profile_ids_before_provider_alias_normalization() {
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let adapter: Arc<dyn ProviderAdapter> = Arc::new(RecordingAdapter::new(
-        "openai_compatible",
-        Arc::clone(&calls),
-    ));
-    let client = Client::new()
-        .with_llm_profile_adapter(
-            "team-profile",
-            ActiveLlmProfile::new("openai_compatible", Some("team-model".to_string())),
-            adapter,
-        )
-        .expect("profile client");
-    let backend = RustLlmAgentTurnBackend::new(client);
-
-    backend
-        .run_turn(AgentTurnRequest {
-            conversation_id: "conversation-team-profile".to_string(),
-            project_path: "/repo".to_string(),
-            prompt: "Use the configured profile id".to_string(),
-            history: Vec::new(),
-            provider: Some("Team-Profile".to_string()),
-            model: None,
-            llm_profile: None,
-            reasoning_effort: None,
-            chat_mode: Some("agent".to_string()),
-            metadata: BTreeMap::new(),
-        })
-        .expect("agent output");
-
-    let requests = calls.lock().expect("calls");
-    assert_eq!(requests.len(), 1);
-    let request = &requests[0];
-    assert_eq!(request.provider.as_deref(), Some("openai_compatible"));
-    assert_eq!(request.model, "team-model");
-    assert_eq!(
-        request.metadata["spark.runtime.llm_profile"],
-        json!("team-profile")
-    );
-}
-
-#[test]
-fn agent_turn_backend_keys_openai_provider_options_by_native_profile_for_configured_routes() {
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let adapter: Arc<dyn ProviderAdapter> =
-        Arc::new(RecordingAdapter::new("openai", Arc::clone(&calls)));
-    let client = Client::new()
-        .with_llm_profile_adapter(
-            "team-openai",
-            ActiveLlmProfile::new("openai", Some("gpt-team".to_string())),
-            adapter,
-        )
-        .expect("profile client");
-    let backend = RustLlmAgentTurnBackend::new(client);
-
-    backend
-        .run_turn(AgentTurnRequest {
-            conversation_id: "conversation-team-openai".to_string(),
-            project_path: "/repo".to_string(),
-            prompt: "Use the configured OpenAI profile".to_string(),
-            history: Vec::new(),
-            provider: None,
-            model: None,
-            llm_profile: Some("team-openai".to_string()),
-            reasoning_effort: Some("HIGH".to_string()),
-            chat_mode: Some("agent".to_string()),
-            metadata: BTreeMap::new(),
-        })
-        .expect("agent output");
-
-    let requests = calls.lock().expect("calls");
-    assert_eq!(requests.len(), 1);
-    let request = &requests[0];
-    assert_eq!(request.provider.as_deref(), Some("openai"));
-    assert_eq!(request.model, "gpt-team");
-    assert!(request.messages[0].text().contains("OpenAI coding agent"));
-    assert_eq!(request.reasoning_effort.as_deref(), Some("HIGH"));
-    assert_eq!(
-        request.provider_options,
-        BTreeMap::from([(
-            "openai".to_string(),
-            json!({"reasoning": {"effort": "HIGH"}})
-        )])
-    );
-    assert_eq!(request.metadata["spark.runtime.provider"], json!("openai"));
-    assert_eq!(
-        request.metadata["spark.runtime.llm_profile"],
-        json!("team-openai")
-    );
-}
-
-#[test]
-fn agent_turn_backend_keys_anthropic_and_gemini_provider_options_by_native_profile_for_configured_routes(
-) {
-    for (profile_id, provider, model, prompt_marker) in [
-        (
-            "team-anthropic",
-            "anthropic",
-            "claude-sonnet-4-5",
-            "Anthropic coding agent",
-        ),
-        (
-            "team-gemini",
-            "gemini",
-            "gemini-3.1-pro-preview",
-            "Gemini coding agent",
-        ),
-    ] {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let adapter: Arc<dyn ProviderAdapter> =
-            Arc::new(RecordingAdapter::new(provider, Arc::clone(&calls)));
-        let client = Client::new()
-            .with_llm_profile_adapter(
-                profile_id,
-                ActiveLlmProfile::new(provider, Some(model.to_string())),
-                adapter,
-            )
-            .expect("profile client");
-        let backend = RustLlmAgentTurnBackend::new(client);
-
-        backend
-            .run_turn(AgentTurnRequest {
-                conversation_id: format!("conversation-{profile_id}"),
-                project_path: "/repo".to_string(),
-                prompt: "Use the configured native profile".to_string(),
-                history: Vec::new(),
-                provider: None,
-                model: None,
-                llm_profile: Some(profile_id.to_string()),
-                reasoning_effort: None,
-                chat_mode: Some("agent".to_string()),
-                metadata: BTreeMap::new(),
-            })
-            .expect("agent output");
-
-        let requests = calls.lock().expect("calls");
-        assert_eq!(requests.len(), 1);
-        let request = &requests[0];
-        assert_eq!(request.provider.as_deref(), Some(provider));
-        assert_eq!(request.model, model);
-        assert!(request.messages[0].text().contains(prompt_marker));
-        assert_eq!(
-            request.provider_options,
-            BTreeMap::from([(provider.to_string(), json!({}))])
-        );
-        assert_eq!(request.metadata["spark.runtime.provider"], json!(provider));
-        assert_eq!(
-            request.metadata["spark.runtime.llm_profile"],
-            json!(profile_id)
-        );
-    }
-}
-
-#[test]
-fn codergen_backend_routes_provider_profile_selector_through_openai_compatible() {
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let adapter: Arc<dyn ProviderAdapter> = Arc::new(RecordingAdapter::new(
-        "openai_compatible",
-        Arc::clone(&calls),
-    ));
-    let client = Client::new()
-        .with_llm_profile_adapter(
-            "implementation",
-            ActiveLlmProfile::new("openai_compatible", Some("local-default".to_string())),
-            adapter,
-        )
-        .expect("profile client");
-    let mut backend = RustLlmCodergenBackend::new(client);
-
-    let output = backend
-        .run(CodergenBackendRequest {
-            node_id: "task".to_string(),
-            prompt: "Use the selected profile".to_string(),
-            context: BTreeMap::new(),
-            response_contract: String::new(),
-            contract_repair_attempts: 0,
-            timeout_seconds: None,
-            write_contract: Default::default(),
-            provider: "Implementation".to_string(),
-            model: Some("local-explicit".to_string()),
-            llm_profile: None,
-            reasoning_effort: None,
-            repair_attempt: None,
-            runtime_mode: Default::default(),
-            project_path: None,
-            metadata: BTreeMap::new(),
-        })
-        .expect("codergen output");
-
-    assert_eq!(
-        output.response_text(),
-        "adapter response for local-explicit"
-    );
-    let requests = calls.lock().expect("calls");
-    assert_eq!(requests.len(), 1);
-    let request = &requests[0];
-    assert_eq!(request.provider.as_deref(), Some("openai_compatible"));
-    assert_eq!(request.model, "local-explicit");
-    assert_eq!(
-        request.metadata["spark.runtime.provider"],
-        json!("openai_compatible")
-    );
-    assert_eq!(
-        request.metadata["spark.runtime.llm_profile"],
-        json!("implementation")
-    );
-}
-
-#[test]
-fn codergen_backend_routes_codex_provider_with_profile_through_app_server() {
-    let _lock = ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let temp = tempfile::tempdir().expect("tempdir");
-    let log_path = temp.path().join("rpc-log.jsonl");
-    let _bin_guard = EnvVarGuard::set("SPARK_CODEX_APP_SERVER_BIN", fake_codex_app_server_bin());
-    let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_MODE", "default");
-    let _log_guard = EnvVarGuard::set("SPARK_FAKE_CODEX_APP_SERVER_LOG", log_path.as_os_str());
-    let runtime_root = temp.path().join("codex-runtime");
-    let _runtime_guard = EnvVarGuard::set("ATTRACTOR_CODEX_RUNTIME_ROOT", runtime_root.as_os_str());
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let adapter: Arc<dyn ProviderAdapter> = Arc::new(RecordingAdapter::new(
-        "openai_compatible",
-        Arc::clone(&calls),
-    ));
-    let client = Client::new()
-        .with_llm_profile_adapter(
-            "implementation",
-            ActiveLlmProfile::new("openai_compatible", Some("local-default".to_string())),
-            adapter,
-        )
-        .expect("profile client");
-    let mut backend = RustLlmCodergenBackend::new(client);
-
-    let output = backend
-        .run(CodergenBackendRequest {
-            node_id: "task".to_string(),
-            prompt: "Use Codex even with a profile selector".to_string(),
-            context: BTreeMap::new(),
-            response_contract: String::new(),
-            contract_repair_attempts: 0,
-            timeout_seconds: None,
-            write_contract: Default::default(),
-            provider: "codex".to_string(),
-            model: None,
-            llm_profile: Some("implementation".to_string()),
-            reasoning_effort: None,
-            repair_attempt: None,
-            runtime_mode: Default::default(),
-            project_path: Some(temp.path().to_path_buf()),
-            metadata: BTreeMap::new(),
-        })
-        .expect("codergen output");
-
-    assert_eq!(output.response_text(), "Ack");
-    assert!(calls.lock().expect("calls").is_empty());
-    let messages = fs::read_to_string(&log_path)
-        .expect("rpc log")
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("json"))
-        .collect::<Vec<_>>();
-    let methods = messages
-        .iter()
-        .filter_map(|message| message["method"].as_str().map(str::to_string))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        methods,
-        [
-            "initialize",
-            "initialized",
-            "thread/start",
-            "model/list",
-            "turn/start"
-        ]
-    );
-    let turn_start = messages
-        .iter()
-        .find(|message| message["method"] == json!("turn/start"))
-        .expect("turn/start payload");
-    assert_eq!(turn_start["params"]["model"], json!("gpt-codex-test"));
-    assert_eq!(
-        turn_start["params"]["collaborationMode"],
-        json!({
-            "mode": "default",
-            "settings": {"model": "gpt-codex-test"}
-        })
-    );
-}
-
-#[test]
 fn codergen_backend_delivers_child_intervention_to_codex_app_server_turn() {
     let _lock = ENV_LOCK
         .lock()
@@ -2475,7 +1990,6 @@ fn codergen_backend_delivers_child_intervention_to_codex_app_server_turn() {
             write_contract: Default::default(),
             provider: "codex".to_string(),
             model: Some("gpt-codex-test".to_string()),
-            llm_profile: None,
             reasoning_effort: None,
             repair_attempt: None,
             runtime_mode: CodergenRuntimeMode::agent(),
@@ -2500,7 +2014,6 @@ fn codergen_backend_delivers_child_intervention_to_codex_app_server_turn() {
         target_node_id: Some("task".to_string()),
         provider: None,
         model: None,
-        llm_profile: None,
         reasoning_effort: None,
     });
 
@@ -2526,82 +2039,6 @@ fn codergen_backend_delivers_child_intervention_to_codex_app_server_turn() {
         turn_steer["params"]["input"][0]["text"],
         json!("Use the intervention")
     );
-}
-
-#[test]
-fn codergen_backend_requires_explicit_model_or_profile_default_for_profiles() {
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let adapter: Arc<dyn ProviderAdapter> = Arc::new(RecordingAdapter::new(
-        "openai_compatible",
-        Arc::clone(&calls),
-    ));
-    let client = Client::new()
-        .with_llm_profile_adapter(
-            "implementation",
-            ActiveLlmProfile::new("openai_compatible", None),
-            adapter,
-        )
-        .expect("profile client");
-    let mut backend = RustLlmCodergenBackend::new(client);
-
-    let error = backend
-        .run(CodergenBackendRequest {
-            node_id: "task".to_string(),
-            prompt: "Need a model".to_string(),
-            context: BTreeMap::new(),
-            response_contract: String::new(),
-            contract_repair_attempts: 0,
-            timeout_seconds: None,
-            write_contract: Default::default(),
-            provider: "implementation".to_string(),
-            model: None,
-            llm_profile: None,
-            reasoning_effort: None,
-            repair_attempt: None,
-            runtime_mode: Default::default(),
-            project_path: None,
-            metadata: BTreeMap::new(),
-        })
-        .expect_err("configuration error");
-
-    assert!(error
-        .to_string()
-        .contains("ConfigurationError: No model configured"));
-    assert!(calls.lock().expect("calls").is_empty());
-}
-
-#[test]
-fn codergen_backend_reports_missing_profile_configuration() {
-    let adapter: Arc<dyn ProviderAdapter> = Arc::new(RecordingAdapter::new(
-        "openai",
-        Arc::new(Mutex::new(Vec::new())),
-    ));
-    let client = Client::from_adapters(vec![adapter], None).expect("client");
-    let mut backend = RustLlmCodergenBackend::new(client);
-
-    let error = backend
-        .run(CodergenBackendRequest {
-            node_id: "task".to_string(),
-            prompt: "Use missing profile".to_string(),
-            context: BTreeMap::new(),
-            response_contract: String::new(),
-            contract_repair_attempts: 0,
-            timeout_seconds: None,
-            write_contract: Default::default(),
-            provider: "OpenAI".to_string(),
-            model: Some("gpt-boundary".to_string()),
-            llm_profile: Some("missing".to_string()),
-            reasoning_effort: None,
-            repair_attempt: None,
-            runtime_mode: Default::default(),
-            project_path: None,
-            metadata: BTreeMap::new(),
-        })
-        .expect_err("missing profile");
-
-    assert!(error
-        .to_string()
-        .contains("ConfigurationError: LLM profile 'missing' was not found."));
 }
 
 trait ResponseText {
@@ -2738,7 +2175,6 @@ fn intervention_request(
         target_node_id: target_node_id.map(str::to_string),
         provider: None,
         model: None,
-        llm_profile: None,
         reasoning_effort: None,
     }
 }
@@ -2767,7 +2203,6 @@ fn active_codergen_session(
         root_run_id: Some(root_run_id.to_string()),
         provider: "openai".to_string(),
         model: Some(model.to_string()),
-        llm_profile: None,
         reasoning_effort: None,
         project_path: None,
         metadata: BTreeMap::new(),
@@ -3064,7 +2499,6 @@ fn non_codex_turns_stream_the_same_events_the_batch_returns() {
                 history: Vec::new(),
                 provider: None,
                 model: Some("gpt-agent".to_string()),
-                llm_profile: None,
                 reasoning_effort: None,
                 chat_mode: Some("agent".to_string()),
                 metadata: BTreeMap::new(),
@@ -3166,7 +2600,7 @@ fn chat_and_workflow_preserve_unlisted_effort_through_compatible_provider_dispat
     }
 
     let transport = Arc::new(CaptureTransport::default());
-    let adapter = Arc::new(OpenAICompatibleAdapter::openai_compatible(
+    let adapter: Arc<dyn ProviderAdapter> = Arc::new(OpenAICompatibleAdapter::openai_compatible(
         OpenAICompatibleRequestConfig {
             base_url: Some("https://compatible.example/v1".to_string()),
             reasoning_efforts: vec!["low".to_string(), "high".to_string()],
@@ -3174,13 +2608,7 @@ fn chat_and_workflow_preserve_unlisted_effort_through_compatible_provider_dispat
         },
         transport.clone(),
     ));
-    let client = Client::new()
-        .with_llm_profile_adapter(
-            "implementation",
-            ActiveLlmProfile::new("openai_compatible", Some("custom-model".to_string())),
-            adapter,
-        )
-        .unwrap();
+    let client = Client::from_adapters(vec![adapter], Some("openai_compatible")).unwrap();
     let backend = RustLlmAgentTurnBackend::new(client.clone());
     backend
         .run_turn(AgentTurnRequest {
@@ -3188,9 +2616,8 @@ fn chat_and_workflow_preserve_unlisted_effort_through_compatible_provider_dispat
             project_path: "/repo".to_string(),
             prompt: "Reply".to_string(),
             history: Vec::new(),
-            provider: None,
-            model: None,
-            llm_profile: Some("implementation".to_string()),
+            provider: Some("openai_compatible".to_string()),
+            model: Some("custom-model".to_string()),
             reasoning_effort: Some("FutureEffort".to_string()),
             chat_mode: Some("chat".to_string()),
             metadata: BTreeMap::new(),
@@ -3228,7 +2655,8 @@ fn chat_and_workflow_preserve_unlisted_effort_through_compatible_provider_dispat
                 context: BTreeMap::new(),
                 logs_root: None,
                 settings: attractor_core::AgentSettings {
-                    provider: "implementation".to_string(),
+                    provider: "openai_compatible".to_string(),
+                    model: Some("custom-model".to_string()),
                     reasoning_effort: Some("FutureEffort".to_string()),
                     ..Default::default()
                 },
@@ -3675,7 +3103,6 @@ fn native_chat_request(conversation_id: &str, project_path: &str) -> AgentTurnRe
         history: Vec::new(),
         provider: Some("openai".to_string()),
         model: Some("gpt-live".to_string()),
-        llm_profile: None,
         reasoning_effort: None,
         chat_mode: Some("agent".to_string()),
         metadata: BTreeMap::new(),
@@ -4082,7 +3509,6 @@ fn a_native_turn_resumed_by_a_clarification_answer_takes_steers_and_stops() {
             ],
             provider: Some("openai".to_string()),
             model: Some("gpt-live".to_string()),
-            llm_profile: None,
             reasoning_effort: None,
             chat_mode: Some("agent".to_string()),
             metadata: BTreeMap::new(),
@@ -4312,102 +3738,6 @@ fn a_retried_native_request_shows_a_retry_notice() {
             Some("overloaded; retrying in 0s (attempt 1 of 2)")
         );
     }
-}
-
-/// An OpenAI-compatible endpoint that answers one streamed request with
-/// "Seen." and hands back the request body.
-fn one_shot_compatible_server() -> (String, std::sync::mpsc::Receiver<Value>) {
-    use std::io::{BufRead, BufReader, Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-    let (sender, receiver) = std::sync::mpsc::channel();
-    thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut length = 0;
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if line == "\r\n" {
-                break;
-            }
-            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                length = value.trim().parse::<usize>().unwrap();
-            }
-        }
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body).unwrap();
-        sender.send(serde_json::from_slice(&body).unwrap()).unwrap();
-        let chunk = |delta: Value, finish: Value| {
-            json!({"id": "fake", "object": "chat.completion.chunk", "model": "local-vl",
-                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
-        };
-        write!(
-            stream,
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
-             data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
-            chunk(json!({"content": "Seen."}), Value::Null),
-            chunk(json!({}), json!("stop")),
-        )
-        .unwrap();
-    });
-    (base_url, receiver)
-}
-
-#[test]
-fn a_profiles_vision_applies_only_to_models_the_catalog_does_not_know() {
-    let project = tempfile::tempdir().unwrap();
-    let image_path = project.path().join("shot.png");
-    fs::write(&image_path, b"png-bytes").unwrap();
-    let attachments = json!([{"id": "a1", "filename": "shot.png", "media_type": "image/png",
-        "size_bytes": 9, "path": image_path.to_string_lossy()}]);
-    // The bundled catalog has no non-vision model, so this thread's catalog
-    // declares one; `local-vl` stays unknown to it.
-    let catalog = unified_llm_adapter::ModelCatalog::from_json(
-        r#"[{"id": "team-text", "provider": "openai_compatible", "display_name": "Team Text",
-            "context_window": null, "supports_tools": true, "supports_vision": false}]"#,
-    )
-    .unwrap();
-    let image_parts = |model: &str| {
-        let (base_url, bodies) = one_shot_compatible_server();
-        let config = tempfile::tempdir().unwrap();
-        fs::write(
-            config.path().join("spark.toml"),
-            format!(
-                "[llm_profiles.seeing]\nprovider = 'openai_compatible'\nbase_url = '{base_url}'\n\
-                 models = ['local-vl', 'team-text']\nvision = true\n"
-            ),
-        )
-        .unwrap();
-        let client =
-            Client::from_env_map_and_profiles(&BTreeMap::new(), config.path(), None).unwrap();
-        let mut request = native_chat_request("vision-profile", &project.path().to_string_lossy());
-        request.provider = None;
-        request.model = Some(model.to_string());
-        request.llm_profile = Some("seeing".to_string());
-        request.metadata.insert(
-            spark_agent_adapter::AGENT_ATTACHMENTS_METADATA_KEY.to_string(),
-            attachments.clone(),
-        );
-        let output = unified_llm_adapter::with_thread_catalog(catalog.clone(), || {
-            RustLlmAgentTurnBackend::new(client).run_turn(request)
-        })
-        .expect("turn output");
-        assert_eq!(output.final_assistant_text.as_deref(), Some("Seen."));
-        let body = bodies.recv_timeout(Duration::from_secs(5)).unwrap();
-        let user = body["messages"].as_array().unwrap().last().unwrap().clone();
-        user["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|part| part["type"] == "image_url")
-            .count()
-    };
-
-    // A catalogued non-vision model: the catalog wins over the profile.
-    assert_eq!(image_parts("team-text"), 0);
-    // A self-hosted model the catalog does not know: the profile declares it.
-    assert_eq!(image_parts("local-vl"), 1);
 }
 
 fn logged_codex_requests(log_path: &Path, method: &str) -> Vec<Value> {

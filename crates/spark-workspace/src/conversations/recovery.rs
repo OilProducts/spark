@@ -151,7 +151,6 @@ impl WorkspaceConversationService {
         };
         let model = request.model.as_deref().and_then(non_empty_string);
         let llm_provider = request.llm_provider.as_deref().and_then(non_empty_string);
-        let llm_profile = request.llm_profile.as_deref().and_then(non_empty_string);
         let reasoning_effort = request
             .reasoning_effort
             .as_deref()
@@ -173,7 +172,6 @@ impl WorkspaceConversationService {
                     "flow_name": flow_name.clone(),
                     "model": model.clone(),
                     "llm_provider": llm_provider.clone(),
-                    "llm_profile": llm_profile.clone(),
                     "reasoning_effort": reasoning_effort.clone(),
                 }),
             )?)
@@ -191,7 +189,6 @@ impl WorkspaceConversationService {
                 working_directory: project_override.clone(),
                 model,
                 llm_provider,
-                llm_profile,
                 reasoning_effort,
             },
         );

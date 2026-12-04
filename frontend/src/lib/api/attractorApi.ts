@@ -92,7 +92,6 @@ export interface PipelineStartResponse {
     model?: string
     provider?: string | null
     llm_provider?: string | null
-    llm_profile?: string | null
     reasoning_effort?: string | null
     execution_mode?: string
     execution_profile_id?: string
@@ -158,7 +157,6 @@ export interface PipelineStatusResponse {
     model?: string
     provider?: string | null
     llm_provider?: string | null
-    llm_profile?: string | null
     reasoning_effort?: string | null
     last_error?: string | null
     token_usage?: number | null
@@ -307,7 +305,6 @@ export interface RunRecordResponse {
     model: string
     provider?: string | null
     llm_provider?: string | null
-    llm_profile?: string | null
     reasoning_effort?: string | null
     started_at: string
     ended_at?: string | null
@@ -353,7 +350,6 @@ interface PreviewRequestOptions {
 
 export interface RunAgentSettingsResponse {
     provider: string
-    llm_profile?: string | null
     model?: string | null
     reasoning_effort?: string | null
     reasoning_summary?: string | null
@@ -505,7 +501,6 @@ export function parsePipelineStartResponse(payload: unknown, endpoint = '/attrac
         model: asOptionalString(record.model),
         provider: asOptionalNullableString(record.provider),
         llm_provider: asOptionalNullableString(record.llm_provider),
-        llm_profile: asOptionalNullableString(record.llm_profile),
         reasoning_effort: asOptionalNullableString(record.reasoning_effort),
         execution_mode: asOptionalString(record.execution_mode),
         execution_profile_id: asOptionalString(record.execution_profile_id),
@@ -837,7 +832,6 @@ function parseRunAgentSettings(value: unknown): Record<string, RunAgentSettingsR
             : undefined
         entries[nodeId] = {
             provider: entry.provider,
-            llm_profile: asOptionalNullableString(entry.llm_profile),
             model: asOptionalNullableString(entry.model),
             reasoning_effort: asOptionalNullableString(entry.reasoning_effort),
             reasoning_summary: asOptionalNullableString(entry.reasoning_summary),
@@ -878,7 +872,6 @@ function parseRunRecord(
         model: typeof record.model === 'string' ? record.model : '',
         provider: asOptionalNullableString(record.provider),
         llm_provider: asOptionalNullableString(record.llm_provider),
-        llm_profile: asOptionalNullableString(record.llm_profile),
         reasoning_effort: asOptionalNullableString(record.reasoning_effort),
         started_at: typeof record.started_at === 'string' ? record.started_at : '',
         ended_at: asOptionalNullableString(record.ended_at),

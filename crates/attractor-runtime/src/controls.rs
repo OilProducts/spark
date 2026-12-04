@@ -75,8 +75,6 @@ pub struct ContinueRunRequest {
     #[serde(default)]
     pub llm_provider: Option<String>,
     #[serde(default)]
-    pub llm_profile: Option<String>,
-    #[serde(default)]
     pub reasoning_effort: Option<String>,
     /// The launch's per-node overrides.
     #[serde(default)]
@@ -85,7 +83,7 @@ pub struct ContinueRunRequest {
     #[serde(default)]
     pub roles: BTreeMap<String, attractor_core::ExecutionConfig>,
     /// What the new run's launch captures (its project's model settings and
-    /// LLM profiles, the execution configuration), as context entries over
+    /// the execution configuration), as context entries over
     /// the source's. Model defaults it lacks are cleared, not kept.
     #[serde(default)]
     pub captured_settings: ContextMap,
@@ -106,8 +104,6 @@ pub struct ContinueRunStarted {
     pub model: String,
     pub provider: String,
     pub llm_provider: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub llm_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
 }
@@ -213,7 +209,6 @@ impl RuntimeControls {
             &mut context,
             &attractor_core::ExecutionConfig {
                 llm_provider: request.llm_provider.clone(),
-                llm_profile: request.llm_profile.clone(),
                 llm_model: request.model.clone(),
                 reasoning_effort: request.reasoning_effort.clone(),
                 ..Default::default()
@@ -332,7 +327,6 @@ impl RuntimeControls {
             model,
             provider: run.provider.clone(),
             llm_provider: run.provider,
-            llm_profile: run.llm_profile,
             reasoning_effort: run.reasoning_effort,
         })
     }

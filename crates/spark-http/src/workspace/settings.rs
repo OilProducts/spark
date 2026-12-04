@@ -94,18 +94,12 @@ async fn patch_settings(
 ) -> ApiResult<Value> {
     let request = json_body(payload, settings_update_detail)?;
     let (scope, section, project_path) = match &request.section {
-        spark_workspace::settings::WorkspaceSettingsSection::Providers(_) => {
-            ("workspace", "providers", None)
-        }
         spark_workspace::settings::WorkspaceSettingsSection::Agents(_)
         | spark_workspace::settings::WorkspaceSettingsSection::AcpHarness { .. } => {
             ("workspace", "agents", None)
         }
         spark_workspace::settings::WorkspaceSettingsSection::Connections(_) => {
             ("workspace", "connections", None)
-        }
-        spark_workspace::settings::WorkspaceSettingsSection::LlmProfiles(_) => {
-            ("workspace", "llm_profiles", None)
         }
         spark_workspace::settings::WorkspaceSettingsSection::ExecutionProfiles(_) => {
             ("workspace", "execution_profiles", None)
@@ -173,32 +167,15 @@ pub(crate) struct ProfileResourceUpdate {
     value: Value,
 }
 
-pub(crate) async fn patch_llm_profiles(
-    settings: State<Arc<SparkSettings>>,
-    live_hub: State<Arc<WorkspaceLiveHub>>,
-    payload: Result<Json<ProfileResourceUpdate>, JsonRejection>,
-) -> ApiResult<Value> {
-    patch_profile_resource(settings, live_hub, payload, "llm_profiles").await
-}
-
 pub(crate) async fn patch_execution_profiles(
     settings: State<Arc<SparkSettings>>,
     live_hub: State<Arc<WorkspaceLiveHub>>,
     payload: Result<Json<ProfileResourceUpdate>, JsonRejection>,
 ) -> ApiResult<Value> {
-    patch_profile_resource(settings, live_hub, payload, "execution_profiles").await
-}
-
-async fn patch_profile_resource(
-    settings: State<Arc<SparkSettings>>,
-    live_hub: State<Arc<WorkspaceLiveHub>>,
-    payload: Result<Json<ProfileResourceUpdate>, JsonRejection>,
-    section: &str,
-) -> ApiResult<Value> {
     let payload = json_body(payload, |_| {
         "Invalid profile update; supply expected_revision and a typed value.".into()
     })?;
-    let request = serde_json::from_value(json!({"expected_revision": payload.expected_revision, "section": section, "value": payload.value}))
+    let request = serde_json::from_value(json!({"expected_revision": payload.expected_revision, "section": "execution_profiles", "value": payload.value}))
         .map_err(|_| WorkspaceError::Validation("Invalid profile fields.".into()))?;
     patch_settings(settings, live_hub, Ok(Json(request))).await
 }

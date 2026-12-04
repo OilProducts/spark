@@ -338,14 +338,12 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
     const uiDefaults = useStore((state) => state.uiDefaults);
     const uiDefaultModel = uiDefaults.llm_model;
     const uiDefaultProvider = uiDefaults.llm_provider;
-    const uiDefaultProfile = uiDefaults.llm_profile;
     const uiDefaultReasoningEffort = uiDefaults.reasoning_effort;
     const resolvedUiDefaults = useMemo(() => ({
         llm_model: uiDefaultModel,
         llm_provider: uiDefaultProvider,
-        llm_profile: uiDefaultProfile,
         reasoning_effort: uiDefaultReasoningEffort,
-    }), [uiDefaultModel, uiDefaultProvider, uiDefaultProfile, uiDefaultReasoningEffort]);
+    }), [uiDefaultModel, uiDefaultProvider, uiDefaultReasoningEffort]);
     const replaceFlowMetadata = useStore((state) => state.replaceFlowMetadata);
     const setDiagnostics = useStore((state) => state.setDiagnostics);
     const clearDiagnostics = useStore((state) => state.clearDiagnostics);

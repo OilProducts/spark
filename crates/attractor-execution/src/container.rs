@@ -472,7 +472,6 @@ path "${5:-${SPARK_CLAUDE_CODE_CONFIG_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}}
         }
         let environment = container_env(
             &request.context,
-            &request.agent_settings,
             Some(&request.run_workdir),
             Some(&request.run_id),
             &spark_common::paths::ProcessEnvironment,
@@ -545,7 +544,6 @@ fn format_diagnostic(message: &str, result: &CommandResult) -> String {
 
 fn container_env(
     context: &attractor_core::ContextMap,
-    agent_settings: &BTreeMap<String, attractor_core::AgentSettings>,
     run_workdir: Option<&Path>,
     run_id: Option<&str>,
     env: &impl spark_common::paths::Environment,
@@ -569,60 +567,9 @@ fn container_env(
         "OPENAI_COMPATIBLE_BASE_URL",
         "OPENAI_COMPATIBLE_API_KEY",
     ];
-    let mut keys: std::collections::BTreeSet<String> = PROVIDER_ENV_ALLOWLIST
+    let mut resolved: BTreeMap<String, String> = PROVIDER_ENV_ALLOWLIST
         .iter()
-        .map(|key| (*key).to_owned())
-        .collect();
-    let mut selected_profiles = std::collections::BTreeSet::new();
-    let mut selected_providers = std::collections::BTreeSet::new();
-    for settings in agent_settings.values() {
-        if let Some(profile) = settings
-            .llm_profile
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            selected_profiles.insert(profile.to_ascii_lowercase());
-        } else {
-            let provider = settings.provider.trim();
-            if !provider.is_empty() {
-                selected_providers.insert(provider.to_ascii_lowercase());
-            }
-        }
-    }
-    // Only credential references for selected providers/profiles cross the boundary.
-    for (section, selected) in [
-        (
-            context
-                .get("internal.execution_configuration_snapshot")
-                .and_then(|captured| captured.get("providers")),
-            &selected_providers,
-        ),
-        (
-            context.get("internal.llm_profiles_snapshot"),
-            &selected_profiles,
-        ),
-    ] {
-        if let Some(entries) = section.and_then(Value::as_object) {
-            for (id, entry) in entries {
-                if !selected.contains(&id.to_ascii_lowercase()) {
-                    continue;
-                }
-                if let Some(key) = entry.get("api_key_env").and_then(Value::as_str) {
-                    if !key.is_empty()
-                        && key.bytes().enumerate().all(|(i, c)| {
-                            c == b'_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
-                        })
-                    {
-                        keys.insert(key.to_owned());
-                    }
-                }
-            }
-        }
-    }
-    let mut resolved: BTreeMap<String, String> = keys
-        .into_iter()
-        .filter_map(|key| env.get_var(&key).map(|value| (key, value)))
+        .filter_map(|key| env.get_var(key).map(|value| ((*key).to_owned(), value)))
         .collect();
     if let Some(project_path) = context
         .get("internal.run_workdir")
@@ -767,55 +714,21 @@ mod settings_tests {
     use serde_json::json;
 
     #[test]
-    fn only_selected_credential_references_cross_the_environment_boundary() {
-        let context = BTreeMap::from([
-            (
-                "internal.llm_profiles_snapshot".into(),
-                json!({"team":{"api_key_env":"TEAM_KEY"}, "unused":{"api_key_env":"UNUSED_KEY"}}),
-            ),
-            (
-                "internal.execution_configuration_snapshot".into(),
-                json!({"providers":{
-                    "openai":{"api_key_env":"CUSTOM_OPENAI_KEY"},
-                    "openai_compatible":{"api_key_env":"UNRELATED_COMPAT_KEY"}
-                }}),
-            ),
-        ]);
-        let agent_settings = BTreeMap::from([
-            (
-                "profile_node".into(),
-                attractor_core::AgentSettings {
-                    provider: "openai_compatible".into(),
-                    llm_profile: Some("team".into()),
-                    ..Default::default()
-                },
-            ),
-            (
-                "provider_node".into(),
-                attractor_core::AgentSettings {
-                    provider: "openai".into(),
-                    ..Default::default()
-                },
-            ),
-        ]);
+    fn only_allowlisted_variables_cross_the_environment_boundary() {
+        let context = BTreeMap::new();
         let env = BTreeMap::from([
-            ("TEAM_KEY".into(), "secret-test-sentinel".into()),
+            ("OPENAI_API_KEY".into(), "secret-test-sentinel".into()),
             ("UNUSED_KEY".into(), "unused".into()),
-            ("CUSTOM_OPENAI_KEY".into(), "provider-test-sentinel".into()),
-            ("UNRELATED_COMPAT_KEY".into(), "compat-unused".into()),
             ("HOME".into(), "/host-home".into()),
             ("CODEX_HOME".into(), "/host-codex".into()),
         ]);
-        let result = container_env(&context, &agent_settings, None, None, &env);
-        assert_eq!(result.len(), 2);
-        assert_eq!(result["TEAM_KEY"], "secret-test-sentinel");
-        assert_eq!(result["CUSTOM_OPENAI_KEY"], "provider-test-sentinel");
+        let result = container_env(&context, None, None, &env);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result["OPENAI_API_KEY"], "secret-test-sentinel");
         assert!(!result.contains_key("UNUSED_KEY"));
-        assert!(!result.contains_key("UNRELATED_COMPAT_KEY"));
-        assert!(!serde_json::to_string(&context)
-            .unwrap()
-            .contains("secret-test-sentinel"));
-        let mut spec = CommandSpec::new("docker", ["run", "-e", "TEAM_KEY"]);
+        assert!(!result.contains_key("HOME"));
+        assert!(!result.contains_key("CODEX_HOME"));
+        let mut spec = CommandSpec::new("docker", ["run", "-e", "OPENAI_API_KEY"]);
         spec.env = result;
         assert!(!format!("{spec:?}").contains("secret-test-sentinel"));
     }

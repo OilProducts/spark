@@ -125,7 +125,6 @@ pub(crate) fn model_fields(body: &mut Map<String, Value>, m: &ArgMatches) {
         "llm_provider",
         value_of(m, "provider").map(|provider| provider.to_lowercase()),
     );
-    put(body, "llm_profile", value_of(m, "profile"));
     put(body, "reasoning_effort", value_of(m, "reasoning-effort"));
 }
 

@@ -5,7 +5,7 @@ use serde_json::{json, Map, Value};
 use spark_common::events::{TurnStreamEvent, TurnStreamEventKind, TurnStreamSource};
 use unified_llm_adapter::{
     resolve_high_level_provider_and_model, AdapterError, Client, HighLevelLlmResolutionInputs,
-    LlmProfileRoute, Message, ModelCapabilities, Request, Usage,
+    Message, ModelCapabilities, Request, Usage,
 };
 
 use crate::agent::{
@@ -186,7 +186,6 @@ impl RustLlmCodergenBackend {
                 root_run_id: metadata_string(&request.metadata, "spark.runtime.root_run_id"),
                 provider: provider.to_string(),
                 model,
-                llm_profile: request.llm_profile.clone(),
                 reasoning_effort: request.reasoning_effort.clone(),
                 project_path: request.project_path.clone(),
                 metadata: request.metadata.clone(),
@@ -328,10 +327,6 @@ impl RustLlmCodergenBackend {
                 ("provider".to_string(), json!("codex")),
                 ("model_selector".to_string(), json!(request.model.clone())),
                 ("model".to_string(), json!(request.model.clone())),
-                (
-                    "llm_profile".to_string(),
-                    json!(request.llm_profile.clone()),
-                ),
                 (
                     "reasoning_effort".to_string(),
                     json!(request.reasoning_effort.clone()),
@@ -479,10 +474,6 @@ impl RustLlmCodergenBackend {
                 ("provider".to_string(), json!("claude-code")),
                 ("model_selector".to_string(), json!(request.model.clone())),
                 ("model".to_string(), json!(request.model.clone())),
-                (
-                    "llm_profile".to_string(),
-                    json!(request.llm_profile.clone()),
-                ),
                 (
                     "reasoning_effort".to_string(),
                     json!(request.reasoning_effort.clone()),
@@ -693,7 +684,6 @@ impl RustLlmCodergenBackend {
         &mut self,
         request: CodergenBackendRequest,
     ) -> Result<CodergenBackendOutput, CodergenError> {
-        let profile = normalize_optional(request.llm_profile.as_deref());
         let reasoning_effort = normalize_optional(request.reasoning_effort.as_deref());
         let metadata_response_contract =
             normalize_optional(Some(request.response_contract.as_str()));
@@ -717,7 +707,6 @@ impl RustLlmCodergenBackend {
             RequestSelection {
                 provider: normalize_request_provider_selector(&request.provider),
                 model: normalize_model_selector(request.model.as_deref()),
-                llm_profile: profile.clone(),
                 reasoning_effort: reasoning_effort.clone(),
                 required_capabilities: capabilities_for_codergen(&request),
             },
@@ -763,10 +752,6 @@ impl RustLlmCodergenBackend {
                     ("provider_selector".to_string(), json!(request.provider)),
                     ("provider".to_string(), json!(response.provider)),
                     ("model".to_string(), json!(response.model)),
-                    (
-                        "llm_profile".to_string(),
-                        json!(llm_request.llm_profile.clone()),
-                    ),
                     (
                         "reasoning_effort".to_string(),
                         json!(llm_request.reasoning_effort.clone()),
@@ -1101,11 +1086,6 @@ fn codergen_agent_turn_request(request: &CodergenBackendRequest) -> AgentTurnReq
             .as_deref()
             .and_then(non_empty)
             .map(str::to_string),
-        llm_profile: request
-            .llm_profile
-            .as_deref()
-            .and_then(non_empty)
-            .map(str::to_string),
         reasoning_effort: normalize_optional(request.reasoning_effort.as_deref()).map(|value| {
             if is_codex_provider_selector(&request.provider)
                 || is_claude_code_provider_selector(&request.provider)
@@ -1412,14 +1392,6 @@ fn codergen_session_metadata_payload(
             "model".to_string(),
             json!(metadata_string(metadata, "spark.runtime.model")
                 .or_else(|| non_empty(&session.provider_profile.model).map(str::to_string))),
-        ),
-        (
-            "llm_profile_selector".to_string(),
-            json!(request.llm_profile.clone()),
-        ),
-        (
-            "llm_profile".to_string(),
-            json!(metadata_string(metadata, "spark.runtime.llm_profile")),
         ),
         (
             "reasoning_effort".to_string(),
@@ -2104,7 +2076,6 @@ impl AgentTurnBackend for RustLlmAgentTurnBackend {
             history,
             provider,
             model,
-            llm_profile,
             reasoning_effort,
             chat_mode,
             mut metadata,
@@ -2137,7 +2108,6 @@ impl AgentTurnBackend for RustLlmAgentTurnBackend {
                 history,
                 provider,
                 model,
-                llm_profile,
                 reasoning_effort,
                 chat_mode,
                 metadata,
@@ -2224,7 +2194,6 @@ const UTILITY_MAX_TEXT_CHARS: usize = 8192;
 pub struct UtilityCall {
     pub provider: Option<String>,
     pub model: Option<String>,
-    pub llm_profile: Option<String>,
     pub reasoning_effort: Option<String>,
     pub instructions: String,
     pub input: String,
@@ -2288,7 +2257,7 @@ pub fn run_utility_call(client: &Client, call: &UtilityCall) -> Result<String, S
     Ok(text.chars().take(UTILITY_MAX_TEXT_CHARS).collect())
 }
 
-/// Builds the single completion an API provider or LLM profile receives.
+/// Builds the single completion an API provider receives.
 pub fn utility_llm_request(client: &Client, call: &UtilityCall) -> Result<Request, AdapterError> {
     let mut built = build_llm_request(
         client,
@@ -2299,7 +2268,6 @@ pub fn utility_llm_request(client: &Client, call: &UtilityCall) -> Result<Reques
         RequestSelection {
             provider: normalize_request_provider_selector(call.provider.as_deref().unwrap_or("")),
             model: normalize_model_selector(call.model.as_deref()),
-            llm_profile: normalize_optional(call.llm_profile.as_deref()),
             reasoning_effort: normalize_optional(call.reasoning_effort.as_deref()),
             required_capabilities: ModelCapabilities::default(),
         },
@@ -2485,7 +2453,6 @@ fn utility_timeout_message(timeout: std::time::Duration) -> String {
 struct AgentSessionSelection {
     provider: Option<String>,
     model: Option<String>,
-    llm_profile: Option<String>,
     reasoning_effort: Option<String>,
 }
 
@@ -2508,7 +2475,6 @@ fn build_agent_session_for_source(
         history,
         provider,
         model,
-        llm_profile,
         reasoning_effort,
         chat_mode,
         metadata,
@@ -2517,7 +2483,6 @@ fn build_agent_session_for_source(
     let selection = AgentSessionSelection {
         provider: normalize_request_provider_selector(provider.as_deref().unwrap_or("")),
         model: normalize_model_selector(model.as_deref()),
-        llm_profile: normalize_optional(llm_profile.as_deref()),
         reasoning_effort: normalize_optional(reasoning_effort.as_deref()),
     };
     let mut metadata = metadata;
@@ -2528,7 +2493,6 @@ fn build_agent_session_for_source(
     let metadata_chat_mode = normalize_optional(chat_mode.as_deref());
     let metadata_provider = normalize_optional(provider.as_deref());
     let metadata_model = normalize_optional(model.as_deref());
-    let metadata_llm_profile = normalize_optional(llm_profile.as_deref());
     let existing_project_path = metadata
         .get(crate::agent::PROJECT_PATH_METADATA_KEY)
         .and_then(Value::as_str)
@@ -2547,7 +2511,6 @@ fn build_agent_session_for_source(
             ("chat_mode", metadata_chat_mode.as_deref()),
             ("provider_selector", metadata_provider.as_deref()),
             ("model_selector", metadata_model.as_deref()),
-            ("llm_profile_selector", metadata_llm_profile.as_deref()),
         ],
     ));
     let llm_request = build_llm_request(
@@ -2556,7 +2519,6 @@ fn build_agent_session_for_source(
         RequestSelection {
             provider: selection.provider.clone(),
             model: selection.model.clone(),
-            llm_profile: selection.llm_profile.clone(),
             reasoning_effort: selection.reasoning_effort.clone(),
             required_capabilities: ModelCapabilities::default(),
         },
@@ -2572,9 +2534,6 @@ fn build_agent_session_for_source(
         profile.request_provider = Some(request_provider);
     }
     profile.provider_options = llm_request.request.provider_options.clone();
-    if llm_request.vision {
-        profile.apply_profile_vision(unified_llm_adapter::get_model_info(&profile.model).as_ref());
-    }
     let mut config: SessionConfig = llm_request
         .request
         .metadata
@@ -3003,18 +2962,14 @@ fn thread_resume_failure_from_error_event(
 struct RequestSelection {
     provider: Option<String>,
     model: Option<String>,
-    llm_profile: Option<String>,
     reasoning_effort: Option<String>,
     required_capabilities: ModelCapabilities,
 }
 
 struct BuiltLlmRequest {
     request: Request,
-    llm_profile: Option<String>,
     reasoning_effort: Option<String>,
     provider_profile_selector: String,
-    /// The selected LLM profile declares `vision = true`.
-    vision: bool,
 }
 
 fn build_llm_request(
@@ -3023,50 +2978,25 @@ fn build_llm_request(
     selection: RequestSelection,
     mut metadata: BTreeMap<String, Value>,
 ) -> Result<BuiltLlmRequest, AdapterError> {
-    let selected_profile = selected_profile_for_request(
-        client,
-        selection.provider.as_deref(),
-        selection.llm_profile.as_deref(),
-    )?;
-    let active_profile = selected_profile
-        .as_ref()
-        .map(LlmProfileRoute::active_profile);
-    let provider = selected_profile
-        .as_ref()
-        .map(|profile| profile.provider.clone())
-        .or_else(|| {
-            selection
-                .provider
-                .as_deref()
-                .and_then(|provider| client.routed_provider_for_selector(provider))
-        });
-    let client_default_provider = if selected_profile.is_some() {
-        None
-    } else {
-        client
-            .default_provider()
-            .and_then(|provider| client.routed_provider_for_selector(provider))
-    };
+    let provider = selection
+        .provider
+        .as_deref()
+        .and_then(|provider| client.routed_provider_for_selector(provider));
+    let client_default_provider = client
+        .default_provider()
+        .and_then(|provider| client.routed_provider_for_selector(provider));
     let resolved = resolve_high_level_provider_and_model(&HighLevelLlmResolutionInputs {
         provider,
         model: selection.model,
-        active_profile,
+        active_profile: None,
         client_default_provider,
         required_capabilities: selection.required_capabilities,
     })?;
     let provider_profile_selector = resolved.provider.clone();
-    let request_provider = selected_profile
-        .as_ref()
-        .map(|profile| profile.id.clone())
-        .unwrap_or_else(|| resolved.provider.clone());
-    let vision = selected_profile
-        .as_ref()
-        .is_some_and(|profile| profile.vision);
-    let selected_profile_id = selected_profile.map(|profile| profile.id);
+    let request_provider = resolved.provider.clone();
     metadata.extend(llm_selection_metadata([
         ("provider", Some(resolved.provider.as_str())),
         ("model", Some(resolved.model.as_str())),
-        ("llm_profile", selected_profile_id.as_deref()),
         ("reasoning_effort", selection.reasoning_effort.as_deref()),
     ]));
     Ok(BuiltLlmRequest {
@@ -3079,31 +3009,9 @@ fn build_llm_request(
             ..Request::default()
         }
         .with_reasoning_settings(),
-        llm_profile: selected_profile_id,
         reasoning_effort: selection.reasoning_effort,
         provider_profile_selector,
-        vision,
     })
-}
-
-fn selected_profile_for_request(
-    client: &Client,
-    provider: Option<&str>,
-    llm_profile: Option<&str>,
-) -> Result<Option<LlmProfileRoute>, AdapterError> {
-    if let Some(profile_id) = llm_profile.and_then(non_empty) {
-        return client.require_llm_profile(profile_id).map(Some);
-    }
-    if let Some(profile_id) = provider.and_then(non_empty) {
-        if let Some(profile) = client.llm_profile(profile_id) {
-            return Ok(Some(profile));
-        }
-    } else if let Some(default_provider) = client.default_provider() {
-        if let Some(profile) = client.llm_profile(default_provider) {
-            return Ok(Some(profile));
-        }
-    }
-    Ok(None)
 }
 
 fn capabilities_for_codergen(request: &CodergenBackendRequest) -> ModelCapabilities {

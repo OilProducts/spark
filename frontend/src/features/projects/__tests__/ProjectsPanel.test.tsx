@@ -3,7 +3,6 @@ import { selectSelectedRunId } from '@/state/runsSessionSelectors'
 import { HomeSessionController } from '@/app/AppSessionControllers'
 import { ProjectsPanel } from '@/features/projects/ProjectsPanel'
 import { useStore } from '@/store'
-import { resetLlmProfilesCache } from '@/lib/useLlmProfiles'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useEffect } from 'react'
@@ -488,7 +487,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
+              effective: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -600,7 +599,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
+              effective: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -724,7 +723,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
+              effective: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -866,7 +865,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
+              effective: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -1537,7 +1536,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
+              effective: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -2078,7 +2077,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
+              effective: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -2340,7 +2339,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
+              effective: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -2739,7 +2738,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
+              effective: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -3007,7 +3006,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
+              effective: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -3232,7 +3231,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
+              effective: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -3788,7 +3787,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
+              effective: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -4565,7 +4564,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
+              effective: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -4898,7 +4897,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
+              effective: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -4976,7 +4975,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'openai', llm_profile: null, model: 'gpt-5.4-mini', reasoning_effort: 'high' },
+              effective: { provider: 'openai', model: 'gpt-5.4-mini', reasoning_effort: 'high' },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -5105,7 +5104,7 @@ describe('ProjectsPanel', () => {
               source: 'workspace',
               revision: '1',
               stored: null,
-              effective: { provider: 'openai', llm_profile: null, model: 'gpt-5.4-mini', reasoning_effort: 'high' },
+              effective: { provider: 'openai', model: 'gpt-5.4-mini', reasoning_effort: 'high' },
             },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
@@ -5363,7 +5362,7 @@ describe('ProjectsPanel', () => {
 
   it.each([false, true])('serializes custom edits with revision checks and delayed saves (conflict: %s)', async (conflict) => {
     const user = userEvent.setup()
-    const initial = { provider: 'codex', llm_profile: null, model: 'gpt-5.4' as string | null, reasoning_effort: 'low', reasoning_summary: null, service_tier: null }
+    const initial = { provider: 'codex', model: 'gpt-5.4' as string | null, reasoning_effort: 'low', reasoning_summary: null, service_tier: null }
     let effective = { ...initial }
     let revision = 1
     const requests: { expected_revision: string; model_settings: typeof initial }[] = []
@@ -5441,7 +5440,7 @@ describe('ProjectsPanel', () => {
         provider: 'claude-code', model: 'final-model', reasoning_effort: 'high',
       } })
       await act(async () => { saves[3]() })
-      expect(effective).toEqual({ provider: 'claude-code', llm_profile: null, model: 'final-model', reasoning_effort: 'high', reasoning_summary: null, service_tier: null })
+      expect(effective).toEqual({ provider: 'claude-code', model: 'final-model', reasoning_effort: 'high', reasoning_summary: null, service_tier: null })
       expect(requests.map((request) => request.expected_revision)).toEqual(['1', '2', '3', '4'])
       expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent('final-model')
       expect(screen.getByRole('button', { name: /^Reasoning effort:/ })).toHaveTextContent('High')
@@ -5451,7 +5450,7 @@ describe('ProjectsPanel', () => {
 
   it('keeps a saved Codex summary through a model chosen while Codex checks, once its check is in', async () => {
     const user = userEvent.setup()
-    const saved = { provider: 'codex', llm_profile: null, model: 'gpt-5.4' as string | null, reasoning_effort: null, reasoning_summary: 'detailed', service_tier: null }
+    const saved = { provider: 'codex', model: 'gpt-5.4' as string | null, reasoning_effort: null, reasoning_summary: 'detailed', service_tier: null }
     let effective = { ...saved }
     let revision = 1
     let checked = false
@@ -5506,66 +5505,6 @@ describe('ProjectsPanel', () => {
     expect(await within(await screen.findByRole('group', { name: 'Summary' })).findByRole('button', { name: 'Detailed' })).toHaveAttribute('aria-pressed', 'true')
     expect(requests).toHaveLength(1)
     expect(effective).toEqual({ ...saved, model: 'gpt-5.4-mini' })
-  })
-
-  it('preserves an inherited profile through effort and model edits, explicit selection and reset', async () => {
-    const user = userEvent.setup()
-    const group = { provider: null as string | null, llm_profile: 'team' as string | null, model: null as string | null, reasoning_effort: 'low' as string | null }
-    let effective = { ...group }
-    let stored: typeof group | null = null
-    let revision = 1
-    const requests: Record<string, unknown>[] = []
-    const snapshot = () => conversationFixture({
-      conversation_id: 'profile-thread', project_path: '/tmp/model-project', chat_mode: 'chat',
-      provider: effective.provider || 'openai_compatible', model: effective.model, reasoning_effort: effective.reasoning_effort,
-      title: 'Profile thread', created_at: '2026-04-16T18:00:00Z', updated_at: `2026-04-16T18:00:0${revision}Z`, revision_override: revision,
-      turns: [], segments: [], flow_run_requests: [], flow_launches: [],
-      settings: { models: { scope: 'conversation', revision: String(revision), stored, effective, source: stored ? 'conversation' : 'workspace' } },
-    })
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = resolveRequestUrl(input)
-      let response: unknown = {}
-      if (url.includes('/llm-profiles')) response = { profiles: [{id:'team', provider:'openai_compatible', models:['model-one','model-two'], reasoning_efforts:['high'], default_model:'model-one', configured:false}, {id:'manual',provider:'openai_compatible',models:['manual-model'],configured:false}] }
-      else if (url.includes('/projects/chat-models')) response = { providers:{codex:{status:'unavailable',error:null,label:'Codex'}, 'claude-code':{status:'available',error:null,label:'Claude Code'}}, models:[{provider:'claude-code',id:'claude-opus-4-6',supported_reasoning_efforts:[]}] }
-      else if (url.includes('/projects/metadata')) response = {branch:'main',commit:'abc123'}
-      else if (url.includes('/projects/conversations')) response = summarySnapshot([snapshot()], { project_path: projectPathParam(url) })
-      else if (url.includes('/conversations/profile-thread')) {
-        if (init?.method === 'PUT') {
-          const body = JSON.parse(String(init.body)) as Record<string, unknown>
-          requests.push(body)
-          stored = body.model_settings as typeof group | null
-          effective = stored || { ...group }
-          revision += 1
-          response = conversationMutationAck(snapshot())
-        } else response = conversationPage(snapshot())
-      }
-      return new Response(JSON.stringify(response), {status:200, headers:{'Content-Type':'application/json'}})
-    }))
-    act(() => {
-      useStore.getState().registerProject('/tmp/model-project')
-      useStore.getState().setActiveProjectPath('/tmp/model-project')
-      selectActiveConversation('profile-thread')
-    })
-    renderProjectsPanel()
-    await screen.findByRole('button', { name: /Model: model-one.*Workspace default/ })
-    // Inheriting a resolved profile unlocks effort and atomically pins the effective model on selection.
-    await chooseEffort(user, 'High')
-    await waitFor(() => expect(requests).toHaveLength(1))
-    expect(requests[0]).toMatchObject({model_settings:{provider:null,llm_profile:'team',model:'model-one',reasoning_effort:'high'}})
-    await chooseModel(user, 'openai_compatible / team', 'model-two')
-    await waitFor(() => expect(requests).toHaveLength(2))
-    expect(requests[1]).toMatchObject({model_settings:{...group,model:'model-two',reasoning_effort:'high'}})
-    await chooseModel(user, 'Claude Code', 'claude-opus-4-6')
-    await waitFor(() => expect(requests).toHaveLength(3))
-    expect(requests[2]).toMatchObject({model_settings:{provider:'claude-code',llm_profile:null,model:'claude-opus-4-6',reasoning_effort:'high'}})
-    await openPicker(user)
-    await user.click(screen.getByRole('button', {name:/^Use default ·/}))
-    await waitFor(() => expect(requests).toHaveLength(4))
-    expect(requests[3]).toHaveProperty('model_settings', null)
-    await screen.findByRole('button', { name: /Model: model-one.*Workspace default/ })
-    await chooseModel(user, 'openai_compatible / manual', 'manual-model')
-    await waitFor(() => expect(requests).toHaveLength(5))
-    expect(requests[4]).toMatchObject({model_settings:{provider:null,llm_profile:'manual',model:'manual-model',reasoning_effort:null}})
   })
 
   it('shows each thread’s own project chat model and effort when switching threads', async () => {
@@ -5734,7 +5673,7 @@ describe('ProjectsPanel', () => {
           })
         }
         if (url.includes('/workspace/api/settings')) {
-          const codex = { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null }
+          const codex = { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null }
           return new Response(JSON.stringify({
             models: { scope: 'workspace', source: 'workspace', revision: '1', stored: null, effective: codex, validation_errors: [] },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } })
@@ -5791,7 +5730,7 @@ describe('ProjectsPanel', () => {
           scope: 'conversation',
           revision: String(revision),
           stored,
-          effective: stored ?? { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
+          effective: stored ?? { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null },
           source: stored ? 'conversation' : 'workspace',
         },
       },
@@ -5822,7 +5761,7 @@ describe('ProjectsPanel', () => {
             source: 'workspace',
             revision: '1',
             stored: null,
-            effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
+            effective: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null },
           },
         }), { status: 200, headers: { 'Content-Type': 'application/json' } })
       }
@@ -5871,7 +5810,7 @@ describe('ProjectsPanel', () => {
     await user.type(input, '/effort high{Enter}')
     await waitFor(() => expect(settingsRequests).toHaveLength(1))
     expect(settingsRequests[0]).toMatchObject({
-      model_settings: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: 'high' },
+      model_settings: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: 'high' },
     })
     expect(screen.getByRole('button', { name: /^Reasoning effort:/ })).toHaveTextContent('High')
 
@@ -5901,7 +5840,6 @@ describe('ProjectsPanel', () => {
     const turnRequests: Array<Record<string, unknown>> = []
     const projectDefault = {
       provider: 'anthropic',
-      llm_profile: null,
       model: 'claude-opus-4-6',
       reasoning_effort: 'low',
       reasoning_summary: 'detailed',
@@ -6030,7 +5968,6 @@ describe('ProjectsPanel', () => {
     expect(settingsRequests[0]).toMatchObject({
       model_settings: {
         provider: 'anthropic',
-        llm_profile: null,
         model: 'claude-opus-4-6',
         reasoning_effort: 'high',
         reasoning_summary: 'detailed',
@@ -6053,7 +5990,7 @@ describe('ProjectsPanel', () => {
     const user = userEvent.setup()
     let liveParent = {
       source: 'workspace' as const,
-      effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: 'low' },
+      effective: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: 'low' },
     }
     const settingsWrites: Array<Record<string, unknown>> = []
     const inheritedSnapshot = () => conversationFixture({
@@ -6076,7 +6013,7 @@ describe('ProjectsPanel', () => {
           scope: 'conversation',
           revision: '1',
           stored: null,
-          effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: 'low' },
+          effective: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: 'low' },
           source: 'workspace',
         },
       },
@@ -6101,7 +6038,7 @@ describe('ProjectsPanel', () => {
           scope: 'conversation',
           revision: '1',
           stored: null,
-          effective: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: 'low' },
+          effective: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: 'low' },
           source: 'role',
         },
       },
@@ -6168,7 +6105,7 @@ describe('ProjectsPanel', () => {
     // Workspace default changes while the inherited chat stays open.
     liveParent = {
       source: 'workspace',
-      effective: { provider: 'anthropic', llm_profile: null, model: 'claude-opus-4-6', reasoning_effort: 'low' },
+      effective: { provider: 'anthropic', model: 'claude-opus-4-6', reasoning_effort: 'low' },
     }
     act(() => {
       window.dispatchEvent(new CustomEvent('spark:settings-live-event', { detail: { payload: { section: 'models' } } }))
@@ -6180,7 +6117,7 @@ describe('ProjectsPanel', () => {
     await user.type(input, '/effort high{Enter}')
     await waitFor(() => expect(settingsWrites).toHaveLength(1))
     expect(settingsWrites[0]).toMatchObject({
-      model_settings: { provider: 'anthropic', llm_profile: null, model: 'claude-opus-4-6', reasoning_effort: 'high' },
+      model_settings: { provider: 'anthropic', model: 'claude-opus-4-6', reasoning_effort: 'high' },
     })
 
     // Switching to a role-inherited chat keeps role precedence even though the project default is Anthropic.
@@ -6189,20 +6126,17 @@ describe('ProjectsPanel', () => {
     await chooseEffort(user, 'High')
     await waitFor(() => expect(settingsWrites).toHaveLength(2))
     expect(settingsWrites[1]).toMatchObject({
-      model_settings: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: 'high' },
+      model_settings: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: 'high' },
     })
   })
 
-  it('shares one profile load across picker and /model, allows submit button for /model when Codex is unavailable, and clears retired Codex warnings on live default swap', async () => {
+  it('allows submit button for /model when Codex is unavailable and clears retired Codex warnings on live default swap', async () => {
     const user = userEvent.setup()
-    let profileRequestCount = 0
-    let resolveProfiles!: () => void
-    const profilesReady = new Promise<void>((resolve) => { resolveProfiles = resolve })
     const settingsWrites: Record<string, unknown>[] = []
     let codexStatus: 'unavailable' | 'available' = 'unavailable'
     let liveParent = {
       source: 'workspace' as const,
-      effective: { provider: 'codex', llm_profile: null as string | null, model: 'retired-codex', reasoning_effort: 'low' },
+      effective: { provider: 'codex', model: 'retired-codex', reasoning_effort: 'low' },
     }
 
     const retiredSnapshot = () => conversationFixture({
@@ -6225,7 +6159,7 @@ describe('ProjectsPanel', () => {
           scope: 'conversation',
           revision: '1',
           stored: null,
-          effective: { provider: 'codex', llm_profile: null, model: 'retired-codex', reasoning_effort: 'low' },
+          effective: { provider: 'codex', model: 'retired-codex', reasoning_effort: 'low' },
           source: 'workspace',
         },
       },
@@ -6233,15 +6167,6 @@ describe('ProjectsPanel', () => {
 
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = resolveRequestUrl(input)
-      if (url.includes('/llm-profiles')) {
-        profileRequestCount += 1
-        await profilesReady
-        return new Response(JSON.stringify({
-          profiles: [
-            { id: 'review-local', label: 'Reviewer Local', provider: 'openai_compatible', configured: true, models: ['review-profile-model'], default_model: 'review-profile-model' },
-          ],
-        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
-      }
       if (url.includes('/workspace/api/settings')) {
         return new Response(JSON.stringify({
           models: {
@@ -6297,9 +6222,6 @@ describe('ProjectsPanel', () => {
     renderProjectsPanel()
     await screen.findByTestId('project-chat-model-availability')
 
-    // Picker and controller share a single in-flight LLM profile fetch.
-    expect(profileRequestCount).toBe(1)
-
     const input = screen.getByTestId('project-ai-conversation-input')
     const sendButton = screen.getByTestId('project-ai-conversation-send-button')
 
@@ -6313,12 +6235,6 @@ describe('ProjectsPanel', () => {
     expect(sendButton).toBeEnabled()
     await user.click(sendButton)
     expect(await screen.findByRole('listbox', { name: 'Models' })).toBeInTheDocument()
-    await user.keyboard('{Escape}')
-
-    // Resolve the single shared profile request: both picker and `/model` see the profile immediately.
-    await act(async () => { resolveProfiles() })
-    await openPicker(user)
-    expect(await screen.findByRole('option', { name: 'review-profile-model' })).toBeInTheDocument()
     await user.keyboard('{Escape}')
 
     // Codex becomes available with only `current-codex`, leaving `retired-codex` unavailable until the live default changes.
@@ -6335,7 +6251,7 @@ describe('ProjectsPanel', () => {
     // Live workspace default update replaces `retired-codex` with `current-codex`: warning clears and Send enables without reload.
     liveParent = {
       source: 'workspace',
-      effective: { provider: 'codex', llm_profile: null, model: 'current-codex', reasoning_effort: 'low' },
+      effective: { provider: 'codex', model: 'current-codex', reasoning_effort: 'low' },
     }
     act(() => {
       window.dispatchEvent(new CustomEvent('spark:settings-live-event', { detail: { payload: { section: 'models' } } }))
@@ -6345,16 +6261,6 @@ describe('ProjectsPanel', () => {
       expect(screen.queryByTestId('project-chat-model-availability')).not.toBeInTheDocument()
     })
     expect(sendButton).toBeEnabled()
-
-    // `/model review-local/review-profile-model` agrees with the picker and submits cleanly through the visible submit button.
-    await user.clear(input)
-    await user.type(input, '/model review-local/review-profile-model')
-    expect(sendButton).toBeEnabled()
-    await user.click(sendButton)
-    await waitFor(() => expect(settingsWrites).toHaveLength(1))
-    expect(settingsWrites[0]).toMatchObject({
-      model_settings: { provider: null, llm_profile: 'review-local', model: 'review-profile-model' },
-    })
   })
 
   it.each([
@@ -6362,7 +6268,7 @@ describe('ProjectsPanel', () => {
     ['claude-code', 'Provider claude-code requires an explicit model.'],
   ])('disables Send and shows the backend validation error when %s is stored without a model', async (provider, backendError) => {
     const user = userEvent.setup()
-    const stored = { provider, llm_profile: null, model: null, reasoning_effort: null }
+    const stored = { provider, model: null, reasoning_effort: null }
     const snapshot = conversationFixture({
       conversation_id: `no-model-${provider}`,
       project_path: '/tmp/model-project',
@@ -6462,8 +6368,8 @@ describe('ProjectsPanel', () => {
         models: {
           scope: 'conversation',
           revision: '1',
-          stored: { provider: 'claude-code', llm_profile: null, model: null, reasoning_effort: null },
-          effective: { provider: 'claude-code', llm_profile: null, model: null, reasoning_effort: null },
+          stored: { provider: 'claude-code', model: null, reasoning_effort: null },
+          effective: { provider: 'claude-code', model: null, reasoning_effort: null },
           source: 'conversation',
           validation_errors: [],
         },
@@ -6510,7 +6416,7 @@ describe('ProjectsPanel', () => {
   describe('Send gating while model settings resolve', () => {
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
     const settingsGroup = (provider: string | null, model: string | null) => ({
-      provider, llm_profile: null, model, reasoning_effort: null, reasoning_summary: null, service_tier: null,
+      provider, model, reasoning_effort: null, reasoning_summary: null, service_tier: null,
     })
     const codexDefault = settingsGroup('codex', 'gpt-5.4')
     const projectDefaultView = { scope: 'workspace', source: 'workspace', revision: '1', stored: codexDefault, effective: codexDefault, validation_errors: [] }
@@ -6530,7 +6436,6 @@ describe('ProjectsPanel', () => {
       profiles?: unknown[]
       answer: (stored: Group | null, revision: number) => Record<string, unknown>
     }) => {
-      resetLlmProfilesCache()
       const state = { view: options.view, revision: 1, exists: !options.fresh }
       const saves: Array<() => void> = []
       const snapshot = () => conversationFixture({
@@ -6543,7 +6448,6 @@ describe('ProjectsPanel', () => {
       vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = resolveRequestUrl(input)
         if (url.includes('/projects/chat-models')) return availableCodexModelsResponse()
-        if (url.includes('/llm-profiles')) return json({ profiles: options.profiles ?? [] })
         if (url.includes('/workspace/api/settings')) return options.inherited?.() ?? json({ models: projectDefaultView })
         if (url.includes('/projects/conversations')) return json(summarySnapshot(state.exists ? [snapshot()] : [], { project_path: projectPathParam(url) }))
         const conversationId = conversationIdOf(url)
@@ -6551,7 +6455,7 @@ describe('ProjectsPanel', () => {
           const stored = JSON.parse(String(init.body)).model_settings as Group | null
           await new Promise<void>((resolve) => saves.push(resolve))
           state.revision += 1
-          state.view = options.answer(stored?.provider || stored?.llm_profile ? stored : null, state.revision)
+          state.view = options.answer(stored?.provider ? stored : null, state.revision)
           state.exists = true
           return json(conversationMutationAck({ ...snapshot(), conversation_id: conversationId }))
         }
@@ -6627,7 +6531,7 @@ describe('ProjectsPanel', () => {
           if (init?.method === 'PUT') {
             const stored = JSON.parse(String(init.body)).model_settings as ReturnType<typeof settingsGroup> | null
             await new Promise<void>((resolve) => saves.push(resolve))
-            const inherits = !stored?.provider && !stored?.llm_profile
+            const inherits = !stored?.provider
             revision += 1
             view = inherits
               ? { scope: 'conversation', revision: String(revision), stored: null, effective: codexDefault, source: 'workspace', validation_errors: [] }
@@ -6795,48 +6699,6 @@ describe('ProjectsPanel', () => {
       await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent(/claude-opus-4-6/i))
       await openPicker(user)
       expect(screen.getByRole('button', { name: /^Use default/ })).toHaveTextContent('Use default · No default model')
-    })
-
-    it('treats a profile sharing a native provider\'s id as another harness', async () => {
-      const user = userEvent.setup()
-      const claude = settingsGroup('claude-code', 'claude-opus-4-6')
-      const { saves } = mountChat({
-        id: 'same-id', view: conversationView(1, claude, claude),
-        profiles: [{ id: 'claude-code', label: 'Team Claude', provider: 'openai_compatible', models: ['team-model'], default_model: 'team-model', configured: true }],
-        answer: (stored, revision) => conversationView(revision, stored, stored),
-      })
-      const input = await screen.findByTestId('project-ai-conversation-input')
-      await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent(/claude-opus-4-6/i))
-      await user.type(input, '/model team-model{Enter}')
-      await waitFor(() => expect(saves).toHaveLength(1))
-      await user.type(input, 'Hello')
-      expect(sendButton()).toBeDisabled()
-      await release(saves, 0)
-      await waitFor(() => expect(sendButton()).toBeEnabled())
-    })
-
-    it('treats an inherited LLM profile named codex as a profile, not native Codex, when resetting to it', async () => {
-      const user = userEvent.setup()
-      const anthropic = settingsGroup('claude-code', 'claude-opus-4-6')
-      const profileDefault = { ...settingsGroup(null, 'profile-only'), llm_profile: 'codex' }
-      const { saves } = mountChat({
-        id: 'profile-reset', view: conversationView(1, anthropic, anthropic),
-        profiles: [{ id: 'codex', label: 'Team Codex', provider: 'openai_compatible', models: ['profile-only'], default_model: 'profile-only', configured: true }],
-        inherited: () => json({ models: { ...projectDefaultView, stored: profileDefault, effective: profileDefault } }),
-        answer: (stored, revision) => stored ? conversationView(revision, stored, stored) : conversationView(revision, null, profileDefault, 'workspace'),
-      })
-      await user.type(await screen.findByTestId('project-ai-conversation-input'), 'Hello')
-      await waitFor(() => expect(sendButton()).toBeEnabled())
-
-      await openPicker(user)
-      await user.click(screen.getByRole('button', { name: /^Use default/ }))
-      await waitFor(() => expect(saves).toHaveLength(1))
-      expect(sendButton()).toBeDisabled()
-      expect(screen.queryByTestId('project-chat-model-availability')).toBeNull()
-      await release(saves, 0)
-      await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent(/profile-only/))
-      await waitFor(() => expect(sendButton()).toBeEnabled())
-      expect(screen.queryByTestId('project-chat-model-availability')).toBeNull()
     })
 
     it('keeps Send disabled once a live default change turns a pending reset into a harness switch', async () => {

@@ -294,7 +294,7 @@ fn env_run_id() -> Arg {
 }
 
 /// Model and mode flags a conversation's turn or settings take.
-fn conversation_model_args() -> [Arg; 5] {
+fn conversation_model_args() -> [Arg; 4] {
     [
         value("provider", "PROVIDER", "LLM provider, e.g. codex"),
         value("model", "MODEL", "Model"),
@@ -304,7 +304,6 @@ fn conversation_model_args() -> [Arg; 5] {
             .value_name("MODE")
             .value_parser(["chat", "plan"])
             .help("Chat mode"),
-        value("llm-profile", "PROFILE", "LLM profile").visible_alias("profile"),
     ]
 }
 
@@ -369,7 +368,7 @@ fn conversation_command() -> Command {
                 "JSON",
                 "Settings to change: inline JSON, a file path, or - for stdin",
             )
-            .conflicts_with_all(["provider", "model", "effort", "mode", "llm-profile"]),
+            .conflicts_with_all(["provider", "model", "effort", "mode"]),
         ])
         .args(conversation_model_args())
         .after_help(
@@ -417,11 +416,12 @@ fn conversation_command() -> Command {
 }
 
 fn models_command() -> Command {
-    leaf("models", "List available chat models, providers and profiles.").args([
-        project(
-            "Probe project-scoped harnesses and profiles in this project; defaults to SPARK_PROJECT_PATH",
+    leaf("models", "List available chat models and providers.").args([
+        project("Probe project-scoped harnesses in this project; defaults to SPARK_PROJECT_PATH"),
+        switch(
+            "refresh",
+            "Re-check harnesses instead of reusing cached results",
         ),
-        switch("refresh", "Re-check harnesses instead of reusing cached results"),
         switch("text", "Print a readable summary instead of JSON"),
     ])
 }
@@ -749,8 +749,8 @@ fn settings_command() -> Command {
             value("client", "ID", "Include this client's settings"),
         ])
         .after_help(
-            "Scopes: --workspace, or no project, prints workspace settings (runtime, providers, \
-             agents, llm_profiles). --project, defaulting to SPARK_PROJECT_PATH, prints that \
+            "Scopes: --workspace, or no project, prints workspace settings (runtime, models, \
+             agents, connections, execution_profiles). --project, defaulting to SPARK_PROJECT_PATH, prints that \
              project's settings. --conversation or --client prints that conversation's or \
              client's settings and ignores SPARK_PROJECT_PATH. --conversation-id needs the \
              conversation's project from --project or SPARK_PROJECT_PATH.\n\n\
@@ -1025,11 +1025,10 @@ fn form_arg() -> Arg {
     )
 }
 
-fn model_args() -> [Arg; 4] {
+fn model_args() -> [Arg; 3] {
     [
         value("model", "MODEL", "Model for agent nodes"),
         value("provider", "PROVIDER", "LLM provider, e.g. codex"),
-        value("profile", "PROFILE", "LLM profile"),
         value("reasoning-effort", "EFFORT", "Reasoning effort, e.g. high"),
     ]
 }

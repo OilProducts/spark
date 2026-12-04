@@ -81,8 +81,6 @@ fn run_start_with_conversation_posts_by_handle_and_prints_response_json() {
             "gpt-5",
             "--provider",
             "OpenAI",
-            "--profile",
-            "implementation",
             "--reasoning-effort",
             "FutureEffort",
             "--node-overrides",
@@ -116,7 +114,6 @@ fn run_start_with_conversation_posts_by_handle_and_prints_response_json() {
             "flow_name": "software-development/implement-change-request",
             "goal": "Implement it.",
             "launch_context": {"context.request.summary": "Run the approved scope"},
-            "llm_profile": "implementation",
             "llm_provider": "openai",
             "model": "gpt-5",
             "node_overrides": {"verify": {"llm_model": "gpt-5.5", "reasoning_effort": "high"}},
@@ -255,8 +252,6 @@ fn run_start_retry_and_continue_send_expected_json_bodies() {
             "gpt-5.3",
             "--provider",
             "Anthropic",
-            "--profile",
-            "launch-profile",
             "--reasoning-effort",
             "LOW",
             "--base-url",
@@ -274,7 +269,6 @@ fn run_start_retry_and_continue_send_expected_json_bodies() {
         serde_json::json!({
             "execution_profile_id": "local-review",
             "flow_name": "test",
-            "llm_profile": "launch-profile",
             "llm_provider": "anthropic",
             "model": "gpt-5.3",
             "project_path": "/tmp/project",
@@ -330,8 +324,6 @@ fn run_start_retry_and_continue_send_expected_json_bodies() {
             "gpt-5.4",
             "--provider",
             "openai",
-            "--profile",
-            "default",
             "--reasoning-effort",
             "high",
             "--base-url",
@@ -349,7 +341,6 @@ fn run_start_retry_and_continue_send_expected_json_bodies() {
         serde_json::json!({
             "conversation_handle": "amber-otter",
             "flow_source_mode": "snapshot",
-            "llm_profile": "default",
             "llm_provider": "openai",
             "model": "gpt-5.4",
             "project_path": "/repo",
@@ -2607,20 +2598,8 @@ fn models_and_project_list_routes_and_text_rendering() {
                     "is_default": true,
                     "supported_reasoning_efforts": ["low", "medium", "high"],
                     "default_reasoning_effort": "medium"
-                },
-                {
-                    "provider": "openai_compatible",
-                    "llm_profile": "local-vllm",
-                    "id": "qwen-32b",
-                    "display": "Local vLLM / qwen-32b",
-                    "is_default": true,
-                    "supported_reasoning_efforts": ["high"],
-                    "default_reasoning_effort": null
                 }
-            ],
-            "provider_reasoning_efforts": {
-                "codex": ["low", "medium", "high"]
-            }
+            ]
         })
         .to_string(),
     ));
@@ -2645,19 +2624,6 @@ fn models_and_project_list_routes_and_text_rendering() {
         output
             .stdout
             .contains("codex / gpt-5.4 (GPT-5.4) [default] (efforts: low, medium*, high)"),
-        "{}",
-        output.stdout
-    );
-    assert!(output.stdout.contains("Profiles:"), "{}", output.stdout);
-    assert!(
-        output
-            .stdout
-            .contains("local-vllm (openai_compatible) / qwen-32b [default] (efforts: high)"),
-        "{}",
-        output.stdout
-    );
-    assert!(
-        output.stdout.contains("Reasoning efforts by provider:"),
         "{}",
         output.stdout
     );
@@ -3696,8 +3662,6 @@ fn conversation_commands_plan_their_requests_and_defaults() {
             "high",
             "--mode",
             "plan",
-            "--llm-profile",
-            "fast",
         ],
         &env,
     )
@@ -3716,19 +3680,11 @@ fn conversation_commands_plan_their_requests_and_defaults() {
         create.body,
         Some(serde_json::json!({
             "message": "Hi", "project_path": "/Repo/X", "provider": "codex", "model": "m",
-            "reasoning_effort": "high", "chat_mode": "plan", "llm_profile": "fast",
+            "reasoning_effort": "high", "chat_mode": "plan",
         }))
     );
     let aliased_create = plan(
-        &[
-            "create",
-            "--message",
-            "Hi",
-            "--profile",
-            "fast",
-            "--reasoning-effort",
-            "medium",
-        ],
+        &["create", "--message", "Hi", "--reasoning-effort", "medium"],
         &env,
     )
     .unwrap();
@@ -3738,7 +3694,6 @@ fn conversation_commands_plan_their_requests_and_defaults() {
             "message": "Hi",
             "project_path": "/Repo/X",
             "reasoning_effort": "medium",
-            "llm_profile": "fast",
         }))
     );
     let other = plan(&["create", "--message", "Hi"], &env).unwrap();
@@ -3767,8 +3722,6 @@ fn conversation_commands_plan_their_requests_and_defaults() {
             "m2",
             "--mode",
             "chat",
-            "--profile",
-            "fast",
             "--reasoning-effort",
             "low",
         ],
@@ -3791,7 +3744,6 @@ fn conversation_commands_plan_their_requests_and_defaults() {
         Some(serde_json::json!({
             "model": "m2",
             "chat_mode": "chat",
-            "llm_profile": "fast",
             "reasoning_effort": "low",
         }))
     );

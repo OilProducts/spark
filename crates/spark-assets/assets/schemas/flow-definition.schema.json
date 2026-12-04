@@ -11,12 +11,6 @@
             "null"
           ]
         },
-        "llm_profile": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "llm_provider": {
           "type": [
             "string",
@@ -83,12 +77,6 @@
           "type": "object"
         },
         "llm_model": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "llm_profile": {
           "type": [
             "string",
             "null"

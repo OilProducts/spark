@@ -165,7 +165,6 @@ export async function saveRuntimeSettings(revision: string, value: RuntimeSettin
 
 export interface ModelSettings {
     provider: string | null
-    llm_profile: string | null
     model: string | null
     reasoning_effort: string | null
     reasoning_summary?: string | null
@@ -198,7 +197,7 @@ export function parseModelSettingsView(payload: unknown, endpoint: string, secti
     const group = (value: unknown): ModelSettings => {
         const fields = expectObjectRecord(value, endpoint)
         const field = (key: string) => fields[key] == null ? null : expectString(fields[key], endpoint, key)
-        const result: ModelSettings = { provider: field('provider'), llm_profile: field('llm_profile'), model: field('model'), reasoning_effort: field('reasoning_effort'), reasoning_summary: field('reasoning_summary'), service_tier: field('service_tier') }
+        const result: ModelSettings = { provider: field('provider'), model: field('model'), reasoning_effort: field('reasoning_effort'), reasoning_summary: field('reasoning_summary'), service_tier: field('service_tier') }
         if (fields.session_config != null) {
             result.session_config = Object.fromEntries(Object.entries(expectObjectRecord(fields.session_config, endpoint))
                 .map(([id, value]) => [id, expectString(value, endpoint, 'session_config')]))

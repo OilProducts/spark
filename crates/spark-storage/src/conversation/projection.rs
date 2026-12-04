@@ -65,10 +65,6 @@ pub fn snapshot_from_record(record: &ConversationRecord) -> Value {
     object.insert("provider".to_string(), json!(meta.provider.clone()));
     object.insert("model".to_string(), optional_string(&meta.model));
     object.insert(
-        "llm_profile".to_string(),
-        optional_string(&meta.llm_profile),
-    );
-    object.insert(
         "reasoning_effort".to_string(),
         optional_string(&meta.reasoning_effort),
     );

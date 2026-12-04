@@ -10,8 +10,8 @@ use spark_http::build_app_with_rust_llm_client;
 use spark_storage::ProjectRegistry;
 use tower::ServiceExt;
 use unified_llm_adapter::{
-    ActiveLlmProfile, AdapterError, Client, FinishReason, Message, ProviderAdapter,
-    Request as LlmRequest, Response, StreamEvents, Usage,
+    AdapterError, Client, FinishReason, Message, ProviderAdapter, Request as LlmRequest, Response,
+    StreamEvents, Usage,
 };
 
 #[tokio::test]
@@ -104,13 +104,7 @@ async fn run_request_executes_codergen_through_injected_rust_llm_client() {
         "openai_compatible",
         Arc::clone(&calls),
     ));
-    let client = Client::new()
-        .with_llm_profile_adapter(
-            "frontier",
-            ActiveLlmProfile::new("openai_compatible", Some("gpt-review-boundary".to_string())),
-            adapter,
-        )
-        .expect("client");
+    let client = Client::from_adapters(vec![adapter], Some("openai_compatible")).expect("client");
     let app = build_app_with_rust_llm_client(settings, client).expect("app");
 
     let created = request_json(
@@ -122,7 +116,6 @@ async fn run_request_executes_codergen_through_injected_rust_llm_client() {
             "summary": "Run with Rust adapter.",
             "model": "gpt-review-boundary",
             "llm_provider": "openai_compatible",
-            "llm_profile": "frontier",
             "reasoning_effort": "HIGH"
         })),
     )
@@ -150,10 +143,6 @@ async fn run_request_executes_codergen_through_injected_rust_llm_client() {
     assert_eq!(
         request.metadata["spark.runtime.model"],
         json!("gpt-review-boundary")
-    );
-    assert_eq!(
-        request.metadata["spark.runtime.llm_profile"],
-        json!("frontier")
     );
     assert_eq!(
         request.metadata["spark.runtime.reasoning_effort"],
@@ -253,7 +242,6 @@ fn seed_conversation(settings: &SparkSettings, project_path: &str, conversation_
             "chat_mode": "chat",
             "provider": "codex",
             "model": null,
-            "llm_profile": null,
             "reasoning_effort": null,
             "title": "Review thread",
             "created_at": "2026-01-01T00:00:00Z",
@@ -327,7 +315,6 @@ fn settings(root: &Path) -> SparkSettings {
     let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
-        providers: Default::default(),
         agents: Default::default(),
         project_root: root.join("project"),
         data_dir: root.join("spark-home"),

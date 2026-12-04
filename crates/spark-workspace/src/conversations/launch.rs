@@ -359,10 +359,6 @@ impl WorkspaceConversationService {
                     .get("llm_provider")
                     .and_then(Value::as_str)
                     .and_then(non_empty_string),
-                llm_profile: artifact
-                    .get("llm_profile")
-                    .and_then(Value::as_str)
-                    .and_then(non_empty_string),
                 reasoning_effort: artifact
                     .get("reasoning_effort")
                     .and_then(Value::as_str)
@@ -439,7 +435,6 @@ struct NormalizedFlowRunRequestPayload {
     launch_context: Option<BTreeMap<String, Value>>,
     model: Option<String>,
     llm_provider: Option<String>,
-    llm_profile: Option<String>,
     reasoning_effort: Option<String>,
     execution_profile_id: Option<String>,
     node_overrides: Option<BTreeMap<String, NodeOverride>>,
@@ -477,7 +472,6 @@ fn normalize_run_launch_request_payload(
         request.launch_context.as_ref(),
         request.model.as_deref(),
         request.llm_provider.as_deref(),
-        request.llm_profile.as_deref(),
         request.reasoning_effort.as_deref(),
         request.execution_profile_id.as_deref(),
         request.node_overrides,
@@ -492,7 +486,6 @@ fn normalize_flow_run_payload_fields(
     launch_context: Option<&Value>,
     model: Option<&str>,
     llm_provider: Option<&str>,
-    llm_profile: Option<&str>,
     reasoning_effort: Option<&str>,
     execution_profile_id: Option<&str>,
     node_overrides: Option<BTreeMap<String, NodeOverride>>,
@@ -513,7 +506,6 @@ fn normalize_flow_run_payload_fields(
         llm_provider: llm_provider
             .and_then(non_empty_string)
             .map(|value| value.to_lowercase()),
-        llm_profile: llm_profile.and_then(non_empty_string),
         reasoning_effort: reasoning_effort
             .and_then(non_empty_string)
             .map(|value| launch_effort(llm_provider, value)),
@@ -550,7 +542,6 @@ fn copy_payload_options_to_artifact(target: &mut Value, payload: &NormalizedFlow
     }
     set_optional_artifact_string(target, "model", payload.model.as_deref());
     set_optional_artifact_string(target, "llm_provider", payload.llm_provider.as_deref());
-    set_optional_artifact_string(target, "llm_profile", payload.llm_profile.as_deref());
     set_optional_artifact_string(
         target,
         "reasoning_effort",

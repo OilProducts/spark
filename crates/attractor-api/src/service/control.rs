@@ -137,8 +137,8 @@ impl AttractorApiService {
             Err(error) => return validation_error_response(error),
         };
         // A continuation is a new launch: it resolves from its project's
-        // current model settings and LLM profiles, and executes with the
-        // current execution configuration.
+        // current model settings, and executes with the current execution
+        // configuration.
         let captured_settings = match self
             .launch_settings(&absolutize_path(&lock_project))
             .and_then(|(core, _, mut captured)| {

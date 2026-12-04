@@ -46,7 +46,6 @@ fn history_reads_each_turns_own_segments() {
             "chat_mode": "chat",
             "provider": "codex",
             "model": null,
-            "llm_profile": null,
             "reasoning_effort": null,
             "title": "History index",
             "created_at": "2026-01-01T00:00:00Z",

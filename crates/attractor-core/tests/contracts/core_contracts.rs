@@ -548,7 +548,6 @@ fn run_record_serializes_api_observed_nulls_and_provider_aliases() {
     assert_eq!(value["provider"], "openai");
     assert_eq!(value["llm_provider"], "openai");
     assert!(value["outcome"].is_null());
-    assert!(value["llm_profile"].is_null());
     assert!(value["continued_from_run_id"].is_null());
     assert!(value["token_usage_breakdown"].is_null());
 

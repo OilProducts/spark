@@ -12,16 +12,14 @@ import { SettingsPanel } from '../SettingsPanel'
 
 vi.mock('@/lib/api/settingsApi', () => ({ fetchModelSettings: vi.fn(), saveModelSettings: vi.fn() }))
 vi.mock('../services/clientPreferences', async (original) => ({ ...await original<object>(), fetchClientPreferences: vi.fn() }))
-vi.mock('@/lib/useLlmProfiles', () => ({ useLlmProfiles: () => [{ id: 'team', label: 'Team models', provider: 'openai_compatible', models: ['team-one'], default_model: 'team-one' }] }))
 vi.mock('@/components/model-chooser/useModelOptions', () => ({ useModelOptions: vi.fn(), refreshModelOptions: vi.fn() }))
 vi.mock('../HarnessSettings', () => ({ HarnessSettings: () => null }))
-vi.mock('../ProviderSettingsEditor', () => ({ ProviderSettingsEditor: () => null }))
 vi.mock('../AgentSettingsEditor', () => ({ AgentSettingsEditor: () => null }))
-vi.mock('../ProfileSettingsEditors', () => ({ LlmProfilesEditor: () => null, ExecutionProfilesEditor: () => null }))
+vi.mock('../ProfileSettingsEditors', () => ({ ExecutionProfilesEditor: () => null }))
 vi.mock('../ConnectionSettingsEditor', () => ({ ConnectionSettingsEditor: () => null }))
 vi.mock('../RuntimeSettingsEditor', () => ({ RuntimeSettingsEditor: () => null }))
 
-const savedModel = { provider: 'codex', llm_profile: null, model: 'saved-model', reasoning_effort: 'high' }
+const savedModel = { provider: 'codex', model: 'saved-model', reasoning_effort: 'high' }
 const card = (name: string) => within(screen.getByRole('heading', { name, exact: true }).closest<HTMLElement>('[data-slot=card]')!)
 beforeEach(() => {
     vi.resetAllMocks()
@@ -119,8 +117,15 @@ it('retains hidden dirty drafts, protects leaving, and discards per editor', asy
     expect(useStore.getState().viewMode).toBe('runs')
 })
 
-it('validates discovery fallback, profiles, custom values and compatibility in workspace model defaults', async () => {
+it('validates discovery fallback, custom values and tab persistence in workspace model defaults', async () => {
     const user = userEvent.setup()
+    vi.mocked(useModelOptions).mockReturnValue({
+        projectPath: '/project',
+        payload: {
+            models: [{ provider: 'claude-code', id: 'claude-sonnet-4-6', display: 'Claude Sonnet 4.6', is_default: true, supported_reasoning_efforts: [] }],
+            providers: { codex: { status: 'unavailable', error: 'offline' }, 'claude-code': { status: 'available', error: null, label: 'Claude Code' } },
+        },
+    })
     render(<DialogProvider><SettingsPanel /></DialogProvider>)
     const workspace = card('Model defaults')
     await waitFor(() => expect(workspace.getByRole('button', { name: /^Model:/ })).toBeEnabled())
@@ -129,15 +134,12 @@ it('validates discovery fallback, profiles, custom values and compatibility in w
     await user.click(screen.getByRole('button', { name: /unavailable provider/ }))
     expect(screen.getAllByText(/Model discovery unavailable\./).length).toBeGreaterThan(0)
     await user.keyboard('{Escape}')
-    await chooseModel(user, 'openai_compatible / Team models', 'team-one', workspace)
-    await customModel(user, 'incompatible', workspace)
-    expect(workspace.getByRole('button', { name: /^Model:/ })).toHaveAccessibleDescription('Choose a compatible model for this provider or profile.')
-    expect(workspace.getByRole('button', { name: /^Save/ })).toBeDisabled()
-    await chooseModel(user, 'openai_compatible / Team models', 'team-one', workspace)
+    await chooseModel(user, 'Claude Code', 'Claude Sonnet 4.6', workspace)
+    await customModel(user, 'custom-claude', workspace)
     expect(workspace.getByRole('button', { name: /^Save/ })).toBeEnabled()
     await user.click(screen.getByRole('tab', { name: 'System' }))
     await user.click(screen.getByRole('tab', { name: 'Models & accounts' }))
-    expect(workspace.getByRole('button', { name: /^Model:/ })).toHaveTextContent('team-one')
+    expect(workspace.getByRole('button', { name: /^Model:/ })).toHaveTextContent('custom-claude')
 })
 
 it('keeps hidden requests mounted and blocks navigation before another dirty editor can offer discard', async () => {
@@ -168,7 +170,7 @@ it('keeps hidden requests mounted and blocks navigation before another dirty edi
 
 it('uses discovered suggestions in the workspace model defaults editor', async () => {
     const user = userEvent.setup()
-    const effective = { provider: null, llm_profile: 'team', model: null, reasoning_effort: 'low' }
+    const effective = { provider: 'codex', model: 'saved-model', reasoning_effort: 'low' }
     vi.mocked(fetchModelSettings).mockImplementation(async () => ({ scope: 'workspace', source: 'workspace', revision: 'one', stored: effective, effective }))
     vi.mocked(useModelOptions).mockReturnValue({ projectPath: '/project', payload: { models: [{ provider: 'codex', id: 'discovered', display: 'Discovered' }], providers: { codex: { status: 'available', error: null, label: 'Codex' } } } })
     render(<DialogProvider><SettingsPanel /></DialogProvider>)
@@ -180,7 +182,7 @@ it('uses discovered suggestions in the workspace model defaults editor', async (
 
 it('clears the saved workspace default to No default model on Use default', async () => {
     const user = userEvent.setup()
-    const override = { provider: 'anthropic', llm_profile: null, model: 'saved-override', reasoning_effort: 'high' }
+    const override = { provider: 'anthropic', model: 'saved-override', reasoning_effort: 'high' }
     vi.mocked(fetchModelSettings).mockImplementation(async () => ({ scope: 'workspace', source: 'workspace', revision: 'one',
         stored: override, effective: override }))
     vi.mocked(useModelOptions).mockReturnValue({ projectPath: '/project', payload: {
@@ -211,7 +213,7 @@ it('keeps the utility model off until chosen, excludes ACP harnesses, and saves 
         { provider: 'anthropic', id: 'claude-haiku-4-5', display: 'claude-haiku-4-5' },
         { provider: 'acp:opencode', id: 'acp-model', display: 'ACP Model' },
     ], providers: { codex: { status: 'available', error: null }, anthropic: { status: 'available', error: null }, 'acp:opencode': { status: 'available', error: null, label: 'OpenCode' } } } })
-    const chosen = { provider: 'anthropic', llm_profile: null, model: 'claude-haiku-4-5', reasoning_effort: null }
+    const chosen = { provider: 'anthropic', model: 'claude-haiku-4-5', reasoning_effort: null }
     let saved = { scope: 'workspace' as const, source: 'workspace' as const, revision: 'utility-one', stored: null as ModelSettings | null, effective: null as ModelSettings | null }
     const models = vi.mocked(fetchModelSettings).getMockImplementation()!
     vi.mocked(fetchModelSettings).mockImplementation(async (section) => section === 'utility_models' ? saved : models(section))

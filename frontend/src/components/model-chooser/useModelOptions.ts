@@ -30,7 +30,7 @@ export function useModelOptions(projectPath: string | null) {
                 // A harness check ended: its result replaces "checking" in place.
                 if (event?.type === 'spark:harness-checked') return created.load(true)
                 const detail = (event as CustomEvent | undefined)?.detail
-                if (detail?.payload?.section && !['providers', 'llm_profiles', 'agents', 'codex', 'claude_code'].includes(detail.payload.section)) return
+                if (detail?.payload?.section && !['agents', 'codex', 'claude_code'].includes(detail.payload.section)) return
                 created.load(false)
             }, load: (quiet) => {
                 const request = ++revision

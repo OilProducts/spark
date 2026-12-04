@@ -2770,13 +2770,10 @@ fn acp_workflow_with_captured_profiles_runs_under_a_non_utf8_home() {
                 "task": acp_task(None, "Ship it.", "done")})),
             flow_definition_json: None,
             launch_context: attractor_core::LaunchContext::empty(),
-            runtime_context: ContextMap::from([
-                (
-                    "internal.execution_configuration_snapshot".to_string(),
-                    snapshot,
-                ),
-                ("internal.llm_profiles_snapshot".to_string(), json!({})),
-            ]),
+            runtime_context: ContextMap::from([(
+                "internal.execution_configuration_snapshot".to_string(),
+                snapshot,
+            )]),
             max_steps: None,
             start: Default::default(),
         })

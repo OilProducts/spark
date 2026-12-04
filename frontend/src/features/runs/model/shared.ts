@@ -29,7 +29,6 @@ export interface EstimatedModelCost {
 
 export interface RunAgentSettings {
     provider: string
-    llm_profile?: string | null
     model?: string | null
     reasoning_effort?: string | null
     reasoning_summary?: string | null
@@ -42,11 +41,7 @@ export function formatRunAgentSettingsLine(settings?: RunAgentSettings | null): 
     if (!settings) {
         return null
     }
-    const harness = settings.llm_profile?.trim()
-        ? settings.llm_profile
-        : settings.provider?.trim()
-            ? settings.provider
-            : null
+    const harness = settings.provider?.trim() ? settings.provider : null
     const model = settings.model?.trim() ? settings.model : null
     const effort = settings.reasoning_effort?.trim() ? settings.reasoning_effort : null
     const parts = [harness, model, effort].filter((part): part is string => Boolean(part))

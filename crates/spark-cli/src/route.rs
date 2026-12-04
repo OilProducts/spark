@@ -83,7 +83,6 @@ pub(crate) fn route(
         put(body, "model", value_of(m, "model"));
         put(body, "reasoning_effort", value_of(m, "effort"));
         put(body, "chat_mode", value_of(m, "mode"));
-        put(body, "llm_profile", value_of(m, "llm-profile"));
     };
     let by_handle =
         |handle: &str| format!("/workspace/api/conversations/by-handle/{}", encode(handle));

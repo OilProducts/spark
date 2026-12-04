@@ -8,7 +8,7 @@ vi.mock('../hooks/useSettingsNavigationProtection', () => ({ useSettingsNavigati
 afterEach(() => vi.restoreAllMocks())
 
 it('refetches effective values when workspace defaults change while retaining dirty drafts', async () => {
-    const group = (model: string) => ({ provider: 'codex', llm_profile: null, model, reasoning_effort: null })
+    const group = (model: string) => ({ provider: 'codex', model, reasoning_effort: null })
     const view = (model: string) => ({ scope: 'workspace' as const, source: 'workspace' as const, revision: 'workspace-1', stored: null, effective: group(model) })
     vi.mocked(fetchModelSettings).mockResolvedValue(view('workspace-one'))
     const { result } = renderHook(() => useModelSettingsEditor())

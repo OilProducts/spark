@@ -22,11 +22,10 @@ impl WorkspaceConversationService {
         snapshot: &Value,
         project_path: &str,
         provider: Option<&str>,
-        profile: Option<&str>,
         model: Option<&str>,
         effort: Option<&str>,
     ) -> WorkspaceResult<Option<ModelSettings>> {
-        if provider.is_none() && profile.is_none() && model.is_none() && effort.is_none() {
+        if provider.is_none() && model.is_none() && effort.is_none() {
             return Ok(None);
         }
         let current = snapshot_model_group(snapshot)?;
@@ -37,26 +36,20 @@ impl WorkspaceConversationService {
             current.as_ref(),
         )
         .map_err(|(_, error)| error);
-        let mut group = if profile.is_some()
-            || provider.is_some_and(|value| {
-                inherited
-                    .as_ref()
-                    .ok()
-                    .and_then(|resolved| resolved.as_ref())
-                    .and_then(|(group, _)| group.provider.as_deref())
-                    != Some(value)
-            }) {
-            let mut next = ModelSettings {
+        let mut group = if provider.is_some_and(|value| {
+            inherited
+                .as_ref()
+                .ok()
+                .and_then(|resolved| resolved.as_ref())
+                .and_then(|(group, _)| group.provider.as_deref())
+                != Some(value)
+        }) {
+            ModelSettings {
                 provider: provider.map(str::to_owned),
-                llm_profile: profile.map(str::to_owned),
                 model: None,
                 reasoning_effort: None,
                 ..ModelSettings::default()
-            };
-            if profile.is_some() {
-                next.provider = None;
             }
-            next
         } else {
             let requested = ModelSettings {
                 model: model.and_then(non_empty_string),
@@ -170,18 +163,7 @@ impl WorkspaceConversationService {
         };
         snapshot["settings"] = json!({"models": {"scope": "conversation", "revision": settings_revision(snapshot).to_string(),
             "stored": group, "effective": effective, "source": source, "restart_fields": []}});
-        snapshot["provider"] = json!(if let Some(id) = effective.llm_profile.as_deref() {
-            Some(
-                unified_llm_adapter::get_llm_profile(&self.settings.config_dir, id)
-                    .map_err(|_| {
-                        WorkspaceError::Validation("Unable to load selected LLM profile.".into())
-                    })?
-                    .provider,
-            )
-        } else {
-            effective.provider
-        });
-        snapshot["llm_profile"] = json!(effective.llm_profile);
+        snapshot["provider"] = json!(effective.provider);
         snapshot["model"] = json!(effective.model);
         snapshot["reasoning_effort"] = json!(effective.reasoning_effort);
         Ok(())
@@ -224,7 +206,6 @@ impl WorkspaceConversationService {
             .map(|value| validate_provider(&value))
             .transpose()?;
         let normalized_model = request.model.as_deref().and_then(non_empty_string);
-        let normalized_profile = request.llm_profile.as_deref().and_then(non_empty_string);
 
         let repository = self.repository();
         let existing_snapshot = repository.read_head(conversation_id, None)?;
@@ -243,7 +224,6 @@ impl WorkspaceConversationService {
 
         let changes_models = request.model_settings.is_some()
             || request.provider.is_some()
-            || request.llm_profile.is_some()
             || request.model.is_some()
             || request.reasoning_effort.is_some();
         if (changes_models || chat_mode.is_some()) && request.expected_revision.is_none() {
@@ -264,7 +244,6 @@ impl WorkspaceConversationService {
         }
         let group_patch = if let Some(group) = request.model_settings {
             if request.provider.is_some()
-                || request.llm_profile.is_some()
                 || request.model.is_some()
                 || request.reasoning_effort.is_some()
             {
@@ -285,7 +264,6 @@ impl WorkspaceConversationService {
                 &snapshot,
                 &project_path,
                 provider.as_deref(),
-                normalized_profile.as_deref(),
                 request.model.as_deref(),
                 request.reasoning_effort.as_deref(),
             )?
@@ -301,9 +279,6 @@ impl WorkspaceConversationService {
         }
         if request.model.is_some() {
             patch.model = Some(normalized_model);
-        }
-        if request.llm_profile.is_some() {
-            patch.llm_profile = Some(normalized_profile);
         }
         if request.reasoning_effort.is_some() {
             // The group's effort, canonical for its provider.
@@ -385,7 +360,6 @@ pub(crate) fn validate_reasoning_effort(
 /// A snapshot's top-level selectors from `group`, null where it sets none.
 fn project_selectors(snapshot: &mut Value, group: &ModelSettings) {
     snapshot["provider"] = json!(group.provider);
-    snapshot["llm_profile"] = json!(group.llm_profile);
     snapshot["model"] = json!(group.model);
     snapshot["reasoning_effort"] = json!(group.reasoning_effort);
 }

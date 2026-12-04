@@ -87,10 +87,6 @@ async fn conversation_routes_return_snapshot_tool_output_settings_and_delete_con
     .await;
     assert_eq!(snapshot.0, StatusCode::OK);
     assert_eq!(snapshot.1["conversation_id"], "conversation-http");
-    assert_eq!(
-        crate::conversation_payload(&snapshot.1)["effective"]["llm_profile"],
-        Value::Null
-    );
     // The artifact of a page turn travels with the page.
     assert!(snapshot.1["rows"]
         .as_array()
@@ -498,7 +494,6 @@ fn settings(root: &Path) -> SparkSettings {
     let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
-        providers: Default::default(),
         agents: Default::default(),
         project_root: root.join("source"),
         data_dir: root.join("spark-home"),

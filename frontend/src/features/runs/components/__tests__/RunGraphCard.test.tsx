@@ -229,25 +229,21 @@ describe('RunGraphCard', () => {
             agent_settings: {
                 implement: {
                     provider: 'claude-code',
-                    llm_profile: null,
                     model: 'claude-opus-5-5[1m]',
                     reasoning_effort: 'high',
                 },
                 review: {
                     provider: 'openai',
-                    llm_profile: 'team-profile',
                     model: 'gpt-5.4',
                     reasoning_effort: 'medium',
                 },
                 acp_check: {
                     provider: 'acp:fake',
-                    llm_profile: null,
                     model: 'harness default',
                     reasoning_effort: null,
                 },
                 provider_only: {
                     provider: 'codex',
-                    llm_profile: null,
                     model: null,
                     reasoning_effort: null,
                 },
@@ -306,12 +302,12 @@ describe('RunGraphCard', () => {
             'claude-code · claude-opus-5-5[1m] · high',
         )
 
-        // Pending (idle) node uses llm_profile in place of provider.
+        // Pending (idle) node shows provider · model · effort.
         expect(reviewNode.querySelector('[data-node-id="review"]')).toHaveAttribute('data-node-status', 'idle')
-        expect(within(reviewNode).getByTestId('node-agent-settings')).toHaveTextContent('team-profile · gpt-5.4 · medium')
+        expect(within(reviewNode).getByTestId('node-agent-settings')).toHaveTextContent('openai · gpt-5.4 · medium')
         expect(reviewNode.querySelector('[data-node-id="review"]')).toHaveAttribute(
             'title',
-            'team-profile · gpt-5.4 · medium',
+            'openai · gpt-5.4 · medium',
         )
 
         // Pending node with no effort omits effort and keeps 'harness default' verbatim.

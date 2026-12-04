@@ -704,25 +704,7 @@ impl RuntimeHandlerRunner {
                 runtime.handler_graph.clone(),
                 runtime.logs_root.clone(),
                 {
-                    let mut backend = match (
-                        self.codergen_intervention_broker.as_ref().zip(self.rust_llm_client.as_ref()),
-                        runtime.context.get("internal.llm_profiles_snapshot"),
-                    ) {
-                        (Some((broker, base_client)), Some(value)) => {
-                            let profiles = serde_json::from_value(value.clone())
-                                .map_err(|_| RuntimeNodeError::runtime("Invalid captured LLM profiles."))?;
-                            let env = spark_common::paths::utf8_env_vars();
-                            let client = if let Some(value) = runtime.context.get("internal.execution_configuration_snapshot") {
-                                let configuration: spark_storage::settings::ExecutionConfiguration = serde_json::from_value(value.clone()).map_err(|_| RuntimeNodeError::runtime("Invalid captured execution configuration."))?;
-                                base_client.clone().with_execution_environment(&configuration.providers.execution_environment(&env)).map_err(|_| RuntimeNodeError::runtime("Unable to initialize captured provider connections."))?
-                            } else { base_client.clone() };
-                            let client = client.with_profile_definitions(profiles, &env)
-                                .map_err(|_| RuntimeNodeError::runtime("Unable to initialize captured LLM profiles; check credential environment references."))?;
-                            Box::new(spark_agent_adapter::RustLlmCodergenBackend::with_intervention_broker(client, broker.clone()))
-                                as Box<dyn spark_agent_adapter::CodergenBackend>
-                        }
-                        _ => factory(),
-                    };
+                    let mut backend = factory();
                     let text_only = runtime
                         .node
                         .contracts
@@ -781,8 +763,14 @@ impl RuntimeHandlerRunner {
                     json!(run_workdir),
                 );
             }
-            if let Some(configuration) = runtime.context.get("internal.execution_configuration_snapshot") {
-                metadata.insert("spark.execution.settings".into(), json!({"configuration": configuration}));
+            if let Some(configuration) = runtime
+                .context
+                .get("internal.execution_configuration_snapshot")
+            {
+                metadata.insert(
+                    "spark.execution.settings".into(),
+                    json!({"configuration": configuration}),
+                );
             }
             if let Some(root) = execution_root.as_ref() {
                 metadata.insert("spark.runtime.execution_root".to_string(), json!(root));
