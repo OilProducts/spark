@@ -21,8 +21,8 @@ contracts:
   - context.review.concerns
   response: decision_envelope
 execution:
-  llm_provider: codex
-  llm_model: gpt-6.2-sol
+  llm_provider: claude-code
+  llm_model: claude-opus-5-5[1m]
   reasoning_effort: high
 routes:
   blocked:
