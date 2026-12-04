@@ -18,7 +18,6 @@ pub struct WorkspaceSettingsUpdate {
 #[serde(tag = "section", content = "value", rename_all = "snake_case")]
 pub enum WorkspaceSettingsSection {
     Connections(spark_common::settings::ConnectionSettings),
-    Providers(spark_common::provider_settings::ProviderConnections),
     /// Every agents setting but the ACP registrations, which are saved one
     /// at a time as `acp_harness`.
     Agents(spark_common::agent_settings::SessionConfig),
@@ -29,7 +28,6 @@ pub enum WorkspaceSettingsSection {
         id: String,
         registration: Option<spark_common::agent_settings::AcpHarness>,
     },
-    LlmProfiles(Vec<unified_llm_adapter::LlmProfile>),
     ExecutionProfiles(crate::profile_settings::ExecutionProfilesUpdate),
     ClientPreferences {
         client_id: String,
@@ -65,11 +63,10 @@ pub fn workspace_settings(settings: &SparkSettings) -> WorkspaceResult<Value> {
     let document = read_settings_document(&path)?;
     let env = spark_common::paths::ProcessEnvironment;
     let mut result = json!({"execution_placement": execution_placement.body});
-    for section in ["runtime", "models", "providers", "agents", "connections"] {
+    for section in ["runtime", "models", "agents", "connections"] {
         let repair_defaults = match section {
             "runtime" => json!(RuntimeSettings::default()),
             "models" => Value::Null,
-            "providers" => json!(spark_common::provider_settings::ProviderConnections::default()),
             "agents" => agents_repair(&document),
             _ => json!(spark_common::settings::ConnectionSettings::default()),
         };
@@ -81,11 +78,6 @@ pub fn workspace_settings(settings: &SparkSettings) -> WorkspaceResult<Value> {
                 "models" => json!(document.section::<ModelSettings>(&path, section)?),
                 "connections" => json!(document
                     .section::<spark_common::settings::ConnectionSettings>(&path, section)?
-                    .unwrap_or_default()),
-                "providers" => json!(document
-                    .section::<spark_common::provider_settings::ProviderConnections>(
-                        &path, section
-                    )?
                     .unwrap_or_default()),
                 _ => json!(spark_storage::settings::agents_section(&path, &document)?.0),
             };
@@ -150,44 +142,6 @@ pub fn workspace_settings(settings: &SparkSettings) -> WorkspaceResult<Value> {
                         connections
                             .validate()
                             .map_err(|error| WorkspaceError::Validation(error.to_string()))?;
-                    }
-                    "providers" => {
-                        let providers = document
-                            .section::<spark_common::provider_settings::ProviderConnections>(
-                                &path, section,
-                            )?
-                            .unwrap_or_default();
-                        let effective = providers
-                            .resolve(&env)
-                            .map_err(|error| WorkspaceError::Validation(error.to_string()))?;
-                        view["credential_status"] = json!(effective.credential_status(&env));
-                        view["effective"] = json!(effective);
-                        for (provider, fields) in
-                            view["effective"].as_object().cloned().unwrap_or_default()
-                        {
-                            for key in fields
-                                .as_object()
-                                .into_iter()
-                                .flat_map(|fields| fields.keys())
-                            {
-                                let suffix = match key.as_str() {
-                                    "api_key_env" => "API_KEY",
-                                    "organization" => "ORG_ID",
-                                    "project" => "PROJECT_ID",
-                                    other => other,
-                                };
-                                let variable = if provider == "gemini"
-                                    && key == "api_key_env"
-                                    && fields[key] == "GOOGLE_API_KEY"
-                                {
-                                    "GOOGLE_API_KEY".to_owned()
-                                } else {
-                                    format!("{}_{}", provider.to_uppercase(), suffix.to_uppercase())
-                                };
-                                view["sources"][format!("{provider}.{key}")] =
-                                    json!(value_source(&stored[&provider][key], &variable));
-                            }
-                        }
                     }
                     _ => {
                         let mut agents =
@@ -279,7 +233,6 @@ pub fn workspace_settings(settings: &SparkSettings) -> WorkspaceResult<Value> {
         }
     }
     result["utility_models"] = utility;
-    result["llm_profiles"] = crate::profile_settings::llm_profiles_view(&document);
     result["execution_profiles"] = crate::profile_settings::execution_profiles_view(&document);
     Ok(result)
 }
@@ -524,9 +477,6 @@ pub fn validate_workspace_settings_update(
     request: &WorkspaceSettingsUpdate,
 ) -> WorkspaceResult<()> {
     match &request.section {
-        WorkspaceSettingsSection::Providers(value) => value
-            .validate()
-            .map_err(|error| WorkspaceError::Validation(error.to_string())),
         WorkspaceSettingsSection::Agents(value) => {
             if !value.acp_harnesses.is_empty() {
                 return Err(WorkspaceError::Validation(
@@ -550,18 +500,10 @@ pub fn validate_workspace_settings_update(
         WorkspaceSettingsSection::Connections(value) => value
             .validate()
             .map_err(|error| WorkspaceError::Validation(error.to_string())),
-        WorkspaceSettingsSection::LlmProfiles(value) => {
-            crate::profile_settings::validate_profile_sections(
-                settings,
-                crate::profile_settings::llm_candidate(value)?,
-                false,
-            )
-        }
         WorkspaceSettingsSection::ExecutionProfiles(value) => {
             crate::profile_settings::validate_profile_sections(
                 settings,
                 crate::profile_settings::execution_candidate(value)?,
-                true,
             )
         }
         WorkspaceSettingsSection::ClientPreferences {
@@ -628,7 +570,6 @@ pub fn update_workspace_settings(
     validate_workspace_settings_update(settings, &request)?;
     let path = settings.config_dir.join("spark.toml");
     let (section, value) = match request.section {
-        WorkspaceSettingsSection::Providers(value) => ("providers", toml::Value::try_from(value)),
         WorkspaceSettingsSection::Agents(value) => {
             // The registrations stay as stored, valid or not.
             let registrations =
@@ -679,20 +620,11 @@ pub fn update_workspace_settings(
         WorkspaceSettingsSection::Connections(value) => {
             ("connections", toml::Value::try_from(value))
         }
-        WorkspaceSettingsSection::LlmProfiles(value) => {
-            return crate::profile_settings::update_profiles(
-                settings,
-                &request.expected_revision,
-                crate::profile_settings::llm_candidate(&value)?,
-                false,
-            )
-        }
         WorkspaceSettingsSection::ExecutionProfiles(value) => {
             return crate::profile_settings::update_profiles(
                 settings,
                 &request.expected_revision,
                 crate::profile_settings::execution_candidate(&value)?,
-                true,
             )
         }
         WorkspaceSettingsSection::ClientPreferences {
@@ -942,12 +874,11 @@ pub fn conversation_model_settings(
             ModelSettingsSource::Conversation,
         )));
     }
-    // A role naming its provider or profile starts from it, not from the workspace default.
+    // A role naming its provider starts from it, not from the workspace default.
     if let Some(role) = role {
-        let mut group = if role.provider.is_some() || role.llm_profile.is_some() {
+        let mut group = if role.provider.is_some() {
             ModelSettings {
                 provider: role.provider.clone(),
-                llm_profile: role.llm_profile.clone(),
                 ..ModelSettings::default()
             }
         } else {

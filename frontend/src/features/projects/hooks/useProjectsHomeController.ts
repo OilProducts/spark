@@ -1,7 +1,6 @@
 import { useInheritedModelSettingsView } from '@/components/model-chooser/useInheritedModelSettings'
 import { useModelOptions } from '@/components/model-chooser/useModelOptions'
 import { effectiveModelSettings as withInheritedModelSettings } from '@/components/model-chooser/modelSelection'
-import { useLlmProfiles } from '@/lib/useLlmProfiles'
 import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from '@/store'
@@ -38,7 +37,7 @@ import {
     formatConversationTimestamp,
 } from '../model/projectsHomeState'
 
-const INHERITED_MODEL_SETTINGS: ModelSettings = { provider: null, llm_profile: null, model: null, reasoning_effort: null }
+const INHERITED_MODEL_SETTINGS: ModelSettings = { provider: null, model: null, reasoning_effort: null }
 const NO_MODEL_SELECTED_MESSAGE = 'No model is selected. Choose a model in Settings.'
 const INHERITED_LOAD_FAILED_MESSAGE = 'Unable to load the default model settings.'
 
@@ -51,11 +50,8 @@ type SettingsSave = {
     switchesHarness: boolean
 }
 
-// A harness keeps its kind: a profile and a native provider with the same id are different harnesses.
-const harnessOf = (settings: ModelSettings | null | undefined) => settings?.llm_profile
-    ? `profile:${settings.llm_profile}`
-    : settings?.provider ? `provider:${settings.provider}` : null
-const nativeProviderOf = (settings: ModelSettings | null | undefined) => settings?.llm_profile ? null : settings?.provider || null
+const harnessOf = (settings: ModelSettings | null | undefined) => settings?.provider ? `provider:${settings.provider}` : null
+const nativeProviderOf = (settings: ModelSettings | null | undefined) => settings?.provider || null
 // An unknown harness on either side counts as a switch.
 const isHarnessSwitch = (baseline: string | null, target: string | null) => !baseline || !target || target !== baseline
 
@@ -81,7 +77,6 @@ export function useProjectsHomeController() {
     const activeProjectScope = activeProjectPath ? projectSessionsByPath[activeProjectPath] : null
     const activeConversationId = activeProjectScope?.conversationId ?? null
     const inheritedModelView = useInheritedModelSettingsView()
-    const llmProfiles = useLlmProfiles()
     const [modelPickerOpen, setModelPickerOpen] = useState(false)
     const {
         applyConversationBatch,
@@ -189,7 +184,7 @@ export function useProjectsHomeController() {
     // role's chat with its own choice hides the role default from this view, so its reset destination is unknown.
     const roleHidesResetDestination = Boolean(activeConversationSummary?.standing_role) && recordModelView?.source === 'conversation'
     const resetDestinationView = inheritsRole ? recordModelView : roleHidesResetDestination ? undefined : liveInheritedView
-    const pendingInherits = Boolean(pendingChatSettings && !pendingChatSettings.provider && !pendingChatSettings.llm_profile)
+    const pendingInherits = Boolean(pendingChatSettings && !pendingChatSettings.provider)
     // A pending "Use default" resolves against the reset destination, as the backend will once it saves.
     const pendingEffectiveSettings = pendingChatSettings
         ? withInheritedModelSettings(pendingChatSettings, resetDestinationView?.effective ?? undefined)
@@ -198,13 +193,11 @@ export function useProjectsHomeController() {
         activeModelView
             ? (effectiveModelSettings ?? INHERITED_MODEL_SETTINGS)
             : {
-                provider: !activeConversationRecord && uiDefaults.llm_profile ? null : storedChatProvider || null,
-                llm_profile: !activeConversationRecord ? uiDefaults.llm_profile || null : null,
+                provider: storedChatProvider || null,
                 model: storedChatModel || null,
                 reasoning_effort: storedChatReasoningEffort || null,
             }
-    ), [pendingChatSettings, activeModelView, effectiveModelSettings, activeConversationRecord, uiDefaults.llm_profile, storedChatProvider, storedChatModel, storedChatReasoningEffort])
-    // Native provider checks (Codex discovery, harness capabilities) apply only when no LLM profile is in use.
+    ), [pendingChatSettings, activeModelView, effectiveModelSettings, storedChatProvider, storedChatModel, storedChatReasoningEffort])
     const activeNativeProvider = nativeProviderOf(pendingEffectiveSettings ?? currentModelSettings)
     // A saved chat's revision is unknown until its snapshot loads, so its settings can't be edited yet.
     const isConversationHydrating = Boolean(activeProjectPath && activeConversationId && !activeConversationRecord
@@ -354,7 +347,7 @@ export function useProjectsHomeController() {
     // What "Use default" lands on when it names no model: a harness's own default, nothing, or not known here.
     const modelDefaultLabel = roleHidesResetDestination
         ? 'Role default'
-        : resolvedInheritedModelSettings?.provider || resolvedInheritedModelSettings?.llm_profile
+        : resolvedInheritedModelSettings?.provider
             ? 'Provider default'
             : resolvedInheritedModelSettings || resetDestinationView ? 'No default model' : 'Default not loaded'
 
@@ -456,7 +449,6 @@ export function useProjectsHomeController() {
         modelSettings: editableModelSettings,
         inheritedModelSettings: resolvedInheritedModelSettings,
         modelDiscovery: discovery,
-        llmProfiles,
         onModelSettingsChange: (value: ModelSettings) => { void persistChatSettings(value) },
         onOpenModelPicker: () => setModelPickerOpen(true),
         waitForPendingSettingsSave,

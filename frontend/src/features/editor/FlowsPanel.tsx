@@ -180,7 +180,6 @@ function useFlowCatalogPanel() {
             defaults: {
                 llm_model: uiDefaults.llm_model || undefined,
                 llm_provider: uiDefaults.llm_provider || undefined,
-                llm_profile: uiDefaults.llm_profile || undefined,
                 reasoning_effort: uiDefaults.reasoning_effort || undefined,
             },
             nodes: {

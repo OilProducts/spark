@@ -342,9 +342,7 @@ with the role text.
 A run resolves each agent node's settings once, at launch, from these layers,
 highest first: the launch's override for the node, the node, its role, the
 launch request, the flow's `defaults`, then the workspace settings.
-The node's harness is the highest layer's `llm_profile`, else its
-`llm_provider`; a provider naming a profile's ID selects that profile, and a
-layer that sets both must name the profile's provider. A
+The node's harness is the highest layer's `llm_provider`. A
 child flow or continuation resolves again with its own flow's `defaults`. The
 layer that selects the harness owns the selection whole: its model, reasoning
 effort, service tier and other controls. Layers below it contribute nothing,
@@ -384,7 +382,7 @@ runtime:
   `<run dir>/sessions/<scope>/<name>.json`. When a stored session cannot be
   resumed, the node starts a fresh one and records a `continuity_reset` event.
 - A launch fails unless every node sharing a session resolves the same
-  provider, profile and model (after aliases, roles, overrides and
+  provider and model (after aliases, roles, overrides and
   inheritance), and a node whose provider differs from the one its session
   started with fails. Two nodes may not run in one session at once, so do not
   share a session across parallel branches.

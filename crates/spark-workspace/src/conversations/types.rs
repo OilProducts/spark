@@ -57,8 +57,6 @@ pub struct ConversationSettingsUpdate {
     #[serde(default)]
     pub provider: Option<String>,
     #[serde(default)]
-    pub llm_profile: Option<String>,
-    #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
@@ -81,8 +79,6 @@ pub struct ConversationTurnRequest {
     pub client_turn_id: Option<String>,
     #[serde(default)]
     pub provider: Option<String>,
-    #[serde(default)]
-    pub llm_profile: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -115,8 +111,6 @@ pub struct FlowRunRequestCreateByHandleRequest {
     #[serde(default)]
     pub llm_provider: Option<String>,
     #[serde(default)]
-    pub llm_profile: Option<String>,
-    #[serde(default)]
     pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub execution_profile_id: Option<String>,
@@ -135,8 +129,6 @@ pub struct FlowRunRequestReviewRequest {
     pub model: Option<String>,
     #[serde(default)]
     pub llm_provider: Option<String>,
-    #[serde(default)]
-    pub llm_profile: Option<String>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
     #[serde(default)]
@@ -159,8 +151,6 @@ pub struct RunLaunchRequest {
     pub model: Option<String>,
     #[serde(default)]
     pub llm_provider: Option<String>,
-    #[serde(default)]
-    pub llm_profile: Option<String>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
     #[serde(default)]
@@ -196,8 +186,6 @@ pub struct RunContinueRequest {
     #[serde(default)]
     pub llm_provider: Option<String>,
     #[serde(default)]
-    pub llm_profile: Option<String>,
-    #[serde(default)]
     pub reasoning_effort: Option<String>,
 }
 
@@ -210,8 +198,6 @@ pub struct PreparedConversationTurn {
     pub provider: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub llm_profile: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
     pub user_turn_id: String,

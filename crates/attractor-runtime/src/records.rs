@@ -18,7 +18,6 @@ const RUN_RECORD_FIELDS: &[&str] = &[
     "model",
     "provider",
     "llm_provider",
-    "llm_profile",
     "reasoning_effort",
     "reasoning_summary",
     "service_tier",

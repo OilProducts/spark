@@ -191,8 +191,6 @@ pub struct CodergenBackendRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub llm_profile: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repair_attempt: Option<u32>,
@@ -224,8 +222,6 @@ pub struct CodergenChildInterventionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub llm_profile: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
 }
 
@@ -250,7 +246,6 @@ pub struct ActiveCodergenSession {
     pub root_run_id: Option<String>,
     pub provider: String,
     pub model: Option<String>,
-    pub llm_profile: Option<String>,
     pub reasoning_effort: Option<String>,
     pub project_path: Option<PathBuf>,
     pub metadata: BTreeMap<String, Value>,
@@ -582,10 +577,6 @@ fn intervention_steering_payload(
         .clone()
         .or_else(|| normalized_optional(Some(active.provider.as_str())));
     let model = request.model.clone().or_else(|| active.model.clone());
-    let llm_profile = request
-        .llm_profile
-        .clone()
-        .or_else(|| active.llm_profile.clone());
     let reasoning_effort = request
         .reasoning_effort
         .clone()
@@ -618,7 +609,6 @@ fn intervention_steering_payload(
         ),
         ("provider".to_string(), json!(provider)),
         ("model".to_string(), json!(model)),
-        ("llm_profile".to_string(), json!(llm_profile)),
         ("reasoning_effort".to_string(), json!(reasoning_effort)),
         (
             "project_path".to_string(),
@@ -998,7 +988,6 @@ impl CodergenHandler {
             write_contract: write_contract.clone(),
             provider,
             model: settings.model.clone(),
-            llm_profile: settings.llm_profile.clone(),
             reasoning_effort: settings.reasoning_effort.clone(),
             repair_attempt: None,
             runtime_mode,
@@ -1014,7 +1003,6 @@ impl CodergenHandler {
                 ("response_contract", json!(response_contract.clone())),
                 ("provider", json!(backend_request.provider.clone())),
                 ("model", json!(backend_request.model.clone())),
-                ("llm_profile", json!(backend_request.llm_profile.clone())),
                 (
                     "reasoning_effort",
                     json!(backend_request.reasoning_effort.clone()),

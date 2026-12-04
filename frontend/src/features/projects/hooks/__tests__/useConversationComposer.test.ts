@@ -1128,10 +1128,9 @@ describe('/model and /effort slash commands', () => {
             attachments: [],
             isUploadBlocking: false,
             isChatInputDisabled: false,
-            modelSettings: { provider: null, llm_profile: null, model: null, reasoning_effort: null },
-            inheritedModelSettings: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null },
+            modelSettings: { provider: null, model: null, reasoning_effort: null },
+            inheritedModelSettings: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null },
             modelDiscovery: discovery,
-            llmProfiles: [],
             onModelSettingsChange,
             onOpenModelPicker,
             ensureConversationId: () => 'conversation-1',
@@ -1169,7 +1168,7 @@ describe('/model and /effort slash commands', () => {
         byId.onChatComposerSubmit()
         await Promise.resolve()
         expect(byId.onModelSettingsChange).toHaveBeenCalledWith(expect.objectContaining({
-            provider: 'codex', llm_profile: null, model: 'gpt-5.4',
+            provider: 'codex', model: 'gpt-5.4',
         }))
         expect(byId.setChatDraft).toHaveBeenCalledWith('')
         expect(sendConversationTurnValidated).not.toHaveBeenCalled()
@@ -1179,7 +1178,7 @@ describe('/model and /effort slash commands', () => {
         byDisplay.onChatComposerSubmit()
         await Promise.resolve()
         expect(byDisplay.onModelSettingsChange).toHaveBeenCalledWith(expect.objectContaining({
-            provider: 'codex', llm_profile: null, model: 'gpt-5.4-mini',
+            provider: 'codex', model: 'gpt-5.4-mini',
         }))
 
         // provider/model disambiguates identical model ids across providers.
@@ -1187,7 +1186,7 @@ describe('/model and /effort slash commands', () => {
         byProviderModel.onChatComposerSubmit()
         await Promise.resolve()
         expect(byProviderModel.onModelSettingsChange).toHaveBeenCalledWith(expect.objectContaining({
-            provider: 'anthropic', llm_profile: null, model: 'claude-opus-4-6',
+            provider: 'anthropic', model: 'claude-opus-4-6',
         }))
         expect(sendConversationTurnValidated).not.toHaveBeenCalled()
     })
@@ -1195,7 +1194,7 @@ describe('/model and /effort slash commands', () => {
     it('carries an inherited Service tier to a /model choice that offers it and drops it otherwise', async () => {
         const tiered = { ...discovery, payload: { ...discovery.payload, models: discovery.payload.models.map((model) =>
             model.id === 'gpt-5.4' || model.provider === 'claude-code' ? { ...model, supported_service_tiers: ['fast'] } : model) } }
-        const inheritedModelSettings = { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null, service_tier: 'fast' }
+        const inheritedModelSettings = { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null, service_tier: 'fast' }
         const toClaude = createComposer({ chatDraft: '/model claude-code/claude-opus-4-6', modelDiscovery: tiered, inheritedModelSettings })
         toClaude.onChatComposerSubmit()
         await Promise.resolve()
@@ -1229,7 +1228,7 @@ describe('/model and /effort slash commands', () => {
         pinInherited.onChatComposerSubmit()
         await Promise.resolve()
         expect(pinInherited.onModelSettingsChange).toHaveBeenCalledWith(expect.objectContaining({
-            provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: 'high',
+            provider: 'codex', model: 'gpt-5.4', reasoning_effort: 'high',
         }))
         expect(pinInherited.setChatDraft).toHaveBeenCalledWith('')
         expect(sendConversationTurnValidated).not.toHaveBeenCalled()
@@ -1237,7 +1236,7 @@ describe('/model and /effort slash commands', () => {
         // Explicit model: /effort default clears reasoning_effort.
         const clearExplicit = createComposer({
             chatDraft: '/effort default',
-            modelSettings: { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: 'high' },
+            modelSettings: { provider: 'codex', model: 'gpt-5.4', reasoning_effort: 'high' },
         })
         clearExplicit.onChatComposerSubmit()
         await Promise.resolve()
@@ -1287,104 +1286,9 @@ describe('/model and /effort slash commands', () => {
         expect(sendConversationTurnValidated).not.toHaveBeenCalled()
     })
 
-    it('rejects unconfigured profiles in /model <query> with inline credentials feedback and no settings write', async () => {
-        const unconfigured = createComposer({
-            chatDraft: '/model missing-team/secret-model',
-            llmProfiles: [
-                { id: 'missing-team', label: 'Missing Team', provider: 'openai_compatible', configured: false, models: ['secret-model'] },
-            ],
-        })
-        unconfigured.onChatComposerSubmit()
-        await Promise.resolve()
-        expect(unconfigured.onModelSettingsChange).not.toHaveBeenCalled()
-        expect(unconfigured.setChatDraft).not.toHaveBeenCalled()
-        expect(unconfigured.setPanelError).toHaveBeenCalledWith(expect.stringMatching(/Missing Team.*missing required credentials/i))
-        expect(sendConversationTurnValidated).not.toHaveBeenCalled()
-    })
-
-    it('matches available profile models by discovery display name and provider/model when unique, with actionable ambiguity feedback', async () => {
-        const profileDiscovery = {
-            projectPath,
-            payload: {
-                providers: {
-                    codex: { status: 'available' as const, error: null, label: 'Codex' },
-                },
-                models: [
-                    {
-                        llm_profile: 'local',
-                        provider: 'openai_compatible',
-                        id: 'local-model',
-                        display: 'Local / local-model',
-                        is_default: true,
-                        supported_reasoning_efforts: [],
-                    },
-                    {
-                        llm_profile: 'alpha',
-                        provider: 'openai_compatible',
-                        id: 'shared-model',
-                        display: 'Alpha / shared-model',
-                        is_default: false,
-                        supported_reasoning_efforts: [],
-                    },
-                    {
-                        llm_profile: 'beta',
-                        provider: 'openai_compatible',
-                        id: 'shared-model',
-                        display: 'Beta / shared-model',
-                        is_default: false,
-                        supported_reasoning_efforts: [],
-                    },
-                ],
-            },
-        }
-        const profiles = [
-            { id: 'local', label: 'Local', provider: 'openai_compatible', configured: true, models: ['local-model'], default_model: 'local-model' },
-            { id: 'alpha', label: 'Alpha', provider: 'openai_compatible', configured: true, models: ['shared-model'] },
-            { id: 'beta', label: 'Beta', provider: 'openai_compatible', configured: true, models: ['shared-model'] },
-        ]
-
-        // Match by discovery display name ("Local / local-model").
-        const byDisplay = createComposer({
-            chatDraft: '/model Local / local-model',
-            modelDiscovery: profileDiscovery,
-            llmProfiles: profiles,
-        })
-        byDisplay.onChatComposerSubmit()
-        await Promise.resolve()
-        expect(byDisplay.onModelSettingsChange).toHaveBeenCalledWith(expect.objectContaining({
-            provider: null, llm_profile: 'local', model: 'local-model',
-        }))
-
-        // Match by provider/model ("openai_compatible/local-model") when unique.
-        const byProviderModel = createComposer({
-            chatDraft: '/model openai_compatible/local-model',
-            modelDiscovery: profileDiscovery,
-            llmProfiles: profiles,
-        })
-        byProviderModel.onChatComposerSubmit()
-        await Promise.resolve()
-        expect(byProviderModel.onModelSettingsChange).toHaveBeenCalledWith(expect.objectContaining({
-            provider: null, llm_profile: 'local', model: 'local-model',
-        }))
-
-        // Ambiguous provider/model across multiple profiles reports actionable profile/model selectors.
-        const ambiguous = createComposer({
-            chatDraft: '/model openai_compatible/shared-model',
-            modelDiscovery: profileDiscovery,
-            llmProfiles: profiles,
-        })
-        ambiguous.onChatComposerSubmit()
-        await Promise.resolve()
-        expect(ambiguous.onModelSettingsChange).not.toHaveBeenCalled()
-        expect(ambiguous.setPanelError).toHaveBeenCalledWith(expect.stringMatching(/alpha\/shared-model.*beta\/shared-model/))
-        expect(ambiguous.setPanelError).toHaveBeenCalledWith(expect.stringMatching(/\/model alpha\/shared-model/))
-        expect(sendConversationTurnValidated).not.toHaveBeenCalled()
-    })
-
     it('preserves inherited Summary, Service tier, and ACP session controls when /effort pins the inherited model', async () => {
         const inherited = {
             provider: 'codex',
-            llm_profile: null,
             model: 'gpt-5.4',
             reasoning_effort: 'low',
             reasoning_summary: 'detailed',

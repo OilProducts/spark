@@ -4,7 +4,6 @@ import { useStore, type AppState, type DiagnosticEntry } from '@/store'
 import { flowStepModelDefaults } from '@/state/store-helpers'
 import { useInheritedModelSettingsView } from '@/components/model-chooser/useInheritedModelSettings'
 import { modelRequirement } from '@/components/model-chooser/modelSelection'
-import { useLlmProfiles } from '@/lib/useLlmProfiles'
 import { useModelOptions } from '@/components/model-chooser/useModelOptions'
 import { buildCanonicalFlowModelFromEditorState, buildFlowDefinitionFromCanonicalFlowModel } from '@/lib/canonicalFlowModel'
 import { resolveGraphFieldDiagnostics } from '@/lib/inspectorFieldDiagnostics'
@@ -150,13 +149,11 @@ export function GraphSettings() {
 
     const stepDefaults: Record<string, string> = flowStepModelDefaults(flowMetadata, inheritedModel)
     // Pinning a harness with no model on a step would make the step refuse to launch.
-    const llmProfiles = useLlmProfiles()
     const harnesses = useModelOptions(null)?.payload?.providers
     const requirement = modelRequirement({
         provider: stepDefaults.llm_provider || null,
-        llm_profile: stepDefaults.llm_profile || null,
         model: stepDefaults.llm_model || null,
-    }, llmProfiles, harnesses)
+    }, harnesses)
     const defaultsIncomplete = requirement === 'missing'
     // Until discovery shows what the harness needs, Apply could pin one that a launch refuses.
     const applyReady = defaultsReady && requirement !== 'pending'

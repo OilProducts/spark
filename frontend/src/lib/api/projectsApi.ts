@@ -28,7 +28,6 @@ export interface ProjectMetadataResponse {
 }
 
 export interface ProjectChatModelMetadataResponse {
-    llm_profile?: string | null
     provider: string
     id: string
     display: string
@@ -44,7 +43,6 @@ export interface ProjectChatModelMetadataResponse {
 
 export interface ProjectChatModelsResponse {
     models: ProjectChatModelMetadataResponse[]
-    provider_reasoning_efforts?: Record<string, string[]>
     providers: {
         [provider: string]: ProjectChatModelProviderStatusResponse
         codex: ProjectChatModelProviderStatusResponse
@@ -253,7 +251,6 @@ function parseProjectChatModelMetadataResponse(
     }
     return {
         id: record.id,
-        ...(typeof record.llm_profile === 'string' ? { llm_profile: record.llm_profile } : {}),
         provider: typeof record.provider === 'string' && record.provider.trim().length > 0
             ? record.provider
             : 'codex',
@@ -295,10 +292,6 @@ export function parseProjectChatModelsResponse(
         return [provider, { status: entry.status, error: entry.error, ...parseProviderDetails(entry, endpoint) }]
     })) as ProjectChatModelsResponse['providers']
     return {
-        ...(record.provider_reasoning_efforts && typeof record.provider_reasoning_efforts === 'object' ? {
-            provider_reasoning_efforts: Object.fromEntries(Object.entries(record.provider_reasoning_efforts).map(([provider, efforts]) =>
-                [provider, Array.isArray(efforts) ? efforts.filter((effort): effort is string => typeof effort === 'string' && effort.trim().length > 0) : []])),
-        } : {}),
         models: record.models
             .map((entry) => parseProjectChatModelMetadataResponse(entry, endpoint))
             .filter((entry): entry is ProjectChatModelMetadataResponse => entry !== null),

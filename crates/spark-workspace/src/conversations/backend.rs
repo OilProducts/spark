@@ -15,29 +15,15 @@ use spark_common::settings::{ModelSettings, SparkSettings};
 
 use crate::errors::{WorkspaceError, WorkspaceResult};
 
-/// The `spark.execution.settings` snapshot a model call resolves credentials,
-/// profiles and reasoning controls from, plus the selected profile.
+/// The `spark.execution.settings` snapshot a model call resolves agent settings
+/// and reasoning controls from.
 pub(crate) fn capture_execution_settings(
     settings: &SparkSettings,
     effective: &ModelSettings,
-) -> WorkspaceResult<(Value, Option<unified_llm_adapter::LlmProfile>)> {
+) -> WorkspaceResult<Value> {
     // One read of the installation document keeps the snapshot coherent.
     let core =
         spark_storage::settings::read_settings_document(&settings.config_dir.join("spark.toml"))?;
-    let profile_definitions = unified_llm_adapter::profiles::parse_llm_profiles(&core.values);
-    let profile_contents = effective
-        .llm_profile
-        .as_deref()
-        .map(|id| {
-            profile_definitions
-                .as_ref()
-                .ok()
-                .and_then(|profiles| profiles.get(id.trim()).cloned())
-                .ok_or_else(|| {
-                    WorkspaceError::Validation("Unable to load selected LLM profile.".into())
-                })
-        })
-        .transpose()?;
     let mut configuration = spark_storage::settings::execution_configuration(
         &settings.config_dir,
         &core,
@@ -64,25 +50,19 @@ pub(crate) fn capture_execution_settings(
         }
     }
     configuration.agents.redact_acp_env();
-    let profile_definitions = profile_definitions.map_err(|_| {
-        WorkspaceError::Validation(
-            "Unable to load LLM profiles; check [llm_profiles] in spark.toml.".into(),
-        )
-    })?;
-    Ok((
-        json!({"configuration": configuration, "llm_profiles": profile_definitions, "model_settings": effective, "llm_profile": profile_contents}),
-        profile_contents,
-    ))
+    Ok(json!({"configuration": configuration, "model_settings": effective}))
 }
 
 #[derive(Clone)]
 pub(crate) struct EnvironmentAgentTurnBackend {
-    config_dir: PathBuf,
+    _config_dir: PathBuf,
 }
 
 impl EnvironmentAgentTurnBackend {
     pub(crate) fn new(config_dir: PathBuf) -> Self {
-        Self { config_dir }
+        Self {
+            _config_dir: config_dir,
+        }
     }
     pub(crate) fn client_for_execution(
         &self,
@@ -90,51 +70,18 @@ impl EnvironmentAgentTurnBackend {
         environment: &BTreeMap<String, String>,
     ) -> Result<unified_llm_adapter::Client, AgentError> {
         if let Some(snapshot) = metadata.get("spark.execution.settings") {
-            let profile: Option<unified_llm_adapter::LlmProfile> =
-                serde_json::from_value(snapshot["llm_profile"].clone()).map_err(|_| {
-                    AgentError {
-                        message: "Invalid captured LLM profile.".into(),
-                        retryable: false,
-                        raw: None,
-                    }
-                })?;
-            let profiles = if let Some(profiles) = snapshot.get("llm_profiles") {
-                serde_json::from_value(profiles.clone()).map_err(|_| AgentError {
-                    message: "Invalid captured LLM profiles.".into(),
-                    retryable: false,
-                    raw: None,
-                })?
-            } else {
-                profile
-                    .into_iter()
-                    .map(|profile| (profile.id.clone(), profile))
-                    .collect()
-            };
-            let credential_environment = environment.clone();
-            let env = if let Some(configuration) = snapshot.get("configuration") {
-                let configuration: spark_storage::settings::ExecutionConfiguration =
+            if let Some(configuration) = snapshot.get("configuration") {
+                let _: spark_storage::settings::ExecutionConfiguration =
                     serde_json::from_value(configuration.clone()).map_err(|_| AgentError {
                         message: "Invalid captured execution configuration.".into(),
                         retryable: false,
                         raw: None,
                     })?;
-                configuration
-                    .providers
-                    .execution_environment(&credential_environment)
-            } else {
-                credential_environment.clone()
-            };
-            unified_llm_adapter::Client::from_env_map(&env, None)
-                .and_then(|client| {
-                    client.with_profile_definitions(profiles, &credential_environment)
-                })
+            }
+            unified_llm_adapter::Client::from_env_map(environment, None)
                 .and_then(|client| client.with_default_provider(None))
         } else {
-            unified_llm_adapter::Client::from_env_map_and_profiles(
-                environment,
-                &self.config_dir,
-                None,
-            )
+            unified_llm_adapter::Client::from_env_map(environment, None)
         }
         .map_err(adapter_error_to_agent_error)
     }
@@ -229,43 +176,5 @@ pub(super) fn agent_turn_backend_error(error: AgentError) -> WorkspaceError {
         WorkspaceError::ServiceUnavailable(message)
     } else {
         WorkspaceError::Internal(message)
-    }
-}
-
-#[cfg(test)]
-mod captured_credential_tests {
-    use super::*;
-
-    #[test]
-    fn provider_aliases_do_not_supply_credentials_to_unrelated_profile_references() {
-        let backend = EnvironmentAgentTurnBackend::new(PathBuf::from("/unused-captured-config"));
-        let metadata = BTreeMap::from([(
-            "spark.execution.settings".into(),
-            json!({
-                "configuration": {"providers": {"openai": {"api_key_env": "TEAM_KEY", "base_url": "http://localhost:1"}}, "agents": {}},
-                "llm_profile": null,
-                "llm_profiles": {"separate": {"id": "separate", "provider": "openai_compatible", "base_url": "http://localhost:1", "models": ["test-model"], "api_key_env": "OPENAI_API_KEY"}}
-            }),
-        )]);
-        let client = backend
-            .client_for_execution(
-                &metadata,
-                &BTreeMap::from([("TEAM_KEY".into(), "NEVER_EXPOSE_THIS_VALUE".into())]),
-            )
-            .unwrap();
-        let error = client
-            .complete(unified_llm_adapter::Request {
-                provider: Some("separate".into()),
-                model: "test-model".into(),
-                messages: vec![unified_llm_adapter::Message::user("test")],
-                ..Default::default()
-            })
-            .unwrap_err();
-        assert_eq!(
-            error.kind,
-            unified_llm_adapter::AdapterErrorKind::Configuration
-        );
-        assert!(error.message.contains("OPENAI_API_KEY"));
-        assert!(!error.message.contains("NEVER_EXPOSE_THIS_VALUE"));
     }
 }

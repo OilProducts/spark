@@ -29,7 +29,7 @@ const buildFlow = (
   TEST_GRAPH_FLOW,
   buildCanonicalFlowModelFromEditorState(TEST_GRAPH_FLOW, { nodes, edges, flowMetadata, flow }),
 )
-let serverModels = { provider: 'openai' as string | null, llm_profile: null as string | null, model: 'gpt-5.3' as string | null, reasoning_effort: 'high' as string | null }
+let serverModels = { provider: 'openai' as string | null, model: 'gpt-5.3' as string | null, reasoning_effort: 'high' as string | null }
 let settingsRevision = 1
 
 const resetGraphSettingsState = () => {
@@ -94,7 +94,7 @@ describe('Graph and settings behavior', () => {
   beforeEach(() => {
     resetFlowSaveBaselines()
     resetGraphSettingsState()
-    serverModels = { provider: 'openai', llm_profile: null, model: 'gpt-5.3', reasoning_effort: 'high' }
+    serverModels = { provider: 'openai', model: 'gpt-5.3', reasoning_effort: 'high' }
     settingsRevision = 1
     vi.stubGlobal(
       'fetch',
@@ -105,7 +105,7 @@ describe('Graph and settings behavior', () => {
             ? input.toString()
             : input.url
         const method = init?.method ?? 'GET'
-        if (url.includes('/chat-models')) return Response.json({ models: [{ provider: 'anthropic', id: 'claude-sonnet-4-6', supported_reasoning_efforts: ['low', 'medium', 'high', 'xhigh', 'max'] }, { provider: 'codex', id: 'gpt-5.5', supported_service_tiers: ['fast'] }, { provider: 'openai', id: 'gpt-5.3', supported_reasoning_efforts: ['low', 'medium', 'high', 'xhigh'] }], providers: { codex: { status: 'available', error: null, label: 'Codex' } }, provider_reasoning_efforts: { openai: ['low', 'medium', 'high', 'xhigh'], anthropic: ['low', 'medium', 'high', 'xhigh', 'max'] } })
+        if (url.includes('/chat-models')) return Response.json({ models: [{ provider: 'anthropic', id: 'claude-sonnet-4-6', supported_reasoning_efforts: ['low', 'medium', 'high', 'xhigh', 'max'] }, { provider: 'codex', id: 'gpt-5.5', supported_service_tiers: ['fast'] }, { provider: 'openai', id: 'gpt-5.3', supported_reasoning_efforts: ['low', 'medium', 'high', 'xhigh'] }], providers: { codex: { status: 'available', error: null, label: 'Codex' } } })
         if (url.endsWith('/workspace/api/settings')) {
           if (method === 'PATCH') {
             const body = JSON.parse(String(init?.body))
@@ -139,7 +139,7 @@ describe('Graph and settings behavior', () => {
     expect(useStore.getState().uiDefaults.llm_provider).toBe('openai')
     await user.click(modelDefaultsCard().getByRole('button', { name: /^Save/ }))
     await screen.findByText('Saved. Applies to the next message.')
-    expect(serverModels).toEqual({ provider: 'anthropic', llm_profile: null, model: 'claude-sonnet-4-6', reasoning_effort: 'xhigh', reasoning_summary: null, service_tier: null })
+    expect(serverModels).toEqual({ provider: 'anthropic', model: 'claude-sonnet-4-6', reasoning_effort: 'xhigh', reasoning_summary: null, service_tier: null })
     await chooseModel(user, 'Codex', 'gpt-5.5')
     await user.click(modelDefaultsCard().getByRole('button', { name: /^Discard/ }))
     await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent('claude-sonnet-4-6'))
@@ -148,7 +148,7 @@ describe('Graph and settings behavior', () => {
   it('keeps custom model drafts through failed saves and reloads persisted values on Discard', async () => {
     const user = userEvent.setup()
     useStore.setState({ activeProjectPath: null })
-    serverModels = { provider: 'openai', llm_profile: null, model: 'private-model', reasoning_effort: 'high' }
+    serverModels = { provider: 'openai', model: 'private-model', reasoning_effort: 'high' }
     render(<SettingsPanel />)
     await screen.findByRole('button', { name: /Model: private-model/ })
     await customModel(user, 'custom:next')
@@ -159,21 +159,6 @@ describe('Graph and settings behavior', () => {
     expect(serverModels.model).toBe('private-model')
     await user.click(modelDefaultsCard().getByRole('button', { name: /^Discard/ }))
     await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ })).toHaveTextContent('private-model'))
-  })
-
-  it('uses configured profile models and saves mutually exclusive provider/profile selectors', async () => {
-    const user = userEvent.setup()
-    const originalFetch = fetch
-    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input).includes('/llm-profiles')) return Promise.resolve(Response.json({ profiles: [{
-        id: 'team', provider: 'openai_compatible', models: ['team-model'], default_model: 'team-model', configured: true,
-      }] }))
-      return originalFetch(input, init)
-    }))
-    render(<SettingsPanel />)
-    await chooseModel(user, 'openai_compatible / team', 'team-model')
-    await user.click(modelDefaultsCard().getByRole('button', { name: /^Save/ }))
-    await waitFor(() => expect(serverModels).toMatchObject({ provider: null, llm_profile: 'team', model: 'team-model' }))
   })
 
   it('loads provider-dependent discovery without changing saved defaults', async () => {
@@ -451,7 +436,7 @@ describe('Graph and settings behavior', () => {
 
   it('inherits the workspace default, and Standard clears the tier when pinning the workspace model', async () => {
     const user = userEvent.setup()
-    serverModels = { provider: 'codex', llm_profile: null, model: 'gpt-5.5', reasoning_effort: null, service_tier: 'fast' } as typeof serverModels
+    serverModels = { provider: 'codex', model: 'gpt-5.5', reasoning_effort: null, service_tier: 'fast' } as typeof serverModels
     render(
       <ReactFlowProvider defaultNodes={[
         { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task' } },
@@ -476,7 +461,7 @@ describe('Graph and settings behavior', () => {
 
   it('a provider-only flow naming the workspace harness owns it, so it runs no model, and Apply will not pin that on steps', async () => {
     useStore.setState({ flowMetadata: { llm_provider: 'codex' } })
-    serverModels = { provider: 'codex', llm_profile: null, model: 'gpt-5.5', reasoning_effort: 'high', service_tier: 'fast' } as typeof serverModels
+    serverModels = { provider: 'codex', model: 'gpt-5.5', reasoning_effort: 'high', service_tier: 'fast' } as typeof serverModels
     render(
       <ReactFlowProvider defaultNodes={[
         { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task' } },
@@ -549,7 +534,7 @@ describe('Graph and settings behavior', () => {
   it('Apply to agent steps keeps a flow model at Standard over a workspace Fast tier', async () => {
     const user = userEvent.setup()
     useStore.setState({ flowMetadata: { llm_provider: 'codex', llm_model: 'gpt-5.5' } })
-    serverModels = { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null, service_tier: 'fast' } as typeof serverModels
+    serverModels = { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null, service_tier: 'fast' } as typeof serverModels
     render(
       <ReactFlowProvider defaultNodes={[
         { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task', service_tier: 'fast' } },
@@ -571,7 +556,7 @@ describe('Graph and settings behavior', () => {
   it('Apply to agent steps keeps a flow harness with its own model and tier over another workspace harness', async () => {
     const user = userEvent.setup()
     useStore.setState({ flowMetadata: { llm_provider: 'claude-code', llm_model: 'claude-sonnet-4-6', service_tier: 'fast' } })
-    serverModels = { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: 'high' }
+    serverModels = { provider: 'codex', model: 'gpt-5.4', reasoning_effort: 'high' }
     render(
       <ReactFlowProvider defaultNodes={[
         { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task' } },
@@ -598,7 +583,7 @@ describe('Graph and settings behavior', () => {
         providers: { codex: { status: 'available', error: null }, 'acp:fake': { status: 'available', error: null, setup_status: 'ready' } } }))
       : originalFetch(input, init)))
     useStore.setState({ flowMetadata: { reasoning_effort: 'high' } })
-    serverModels = { provider: 'acp:fake', llm_profile: null, model: null, reasoning_effort: null, session_config: { mode: 'auto' } } as typeof serverModels
+    serverModels = { provider: 'acp:fake', model: null, reasoning_effort: null, session_config: { mode: 'auto' } } as typeof serverModels
     render(
       <ReactFlowProvider defaultNodes={[
         { id: 'review', position: { x: 0, y: 0 }, data: { label: 'Review', kind: 'agent_task' } },
@@ -617,13 +602,9 @@ describe('Graph and settings behavior', () => {
     expect(execution.llm_model).toBeUndefined()
   })
 
-  it('Apply to agent steps refuses an ACP harness that needs a model or is still being checked, and keeps a harness or profile default', async () => {
+  it('Apply to agent steps refuses an ACP harness that needs a model or is still being checked, and keeps a harness default', async () => {
     const originalFetch = fetch
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input).includes('/llm-profiles')) return Promise.resolve(Response.json({ profiles: [
-        { id: 'gemini', provider: 'gemini', models: ['gemini-pro'], default_model: 'gemini-pro', configured: true },
-        { id: 'constructor', provider: 'openai', models: ['ctor-model'], default_model: 'ctor-model', configured: true },
-      ] }))
       if (String(input).includes('/chat-models')) {
         const acp = (state: string) => ({ status: 'available', error: null, setup_status: 'ready', capabilities: { model_selection: { state, reason: '' } } })
         return Promise.resolve(Response.json({ models: [{ provider: 'acp:choosy', id: 'deep', display: 'Deep', is_default: true }, { provider: 'acp:plain', id: '', display: 'Harness default', is_default: true }],
@@ -655,14 +636,11 @@ describe('Graph and settings behavior', () => {
     expect(apply()).toBeDisabled()
     expect(apply()).toHaveAttribute('title', 'Model defaults are still loading or unavailable.')
     rendered.unmount()
-    // The runtime's normalized selectors: an ACP prefix in any case, google routed to the gemini profile, and a
-    // custom profile ID. The flow's chooser shows the default each runs, not the workspace's.
-    for (const [provider, label] of [['ACP:plain', 'Model: Harness default, acp:plain, Default'], ['google', 'Model: gemini-pro, gemini, Default'], ['constructor', 'Model: ctor-model, constructor, Default']]) {
-      rendered = view(provider)
-      await waitFor(() => expect(apply()).toBeEnabled())
-      expect(screen.getByRole('button', { name: /^Model:/ })).toHaveAccessibleName(label)
-      rendered.unmount()
-    }
+    // The runtime's normalized selector: an ACP prefix in any case shows its harness default.
+    rendered = view('ACP:plain')
+    await waitFor(() => expect(apply()).toBeEnabled())
+    expect(screen.getByRole('button', { name: /^Model:/ })).toHaveAccessibleName('Model: Harness default, acp:plain, Default')
+    rendered.unmount()
   })
 
   it('round-trips a node session through runtime config', () => {

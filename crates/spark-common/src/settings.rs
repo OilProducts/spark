@@ -343,16 +343,15 @@ impl RuntimeSettings {
 /// Refusal message when work requires a model and none is selected at any scope.
 pub const NO_MODEL_SELECTED_ERROR: &str = "No model is selected. Choose a model in Settings.";
 
-/// Refusal message when model fields are set without a provider or LLM profile at any scope.
+/// Refusal message when model fields are set without a provider at any scope.
 pub const NO_HARNESS_SELECTED_ERROR: &str =
-    "No harness is selected. Choose a provider or LLM profile in Settings.";
+    "No harness is selected. Choose a provider in Settings.";
 
 /// A scope overrides the whole selection, including provider-default omissions.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelSettings {
     pub provider: Option<String>,
-    pub llm_profile: Option<String>,
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
     pub reasoning_summary: Option<String>,
@@ -421,7 +420,6 @@ impl ModelSettings {
             .unwrap_or_default();
         Self {
             provider: text("provider"),
-            llm_profile: text("llm_profile"),
             model: text("model"),
             reasoning_effort: text("reasoning_effort"),
             reasoning_summary: text("reasoning_summary"),
@@ -430,11 +428,10 @@ impl ModelSettings {
         }
     }
 
-    /// Whether any model field other than `provider` or `llm_profile` is set.
+    /// Whether any model field other than `provider` is set.
     pub fn has_non_harness_fields(&self) -> bool {
         let Self {
             provider: _,
-            llm_profile: _,
             model,
             reasoning_effort,
             reasoning_summary,
@@ -466,19 +463,14 @@ impl ModelSettings {
             self.service_tier.as_deref(),
         )
         .map_err(SparkCommonError::SettingsValidation)?;
-        if self.provider.is_some() == self.llm_profile.is_some() {
+        if self.provider.is_none() {
             return Err(SparkCommonError::SettingsValidation(
-                "Select exactly one provider or LLM profile.".into(),
+                "Select a provider.".into(),
             ));
         }
-        for value in [
-            &self.provider,
-            &self.llm_profile,
-            &self.model,
-            &self.reasoning_effort,
-        ]
-        .into_iter()
-        .flatten()
+        for value in [&self.provider, &self.model, &self.reasoning_effort]
+            .into_iter()
+            .flatten()
         {
             if value.trim().is_empty() {
                 return Err(SparkCommonError::SettingsValidation(
@@ -509,16 +501,6 @@ impl ModelSettings {
                 "Session control IDs and values must be nonempty.".into(),
             ));
         }
-        if self.llm_profile.as_deref().is_some_and(|profile| {
-            profile
-                .trim()
-                .to_ascii_lowercase()
-                .starts_with(crate::agent_settings::ACP_SELECTOR_PREFIX)
-        }) {
-            return Err(SparkCommonError::SettingsValidation(
-                "The acp: namespace names ACP harnesses, not LLM profiles.".into(),
-            ));
-        }
         Ok(())
     }
 }
@@ -536,7 +518,6 @@ pub enum ModelSettingsSource {
 pub struct SparkSettings {
     pub startup_sources: BTreeMap<String, String>,
     pub connections: ConnectionSettings,
-    pub providers: crate::provider_settings::ProviderConnections,
     pub agents: crate::agent_settings::SessionConfig,
     pub project_root: PathBuf,
     pub data_dir: PathBuf,
@@ -646,7 +627,6 @@ pub fn resolve_settings_with_persisted(
     Ok(SparkSettings {
         startup_sources,
         connections: ConnectionSettings::default(),
-        providers: Default::default(),
         agents: Default::default(),
         project_root,
         data_dir,
@@ -723,14 +703,13 @@ fn coalesce_optional_path(
         .transpose()
 }
 
-/// Non-secret resolved settings captured for an execution; profiles accompany this in their domain snapshots.
+/// Non-secret resolved settings captured for an execution.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutionConfiguration {
     #[serde(default)]
     pub runtime: RuntimeSettings,
     #[serde(default)]
     pub config_dir: PathBuf,
-    pub providers: crate::provider_settings::ProviderConnections,
     pub agents: crate::agent_settings::SessionConfig,
     /// ACP registrations left out of `agents` because they cannot be used,
     /// by ID. Never captured.

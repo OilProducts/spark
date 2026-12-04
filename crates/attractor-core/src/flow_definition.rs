@@ -91,8 +91,6 @@ pub struct FlowDefaults {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub llm_profile: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
@@ -113,7 +111,6 @@ impl FlowDefaults {
     pub fn is_empty(&self) -> bool {
         self.max_retries.is_none()
             && self.llm_provider.is_none()
-            && self.llm_profile.is_none()
             && self.llm_model.is_none()
             && self.reasoning_effort.is_none()
             && self.reasoning_summary.is_none()
@@ -430,8 +427,6 @@ pub struct ExecutionConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub llm_profile: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
@@ -664,9 +659,6 @@ impl FlowDefinition {
         }
         if let Some(value) = self.defaults.llm_provider.as_deref() {
             insert_string_attr(&mut graph_attrs, "ui_default_llm_provider", value);
-        }
-        if let Some(value) = self.defaults.llm_profile.as_deref() {
-            insert_string_attr(&mut graph_attrs, "ui_default_llm_profile", value);
         }
         if let Some(value) = self.defaults.llm_model.as_deref() {
             insert_string_attr(&mut graph_attrs, "ui_default_llm_model", value);
@@ -1861,7 +1853,6 @@ const CORE_NODE_EXTENSION_KEYS: &[&str] = &[
     "kind",
     "label",
     "llm_model",
-    "llm_profile",
     "llm_provider",
     "manager.actions",
     "manager.max_cycles",
@@ -2013,7 +2004,6 @@ pub fn node_attrs_for_handler(node_id: &str, node: &FlowNode) -> BTreeMap<String
             .then(|| json!(execution.session_config).to_string());
         for (key, value) in [
             ("llm_provider", execution.llm_provider.as_deref()),
-            ("llm_profile", execution.llm_profile.as_deref()),
             ("llm_model", execution.llm_model.as_deref()),
             ("reasoning_effort", execution.reasoning_effort.as_deref()),
             ("reasoning_summary", execution.reasoning_summary.as_deref()),

@@ -53,7 +53,7 @@ beforeEach(() => {
             }
         }
         if (url.includes('/workspace/api/settings')) {
-            const codex = { provider: 'codex', llm_profile: null, model: 'gpt-5.4', reasoning_effort: null }
+            const codex = { provider: 'codex', model: 'gpt-5.4', reasoning_effort: null }
             return json({ models: { scope: 'workspace', source: 'workspace', revision: '1', stored: codex, effective: codex, validation_errors: [] } })
         }
         if (url.includes('/projects/chat-models')) {
@@ -284,8 +284,8 @@ it('hides Plan mode for an ACP harness without plan_mode support, blocks /plan, 
     let chatMode: 'chat' | 'plan' = 'chat'
     const acpModelSettings = {
         scope: 'conversation', source: 'conversation', revision: '1',
-        stored: { provider: 'acp:opencode', llm_profile: null, model: 'big', reasoning_effort: null },
-        effective: { provider: 'acp:opencode', llm_profile: null, model: 'big', reasoning_effort: null },
+        stored: { provider: 'acp:opencode', model: 'big', reasoning_effort: null },
+        effective: { provider: 'acp:opencode', model: 'big', reasoning_effort: null },
     }
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input)

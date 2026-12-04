@@ -69,7 +69,6 @@ fn start_turn_persists_one_user_one_assistant_turn_settings_and_events() {
                 message: "  Build this feature  ".to_string(),
                 provider: Some("openai".to_string()),
                 model: Some("gpt-5".to_string()),
-                llm_profile: None,
                 reasoning_effort: Some("high".to_string()),
                 chat_mode: Some("plan".to_string()),
                 attachment_ids: Vec::new(),
@@ -86,7 +85,6 @@ fn start_turn_persists_one_user_one_assistant_turn_settings_and_events() {
         .expect("snapshot");
     assert_eq!(snapshot["chat_mode"], "plan");
     assert_eq!(snapshot["provider"], "openai");
-    assert_eq!(snapshot["llm_profile"], Value::Null);
     assert_eq!(snapshot["reasoning_effort"], "high");
     assert_eq!(snapshot["title"], "Build this feature");
     let turns = snapshot["turns"].as_array().expect("turns");
@@ -704,7 +702,6 @@ fn start_turn_prepares_agent_request_with_persisted_history_and_selectors() {
                 message: "Second question".to_string(),
                 provider: Some("openrouter".to_string()),
                 model: Some("openrouter/model".to_string()),
-                llm_profile: None,
                 reasoning_effort: Some("HIGH".to_string()),
                 chat_mode: Some("plan".to_string()),
                 attachment_ids: Vec::new(),
@@ -721,7 +718,6 @@ fn start_turn_prepares_agent_request_with_persisted_history_and_selectors() {
     assert_eq!(request.prompt, "Second question");
     assert_eq!(request.provider.as_deref(), Some("openrouter"));
     assert_eq!(request.model.as_deref(), Some("openrouter/model"));
-    assert_eq!(request.llm_profile.as_deref(), None);
     assert_eq!(request.reasoning_effort.as_deref(), Some("high"));
     assert_eq!(request.chat_mode.as_deref(), Some("plan"));
     assert_eq!(
@@ -821,7 +817,6 @@ fn start_turn_agent_history_does_not_hydrate_removed_legacy_state_turns() {
             "chat_mode": "chat",
             "provider": "codex",
             "model": null,
-            "llm_profile": null,
             "reasoning_effort": null,
             "title": "Legacy conversation",
             "created_at": "2026-01-01T00:00:00Z",
@@ -908,7 +903,6 @@ fn execute_turn_runs_injected_backend_and_returns_ingested_snapshot() {
                 message: "Second question".to_string(),
                 provider: Some("openrouter".to_string()),
                 model: Some("openrouter/model".to_string()),
-                llm_profile: None,
                 reasoning_effort: Some("HIGH".to_string()),
                 chat_mode: Some("plan".to_string()),
                 attachment_ids: Vec::new(),
@@ -925,7 +919,6 @@ fn execute_turn_runs_injected_backend_and_returns_ingested_snapshot() {
     assert_eq!(request.prompt, "Second question");
     assert_eq!(request.provider.as_deref(), Some("openrouter"));
     assert_eq!(request.model.as_deref(), Some("openrouter/model"));
-    assert_eq!(request.llm_profile.as_deref(), None);
     assert_eq!(request.reasoning_effort.as_deref(), Some("high"));
     assert_eq!(request.chat_mode.as_deref(), Some("plan"));
     let history = serde_json::to_value(&request.history).expect("history");
@@ -2168,7 +2161,6 @@ fn request_user_input_answers_call_backend_lifecycle_and_ingest_output() {
                 message: "Need approval".to_string(),
                 provider: Some("openrouter".to_string()),
                 model: Some("openrouter/model".to_string()),
-                llm_profile: None,
                 reasoning_effort: Some("HIGH".to_string()),
                 chat_mode: Some("chat".to_string()),
                 ..ConversationTurnRequest::default()
@@ -2288,7 +2280,6 @@ fn request_user_input_answers_call_backend_lifecycle_and_ingest_output() {
     }
     assert_eq!(answer_request.provider.as_deref(), Some("openrouter"));
     assert_eq!(answer_request.model.as_deref(), Some("openrouter/model"));
-    assert_eq!(answer_request.llm_profile.as_deref(), None);
     assert_eq!(answer_request.reasoning_effort.as_deref(), Some("high"));
     assert_eq!(answer_request.chat_mode.as_deref(), Some("chat"));
     assert_eq!(
@@ -3421,7 +3412,6 @@ fn live_catch_up_sends_current_rows_to_any_older_cursor() {
                 message: "Replay across refs".to_string(),
                 provider: Some("openai".to_string()),
                 model: Some("gpt-5".to_string()),
-                llm_profile: None,
                 reasoning_effort: None,
                 chat_mode: Some("plan".to_string()),
                 attachment_ids: Vec::new(),
@@ -3521,7 +3511,6 @@ pub(crate) fn settings(root: &Path) -> SparkSettings {
     let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
-        providers: Default::default(),
         agents: Default::default(),
         project_root: root.join("source"),
         data_dir: root.join("spark-home"),
@@ -3686,7 +3675,6 @@ fn claude_code_failed_resume_is_tombstoned() {
                 provider: Some("claude-code".to_string()),
                 model: Some("claude-sonnet-4-6".to_string()),
                 expected_revision: Some("0".into()),
-                llm_profile: None,
                 ..ConversationSettingsUpdate::default()
             },
         )
@@ -3754,7 +3742,6 @@ fn claude_code_recovery_keeps_fresh_turn_and_replaces_runtime_session() {
                 provider: Some("claude-code".to_string()),
                 model: Some("claude-sonnet-4-6".to_string()),
                 expected_revision: Some("0".into()),
-                llm_profile: None,
                 ..ConversationSettingsUpdate::default()
             },
         )

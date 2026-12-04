@@ -25,7 +25,6 @@ fn settings(root: &Path) -> SparkSettings {
     SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
-        providers: Default::default(),
         agents: Default::default(),
         project_root: root.join("project"),
         data_dir: root.join("home"),
@@ -1083,10 +1082,10 @@ fn native_node_steer_cancel_and_timeout() {
         });
         sse.finish();
     });
-    configure(&settings.config_dir, &base_url);
+    let client = configure(&settings.config_dir, &base_url);
     let service = AttractorApiService::new_with_runtime_handler_runner_factory(
         settings.clone(),
-        attractor_api::rust_llm_runtime_handler_runner_factory(unified_llm_adapter::Client::new()),
+        attractor_api::rust_llm_runtime_handler_runner_factory(client),
     );
 
     // Steering needs an agent session; a plain native node is text-only.
@@ -1220,10 +1219,10 @@ fn native_node_clarification_outlasts_its_timeout_and_stops_on_cancel() {
         }
         sse.finish();
     });
-    configure(&settings.config_dir, &base_url);
+    let client = configure(&settings.config_dir, &base_url);
     let service = AttractorApiService::new_with_runtime_handler_runner_factory(
         settings.clone(),
-        attractor_api::rust_llm_runtime_handler_runner_factory(unified_llm_adapter::Client::new()),
+        attractor_api::rust_llm_runtime_handler_runner_factory(client),
     );
     let question = |id: &str| {
         wait(|| {

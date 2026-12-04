@@ -76,7 +76,6 @@ const FLOW_METADATA_CORE_KEYS = new Set([
     'max_retries',
     'llm_model',
     'llm_provider',
-    'llm_profile',
     'reasoning_effort',
     'reasoning_summary',
     'service_tier',
@@ -107,7 +106,6 @@ const NODE_EXTENSION_CORE_KEYS = new Set([
     'max_retries',
     'llm_model',
     'llm_provider',
-    'llm_profile',
     'reasoning_effort',
     'reasoning_summary',
     'service_tier',
@@ -146,7 +144,6 @@ const DEPRECATED_DOT_METADATA_KEYS = new Set([
     'default_max_retries',
     'ui_default_llm_model',
     'ui_default_llm_provider',
-    'ui_default_llm_profile',
     'ui_default_reasoning_effort',
     'ui_default_session_config',
     'model_stylesheet',
@@ -332,7 +329,7 @@ function enrichNodeAttrsFromTypedPayload(
 
     const execution = asUnknownRecord(attrs.execution)
     if (execution) {
-        ;(['llm_model', 'llm_provider', 'llm_profile', 'reasoning_effort', 'reasoning_summary', 'service_tier'] as const).forEach((key) => {
+        ;(['llm_model', 'llm_provider', 'reasoning_effort', 'reasoning_summary', 'service_tier'] as const).forEach((key) => {
             if (typeof execution[key] === 'string' || typeof execution[key] === 'number') {
                 attrs[key] = execution[key]
             }
@@ -403,7 +400,6 @@ function flowMetadataFromFlow(flow: CanonicalFlowDefinition | null, graphMetadat
         if (typeof defaults.max_retries === 'number') metadata.max_retries = defaults.max_retries
         if (typeof defaults.llm_model === 'string') metadata.llm_model = defaults.llm_model
         if (typeof defaults.llm_provider === 'string') metadata.llm_provider = defaults.llm_provider
-        if (typeof defaults.llm_profile === 'string') metadata.llm_profile = defaults.llm_profile
         if (typeof defaults.reasoning_effort === 'string') metadata.reasoning_effort = defaults.reasoning_effort
         if (defaults.reasoning_summary != null) metadata.reasoning_summary = String(defaults.reasoning_summary)
         if (defaults.service_tier != null) metadata.service_tier = String(defaults.service_tier)
@@ -729,7 +725,6 @@ function flowDefaultsFromAttrs(attrs: CanonicalAttrMap, baseDefaults?: Record<st
         max_retries: editedNumber(attrs, 'max_retries', baseDefaults?.max_retries),
         llm_model: editedText(attrs, 'llm_model', baseDefaults?.llm_model),
         llm_provider: editedText(attrs, 'llm_provider', baseDefaults?.llm_provider),
-        llm_profile: editedText(attrs, 'llm_profile', baseDefaults?.llm_profile),
         reasoning_effort: editedText(attrs, 'reasoning_effort', baseDefaults?.reasoning_effort),
         reasoning_summary: 'reasoning_summary' in attrs ? readStringAttr(attrs, 'reasoning_summary') || undefined : baseDefaults?.reasoning_summary,
         service_tier: 'service_tier' in attrs ? readStringAttr(attrs, 'service_tier') || undefined : baseDefaults?.service_tier,
@@ -751,7 +746,6 @@ function executionFromAttrs(attrs: CanonicalAttrMap, baseExecution?: Record<stri
         ...(baseExecution ?? {}),
         llm_model: editedText(attrs, 'llm_model', baseExecution?.llm_model),
         llm_provider: editedText(attrs, 'llm_provider', baseExecution?.llm_provider),
-        llm_profile: editedText(attrs, 'llm_profile', baseExecution?.llm_profile),
         reasoning_effort: editedText(attrs, 'reasoning_effort', baseExecution?.reasoning_effort),
         reasoning_summary: 'reasoning_summary' in attrs ? readStringAttr(attrs, 'reasoning_summary') || undefined : baseExecution?.reasoning_summary,
         service_tier: 'service_tier' in attrs ? readStringAttr(attrs, 'service_tier') || undefined : baseExecution?.service_tier,

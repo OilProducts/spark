@@ -29,11 +29,6 @@ vi.mock('@/components/model-chooser/useModelOptions', () => ({
     useModelOptions: () => ({ projectPath: null, payload: { models: [{ provider: 'openai', id: 'gpt-5.5', display: 'gpt-5.5', is_default: false, supported_reasoning_efforts: ['high'] }, { provider: 'codex', id: 'gpt-5.4', display: 'gpt-5.4', is_default: true, supported_service_tiers: ['fast'] }, { provider: 'acp:fake', id: 'deep', display: 'Deep', is_default: true }], providers: { codex: { status: 'available', error: null }, 'acp:fake': { status: 'available', error: null, label: 'Fake ACP', setup_status: 'ready', config_options: ['Approval', 'Sandbox'].map((id) => ({ id, name: id, type: 'select', currentValue: 'ask', options: [{ value: 'ask', name: 'ask' }, { value: 'auto', name: 'auto' }] })) } } } }),
 }))
 
-const llmProfiles = vi.hoisted(() => ({ current: [] as { id: string; provider: string; models: string[]; default_model?: string; configured: boolean }[] }))
-vi.mock('@/lib/useLlmProfiles', () => ({
-  useLlmProfiles: () => llmProfiles.current,
-}))
-
 afterEach(() => {
   cleanup()
 })
@@ -429,27 +424,6 @@ describe('Accessible node inspector fields', () => {
       expect(props.onPropertyChange).not.toHaveBeenCalled()
     } finally {
       vi.unstubAllGlobals()
-      useStore.setState({ activeProjectPath: saved.activeProjectPath, flowMetadata: saved.flowMetadata })
-    }
-  })
-
-  it('offers the default a normalized flow selector resolves to', async () => {
-    const user = userEvent.setup()
-    const saved = useStore.getState()
-    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
-      models: { scope: 'workspace', source: 'workspace', revision: '1', stored: {}, effective: { provider: 'openai', model: 'gpt-5.5' } },
-    })))
-    llmProfiles.current = [{ id: 'gemini', provider: 'gemini', models: ['gemini-pro'], default_model: 'gemini-pro', configured: true }]
-    useStore.setState({ activeProjectPath: '/project', flowMetadata: { llm_provider: 'google' } })
-    try {
-      const props = panelProps('agent_task', { llm_provider: 'openai', llm_model: 'gpt-5.5' })
-      render(<NodeInspectorPanel {...props} />)
-      await user.click(await screen.findByRole('button', { name: /^Model: gpt-5.5/ }))
-      // google routes to the configured gemini profile, whose default runs below this step.
-      expect(screen.getByRole('button', { name: 'Use default · gemini-pro' })).toBeInTheDocument()
-    } finally {
-      vi.unstubAllGlobals()
-      llmProfiles.current = []
       useStore.setState({ activeProjectPath: saved.activeProjectPath, flowMetadata: saved.flowMetadata })
     }
   })

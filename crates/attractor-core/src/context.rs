@@ -71,7 +71,6 @@ pub fn readable_spark_keys(prefix: &str) -> impl Iterator<Item = &'static str> +
 const ALLOWED_LAUNCH_CONTEXT_KEYS: &[&str] = &[
     "_attractor.runtime.launch_model",
     "_attractor.runtime.launch_provider",
-    "_attractor.runtime.launch_profile",
     "_attractor.runtime.launch_reasoning_effort",
 ];
 

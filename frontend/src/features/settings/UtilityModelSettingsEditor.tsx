@@ -1,11 +1,9 @@
-import { isModelSelectionValid } from '@/lib/llmSuggestions'
 import { ModelChooser } from '@/components/model-chooser/ModelChooser'
-import { EMPTY_MODEL_SETTINGS } from '@/components/model-chooser/modelSelection'
+import { EMPTY_MODEL_SETTINGS, modelRequirement } from '@/components/model-chooser/modelSelection'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { useLlmProfiles } from '@/lib/useLlmProfiles'
 import { useModelOptions } from '@/components/model-chooser/useModelOptions'
 import { useModelSettingsEditor } from './hooks/useModelSettingsEditor'
 import { SaveStatus } from './SaveStatus'
@@ -18,14 +16,13 @@ const UTILITY_DEFAULTS = [
 
 export function UtilityModelSettingsEditor({ projectPath }: { projectPath: string | null }) {
     const editor = useModelSettingsEditor('utility_models')
-    const profiles = useLlmProfiles()
     const discovery = useModelOptions(projectPath)
     const utilityDefault = UTILITY_DEFAULTS.find(({ provider }) => discovery?.payload?.providers?.[provider]?.status === 'available') ?? EMPTY_MODEL_SETTINGS
     const invalidModel = !!editor.draft && (
         Boolean(editor.draft.provider?.startsWith('acp:'))
-        || !isModelSelectionValid(editor.draft.llm_profile || editor.draft.provider || '', editor.draft.model, profiles)
+        || modelRequirement(editor.draft, discovery?.payload?.providers) === 'missing'
     )
-    const missingSelection = !!editor.draft && !editor.draft.provider && !editor.draft.llm_profile
+    const missingSelection = !!editor.draft && !editor.draft.provider
     return <Card className="gap-4 py-4">
         <CardHeader className="gap-1 px-4"><h2 className="text-base font-semibold">Utility model</h2></CardHeader>
         <CardContent className="space-y-3 px-4 pt-0">
@@ -34,7 +31,7 @@ export function UtilityModelSettingsEditor({ projectPath }: { projectPath: strin
             <fieldset disabled={!editor.saved || editor.pending} className="space-y-3">
                 <Label className="flex items-center gap-2 text-sm"><Switch checked={editor.draft !== null}
                     onCheckedChange={(checked) => editor.setDraft(checked ? { ...utilityDefault } : null)} />Use a utility model</Label>
-                {editor.draft && <ModelChooser sessionControls={false} excludeAcp disabled={!editor.saved || editor.pending} value={editor.draft} onChange={next => editor.setDraft(next.provider || next.llm_profile ? next : { ...EMPTY_MODEL_SETTINGS })} projectPath={projectPath} inheritLabel="Choose a model" invalidModel={!!invalidModel} />}
+                {editor.draft && <ModelChooser sessionControls={false} excludeAcp disabled={!editor.saved || editor.pending} value={editor.draft} onChange={next => editor.setDraft(next.provider ? next : { ...EMPTY_MODEL_SETTINGS })} projectPath={projectPath} inheritLabel="Choose a model" invalidModel={!!invalidModel} />}
             </fieldset>
             <div className="flex flex-wrap gap-2">
                 <Button aria-label="Save utility model" size="sm" disabled={!editor.dirty || editor.pending || !!invalidModel || missingSelection} onClick={() => void editor.save()}>Save</Button>

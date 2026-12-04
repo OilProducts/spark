@@ -1564,7 +1564,6 @@ mod tests {
             history: Vec::new(),
             provider: None,
             model: None,
-            llm_profile: None,
             reasoning_effort: None,
             chat_mode: None,
             metadata: BTreeMap::new(),

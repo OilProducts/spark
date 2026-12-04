@@ -203,7 +203,6 @@ impl WorkspaceConversationService {
             .and_then(non_empty_string)
             .map(|value| validate_provider(&value))
             .transpose()?;
-        let normalized_profile = request.llm_profile.as_deref().and_then(non_empty_string);
 
         let repository = self.repository();
         let mut snapshot = match repository.read_head(conversation_id, None)? {
@@ -225,7 +224,6 @@ impl WorkspaceConversationService {
                 message,
                 attachment_ids,
                 request.provider,
-                request.llm_profile,
                 request.model,
                 request.reasoning_effort,
                 request.chat_mode,
@@ -267,7 +265,6 @@ impl WorkspaceConversationService {
             &snapshot,
             &project_path,
             provider.as_deref(),
-            normalized_profile.as_deref(),
             request.model.as_deref(),
             request.reasoning_effort.as_deref(),
         )?;
@@ -286,25 +283,11 @@ impl WorkspaceConversationService {
         .ok_or_else(|| {
             WorkspaceError::Validation(spark_common::settings::NO_MODEL_SELECTED_ERROR.into())
         })?;
-        let (mut execution_settings, profile_contents) =
-            capture_execution_settings(&self.settings, &effective)?;
-        let effective_provider = effective
-            .provider
-            .clone()
-            .or_else(|| {
-                profile_contents
-                    .as_ref()
-                    .map(|profile| profile.provider.clone())
-            })
-            .ok_or_else(|| {
-                WorkspaceError::Validation(spark_common::settings::NO_MODEL_SELECTED_ERROR.into())
-            })?;
-        let effective_model = effective.model.clone().or_else(|| {
-            profile_contents
-                .as_ref()
-                .and_then(|profile| profile.default_model.clone())
-        });
-        let effective_profile = effective.llm_profile.clone();
+        let mut execution_settings = capture_execution_settings(&self.settings, &effective)?;
+        let effective_provider = effective.provider.clone().ok_or_else(|| {
+            WorkspaceError::Validation(spark_common::settings::NO_MODEL_SELECTED_ERROR.into())
+        })?;
+        let effective_model = effective.model.clone();
         let effective_reasoning_effort = effective.reasoning_effort.clone();
         execution_settings["source"] = json!(source);
         execution_settings["chat_mode"] = json!(effective_chat_mode);
@@ -316,9 +299,6 @@ impl WorkspaceConversationService {
         }
         if snapshot["model"] != json!(effective_model) {
             settings_patch.model = Some(effective_model.clone());
-        }
-        if snapshot["llm_profile"] != json!(effective_profile) {
-            settings_patch.llm_profile = Some(effective_profile.clone());
         }
         if snapshot["reasoning_effort"] != json!(effective_reasoning_effort) {
             settings_patch.reasoning_effort = Some(effective_reasoning_effort.clone());
@@ -460,7 +440,6 @@ impl WorkspaceConversationService {
                     prompt: message,
                     provider: effective_provider,
                     model: effective_model,
-                    llm_profile: effective_profile,
                     reasoning_effort: effective_reasoning_effort,
                     user_turn_id: user_turn_id.clone(),
                     assistant_turn_id: assistant_turn_id.clone(),

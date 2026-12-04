@@ -420,7 +420,7 @@ export function ProjectConversationSurface({
                                         <ModelChooser inherited={inheritedModelSettings} value={modelSettings} onChange={onModelSettingsChange}
                                             projectPath={activeProjectPath}
                                             // A chosen harness without a model runs its own default; otherwise the choice is the inherited one.
-                                            inheritLabel={modelSettings.provider || modelSettings.llm_profile ? 'Provider default' : modelDefaultLabel}
+                                            inheritLabel={modelSettings.provider ? 'Provider default' : modelDefaultLabel}
                                             defaultLabel={modelDefaultLabel}
                                             defaultPrefix={modelSettingsSource ? MODEL_SOURCES[modelSettingsSource].prefix : undefined}
                                             title={modelTriggerTitle}

@@ -156,7 +156,6 @@ fn validate_profile_references_in(
         serde_json::Value::Object(fields) => {
             for (key, value) in fields {
                 let section = match key.as_str() {
-                    "llm_profile" | "_attractor.runtime.launch_profile" => Some("llm_profiles"),
                     "execution_profile_id" => Some("execution_profiles"),
                     _ => None,
                 };
@@ -293,11 +292,6 @@ fn validate_execution_sections(path: &Path, values: &toml::Table) -> Result<()> 
     };
     document
         .section::<spark_common::settings::ConnectionSettings>(path, "connections")?
-        .unwrap_or_default()
-        .validate()
-        .map_err(|error| invalid(path, error.to_string()))?;
-    document
-        .section::<spark_common::provider_settings::ProviderConnections>(path, "providers")?
         .unwrap_or_default()
         .validate()
         .map_err(|error| invalid(path, error.to_string()))?;
@@ -442,7 +436,7 @@ pub fn validate_core_version(path: &Path, values: &toml::Table) -> Result<()> {
 
 /// Resolve authored workspace model defaults at launch time, including edits
 /// made since startup. Returns `None` when workspace model settings are unset.
-/// Domain callers validate provider/profile compatibility before starting work.
+/// Domain callers validate provider compatibility before starting work.
 pub fn read_workspace_model_defaults(
     settings: &spark_common::settings::SparkSettings,
 ) -> Result<Option<spark_common::settings::ModelSettings>> {
@@ -465,7 +459,7 @@ pub fn workspace_model_defaults(
     group.validate().map_err(|_| {
         invalid(
             &path,
-            "Invalid model defaults; select exactly one provider or profile and nonempty optional fields.",
+            "Invalid model defaults; select a provider and nonempty optional fields.",
         )
     })?;
     Ok(Some(group))
@@ -489,8 +483,6 @@ pub fn execution_configuration(
 ) -> Result<ExecutionConfiguration> {
     let path = config_dir.join("spark.toml");
     validate_execution_sections(&path, &document.values)?;
-    let providers: spark_common::provider_settings::ProviderConnections =
-        document.section(&path, "providers")?.unwrap_or_default();
     let (mut agents, misconfigured_acp_harnesses) = agents_section(&path, document)?;
     agents.native = agents
         .native
@@ -513,9 +505,6 @@ pub fn execution_configuration(
             ui_dir: runtime.ui_dir,
             project_roots: runtime.project_roots,
         },
-        providers: providers
-            .resolve(env)
-            .map_err(|error| invalid(&path, error.to_string()))?,
         agents,
         misconfigured_acp_harnesses,
     })

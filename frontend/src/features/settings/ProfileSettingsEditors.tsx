@@ -7,68 +7,13 @@ import { Switch } from '@/components/ui/switch'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
-import { parseExecutionProfiles, parseLlmProfiles, type LlmProfileSettings, type ExecutionProfileSettings } from './services/profileSettings'
+import { parseExecutionProfiles, type ExecutionProfileSettings } from './services/profileSettings'
 import { useProfileSettingsEditor } from './hooks/useProfileSettingsEditor'
 import { SaveStatus } from './SaveStatus'
 import { SettingsSummary } from './SettingsSummary'
 
 const splitLines = (value: string) => value.split('\n').map((entry) => entry.trim()).filter(Boolean)
 const duplicateIds = (profiles: { id: string }[]) => profiles.some((profile, index) => !profile.id.trim() || profile.id !== profile.id.trim() || profiles.findIndex((entry) => entry.id === profile.id) !== index)
-const validEndpoint = (value: string) => {
-    try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash }
-    catch { return false }
-}
-
-export function LlmProfilesEditor() {
-    const id = useId()
-    const editor = useProfileSettingsEditor('llm_profiles', parseLlmProfiles)
-    const profiles = editor.draft ?? []
-    const invalid = duplicateIds(profiles) || profiles.some((profile) => !validEndpoint(profile.base_url) || !profile.models.length
-        || (profile.default_model && !profile.models.includes(profile.default_model))
-        || (profile.api_key_env && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(profile.api_key_env)))
-    const change = (index: number, patch: Partial<LlmProfileSettings>) => editor.setDraft(profiles.map((profile, at) => at === index ? { ...profile, ...patch } : profile))
-    return <Card><CardHeader><h2 className="text-base font-semibold">LLM profiles</h2></CardHeader><CardContent className="space-y-3">
-        {editor.pending ? <p role="status">Updating…</p> : !editor.saved && !editor.error ? <p role="status">Loading settings…</p> : null}
-        <p className="text-sm text-muted-foreground">Your own OpenAI-compatible model servers. API keys stay in environment variables; Spark saves only the variable names.</p>
-        <fieldset disabled={editor.pending || !editor.saved} className="space-y-4">
-            {profiles.map((profile, index) => {
-                const errors = {
-                    id: !profile.id.trim() || profile.id !== profile.id.trim() || profiles.filter((p) => p.id === profile.id).length > 1 ? 'Enter a unique, nonempty profile ID without surrounding whitespace.' : '',
-                    endpoint: !validEndpoint(profile.base_url) ? 'Use an HTTP(S) endpoint without embedded credentials, query parameters or fragments.' : '',
-                    credential: profile.api_key_env && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(profile.api_key_env) ? 'Enter an environment variable name, not a credential value.' : '',
-                    models: !profile.models.length || profile.models.some((m) => !m.trim()) ? 'Enter at least one nonempty model name.' : '',
-                    default: profile.default_model && !profile.models.includes(profile.default_model) ? 'Choose a default from this profile’s models.' : '',
-                }
-                const errorId = `${id}-${index}-errors`
-                return <details key={index} ref={(node) => { if (node && Object.values(errors).some(Boolean)) node.open = true }} className="space-y-3 rounded-xl bg-muted p-3">
-                <SettingsSummary>{profile.label || profile.id || `LLM profile ${index + 1}`} · {editor.saved?.credential_status?.[profile.id] ?? 'unsaved'}</SettingsSummary>
-                <Field><FieldLabel htmlFor={`${id}-${index}-id`}>Profile ID</FieldLabel><Input id={`${id}-${index}-id`} aria-label={`LLM profile ${index + 1} ID`} aria-invalid={!!errors.id} aria-describedby={errors.id ? errorId : undefined} value={profile.id} onChange={(event) => change(index, { id: event.target.value })} /></Field>
-                <Field><FieldLabel htmlFor={`${id}-${index}-label`}>Label</FieldLabel><Input id={`${id}-${index}-label`} value={profile.label ?? ''} onChange={(event) => change(index, { label: event.target.value || undefined })} /></Field>
-                <p className="text-xs text-muted-foreground">Provider: OpenAI compatible</p>
-                <Field><FieldLabel htmlFor={`${id}-${index}-endpoint`}>Endpoint</FieldLabel><Input id={`${id}-${index}-endpoint`} aria-invalid={!!errors.endpoint} aria-describedby={errors.endpoint ? errorId : undefined} value={profile.base_url} onChange={(event) => change(index, { base_url: event.target.value })} /></Field>
-                <Field><FieldLabel htmlFor={`${id}-${index}-credential`}>Credential environment variable</FieldLabel><Input id={`${id}-${index}-credential`} aria-invalid={!!errors.credential} aria-describedby={errors.credential ? errorId : undefined} value={profile.api_key_env ?? ''} onChange={(event) => change(index, { api_key_env: event.target.value || undefined })} /></Field>
-                <p className="text-xs text-muted-foreground">Saved credential status: {editor.saved?.credential_status?.[profile.id] ?? 'unsaved'}</p>
-                <Field><FieldLabel htmlFor={`${id}-${index}-models`}>Models (one per line)</FieldLabel><Textarea id={`${id}-${index}-models`} aria-invalid={!!errors.models} aria-describedby={errors.models ? errorId : undefined} value={profile.models.join('\n')} onChange={(event) => change(index, { models: event.target.value.split('\n') })} /></Field>
-                <Field><FieldLabel htmlFor={`${id}-${index}-default`}>Default model</FieldLabel><NativeSelect id={`${id}-${index}-default`} aria-label="Default model" aria-invalid={!!errors.default} aria-describedby={errors.default ? errorId : undefined} value={profile.default_model ?? ''} onChange={(event) => change(index, { default_model: event.target.value || undefined })}>
-                    <option value="">Require an explicit model</option>{profile.models.map((model, at) => <option key={at} value={model}>{model}</option>)}
-                </NativeSelect></Field>
-                <Label className="flex items-center gap-2 text-sm">
-                    <Switch checked={!!profile.vision} onCheckedChange={(vision) => change(index, { vision: vision || undefined })} />
-                    Supports image input (vision)
-                </Label>
-                <div id={errorId}>{Object.entries(errors).filter(([, error]) => error).map(([key, error]) => <p role="alert" key={key}>{error}</p>)}</div>
-                <Button variant="outline" onClick={() => editor.setDraft(profiles.filter((_, at) => at !== index))}>Delete LLM profile {profile.id}</Button>
-            </details>})}
-            <Button variant="outline" onClick={() => editor.setDraft([...profiles, { id: '', provider: 'openai_compatible', base_url: '', models: [] }])}>Add LLM profile</Button>
-        </fieldset>
-        {duplicateIds(profiles) && <p role="alert">Enter unique, nonempty profile IDs without surrounding whitespace.</p>}
-        <div className="flex flex-wrap gap-2"><Button size="sm" aria-label="Save LLM profiles" disabled={!editor.dirty || editor.pending || !!invalid || profiles.some((p) => p.models.some((m) => !m.trim()))} onClick={() => void editor.save()}>Save</Button>
-            <Button size="sm" aria-label="Discard LLM profiles changes" variant="ghost" disabled={editor.pending || (!editor.dirty && !editor.error)} onClick={() => void editor.discard()}>Discard</Button></div>
-        {!editor.draft && editor.saved?.repair_defaults && <Button variant="outline" disabled={editor.pending} onClick={() => editor.setDraft(editor.saved!.repair_defaults!)}>Reset to defaults</Button>}
-            {editor.saved?.validation_errors?.map((error) => <p role="alert" key={error}>{error}</p>)}
-            <SaveStatus message={editor.message} error={editor.error} dirty={editor.dirty} />
-    </CardContent></Card>
-}
 
 const EXECUTION_MODE_PLACES: Record<ExecutionProfileSettings['mode'], string> = { native: 'On this computer', local_container: 'In a local container' }
 

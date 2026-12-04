@@ -14,13 +14,13 @@ import {
     effortLabel,
     findModelMetadata,
     isChoiceAvailable,
-    harnessSelection,
     modelRequirement,
     isProviderChecking,
     isProviderUnavailable,
     isSameModelRef,
     partitionGroupGenerations,
     pinInheritedModelSettings,
+    providerIdentity,
     recordRecentModel,
     resolveModelSettings,
     selectModelSettings,
@@ -29,7 +29,6 @@ import {
     type ModelChoiceOption,
     type ResolvedModelInfo,
 } from './modelSelection'
-import { useLlmProfiles } from '@/lib/useLlmProfiles'
 import { effortNames, providerLabel as labelOf, sessionControls, type SessionControlValue } from '@/lib/llmSuggestions'
 import type { ModelSettings } from '@/lib/api/settingsApi'
 
@@ -80,7 +79,6 @@ export function ModelChooser({
     onOpenChange,
 }: ModelChooserProps) {
     const id = useId()
-    const profiles = useLlmProfiles()
     const discovery = useModelOptions(projectPath)
     const { pinned, recent } = useModelPreferences()
 
@@ -120,22 +118,22 @@ export function ModelChooser({
     const unavailable = (provider: string) => isProviderUnavailable(discovery, provider)
     const checking = (provider: string) => isProviderChecking(discovery, provider)
 
-    const isInherited = !value.provider && !value.llm_profile
-    // Lookups go by the harness and profile the selectors resolve to, as a launch resolves them.
-    const owned = { ...value, ...harnessSelection(value, profiles) }
-    const below = { ...EMPTY_MODEL_SETTINGS, ...inherited, ...harnessSelection(inherited ?? EMPTY_MODEL_SETTINGS, profiles) }
+    const isInherited = !value.provider
+    // Lookups go by the normalized harness selector, as a launch resolves it.
+    const owned = { ...value, provider: providerIdentity(value.provider) }
+    const below = { ...EMPTY_MODEL_SETTINGS, ...inherited, provider: providerIdentity(inherited?.provider) }
     const effective = effectiveModelSettings(owned, inherited && below)
-    const resolved = resolveModelSettings(effective, profiles, discovery)
-    const defaults = resolveModelSettings(below, profiles, discovery)
+    const resolved = resolveModelSettings(effective, discovery)
+    const defaults = resolveModelSettings(below, discovery)
     // A selection with no model to run, its own or inherited, shows as such, not as a catalog default it won't run.
-    const incomplete = modelRequirement(effective, profiles, statuses) === 'missing'
+    const incomplete = modelRequirement(effective, statuses) === 'missing'
     const invalidModel = invalidModelProp || incomplete
     const invalidMessage = incomplete
-        ? 'Choose a model for this provider or profile.'
-        : 'Choose a compatible model for this provider or profile.'
+        ? 'Choose a model for this provider.'
+        : 'Choose a compatible model for this provider.'
     const isUsingDefault = isInherited || (!value.model && !incomplete)
 
-    const { groups, rows: allRows, unavailableProviders } = buildModelCatalog(profiles, discovery, excludeAcp)
+    const { groups, rows: allRows, unavailableProviders } = buildModelCatalog(discovery, excludeAcp)
 
     const query = search.trim().toLowerCase()
     const filteredRows = query
@@ -145,23 +143,20 @@ export function ModelChooser({
             row.providerKey,
             providerLabel(row.providerKey),
             groups[row.groupIndex]?.label,
-            row.llm_profile,
             row.groupLabel,
         ].some((text) => text?.toLowerCase().includes(query)))
         : allRows
 
-    const context = groups.find((group) => (
-        effective.llm_profile
-            ? group.profile === effective.llm_profile
-            : group.provider === effective.provider && !group.profile
-    )) || groups.find((group) => Boolean(group.profile) || !unavailable(group.provider)) || groups[0]
+    const context = groups.find((group) => group.provider === effective.provider)
+        || groups.find((group) => !unavailable(group.provider))
+        || groups[0]
     const custom = Boolean(context)
-        && (Boolean(context?.profile) || !unavailable(context.provider))
+        && !unavailable(context.provider)
         && Boolean(query)
         && !filteredRows.some((row) => row.model.toLowerCase() === query || row.label.toLowerCase() === query)
 
-    // Keep known-unavailable entries (including unconfigured profiles) out of Pinned and Recent sections.
-    const availableQuickRows = allRows.filter((row) => isChoiceAvailable(row, profiles, discovery))
+    // Keep known-unavailable entries out of Pinned and Recent sections.
+    const availableQuickRows = allRows.filter((row) => isChoiceAvailable(row, discovery))
     const pinnedRows = !query
         ? pinned.map((ref) => availableQuickRows.find((row) => isSameModelRef(row, ref))).filter((row): row is ModelChoiceOption => Boolean(row))
         : []
@@ -173,7 +168,7 @@ export function ModelChooser({
         : []
 
     const chosen = (choice: ModelChoiceOption) =>
-        (value.model ?? '') === choice.model && owned.provider === choice.provider && owned.llm_profile === choice.llm_profile
+        (value.model ?? '') === choice.model && owned.provider === choice.provider
 
     // Give each visible model one Arrow stop when search is empty, with Pinned and Recent taking precedence over regular groups.
     const quickRefs = [...pinnedRows, ...recentRows]
@@ -189,8 +184,8 @@ export function ModelChooser({
         }
     }
     const visibleGroups = groups.map((group, index) => {
-        const groupKey = `${group.provider}:${group.profile ?? ''}`
-        const groupDisplayName = `${providerLabel(group.provider)}${group.profile ? ` / ${group.label}` : ''}`
+        const groupKey = group.provider
+        const groupDisplayName = providerLabel(group.provider)
         const groupRows = filteredRows.filter((row) => row.groupIndex === index)
         const { primary, older } = query
             ? { primary: groupRows, older: [] as ModelChoiceOption[] }
@@ -205,16 +200,15 @@ export function ModelChooser({
             primaryEntries,
             olderEntries,
             olderExpanded,
-            isChecking: !group.profile && checking(group.provider),
+            isChecking: checking(group.provider),
         }
     }).filter(({ primaryEntries, olderEntries, isChecking }) => primaryEntries.length > 0 || olderEntries.length > 0 || isChecking)
     const customChoice: RenderChoice | null = custom && context
         ? {
             groupIndex: -1,
-            groupLabel: context.profile ? `${providerLabel(context.provider)} / ${context.label}` : providerLabel(context.provider),
+            groupLabel: providerLabel(context.provider),
             providerKey: context.provider,
-            provider: context.profile ? null : context.provider,
-            llm_profile: context.profile,
+            provider: context.provider,
             model: search.trim(),
             label: `Use "${search.trim()}" as a custom model`,
             isDefault: false,
@@ -253,10 +247,9 @@ export function ModelChooser({
     const unlisted = layout === 'fields'
         && !invalidModel
         && Boolean(owned.provider)
-        && !owned.llm_profile
         && Boolean(value.model)
         && !unavailable(owned.provider!)
-        && Boolean(discovery?.payload?.models.some((entry) => entry.provider === owned.provider && !entry.llm_profile))
+        && Boolean(discovery?.payload?.models.some((entry) => entry.provider === owned.provider))
         && !findModelMetadata(discovery, owned.provider, value.model)
     const note = invalidModel ? `${id}-error` : unlisted ? `${id}-unlisted` : undefined
 
@@ -279,8 +272,8 @@ export function ModelChooser({
         return `${entry.model} · ${formattedEffort}`
     }
 
-    const select = (selection: { provider: string | null; llm_profile: string | null; model: string | null }) =>
-        selectModelSettings(value, selection, profiles, discovery, inherited)
+    const select = (selection: { provider: string | null; model: string | null }) =>
+        selectModelSettings(value, selection, discovery, inherited)
 
     const resolveEditableBase = (preserveEffort = false) => {
         if (!isInherited) return value
@@ -290,8 +283,8 @@ export function ModelChooser({
     }
 
     const commitModel = (choice: RenderChoice) => {
-        if (choice.section !== 'custom' && isChoiceAvailable(choice, profiles, discovery)) {
-            recordRecentModel({ provider: choice.provider, llm_profile: choice.llm_profile, model: choice.model })
+        if (choice.section !== 'custom' && isChoiceAvailable(choice, discovery)) {
+            recordRecentModel({ provider: choice.provider, model: choice.model })
         }
         onChange({ ...select(choice), reasoning_effort: value.reasoning_effort })
         setOpen(false)
@@ -428,7 +421,7 @@ export function ModelChooser({
             : `Pin ${choice.label} (${choice.groupLabel})`
         return (
             <div
-                key={`${choice.section}:${choice.groupIndex}:${choice.provider ?? ''}:${choice.llm_profile ?? ''}:${choice.model}`}
+                key={`${choice.section}:${choice.groupIndex}:${choice.provider ?? ''}:${choice.model}`}
                 className="group/row flex items-center gap-0.5"
             >
                 <button
@@ -461,7 +454,7 @@ export function ModelChooser({
                         aria-label={pinAriaLabel}
                         aria-pressed={pinnedState}
                         title={pinnedState ? 'Unpin model' : 'Pin model'}
-                        onClick={() => togglePinnedModel({ provider: choice.provider, llm_profile: choice.llm_profile, model: choice.model })}
+                        onClick={() => togglePinnedModel({ provider: choice.provider, model: choice.model })}
                         className={`inline-flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring ${pinnedState ? 'text-foreground' : 'opacity-60 group-hover/row:opacity-100 focus-visible:opacity-100'}`}
                     >
                         <Star aria-hidden="true" className={`size-3.5 ${pinnedState ? 'fill-current' : ''}`} />
@@ -572,7 +565,7 @@ export function ModelChooser({
                                 type="button"
                                 variant="ghost"
                                 className="my-1 h-auto w-full justify-start whitespace-normal text-left text-xs"
-                                aria-pressed={!value.provider && !value.llm_profile && !value.model}
+                                aria-pressed={!value.provider && !value.model}
                                 onClick={() => {
                                     onChange(EMPTY_MODEL_SETTINGS)
                                     setOpen(false)
@@ -751,23 +744,16 @@ export function ModelChooser({
                                     </button>
                                     {unavailableOpen && (
                                         <div className="mt-1 max-h-40 space-y-2 overflow-y-auto px-2 py-1 text-xs">
-                                            {unavailableProviders.map((provider) => {
-                                                const isHarness = Boolean(statuses?.[provider]?.setup_status)
-                                                    || provider === 'codex'
-                                                    || provider === 'claude-code'
-                                                    || provider.startsWith('acp:')
-                                                const settingsSection = isHarness ? 'Agent harnesses' : 'Provider connections'
-                                                return (
-                                                    <div key={provider} role="group" aria-label={providerLabel(provider)}>
-                                                        <div className="font-medium text-foreground">{providerLabel(provider)}</div>
-                                                        <p role="status" className="text-muted-foreground">
-                                                            {statuses?.[provider]?.setup_status === 'unauthenticated' ? 'Authentication required. ' : ''}
-                                                            Model discovery unavailable. {statuses?.[provider]?.error}
-                                                            {` Check and fix it under Settings › Models & accounts › ${settingsSection}.`}
-                                                        </p>
-                                                    </div>
-                                                )
-                                            })}
+                                            {unavailableProviders.map((provider) => (
+                                                <div key={provider} role="group" aria-label={providerLabel(provider)}>
+                                                    <div className="font-medium text-foreground">{providerLabel(provider)}</div>
+                                                    <p role="status" className="text-muted-foreground">
+                                                        {statuses?.[provider]?.setup_status === 'unauthenticated' ? 'Authentication required. ' : ''}
+                                                        Model discovery unavailable. {statuses?.[provider]?.error}
+                                                        {' Check and fix it under Settings › Models & accounts › Agent harnesses.'}
+                                                    </p>
+                                                </div>
+                                            ))}
                                         </div>
                                     )}
                                 </div>

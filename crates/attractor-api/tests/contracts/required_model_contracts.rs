@@ -43,7 +43,6 @@ fn fixture(root: &Path, spark_toml: &str) -> Fixture {
     let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
-        providers: Default::default(),
         agents: Default::default(),
         project_root: root.join("project"),
         data_dir: root.join("spark-home"),
@@ -168,13 +167,11 @@ fn codex_and_claude_code_nodes_without_model_refuse_launch_and_name_each_node() 
 }
 
 #[test]
-fn direct_provider_and_profile_without_model_refuse_while_profile_default_model_launches() {
+fn direct_provider_without_model_refuses() {
     let temp = tempfile::tempdir().unwrap();
     let f = fixture(
         temp.path(),
-        "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n\
-         [llm_profiles.no_default]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"m1\"]\n\
-         [llm_profiles.with_default]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"m1\"]\ndefault_model = \"m1\"\n",
+        "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n",
     );
 
     let direct = f.start(
@@ -194,59 +191,6 @@ fn direct_provider_and_profile_without_model_refuse_while_profile_default_model_
     assert!(
         error.contains("direct_node") && error.contains("anthropic"),
         "{error}"
-    );
-
-    let no_default = f.start(
-        "run-profile-missing",
-        flow(
-            "profile_missing",
-            json!({}),
-            &[(
-                "profile_node",
-                json!({"execution": {"llm_profile": "no_default"}}),
-            )],
-        ),
-        PipelineStartRequest::default(),
-    );
-    assert_eq!(no_default["status"], "validation_error", "{no_default}");
-    let error = no_default["error"].as_str().unwrap();
-    assert!(
-        error.contains("profile_node") && error.contains("no_default"),
-        "{error}"
-    );
-
-    let with_default = f.start(
-        "run-profile-default",
-        flow(
-            "profile_default",
-            json!({}),
-            &[(
-                "profile_node",
-                json!({"execution": {"llm_profile": "with_default"}}),
-            )],
-        ),
-        PipelineStartRequest::default(),
-    );
-    assert_eq!(with_default["status"], "started", "{with_default}");
-    assert_eq!(
-        f.take(),
-        vec![("profile_node".into(), "openai_compatible".into(), None)]
-    );
-
-    // Run-wide profile with default_model also launches and records its default model.
-    let run_wide = f.start(
-        "run-wide-profile-default",
-        flow("run_wide_default", json!({}), &[("task", json!({}))]),
-        PipelineStartRequest {
-            llm_profile: Some("with_default".into()),
-            ..Default::default()
-        },
-    );
-    assert_eq!(run_wide["status"], "started", "{run_wide}");
-    assert_eq!(run_wide["model"], "m1");
-    assert_eq!(
-        f.take(),
-        vec![("task".into(), "openai_compatible".into(), None)]
     );
 }
 
@@ -733,7 +677,6 @@ fn non_choice_acp_harness_records_revealed_model_or_harness_default_and_marker_i
         temp.path(),
         &format!(
             "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n\
-             [llm_profiles.with_default]\nprovider = \"openai_compatible\"\nbase_url = \"http://localhost:4000/v1\"\nmodels = [\"m1\"]\ndefault_model = \"m1\"\n\
              {}{}{}",
             acp_harness_toml("legacy", FAKE_ACP, &legacy_script),
             acp_harness_toml("opaque", FAKE_ACP, &opaque_script),
@@ -890,11 +833,6 @@ fn non_choice_acp_harness_records_revealed_model_or_harness_default_and_marker_i
             "run-marker-anthropic",
             json!({"llm_provider": "anthropic", "llm_model": ACP_HARNESS_DEFAULT_MODEL}),
             "anthropic",
-        ),
-        (
-            "run-marker-profile",
-            json!({"llm_profile": "with_default", "llm_model": ACP_HARNESS_DEFAULT_MODEL}),
-            "with_default",
         ),
     ] {
         let refused = f.start(

@@ -390,7 +390,7 @@ fn failing_inherited_model_settings_report_the_level_that_failed() {
     let snapshot = conversations
         .get_snapshot("chat-sender", Some(&harness.project))
         .unwrap();
-    for field in ["provider", "llm_profile", "model", "reasoning_effort"] {
+    for field in ["provider", "model", "reasoning_effort"] {
         assert!(snapshot[field].is_null(), "{field}: {snapshot}");
     }
     let mut row =
@@ -403,7 +403,7 @@ fn failing_inherited_model_settings_report_the_level_that_failed() {
     conversations.decorate_conversation_row(&mut row).unwrap();
     assert_eq!(
         row.payload.unwrap()["effective"],
-        json!({"provider": null, "llm_profile": null, "model": null, "reasoning_effort": null})
+        json!({"provider": null, "model": null, "reasoning_effort": null})
     );
 
     // A role naming its own failing harness reports source "role" even when the workspace default also fails.

@@ -166,7 +166,6 @@ impl Home {
                 "chat_mode": chat_mode,
                 "provider": "codex",
                 "model": null,
-                "llm_profile": null,
                 "reasoning_effort": null,
                 "title": "Delegated",
                 "created_at": "2026-01-01T00:00:00Z",

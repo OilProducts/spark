@@ -110,7 +110,6 @@ fn conversation_service_reads_python_state_sidecars_and_truncates_tool_output_fo
         .get_snapshot("conversation-a", Some(project_path))
         .expect("snapshot");
     assert_eq!(snapshot["title"], "Summarize this");
-    assert_eq!(snapshot["llm_profile"], Value::Null);
     assert_eq!(snapshot["event_log"][0]["message"], "Review requested");
     assert_eq!(snapshot["flow_run_requests"][0]["id"], "request-a");
     assert_eq!(snapshot["segments"][0]["tool_call"]["output_size"], 8196);
@@ -186,7 +185,6 @@ fn conversation_settings_update_creates_shell_state_handle_and_mode_change_once(
     assert_eq!(snapshot["chat_mode"], "plan");
     assert_eq!(snapshot["provider"], "openai");
     assert_eq!(snapshot["model"], "gpt-5");
-    assert_eq!(snapshot["llm_profile"], Value::Null);
     assert_eq!(snapshot["reasoning_effort"], "high");
     assert_eq!(snapshot["turns"].as_array().expect("turns").len(), 1);
     assert_eq!(snapshot["turns"][0]["kind"], "mode_change");
@@ -253,7 +251,7 @@ fn conversation_settings_update_creates_shell_state_handle_and_mode_change_once(
 }
 
 #[test]
-fn conversation_service_defaults_llm_profile_and_allocates_summary_handles() {
+fn conversation_service_reads_shell_and_allocates_summary_handles() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let project_path = "/projects/defaults-app";
@@ -266,7 +264,6 @@ fn conversation_service_defaults_llm_profile_and_allocates_summary_handles() {
         .get_snapshot("conversation-shell", Some(project_path))
         .expect("shell");
     assert_eq!(shell["revision"], 0);
-    assert_eq!(shell["llm_profile"], Value::Null);
 
     write_state(
         &project.conversations_dir,
@@ -292,7 +289,7 @@ fn conversation_service_defaults_llm_profile_and_allocates_summary_handles() {
     let legacy = service
         .get_snapshot("conversation-legacy-defaults", Some(project_path))
         .expect("legacy snapshot");
-    assert_eq!(legacy["llm_profile"], Value::Null);
+    assert_eq!(legacy["provider"], "codex");
 
     let summaries = service
         .list_project_conversations(project_path)
@@ -383,7 +380,6 @@ pub(super) fn settings(root: &Path) -> SparkSettings {
     let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
-        providers: Default::default(),
         agents: Default::default(),
         project_root: root.join("source"),
         data_dir: root.join("spark-home"),

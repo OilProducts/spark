@@ -120,23 +120,6 @@ impl AttractorApiService {
         flow_roots(&self.settings, project_path)
     }
 
-    pub fn list_llm_profiles(&self) -> RuntimeRouteResponse {
-        let path = self.settings.config_dir.join("spark.toml");
-        let document = match spark_storage::settings::read_settings_document(&path) {
-            Ok(document) => document,
-            Err(error) => {
-                return RuntimeRouteResponse::json(400, json!({"detail": error.to_string()}))
-            }
-        };
-        match unified_llm_adapter::profiles::parse_llm_profiles(&document.values) {
-            Ok(profiles) => RuntimeRouteResponse::json(
-                200,
-                json!({"profiles": profiles.values().map(|profile| profile.to_public_value(&unified_llm_adapter::profiles::ProcessLlmProfileEnvironment)).collect::<Vec<_>>(), "revision": document.revision}),
-            ),
-            Err(error) => RuntimeRouteResponse::json(400, json!({"detail": error.to_string()})),
-        }
-    }
-
     pub fn get_execution_placement_settings(&self) -> RuntimeRouteResponse {
         execution_placement_settings(&self.settings)
     }

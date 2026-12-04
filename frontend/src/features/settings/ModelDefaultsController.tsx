@@ -12,7 +12,7 @@ export function ModelDefaultsController() {
             void fetchModelSettings().then(({ effective, validation_errors }) => {
                 if (cancelled) return
                 if (validation_errors?.length) { setError('Workspace model defaults are invalid. Repair them in Settings.'); return }
-                useStore.getState().setUiDefaults({ llm_provider: effective?.provider ?? '', llm_profile: effective?.llm_profile ?? '',
+                useStore.getState().setUiDefaults({ llm_provider: effective?.provider ?? '',
                     llm_model: effective?.model ?? '', reasoning_effort: effective?.reasoning_effort ?? '', reasoning_summary: effective?.reasoning_summary == null ? '' : String(effective.reasoning_summary) })
                 setError('')
             }).catch((error: unknown) => { if (!cancelled) setError(error instanceof Error ? error.message : 'Unable to load workspace model defaults.') })

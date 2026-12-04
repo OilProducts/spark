@@ -367,7 +367,6 @@ fn retry_and_continue_record_recovery_artifacts_and_delegate_to_attractor() {
                 conversation_handle: Some("amber-anchor".to_string()),
                 model: Some("gpt-5".to_string()),
                 llm_provider: Some("openai".to_string()),
-                llm_profile: Some("implementation".to_string()),
                 reasoning_effort: Some("high".to_string()),
                 flow_name: Some("ignored".to_string()),
             },
@@ -402,10 +401,6 @@ fn retry_and_continue_record_recovery_artifacts_and_delegate_to_attractor() {
         Some("snapshot")
     );
     assert_eq!(continued_record.llm_provider, "openai");
-    assert_eq!(
-        continued_record.llm_profile.as_deref(),
-        Some("implementation")
-    );
     assert_eq!(continued_record.reasoning_effort.as_deref(), Some("high"));
 
     let continue_snapshot = service
@@ -503,7 +498,6 @@ fn seed_conversation(settings: &SparkSettings, project_path: &str, conversation_
             "chat_mode": "chat",
             "provider": "codex",
             "model": null,
-            "llm_profile": null,
             "reasoning_effort": null,
             "title": "Run thread",
             "created_at": "2026-01-01T00:00:00Z",
@@ -552,7 +546,6 @@ fn settings(root: &Path) -> SparkSettings {
     let settings = SparkSettings {
         startup_sources: Default::default(),
         connections: Default::default(),
-        providers: Default::default(),
         agents: Default::default(),
         project_root: root.join("project"),
         data_dir: root.join("spark-home"),
