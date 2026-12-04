@@ -884,37 +884,41 @@ fn settings(root: &Path) -> SparkSettings {
 
 #[test]
 fn named_launches_execute_the_resolved_form() {
-    use std::io::{BufRead, Read, Write};
-    use std::net::TcpListener;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
 
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     fs::create_dir_all(&settings.config_dir).expect("config");
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    listener.set_nonblocking(true).expect("nonblocking");
-    let address = listener.local_addr().expect("address");
     fs::write(
         settings.config_dir.join("spark.toml"),
-        "[models]\nprovider='openai_compatible'\nmodel='config-model'\n[agents]\nmax_turns=5\n",
+        "[models]\nprovider='codex'\nmodel='config-model'\n[agents]\nmax_turns=5\n",
     )
     .expect("spark.toml");
-    let client = unified_llm_adapter::Client::from_env_map(
-        &std::collections::BTreeMap::from([
-            (
-                "OPENAI_COMPATIBLE_BASE_URL".to_string(),
-                format!("http://{address}/v1"),
-            ),
-            ("OPENAI_COMPATIBLE_API_KEY".to_string(), "test".to_string()),
-        ]),
-        Some("openai_compatible"),
-    )
-    .expect("client");
+    let requests: Arc<std::sync::Mutex<Vec<spark_agent_adapter::CodergenBackendRequest>>> =
+        Arc::default();
+    struct RecordingBackend(
+        Arc<std::sync::Mutex<Vec<spark_agent_adapter::CodergenBackendRequest>>>,
+    );
+    impl spark_agent_adapter::CodergenBackend for RecordingBackend {
+        fn run(
+            &mut self,
+            request: spark_agent_adapter::CodergenBackendRequest,
+        ) -> Result<spark_agent_adapter::CodergenBackendOutput, spark_agent_adapter::CodergenError>
+        {
+            self.0.lock().unwrap().push(request);
+            Ok(spark_agent_adapter::CodergenBackendOutput::text(
+                r#"{"decision":"done"}"#,
+            ))
+        }
+    }
+    let captured_requests = Arc::clone(&requests);
     let service = AttractorApiService::new_with_runtime_handler_runner_factory(
         settings.clone(),
         Arc::new(move || {
-            attractor_runtime::RuntimeHandlerRunner::new().with_rust_llm_client(client.clone())
+            let captured = Arc::clone(&captured_requests);
+            attractor_runtime::RuntimeHandlerRunner::new().with_codergen_backend_factory(
+                move || Box::new(RecordingBackend(Arc::clone(&captured))),
+            )
         }),
     );
     let flow = json!({
@@ -990,7 +994,7 @@ fn named_launches_execute_the_resolved_form() {
             run_id: Some(run_id.to_string()),
             flow_name: Some(name.clone()),
             model: Some("launch-model".to_string()),
-            llm_provider: Some("openai_compatible".to_string()),
+            llm_provider: Some("codex".to_string()),
             working_directory: temp.path().join("project").to_string_lossy().into_owned(),
             ..Default::default()
         })
@@ -1012,59 +1016,21 @@ fn named_launches_execute_the_resolved_form() {
         "---\ntype: Role\nexecution:\n  llm_model: role-model\n---\n\nYou are a careful reviewer.\n",
     )
     .expect("role");
-    let server = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let mut requests = Vec::new();
-        while requests.len() < 2 {
-            let mut stream = match listener.accept() {
-                Ok((stream, _)) => stream,
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::WouldBlock
-                        && Instant::now() < deadline =>
-                {
-                    std::thread::sleep(Duration::from_millis(10));
-                    continue;
-                }
-                Err(error) => panic!("missing LLM request: {error}"),
-            };
-            stream.set_nonblocking(false).expect("blocking");
-            let mut reader = std::io::BufReader::new(stream.try_clone().expect("clone"));
-            let mut length = 0;
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).expect("header");
-                if line == "\r\n" {
-                    break;
-                }
-                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = value.trim().parse::<usize>().expect("length");
-                }
-            }
-            let mut body = vec![0; length];
-            reader.read_exact(&mut body).expect("body");
-            let body: serde_json::Value = serde_json::from_slice(&body).expect("json");
-            let response = json!({"id":"r","object":"chat.completion","model":body["model"],"choices":[{"index":0,"message":{"role":"assistant","content":"{\"decision\":\"done\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}).to_string();
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response).expect("respond");
-            requests.push(body);
-        }
-        requests
-    });
 
     let started = launch("inline-roles");
     assert_eq!(started.body["status"], "started", "{}", started.body);
-    let requests = server.join().expect("server");
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
     // A role's model beats the launch override; the node's own beats the role's.
-    assert_eq!(requests[0]["model"], "role-model");
-    assert_eq!(requests[1]["model"], "node-model");
+    assert_eq!(requests[0].model.as_deref(), Some("role-model"));
+    assert_eq!(requests[1].model.as_deref(), Some("node-model"));
     for (request, part) in requests.iter().zip(["first", "second"]) {
-        let body = request.to_string();
         assert!(
-            body.contains(
-                "You are a careful reviewer.\\n\\nReview the {part} part."
-                    .replace("{part}", part)
-                    .as_str()
-            ),
-            "{body}"
+            request.prompt.contains(&format!(
+                "You are a careful reviewer.\n\nReview the {part} part."
+            )),
+            "{}",
+            request.prompt
         );
     }
 

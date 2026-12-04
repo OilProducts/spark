@@ -721,90 +721,90 @@ fn live_usage_does_not_write_run_record_mid_stage() {
     assert_eq!(observations[1], (Some(10), "concurrent-status".to_string()));
 }
 
-/// An `openai` model that makes a tool round then answers: 100 then 200
-/// input tokens, 10 output each.
-struct ToolRoundModel;
+/// A mock harness backend that streams three cumulative usage updates and completes.
+struct MultiRequestUsageBackend;
 
-impl unified_llm_adapter::ProviderAdapter for ToolRoundModel {
-    fn name(&self) -> &str {
-        "openai"
+impl spark_agent_adapter::CodergenBackend for MultiRequestUsageBackend {
+    fn run(
+        &mut self,
+        request: spark_agent_adapter::CodergenBackendRequest,
+    ) -> Result<spark_agent_adapter::CodergenBackendOutput, spark_agent_adapter::CodergenError>
+    {
+        self.run_with_event_sink(request, None)
     }
 
-    fn complete(
-        &self,
-        _request: unified_llm_adapter::Request,
-    ) -> Result<unified_llm_adapter::Response, unified_llm_adapter::AdapterError> {
-        unreachable!("native nodes stream")
-    }
-
-    fn stream(
-        &self,
-        request: unified_llm_adapter::Request,
-    ) -> Result<unified_llm_adapter::StreamEvents, unified_llm_adapter::AdapterError> {
-        use unified_llm_adapter::{FinishReason, StreamEvent, StreamEventType, ToolCall, Usage};
-        let tool_round = !request
-            .messages
-            .iter()
-            .any(|message| message.role == unified_llm_adapter::MessageRole::Tool);
-        let (mut events, input_tokens) = if tool_round {
-            let call = ToolCall::new("call-1", "shell", json!({"command": "true"}));
-            (
-                vec![StreamEvent {
-                    tool_call: Some(call),
-                    ..StreamEvent::new(StreamEventType::ToolCallEnd)
-                }],
-                100,
-            )
-        } else {
-            (
-                vec![StreamEvent::text_delta("{\"decision\":\"done\"}")],
-                200,
-            )
-        };
-        let reason = if tool_round {
-            FinishReason::ToolCalls
-        } else {
-            FinishReason::Stop
-        };
-        events.push(StreamEvent::finish(
-            reason,
-            Some(Usage {
-                input_tokens,
-                output_tokens: 10,
-                ..Usage::default()
+    fn run_with_event_sink(
+        &mut self,
+        request: spark_agent_adapter::CodergenBackendRequest,
+        event_sink: Option<spark_agent_adapter::CodergenEventSink>,
+    ) -> Result<spark_agent_adapter::CodergenBackendOutput, spark_agent_adapter::CodergenError>
+    {
+        let mut events = Vec::new();
+        for (input, output) in [(100u64, 10u64), (300u64, 20u64), (500u64, 30u64)] {
+            let event = spark_agent_adapter::CodergenEvent::new(
+                "codex_app_server_session_event",
+                BTreeMap::from([
+                    ("node_id".to_string(), json!(request.node_id)),
+                    ("model".to_string(), json!(request.model)),
+                    ("kind".to_string(), json!("token_usage_updated")),
+                    (
+                        "token_usage".to_string(),
+                        json!({"total": {"inputTokens": input, "outputTokens": output, "totalTokens": input + output}}),
+                    ),
+                ]),
+            );
+            if let Some(sink) = &event_sink {
+                sink(event.clone());
+            }
+            events.push(event);
+        }
+        let completed = spark_agent_adapter::CodergenEvent::new(
+            "codex_app_server_request_completed",
+            BTreeMap::from([
+                ("node_id".to_string(), json!(request.node_id)),
+                ("model".to_string(), json!(request.model)),
+                (
+                    "token_usage".to_string(),
+                    json!({"total": {"inputTokens": 500, "outputTokens": 30, "totalTokens": 530}}),
+                ),
+            ]),
+        );
+        events.push(completed);
+        Ok(spark_agent_adapter::CodergenBackendOutput {
+            response: spark_agent_adapter::CodergenBackendResponse::Text(
+                "{\"decision\":\"done\"}".to_string(),
+            ),
+            events,
+            usage: Some(spark_agent_adapter::Usage {
+                input_tokens: 500,
+                output_tokens: 30,
+                total_tokens: 530,
+                ..Default::default()
             }),
-        ));
-        Ok(unified_llm_adapter::stream_events(
-            events.into_iter().map(Ok),
-        ))
+            resume_metadata: BTreeMap::new(),
+        })
     }
 }
 
-/// Runs a flow whose build node is a native agent session with a tool round,
-/// and returns the persisted record and the build node's activity events.
-fn run_native_tool_round_node(temp: &Path) -> (RunRecord, Vec<spark_storage::ActivityEvent>) {
+/// Runs a flow whose build node emits three live usage updates, and returns
+/// the persisted record and the build node's activity events.
+fn run_multi_request_usage_node(temp: &Path) -> (RunRecord, Vec<spark_storage::ActivityEvent>) {
     let store = RunStore::for_runs_dir(temp.join("runs"));
     let project_path = temp.join("project");
     std::fs::create_dir_all(&project_path).expect("project dir");
-    let runner = RuntimeHandlerRunner::new().with_codergen_backend_factory(|| {
-        let model: Arc<dyn unified_llm_adapter::ProviderAdapter> = Arc::new(ToolRoundModel);
-        let client = unified_llm_adapter::Client::from_adapters(vec![model], None).expect("client");
-        Box::new(spark_agent_adapter::RustLlmCodergenBackend::new(client))
-    });
+    let runner = RuntimeHandlerRunner::new()
+        .with_codergen_backend_factory(|| Box::new(MultiRequestUsageBackend));
     let mut flow = agent_flow();
     let build = flow.nodes.get_mut("build").expect("build node");
     build.execution = Some(attractor_core::ExecutionConfig {
-        llm_provider: Some("openai".to_string()),
+        llm_provider: Some("codex".to_string()),
         llm_model: Some("gpt-5.5".to_string()),
         ..Default::default()
     });
-    build
-        .extensions
-        .insert("codergen.requires_tools".to_string(), json!(true));
     let result = PipelineExecutor::new(runner)
         .execute(ExecuteRunRequest {
             store: store.clone(),
-            record: record("run-native-usage", &project_path),
+            record: record("run-harness-usage", &project_path),
             flow,
             flow_definition_json: None,
             launch_context: LaunchContext::empty(),
@@ -815,7 +815,7 @@ fn run_native_tool_round_node(temp: &Path) -> (RunRecord, Vec<spark_storage::Act
         .expect("execute");
     assert_eq!(result.status, "completed");
     let paths = store
-        .run_root(&project_path.to_string_lossy(), "run-native-usage")
+        .run_root(&project_path.to_string_lossy(), "run-harness-usage")
         .expect("run root");
     let build = store
         .list_node_executions(&paths)
@@ -835,12 +835,10 @@ fn run_native_tool_round_node(temp: &Path) -> (RunRecord, Vec<spark_storage::Act
 }
 
 #[test]
-fn a_native_nodes_run_record_usage_sums_every_model_request() {
+fn a_harness_nodes_run_record_usage_sums_every_model_request() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let (record, _) = run_native_tool_round_node(temp.path());
+    let (record, _) = run_multi_request_usage_node(temp.path());
 
-    // The tool round, the unconstrained answer, and the decision-envelope
-    // node's final answer under its schema: three requests.
     assert_eq!(record.token_usage, Some(530));
     let breakdown = record.token_usage_breakdown.expect("breakdown");
     assert_eq!(breakdown["input_tokens"], 500);
@@ -849,17 +847,15 @@ fn a_native_nodes_run_record_usage_sums_every_model_request() {
 }
 
 #[test]
-fn a_native_nodes_live_usage_is_its_running_total_across_requests() {
+fn a_harness_nodes_live_usage_is_its_running_total_across_requests() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let (_, events) = run_native_tool_round_node(temp.path());
+    let (_, events) = run_multi_request_usage_node(temp.path());
 
-    // Live usage as the runtime projects the node's events while it runs:
-    // after each usage event, the node's running total.
     let mut usage = RunUsageAccumulator::new("fallback");
     let mut live = Vec::new();
     for event in &events {
         usage.apply_activity_events(std::slice::from_ref(event));
-        if event.event["payload"]["kind"] == json!("model_usage_update") {
+        if event.event["payload"]["kind"] == json!("token_usage_updated") {
             live.push(usage.breakdown().expect("live usage").totals.input_tokens);
         }
     }

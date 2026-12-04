@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -549,7 +548,7 @@ fn worker_run_node_process_routes_llm_nodes_to_rust_adapter_boundary() {
                         "prompt": "Write a worker note"
                     },
                     "execution": {
-                        "llm_provider": "OpenAI",
+                        "llm_provider": "codex",
                         "llm_model": "gpt-boundary"
                     }
                 }
@@ -562,16 +561,18 @@ fn worker_run_node_process_routes_llm_nodes_to_rust_adapter_boundary() {
         "logs_root": null,
         "working_dir": ".",
         "backend_name": null,
-        "agent_settings": {"task": {"provider": "openai", "model": "gpt-boundary"}},
+        "agent_settings": {"task": {"provider": "codex", "model": "gpt-boundary"}},
         "config_dir": null
     });
-    let listener = TcpListener::bind("127.0.0.1:0").expect("unused local listener");
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    let temp = tempfile::tempdir().expect("tempdir");
+    let missing_codex = temp.path().join("missing-codex-bin");
     let mut child = Command::new(binary)
         .args(["worker", "run-node"])
-        .env("OPENAI_API_KEY", "test-key")
-        .env("OPENAI_BASE_URL", base_url)
+        .env("SPARK_CODEX_APP_SERVER_BIN", &missing_codex)
+        .env(
+            "ATTRACTOR_CODEX_RUNTIME_ROOT",
+            temp.path().join("codex-runtime"),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -609,9 +610,10 @@ fn worker_run_node_process_routes_llm_nodes_to_rust_adapter_boundary() {
     let reason = frame["outcome"]["failure_reason"]
         .as_str()
         .expect("failure reason");
-    assert!(reason.contains("NetworkError"));
-    assert!(reason.contains("Provider 'openai' HTTP network failed"));
-    assert!(!reason.contains("no HTTP transport is configured"));
+    assert!(
+        reason.to_ascii_lowercase().contains("codex"),
+        "expected codex harness failure reason, got: {reason}"
+    );
 }
 
 /// A Claude CLI that never reads stdin, so a prompt larger than the pipe

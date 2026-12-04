@@ -36,7 +36,7 @@ pub(crate) fn build_codex_runtime_environment_with_settings(
     }
     let existing_path_key = env_map
         .keys()
-        .find(|key| crate::local_environment::is_path_key(key))
+        .find(|key| crate::process_env::is_path_key(key))
         .cloned();
     let path = existing_path_key
         .as_deref()
@@ -83,7 +83,7 @@ pub(crate) fn build_codex_runtime_environment_with_settings(
 
     // On Windows these replace an inherited spelling such as `UserProfile`,
     // which would otherwise reach the child after them and win.
-    crate::local_environment::merge_env(
+    crate::process_env::merge_env(
         &mut env_map,
         [
             ("HOME", runtime_root.clone()),

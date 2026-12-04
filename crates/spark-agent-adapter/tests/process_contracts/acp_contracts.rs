@@ -148,7 +148,7 @@ fn acp_unix_launch_searches_path_from_the_work_area_past_files_it_cannot_run() {
         acp::discover(
             "project",
             &harness,
-            spark_agent_adapter::EnvironmentInheritancePolicy::InheritNone,
+            spark_common::agent_settings::EnvironmentInheritancePolicy::InheritNone,
             &project,
         )
     };
@@ -177,7 +177,7 @@ fn acp_unix_launch_searches_path_from_the_work_area_past_files_it_cannot_run() {
     let found = acp::discover(
         "project",
         &harness,
-        spark_agent_adapter::EnvironmentInheritancePolicy::InheritNone,
+        spark_common::agent_settings::EnvironmentInheritancePolicy::InheritNone,
         &project,
     );
     assert_eq!(found.setup_status, "ready", "{:?}", found.error);
@@ -257,7 +257,7 @@ fn setup(request: &AgentTurnRequest) -> acp::AcpDiscovery {
     acp::discover(
         "fake",
         &harness,
-        spark_agent_adapter::EnvironmentInheritancePolicy::InheritCoreOnly,
+        spark_common::agent_settings::EnvironmentInheritancePolicy::InheritCoreOnly,
         Path::new(&request.project_path),
     )
 }
@@ -1716,9 +1716,7 @@ fn acp_parallel_runs_of_one_flow_node_keep_separate_sessions() {
     };
     let runs = ["run-a", "run-b"].map(|run_id| {
         let request = node(run_id);
-        std::thread::spawn(move || {
-            RustLlmCodergenBackend::new(unified_llm_adapter::Client::new()).run(request)
-        })
+        std::thread::spawn(move || RustLlmCodergenBackend::new().run(request))
     });
     // Both prompts are open at once before either may finish.
     let waited = std::time::Instant::now();
@@ -1747,18 +1745,15 @@ fn acp_parallel_runs_of_one_flow_node_keep_separate_sessions() {
         .iter()
         .all(|params| params.get("systemPrompt").is_none()));
 
-    let error = run_utility_call(
-        &unified_llm_adapter::Client::new(),
-        &UtilityCall {
-            provider: Some("acp:fake".to_string()),
-            model: None,
-            reasoning_effort: None,
-            instructions: "Summarize.".to_string(),
-            input: "Text.".to_string(),
-            metadata: base.metadata.clone(),
-            timeout: std::time::Duration::from_secs(5),
-        },
-    )
+    let error = run_utility_call(&UtilityCall {
+        provider: Some("acp:fake".to_string()),
+        model: None,
+        reasoning_effort: None,
+        instructions: "Summarize.".to_string(),
+        input: "Text.".to_string(),
+        metadata: base.metadata.clone(),
+        timeout: std::time::Duration::from_secs(5),
+    })
     .expect_err("utility calls need a utility-capable provider");
     assert!(error.contains("does not run utility calls"), "{error}");
 }
@@ -1780,7 +1775,7 @@ fn chat(
             seen.lock().unwrap().push(event);
         })
     };
-    let backend = RustLlmAgentTurnBackend::new(unified_llm_adapter::Client::new());
+    let backend = RustLlmAgentTurnBackend::new();
     let result = backend.run_turn_with_event_sink(request, Some(sink));
     let seen = seen.lock().unwrap().clone();
     (result, seen)
@@ -1788,8 +1783,7 @@ fn chat(
 
 fn interrupt_chat(project: &str, conversation: &str) -> bool {
     use spark_agent_adapter::{AgentTurnBackend, RustLlmAgentTurnBackend};
-    RustLlmAgentTurnBackend::new(unified_llm_adapter::Client::new())
-        .interrupt_turn(project, conversation)
+    RustLlmAgentTurnBackend::new().interrupt_turn(project, conversation)
 }
 
 fn terminals(events: &[TurnStreamEvent]) -> Vec<Option<String>> {
@@ -2386,7 +2380,7 @@ fn acp_chat_form_answers_reach_only_the_live_turn_that_asked() {
                 "provider": "acp:fake",
             }))
             .unwrap();
-            RustLlmAgentTurnBackend::new(unified_llm_adapter::Client::new())
+            RustLlmAgentTurnBackend::new()
                 .answer_request_user_input(request)
                 .unwrap()
         }

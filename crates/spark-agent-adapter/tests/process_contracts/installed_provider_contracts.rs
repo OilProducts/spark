@@ -15,7 +15,6 @@ use spark_agent_adapter::{
 };
 use spark_common::debug::{CODEX_JSONRPC_TRACE_PATH_METADATA_KEY, ENV_SPARK_DEBUG_CODEX_JSONRPC};
 use spark_common::events::{TurnStreamChannel, TurnStreamEvent, TurnStreamEventKind};
-use unified_llm_adapter::Client;
 
 use super::test_support::ENV_LOCK;
 
@@ -129,7 +128,7 @@ fn installed_claude_code_accepts_image_blocks_and_file_references() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let temp = tempfile::tempdir().expect("tempdir");
-    let output = RustLlmAgentTurnBackend::new(Client::new())
+    let output = RustLlmAgentTurnBackend::new()
         .run_turn(request(temp.path(), "claude-code"))
         .expect("installed claude turn");
     // The image is not referenced in the text, so a colour proves the native

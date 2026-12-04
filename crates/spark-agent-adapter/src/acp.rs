@@ -50,13 +50,13 @@ use tokio::sync::mpsc::{
 use tokio::time::Instant;
 
 use crate::acp_antigravity;
+use crate::agent::HistoryTurn;
 use crate::agent::{
     AgentRawLogLine, AgentTurnEventSink, AgentTurnOutput, AgentTurnRequest,
     AGENT_INSTRUCTIONS_METADATA_KEY,
 };
 use crate::codergen::{ClarificationHandler, ClarificationReply};
 use crate::file_changes::{self, prefixed, FileChange};
-use crate::history::HistoryTurn;
 use crate::stdio_transport::{self, sleep_until, Endpoints, Incoming, Outgoing, Stop, LIMITS};
 
 pub const ACP_BACKEND: &str = "acp";
@@ -858,12 +858,12 @@ fn spark_path(
     inheritance: EnvironmentInheritancePolicy,
     channel_env: &[(String, String)],
 ) -> Option<(String, OsString)> {
-    let inherited = crate::local_environment::inherited_environment(inheritance);
+    let inherited = crate::process_env::inherited_environment(inheritance);
     let path = inherited
         .iter()
         .chain(&harness.env)
         .chain(channel_env.iter().map(|(key, value)| (key, value)))
-        .filter(|(key, _)| crate::local_environment::is_path_key(key))
+        .filter(|(key, _)| crate::process_env::is_path_key(key))
         .last()
         .map(|(_, value)| value.as_str());
     crate::process_env::spark_agent_environment(path)
@@ -880,7 +880,7 @@ fn harness_command(
     cwd: Option<&Path>,
     bindings: impl IntoIterator<Item = (String, OsString)>,
 ) -> Command {
-    let env = crate::local_environment::inherited_environment(inheritance)
+    let env = crate::process_env::inherited_environment(inheritance)
         .into_iter()
         .chain(harness.env.clone())
         .map(|(key, value)| (key, OsString::from(value)))
@@ -901,7 +901,7 @@ fn harness_command(
     // [`ensure_found`] stops a launch the system would look for past the
     // child's `PATH`.
     match cfg!(windows)
-        .then(|| crate::local_environment::child_program(&named))
+        .then(|| crate::process_env::child_program(&named))
         .flatten()
     {
         Some(program) => command(program.as_os_str()),
@@ -911,7 +911,7 @@ fn harness_command(
 
 /// Whether `command` from [`harness_command`] runs a program its child finds.
 fn found(command: &Command) -> bool {
-    crate::local_environment::child_program(command).is_some()
+    crate::process_env::child_program(command).is_some()
 }
 
 /// Stops a launch the system would look for past the child's `PATH`: on
@@ -926,10 +926,7 @@ fn ensure_found(command: &Command) -> std::io::Result<()> {
     let pathless_name = || {
         Path::new(command.get_program()).components().count() == 1
             && !command.get_envs().any(|(key, value)| {
-                value.is_some()
-                    && key
-                        .to_str()
-                        .is_some_and(crate::local_environment::is_path_key)
+                value.is_some() && key.to_str().is_some_and(crate::process_env::is_path_key)
             })
     };
     if (cfg!(windows) || pathless_name()) && !found(command) {
@@ -945,7 +942,7 @@ pub fn launch_generation(
     harness: &AcpHarness,
     inheritance: EnvironmentInheritancePolicy,
 ) -> String {
-    let inherited = crate::local_environment::inherited_environment(inheritance);
+    let inherited = crate::process_env::inherited_environment(inheritance);
     spark_common::project::sha256_hex(
         json!([harness.generation(inheritance), inherited])
             .to_string()
@@ -2256,7 +2253,7 @@ fn launch_command(
     // an argument, as multiline instructions would bring.
     let program = Path::new(command.get_program());
     if cfg!(windows)
-        && crate::local_environment::is_batch_file(program)
+        && crate::process_env::is_batch_file(program)
         && command
             .get_args()
             .any(|arg| arg.to_string_lossy().contains(['\r', '\n']))
@@ -2298,7 +2295,6 @@ fn fresh_context(
         let (who, text) = match turn {
             HistoryTurn::User(turn) => ("User", turn.text()),
             HistoryTurn::Assistant(turn) => ("Assistant", turn.text()),
-            _ => continue,
         };
         if !text.trim().is_empty() {
             lines.push(format!("{who}: {text}"));
@@ -5103,13 +5099,13 @@ pub fn read_antigravity_usage(
     );
     ensure_found(&command)
         .map_err(|error| format!("Could not launch {}: {error}", harness.executable))?;
-    crate::local_environment::configure_process_group(&mut command);
+    crate::process_env::configure_process_group(&mut command);
     command
         .args(["-p", "/usage", "--output-format", "json"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let child = crate::local_environment::spawn_process_group(command)
+    let child = crate::process_env::spawn_process_group(command)
         .map_err(|error| format!("Could not launch {}: {error}", harness.executable))?;
     let group = child.id();
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -5122,7 +5118,7 @@ pub fn read_antigravity_usage(
             return Err(format!("Could not read Antigravity usage: {error}"));
         }
         Err(_) => {
-            crate::local_environment::terminate_process_group(group, None);
+            crate::process_env::terminate_process_group(group, None);
             return Err(format!(
                 "Antigravity did not report its usage within {}s.",
                 USAGE_TIMEOUT.as_secs()
@@ -5634,8 +5630,8 @@ done
         // The warm session's next turn never waits on the expired tool,
         // which the harness never updates.
         chat.history = vec![
-            HistoryTurn::User(crate::history::UserTurn::new("Hi.")),
-            HistoryTurn::Assistant(crate::history::AssistantTurn::new("Hello.")),
+            HistoryTurn::User(crate::agent::UserTurn::new("Hi.")),
+            HistoryTurn::Assistant(crate::agent::AssistantTurn::new("Hello.")),
         ];
         chat.metadata.extend(turn.record.unwrap().to_metadata());
         let (next, waited) = timed(&chat);
@@ -5685,7 +5681,7 @@ done
 
     #[test]
     fn fresh_context_keeps_newest_turns_within_budget_and_truncates_oversized_turn() {
-        use crate::history::{AssistantTurn, UserTurn};
+        use crate::agent::{AssistantTurn, UserTurn};
 
         let history = vec![
             HistoryTurn::User(UserTurn::new(

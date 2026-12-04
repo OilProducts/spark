@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use spark_common::settings::SparkSettings;
 
-use crate::conversations::{capture_execution_settings, EnvironmentAgentTurnBackend};
+use crate::conversations::capture_execution_settings;
 use crate::{WorkspaceError, WorkspaceResult};
 
 pub const UTILITY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -25,9 +25,6 @@ pub fn utility_complete(
     };
     let execution_settings = capture_execution_settings(settings, &group)?;
     let metadata = BTreeMap::from([("spark.execution.settings".to_string(), execution_settings)]);
-    let client = EnvironmentAgentTurnBackend::new(settings.config_dir.clone())
-        .client_for_execution(&metadata, &spark_common::paths::utf8_env_vars())
-        .map_err(|error| WorkspaceError::ServiceUnavailable(error.message))?;
     let call = spark_agent_adapter::UtilityCall {
         provider: group.provider.clone(),
         model: group.model.clone(),
@@ -37,7 +34,7 @@ pub fn utility_complete(
         metadata,
         timeout: UTILITY_TIMEOUT,
     };
-    spark_agent_adapter::run_utility_call(&client, &call)
+    spark_agent_adapter::run_utility_call(&call)
         .map(Some)
         .map_err(|error| {
             WorkspaceError::ServiceUnavailable(format!("Utility call failed: {error}"))

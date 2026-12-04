@@ -7,14 +7,14 @@ use attractor_runtime::{CreateRunRequest, RunStore};
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};
+use spark_agent_adapter::{
+    CodergenBackend, CodergenBackendOutput, CodergenBackendRequest, CodergenBackendResponse,
+    CodergenError, Usage,
+};
 use spark_common::settings::SparkSettings;
-use spark_http::build_app_with_rust_llm_client;
+use spark_http::build_app_with_runtime_handler_runner_factory;
 use spark_storage::{ConversationRepository, ProjectRegistry};
 use tower::ServiceExt;
-use unified_llm_adapter::{
-    AdapterError, Client, FinishReason, Message, ProviderAdapter, Request as LlmRequest, Response,
-    StreamEvents, Usage,
-};
 
 #[tokio::test]
 async fn run_routes_launch_retry_continue_and_preserve_route_validation() {
@@ -237,19 +237,24 @@ async fn run_routes_launch_retry_continue_and_preserve_route_validation() {
 }
 
 #[tokio::test]
-async fn run_launch_route_executes_codergen_through_injected_rust_llm_client() {
+async fn run_launch_route_executes_codergen_through_injected_backend_factory() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).expect("project dir");
     let flow_name = crate::install_flow(&settings, simple_flow());
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let adapter: Arc<dyn ProviderAdapter> = Arc::new(RecordingAdapter::new(
-        "openai_compatible",
-        Arc::clone(&calls),
-    ));
-    let client = Client::from_adapters(vec![adapter], Some("openai_compatible")).expect("client");
-    let app = build_app_with_rust_llm_client(settings, client).expect("app");
+    let factory_calls = Arc::clone(&calls);
+    let app = build_app_with_runtime_handler_runner_factory(
+        settings,
+        Arc::new(move || {
+            let calls = Arc::clone(&factory_calls);
+            attractor_runtime::RuntimeHandlerRunner::new().with_codergen_backend_factory(
+                move || Box::new(RecordingCodergenBackend::new(Arc::clone(&calls))),
+            )
+        }),
+    )
+    .expect("app");
 
     let launched = request_json(
         app,
@@ -257,10 +262,10 @@ async fn run_launch_route_executes_codergen_through_injected_rust_llm_client() {
         "/workspace/api/runs/launch",
         Some(json!({
             "flow_name": flow_name,
-            "summary": "Launch through the Rust adapter boundary.",
+            "summary": "Launch through the harness backend boundary.",
             "project_path": project_path.to_string_lossy(),
             "model": "gpt-route-boundary",
-            "llm_provider": "openai_compatible",
+            "llm_provider": "codex",
             "reasoning_effort": "HIGH"
         })),
     )
@@ -275,26 +280,15 @@ async fn run_launch_route_executes_codergen_through_injected_rust_llm_client() {
     let requests = calls.lock().expect("calls");
     assert_eq!(requests.len(), 1);
     let request = &requests[0];
-    assert_eq!(request.provider.as_deref(), Some("openai_compatible"));
-    assert_eq!(request.model, "gpt-route-boundary");
-    assert_eq!(request.messages.len(), 1);
-    let prompt = request.messages[0].text();
-    assert!(prompt.starts_with("Write a route note\n\nStructured response contract:"));
-    assert!(prompt.contains("- \"done\": goes to \"done\". The route note is written."));
+    assert_eq!(request.provider, "codex");
+    assert_eq!(request.model.as_deref(), Some("gpt-route-boundary"));
+    assert!(request
+        .prompt
+        .starts_with("Write a route note\n\nStructured response contract:"));
+    assert!(request
+        .prompt
+        .contains("- \"done\": goes to \"done\". The route note is written."));
     assert_eq!(request.reasoning_effort.as_deref(), Some("high"));
-    assert_eq!(request.metadata["spark.runtime.source"], json!("codergen"));
-    assert_eq!(
-        request.metadata["spark.runtime.provider"],
-        json!("openai_compatible")
-    );
-    assert_eq!(
-        request.metadata["spark.runtime.model"],
-        json!("gpt-route-boundary")
-    );
-    assert_eq!(
-        request.metadata["spark.runtime.reasoning_effort"],
-        json!("high")
-    );
 }
 
 /// Only an admitted delegation fixes a run's ID; the public launch route
@@ -702,41 +696,33 @@ fn settings(root: &Path) -> SparkSettings {
     settings
 }
 
-struct RecordingAdapter {
-    name: &'static str,
-    calls: Arc<Mutex<Vec<LlmRequest>>>,
+struct RecordingCodergenBackend {
+    calls: Arc<Mutex<Vec<CodergenBackendRequest>>>,
 }
 
-impl RecordingAdapter {
-    fn new(name: &'static str, calls: Arc<Mutex<Vec<LlmRequest>>>) -> Self {
-        Self { name, calls }
+impl RecordingCodergenBackend {
+    fn new(calls: Arc<Mutex<Vec<CodergenBackendRequest>>>) -> Self {
+        Self { calls }
     }
 }
 
-impl ProviderAdapter for RecordingAdapter {
-    fn name(&self) -> &str {
-        self.name
-    }
-
-    fn complete(&self, request: LlmRequest) -> Result<Response, AdapterError> {
-        self.calls.lock().expect("calls").push(request.clone());
-        Ok(Response {
-            model: request.model.clone(),
-            provider: request.provider.clone().unwrap_or_default(),
-            message: Message::assistant(r#"{"decision": "done"}"#),
-            finish_reason: FinishReason::Stop,
-            usage: Usage {
+impl CodergenBackend for RecordingCodergenBackend {
+    fn run(
+        &mut self,
+        request: CodergenBackendRequest,
+    ) -> Result<CodergenBackendOutput, CodergenError> {
+        self.calls.lock().expect("calls").push(request);
+        Ok(CodergenBackendOutput {
+            response: CodergenBackendResponse::Text(r#"{"decision": "done"}"#.to_string()),
+            events: Vec::new(),
+            usage: Some(Usage {
                 input_tokens: 2,
                 output_tokens: 3,
                 total_tokens: 5,
                 ..Usage::default()
-            },
-            ..Response::default()
+            }),
+            resume_metadata: Default::default(),
         })
-    }
-
-    fn stream(&self, _request: LlmRequest) -> Result<StreamEvents, AdapterError> {
-        unimplemented!("workspace route codergen uses complete")
     }
 }
 

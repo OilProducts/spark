@@ -146,23 +146,6 @@ pub fn validate_model_settings_fields(
         if normalized != provider {
             return Err("Use the canonical provider identifier.".into());
         }
-        // The catalog describes the unified LLM adapter's API models; harnesses
-        // discover their own models, which may share ids.
-        if let Some(model) = value.model.as_deref().filter(|_| {
-            !matches!(
-                spark_common::agent_settings::HarnessIdentity::parse(provider),
-                Ok(Some(_))
-            )
-        }) {
-            let models = unified_llm_adapter::list_models(None);
-            if models.iter().any(|entry| entry.id == model)
-                && !models
-                    .iter()
-                    .any(|entry| entry.id == model && entry.provider == provider)
-            {
-                return Err("The model belongs to a different provider.".into());
-            }
-        }
         let is_harness_default = value
             .model
             .as_deref()
@@ -189,24 +172,14 @@ pub fn validate_model_settings_fields(
 }
 
 pub fn validate_provider(value: &str) -> Result<String, String> {
-    if let Some(harness @ spark_common::agent_settings::HarnessIdentity::Acp(_)) =
-        spark_common::agent_settings::HarnessIdentity::parse(value)?
-    {
-        return Ok(harness.selector());
-    }
-    let normalized = value.trim().to_lowercase();
-    match normalized.as_str() {
-        "codex" | "claude-code" | "openai" | "anthropic" | "gemini" | "openrouter" | "litellm"
-        | "openai_compatible" => Ok(normalized),
-        _ => Err(
-            "Provider must be acp:<harness id> or one of: codex, claude-code, openai, anthropic, gemini, openrouter, litellm, openai_compatible."
-                .to_string(),
-        ),
+    match spark_common::agent_settings::HarnessIdentity::parse(value)? {
+        Some(harness) => Ok(harness.selector()),
+        None => Err("Provider must be acp:<harness id> or one of: codex, claude-code.".to_string()),
     }
 }
 
-/// Native and API efforts are canonically lowercase; an ACP harness's effort
-/// IDs are opaque, so they are kept exactly.
+/// Codex and Claude Code efforts are canonically lowercase; an ACP harness's
+/// effort IDs are opaque, so they are kept exactly.
 pub fn validate_reasoning_effort(value: &str, provider: Option<&str>) -> Result<String, String> {
     let value = value.trim();
     let normalized = value.to_ascii_lowercase();

@@ -64,11 +64,10 @@ impl EnvironmentAgentTurnBackend {
             _config_dir: config_dir,
         }
     }
-    pub(crate) fn client_for_execution(
-        &self,
+
+    fn validate_captured_execution_configuration(
         metadata: &BTreeMap<String, Value>,
-        environment: &BTreeMap<String, String>,
-    ) -> Result<unified_llm_adapter::Client, AgentError> {
+    ) -> Result<(), AgentError> {
         if let Some(snapshot) = metadata.get("spark.execution.settings") {
             if let Some(configuration) = snapshot.get("configuration") {
                 let _: spark_storage::settings::ExecutionConfiguration =
@@ -78,29 +77,22 @@ impl EnvironmentAgentTurnBackend {
                         raw: None,
                     })?;
             }
-            unified_llm_adapter::Client::from_env_map(environment, None)
-                .and_then(|client| client.with_default_provider(None))
-        } else {
-            unified_llm_adapter::Client::from_env_map(environment, None)
         }
-        .map_err(adapter_error_to_agent_error)
+        Ok(())
     }
 }
 
 impl AgentTurnBackend for EnvironmentAgentTurnBackend {
     fn interrupt_turn(&self, project_path: &str, conversation_id: &str) -> bool {
-        RustLlmAgentTurnBackend::new(unified_llm_adapter::Client::new())
-            .interrupt_turn(project_path, conversation_id)
+        RustLlmAgentTurnBackend::new().interrupt_turn(project_path, conversation_id)
     }
 
     fn close_session(&self, project_path: &str, conversation_id: &str) {
-        RustLlmAgentTurnBackend::new(unified_llm_adapter::Client::new())
-            .close_session(project_path, conversation_id);
+        RustLlmAgentTurnBackend::new().close_session(project_path, conversation_id);
     }
 
     fn has_pending_acp_continuation(&self, project_path: &str, conversation_id: &str) -> bool {
-        RustLlmAgentTurnBackend::new(unified_llm_adapter::Client::new())
-            .has_pending_acp_continuation(project_path, conversation_id)
+        RustLlmAgentTurnBackend::new().has_pending_acp_continuation(project_path, conversation_id)
     }
 
     fn run_acp_continuation(
@@ -109,7 +101,7 @@ impl AgentTurnBackend for EnvironmentAgentTurnBackend {
         conversation_id: &str,
         event_sink: Option<AgentTurnEventSink>,
     ) -> Result<Option<AgentTurnOutput>, AgentError> {
-        RustLlmAgentTurnBackend::new(unified_llm_adapter::Client::new()).run_acp_continuation(
+        RustLlmAgentTurnBackend::new().run_acp_continuation(
             project_path,
             conversation_id,
             event_sink,
@@ -123,7 +115,7 @@ impl AgentTurnBackend for EnvironmentAgentTurnBackend {
         message_id: &str,
         message: &str,
     ) -> bool {
-        RustLlmAgentTurnBackend::new(unified_llm_adapter::Client::new()).send_message(
+        RustLlmAgentTurnBackend::new().send_message(
             project_path,
             conversation_id,
             message_id,
@@ -140,18 +132,16 @@ impl AgentTurnBackend for EnvironmentAgentTurnBackend {
         request: AgentTurnRequest,
         event_sink: Option<AgentTurnEventSink>,
     ) -> Result<AgentTurnOutput, AgentError> {
-        let client =
-            self.client_for_execution(&request.metadata, &spark_common::paths::utf8_env_vars())?;
-        RustLlmAgentTurnBackend::new(client).run_turn_with_event_sink(request, event_sink)
+        Self::validate_captured_execution_configuration(&request.metadata)?;
+        RustLlmAgentTurnBackend::new().run_turn_with_event_sink(request, event_sink)
     }
 
     fn answer_request_user_input(
         &self,
         request: AgentRequestUserInputAnswerRequest,
     ) -> Result<AgentTurnOutput, AgentError> {
-        let client =
-            self.client_for_execution(&request.metadata, &spark_common::paths::utf8_env_vars())?;
-        RustLlmAgentTurnBackend::new(client).answer_request_user_input(request)
+        Self::validate_captured_execution_configuration(&request.metadata)?;
+        RustLlmAgentTurnBackend::new().answer_request_user_input(request)
     }
 }
 
@@ -159,14 +149,6 @@ pub(super) fn default_agent_turn_backend(settings: &SparkSettings) -> Arc<dyn Ag
     Arc::new(EnvironmentAgentTurnBackend::new(
         settings.config_dir.clone(),
     ))
-}
-
-fn adapter_error_to_agent_error(error: unified_llm_adapter::AdapterError) -> AgentError {
-    AgentError {
-        message: error.to_string(),
-        retryable: error.retryable,
-        raw: serde_json::to_value(error).ok(),
-    }
 }
 
 pub(super) fn agent_turn_backend_error(error: AgentError) -> WorkspaceError {

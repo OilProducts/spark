@@ -327,11 +327,11 @@ fn summarizer_resolves_through_the_real_codergen_graph_lookup() {
     record.flow_name = flow.title.clone();
     let launch_model_context = attractor_core::ContextMap::from([
         (
-            unified_llm_adapter::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
+            attractor_core::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
             serde_json::json!("codex"),
         ),
         (
-            unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
+            attractor_core::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
             serde_json::json!("test-model"),
         ),
     ]);

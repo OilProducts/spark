@@ -8,12 +8,11 @@ use attractor_runtime::{
     NodeExecutor, RunRootPaths, RuntimeCodergen, RuntimeHandlerRunner,
 };
 use serde_json::{json, Value};
-use spark_agent_adapter::RustLlmCodergenBackend;
-use tempfile::tempdir;
-use unified_llm_adapter::{
-    stream_events, AdapterError, Client, FinishReason, Message, ProviderAdapter,
-    Request as LlmRequest, Response, StreamEvent, StreamEvents, Usage,
+use spark_agent_adapter::{
+    CodergenBackend, CodergenBackendOutput, CodergenBackendRequest, CodergenBackendResponse,
+    CodergenError, RustLlmCodergenBackend, Usage,
 };
+use tempfile::tempdir;
 
 #[test]
 fn runtime_codergen_wrapper_writes_stage_artifacts_and_maps_events() {
@@ -67,7 +66,7 @@ fn runtime_codergen_wrapper_writes_stage_artifacts_and_maps_events() {
 }
 
 #[test]
-fn runtime_codergen_executes_text_only_rust_backend_through_public_api() {
+fn runtime_codergen_executes_backend_writes_artifacts_and_forwards_metadata() {
     let graph = serde_json::from_value::<FlowDefinition>(json!({
         "schema_version": "2",
         "id": "g",
@@ -81,9 +80,13 @@ fn runtime_codergen_executes_text_only_rust_backend_through_public_api() {
                     "prompt": "Summarize $goal"
                 },
                 "execution": {
-                    "llm_provider": "OpenAI",
+                    "llm_provider": "acp:custom",
                     "llm_model": "gpt-runtime-text",
                     "reasoning_effort": "FutureEffort"
+                },
+                "extensions": {
+                    "codergen.requires_tools": true,
+                    "codergen.requires_session_events": true
                 }
             }
         }
@@ -94,10 +97,9 @@ fn runtime_codergen_executes_text_only_rust_backend_through_public_api() {
     let logs_root = tempdir().unwrap();
     let project = tempdir().unwrap();
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let adapter: Arc<dyn ProviderAdapter> =
-        Arc::new(RecordingProviderAdapter::new("openai", Arc::clone(&calls)));
-    let client = Client::from_adapters(vec![adapter], None).expect("client");
-    let backend = RustLlmCodergenBackend::new(client);
+    let backend = RecordingCodergenBackend {
+        calls: Arc::clone(&calls),
+    };
     let mut codergen =
         RuntimeCodergen::with_backend(graph, Some(logs_root.path().to_path_buf()), backend)
             .with_agent_settings(settings)
@@ -120,10 +122,6 @@ fn runtime_codergen_executes_text_only_rust_backend_through_public_api() {
     );
     assert_eq!(execution.usage.as_ref().expect("usage").total_tokens, 13);
     assert_eq!(
-        std::fs::read_to_string(logs_root.path().join("task/initial-context.txt")).unwrap(),
-        "Summarize Rust evidence"
-    );
-    assert_eq!(
         std::fs::read_to_string(logs_root.path().join("task/prompt.md")).unwrap(),
         "Summarize Rust evidence\n"
     );
@@ -139,252 +137,47 @@ fn runtime_codergen_executes_text_only_rust_backend_through_public_api() {
     .expect("status json");
     assert_eq!(status["status"], json!("completed"));
     assert!(status.get("outcome").is_none(), "{status}");
+    assert_eq!(status["usage"]["input_tokens"], json!(5));
+    assert_eq!(status["usage"]["output_tokens"], json!(8));
     assert_eq!(status["usage"]["total_tokens"], json!(13));
 
     let requests = calls.lock().expect("calls");
     assert_eq!(requests.len(), 1);
     let request = &requests[0];
-    assert_eq!(request.provider.as_deref(), Some("openai"));
-    assert_eq!(request.model, "gpt-runtime-text");
-    assert_eq!(
-        request.messages,
-        vec![Message::user("Summarize Rust evidence")]
-    );
+    assert_eq!(request.provider, "acp:custom");
+    assert_eq!(request.model.as_deref(), Some("gpt-runtime-text"));
+    assert_eq!(request.prompt, "Summarize Rust evidence");
     assert_eq!(request.reasoning_effort.as_deref(), Some("FutureEffort"));
-    assert_eq!(request.metadata["spark.runtime.source"], json!("codergen"));
-    assert_eq!(
-        request.metadata["spark.runtime.provider_selector"],
-        json!("openai")
-    );
+    assert_eq!(request.project_path.as_deref(), Some(project.path()));
     assert_eq!(request.metadata["test.marker"], json!("runtime-codergen"));
+    assert!(request.runtime_mode.requires_agent());
 }
 
-#[test]
-fn initial_context_persistence_failure_prevents_provider_execution() {
-    let graph = serde_json::from_value::<FlowDefinition>(json!({
-        "schema_version": "2",
-        "id": "g",
-        "title": "G",
-        "nodes": {
-            "task": {
-                "kind": "agent_task",
-                "config": {
-                    "kind": "agent_task",
-                    "prompt": "Never submit this"
-                },
-                "execution": {
-                    "llm_provider": "OpenAI",
-                    "llm_model": "blocked-model"
-                }
-            }
-        }
-    }))
-    .expect("flow parses");
-    let settings = node_settings(&graph, "task");
-    let graph = graph.to_runtime_dot_graph();
-    let logs_root = tempdir().unwrap();
-    std::fs::create_dir_all(logs_root.path().join("task/initial-context.txt"))
-        .expect("blocking directory");
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let adapter: Arc<dyn ProviderAdapter> =
-        Arc::new(RecordingProviderAdapter::new("openai", Arc::clone(&calls)));
-    let client = Client::from_adapters(vec![adapter], None).expect("client");
-    let mut codergen = RuntimeCodergen::with_backend(
-        graph,
-        Some(logs_root.path().to_path_buf()),
-        RustLlmCodergenBackend::new(client),
-    )
-    .with_agent_settings(settings);
-
-    let error = codergen
-        .execute("task", ContextMap::new())
-        .expect_err("capture must fail");
-
-    assert!(matches!(
-        error,
-        spark_agent_adapter::CodergenError::Artifact(_)
-    ));
-    assert!(calls.lock().expect("calls").is_empty());
+struct RecordingCodergenBackend {
+    calls: Arc<Mutex<Vec<CodergenBackendRequest>>>,
 }
 
-#[test]
-fn runtime_codergen_executes_agent_required_rust_session_backend_through_public_api() {
-    let graph = serde_json::from_value::<FlowDefinition>(json!({
-        "schema_version": "2",
-        "id": "g",
-        "title": "G",
-        "nodes": {
-            "task": {
-                "kind": "agent_task",
-                "config": {
-                    "kind": "agent_task",
-                    "prompt": "Inspect with tools"
-                },
-                "execution": {
-                    "llm_provider": "openai-compatible",
-                    "llm_model": "gpt-runtime-agent"
-                },
-                "extensions": {
-                    "codergen.requires_tools": true,
-                    "codergen.requires_session_events": true
-                }
-            }
-        }
-    }))
-    .expect("flow parses");
-    let settings = node_settings(&graph, "task");
-    let graph = graph.to_runtime_dot_graph();
-    let logs_root = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    std::fs::write(
-        project.path().join("AGENTS.md"),
-        "Keep the captured project instructions byte-exact.",
-    )
-    .expect("project instructions");
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let adapter: Arc<dyn ProviderAdapter> = Arc::new(RecordingProviderAdapter::new(
-        "openai_compatible",
-        Arc::clone(&calls),
-    ));
-    let client = Client::from_adapters(vec![adapter], None).expect("client");
-    let backend = RustLlmCodergenBackend::new(client);
-    let mut codergen =
-        RuntimeCodergen::with_backend(graph, Some(logs_root.path().to_path_buf()), backend)
-            .with_agent_settings(settings)
-            .with_runtime_context(
-                Some(project.path().to_path_buf()),
-                BTreeMap::from([
-                    ("spark.runtime.run_id".to_string(), json!("run-agent")),
-                    ("spark.runtime.root_run_id".to_string(), json!("root-agent")),
-                ]),
-            );
-
-    let execution = codergen
-        .execute("task", ContextMap::new())
-        .expect("codergen executes");
-
-    assert_eq!(execution.outcome.status.as_str(), "completed");
-    assert_eq!(
-        execution.response_text,
-        "runtime backend response for gpt-runtime-agent"
-    );
-    assert_eq!(execution.usage.as_ref().expect("usage").total_tokens, 13);
-    let status: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(logs_root.path().join("task/status.json")).unwrap(),
-    )
-    .expect("status json");
-    assert_eq!(status["status"], json!("completed"));
-    assert_eq!(status["usage"]["input_tokens"], json!(5));
-    assert_eq!(status["usage"]["output_tokens"], json!(8));
-    assert_eq!(
-        std::fs::read_to_string(logs_root.path().join("task/response.md"))
-            .unwrap()
-            .trim(),
-        "runtime backend response for gpt-runtime-agent"
-    );
-
-    let requests = calls.lock().expect("calls");
-    assert_eq!(requests.len(), 1);
-    let request = &requests[0];
-    assert_eq!(request.provider.as_deref(), Some("openai_compatible"));
-    assert_eq!(request.model, "gpt-runtime-agent");
-    assert_eq!(
-        request.messages.last(),
-        Some(&Message::user("Inspect with tools"))
-    );
-    assert!(!request.tools.is_empty());
-    let captured = std::fs::read_to_string(logs_root.path().join("task/initial-context.txt"))
-        .expect("initial context");
-    assert_eq!(
-        captured,
-        request
-            .messages
-            .iter()
-            .map(Message::text)
-            .collect::<String>()
-    );
-    assert!(captured.contains("Keep the captured project instructions byte-exact."));
-    assert_eq!(captured.matches("<tools>").count(), 1);
-    assert!(captured.ends_with("Inspect with tools"));
-    assert!(!captured.ends_with('\n'));
-    assert!(!captured.contains("\n---\n"));
-    assert!(logs_root.path().join("task/prompt.md").is_file());
-    assert_eq!(
-        request.metadata["spark.runtime.source"],
-        json!("agent_turn")
-    );
-    assert_eq!(
-        request.metadata["spark.runtime.project_path"],
-        json!(project.path().to_string_lossy().to_string())
-    );
-    assert_eq!(
-        request.metadata["spark.runtime.codergen.node_id"],
-        json!("task")
-    );
-    assert_eq!(
-        request.metadata["spark.runtime.codergen.runtime_mode"]["mode"],
-        json!("agent")
-    );
-}
-
-struct RecordingProviderAdapter {
-    name: &'static str,
-    calls: Arc<Mutex<Vec<LlmRequest>>>,
-}
-
-impl RecordingProviderAdapter {
-    fn new(name: &'static str, calls: Arc<Mutex<Vec<LlmRequest>>>) -> Self {
-        Self { name, calls }
-    }
-}
-
-impl ProviderAdapter for RecordingProviderAdapter {
-    fn name(&self) -> &str {
-        self.name
-    }
-
-    fn complete(&self, request: LlmRequest) -> Result<Response, AdapterError> {
-        self.calls.lock().expect("calls").push(request.clone());
-        Ok(recorded_response(&request))
-    }
-
-    fn stream(&self, request: LlmRequest) -> Result<StreamEvents, AdapterError> {
-        self.calls.lock().expect("calls").push(request.clone());
-        Ok(stream_events(
-            vec![
-                Ok(StreamEvent::text_delta(recorded_text(&request))),
-                Ok(StreamEvent::finish(
-                    FinishReason::Stop,
-                    Some(recorded_usage()),
-                )),
-            ]
-            .into_iter(),
-        ))
-    }
-}
-
-fn recorded_response(request: &LlmRequest) -> Response {
-    Response {
-        model: request.model.clone(),
-        provider: request.provider.clone().unwrap_or_default(),
-        message: Message::assistant(recorded_text(request)),
-        finish_reason: FinishReason::Stop,
-        usage: recorded_usage(),
-        ..Response::default()
-    }
-}
-
-fn recorded_text(request: &LlmRequest) -> String {
-    format!("runtime backend response for {}", request.model)
-}
-
-fn recorded_usage() -> Usage {
-    Usage {
-        input_tokens: 5,
-        output_tokens: 8,
-        total_tokens: 13,
-        cache_read_tokens: Some(2),
-        ..Usage::default()
+impl CodergenBackend for RecordingCodergenBackend {
+    fn run(
+        &mut self,
+        request: CodergenBackendRequest,
+    ) -> Result<CodergenBackendOutput, CodergenError> {
+        let model = request.model.clone().unwrap_or_default();
+        self.calls.lock().expect("calls").push(request);
+        Ok(CodergenBackendOutput {
+            response: CodergenBackendResponse::Text(format!(
+                "runtime backend response for {model}"
+            )),
+            events: Vec::new(),
+            usage: Some(Usage {
+                input_tokens: 5,
+                output_tokens: 8,
+                total_tokens: 13,
+                cache_read_tokens: Some(2),
+                ..Usage::default()
+            }),
+            resume_metadata: BTreeMap::new(),
+        })
     }
 }
 
@@ -752,7 +545,6 @@ send({'type':'result','subtype':'success','is_error':False,'result':'Steered','s
     let logs_root = tempdir().unwrap();
     let project = tempdir().unwrap();
     let backend = RustLlmCodergenBackend::with_intervention_broker(
-        Client::new(),
         spark_agent_adapter::CodergenSessionInterventionBroker::shared(),
     );
     let mut codergen =
@@ -777,7 +569,7 @@ send({'type':'result','subtype':'success','is_error':False,'result':'Steered','s
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         RuntimeHandlerRunner::new()
-            .with_rust_llm_client(Client::new())
+            .with_harness_codergen_backend()
             .request_child_intervention(attractor_runtime::ChildInterventionRequest {
                 child_run_id: "child-claude".to_string(),
                 message: "Fix the failing test.".to_string(),
@@ -2456,7 +2248,7 @@ for line in [
     );
     let runner = || {
         RuntimeHandlerRunner::new()
-            .with_codergen_backend_factory(|| Box::new(RustLlmCodergenBackend::new(Client::new())))
+            .with_codergen_backend_factory(|| Box::new(RustLlmCodergenBackend::new()))
     };
     let store = attractor_runtime::RunStore::for_runs_dir(temp.path().join("runs"));
     let seen = || std::fs::read_to_string(checkout.join("agent-env.txt")).unwrap_or_default();
@@ -2484,11 +2276,11 @@ for line in [
                     json!({"agents": agents}),
                 ),
                 (
-                    unified_llm_adapter::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
+                    attractor_core::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
                     json!("codex"),
                 ),
                 (
-                    unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
+                    attractor_core::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
                     json!("test-model"),
                 ),
             ]),
@@ -2578,7 +2370,7 @@ fn run_flow_on_acp(
     script["log"] = json!(log);
     let snapshot = acp_execution_snapshot(temp, &script);
     let runner = RuntimeHandlerRunner::new()
-        .with_codergen_backend_factory(|| Box::new(RustLlmCodergenBackend::new(Client::new())));
+        .with_codergen_backend_factory(|| Box::new(RustLlmCodergenBackend::new()));
     let mut record = attractor_core::RunRecord::new("run-acp", temp.to_string_lossy());
     // The launch requests Codex for the run unless the flow's defaults select
     // a harness, which a launch request would outrank.
@@ -2711,7 +2503,7 @@ fn acp_flow_session_controls_reach_the_resolved_harness_exactly_or_fail_before_p
 
     // Controls on a node that resolves no ACP harness fail before any launch.
     let temp = tempdir().unwrap();
-    own["task"]["execution"]["llm_provider"] = json!("openai");
+    own["task"]["execution"]["llm_provider"] = json!("codex");
     own["task"]["execution"]["llm_model"] = json!("gpt-5");
     let (result, log) = run_on_acp(temp.path(), own, script);
     assert_eq!(result.status, "failed");
@@ -2757,7 +2549,7 @@ fn acp_workflow_with_captured_profiles_runs_under_a_non_utf8_home() {
     let log = temp.path().join("acp.log");
     let script = json!({"log": log, "answers": [r#"{"decision": "done"}"#]});
     let snapshot = acp_execution_snapshot(temp.path(), &script);
-    let runner = RuntimeHandlerRunner::new().with_rust_llm_client(Client::new());
+    let runner = RuntimeHandlerRunner::new().with_harness_codergen_backend();
     let mut record = attractor_core::RunRecord::new("run-acp", temp.path().to_string_lossy());
     record.provider = "codex".to_string();
     record.llm_provider = "codex".to_string();
@@ -3028,11 +2820,11 @@ fn later_agent_tasks_receive_answered_owner_clarifications_only() {
 fn launch_settings(flow: &FlowDefinition) -> BTreeMap<String, attractor_core::AgentSettings> {
     let context = ContextMap::from([
         (
-            unified_llm_adapter::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
+            attractor_core::RUNTIME_LAUNCH_PROVIDER_KEY.to_string(),
             json!("codex"),
         ),
         (
-            unified_llm_adapter::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
+            attractor_core::RUNTIME_LAUNCH_MODEL_KEY.to_string(),
             json!("test-model"),
         ),
     ]);

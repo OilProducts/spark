@@ -117,7 +117,7 @@ fn settings(root: &Path) -> SparkSettings {
 fn service(settings: &SparkSettings) -> AttractorApiService {
     AttractorApiService::new_with_runtime_handler_runner_factory(
         settings.clone(),
-        attractor_api::rust_llm_runtime_handler_runner_factory(unified_llm_adapter::Client::new()),
+        attractor_api::harness_runtime_handler_runner_factory(),
     )
 }
 
@@ -1094,7 +1094,7 @@ fn flow_default_effort_reaches_the_cli_on_every_launch_path() {
                 reasoning_effort: Some("low".into()),
                 launch_context: Some(
                     [(
-                        unified_llm_adapter::RUNTIME_LAUNCH_REASONING_EFFORT_KEY.to_string(),
+                        attractor_core::RUNTIME_LAUNCH_REASONING_EFFORT_KEY.to_string(),
                         json!("medium"),
                     )]
                     .into()
@@ -1110,7 +1110,7 @@ fn flow_default_effort_reaches_the_cli_on_every_launch_path() {
             from_flow(PipelineStartRequest {
                 launch_context: Some(
                     [(
-                        unified_llm_adapter::RUNTIME_LAUNCH_REASONING_EFFORT_KEY.to_string(),
+                        attractor_core::RUNTIME_LAUNCH_REASONING_EFFORT_KEY.to_string(),
                         json!("medium"),
                     )]
                     .into()

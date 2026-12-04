@@ -324,7 +324,6 @@ dependencies = [
  "spark-common",
  "spark-storage",
  "tempfile",
- "unified-llm-adapter",
 ]
 
 [[package]]
@@ -386,7 +385,6 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "time",
- "unified-llm-adapter",
 ]
 
 [[package]]
@@ -4241,7 +4239,6 @@ dependencies = [
  "base64 0.22.1",
  "filetime",
  "futures-util",
- "glob",
  "jsonschema",
  "regex",
  "rustix",
@@ -4256,7 +4253,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "unified-llm-adapter",
  "uuid",
  "windows-sys 0.61.2",
 ]
@@ -4354,7 +4350,6 @@ dependencies = [
  "tokio-util",
  "tower",
  "tower-http",
- "unified-llm-adapter",
 ]
 
 [[package]]
@@ -4375,7 +4370,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "unified-llm-adapter",
 ]
 
 [[package]]
@@ -4439,7 +4433,6 @@ dependencies = [
  "time",
  "tokio",
  "toml 0.8.23",
- "unified-llm-adapter",
  "uuid",
 ]
 
@@ -5438,22 +5431,6 @@ name = "unicode-xid"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
-
-[[package]]
-name = "unified-llm-adapter"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "spark-assets",
- "tempfile",
- "thiserror 1.0.69",
- "time",
- "tokio",
- "toml 0.8.23",
-]
 
 [[package]]
 name = "unsafe-libyaml"

@@ -25,7 +25,6 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync",
 tokio-util = "0.7"
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["compression-gzip"] }
-unified-llm-adapter = { path = "../unified-llm-adapter" }
 
 [dev-dependencies]
 attractor-dsl = { path = "../attractor-dsl" }

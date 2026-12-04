@@ -456,10 +456,10 @@ fn failing_inherited_model_settings_report_the_level_that_failed() {
     );
 
     // Against a valid workspace default, a role whose override fails validation reports source "role".
-    write_workspace_models("[models]\nprovider = \"anthropic\"\nmodel = \"claude-sonnet-4-6\"\n");
+    write_workspace_models("[models]\nprovider = \"codex\"\nmodel = \"gpt-5.4\"\n");
     harness.org_role(
         "wrong-model",
-        "---\ntype: Role\nstanding: true\nexecution:\n  llm_model: gpt-6-astra\n---\n\nWrong model.\n",
+        "---\ntype: Role\nstanding: true\nexecution:\n  service_tier: invalid\n---\n\nWrong tier.\n",
     );
     let wrong_model = harness
         .roles
@@ -475,7 +475,7 @@ fn failing_inherited_model_settings_report_the_level_that_failed() {
         wrong_model_models["validation_errors"][0]
             .as_str()
             .unwrap_or_default()
-            .contains("different provider"),
+            .contains("service_tier"),
         "{wrong_model_models}"
     );
 

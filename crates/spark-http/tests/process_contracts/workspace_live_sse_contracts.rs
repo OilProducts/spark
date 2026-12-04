@@ -3513,7 +3513,7 @@ impl spark_agent_adapter::CodergenBackend for SlowStreamingCodergenBackend {
                         "channel": "assistant",
                         "content_delta": "Mid-node text",
                         "message": "Mid-node text",
-                        "source": {"backend": "rust_unified_llm_adapter"},
+                        "source": {"backend": "codex_app_server"},
                     }),
                 ),
             ]),

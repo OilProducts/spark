@@ -136,7 +136,7 @@ fn codex_and_claude_code_nodes_without_model_refuse_launch_and_name_each_node() 
     let temp = tempfile::tempdir().unwrap();
     let f = fixture(
         temp.path(),
-        "[models]\nprovider = \"openai\"\nmodel = \"gpt-5.4\"\n",
+        "[models]\nprovider = \"codex\"\nmodel = \"workspace-model\"\n",
     );
     let body = f.start(
         "run-missing-native",
@@ -175,23 +175,20 @@ fn direct_provider_without_model_refuses() {
     );
 
     let direct = f.start(
-        "run-direct-missing",
+        "run-direct-rejected",
         flow(
-            "direct_missing",
+            "direct_rejected",
             json!({}),
             &[(
                 "direct_node",
-                json!({"execution": {"llm_provider": "anthropic"}}),
+                json!({"execution": {"llm_provider": "anthropic", "llm_model": "claude-sonnet"}}),
             )],
         ),
         PipelineStartRequest::default(),
     );
     assert_eq!(direct["status"], "validation_error", "{direct}");
     let error = direct["error"].as_str().unwrap();
-    assert!(
-        error.contains("direct_node") && error.contains("anthropic"),
-        "{error}"
-    );
+    assert!(error.contains("anthropic"), "{error}");
 }
 
 #[test]
@@ -829,11 +826,6 @@ fn non_choice_acp_harness_records_revealed_model_or_harness_default_and_marker_i
             json!({"llm_provider": "claude-code", "llm_model": ACP_HARNESS_DEFAULT_MODEL}),
             "claude-code",
         ),
-        (
-            "run-marker-anthropic",
-            json!({"llm_provider": "anthropic", "llm_model": ACP_HARNESS_DEFAULT_MODEL}),
-            "anthropic",
-        ),
     ] {
         let refused = f.start(
             run_id,
@@ -876,7 +868,6 @@ fn launch_with_only_model_or_effort_without_harness_reports_no_harness_selected(
     let error = only_model["error"].as_str().unwrap();
     assert_eq!(error, NO_HARNESS_SELECTED_ERROR);
     assert!(!error.contains("No model is selected."));
-    assert!(!error.contains("Select exactly one provider or LLM profile."));
 
     let only_effort = f.start(
         "run-only-effort",
@@ -891,7 +882,6 @@ fn launch_with_only_model_or_effort_without_harness_reports_no_harness_selected(
     let error = only_effort["error"].as_str().unwrap();
     assert_eq!(error, NO_HARNESS_SELECTED_ERROR);
     assert!(!error.contains("No model is selected."));
-    assert!(!error.contains("Select exactly one provider or LLM profile."));
 
     for (run_id, execution) in [
         (

@@ -195,8 +195,7 @@ Runtime package data is Rust-owned:
 | --- | --- |
 | Packaged flows | [crates/spark-assets/assets/flows](crates/spark-assets/assets/flows) |
 | Packaged guides | [crates/spark-assets/assets/guides](crates/spark-assets/assets/guides) |
-| Model catalog | [crates/spark-assets/assets/unified_llm/data/models.json](crates/spark-assets/assets/unified_llm/data/models.json) |
 | Shared Rust test fixtures | [crates/test-fixtures](crates/test-fixtures) |
 | Frontend source | [frontend](frontend) |
 
-The asset crate embeds authored flows, guides, the model catalog, icons, and the built frontend. No Python package tree, wheel, sdist, or virtual environment is part of the supported runtime or install path.
+The asset crate embeds authored flows, guides, icons, and the built frontend. No Python package tree, wheel, sdist, or virtual environment is part of the supported runtime or install path.
