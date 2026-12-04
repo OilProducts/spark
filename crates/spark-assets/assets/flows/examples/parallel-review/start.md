@@ -1,8 +1,6 @@
 ---
 type: start
 title: start
-execution:
-  reasoning_effort: xhigh
 routes:
   next:
     to: plan

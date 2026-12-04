@@ -6,10 +6,6 @@ contracts:
   reads_context:
   - internal.project_work_dir
   response: decision_envelope
-execution:
-  llm_provider: claude-code
-  llm_model: claude-opus-5-5[1m]
-  reasoning_effort: xhigh
 routes:
   blocked:
     to: failed

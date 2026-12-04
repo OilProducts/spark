@@ -8,9 +8,6 @@ contracts:
   response: decision_envelope
 retry:
   max_retries: 1
-execution:
-  llm_model: gpt-6.2-sol
-  reasoning_effort: xhigh
 routes:
   blocked:
     to: failed

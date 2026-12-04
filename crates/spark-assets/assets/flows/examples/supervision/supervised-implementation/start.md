@@ -1,8 +1,6 @@
 ---
 type: start
 title: Start
-execution:
-  reasoning_effort: xhigh
 routes:
   next:
     to: manager

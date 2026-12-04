@@ -45,10 +45,6 @@ inputs:
   type: number
   description: Bound by the parent spec implementation run.
   required: false
-defaults:
-  llm_provider: codex
-  llm_model: gpt-6.2-sol
-  reasoning_effort: xhigh
 metadata:
   software_development:
     launcher: false
