@@ -70,8 +70,8 @@ pub use handlers::{
     fork_branch_requiring_recovery_decision, ChildInterventionRequest, ChildInterventionResult,
     ChildRunRequest, ChildRunResult, HandlerRuntime, HumanAnswer, HumanOption, HumanQuestion,
     Interviewer, QueueInterviewer, RuntimeHandlerFn, RuntimeHandlerRunner, HANDLER_CODERGEN,
-    HANDLER_EXIT, HANDLER_FAN_IN, HANDLER_MANAGER_LOOP, HANDLER_PARALLEL, HANDLER_START,
-    HANDLER_SWITCH, HANDLER_TOOL, HANDLER_WAIT_HUMAN,
+    HANDLER_EXIT, HANDLER_FAN_IN, HANDLER_MANAGER_LOOP, HANDLER_MAP, HANDLER_PARALLEL,
+    HANDLER_START, HANDLER_SWITCH, HANDLER_TOOL, HANDLER_WAIT_HUMAN,
 };
 pub use journals::{journal_entries_from_events, journal_entry_from_event};
 pub use paths::RunRootPaths;

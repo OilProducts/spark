@@ -10,6 +10,7 @@ const KNOWN_HANDLER_TYPES: &[&str] = &[
     "parallel.fan_in",
     "tool",
     "stack.manager_loop",
+    "map",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

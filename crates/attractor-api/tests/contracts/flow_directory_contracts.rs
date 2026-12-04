@@ -1576,3 +1576,204 @@ fn bundled_only_runs_continue_bundled_only_when_the_project_has_overrides() {
         .expect("context");
     assert!(!context.contains_key("internal.org_root"), "{context:?}");
 }
+
+#[test]
+fn map_node_okf_round_trip_child_validation_and_previews() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let bundled = temp.path().join("bundled");
+    let project = temp.path().join("project");
+    let child = flow_json(json!({
+        "schema_version": "2",
+        "id": "item-worker",
+        "title": "Bundled Item Worker",
+        "nodes": {
+            "start": {
+                "kind": "start",
+                "config": {"kind": "start"},
+                "routes": {"next": {"to": "done", "description": "Finish."}}
+            },
+            "done": {
+                "kind": "exit",
+                "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}
+            }
+        }
+    }))
+    .expect("child");
+    write_flow_dir(&bundled.join("flows/team/workers/item"), &child).expect("write child");
+
+    let parent = flow_json(json!({
+        "schema_version": "2",
+        "id": "map-parent",
+        "title": "Map Parent",
+        "inputs": [
+            {"key": "context.plan.items", "label": "Items"},
+            {"key": "context.shared.note", "label": "Note"}
+        ],
+        "nodes": {
+            "start": {
+                "kind": "start",
+                "config": {"kind": "start"},
+                "routes": {"next": {"to": "fan", "description": "Run items."}}
+            },
+            "fan": {
+                "kind": "map",
+                "label": "Run Each Item",
+                "config": {
+                    "kind": "map",
+                    "flow_ref": "workers/item",
+                    "items_from": "context.plan.items",
+                    "max_parallel": 3,
+                    "id_field": "id",
+                    "depends_on_field": "depends_on",
+                    "execution_field": "execution",
+                    "on_item_failure": "continue",
+                    "input_map": {
+                        "context.item": "item",
+                        "context.title": "item.title",
+                        "context.index": "index",
+                        "context.deps": "dependency_outputs",
+                        "context.note": "context.shared.note"
+                    },
+                    "output_map": {
+                        "context.result": "result"
+                    },
+                    "outputs_to": "context.map.results"
+                },
+                "contracts": {
+                    "writes_context": ["context.map.results"]
+                },
+                "routes": {
+                    "done": {"to": "done", "description": "All items succeeded."},
+                    "empty": {"to": "done", "description": "No items to process."},
+                    "partial": {"to": "done", "description": "Some items failed."},
+                    "failed": {"to": "failed", "description": "All items failed."}
+                }
+            },
+            "done": {
+                "kind": "exit",
+                "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}
+            },
+            "failed": {
+                "kind": "exit",
+                "config": {"kind": "exit", "result": {"name": "blocked", "outcome": "failure"}}
+            }
+        }
+    }))
+    .expect("parent");
+
+    // OKF directory round-trip preserves all NodeConfig::Map fields and rejects bodies.
+    let parent_dir = bundled.join("flows/team/parent");
+    write_flow_dir(&parent_dir, &parent).expect("write parent");
+    let loaded = read_flow_dir(&parent_dir).expect("read parent");
+    assert_eq!(loaded, parent.normalize());
+    let rendered_fan = fs::read_to_string(parent_dir.join("fan.md")).expect("fan.md");
+    assert!(rendered_fan.contains("type: map\n"), "{rendered_fan}");
+    let mut files = attractor_dsl::render_flow_files(&parent).expect("render");
+    files.insert(
+        "fan.md".to_string(),
+        format!("{rendered_fan}\nUnexpected body text.\n"),
+    );
+    let body_err = attractor_dsl::assemble_flow_files(&files).unwrap_err();
+    assert!(body_err.detail().contains("take no body"), "{body_err}");
+
+    // Child validation succeeds and preview expands map child previews (project wins over bundled).
+    let bundled_roots = FlowRoots::new(&bundled, None);
+    attractor_dsl::validate_flow_children(&bundled_roots, Some("team/parent"), &loaded)
+        .expect("valid child");
+    let preview = preview_with_roots(
+        PreviewRequest {
+            flow: Some(loaded.clone()),
+            flow_name: Some("team/parent".to_string()),
+            expand_children: true,
+            project_path: None,
+        },
+        &bundled_roots,
+    );
+    assert_eq!(preview.body["status"], json!("ok"), "{}", preview.body);
+    assert_eq!(
+        preview.body["graph"]["child_previews"]["fan"]["flow_name"],
+        json!("team/workers/item")
+    );
+    assert_eq!(
+        preview.body["graph"]["child_previews"]["fan"]["flow_label"],
+        json!("Bundled Item Worker")
+    );
+
+    let mut project_child = child.clone();
+    project_child.title = "Project Item Worker".to_string();
+    write_flow_dir(
+        &spark_common::project::definitions_dir(&project).join("flows/team/workers/item"),
+        &project_child,
+    )
+    .expect("project child");
+    let project_preview = preview_with_roots(
+        PreviewRequest {
+            flow: Some(loaded.clone()),
+            flow_name: Some("team/parent".to_string()),
+            expand_children: true,
+            project_path: None,
+        },
+        &FlowRoots::new(&bundled, Some(&project)),
+    );
+    assert_eq!(
+        project_preview.body["graph"]["child_previews"]["fan"]["flow_label"],
+        json!("Project Item Worker")
+    );
+
+    // Missing child flow fails validate_flow_children.
+    let mut missing = loaded.clone();
+    if let Some(NodeConfig::Map { flow_ref, .. }) =
+        missing.nodes.get_mut("fan").unwrap().config.as_mut()
+    {
+        *flow_ref = "workers/missing".to_string();
+    }
+    let err = attractor_dsl::validate_flow_children(&bundled_roots, Some("team/parent"), &missing)
+        .unwrap_err();
+    assert!(
+        err.diagnostics
+            .iter()
+            .any(|d| d.rule_id == "subflow_child" && d.message.contains("Flow not found")),
+        "{err:?}"
+    );
+
+    // Direct self-recursion and mutual recursion are rejected.
+    let mut self_cycle = loaded.clone();
+    if let Some(NodeConfig::Map { flow_ref, .. }) =
+        self_cycle.nodes.get_mut("fan").unwrap().config.as_mut()
+    {
+        *flow_ref = "parent".to_string();
+    }
+    let err =
+        attractor_dsl::validate_flow_children(&bundled_roots, Some("team/parent"), &self_cycle)
+            .unwrap_err();
+    assert!(
+        err.diagnostics
+            .iter()
+            .any(|d| d.rule_id == "subflow_child" && d.message.contains("recursive reference")),
+        "{err:?}"
+    );
+
+    let mut mutual_child = loaded.clone();
+    mutual_child.id = "mutual-child".to_string();
+    if let Some(NodeConfig::Map { flow_ref, .. }) =
+        mutual_child.nodes.get_mut("fan").unwrap().config.as_mut()
+    {
+        *flow_ref = "parent".to_string();
+    }
+    write_flow_dir(&bundled.join("flows/team/mutual"), &mutual_child).expect("write mutual");
+    let mut mutual_parent = loaded.clone();
+    if let Some(NodeConfig::Map { flow_ref, .. }) =
+        mutual_parent.nodes.get_mut("fan").unwrap().config.as_mut()
+    {
+        *flow_ref = "mutual".to_string();
+    }
+    let err =
+        attractor_dsl::validate_flow_children(&bundled_roots, Some("team/parent"), &mutual_parent)
+            .unwrap_err();
+    assert!(
+        err.diagnostics
+            .iter()
+            .any(|d| d.rule_id == "subflow_child" && d.message.contains("recursive reference")),
+        "{err:?}"
+    );
+}

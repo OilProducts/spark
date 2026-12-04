@@ -53,9 +53,9 @@ pub use flow_definition::{
     node_attrs_for_handler, normalize_flow_ref, schema_version_diagnostic, switch_decision,
     valid_decision_id, ExecutionConfig, ExitOutcome, ExitResult, FlowDefaults, FlowDefinition,
     FlowDefinitionError, FlowDiagnostic, FlowEdge, FlowEdgeKind, FlowExecutionLock, FlowInput,
-    FlowMetadata, FlowNode, FlowRoute, ManagerLoopConfig, NodeConfig, NodeContracts, NodeKind,
-    NodeRuntimeConfig, RecoveryPolicy, RetryConfig, SwitchNumber, SwitchScalar, UiConfig,
-    DECISION_ENVELOPE, FLOW_SCHEMA_VERSION, NEXT_DECISION,
+    FlowMetadata, FlowNode, FlowRoute, ManagerLoopConfig, MapFailurePolicy, NodeConfig,
+    NodeContracts, NodeKind, NodeRuntimeConfig, RecoveryPolicy, RetryConfig, SwitchNumber,
+    SwitchScalar, UiConfig, DECISION_ENVELOPE, FLOW_SCHEMA_VERSION, NEXT_DECISION,
 };
 pub use graph::{
     attr_bool, attr_i64, attr_string, attr_text, dot_value_text, dot_value_to_json,

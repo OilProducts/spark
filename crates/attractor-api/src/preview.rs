@@ -87,7 +87,9 @@ pub(crate) fn child_preview_map(
 
     let mut previews = serde_json::Map::new();
     for (node_id, node) in &flow.nodes {
-        let Some(NodeConfig::Subflow { flow_ref, .. }) = node.config.as_ref() else {
+        let Some(NodeConfig::Subflow { flow_ref, .. } | NodeConfig::Map { flow_ref, .. }) =
+            node.config.as_ref()
+        else {
             continue;
         };
         let Some(child_name) = flow_ref_name(parent_flow_name, flow_ref) else {

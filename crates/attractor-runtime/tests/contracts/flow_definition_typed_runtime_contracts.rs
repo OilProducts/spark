@@ -3767,3 +3767,53 @@ fn resume_after_a_branch_routing_error_status_write_fails_without_continuing() {
         "recovery records its own failure"
     );
 }
+
+#[test]
+fn map_node_resolves_to_map_handler_and_reports_unimplemented_error() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let map_node = FlowNode {
+        kind: NodeKind::Map,
+        config: Some(NodeConfig::Map {
+            flow_ref: "workers/item".to_string(),
+            items_from: "context.items".to_string(),
+            max_parallel: None,
+            id_field: None,
+            depends_on_field: None,
+            execution_field: None,
+            on_item_failure: attractor_core::MapFailurePolicy::FailFast,
+            input_map: BTreeMap::new(),
+            output_map: BTreeMap::new(),
+            outputs_to: "context.results".to_string(),
+        }),
+        contracts: Some(NodeContracts {
+            writes_context: vec!["context.results".to_string()],
+            ..NodeContracts::default()
+        }),
+        routes: routes(&[("done", "done")]),
+        ..FlowNode::default()
+    };
+    assert_eq!(
+        attractor_runtime::flow_runtime::handler_type_for_node(&map_node),
+        attractor_runtime::HANDLER_MAP
+    );
+
+    let flow = flow_of("map-unimplemented", vec![("fan", map_node)]);
+    let mut runner = RuntimeHandlerRunner::new();
+    let outcome = runner
+        .execute(node_request(
+            &flow,
+            "fan",
+            ContextMap::from([("context.items".to_string(), json!([]))]),
+            None,
+            temp.path(),
+            "run-map",
+        ))
+        .expect("map outcome");
+    assert_eq!(outcome.status, OutcomeStatus::Error);
+    assert_eq!(outcome.retryable, Some(false));
+    assert_eq!(outcome.failure_kind, Some(FailureKind::Runtime));
+    assert!(
+        outcome.failure_reason.contains("not implemented"),
+        "{outcome:?}"
+    );
+}

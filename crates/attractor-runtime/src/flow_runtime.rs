@@ -9,8 +9,8 @@ use serde_json::{json, Value};
 
 use crate::error::{Result, RuntimeStorageError};
 use crate::handlers::{
-    HANDLER_CODERGEN, HANDLER_EXIT, HANDLER_FAN_IN, HANDLER_MANAGER_LOOP, HANDLER_PARALLEL,
-    HANDLER_START, HANDLER_SWITCH, HANDLER_TOOL, HANDLER_WAIT_HUMAN,
+    HANDLER_CODERGEN, HANDLER_EXIT, HANDLER_FAN_IN, HANDLER_MANAGER_LOOP, HANDLER_MAP,
+    HANDLER_PARALLEL, HANDLER_START, HANDLER_SWITCH, HANDLER_TOOL, HANDLER_WAIT_HUMAN,
 };
 
 pub fn resolve_start_node(flow: &FlowDefinition) -> Result<String> {
@@ -105,6 +105,7 @@ pub fn handler_type_for_node(node: &FlowNode) -> &'static str {
         NodeKind::FanIn => HANDLER_FAN_IN,
         NodeKind::Tool => HANDLER_TOOL,
         NodeKind::Subflow => HANDLER_MANAGER_LOOP,
+        NodeKind::Map => HANDLER_MAP,
     }
 }
 
