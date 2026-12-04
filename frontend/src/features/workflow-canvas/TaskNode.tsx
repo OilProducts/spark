@@ -396,3 +396,7 @@ export function ToolNode(props: NodeProps) {
 export function ManagerNode(props: NodeProps) {
     return <BaseWorkflowNode {...props} defaultShape="house" />
 }
+
+export function MapNode(props: NodeProps) {
+    return <BaseWorkflowNode {...props} defaultShape="layers" />
+}

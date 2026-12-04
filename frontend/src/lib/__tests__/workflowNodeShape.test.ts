@@ -33,6 +33,9 @@ describe('workflowNodeShape', () => {
 
         expect(getReactFlowNodeTypeForShape('house')).toBe('managerNode')
         expect(getShapeNodeDimensions('house')).toEqual({ width: 212, height: 104 })
+
+        expect(getReactFlowNodeTypeForShape('layers')).toBe('mapNode')
+        expect(getShapeNodeDimensions('layers')).toEqual({ width: 216, height: 96 })
     })
 
     it('falls back unknown shapes to the task silhouette', () => {

@@ -10,7 +10,7 @@ const appendFieldDiagnostic = (fieldDiagnostics: FieldDiagnosticMap, field: stri
 }
 
 // Node-level rules about a node's typed config (switch, fork, exit, tool,
-// subflow or response contract).
+// subflow, map or response contract).
 const NODE_CONFIG_RULE_IDS = new Set([
     'node_config',
     'switch_writer',
@@ -18,6 +18,11 @@ const NODE_CONFIG_RULE_IDS = new Set([
     'fork_structure',
     'response_contract',
     'subflow_child',
+    'map_ref',
+    'map_config',
+    'map_input_map',
+    'map_output_map',
+    'map_outputs_to',
 ])
 
 const mapNodeDiagnosticFields = (diagnostic: DiagnosticEntry): string[] => {

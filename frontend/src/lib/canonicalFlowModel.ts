@@ -5,6 +5,38 @@ import type { FlowDefinitionMetadata } from '@/store'
 import { EDGE_RENDER_ROUTE_KEY } from './flowLayoutConstants.js'
 import { parseSessionConfig, sessionConfigText } from './llmSuggestions'
 
+export type NodeKind =
+    | 'start'
+    | 'exit'
+    | 'agent_task'
+    | 'human_gate'
+    | 'switch'
+    | 'parallel'
+    | 'fan_in'
+    | 'tool'
+    | 'subflow'
+    | 'map'
+
+export type MapFailurePolicy = 'fail_fast' | 'continue'
+
+export type CanonicalMapNodeConfig = {
+    kind: 'map'
+    flow_ref: string
+    items_from: string
+    outputs_to: string
+    max_parallel?: number
+    id_field?: string
+    depends_on_field?: string
+    execution_field?: string
+    on_item_failure?: MapFailurePolicy
+    input_map?: Record<string, string>
+    output_map?: Record<string, string>
+}
+
+export type CanonicalNodeConfig =
+    | CanonicalMapNodeConfig
+    | { kind: Exclude<NodeKind, 'map'>; [key: string]: unknown }
+
 export type CanonicalAttrValue =
     | string
     | number
@@ -100,6 +132,12 @@ const NODE_EXTENSION_CORE_KEYS = new Set([
     'flow_ref',
     'input_map',
     'output_map',
+    'items_from',
+    'outputs_to',
+    'on_item_failure',
+    'id_field',
+    'depends_on_field',
+    'execution_field',
     'routes',
     'stack.child_flow_ref',
     'retry_policy',
@@ -125,7 +163,7 @@ const NODE_EXTENSION_CORE_KEYS = new Set([
     'max_parallel',
 ])
 const EDGE_EXTENSION_CORE_KEYS = new Set(['kind', 'decision', 'description', 'label', 'extensions'])
-const VALID_NODE_KINDS = new Set([
+const VALID_NODE_KINDS = new Set<string>([
     'start',
     'exit',
     'agent_task',
@@ -135,6 +173,7 @@ const VALID_NODE_KINDS = new Set([
     'fan_in',
     'tool',
     'subflow',
+    'map',
 ])
 const DEPRECATED_DOT_METADATA_KEYS = new Set([
     'label',
@@ -322,6 +361,38 @@ function enrichNodeAttrsFromTypedPayload(
                 attrs.output_map = cloneCanonicalAttrMap(config.output_map)
             }
         }
+        if (kind === 'map') {
+            if (typeof config.flow_ref === 'string') {
+                attrs.flow_ref = config.flow_ref
+            }
+            if (typeof config.items_from === 'string') {
+                attrs.items_from = config.items_from
+            }
+            if (typeof config.outputs_to === 'string') {
+                attrs.outputs_to = config.outputs_to
+            }
+            if (typeof config.max_parallel === 'number') {
+                attrs.max_parallel = config.max_parallel
+            }
+            if (typeof config.id_field === 'string') {
+                attrs.id_field = config.id_field
+            }
+            if (typeof config.depends_on_field === 'string') {
+                attrs.depends_on_field = config.depends_on_field
+            }
+            if (typeof config.execution_field === 'string') {
+                attrs.execution_field = config.execution_field
+            }
+            if (config.on_item_failure === 'fail_fast' || config.on_item_failure === 'continue') {
+                attrs.on_item_failure = config.on_item_failure
+            }
+            if (asUnknownRecord(config.input_map)) {
+                attrs.input_map = cloneCanonicalAttrMap(config.input_map)
+            }
+            if (asUnknownRecord(config.output_map)) {
+                attrs.output_map = cloneCanonicalAttrMap(config.output_map)
+            }
+        }
         if (kind === 'parallel' && typeof config.max_parallel === 'number') {
             attrs.max_parallel = config.max_parallel
         }
@@ -493,8 +564,7 @@ function readStringAttr(attrs: CanonicalAttrMap, key: string): string {
     return typeof value === 'string' ? value : ''
 }
 
-function readNumberAttr(attrs: CanonicalAttrMap, key: string): number | undefined {
-    const value = attrs[key]
+function readNumberValue(value: unknown): number | undefined {
     if (typeof value === 'number' && Number.isFinite(value)) {
         return value
     }
@@ -503,6 +573,10 @@ function readNumberAttr(attrs: CanonicalAttrMap, key: string): number | undefine
         return Number.isFinite(parsed) ? parsed : undefined
     }
     return undefined
+}
+
+function readNumberAttr(attrs: CanonicalAttrMap, key: string): number | undefined {
+    return readNumberValue(attrs[key])
 }
 
 // A field the editor holds wins, even when cleared; only a field it never
@@ -603,6 +677,27 @@ function nodeConfigFromAttrs(
             }),
             flow_ref: readStringAttr(attrs, 'flow_ref') || String(base.flow_ref ?? 'child'),
             results: asUnknownRecord(base.results) ?? {},
+        }
+    }
+    if (kind === 'map') {
+        const onItemFailure = editedText(attrs, 'on_item_failure', base.on_item_failure)
+        const inputMap = 'input_map' in attrs ? asUnknownRecord(attrs.input_map) : asUnknownRecord(base.input_map)
+        const outputMap = 'output_map' in attrs ? asUnknownRecord(attrs.output_map) : asUnknownRecord(base.output_map)
+        return {
+            ...compactObject({
+                ...base,
+                kind,
+                max_parallel: 'max_parallel' in attrs ? readNumberAttr(attrs, 'max_parallel') : readNumberValue(base.max_parallel),
+                id_field: editedText(attrs, 'id_field', base.id_field),
+                depends_on_field: editedText(attrs, 'depends_on_field', base.depends_on_field),
+                execution_field: editedText(attrs, 'execution_field', base.execution_field),
+                on_item_failure: onItemFailure === 'fail_fast' || onItemFailure === 'continue' ? onItemFailure : undefined,
+                input_map: inputMap ?? undefined,
+                output_map: outputMap ?? undefined,
+            }),
+            flow_ref: 'flow_ref' in attrs ? readStringAttr(attrs, 'flow_ref') : (typeof base.flow_ref === 'string' ? base.flow_ref : ''),
+            items_from: 'items_from' in attrs ? readStringAttr(attrs, 'items_from') : (typeof base.items_from === 'string' ? base.items_from : ''),
+            outputs_to: 'outputs_to' in attrs ? readStringAttr(attrs, 'outputs_to') : (typeof base.outputs_to === 'string' ? base.outputs_to : ''),
         }
     }
     if (kind === 'parallel') {

@@ -34,6 +34,7 @@ const visit = (nodeId: string, number: number, outcome: VisitOutcome, updates: R
   status: updates ? { status: 'completed', decision: 'done', context_updates: updates } : null,
   next: null,
   childRun: null,
+  childRuns: [],
   parentKey: null,
 })
 

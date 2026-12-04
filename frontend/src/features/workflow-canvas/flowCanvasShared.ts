@@ -13,6 +13,7 @@ import {
     getNodeStyleDimension,
     getReactFlowNodeTypeForShape,
     getShapeNodeStyle,
+    NODE_KIND_TO_SHAPE,
 } from '@/lib/workflowNodeShape'
 import { buildFlowLayoutFromNodesAndEdges } from '@/lib/flowLayout'
 import type { SavedFlowLayoutV1 } from '@/lib/flowLayoutPersistence'
@@ -26,6 +27,7 @@ import {
     FanInNode,
     HumanGateNode,
     ManagerNode,
+    MapNode,
     ParallelNode,
     StartNode,
     SwitchNode,
@@ -46,6 +48,7 @@ export const nodeTypes = {
     fanInNode: FanInNode,
     toolNode: ToolNode,
     managerNode: ManagerNode,
+    mapNode: MapNode,
 }
 
 export const edgeTypes = {
@@ -108,18 +111,6 @@ type ParsedChildPreview = {
     flowPath: string
     flowLabel: string
     graph: CanonicalPreviewGraphPayload
-}
-
-const NODE_KIND_TO_SHAPE: Record<string, string> = {
-    start: 'Mdiamond',
-    exit: 'Msquare',
-    agent_task: 'box',
-    human_gate: 'hexagon',
-    switch: 'diamond',
-    parallel: 'component',
-    fan_in: 'tripleoctagon',
-    tool: 'parallelogram',
-    subflow: 'house',
 }
 
 function shapeFromNodeAttrs(attrs: Record<string, unknown>): string {

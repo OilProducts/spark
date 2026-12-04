@@ -36,7 +36,16 @@ afterEach(() => {
 describe('Inspector and node authoring behavior', () => {
   it('resolves handler types and field visibility for manager-loop authoring', () => {
     expect(getHandlerType('subflow')).toBe('stack.manager_loop')
+    expect(getHandlerType('map')).toBe('map')
     expect(getHandlerType('human_gate')).toBe('wait.human')
+
+    const mapVisibility = getNodeFieldVisibility('map')
+    expect(mapVisibility.showMapOptions).toBe(true)
+    expect(mapVisibility.showManagerOptions).toBe(false)
+    expect(mapVisibility.showParallelOptions).toBe(false)
+    expect(mapVisibility.showPrompt).toBe(false)
+    expect(mapVisibility.showLlmSettings).toBe(false)
+    expect(mapVisibility.showAdvanced).toBe(true)
 
     const managerVisibility = getNodeFieldVisibility('stack.manager_loop')
     expect(managerVisibility.showManagerOptions).toBe(true)
@@ -247,6 +256,137 @@ describe('Inspector and node authoring behavior', () => {
       flow_ref: 'nested/child.yaml',
       config: { kind: 'subflow', flow_ref: 'nested/child.yaml' },
     })
+
+    const mapData = applyNodePropertyChangeToData(
+      { label: 'Task', kind: 'agent_task', config: { kind: 'agent_task', prompt: 'Do it' } },
+      'kind',
+      'map',
+    )
+    expect(mapData).toMatchObject({
+      label: 'Task',
+      kind: 'map',
+      shape: 'layers',
+      flow_ref: '',
+      items_from: '',
+      outputs_to: '',
+      on_item_failure: 'fail_fast',
+      config: {
+        kind: 'map',
+        flow_ref: '',
+        items_from: '',
+        outputs_to: '',
+        on_item_failure: 'fail_fast',
+      },
+    })
+
+    const withRef = applyNodePropertyChangeToData(mapData, 'flow_ref', 'workers/item')
+    expect(withRef).toMatchObject({
+      flow_ref: 'workers/item',
+      config: { kind: 'map', flow_ref: 'workers/item' },
+    })
+    const withItems = applyNodePropertyChangeToData(withRef, 'config.items_from', 'context.tasks')
+    expect(withItems).toMatchObject({
+      items_from: 'context.tasks',
+      config: { kind: 'map', items_from: 'context.tasks' },
+    })
+    const clearedIdField = applyNodePropertyChangeToData(
+      { ...withItems, id_field: 'id', config: { ...(withItems.config as object), id_field: 'id' } },
+      'config.id_field',
+      '',
+    )
+    expect(clearedIdField).not.toHaveProperty('id_field')
+    expect(clearedIdField.config).not.toHaveProperty('id_field')
+  })
+
+  it('renders and edits map node fields, key-value maps, diagnostics, and allowed routes in the node inspector', async () => {
+    const user = userEvent.setup()
+    const props = panelProps('map', {
+      config: {
+        kind: 'map',
+        flow_ref: 'workers/item',
+        items_from: 'context.items',
+        outputs_to: 'context.results',
+        max_parallel: 2,
+        on_item_failure: 'continue',
+        id_field: 'id',
+        depends_on_field: 'depends_on',
+        execution_field: 'exec',
+        input_map: { 'context.item': 'item', 'context.deps': 'dependency_outputs' },
+        output_map: { 'context.summary': 'summary' },
+      },
+    })
+    props.routeTargets = [{ id: 'done', title: 'Done' }, { id: 'failed', title: 'Failed' }]
+    props.nodeFieldDiagnostics = resolveNodeFieldDiagnostics(
+      [{ rule_id: 'map_outputs_to', severity: 'error', message: 'outputs_to must be listed in writes_context', node_id: 'node' }],
+      'node',
+    )
+
+    const { rerender } = render(<NodeInspectorPanel {...props} />)
+    expect(screen.getByTestId('node-field-diagnostics-config')).toHaveTextContent('outputs_to must be listed in writes_context')
+
+    expect(screen.getByRole('textbox', { name: 'Child flow reference' })).toHaveValue('workers/item')
+    expect(screen.getByRole('textbox', { name: 'Items from' })).toHaveValue('context.items')
+    expect(screen.getByRole('textbox', { name: 'Outputs to' })).toHaveValue('context.results')
+    expect(screen.getByRole('textbox', { name: 'Max parallel' })).toHaveValue('2')
+    expect(screen.getByRole('combobox', { name: 'On item failure' })).toHaveValue('continue')
+    expect(screen.getByRole('textbox', { name: 'ID field' })).toHaveValue('id')
+    expect(screen.getByRole('textbox', { name: 'Depends-on field' })).toHaveValue('depends_on')
+    expect(screen.getByRole('textbox', { name: 'Execution field' })).toHaveValue('exec')
+    expect(screen.getByRole('textbox', { name: 'Input map' })).toHaveValue('context.item = item\ncontext.deps = dependency_outputs')
+    expect(screen.getByRole('textbox', { name: 'Output map' })).toHaveValue('context.summary = summary')
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Child flow reference' }), { target: { value: 'workers/v2' } })
+    expect(props.onPropertyChange).toHaveBeenCalledWith('flow_ref', 'workers/v2')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Items from' }), { target: { value: 'context.tasks' } })
+    expect(props.onPropertyChange).toHaveBeenCalledWith('config.items_from', 'context.tasks')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Outputs to' }), { target: { value: 'context.task_results' } })
+    expect(props.onPropertyChange).toHaveBeenCalledWith('config.outputs_to', 'context.task_results')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Max parallel' }), { target: { value: '1' } })
+    expect(props.onPropertyChange).toHaveBeenCalledWith('config.max_parallel', '1')
+    fireEvent.change(screen.getByRole('combobox', { name: 'On item failure' }), { target: { value: 'fail_fast' } })
+    expect(props.onPropertyChange).toHaveBeenCalledWith('config.on_item_failure', 'fail_fast')
+    fireEvent.change(screen.getByRole('textbox', { name: 'ID field' }), { target: { value: 'task_id' } })
+    expect(props.onPropertyChange).toHaveBeenCalledWith('config.id_field', 'task_id')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Depends-on field' }), { target: { value: 'deps' } })
+    expect(props.onPropertyChange).toHaveBeenCalledWith('config.depends_on_field', 'deps')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Execution field' }), { target: { value: 'execution' } })
+    expect(props.onPropertyChange).toHaveBeenCalledWith('config.execution_field', 'execution')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Input map' }), { target: { value: 'context.title = item.title\ncontext.idx = index' } })
+    expect(props.onPropertyChange).toHaveBeenCalledWith('config.input_map', { 'context.title': 'item.title', 'context.idx': 'index' })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Output map' }), { target: { value: 'context.out = out' } })
+    expect(props.onPropertyChange).toHaveBeenCalledWith('config.output_map', { 'context.out': 'out' })
+
+    // Map routes offer done / empty / partial / failed when on_item_failure is continue.
+    const routes = screen.getByRole('region', { name: 'Routes' })
+    const decisionSelect = within(routes).getByRole('combobox', { name: 'Decision ID' })
+    expect(within(decisionSelect).getAllByRole('option').map((option) => option.textContent))
+      .toEqual(['Auto (first unused)', 'done', 'empty', 'partial', 'failed'])
+    await user.selectOptions(within(routes).getByRole('combobox', { name: 'New route to' }), 'done')
+    await user.selectOptions(decisionSelect, 'partial')
+    await user.click(within(routes).getByRole('button', { name: 'Add route' }))
+    expect(props.onAddRoute).toHaveBeenCalledWith('done', 'partial')
+    expectLabelsAndReferences()
+
+    // Under fail_fast, partial is omitted from allowed map decisions.
+    rerender(<NodeInspectorPanel {...panelProps('map', { config: { kind: 'map', on_item_failure: 'fail_fast' } })} routeTargets={props.routeTargets} />)
+    const failFastDecisionSelect = within(screen.getByRole('region', { name: 'Routes' })).getByRole('combobox', { name: 'Decision ID' })
+    expect(within(failFastDecisionSelect).getAllByRole('option').map((option) => option.textContent))
+      .toEqual(['Auto (first unused)', 'done', 'empty', 'failed'])
+
+    // Map config keys never leak into extension attributes.
+    expect(toExtensionAttrEntries({
+      kind: 'map',
+      flow_ref: 'workers/item',
+      items_from: 'context.items',
+      outputs_to: 'context.results',
+      on_item_failure: 'continue',
+      id_field: 'id',
+      depends_on_field: 'depends_on',
+      execution_field: 'exec',
+      input_map: { 'context.item': 'item' },
+      output_map: { 'context.out': 'out' },
+      x_custom: 'kept',
+    }, NODE_CORE_ATTR_KEYS)).toEqual([{ key: 'x_custom', value: 'kept' }])
   })
 
   it('renders and edits full manager-loop authoring fields in the node inspector', () => {
