@@ -17,8 +17,8 @@ use super::child_runs::{
 };
 use super::human::{Interviewer, QueueInterviewer};
 use super::{
-    HANDLER_CODERGEN, HANDLER_EXIT, HANDLER_FAN_IN, HANDLER_MANAGER_LOOP, HANDLER_PARALLEL,
-    HANDLER_START, HANDLER_SWITCH, HANDLER_TOOL, HANDLER_WAIT_HUMAN,
+    HANDLER_CODERGEN, HANDLER_EXIT, HANDLER_FAN_IN, HANDLER_MANAGER_LOOP, HANDLER_MAP,
+    HANDLER_PARALLEL, HANDLER_START, HANDLER_SWITCH, HANDLER_TOOL, HANDLER_WAIT_HUMAN,
 };
 use crate::error::Result;
 use crate::events::append_event;
@@ -439,6 +439,10 @@ impl RuntimeHandlerRunner {
             HANDLER_FAN_IN => self.execute_fan_in(runtime),
             HANDLER_CODERGEN => self.execute_codergen(runtime),
             HANDLER_MANAGER_LOOP => crate::manager_loop::execute_manager_loop(self, runtime),
+            HANDLER_MAP => Err(RuntimeNodeError::terminal(format!(
+                "map node '{}' execution is not implemented yet",
+                runtime.node_id
+            ))),
             _ => self.execute_codergen(runtime),
         }
     }

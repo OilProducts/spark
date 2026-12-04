@@ -132,6 +132,7 @@ pub enum NodeKind {
     FanIn,
     Tool,
     Subflow,
+    Map,
 }
 
 impl NodeKind {
@@ -146,6 +147,7 @@ impl NodeKind {
             Self::FanIn => "fan_in",
             Self::Tool => "tool",
             Self::Subflow => "subflow",
+            Self::Map => "map",
         }
     }
 }
@@ -229,6 +231,24 @@ impl ExitOutcome {
     }
 }
 
+/// How a `map` node handles an item child run that fails.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MapFailurePolicy {
+    #[default]
+    FailFast,
+    Continue,
+}
+
+impl MapFailurePolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FailFast => "fail_fast",
+            Self::Continue => "continue",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum NodeConfig {
@@ -301,6 +321,27 @@ pub enum NodeConfig {
         /// Child terminal result name -> local decision.
         #[serde(default, deserialize_with = "unique_keys")]
         results: BTreeMap<String, String>,
+    },
+    /// Runs one child flow per item in a parent context array and collects the
+    /// ordered results into `outputs_to`.
+    Map {
+        flow_ref: String,
+        items_from: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_parallel: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id_field: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depends_on_field: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        execution_field: Option<String>,
+        #[serde(default)]
+        on_item_failure: MapFailurePolicy,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        input_map: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        output_map: BTreeMap<String, String>,
+        outputs_to: String,
     },
 }
 
@@ -983,6 +1024,149 @@ impl FlowDefinition {
                 }
             }
         }
+        if let Some(NodeConfig::Map {
+            flow_ref,
+            items_from,
+            max_parallel,
+            id_field,
+            depends_on_field,
+            execution_field,
+            input_map,
+            output_map,
+            outputs_to,
+            ..
+        }) = node.config.as_ref()
+        {
+            if !valid_flow_ref(flow_ref) {
+                diagnostics.push(node_diagnostic(
+                    "map_ref",
+                    format!("{node_id}.md: invalid map flow reference '{flow_ref}'"),
+                    node_id,
+                ));
+            }
+            if READABLE_SPARK_KEYS.contains(&items_from.as_str()) {
+                diagnostics.push(node_diagnostic(
+                    "context_key",
+                    format!(
+                        "{node_id}.md: config.items_from key '{items_from}' must be a context.* key"
+                    ),
+                    node_id,
+                ));
+            }
+            if outputs_to.starts_with(FLOW_CONTEXT_PREFIX)
+                && invalid_context_key_reason(outputs_to).is_none()
+                && !writes.contains(outputs_to)
+            {
+                diagnostics.push(node_diagnostic(
+                    "map_outputs_to",
+                    format!(
+                        "{node_id}.md: config.outputs_to writes '{outputs_to}', which must be listed in the node's writes_context"
+                    ),
+                    node_id,
+                ));
+            }
+            if *max_parallel == Some(0) {
+                diagnostics.push(node_diagnostic(
+                    "map_config",
+                    format!("{node_id}.md: config.max_parallel must be at least 1"),
+                    node_id,
+                ));
+            }
+            for (field_name, value) in [
+                ("id_field", id_field.as_deref()),
+                ("depends_on_field", depends_on_field.as_deref()),
+                ("execution_field", execution_field.as_deref()),
+            ] {
+                if let Some(value) = value {
+                    if !is_non_empty_trimmed(value) {
+                        diagnostics.push(node_diagnostic(
+                            "map_config",
+                            format!(
+                                "{node_id}.md: config.{field_name} must be a non-empty trimmed string"
+                            ),
+                            node_id,
+                        ));
+                    }
+                }
+            }
+            if depends_on_field.is_some() && id_field.is_none() {
+                diagnostics.push(node_diagnostic(
+                    "map_config",
+                    format!(
+                        "{node_id}.md: config.depends_on_field requires config.id_field to be set"
+                    ),
+                    node_id,
+                ));
+            }
+            for (child_key, source) in input_map {
+                if source == "item" || source == "index" {
+                    continue;
+                }
+                if source == "dependency_outputs" {
+                    if depends_on_field.is_none() {
+                        diagnostics.push(node_diagnostic(
+                            "map_input_map",
+                            format!(
+                                "{node_id}.md: config.input_map entry '{child_key}' uses 'dependency_outputs', which requires config.depends_on_field to be set"
+                            ),
+                            node_id,
+                        ));
+                    }
+                    continue;
+                }
+                if let Some(path) = source.strip_prefix("item.") {
+                    if !valid_dot_path(path) {
+                        diagnostics.push(node_diagnostic(
+                            "map_input_map",
+                            format!(
+                                "{node_id}.md: config.input_map source '{source}' must have non-empty trimmed dot segments after 'item.'"
+                            ),
+                            node_id,
+                        ));
+                    }
+                    continue;
+                }
+                if source.starts_with(FLOW_CONTEXT_PREFIX) {
+                    // Validated as a parent context read via `node_reads`.
+                    continue;
+                }
+                diagnostics.push(node_diagnostic(
+                    "map_input_map",
+                    format!(
+                        "{node_id}.md: config.input_map source '{source}' must be 'item', 'item.<path>', 'index', 'dependency_outputs', or a context.* key"
+                    ),
+                    node_id,
+                ));
+            }
+            for (child_key, field_name) in output_map {
+                if let Some(reason) = invalid_context_key_reason(child_key) {
+                    diagnostics.push(node_diagnostic(
+                        "context_key",
+                        format!(
+                            "{node_id}.md: config.output_map key '{child_key}' is invalid: {reason}"
+                        ),
+                        node_id,
+                    ));
+                } else if !child_key.starts_with(FLOW_CONTEXT_PREFIX) {
+                    diagnostics.push(node_diagnostic(
+                        "context_key",
+                        format!(
+                            "{node_id}.md: config.output_map key '{child_key}' must be a context.* key"
+                        ),
+                        node_id,
+                    ));
+                }
+                if !is_non_empty_trimmed(field_name) {
+                    diagnostics.push(node_diagnostic(
+                        "map_output_map",
+                        format!(
+                            "{node_id}.md: config.output_map field name for '{child_key}' must be a non-empty trimmed string"
+                        ),
+                        node_id,
+                    ));
+                }
+            }
+        }
         diagnostics
     }
 
@@ -1208,6 +1392,32 @@ impl FlowDefinition {
                 }
                 for decision in decisions.difference(&used) {
                     domain(format!("decision '{decision}' is not mapped from any child result"));
+                }
+            }
+            (
+                NodeKind::Map,
+                Some(NodeConfig::Map {
+                    on_item_failure, ..
+                }),
+            ) => {
+                if !decisions.contains("done") {
+                    domain("map nodes must declare a 'done' route".to_string());
+                }
+                for decision in &decisions {
+                    match decision.as_str() {
+                        "done" | "empty" | "failed" => {}
+                        "partial" => {
+                            if *on_item_failure != MapFailurePolicy::Continue {
+                                domain(
+                                    "decision 'partial' is only allowed when config.on_item_failure is 'continue'"
+                                        .to_string(),
+                                );
+                            }
+                        }
+                        other => domain(format!(
+                            "decision '{other}' is not allowed on map nodes (allowed: done, empty, partial, failed)"
+                        )),
+                    }
                 }
             }
             _ => {}
@@ -1546,6 +1756,9 @@ impl FlowDefinition {
             Some(NodeConfig::Subflow { output_map, .. }) => {
                 keys.extend(output_map.values().map(String::as_str))
             }
+            Some(NodeConfig::Map { outputs_to, .. }) => {
+                keys.insert(outputs_to.as_str());
+            }
             _ => {}
         }
         keys
@@ -1587,6 +1800,19 @@ fn node_reads(node: &FlowNode) -> Vec<(&'static str, String)> {
                 .values()
                 .map(|key| ("config.input_map", key.clone())),
         ),
+        Some(NodeConfig::Map {
+            items_from,
+            input_map,
+            ..
+        }) => {
+            reads.push(("config.items_from", items_from.clone()));
+            reads.extend(
+                input_map
+                    .values()
+                    .filter(|source| source.starts_with(FLOW_CONTEXT_PREFIX))
+                    .map(|key| ("config.input_map", key.clone())),
+            );
+        }
         _ => {}
     }
     if let Some(key) = node.runtime.as_ref().and_then(|r| r.workdir_from.as_ref()) {
@@ -1627,6 +1853,18 @@ fn node_write_fields(node: &FlowNode) -> Vec<(&'static str, &str)> {
                 .keys()
                 .map(|key| ("config.input_map", key.as_str())),
         ),
+        Some(NodeConfig::Map {
+            outputs_to,
+            input_map,
+            ..
+        }) => {
+            writes.push(("config.outputs_to", outputs_to.as_str()));
+            writes.extend(
+                input_map
+                    .keys()
+                    .map(|key| ("config.input_map", key.as_str())),
+            );
+        }
         _ => {}
     }
     writes
@@ -1705,6 +1943,7 @@ fn config_kind(config: &NodeConfig) -> NodeKind {
         NodeConfig::FanIn {} => NodeKind::FanIn,
         NodeConfig::Tool { .. } => NodeKind::Tool,
         NodeConfig::Subflow { .. } => NodeKind::Subflow,
+        NodeConfig::Map { .. } => NodeKind::Map,
     }
 }
 
@@ -1834,7 +2073,8 @@ fn default_node_config(kind: &NodeKind) -> Option<NodeConfig> {
         | NodeKind::Switch
         | NodeKind::Parallel
         | NodeKind::Tool
-        | NodeKind::Subflow => return None,
+        | NodeKind::Subflow
+        | NodeKind::Map => return None,
     })
 }
 
@@ -1923,10 +2163,16 @@ pub fn node_attrs_for_handler(node_id: &str, node: &FlowNode) -> BTreeMap<String
     if let Some(NodeConfig::Subflow { flow_ref, .. }) = node.config.as_ref() {
         insert_string_attr(&mut attrs, "stack.child_flow_ref", flow_ref);
     }
-    if let Some(NodeConfig::Parallel {
-        max_parallel: Some(value),
-        ..
-    }) = node.config.as_ref()
+    if let Some(
+        NodeConfig::Parallel {
+            max_parallel: Some(value),
+            ..
+        }
+        | NodeConfig::Map {
+            max_parallel: Some(value),
+            ..
+        },
+    ) = node.config.as_ref()
     {
         insert_i64_attr(&mut attrs, "max_parallel", *value as i64);
     }
@@ -2070,6 +2316,7 @@ fn runtime_shape(kind: &NodeKind) -> &'static str {
         NodeKind::FanIn => "tripleoctagon",
         NodeKind::Tool => "parallelogram",
         NodeKind::Subflow => "house",
+        NodeKind::Map => "component",
     }
 }
 
@@ -2084,6 +2331,7 @@ fn runtime_handler_type(kind: &NodeKind) -> &'static str {
         NodeKind::FanIn => "parallel.fan_in",
         NodeKind::Tool => "tool",
         NodeKind::Subflow => "stack.manager_loop",
+        NodeKind::Map => "map",
     }
 }
 
@@ -2297,6 +2545,14 @@ fn valid_flow_ref(value: &str) -> bool {
         // A flow_ref names a flow directory; YAML flow files are retired.
         !(value.ends_with(".yaml") || value.ends_with(".yml"))
     })
+}
+
+fn is_non_empty_trimmed(value: &str) -> bool {
+    !value.is_empty() && value.trim() == value
+}
+
+fn valid_dot_path(path: &str) -> bool {
+    !path.is_empty() && path.split('.').all(is_non_empty_trimmed)
 }
 
 /// A map whose keys must be unique: a duplicate key is a parse error,

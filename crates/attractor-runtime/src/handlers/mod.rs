@@ -30,3 +30,4 @@ pub const HANDLER_PARALLEL: &str = "parallel";
 pub const HANDLER_FAN_IN: &str = "parallel.fan_in";
 pub const HANDLER_TOOL: &str = "tool";
 pub const HANDLER_MANAGER_LOOP: &str = "stack.manager_loop";
+pub const HANDLER_MAP: &str = "map";

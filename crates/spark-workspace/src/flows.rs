@@ -99,7 +99,7 @@ impl WorkspaceFlowService {
                     .flow
                     .nodes
                     .values()
-                    .any(|node| node.kind == NodeKind::Subflow),
+                    .any(|node| matches!(node.kind, NodeKind::Subflow | NodeKind::Map)),
             },
             inputs: source.flow.inputs.clone(),
             summary,
