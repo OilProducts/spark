@@ -157,6 +157,7 @@ fn spark_keys_emitted_by(kind: &NodeKind) -> Vec<&'static str> {
         NodeKind::Tool => ("tool.", false),
         NodeKind::HumanGate => ("human.gate.", false),
         NodeKind::Subflow => ("stack.child.", true),
+        NodeKind::Map => ("", false),
         NodeKind::Start | NodeKind::Exit | NodeKind::Switch | NodeKind::FanIn => ("", false),
     };
     let mut keys = Vec::new();

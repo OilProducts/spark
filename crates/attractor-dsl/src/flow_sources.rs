@@ -390,10 +390,10 @@ pub fn validate_flow_definition(flow: &FlowDefinition) -> Result<(), FlowDefinit
     Ok(())
 }
 
-/// Checks every subflow against its effective child, resolved project first
-/// then bundled, recursively: the child must exist, be valid, not recurse,
-/// and its terminal result names must equal the subflow's `config.results`
-/// keys.
+/// Checks every subflow and map node against its effective child, resolved
+/// project first then bundled, recursively: the child must exist, be valid,
+/// not recurse, and for subflows its terminal result names must equal
+/// `config.results` keys.
 pub fn validate_flow_children(
     roots: &FlowRoots,
     flow_name: Option<&str>,
@@ -420,19 +420,21 @@ fn child_diagnostics(
     diagnostics: &mut Vec<FlowDiagnostic>,
 ) {
     for (node_id, node) in &flow.nodes {
-        let Some(NodeConfig::Subflow {
-            flow_ref, results, ..
-        }) = node.config.as_ref()
-        else {
-            continue;
+        let (flow_ref, results) = match node.config.as_ref() {
+            Some(NodeConfig::Subflow {
+                flow_ref, results, ..
+            }) => (flow_ref.as_str(), Some(results)),
+            Some(NodeConfig::Map { flow_ref, .. }) => (flow_ref.as_str(), None),
+            _ => continue,
         };
         let Some(child_name) = flow_ref_name(flow_name, flow_ref) else {
             continue;
         };
+        let kind = node.kind.as_str();
         let mut problem = |message: String| {
             diagnostics.push(FlowDiagnostic {
                 rule_id: "subflow_child".to_string(),
-                message: format!("{node_id}.md: subflow '{child_name}': {message}"),
+                message: format!("{node_id}.md: {kind} '{child_name}': {message}"),
                 node_id: Some(node_id.clone()),
                 edge: None,
                 decision: None,
@@ -453,17 +455,19 @@ fn child_diagnostics(
                 continue;
             }
         };
-        let child_results = child.terminal_results();
-        for name in child_results.keys() {
-            if !results.contains_key(name) {
-                problem(format!("config.results does not map child result '{name}'"));
+        if let Some(results) = results {
+            let child_results = child.terminal_results();
+            for name in child_results.keys() {
+                if !results.contains_key(name) {
+                    problem(format!("config.results does not map child result '{name}'"));
+                }
             }
-        }
-        for name in results.keys() {
-            if !child_results.contains_key(name) {
-                problem(format!(
-                    "config.results maps '{name}', which the child never returns"
-                ));
+            for name in results.keys() {
+                if !child_results.contains_key(name) {
+                    problem(format!(
+                        "config.results maps '{name}', which the child never returns"
+                    ));
+                }
             }
         }
         stack.push(child_name.clone());

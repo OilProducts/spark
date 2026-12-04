@@ -1453,6 +1453,15 @@ fn guide_model_icon_and_provider_template_resources_are_available() {
     );
 }
 
+#[test]
+fn bundled_flow_definition_schema_matches_generated_schema() {
+    let bundled: serde_json::Value = serde_json::from_str(include_str!(
+        "../../assets/schemas/flow-definition.schema.json"
+    ))
+    .expect("bundled schema JSON");
+    assert_eq!(bundled, attractor_core::flow_definition_schema_value());
+}
+
 fn settings(root: &Path) -> SparkSettings {
     SparkSettings {
         startup_sources: Default::default(),
