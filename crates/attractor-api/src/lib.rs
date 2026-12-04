@@ -21,7 +21,7 @@ pub use router::{
 pub use run_registry::run_has_live_executor;
 pub use runtime_control::{execution_placement_settings, RuntimeControlService};
 pub use service::{
-    default_runtime_handler_runner_factory, flow_roots, rust_llm_runtime_handler_runner_factory,
+    default_runtime_handler_runner_factory, flow_roots, harness_runtime_handler_runner_factory,
     AttractorApiService, ContainerCommandRunnerFactory, RuntimeHandlerRunnerFactory,
 };
 pub use types::{

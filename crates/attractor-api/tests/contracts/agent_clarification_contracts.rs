@@ -113,7 +113,7 @@ fn clarification_scenario(human_wait: Duration) {
     );
     let service = AttractorApiService::new_with_runtime_handler_runner_factory(
         settings.clone(),
-        attractor_api::rust_llm_runtime_handler_runner_factory(unified_llm_adapter::Client::new()),
+        attractor_api::harness_runtime_handler_runner_factory(),
     );
     let start_request = PipelineStartRequest {
         run_id: Some("clarify".into()),
@@ -806,7 +806,7 @@ fn claude_code_node_questions_cancel_and_timeout() {
     std::env::set_var("SPARK_CLAUDE_CODE_BIN", &bin);
     let service = AttractorApiService::new_with_runtime_handler_runner_factory(
         settings.clone(),
-        attractor_api::rust_llm_runtime_handler_runner_factory(unified_llm_adapter::Client::new()),
+        attractor_api::harness_runtime_handler_runner_factory(),
     );
 
     start_node(
@@ -862,7 +862,7 @@ fn claude_code_node_without_interrupt_is_terminated_on_cancel_and_timeout() {
     std::env::set_var("SPARK_CLAUDE_CODE_BIN", &bin);
     let service = AttractorApiService::new_with_runtime_handler_runner_factory(
         settings.clone(),
-        attractor_api::rust_llm_runtime_handler_runner_factory(unified_llm_adapter::Client::new()),
+        attractor_api::harness_runtime_handler_runner_factory(),
     );
     assert_cancel_and_timeout(&service, &settings, temp.path(), "claude-code");
     for id in ["claude-code-cancel", "claude-code-timeout"] {
@@ -890,7 +890,7 @@ fn codex_node_that_does_not_stop_is_terminated_on_cancel_and_timeout() {
     );
     let service = AttractorApiService::new_with_runtime_handler_runner_factory(
         settings.clone(),
-        attractor_api::rust_llm_runtime_handler_runner_factory(unified_llm_adapter::Client::new()),
+        attractor_api::harness_runtime_handler_runner_factory(),
     );
     // Ending takes the 10s interrupt grace, then the terminate.
     assert_cancel_and_timeout(&service, &settings, temp.path(), "codex");
@@ -925,7 +925,7 @@ fn codex_node_cancel_and_timeout_interrupt_the_turn() {
     );
     let service = AttractorApiService::new_with_runtime_handler_runner_factory(
         settings.clone(),
-        attractor_api::rust_llm_runtime_handler_runner_factory(unified_llm_adapter::Client::new()),
+        attractor_api::harness_runtime_handler_runner_factory(),
     );
     assert_cancel_and_timeout(&service, &settings, temp.path(), "codex");
     for (key, value) in [
@@ -999,7 +999,7 @@ fn human_steer_reaches_a_running_claude_code_node() {
     std::env::set_var("SPARK_CLAUDE_CODE_BIN", &bin);
     let service = AttractorApiService::new_with_runtime_handler_runner_factory(
         settings.clone(),
-        attractor_api::rust_llm_runtime_handler_runner_factory(unified_llm_adapter::Client::new()),
+        attractor_api::harness_runtime_handler_runner_factory(),
     );
     assert_steer_delivered(&service, &settings, temp.path(), "claude-code");
     match old_bin {
@@ -1024,7 +1024,7 @@ fn human_steer_reaches_a_running_codex_node() {
     );
     let service = AttractorApiService::new_with_runtime_handler_runner_factory(
         settings.clone(),
-        attractor_api::rust_llm_runtime_handler_runner_factory(unified_llm_adapter::Client::new()),
+        attractor_api::harness_runtime_handler_runner_factory(),
     );
     assert_steer_delivered(&service, &settings, temp.path(), "codex");
     for (key, value) in [
@@ -1036,295 +1036,6 @@ fn human_steer_reaches_a_running_codex_node() {
             None => std::env::remove_var(key),
         }
     }
-}
-
-/// A native-provider node takes steering as a live message recorded in its
-/// transcript, and stops on cancel and `timeout` like Claude and Codex.
-#[test]
-fn native_node_steer_cancel_and_timeout() {
-    use crate::fake_compatible_server::{configure, serve};
-    let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
-    fs::create_dir_all(&settings.project_root).unwrap();
-    let provider = "openai_compatible";
-    let (root, journal) = (temp.path().to_path_buf(), settings.clone());
-    let base_url = serve(move |body, sse| {
-        let text = body.to_string();
-        let Some(id) = ["steer", "cancel", "timeout"]
-            .map(|kind| format!("{provider}-{kind}"))
-            .into_iter()
-            .find(|id| text.contains(&root.join(id).to_string_lossy().into_owned()))
-        else {
-            return;
-        };
-        let project = root.join(&id);
-        if text.contains("Use the docs.") {
-            fs::write(project.join("steered"), "Use the docs.").unwrap();
-            sse.text(r#"{"decision": "done", "notes": "Done."}"#);
-            return sse.finish();
-        }
-        fs::write(project.join("started"), "").unwrap();
-        sse.text("Working on it.");
-        if text.contains("LONG work") {
-            sse.hold();
-            fs::write(project.join("hung-up"), "").unwrap();
-            return;
-        }
-        // Answers once the steer is in, so the turn reads it next round.
-        wait(|| {
-            attractor_runtime::RunStore::for_settings(&journal)
-                .read_run_bundle(&id)
-                .unwrap()
-                .unwrap()
-                .raw_events
-                .iter()
-                .any(|event| event.event_type == "HumanInterventionRequested")
-        });
-        sse.finish();
-    });
-    let client = configure(&settings.config_dir, &base_url);
-    let service = AttractorApiService::new_with_runtime_handler_runner_factory(
-        settings.clone(),
-        attractor_api::rust_llm_runtime_handler_runner_factory(client),
-    );
-
-    // Steering needs an agent session; a plain native node is text-only.
-    let id = format!("{provider}-steer");
-    let project = temp.path().join(&id);
-    fs::create_dir_all(&project).unwrap();
-    let start = service.start_pipeline(PipelineStartRequest {
-        run_id: Some(id.clone()),
-        working_directory: project.to_string_lossy().into(),
-        llm_provider: Some(provider.into()),
-        model: Some("test-model".into()),
-        flow_name: Some(crate::install_flow(
-            &settings,
-            json!({
-                "schema_version": "2",
-                "id": "native_steer",
-                "nodes": {
-                    "start": {
-                        "kind": "start",
-                        "config": {"kind": "start"},
-                        "routes": {
-                            "next": {
-                                "to": "work",
-                                "description": "Enter the first workflow step."
-                            }
-                        }
-                    },
-                    "work": {
-                        "kind": "agent_task",
-                        "contracts": {"runtime_mode": "agent", "response": "decision_envelope"},
-                        "config": {"kind": "agent_task", "prompt": "STEER work"},
-                        "routes": {
-                            "done": {"to": "done", "description": "The step is complete."}
-                        }
-                    },
-                    "done": {
-                        "kind": "exit",
-                        "config": {
-                            "kind": "exit",
-                            "result": {"name": "completed", "outcome": "success"}
-                        }
-                    }
-                }
-            }),
-        )),
-        ..Default::default()
-    });
-    assert_eq!(start.status_code, 200, "{}", start.body);
-    wait(|| project.join("started").exists());
-    let path = format!("/attractor/pipelines/{id}/steer");
-    let steer = service.dispatch("POST", &path, r#"{"message":"Use the docs."}"#);
-    assert_eq!(steer.body["status"], "delivered", "{}", steer.body);
-    assert_eq!(steer.body["delivery_mode"], "live_turn");
-    wait(|| run_status(&settings, &id) == "completed");
-    assert_eq!(
-        fs::read_to_string(project.join("steered")).unwrap(),
-        "Use the docs."
-    );
-    let mut transcripts = vec![attractor_runtime::RunStore::for_settings(&settings)
-        .read_run_bundle(&id)
-        .unwrap()
-        .unwrap()
-        .paths
-        .root
-        .join("logs/work")];
-    let mut sent = Vec::new();
-    while let Some(dir) = transcripts.pop() {
-        for path in fs::read_dir(&dir)
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.path())
-        {
-            if path.is_dir() {
-                transcripts.push(path);
-            } else if path.ends_with("transcript.jsonl") {
-                sent.extend(
-                    fs::read_to_string(&path)
-                        .unwrap()
-                        .lines()
-                        .map(|line| serde_json::from_str::<Value>(line).unwrap()["segment"].clone())
-                        .filter(|segment| segment["kind"] == "user_message"),
-                );
-            }
-        }
-    }
-    assert!(!sent.is_empty(), "no steer in the node transcript");
-    assert!(
-        sent.iter()
-            .all(|segment| segment["content"] == "Use the docs." && segment["status"] == "complete"),
-        "{sent:?}"
-    );
-
-    // Each stop lands well inside the grace period a hung turn would wait out.
-    // The server's own clock for each stream: from the request starting to
-    // the client hanging up, free of the runs' setup and record writes.
-    assert_cancel_and_timeout(&service, &settings, temp.path(), provider);
-    for id in [format!("{provider}-cancel"), format!("{provider}-timeout")] {
-        let project = temp.path().join(&id);
-        wait(|| project.join("hung-up").exists());
-        let written = |file: &str| {
-            fs::metadata(project.join(file))
-                .unwrap()
-                .modified()
-                .unwrap()
-        };
-        let held = written("hung-up")
-            .duration_since(written("started"))
-            .unwrap();
-        assert!(held < Duration::from_secs(10), "{id}: {held:?}");
-    }
-}
-
-/// A native node's question waits on the run's human gate past the node's
-/// `timeout`, continues once answered, and still stops on cancel.
-#[test]
-fn native_node_clarification_outlasts_its_timeout_and_stops_on_cancel() {
-    use crate::fake_compatible_server::{configure, serve};
-    let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
-    fs::create_dir_all(&settings.project_root).unwrap();
-    let base_url = serve(|body, sse| {
-        if body.to_string().contains("Answer: Developers") {
-            sse.text(r#"{"decision": "done", "notes": "Writing for developers."}"#);
-        } else {
-            sse.tool_call(
-                "ask-1",
-                "request_user_input",
-                json!({"questions": [{"header": "Audience", "question": "Which audience?",
-                    "options": [{"label": "Developers"}, {"label": "Managers"}]}]}),
-            );
-        }
-        sse.finish();
-    });
-    let client = configure(&settings.config_dir, &base_url);
-    let service = AttractorApiService::new_with_runtime_handler_runner_factory(
-        settings.clone(),
-        attractor_api::rust_llm_runtime_handler_runner_factory(client),
-    );
-    let question = |id: &str| {
-        wait(|| {
-            assert_ne!(
-                run_status(&settings, id),
-                "failed",
-                "{:?}",
-                stage_failures(&settings, id)
-            );
-            service.list_pipeline_questions(id).body["questions"]
-                .as_array()
-                .is_some_and(|q| q.len() == 1)
-        });
-        service.list_pipeline_questions(id).body["questions"][0].clone()
-    };
-    // A one-agent-node run whose questions would time out with the node.
-    let start = |id: &str| {
-        let project = temp.path().join(id);
-        fs::create_dir_all(&project).unwrap();
-        let start = service.start_pipeline(PipelineStartRequest {
-            run_id: Some(id.into()),
-            working_directory: project.to_string_lossy().into(),
-            llm_provider: Some("openai_compatible".into()),
-            model: Some("test-model".into()),
-            flow_name: Some(crate::install_flow(
-                &settings,
-                json!({
-                    "schema_version": "2",
-                    "id": id,
-                    "nodes": {
-                        "start": {
-                            "kind": "start",
-                            "config": {"kind": "start"},
-                            "routes": {
-                                "next": {
-                                    "to": "work",
-                                    "description": "Enter the first workflow step."
-                                }
-                            }
-                        },
-                        "work": {
-                            "kind": "agent_task",
-                            "runtime": {"timeout": "1s"},
-                            "contracts": {
-                                "runtime_mode": "agent",
-                                "response": "decision_envelope"
-                            },
-                            "config": {"kind": "agent_task", "prompt": "ASK about the audience"},
-                            "routes": {
-                                "done": {"to": "done", "description": "The step is complete."}
-                            }
-                        },
-                        "done": {
-                            "kind": "exit",
-                            "config": {
-                                "kind": "exit",
-                                "result": {"name": "completed", "outcome": "success"}
-                            }
-                        }
-                    }
-                }),
-            )),
-            ..Default::default()
-        });
-        assert_eq!(start.status_code, 200, "{}", start.body);
-    };
-
-    start("native-ask");
-    let asked = question("native-ask");
-    assert_eq!(asked["origin"], "agent_clarification");
-    thread::sleep(Duration::from_millis(2500));
-    assert_eq!(run_status(&settings, "native-ask"), "waiting");
-    let path = format!(
-        "/attractor/pipelines/native-ask/questions/{}/answer",
-        asked["question_id"].as_str().unwrap()
-    );
-    assert_eq!(
-        service
-            .dispatch("POST", &path, r#"{"selected_value":"Developers"}"#)
-            .status_code,
-        200
-    );
-    wait(|| {
-        let status = run_status(&settings, "native-ask");
-        assert_ne!(
-            status,
-            "failed",
-            "{:?}",
-            stage_failures(&settings, "native-ask")
-        );
-        status == "completed"
-    });
-
-    start("native-ask-cancel");
-    question("native-ask-cancel");
-    let path = "/attractor/pipelines/native-ask-cancel/cancel";
-    assert_eq!(service.dispatch("POST", path, "{}").status_code, 200);
-    wait(|| run_status(&settings, "native-ask-cancel") == "canceled");
-    assert_eq!(
-        stage_failures(&settings, "native-ask-cancel"),
-        Vec::<String>::new()
-    );
 }
 
 #[test]
@@ -1382,7 +1093,7 @@ while True:
     );
     let service = AttractorApiService::new_with_runtime_handler_runner_factory(
         settings.clone(),
-        attractor_api::rust_llm_runtime_handler_runner_factory(unified_llm_adapter::Client::new()),
+        attractor_api::harness_runtime_handler_runner_factory(),
     );
     let flow = crate::install_flow(
         &settings,

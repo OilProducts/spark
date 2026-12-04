@@ -166,7 +166,7 @@ fn conversation_settings_update_creates_shell_state_handle_and_mode_change_once(
             ConversationSettingsUpdate {
                 project_path: project_path.to_string(),
                 chat_mode: Some("plan".to_string()),
-                provider: Some("openai".to_string()),
+                provider: Some("codex".to_string()),
                 expected_revision: Some("0".into()),
                 model: Some("gpt-5".to_string()),
                 reasoning_effort: Some("high".to_string()),
@@ -183,7 +183,7 @@ fn conversation_settings_update_creates_shell_state_handle_and_mode_change_once(
         == spark_storage::conversation::EntityKind::Conversation
         && row.id == "conversation-settings"));
     assert_eq!(snapshot["chat_mode"], "plan");
-    assert_eq!(snapshot["provider"], "openai");
+    assert_eq!(snapshot["provider"], "codex");
     assert_eq!(snapshot["model"], "gpt-5");
     assert_eq!(snapshot["reasoning_effort"], "high");
     assert_eq!(snapshot["turns"].as_array().expect("turns").len(), 1);
@@ -246,7 +246,7 @@ fn conversation_settings_update_creates_shell_state_handle_and_mode_change_once(
         .expect_err("invalid provider");
     assert_eq!(
         invalid.to_string(),
-        "Provider must be acp:<harness id> or one of: codex, claude-code, openai, anthropic, gemini, openrouter, litellm, openai_compatible."
+        "Provider must be acp:<harness id> or one of: codex, claude-code."
     );
 }
 

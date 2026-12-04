@@ -16,10 +16,6 @@ use spark_common::settings::SparkSettings;
 use spark_workspace::ConversationTurnRequest;
 use tokio::time::{sleep, Duration};
 use tower::ServiceExt;
-use unified_llm_adapter::{
-    stream_events, AdapterError, Client, FinishReason, Message, ProviderAdapter,
-    Request as LlmRequest, Response, StreamEvent, StreamEvents, Usage,
-};
 
 #[tokio::test]
 async fn conversation_turn_route_executes_injected_backend_and_preserves_validation() {
@@ -122,7 +118,7 @@ async fn conversation_turn_route_executes_injected_backend_and_preserves_validat
         Some(json!({
             "project_path": "/projects/http-turn",
             "message": "Ship it",
-            "provider": "openai",
+            "provider": "codex",
             "model": "gpt-5",
             "reasoning_effort": "HIGH",
             "chat_mode": "chat"
@@ -141,7 +137,7 @@ async fn conversation_turn_route_executes_injected_backend_and_preserves_validat
         .iter()
         .all(|row| row["revision"] == response.1["revision"]));
     let effective = &crate::conversation_payload(changes)["effective"];
-    assert_eq!(effective["provider"], "openai");
+    assert_eq!(effective["provider"], "codex");
     assert_eq!(effective["model"], "gpt-5");
     assert_eq!(effective["reasoning_effort"], "high");
     assert_eq!(
@@ -240,7 +236,7 @@ async fn conversation_turn_route_executes_injected_backend_and_preserves_validat
             .starts_with("You are the Spark workspace assistant."),
         "turns pin the assistant frame as instructions"
     );
-    assert_eq!(backend_request.provider.as_deref(), Some("openai"));
+    assert_eq!(backend_request.provider.as_deref(), Some("codex"));
     assert_eq!(backend_request.model.as_deref(), Some("gpt-5"));
     assert_eq!(backend_request.reasoning_effort.as_deref(), Some("high"));
     assert_eq!(backend_request.chat_mode.as_deref(), Some("chat"));
@@ -336,13 +332,13 @@ async fn conversation_turn_route_executes_injected_backend_and_preserves_validat
         app.clone(),
         "POST",
         "/workspace/api/conversations/conversation-model/turns",
-        Some(json!({"project_path": "/projects/http-turn", "message": "Hi", "provider": "openrouter"})),
+        Some(json!({"project_path": "/projects/http-turn", "message": "Hi", "provider": "claude-code"})),
     )
     .await;
     assert_eq!(missing_model.0, StatusCode::BAD_REQUEST);
     assert_eq!(
         missing_model.1,
-        json!({"detail": "Provider openrouter requires an explicit model."})
+        json!({"detail": "Provider claude-code requires an explicit model."})
     );
 
     let malformed = request_text(
@@ -358,20 +354,34 @@ async fn conversation_turn_route_executes_injected_backend_and_preserves_validat
 }
 
 #[tokio::test]
-async fn conversation_turn_route_uses_rust_llm_client_backend_for_openai_compatible() {
+async fn conversation_turn_route_rejects_direct_api_provider_and_routes_harness_turns() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     std::fs::create_dir_all(&settings.config_dir).unwrap();
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let adapter: Arc<dyn ProviderAdapter> = Arc::new(RecordingAdapter::new(
-        "openai_compatible",
-        Arc::clone(&calls),
-    ));
-    let client = Client::from_adapters(vec![adapter], Some("openai_compatible")).expect("client");
-    let app = crate::store_app(
-        settings.clone(),
-        Arc::new(spark_agent_adapter::RustLlmAgentTurnBackend::new(client)),
-    );
+    let backend = ScriptedAgentTurnBackend::new(vec![AgentTurnOutput {
+        events: vec![TurnStreamEvent::content_delta(
+            TurnStreamChannel::Assistant,
+            "route adapter response for gpt-route-agent",
+        )],
+        final_assistant_text: Some("route adapter response for gpt-route-agent".to_string()),
+        ..AgentTurnOutput::default()
+    }]);
+    let requests = backend.requests();
+    let app = crate::store_app(settings.clone(), Arc::new(backend));
+
+    let rejected = request_json(
+        app.clone(),
+        "POST",
+        "/workspace/api/conversations/conversation-http-rejected/turns",
+        Some(json!({
+            "project_path": "/projects/http-rust-agent",
+            "message": "Direct API provider should be rejected.",
+            "provider": "openai_compatible",
+            "model": "gpt-route-agent"
+        })),
+    )
+    .await;
+    assert_eq!(rejected.0, StatusCode::BAD_REQUEST, "{}", rejected.1);
 
     let response = request_json(
         app,
@@ -379,8 +389,8 @@ async fn conversation_turn_route_uses_rust_llm_client_backend_for_openai_compati
         "/workspace/api/conversations/conversation-http-rust-agent/turns",
         Some(json!({
             "project_path": "/projects/http-rust-agent",
-            "message": "Route through the Rust agent backend.",
-            "provider": "openai_compatible",
+            "message": "Route through the harness agent backend.",
+            "provider": "codex",
             "model": "gpt-route-agent",
             "reasoning_effort": "HIGH",
             "chat_mode": "chat"
@@ -436,36 +446,21 @@ async fn conversation_turn_route_uses_rust_llm_client_backend_for_openai_compati
         "route adapter response for gpt-route-agent"
     );
 
-    let calls = calls.lock().expect("calls");
-    assert_eq!(calls.len(), 1);
-    let request = &calls[0];
-    assert_eq!(request.provider.as_deref(), Some("openai_compatible"));
-    assert_eq!(request.model, "gpt-route-agent");
-    let user_message = request.messages.last().expect("user message");
-    assert_eq!(user_message.text(), "Route through the Rust agent backend.");
-    let system = request.messages.first().expect("system message").text();
-    assert!(
-        system.contains("<spark_instructions>\nYou are the Spark workspace assistant."),
-        "{system}"
-    );
+    let requests = requests.lock().expect("requests");
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(request.provider.as_deref(), Some("codex"));
+    assert_eq!(request.model.as_deref(), Some("gpt-route-agent"));
+    assert_eq!(request.prompt, "Route through the harness agent backend.");
     assert_eq!(request.reasoning_effort.as_deref(), Some("high"));
-    assert_eq!(
-        request.metadata["spark.runtime.provider"],
-        json!("openai_compatible")
+    assert_eq!(request.chat_mode.as_deref(), Some("chat"));
+    let instructions = request.metadata[spark_agent_adapter::AGENT_INSTRUCTIONS_METADATA_KEY]
+        .as_str()
+        .expect("pinned instructions");
+    assert!(
+        instructions.contains("You are the Spark workspace assistant."),
+        "{instructions}"
     );
-    assert_eq!(
-        request.metadata["spark.runtime.model"],
-        json!("gpt-route-agent")
-    );
-    assert_eq!(
-        request.metadata["spark.runtime.reasoning_effort"],
-        json!("high")
-    );
-    assert_eq!(
-        request.metadata["spark.runtime.provider_selector"],
-        json!("openai_compatible")
-    );
-    assert_eq!(request.metadata["spark.runtime.chat_mode"], json!("chat"));
 }
 
 #[tokio::test]
@@ -776,8 +771,8 @@ async fn request_user_input_answer_route_continues_pending_requests() {
             ConversationTurnRequest {
                 project_path: "/projects/http-input".to_string(),
                 message: "Need input".to_string(),
-                provider: Some("openrouter".to_string()),
-                model: Some("openrouter/route-input".to_string()),
+                provider: Some("claude-code".to_string()),
+                model: Some("claude-route-input".to_string()),
                 reasoning_effort: Some("HIGH".to_string()),
                 chat_mode: Some("chat".to_string()),
                 ..ConversationTurnRequest::default()
@@ -837,10 +832,10 @@ async fn request_user_input_answer_route_continues_pending_requests() {
         prepared.assistant_turn_id
     );
     assert_eq!(answer_requests[0].answers["decision"], "Approve");
-    assert_eq!(answer_requests[0].provider.as_deref(), Some("openrouter"));
+    assert_eq!(answer_requests[0].provider.as_deref(), Some("claude-code"));
     assert_eq!(
         answer_requests[0].model.as_deref(),
-        Some("openrouter/route-input")
+        Some("claude-route-input")
     );
     assert_eq!(answer_requests[0].reasoning_effort.as_deref(), Some("high"));
     assert_eq!(answer_requests[0].chat_mode.as_deref(), Some("chat"));
@@ -895,8 +890,8 @@ async fn request_user_input_answer_route_carries_a_typed_form_reply_end_to_end()
             ConversationTurnRequest {
                 project_path: "/projects/http-form".to_string(),
                 message: "Need a form".to_string(),
-                provider: Some("openrouter".to_string()),
-                model: Some("openrouter/route-form".to_string()),
+                provider: Some("claude-code".to_string()),
+                model: Some("claude-route-form".to_string()),
                 chat_mode: Some("chat".to_string()),
                 ..ConversationTurnRequest::default()
             },
@@ -1326,62 +1321,6 @@ impl AgentTurnBackend for ScriptedAgentTurnBackend {
                 retryable: false,
                 raw: None,
             })
-    }
-}
-
-struct RecordingAdapter {
-    name: &'static str,
-    calls: Arc<Mutex<Vec<LlmRequest>>>,
-}
-
-impl RecordingAdapter {
-    fn new(name: &'static str, calls: Arc<Mutex<Vec<LlmRequest>>>) -> Self {
-        Self { name, calls }
-    }
-}
-
-impl ProviderAdapter for RecordingAdapter {
-    fn name(&self) -> &str {
-        self.name
-    }
-
-    fn complete(&self, request: LlmRequest) -> Result<Response, AdapterError> {
-        self.calls.lock().expect("calls").push(request.clone());
-        Ok(Response {
-            model: request.model.clone(),
-            provider: request.provider.clone().unwrap_or_default(),
-            message: Message::assistant(format!("route adapter response for {}", request.model)),
-            finish_reason: FinishReason::Stop,
-            usage: Usage {
-                input_tokens: 3,
-                output_tokens: 4,
-                total_tokens: 7,
-                ..Usage::default()
-            },
-            ..Response::default()
-        })
-    }
-
-    fn stream(&self, request: LlmRequest) -> Result<StreamEvents, AdapterError> {
-        self.calls.lock().expect("calls").push(request.clone());
-        Ok(stream_events(
-            vec![
-                Ok(StreamEvent::text_delta(format!(
-                    "route adapter response for {}",
-                    request.model
-                ))),
-                Ok(StreamEvent::finish(
-                    FinishReason::Stop,
-                    Some(Usage {
-                        input_tokens: 3,
-                        output_tokens: 4,
-                        total_tokens: 7,
-                        ..Usage::default()
-                    }),
-                )),
-            ]
-            .into_iter(),
-        ))
     }
 }
 

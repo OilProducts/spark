@@ -1152,7 +1152,7 @@ fn mission_reasoning_settings_are_validated_and_captured_for_turns() {
     let harness = Harness::new();
     let mission = harness.create(json!({"title":"Reasoning"}));
     let conversations = crate::conversations(harness.settings.clone());
-    let group = json!({"provider":"openai", "model":"future", "reasoning_summary":"detailed", "service_tier":"fast"});
+    let group = json!({"provider":"codex", "model":"future", "reasoning_summary":"detailed", "service_tier":"fast"});
     conversations
         .update_conversation_settings(
             &mission.id,

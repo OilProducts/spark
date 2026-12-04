@@ -36,7 +36,9 @@ pub use conditions::{
 pub use context::{
     apply_launch_context, readable_spark_keys, validate_context_key, validate_launch_context,
     AttractorContext, ContextMap, ContextValue, LaunchContext, ALLOWED_CONTEXT_PREFIXES,
-    FLOW_CONTEXT_PREFIX, READABLE_SPARK_KEYS, RUNTIME_SESSIONS_KEY, RUNTIME_UNAVAILABLE_ROUTES_KEY,
+    FLOW_CONTEXT_PREFIX, READABLE_SPARK_KEYS, RUNTIME_LAUNCH_MODEL_KEY,
+    RUNTIME_LAUNCH_PROVIDER_KEY, RUNTIME_LAUNCH_REASONING_EFFORT_KEY, RUNTIME_SESSIONS_KEY,
+    RUNTIME_UNAVAILABLE_ROUTES_KEY,
 };
 pub use context_contracts::{
     invalid_context_key_reason, parse_context_read_contract, parse_context_write_contract,

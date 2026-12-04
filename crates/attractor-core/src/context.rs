@@ -68,10 +68,14 @@ pub fn readable_spark_keys(prefix: &str) -> impl Iterator<Item = &'static str> +
         .filter(move |key| key.starts_with(prefix))
 }
 
+pub const RUNTIME_LAUNCH_MODEL_KEY: &str = "_attractor.runtime.launch_model";
+pub const RUNTIME_LAUNCH_PROVIDER_KEY: &str = "_attractor.runtime.launch_provider";
+pub const RUNTIME_LAUNCH_REASONING_EFFORT_KEY: &str = "_attractor.runtime.launch_reasoning_effort";
+
 const ALLOWED_LAUNCH_CONTEXT_KEYS: &[&str] = &[
-    "_attractor.runtime.launch_model",
-    "_attractor.runtime.launch_provider",
-    "_attractor.runtime.launch_reasoning_effort",
+    RUNTIME_LAUNCH_MODEL_KEY,
+    RUNTIME_LAUNCH_PROVIDER_KEY,
+    RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
 ];
 
 /// Live named-session handles (`session: <name>` on agent nodes). Runtime

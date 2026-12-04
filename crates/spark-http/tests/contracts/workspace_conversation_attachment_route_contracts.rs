@@ -350,12 +350,12 @@ async fn attachment_limits_scope_and_provider_support_are_enforced_on_the_server
         "Codex cannot take image/bmp images (old.bmp). Use PNG, JPEG, GIF or WebP."
     );
 
-    // Native providers take attachments too, as files their tools can read.
+    // Claude Code accepts standard PNG attachments too.
     let (_, image) = upload(&app, "chat-b", "shot.png", PNG.to_vec()).await;
     let (status, snapshot) = send(
         &app,
         "chat-b",
-        json!({"project_path": PROJECT, "message": "Look", "provider": "openai", "model": "gpt-5", "attachment_ids": [image["id"]]}),
+        json!({"project_path": PROJECT, "message": "Look", "provider": "claude-code", "model": "claude-sonnet-4-6", "attachment_ids": [image["id"]]}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);

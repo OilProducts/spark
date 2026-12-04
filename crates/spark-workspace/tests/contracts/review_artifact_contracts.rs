@@ -36,7 +36,7 @@ fn by_handle_run_request_launches_immediately_with_an_inline_launch() {
                 goal: Some("Ship the reviewed change.".to_string()),
                 launch_context: Some(json!({"context.request.id": "REQ-1"})),
                 model: Some("gpt-5".to_string()),
-                llm_provider: Some("OpenAI".to_string()),
+                llm_provider: Some("Codex".to_string()),
                 reasoning_effort: Some("HIGH".to_string()),
                 execution_profile_id: Some("native".to_string()),
                 node_overrides: None,
@@ -59,7 +59,7 @@ fn by_handle_run_request_launches_immediately_with_an_inline_launch() {
     assert_eq!(launch["run_id"], run_id);
     assert_eq!(launch["source_turn_id"], "turn-assistant");
     assert_eq!(launch["source_segment_id"], launched["segment_id"]);
-    assert_eq!(launch["llm_provider"], "openai");
+    assert_eq!(launch["llm_provider"], "codex");
     assert_eq!(launch["reasoning_effort"], "high");
     assert_eq!(snapshot["segments"][0]["kind"], "flow_launch");
 }
@@ -248,7 +248,7 @@ fn approvals_launch_with_an_acp_effort_id_exactly() {
         (json!("High"), Some("High".to_string()))
     );
     assert_eq!(
-        approve("request-api", "openai"),
+        approve("request-api", "codex"),
         (json!("high"), Some("high".to_string()))
     );
 }

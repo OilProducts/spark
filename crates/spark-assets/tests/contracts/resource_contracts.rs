@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::json;
-use spark_assets::{flows, frontend, guides, models, ResourceSource};
+use spark_assets::{flows, frontend, guides, ResourceSource};
 use spark_common::settings::SparkSettings;
 
 const STARTER_FLOW_NAMES: &[&str] = &[
@@ -1451,24 +1451,6 @@ fn guide_model_icon_and_provider_template_resources_are_available() {
         !operations.contains("have no CLI command"),
         "spark-operations.md still claims journal/context/artifacts have no CLI command"
     );
-
-    let catalog = models::model_catalog_resource();
-    assert_eq!(catalog.source(), ResourceSource::Packaged);
-    let parsed: serde_json::Value =
-        serde_json::from_str(models::model_catalog_json()).expect("model catalog json");
-    let catalog_entries = parsed["models"].as_array().expect("model catalog array");
-    assert!(catalog_entries.len() > 5);
-    assert!(catalog_entries.iter().any(|entry| {
-        entry["id"] == "gpt-5.2-codex"
-            && entry["aliases"]
-                .as_array()
-                .expect("aliases")
-                .iter()
-                .any(|alias| alias == "codex")
-    }));
-    assert!(catalog_entries
-        .iter()
-        .any(|entry| entry["provider"] == "gemini" && entry["id"] == "gemini-3.1-pro-preview"));
 }
 
 fn settings(root: &Path) -> SparkSettings {

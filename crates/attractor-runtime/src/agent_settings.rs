@@ -8,6 +8,7 @@ use std::path::Path;
 
 use attractor_core::{
     AgentSettings, ContextMap, ExecutionConfig, FlowDefaults, FlowDefinition, NodeKind, RunRecord,
+    RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROVIDER_KEY, RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
 };
 use serde_json::Value;
 use spark_agent_adapter::provider_identity;
@@ -15,9 +16,6 @@ use spark_common::agent_settings::{
     is_acp_harness_default_model, HarnessIdentity, ACP_HARNESS_DEFAULT_MODEL,
 };
 use spark_common::settings::ModelSettings;
-use unified_llm_adapter::{
-    RUNTIME_LAUNCH_MODEL_KEY, RUNTIME_LAUNCH_PROVIDER_KEY, RUNTIME_LAUNCH_REASONING_EFFORT_KEY,
-};
 
 /// The workspace model settings a launch captured.
 pub const MODEL_DEFAULTS_SNAPSHOT_KEY: &str = "internal.model_defaults_snapshot";
@@ -33,17 +31,18 @@ const LAUNCH_INHERITED_KEY: &str = "_attractor.runtime.launch_inherited";
 /// layers above it apply their settings over it, each setting from the
 /// highest-priority layer that sets it.
 pub fn resolve_agent_settings(layers: &[&ExecutionConfig]) -> Result<AgentSettings, String> {
-    let selections = layers
-        .iter()
-        .map(|layer| selection(layer))
-        .collect::<Result<Vec<_>, _>>()?;
     // The owning layer and every (harness-less) layer above it; all layers
-    // when none selects a harness.
-    let owner = selections.iter().position(Option::is_some);
-    let provider = match owner.and_then(|index| selections[index].as_ref()) {
-        Some(selected) => selected.clone(),
-        None => AgentSettings::default().provider,
-    };
+    // when none selects a harness. Layers below an owning layer contribute
+    // nothing and are not validated.
+    let mut owner = None;
+    let mut provider = AgentSettings::default().provider;
+    for (index, layer) in layers.iter().enumerate() {
+        if let Some(selected) = selection(layer)? {
+            owner = Some(index);
+            provider = selected;
+            break;
+        }
+    }
     let own = || {
         layers[..owner.map_or(layers.len(), |index| index + 1)]
             .iter()
@@ -63,18 +62,14 @@ pub fn resolve_agent_settings(layers: &[&ExecutionConfig]) -> Result<AgentSettin
             break;
         }
     }
-    // Native CLI harnesses take lowercase efforts; other providers' effort
-    // IDs (ACP thought levels, compatible endpoints) are opaque and kept.
-    let native = matches!(provider.as_str(), "codex" | "claude-code");
+    let reasoning_effort = first_text(|l| &l.reasoning_effort)
+        .map(|effort| {
+            spark_agent_adapter::config::validate_reasoning_effort(effort, Some(&provider))
+        })
+        .transpose()?;
     Ok(AgentSettings {
         model: first_text(|l| &l.llm_model).map(str::to_string),
-        reasoning_effort: first_text(|l| &l.reasoning_effort).map(|effort| {
-            if native {
-                effort.to_lowercase()
-            } else {
-                effort.to_string()
-            }
-        }),
+        reasoning_effort,
         reasoning_summary: first_text(|l| &l.reasoning_summary).map(str::to_string),
         service_tier,
         session_config: own()
@@ -91,9 +86,6 @@ fn selection(layer: &ExecutionConfig) -> Result<Option<String>, String> {
     let Some(provider) = text(&layer.llm_provider) else {
         return Ok(None);
     };
-    if let Some(harness) = HarnessIdentity::parse(provider)? {
-        return Ok(Some(harness.selector()));
-    }
     provider_identity(provider)
 }
 
@@ -149,14 +141,33 @@ fn resolve_launch_in(
     let workspace = group.as_ref().map(workspace_layer).unwrap_or_default();
     let mut below = launch;
     below.extend([defaults, workspace]);
-    let selections = below.iter().map(selection).collect::<Result<Vec<_>, _>>()?;
     let chosen = below.len() - 1;
+    // Stop at the first run-wide layer that selects a harness: layers below it
+    // (including an invalid or removed workspace default) are unreachable by
+    // the run and every node, so they are neither resolved nor validated.
+    let mut selections = Vec::with_capacity(below.len());
+    let mut below_owner = None;
+    for (index, layer) in below.iter().enumerate() {
+        let selected = selection(layer)?;
+        let is_owner = selected.is_some();
+        selections.push(selected);
+        if is_owner {
+            below_owner = Some(index);
+            break;
+        }
+    }
+    let active_below = below_owner.map_or(below.len(), |index| index + 1);
     // A launch's chosen effort (its request's, the flow's default) is
     // normalized as a stored setting is, for the harness it applies to (its
     // layer's, else the one below): known levels are lowercased for every
     // harness but ACP, and other effort IDs are opaque and kept.
     let mut harness = AgentSettings::default().provider;
-    for (index, (layer, selection)) in below.iter_mut().zip(&selections).enumerate().rev() {
+    for (index, (layer, selection)) in below[..active_below]
+        .iter_mut()
+        .zip(&selections)
+        .enumerate()
+        .rev()
+    {
         if let Some(selection) = selection {
             harness = selection.clone();
         }
@@ -171,7 +182,7 @@ fn resolve_launch_in(
             })
             .transpose()?;
     }
-    let below = below.iter().collect::<Vec<_>>();
+    let below = below[..active_below].iter().collect::<Vec<_>>();
     let none = ExecutionConfig::default();
     let node_layers = flow
         .nodes
@@ -203,7 +214,7 @@ fn resolve_launch_in(
     // runs over the run-wide layers, so one takes from them exactly when no
     // run-wide layer above them selects a harness. Probing an ACP harness is
     // left to check_models, for the settings that resolve to it.
-    if let Some(group) = group.filter(|_| selections[..chosen].iter().all(Option::is_none)) {
+    if let Some(group) = group.filter(|_| below_owner.is_none() || below_owner == Some(chosen)) {
         spark_agent_adapter::config::validate_model_settings_fields(&group)?;
     }
     check_models(&mut run, &mut nodes, context, work_area)?;

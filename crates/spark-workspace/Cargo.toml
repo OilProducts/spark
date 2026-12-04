@@ -25,7 +25,6 @@ spark-triggers = { path = "../spark-triggers" }
 thiserror = "1.0"
 time = "0.3"
 toml = "0.8"
-unified-llm-adapter = { path = "../unified-llm-adapter" }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]

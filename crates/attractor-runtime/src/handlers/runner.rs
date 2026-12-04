@@ -272,13 +272,12 @@ impl RuntimeHandlerRunner {
         self
     }
 
-    pub fn with_rust_llm_client(mut self, client: unified_llm_adapter::Client) -> Self {
+    pub fn with_harness_codergen_backend(mut self) -> Self {
         let broker = spark_agent_adapter::CodergenSessionInterventionBroker::shared();
         let factory_broker = broker.clone();
         self.codergen_backend_factory = Some(Arc::new(move || {
             Box::new(
                 spark_agent_adapter::RustLlmCodergenBackend::with_intervention_broker(
-                    client.clone(),
                     factory_broker.clone(),
                 ),
             )
@@ -293,20 +292,6 @@ impl RuntimeHandlerRunner {
     ) {
         self.codergen_backend_factory = Some(Arc::new(factory));
         self.codergen_intervention_broker = None;
-    }
-
-    pub fn set_rust_llm_client(&mut self, client: unified_llm_adapter::Client) {
-        let broker = spark_agent_adapter::CodergenSessionInterventionBroker::shared();
-        let factory_broker = broker.clone();
-        self.codergen_backend_factory = Some(Arc::new(move || {
-            Box::new(
-                spark_agent_adapter::RustLlmCodergenBackend::with_intervention_broker(
-                    client.clone(),
-                    factory_broker.clone(),
-                ),
-            )
-        }));
-        self.codergen_intervention_broker = Some(broker);
     }
 
     pub fn with_child_run_launcher(

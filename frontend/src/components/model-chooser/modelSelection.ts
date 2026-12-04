@@ -92,9 +92,10 @@ function inheritUnsetSecondarySettings(
 }
 
 /**
- * The provider a selector names, as the runtime identifies it (`HarnessIdentity::parse`, then
- * `provider_identity`): trimmed, an `acp:` prefix in any case with the harness ID kept as written,
- * native harness and built-in provider aliases resolved, and anything else lowercased.
+ * The harness a provider selector names, as the runtime identifies it (`HarnessIdentity::parse`,
+ * then `provider_identity`): trimmed, an `acp:` prefix in any case with the harness ID kept as
+ * written, native harness aliases (`claude_code` -> `claude-code`) resolved, and anything else
+ * lowercased.
  */
 export function providerIdentity(provider: string | null | undefined): string | null {
     const selector = provider?.trim()
@@ -102,10 +103,8 @@ export function providerIdentity(provider: string | null | undefined): string | 
     if (selector.slice(0, 4).toLowerCase() === 'acp:') return `acp:${selector.slice(4)}`
     const name = selector.toLowerCase()
     if (name === 'claude-code' || name === 'claude_code') return 'claude-code'
-    return PROVIDER_ALIASES.get(name.replace(/-/g, '_')) ?? name
+    return name
 }
-
-const PROVIDER_ALIASES = new Map([['claude', 'anthropic'], ['google', 'gemini'], ['google_gemini', 'gemini'], ['compatible', 'openai_compatible'], ['openai_compatible', 'openai_compatible']])
 
 /**
  * Whether a selection has a model to run, as a launch decides it (`check_models` in the runtime). A scope
