@@ -21,10 +21,6 @@ inputs:
   type: string[]
   description: Optional criteria the finished work should satisfy.
   required: false
-defaults:
-  llm_provider: codex
-  llm_model: gpt-6.2-sol
-  reasoning_effort: xhigh
 ---
 
 Plan, implement, review, and iterate on a codebase change until it is ready.

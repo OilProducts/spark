@@ -21,10 +21,6 @@ inputs:
   multiline: true
   description: Optional focus for this session (a case, a bound, a construction family, a computational budget).
   required: false
-defaults:
-  llm_provider: codex
-  llm_model: gpt-6.2-sol
-  reasoning_effort: xhigh
 metadata:
   math_research:
     launcher: true

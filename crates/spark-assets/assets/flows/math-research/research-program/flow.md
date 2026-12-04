@@ -17,10 +17,6 @@ inputs:
   multiline: true
   description: Optional standing scope, resource, or methodology constraints.
   required: false
-defaults:
-  llm_provider: codex
-  llm_model: gpt-6.2-sol
-  reasoning_effort: xhigh
 metadata:
   math_research:
     launcher: true

@@ -10,15 +10,15 @@ config:
     context.climb.history: history
     context.climb.round: round
     context.workspace.branch: branch
-    context.workspace.opus_path: opus_path
+    context.workspace.judge_a_path: judge_a_path
+    context.workspace.judge_b_path: judge_b_path
     context.workspace.path: path
-    context.workspace.sol_path: sol_path
 contracts:
   writes_context:
   - context.workspace.path
   - context.workspace.branch
-  - context.workspace.opus_path
-  - context.workspace.sol_path
+  - context.workspace.judge_a_path
+  - context.workspace.judge_b_path
   - context.climb.round
   - context.climb.history
 routes:
@@ -41,11 +41,11 @@ if ! git -C "$root" rev-parse --git-dir >/dev/null 2>&1; then
     git worktree add -b "$branch" "$root" HEAD >/dev/null
   fi
 fi
-for judge in opus sol; do
+for judge in judge_a judge_b; do
   if ! git -C "$root-$judge" rev-parse --git-dir >/dev/null 2>&1; then
     git worktree add --detach "$root-$judge" "$branch" >/dev/null
   fi
 done
-printf '{"path":"%s","branch":"%s","opus_path":"%s","sol_path":"%s","round":0,"history":[]}' \
-  "$root" "$branch" "$root-opus" "$root-sol"
+printf '{"path":"%s","branch":"%s","judge_a_path":"%s","judge_b_path":"%s","round":0,"history":[]}' \
+  "$root" "$branch" "$root-judge_a" "$root-judge_b"
 ```

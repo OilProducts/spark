@@ -8,9 +8,6 @@ contracts:
   - context.milestone.title
   - internal.project_work_dir
   response: decision_envelope
-execution:
-  llm_model: gpt-6.2-sol
-  reasoning_effort: xhigh
 routes:
   blocked:
     to: failed

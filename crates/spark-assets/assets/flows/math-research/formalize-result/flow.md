@@ -21,10 +21,6 @@ inputs:
   multiline: true
   description: Optional source for the result and its proof (paper, book, URL, or a proof sketch).
   required: false
-defaults:
-  llm_provider: codex
-  llm_model: gpt-6.2-sol
-  reasoning_effort: xhigh
 metadata:
   math_research:
     launcher: true

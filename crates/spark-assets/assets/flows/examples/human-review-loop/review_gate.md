@@ -1,8 +1,6 @@
 ---
 type: human_gate
 title: Human Review
-execution:
-  reasoning_effort: xhigh
 routes:
   approve:
     to: ship

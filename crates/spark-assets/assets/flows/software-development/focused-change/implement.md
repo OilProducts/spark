@@ -19,10 +19,6 @@ contracts:
   - context.validation.command
   - context.review.contested
   response: decision_envelope
-execution:
-  llm_provider: acp:agy
-  llm_model: gemini-4-neon
-  reasoning_effort: high
 routes:
   blocked:
     to: failed

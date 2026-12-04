@@ -1005,22 +1005,23 @@ fn bundled_design_review_allows_three_rounds_then_fails_the_fourth() {
     ];
     let mut entries = lenses
         .iter()
-        .chain(&[
-            "cleanest_opus",
-            "cleanest_sol",
-            "smallest_opus",
-            "smallest_sol",
-        ])
         .map(|node| (*node, vec![completed("done")]))
         .collect::<Vec<_>>();
     entries.extend([
         ("route_request", vec![completed("new")]),
+        ("prepare_drafts", vec![completed("done")]),
+        ("explore", vec![completed("done")]),
         ("choose", vec![completed("done")]),
         ("draft", vec![completed("done")]),
         ("synthesize", vec![completed("done")]),
         ("resolve", vec![completed("rereview")]),
     ]);
-    let (runner, calls) = scripted_runner(script(&entries), false);
+    let entries_script = script(&entries);
+    let (mut runner, calls) = scripted_runner(entries_script.clone(), true);
+    let (map_script, map_calls) = (entries_script, calls.clone());
+    runner.register_thread_safe_handler_fn(attractor_runtime::HANDLER_MAP, move |runtime| {
+        Ok(answer(&map_script, &map_calls, &runtime))
+    });
     let run = execute(
         bundled_flow("software-development/design-change"),
         runner,

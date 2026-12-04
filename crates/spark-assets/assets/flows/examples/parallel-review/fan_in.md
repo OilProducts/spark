@@ -1,8 +1,6 @@
 ---
 type: fan_in
 title: fan_in
-execution:
-  reasoning_effort: xhigh
 routes:
   next:
     to: final_review
