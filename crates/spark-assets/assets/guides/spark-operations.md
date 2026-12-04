@@ -58,21 +58,27 @@ Override or opt out of ambient defaults explicitly when needed:
 
 ## Discover And Validate Flows
 
-Flows resolve project first, then bundled: a project's definitions
-(`<project>/.spark/definitions/flows`) replace any bundled flow of the same name
-in `$SPARK_HOME/bundled/flows`. `--project` defaults to `SPARK_PROJECT_PATH`
-(unless `--environment` is set); pass `--project <path>` explicitly from outside
-a session or for another project (or `project_path=` on the HTTP routes). Without
-either, you see the bundled library only. Every flow can be launched.
+Flows, roles, and playbooks resolve in three layers: project definitions
+(`<project>/.spark/definitions`), then user definitions
+(`$SPARK_HOME/definitions`, shared across all projects and never rewritten on
+start), then the bundled library (`$SPARK_HOME/bundled`, rewritten on every
+start). `--project` defaults to `SPARK_PROJECT_PATH` (unless `--environment` is
+set); pass `--project <path>` explicitly from outside a session or for another
+project (or `project_path=` on the HTTP routes). Without either, you see user
+definitions over the bundled library. Every flow can be launched.
 
 Registering a project writes nothing under `.spark/definitions`: a flow,
-role or playbook the project has no file for resolves from the bundled
-library. Copy a bundled file into the project's definitions to change it
-there; the editor does this when you save a bundled flow. The bundled library
-also holds `$SPARK_HOME/bundled/guides`, read-only references such as the
-flow authoring guide; guides take no part in project lookup.
-To choose models for one flow or node in a project, copy the flow into the
-project's definitions and set them there; there is no project settings file.
+role or playbook the project has no file for resolves from user definitions
+and then the bundled library. Put cross-project overrides in
+`$SPARK_HOME/definitions/{flows,roles,playbooks}`, or copy a file into the
+project's definitions to change it for one project only; the editor writes
+saves to `<project>/.spark/definitions`. The bundled library also holds
+`$SPARK_HOME/bundled/guides`, read-only references such as the flow authoring
+guide; guides take no part in project lookup.
+To choose models for a role across all projects, override it in
+`$SPARK_HOME/definitions/roles/`; to choose models for one flow, role, or node
+in a single project, copy it into `<project>/.spark/definitions` and set them
+there; there is no project settings file.
 Spark writes nothing else into `.spark`: run history, memory and working data
 are private to the installation (see Storage, Removal And Reset). Spark runs
 no Git in `.spark`; versioning the definitions is the operator's choice.
@@ -328,6 +334,7 @@ private history.
 
 ```text
 P/definitions/{flows,roles,playbooks,triggers}/   authored; shareable, normally committed
+H/definitions/{flows,roles,playbooks}/            user definitions; shared across projects, never rewritten on start
 H/config/spark.toml                              installation settings and profiles
 H/config/provider.env                            provider secrets, operator-managed
 H/state.sqlite3                                  private records (SQLite files beside it)
@@ -352,12 +359,12 @@ Spark migrates, imports and purges nothing from older layouts. Stop Spark before
 
 | Deleted | Consequence |
 | --- | --- |
-| A project's `P` | Its definitions are gone; bundled flows still supply the names they have. Its private history, memory and work survive. Its triggers stop firing and lose their activations. |
+| A project's `P` | Its definitions are gone; user and bundled definitions still supply the names they have. Its private history, memory and work survive. Its triggers stop firing and lose their activations. |
 | `state.sqlite3` | Registrations, private defaults, conversations, roles, missions, activations and milestones are gone. Surviving definitions never re-arm triggers; run and work files stay but are not imported. |
 | `G/work` or `G/memory` | Uncommitted work, in-progress ledgers or learned knowledge are lost, and resuming a run that used them may fail. They are data, not cache. |
 | All of `H` | Also loses the installation settings, default runs, work, memory and agent homes. An external runs root survives, but its `runs_dir` must be configured again. Startup creates fresh state and bundled assets. |
 
-The Home project is the user's home folder, registered at startup. With the default data directory its `P` is `H` itself: `H/definitions/{flows,roles,playbooks}` are Home's project definitions, not an installation-wide fallback for other projects, so deleting `~/.spark` loses both. Home has no project settings file; its private defaults live in `state.sqlite3` like any project's.
+The Home project is the user's home folder, registered at startup. With the default data directory (`~/.spark`), Home's `P` is `H` itself, so `H/definitions/{flows,roles,playbooks}` serves as both Home's definitions and the user-level definitions layer shared across all projects; deleting `~/.spark` loses both. Home has no project settings file; its private defaults live in `state.sqlite3` like any project's.
 
 ## Project missions
 
@@ -396,7 +403,7 @@ Questions from all descendants return to the mission. List open questions with `
 
 ### Playbooks
 
-A playbook is named, reusable guidance for a kind of mission: `playbooks/<name>.md`, Markdown with YAML frontmatter (`title`, `description`) and free-form instructions in the body. Playbooks resolve like flows and roles: the project's definitions (`<project>/.spark/definitions/playbooks/`) first, then the bundled library (`$SPARK_HOME/bundled/playbooks/`, rewritten on every start, with playbooks such as `bug-report`). A project copy replaces the bundled playbook of the same name; to change a playbook for a project, edit or add it in the definitions. A mission resolves its playbook through its own project. The mission agent follows a playbook as the broad shape of the work, decides each step from run results and logs, and departs from it when the evidence calls for it.
+A playbook is named, reusable guidance for a kind of mission: `playbooks/<name>.md`, Markdown with YAML frontmatter (`title`, `description`) and free-form instructions in the body. Playbooks resolve like flows and roles: the project's definitions (`<project>/.spark/definitions/playbooks/`) first, then user definitions (`$SPARK_HOME/definitions/playbooks/`), then the bundled library (`$SPARK_HOME/bundled/playbooks/`, rewritten on every start, with playbooks such as `bug-report`). A higher layer replaces a lower layer's playbook of the same name; to change a playbook across all projects, edit or add it in `$SPARK_HOME/definitions/playbooks/`, or in `<project>/.spark/definitions/playbooks/` for one project. A mission resolves its playbook through its own project. The mission agent follows a playbook as the broad shape of the work, decides each step from run results and logs, and departs from it when the evidence calls for it.
 
 ```sh
 spark playbook list
@@ -417,7 +424,7 @@ Create rejects an unknown playbook. On start, the mission snapshots the playbook
 
 ## Standing roles
 
-A standing role is a role file (`roles/<name>.md`, resolved from the project's definitions, then bundled) bound to one long-lived conversation per project, `role-<project id>-<name>`. No role runs until it is started: a project with no started roles has no role conversations. Each role keeps its memory in `$SPARK_HOME/projects/<project id>/memory/<name>/` (`index.md`, `log.md`), outside the project; removing the project keeps it.
+A standing role is a role file (`roles/<name>.md`, resolved from the project's definitions, then user definitions, then bundled) bound to one long-lived conversation per project, `role-<project id>-<name>`. No role runs until it is started: a project with no started roles has no role conversations. Each role keeps its memory in `$SPARK_HOME/projects/<project id>/memory/<name>/` (`index.md`, `log.md`), outside the project; removing the project keeps it.
 
 ```bash
 spark role list
@@ -440,7 +447,7 @@ budget:
 
 `budget` and its field are optional and default to the value shown; `budget` without `standing: true` is invalid. The budget is read from the role file as the project resolves it, so a project raises or lowers it by editing the role's file in its definitions. Spark's role record keeps only whether the role is stopped; its inbox and run roster belong to its conversation. `spark role list` shows each role's `conversation_handle` once its conversation exists; message a role with `spark send --to <that handle> --message <text>` (passing `--from <your handle>` outside a session).
 
-`spark role get` prints the role file as the project resolves it; its JSON includes the layer (`bundled`, `project`, or `project_copy`) and, for a project copy, `bundled_diff` against the bundled file, while `--text` prints the resolved file itself. `spark role memory` lists the role's memory files, or with `--file` prints one.
+`spark role get` prints the role file as the project resolves it; its JSON includes the layer (`bundled`, `user`, `user_copy`, `project`, or `project_copy`) and, for a user or project copy shadowing a bundled file, `bundled_diff` against the bundled file, while `--text` prints the resolved file itself. `spark role memory` lists the role's memory files, or with `--file` prints one.
 
 The same operations are `GET /workspace/api/roles?project_path=...`, `POST /workspace/api/roles/{name}/start|stop?project_path=...`, `GET /workspace/api/roles/{name}/file?project_path=...` and `GET /workspace/api/roles/{name}/memory?project_path=...[&file=...]`.
 

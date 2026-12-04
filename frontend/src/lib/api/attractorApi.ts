@@ -59,7 +59,7 @@ export type FlowDefinitionPayload = Record<string, unknown>
 
 export interface FlowPayloadResponse {
     name: string
-    layer?: 'org' | 'bundled'
+    layer?: 'org' | 'user' | 'bundled'
     /** The flow's files in directory order, `flow.md` first. */
     files: FlowFile[]
     flow: FlowDefinitionPayload
@@ -431,7 +431,7 @@ export function parseFlowPayloadResponse(payload: unknown, endpoint = '/attracto
     const record = expectObjectRecord(payload, endpoint)
     return {
         name: typeof record.name === 'string' ? record.name : '',
-        layer: record.layer === 'org' || record.layer === 'bundled' ? record.layer : undefined,
+        layer: record.layer === 'org' || record.layer === 'user' || record.layer === 'bundled' ? record.layer : undefined,
         files: expectFlowFiles(record.files, endpoint),
         flow: inRouteOrder(expectObjectRecord(record.flow, endpoint), asUnknownRecord(record.route_order)),
     }

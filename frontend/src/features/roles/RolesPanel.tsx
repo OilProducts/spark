@@ -20,7 +20,7 @@ import {
     usageByFlow, usageSummary, type DefinitionItem, type DefinitionList, type LiveRole, type RoleFileDetail,
 } from './rolesModel'
 
-/** Only what differs from bundled only: the project's own, or customized from bundled. */
+/** Only what differs from bundled only: project, user, or customized from a lower layer. */
 export function DefinitionBadges({ item }: { item: Pick<DefinitionItem, 'layer'> }) {
     return <>{definitionBadges(item).map((badge) => <Badge key={badge} data-testid="definition-badge" variant="default">{badge}</Badge>)}</>
 }
@@ -146,7 +146,7 @@ function RoleDetail({ project, item, pending, onStart, startError }: RoleControl
                 <RolePrompt content={file.content} />
             </div>) : !error && <p className="text-xs text-muted-foreground">Loading…</p>}
         </Section>
-        {item.layer === 'project_copy' && <Section title="Diff from bundled">
+        {(item.layer === 'user_copy' || item.layer === 'project_copy') && (!detail || detail.bundled_diff !== null) && <Section title="Diff from bundled">
             <p className="text-xs text-muted-foreground">Diff from today's bundled version to the copy:</p>
             {detail ? <DiffBlock diff={detail.bundled_diff ?? ''} label="Bundled diff" testId="roles-diff" /> : !error && <p className="text-xs text-muted-foreground">Loading…</p>}
         </Section>}

@@ -108,17 +108,19 @@ pub fn normalize_flow_name(flow_name: &str) -> Result<String, FlowSourceError> {
 }
 
 /// The ordered roots flows, roles and playbooks resolve through: the
-/// project's definitions (`<project>/.spark/definitions`), then the bundled
-/// library. Each root holds `flows/`, `roles/` and `playbooks/`; a project
-/// file replaces a bundled one of the same name. Reads never create
-/// anything, and a missing org means bundled only.
+/// project's definitions (`<project>/.spark/definitions`), then user-level
+/// definitions (`$SPARK_HOME/definitions`), then the bundled library
+/// (`$SPARK_HOME/bundled`). Each root holds `flows/`, `roles/` and
+/// `playbooks/`; a higher layer replaces a lower one of the same name. Reads
+/// never create anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlowRoots {
     pub org: Option<PathBuf>,
+    pub user: Option<PathBuf>,
     pub bundled: PathBuf,
 }
 
-/// Where a resolved flow directory sits: `layer` is `org` or `bundled`.
+/// Where a resolved flow directory sits: `layer` is `org`, `user`, or `bundled`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedFlowDir {
     pub layer: &'static str,
@@ -127,8 +129,8 @@ pub struct ResolvedFlowDir {
 }
 
 /// A run's `artifacts/flow/files.json`: the SHA-256 of every file the flow
-/// used (`org/...` or `bundled/...`), Spark's version, and the flow's named
-/// sessions.
+/// used (`org/...`, `user/...`, or `bundled/...`), Spark's version, and the
+/// flow's named sessions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlowManifest {
     pub files: BTreeMap<String, String>,
@@ -139,6 +141,7 @@ pub struct FlowManifest {
 }
 
 pub const ORG_LAYER: &str = "org";
+pub const USER_LAYER: &str = "user";
 pub const BUNDLED_LAYER: &str = "bundled";
 
 impl FlowRoots {
@@ -146,8 +149,27 @@ impl FlowRoots {
     pub fn new(bundled: impl Into<PathBuf>, project: Option<&Path>) -> Self {
         Self {
             org: project.map(spark_common::project::definitions_dir),
+            user: None,
             bundled: bundled.into(),
         }
+    }
+
+    /// Sets the user-level definitions layer (`$SPARK_HOME/definitions`),
+    /// resolved after the project's definitions and before `bundled`.
+    pub fn with_user(mut self, user: impl Into<PathBuf>) -> Self {
+        self.user = Some(user.into());
+        self
+    }
+
+    /// The user root when it is distinct from `org` (for example, Home with
+    /// default `~/.spark` shares one `.spark/definitions` directory).
+    pub fn distinct_user(&self) -> Option<&Path> {
+        self.user.as_deref().filter(|user| {
+            !self
+                .org
+                .as_deref()
+                .is_some_and(|org| same_root_dir(org, user))
+        })
     }
 
     fn layers(&self) -> impl Iterator<Item = (&'static str, &Path)> {
@@ -155,6 +177,7 @@ impl FlowRoots {
             .as_deref()
             .map(|org| (ORG_LAYER, org))
             .into_iter()
+            .chain(self.distinct_user().map(|user| (USER_LAYER, user)))
             .chain(std::iter::once((BUNDLED_LAYER, self.bundled.as_path())))
     }
 
@@ -168,19 +191,18 @@ impl FlowRoots {
     }
 
     /// The first flow directory named `flow_name`, if any root has one. A
-    /// project copy that lost its `flow.md` still counts: loading it reports
-    /// the problem instead of resolving past it to a bundled flow.
+    /// project or user copy that lost its `flow.md` still counts: loading it
+    /// reports the problem instead of resolving past it to a lower layer.
     pub fn find_flow(&self, flow_name: &str) -> Result<Option<ResolvedFlowDir>, FlowSourceError> {
         let name = normalize_flow_name(flow_name)?;
         Ok(self.layers().find_map(|(layer, root)| {
             let path = join_name(&root.join("flows"), &name);
-            (path.join(FLOW_FILE).is_file() || (layer == ORG_LAYER && has_flow_files(&path))).then(
-                || ResolvedFlowDir {
+            (path.join(FLOW_FILE).is_file() || (layer != BUNDLED_LAYER && has_flow_files(&path)))
+                .then(|| ResolvedFlowDir {
                     layer,
                     name: name.clone(),
                     path,
-                },
-            )
+                })
         }))
     }
 
@@ -218,8 +240,26 @@ impl FlowRoots {
     /// file that resolves outside its root (a symlink out) is not read.
     pub fn role_text(&self, name: &str) -> Result<(String, String), String> {
         self.markdown_text("roles", name).ok_or_else(|| {
-            format!("unknown role '{name}' (no roles/{name}.md in the project or bundled library)")
+            format!(
+                "unknown role '{name}' (no roles/{name}.md in the project, user, or bundled definitions)"
+            )
         })
+    }
+
+    /// Names of every role in any root, each once, sorted.
+    pub fn list_role_names(&self) -> BTreeSet<String> {
+        self.layers()
+            .filter_map(|(_, root)| fs::read_dir(root.join("roles")).ok())
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().to_string();
+                let stem = name.strip_suffix(".md")?.to_string();
+                let valid =
+                    !stem.is_empty() && !stem.contains(['/', '\\']) && !stem.starts_with('.');
+                (entry.path().is_file() && valid).then_some(stem)
+            })
+            .collect()
     }
 
     /// The first playbook file named `name`, as [`Self::role_text`] reads roles.
@@ -278,6 +318,14 @@ pub fn flow_ref_name(parent_flow_name: Option<&str>, flow_ref: &str) -> Option<S
         None => flow_ref,
     })
     .ok()
+}
+
+fn same_root_dir(left: &Path, right: &Path) -> bool {
+    left == right
+        || matches!(
+            (left.canonicalize(), right.canonicalize()),
+            (Ok(left), Ok(right)) if left == right
+        )
 }
 
 fn join_name(root: &Path, name: &str) -> PathBuf {
