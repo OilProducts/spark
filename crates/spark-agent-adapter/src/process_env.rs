@@ -1042,6 +1042,48 @@ mod tests {
     }
 
     #[test]
+    fn inherit_filters_non_core_and_sensitive_variables() {
+        let host = [
+            ("PATH", "/usr/bin"),
+            ("HOME", "/home/alice"),
+            ("CARGO_HOME", "/home/alice/.cargo"),
+            ("CUSTOM_NON_CORE", "drop-me"),
+            ("OPENAI_API_KEY", "sk-secret"),
+            ("GITHUB_TOKEN", "ghp-secret"),
+            ("APP_SECRET", "s3cr3t"),
+            ("DB_PASSWORD", "pw"),
+            ("CLOUD_CREDENTIAL", "cred"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+
+        assert_eq!(
+            inherit(
+                host.clone().into_iter(),
+                EnvironmentInheritancePolicy::InheritCoreOnly,
+            ),
+            BTreeMap::from([
+                ("CARGO_HOME".to_string(), "/home/alice/.cargo".to_string()),
+                ("HOME".to_string(), "/home/alice".to_string()),
+                ("PATH".to_string(), "/usr/bin".to_string()),
+            ])
+        );
+        assert_eq!(
+            inherit(
+                host.clone().into_iter(),
+                EnvironmentInheritancePolicy::InheritNone,
+            ),
+            BTreeMap::new()
+        );
+        assert_eq!(
+            inherit(
+                host.clone().into_iter(),
+                EnvironmentInheritancePolicy::InheritAll,
+            ),
+            BTreeMap::from(host)
+        );
+    }
+
+    #[test]
     fn is_cmd_exe_matches_cmd_and_ignores_other_executables() {
         assert!(is_cmd_exe(Path::new("cmd.exe")));
         assert!(is_cmd_exe(Path::new("CMD.EXE")));

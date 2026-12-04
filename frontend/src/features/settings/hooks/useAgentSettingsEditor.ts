@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { agentLimitError, agentLimitKeys, fetchAgentSettings, saveAgentSettings, type AgentSettings, type AgentSettingsView } from '../services/executionSettings'
+import { fetchAgentSettings, saveAgentSettings, type AgentSettings, type AgentSettingsView } from '../services/executionSettings'
 import { useSettingsNavigationProtection } from './useSettingsNavigationProtection'
 
 export function useAgentSettingsEditor() {
@@ -26,9 +26,7 @@ export function useAgentSettingsEditor() {
         window.addEventListener('focus', refresh)
         return () => { cancelled = true; window.removeEventListener('spark:settings-live-event', refresh); window.removeEventListener('focus', refresh) }
     }, [saved?.revision, dirty, pending])
-    const invalidLimits = !!draft && [draft.tool_output_limits, draft.line_limits].some((limits) => Object.entries(limits).some(([key, value]) => !key.trim() || !Number.isSafeInteger(value) || value < 0))
-    const invalidNative = !!draft?.native && Object.entries(draft.native).some(([key, value]) => key !== 'claude_permission_mode' && typeof value === 'string' && !value.trim())
-    const invalid = invalidNative || invalidLimits || !!draft && agentLimitKeys.some((key) => agentLimitError(draft, key))
+    const invalid = !!draft?.native && Object.entries(draft.native).some(([key, value]) => key !== 'claude_permission_mode' && typeof value === 'string' && !value.trim())
     const save = async () => {
         if (!saved || !draft || pending || invalid) return
         setPending(true); setError(''); setMessage('')

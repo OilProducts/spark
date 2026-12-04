@@ -15,33 +15,6 @@ export interface NativeAgentSettings {
 export interface AgentSettings {
     native?: NativeAgentSettings
     environment_inheritance?: 'inherit_all' | 'inherit_none' | 'inherit_core_only'
-
-    max_turns: number
-    max_tool_rounds_per_input: number
-    default_command_timeout_ms: number
-    max_command_timeout_ms: number
-    tool_output_limits: Record<string, number>
-    line_limits: Record<string, number>
-    enable_loop_detection: boolean
-    loop_detection_window: number
-    max_subagent_depth: number
-}
-// The server stores command time limits in milliseconds; Settings shows them in seconds or minutes.
-const msPer = { seconds: 1000, minutes: 60_000 } as const
-export type DurationUnit = keyof typeof msPer
-export const msToUnit = (ms: number, unit: DurationUnit): number | '' => Number.isFinite(ms) ? Number((ms / msPer[unit]).toFixed(3)) : ''
-export const unitToMs = (text: string, unit: DurationUnit): number => text.trim() === '' ? NaN : Math.round(Number(text) * msPer[unit])
-
-export const agentLimitKeys = ['max_turns', 'max_tool_rounds_per_input', 'default_command_timeout_ms', 'max_command_timeout_ms', 'max_subagent_depth', 'loop_detection_window'] as const
-export function agentLimitError(settings: AgentSettings, key: typeof agentLimitKeys[number]): string {
-    const value = settings[key]
-    if (key === 'default_command_timeout_ms') return Number.isSafeInteger(value) && value > 0 ? '' : 'Enter a time longer than 0 seconds.'
-    if (key === 'max_command_timeout_ms') {
-        if (!Number.isSafeInteger(value) || value <= 0) return 'Enter a time longer than 0 minutes.'
-        return value < settings.default_command_timeout_ms ? `Must be at least the command time limit (${msToUnit(settings.default_command_timeout_ms, 'seconds')} seconds).` : ''
-    }
-    if (!Number.isSafeInteger(value) || value < 0) return 'Enter a whole number, 0 or more.'
-    return key === 'loop_detection_window' && settings.enable_loop_detection && value === 0 ? 'Enter at least 1 while loop warnings are on.' : ''
 }
 /** Stands in for a saved environment value; saving it back keeps the value. */
 export const HIDDEN_ENV_VALUE = 'spark-hidden-value'
@@ -62,13 +35,6 @@ function parseAgents(payload: unknown, endpoint: string): AgentSettingsView {
     const view = expectObjectRecord(expectObjectRecord(payload, endpoint).agents, endpoint)
     const parse = (value: unknown): AgentSettings => {
         const fields = expectObjectRecord(value, endpoint)
-        for (const key of ['max_turns', 'max_tool_rounds_per_input', 'default_command_timeout_ms', 'max_command_timeout_ms', 'loop_detection_window', 'max_subagent_depth']) {
-            if (!Number.isSafeInteger(fields[key]) || (fields[key] as number) < 0) throw new ApiSchemaError(endpoint, `Invalid ${key}.`)
-        }
-        for (const key of ['tool_output_limits', 'line_limits']) {
-            if (Object.values(expectObjectRecord(fields[key], endpoint)).some((value) => !Number.isSafeInteger(value) || (value as number) < 0)) throw new ApiSchemaError(endpoint, `Invalid ${key}.`)
-        }
-        if (typeof fields.enable_loop_detection !== 'boolean') throw new ApiSchemaError(endpoint, 'Invalid loop detection.')
         if (fields.native != null) {
             const native = expectObjectRecord(fields.native, endpoint)
             for (const key of ['codex_binary', 'codex_runtime_root', 'codex_seed_dir', 'claude_binary', 'claude_config_dir', 'claude_permission_mode']) {

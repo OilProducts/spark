@@ -13,7 +13,6 @@ agent-client-protocol = { version = "=5.3.0", features = ["unstable_end_turn_tok
 attractor-core = { path = "../attractor-core" }
 spark-common = { path = "../spark-common" }
 spark-storage = { path = "../spark-storage" }
-jsonschema = { version = "0.46", default-features = false }
 base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 regex = "1.10"
@@ -45,3 +44,4 @@ windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_ToolHelp
 [dev-dependencies]
 attractor-dsl = { path = "../attractor-dsl" }
 filetime = "0.2"
+jsonschema = { version = "0.46", default-features = false }
