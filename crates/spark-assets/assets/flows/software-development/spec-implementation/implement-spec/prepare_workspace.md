@@ -1,29 +1,97 @@
 ---
-type: agent_task
+type: tool
 title: Prepare Workspace
-runtime: {}
+config:
+  env_map:
+    SPARK_RUN_ID: internal.run_id
+    SPARK_SPEC_PATH: context.request.spec_path
+  exit_codes:
+    '0': done
+  output_map:
+    context.spec.path: spec_path
+    context.workspace.base_commit: base_commit
+    context.workspace.branch: branch
+    context.workspace.path: path
 contracts:
-  reads_context:
-  - context.request.spec_path
-  - context.request.spec_slug
-  - context.request.scope_hint
-  - context.request.constraints
-  - context.request.target_paths
-  - context.request.validation_command
-  - internal.project_work_dir
-  response: decision_envelope
-retry:
-  max_retries: 1
+  writes_context:
+  - context.workspace.path
+  - context.workspace.branch
+  - context.workspace.base_commit
+  - context.spec.path
 routes:
-  blocked:
-    to: failed
-    description: This node cannot complete its bounded task without unavailable input or authority and no honest local workaround or deferral remains; record the blocker and its evidence in notes and any required artifacts.
   done:
-    to: extract_requirements
-    description: The bounded work required by this node’s prompt is complete, including its required outputs; this does not assert that the whole workflow objective is achieved.
-  unfinished:
-    to: prepare_workspace
-    description: Required work for this bounded node invocation remains and can be continued in the same session; no completed judgment is being asserted.
+    to: design_architecture
 ---
 
-Using context.request.spec_path, optional context.request.spec_slug, context.request.scope_hint, context.request.constraints, context.request.target_paths, and context.request.validation_command when present, create specs/ at the repository root and <internal.project_work_dir>/spec-implementation/ if they do not exist. Resolve a human-readable workspace slug as follows: if context.request.spec_slug is present, normalize it to lowercase kebab-case; otherwise derive it from the spec filename by lowercasing, replacing non-alphanumeric runs with '-', collapsing duplicate '-', and trimming leading/trailing '-'. Create the committed spec package directory at specs/<slug>/. Copy the source spec into specs/<slug>/source.md. Create the runtime workspace at <internal.project_work_dir>/spec-implementation/<slug>/. Inside that runtime workspace, create or refresh a spec symlink pointing to the absolute path of specs/<slug>/ in the repository so downstream nodes can read the committed package through <internal.project_work_dir>/spec-implementation/current/spec/. Create or refresh <internal.project_work_dir>/spec-implementation/current as a symlink to <internal.project_work_dir>/spec-implementation/<slug>/ so downstream nodes and tool commands can use a stable runtime alias while the slugged workspace remains the source of truth for bookkeeping. Write <internal.project_work_dir>/spec-implementation/<slug>/state.json as valid JSON with this shape: {"request":{"spec_path":"...","spec_slug":"...","scope_hint":"...","constraints":[...],"target_paths":[...],"validation_command":"..."},"spec":{"slug":"...","package_dir":"specs/<slug>","source_path":"specs/<slug>/source.md"},"runtime":{"path":"<internal.project_work_dir>/spec-implementation/<slug>","current_alias":"<internal.project_work_dir>/spec-implementation/current"},"current_milestone_id":null,"updated_at":"<timestamp>"}. Do not include extra top-level keys such as details in the response, and choose `done` only after the committed spec package, the runtime workspace, the spec symlink, the current alias, and the workspace files are written. Respond with ONLY a JSON decision envelope.
+```sh
+set -eu
+command -v jq >/dev/null 2>&1 || { echo "prepare_workspace: jq is required" >&2; exit 1; }
+repo_root=$(git rev-parse --show-toplevel)
+spec_path=$SPARK_SPEC_PATH
+fail_spec() { echo "spec_path: $*" >&2; exit 1; }
+[ -n "$spec_path" ] || fail_spec "must be non-empty"
+case "$spec_path" in
+  /*|*/) fail_spec "expected a repository-relative file: $spec_path" ;;
+esac
+# Reject symlinks in every component, including dangling destination links.
+check_spec_path() {
+  path=$1
+  remaining=$spec_path
+  while [ -n "$remaining" ]; do
+    component=${remaining%%/*}
+    case "$component" in
+      ''|.|..|.git) fail_spec "unsafe path: $spec_path" ;;
+    esac
+    path="$path/$component"
+    [ ! -L "$path" ] || fail_spec "symlink in path: $path"
+    case "$remaining" in
+      */*) remaining=${remaining#*/} ;;
+      *) remaining='' ;;
+    esac
+  done
+}
+check_spec_path "$repo_root"
+[ -f "$repo_root/$spec_path" ] && [ -r "$repo_root/$spec_path" ] ||
+  fail_spec "missing or unreadable file: $spec_path"
+base_commit=$(git rev-parse --verify HEAD^{commit})
+in_head=0
+if git cat-file -e "${base_commit}:${spec_path}" 2>/dev/null; then
+  in_head=1
+elif ! git check-ignore -q -- "$spec_path" 2>/dev/null; then
+  fail_spec "spec file must be committed in HEAD (or gitignored) so the isolated worktree stays clean: $spec_path"
+fi
+branch="spark/implement-spec/${SPARK_RUN_ID}"
+checkout_root="${SPARK_PROJECT_WORK_DIR}/checkouts"
+worktree="${checkout_root}/${SPARK_RUN_ID}"
+mkdir -p "$checkout_root"
+if [ -d "$worktree" ] && git -C "$worktree" rev-parse --git-dir >/dev/null 2>&1; then
+  existing=$(git -C "$worktree" rev-parse --abbrev-ref HEAD)
+  if [ "$existing" != "$branch" ]; then
+    echo "prepare_workspace: existing worktree $worktree is on unexpected branch $existing" >&2
+    exit 1
+  fi
+else
+  if git show-ref --verify --quiet "refs/heads/$branch"; then
+    git worktree add "$worktree" "$branch" >/dev/null
+  else
+    git worktree add -b "$branch" "$worktree" "$base_commit" >/dev/null
+  fi
+fi
+if [ "$in_head" -eq 0 ]; then
+  check_spec_path "$worktree"
+  destination="$worktree/$spec_path"
+  if [ -e "$destination" ]; then
+    [ -f "$destination" ] && cmp -s "$repo_root/$spec_path" "$destination" ||
+      fail_spec "checkout content conflicts with source: $spec_path"
+  else
+    mkdir -p "$(dirname "$destination")"
+    cp "$repo_root/$spec_path" "$destination"
+  fi
+fi
+jq -cn \
+  --arg path "$worktree" \
+  --arg branch "$branch" \
+  --arg base_commit "$base_commit" \
+  --arg spec_path "$spec_path" \
+  '{path: $path, branch: $branch, base_commit: $base_commit, spec_path: $spec_path}'
+```

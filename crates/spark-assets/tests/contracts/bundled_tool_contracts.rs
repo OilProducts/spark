@@ -1125,3 +1125,364 @@ fn research_program_prepare_and_resolution_enforce_action_budget() {
         assert!(!out.status.success(), "{invalid}");
     }
 }
+
+#[test]
+fn spec_implementation_tools_manage_worktree_validate_and_cleanup() {
+    const PREPARE: &str =
+        "software-development/spec-implementation/implement-spec/prepare_workspace";
+    const CLEANUP: &str =
+        "software-development/spec-implementation/implement-spec/cleanup_workspace";
+    const VALIDATE: &str = "software-development/spec-implementation/implement-milestone/validate";
+    if !have(&["jq", "git"], "spec_implementation_tools") {
+        return;
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("project");
+    std::fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo);
+    std::fs::write(repo.join(".gitignore"), "changes/\n").unwrap();
+    std::fs::create_dir_all(repo.join("docs")).unwrap();
+    let spec_rel = "docs/spec with space.md";
+    std::fs::write(repo.join(spec_rel), "# Spec\n\nBuild feature X.\n").unwrap();
+    for args in [
+        &["add", ".gitignore", spec_rel][..],
+        &["commit", "-m", "add spec"][..],
+    ] {
+        assert!(Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+    }
+    let base_commit = String::from_utf8(
+        Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&repo)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+
+    // Include a space in SPARK_PROJECT_WORK_DIR to exercise quoting & jq -cn escaping.
+    let work_dir = temp.path().join("work area");
+    std::fs::create_dir(&work_dir).unwrap();
+    let work_str = work_dir.to_str().unwrap();
+
+    // Invalid, missing, escaping, symlink, and untracked non-gitignored spec_path values fail
+    // without creating a worktree.
+    std::fs::write(repo.join("untracked.md"), "# Untracked\n").unwrap();
+    #[cfg(unix)]
+    {
+        std::fs::write(temp.path().join("outside.md"), "outside\n").unwrap();
+        std::os::unix::fs::symlink(temp.path(), repo.join("linked")).unwrap();
+    }
+    let mut bad_paths = vec![
+        "",
+        "missing.md",
+        "/tmp/outside.md",
+        "docs/",
+        "../outside.md",
+        "docs/../../outside.md",
+        "./docs/spec with space.md",
+        ".git/config",
+        "untracked.md",
+    ];
+    #[cfg(unix)]
+    bad_paths.push("linked/outside.md");
+    for bad in bad_paths {
+        let out = run_tool_with_env(
+            PREPARE,
+            &repo,
+            &[
+                ("internal.run_id", "spec-bad"),
+                ("context.request.spec_path", bad),
+            ],
+            &[("SPARK_PROJECT_WORK_DIR", work_str)],
+        );
+        assert!(!out.status.success(), "{bad:?} must fail");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("spec_path:"),
+            "{bad:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !work_dir.join("checkouts/spec-bad").exists(),
+            "{bad:?} must not create a worktree"
+        );
+    }
+    std::fs::remove_file(repo.join("untracked.md")).unwrap();
+    #[cfg(unix)]
+    std::fs::remove_file(repo.join("linked")).unwrap();
+
+    // 1. Committed spec: prepare_workspace creates isolated worktree and is idempotent.
+    let run_prepare = || {
+        run_tool_with_env(
+            PREPARE,
+            &repo,
+            &[
+                ("internal.run_id", "spec-1"),
+                ("context.request.spec_path", spec_rel),
+            ],
+            &[("SPARK_PROJECT_WORK_DIR", work_str)],
+        )
+    };
+    let prep_out = run_prepare();
+    assert!(
+        prep_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&prep_out.stderr)
+    );
+    let prepared: Value = serde_json::from_slice(&prep_out.stdout).expect("prepare json");
+    let expected_worktree = work_dir.join("checkouts/spec-1");
+    assert_eq!(
+        prepared,
+        json!({
+            "path": expected_worktree.to_str().unwrap(),
+            "branch": "spark/implement-spec/spec-1",
+            "base_commit": base_commit,
+            "spec_path": spec_rel,
+        })
+    );
+    assert!(expected_worktree.join(spec_rel).is_file());
+    assert!(!work_dir.join("spec-implementation/current").exists());
+    assert!(!repo.join(".spark").exists());
+    // Idempotent retry returns identical JSON.
+    let retry_out = run_prepare();
+    assert!(
+        retry_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&retry_out.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&retry_out.stdout).expect("retry json"),
+        prepared
+    );
+
+    // 2. Milestone validate: empty command and dirty worktree are execution errors.
+    let empty_cmd = run_tool(
+        VALIDATE,
+        &repo,
+        &[
+            ("context.validation.command", "   "),
+            (
+                "context.workspace.path",
+                expected_worktree.to_str().unwrap(),
+            ),
+        ],
+    );
+    assert_execution_error(VALIDATE, &empty_cmd);
+
+    std::fs::write(expected_worktree.join("seed.txt"), "milestone 1\n").unwrap();
+    let dirty_validate = run_tool(
+        VALIDATE,
+        &repo,
+        &[
+            ("context.validation.command", "true"),
+            (
+                "context.workspace.path",
+                expected_worktree.to_str().unwrap(),
+            ),
+        ],
+    );
+    assert_execution_error(VALIDATE, &dirty_validate);
+    assert!(String::from_utf8_lossy(&dirty_validate.stderr).contains("uncommitted or untracked"));
+
+    // Cleanup also refuses a dirty worktree.
+    let dirty_cleanup = run_tool(
+        CLEANUP,
+        &repo,
+        &[(
+            "context.workspace.path",
+            expected_worktree.to_str().unwrap(),
+        )],
+    );
+    assert!(!dirty_cleanup.status.success());
+    assert!(String::from_utf8_lossy(&dirty_cleanup.stderr).contains("uncommitted or untracked"));
+    assert!(expected_worktree.exists());
+
+    // Commit milestone change in worktree.
+    for args in [
+        &["add", "seed.txt"][..],
+        &["commit", "-m", "m1: update seed"][..],
+    ] {
+        assert!(Command::new("git")
+            .args(args)
+            .current_dir(&expected_worktree)
+            .status()
+            .unwrap()
+            .success());
+    }
+    let head = String::from_utf8(
+        Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&expected_worktree)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    assert_ne!(head, base_commit);
+
+    // Passing validation captures HEAD commit; failing validation captures output & null commit.
+    let passed = decision_output(
+        VALIDATE,
+        &run_tool(
+            VALIDATE,
+            &repo,
+            &[
+                ("context.validation.command", "true"),
+                (
+                    "context.workspace.path",
+                    expected_worktree.to_str().unwrap(),
+                ),
+            ],
+        ),
+    );
+    assert_eq!(
+        passed,
+        json!({
+            "decision": "passed",
+            "command_exit_code": 0,
+            "command_output": "",
+            "commit": head,
+        })
+    );
+
+    let rejected = decision_output(
+        VALIDATE,
+        &run_tool(
+            VALIDATE,
+            &repo,
+            &[
+                (
+                    "context.validation.command",
+                    "echo 'quote \" and\ttab'; exit 3",
+                ),
+                (
+                    "context.workspace.path",
+                    expected_worktree.to_str().unwrap(),
+                ),
+            ],
+        ),
+    );
+    assert_eq!(rejected["decision"], "rejected");
+    assert_eq!(rejected["command_exit_code"], 3);
+    assert_eq!(rejected["command_output"], "quote \" and\ttab\n");
+    assert!(rejected["commit"].is_null());
+    let validate_cfg =
+        &bundled_flow("software-development/spec-implementation/implement-milestone")["nodes"]
+            ["validate"]["config"];
+    for source in validate_cfg["output_map"].as_object().unwrap().values() {
+        assert!(rejected.get(source.as_str().unwrap()).is_some(), "{source}");
+    }
+
+    // Missing workspace is an execution error.
+    let missing_ws = temp.path().join("missing-worktree");
+    assert_execution_error(
+        VALIDATE,
+        &run_tool(
+            VALIDATE,
+            &repo,
+            &[
+                ("context.validation.command", "true"),
+                ("context.workspace.path", missing_ws.to_str().unwrap()),
+            ],
+        ),
+    );
+
+    // 3. Cleanup removes worktree, returns HEAD commit, and preserves branch while leaving source untouched.
+    let clean_out = run_tool(
+        CLEANUP,
+        &repo,
+        &[(
+            "context.workspace.path",
+            expected_worktree.to_str().unwrap(),
+        )],
+    );
+    assert!(
+        clean_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&clean_out.stderr)
+    );
+    let cleaned: Value = serde_json::from_slice(&clean_out.stdout).expect("cleanup json");
+    assert_eq!(cleaned, json!({"commit": head}));
+    assert!(!expected_worktree.exists());
+
+    let branch_tip = Command::new("git")
+        .args(["rev-parse", "spark/implement-spec/spec-1"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(branch_tip.status.success());
+    assert_eq!(String::from_utf8_lossy(&branch_tip.stdout).trim(), head);
+    assert_eq!(
+        std::fs::read_to_string(repo.join("seed.txt")).unwrap(),
+        "seed\n"
+    );
+
+    // Cleanup on an already-removed worktree fails cleanly.
+    assert!(!run_tool(
+        CLEANUP,
+        &repo,
+        &[(
+            "context.workspace.path",
+            expected_worktree.to_str().unwrap()
+        )],
+    )
+    .status
+    .success());
+
+    // 4. Gitignored spec file is copied safely into worktree without dirtying git status.
+    std::fs::create_dir_all(repo.join("changes")).unwrap();
+    std::fs::write(repo.join("changes/spec.md"), "# Ignored Spec\n").unwrap();
+    let ign_prep = run_tool_with_env(
+        PREPARE,
+        &repo,
+        &[
+            ("internal.run_id", "spec-ignored"),
+            ("context.request.spec_path", "changes/spec.md"),
+        ],
+        &[("SPARK_PROJECT_WORK_DIR", work_str)],
+    );
+    assert!(
+        ign_prep.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ign_prep.stderr)
+    );
+    let ign_json: Value = serde_json::from_slice(&ign_prep.stdout).expect("ignored prep json");
+    let ign_wt = Path::new(ign_json["path"].as_str().unwrap());
+    assert_eq!(
+        std::fs::read_to_string(ign_wt.join("changes/spec.md")).unwrap(),
+        "# Ignored Spec\n"
+    );
+    let ign_val = decision_output(
+        VALIDATE,
+        &run_tool(
+            VALIDATE,
+            &repo,
+            &[
+                ("context.validation.command", "true"),
+                ("context.workspace.path", ign_wt.to_str().unwrap()),
+            ],
+        ),
+    );
+    assert_eq!(ign_val["decision"], "passed");
+    let ign_clean = run_tool(
+        CLEANUP,
+        &repo,
+        &[("context.workspace.path", ign_wt.to_str().unwrap())],
+    );
+    assert!(
+        ign_clean.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ign_clean.stderr)
+    );
+    assert!(!ign_wt.exists());
+}

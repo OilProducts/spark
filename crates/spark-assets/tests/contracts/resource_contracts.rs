@@ -293,6 +293,14 @@ fn bundled_flows_use_named_sessions_instead_of_fidelity() {
             "software-development/run-retrospective",
             json!({"diagnostician": ["diagnose"]}),
         ),
+        (
+            "software-development/spec-implementation/implement-spec",
+            json!({"architect": ["design_architecture"], "planner": ["plan_milestones"]}),
+        ),
+        (
+            "software-development/spec-implementation/implement-milestone",
+            json!({"implementer": ["implement"]}),
+        ),
     ] {
         let flow = attractor_dsl::resolve_flow_roles(&bundled_flow(name), &roots)
             .unwrap_or_else(|error| panic!("{name}: {}", error.detail()));
@@ -858,22 +866,378 @@ fn bundled_flow(name: &str) -> attractor_dsl::FlowDefinition {
 }
 
 #[test]
-fn implement_milestone_reviews_before_expensive_validation_and_blocks_invalid_state() {
-    let flow = bundled_flow("software-development/spec-implementation/implement-milestone");
-    for (from, decision, to) in [
-        ("validate_active_item_state", "verified", "review_current"),
-        ("review_current", "validate", "prepare_validation"),
-        ("prepare_validation", "done", "validate_repo"),
-        ("assess_validation", "complete", "gate_item_completion"),
-        ("prepare_milestone_state", "blocked", "blocked_exit"),
-        ("prepare_milestone_state", "done", "extract_items"),
-    ] {
-        assert_eq!(route_to(&flow, from, decision), to, "{from}.{decision}");
+fn spec_implementation_flows_use_map_isolated_worktree_roles_and_review_before_validation() {
+    let spec = bundled_flow("software-development/spec-implementation/implement-spec");
+    let spec_node = |id: &str| json!(spec.nodes[id]);
+
+    assert_eq!(spec.id, "implement_spec_program");
+    assert_eq!(
+        spec.metadata
+            .get("software_development")
+            .and_then(|v| v.get("launcher")),
+        Some(&json!(true))
+    );
+    let mut spec_ids = spec.nodes.keys().map(String::as_str).collect::<Vec<_>>();
+    spec_ids.sort();
+    assert_eq!(
+        spec_ids,
+        vec![
+            "cleanup_workspace",
+            "design_architecture",
+            "done",
+            "failed",
+            "final_conformance_audit",
+            "plan_milestones",
+            "prepare_workspace",
+            "review_architecture",
+            "review_milestones",
+            "run_milestones",
+            "start",
+        ]
+    );
+    assert!(!spec.nodes.contains_key("cleanup_failed"));
+    assert!(!spec.nodes.contains_key("blocked_exit"));
+
+    let spec_inputs = spec
+        .inputs
+        .iter()
+        .map(|input| (input.key.as_str(), input.required))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        spec_inputs,
+        vec![
+            ("context.request.spec_path", true),
+            ("context.request.validation_command", false),
+        ]
+    );
+    for input in &spec.inputs {
+        assert!(!input.description.trim().is_empty(), "{}", input.key);
     }
-    assert!(!flow.nodes["validate_item_plan"]
-        .routes
-        .values()
-        .any(|route| route.to == "extract_items"));
+
+    for (from, decision, to) in [
+        ("start", "next", "prepare_workspace"),
+        ("prepare_workspace", "done", "design_architecture"),
+        (
+            "design_architecture",
+            "ready_for_review",
+            "review_architecture",
+        ),
+        ("design_architecture", "unfinished", "design_architecture"),
+        ("design_architecture", "blocked", "failed"),
+        ("review_architecture", "approved", "plan_milestones"),
+        ("review_architecture", "revise", "design_architecture"),
+        ("review_architecture", "blocked", "failed"),
+        ("plan_milestones", "ready_for_review", "review_milestones"),
+        ("plan_milestones", "unfinished", "plan_milestones"),
+        ("plan_milestones", "blocked", "failed"),
+        ("review_milestones", "approved", "run_milestones"),
+        ("review_milestones", "revise", "plan_milestones"),
+        ("review_milestones", "blocked", "failed"),
+        ("run_milestones", "done", "final_conformance_audit"),
+        ("run_milestones", "empty", "final_conformance_audit"),
+        ("run_milestones", "failed", "failed"),
+        ("final_conformance_audit", "complete", "cleanup_workspace"),
+        ("final_conformance_audit", "extend", "plan_milestones"),
+        ("final_conformance_audit", "blocked", "failed"),
+        ("cleanup_workspace", "done", "done"),
+    ] {
+        assert_eq!(
+            route_to(&spec, from, decision),
+            to,
+            "spec {from}.{decision}"
+        );
+    }
+
+    let prepare = spec_node("prepare_workspace");
+    assert_eq!(prepare["kind"], json!("tool"));
+    assert_eq!(
+        prepare["config"]["env_map"],
+        json!({
+            "SPARK_RUN_ID": "internal.run_id",
+            "SPARK_SPEC_PATH": "context.request.spec_path",
+        })
+    );
+    assert_eq!(
+        prepare["contracts"]["writes_context"],
+        json!([
+            "context.workspace.path",
+            "context.workspace.branch",
+            "context.workspace.base_commit",
+            "context.spec.path",
+        ])
+    );
+
+    let cleanup = spec_node("cleanup_workspace");
+    assert_eq!(cleanup["kind"], json!("tool"));
+    assert_eq!(
+        cleanup["contracts"]["writes_context"],
+        json!(["context.workspace.commit"])
+    );
+
+    let run_milestones = spec_node("run_milestones");
+    assert_eq!(run_milestones["kind"], json!("map"));
+    assert_eq!(run_milestones["runtime"]["max_visits"], json!(4));
+    assert_eq!(
+        run_milestones["config"]["flow_ref"],
+        json!("implement-milestone")
+    );
+    assert_eq!(
+        run_milestones["config"]["items_from"],
+        json!("context.spec.milestones")
+    );
+    assert_eq!(run_milestones["config"]["id_field"], json!("id"));
+    assert_eq!(
+        run_milestones["config"]["depends_on_field"],
+        json!("depends_on")
+    );
+    assert_eq!(run_milestones["config"]["max_parallel"], json!(1));
+    assert_eq!(
+        run_milestones["config"]["on_item_failure"],
+        json!("fail_fast")
+    );
+    assert_eq!(
+        run_milestones["config"]["outputs_to"],
+        json!("context.spec.milestone_results")
+    );
+    assert_eq!(
+        run_milestones["config"]["input_map"],
+        json!({
+            "context.workspace.path": "context.workspace.path",
+            "context.workspace.branch": "context.workspace.branch",
+            "context.workspace.base_commit": "context.workspace.base_commit",
+            "context.spec.path": "context.spec.path",
+            "context.spec.architecture": "context.spec.architecture",
+            "context.request.validation_command": "context.request.validation_command",
+            "context.milestone.id": "item.id",
+            "context.milestone.title": "item.title",
+            "context.milestone.objective": "item.objective",
+            "context.milestone.requirement_ids": "item.requirement_ids",
+            "context.milestone.acceptance_criteria": "item.acceptance_criteria",
+            "context.milestone.target_paths": "item.target_paths",
+            "context.milestone.dependency_outputs": "dependency_outputs",
+        })
+    );
+    assert_eq!(
+        run_milestones["config"]["output_map"],
+        json!({
+            "context.milestone.summary": "summary",
+            "context.milestone.commit": "commit",
+        })
+    );
+
+    for (id, session, cap) in [
+        ("design_architecture", "architect", 6),
+        ("plan_milestones", "planner", 6),
+    ] {
+        let node = spec_node(id);
+        assert_eq!(node["role"], json!("author"), "spec/{id}");
+        assert_eq!(node["runtime"]["session"], json!(session), "spec/{id}");
+        assert_eq!(
+            node["runtime"]["workdir_from"],
+            json!("context.workspace.path"),
+            "spec/{id}"
+        );
+        assert_eq!(node["runtime"]["max_visits"], json!(cap), "spec/{id}");
+        assert!(
+            node["contracts"]["writes_context"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("context.review.contested")),
+            "spec/{id} must write context.review.contested"
+        );
+        assert!(
+            node["config"]["prompt"]
+                .as_str()
+                .unwrap()
+                .contains("context.review.contested"),
+            "spec/{id} prompt must name context.review.contested"
+        );
+    }
+
+    let review_clears = json!([
+        "context.review.summary",
+        "context.review.required_changes",
+        "context.review.contested",
+    ]);
+    for (id, decision, cap) in [
+        ("review_architecture", "approved", None),
+        ("review_milestones", "approved", None),
+        ("final_conformance_audit", "complete", Some(4)),
+    ] {
+        let node = spec_node(id);
+        assert_eq!(node["role"], json!("adversarial-reviewer"), "spec/{id}");
+        assert!(node["runtime"]["session"].is_null(), "spec/{id}");
+        assert_eq!(
+            node["runtime"]["workdir_from"],
+            json!("context.workspace.path"),
+            "spec/{id}"
+        );
+        if let Some(cap) = cap {
+            assert_eq!(node["runtime"]["max_visits"], json!(cap), "spec/{id}");
+        }
+        assert!(
+            !spec.nodes[id].routes.contains_key("unfinished"),
+            "spec/{id} must not self-loop unfinished"
+        );
+        assert_eq!(
+            node["routes"][decision]["clears_context"], review_clears,
+            "spec/{id}.{decision}.clears_context"
+        );
+    }
+
+    let milestone = bundled_flow("software-development/spec-implementation/implement-milestone");
+    let ms_node = |id: &str| json!(milestone.nodes[id]);
+    assert_eq!(milestone.id, "implement_milestone");
+    assert_ne!(
+        milestone
+            .metadata
+            .get("software_development")
+            .and_then(|v| v.get("launcher"))
+            .and_then(serde_json::Value::as_bool),
+        Some(true)
+    );
+    let mut ms_ids = milestone
+        .nodes
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    ms_ids.sort();
+    assert_eq!(
+        ms_ids,
+        vec!["done", "failed", "implement", "review", "start", "validate"]
+    );
+    assert!(!milestone.nodes.contains_key("blocked_exit"));
+
+    // Child inputs cover every key passed by run_milestones's input_map.
+    let child_input_keys = milestone
+        .inputs
+        .iter()
+        .map(|input| input.key.as_str())
+        .collect::<Vec<_>>();
+    for key in run_milestones["config"]["input_map"]
+        .as_object()
+        .unwrap()
+        .keys()
+    {
+        assert!(
+            child_input_keys.contains(&key.as_str()),
+            "implement-milestone missing input {key}"
+        );
+    }
+    for input in &milestone.inputs {
+        assert!(!input.description.trim().is_empty(), "{}", input.key);
+        let expect_required = !matches!(
+            input.key.as_str(),
+            "context.request.validation_command" | "context.milestone.dependency_outputs"
+        );
+        assert_eq!(input.required, expect_required, "{}", input.key);
+    }
+
+    // Review runs before validation, and validation routes passed -> done / rejected -> implement.
+    for (from, decision, to) in [
+        ("start", "next", "implement"),
+        ("implement", "ready_for_review", "review"),
+        ("implement", "unfinished", "implement"),
+        ("implement", "blocked", "failed"),
+        ("review", "ready", "validate"),
+        ("review", "fix", "implement"),
+        ("review", "blocked", "failed"),
+        ("validate", "passed", "done"),
+        ("validate", "rejected", "implement"),
+    ] {
+        assert_eq!(
+            route_to(&milestone, from, decision),
+            to,
+            "milestone {from}.{decision}"
+        );
+    }
+
+    let implement = ms_node("implement");
+    assert_eq!(implement["role"], json!("author"));
+    assert_eq!(implement["runtime"]["session"], json!("implementer"));
+    assert_eq!(
+        implement["runtime"]["workdir_from"],
+        json!("context.workspace.path")
+    );
+    assert_eq!(implement["runtime"]["max_visits"], json!(10));
+    assert_eq!(
+        implement["contracts"]["writes_context"],
+        json!([
+            "context.validation.command",
+            "context.milestone.summary",
+            "context.review.contested",
+        ])
+    );
+
+    let review = ms_node("review");
+    assert_eq!(review["role"], json!("adversarial-reviewer"));
+    assert!(review["runtime"]["session"].is_null());
+    assert_eq!(
+        review["runtime"]["workdir_from"],
+        json!("context.workspace.path")
+    );
+    assert!(!milestone.nodes["review"].routes.contains_key("unfinished"));
+    assert_eq!(review["routes"]["ready"]["clears_context"], review_clears);
+    assert_eq!(
+        review["routes"]["fix"]["clears_context"],
+        json!([
+            "context.validation.command_exit_code",
+            "context.validation.command_output",
+        ])
+    );
+
+    let validate = ms_node("validate");
+    assert_eq!(validate["kind"], json!("tool"));
+    assert_eq!(validate["config"]["decision_field"], json!("decision"));
+    assert_eq!(
+        validate["contracts"]["writes_context"],
+        json!([
+            "context.validation.command_exit_code",
+            "context.validation.command_output",
+            "context.milestone.commit",
+        ])
+    );
+
+    // Hygiene across both flows: no result_summary boilerplate, no redundant JSON envelope tail,
+    // no boilerplate route descriptions on start/tool/map, no global spec-implementation/current symlink.
+    for flow_name in [
+        "software-development/spec-implementation/implement-spec",
+        "software-development/spec-implementation/implement-milestone",
+    ] {
+        let flow = bundled_flow(flow_name);
+        for (id, node) in &flow.nodes {
+            let value = json!(node);
+            let kind = value["kind"].as_str().unwrap_or_default();
+            if kind == "exit" {
+                let cfg = &value["config"];
+                assert!(
+                    cfg.get("result_summary").is_none() || cfg["result_summary"].is_null(),
+                    "{flow_name}/{id} must omit result_summary: {cfg}"
+                );
+            }
+            if matches!(kind, "start" | "tool" | "map") {
+                for (decision, route) in &node.routes {
+                    assert!(
+                        route.description.is_empty(),
+                        "{flow_name}/{id}.{decision} should omit boilerplate route description"
+                    );
+                }
+            }
+            if kind == "agent_task" {
+                let prompt = value["config"]["prompt"].as_str().unwrap_or_default();
+                assert!(
+                    !prompt.contains("Respond with ONLY a JSON decision envelope."),
+                    "{flow_name}/{id}: redundant JSON envelope tail"
+                );
+            }
+        }
+        for (file, text) in flows::starter_flow_files(flow_name).expect("files") {
+            assert!(
+                !text.contains("spec-implementation/current"),
+                "{flow_name}/{file} must not reference legacy global symlink"
+            );
+        }
+    }
 }
 
 #[test]
