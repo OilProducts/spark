@@ -2,7 +2,7 @@
 type: Flow
 id: implementation_worker
 title: Implementation Worker
-description: A reusable child workflow that makes a codebase change, reviews the result, and loops until it is ready.
+description: Example child subflow used by examples/supervision/supervised-implementation rather than launched directly or used for real project work. Attempts a change, reviews the result, and loops until ready.
 schema_version: '2'
 inputs:
 - key: context.request.summary

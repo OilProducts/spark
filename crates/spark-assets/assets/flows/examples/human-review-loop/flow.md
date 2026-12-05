@@ -2,7 +2,7 @@
 type: Flow
 id: human_review_loop
 title: Human Review Loop
-description: Draft a change, route it through explicit human approval, and loop back on requested fixes.
+description: Example flow demonstrating a human-gate approval loop; do not use for real project work. Drafts a change, pauses for human approval, and loops on requested fixes until shipped.
 schema_version: '2'
 ---
 

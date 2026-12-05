@@ -2,7 +2,7 @@
 type: Flow
 id: merge_change
 title: Merge Change
-description: Integrate a completed Spark branch into a clean local target using an explicit merge commit, validating whenever conflicts were resolved or the target moved past the merge base, and skipping validation only when the merged tree is the source tree already tested.
+description: Use to integrate a verified branch or commit into the current clean local target checkout with an explicit merge commit. Resolves conflicts if needed, runs validation whenever conflicts occurred or the target moved past the merge base, and produces a validated merge commit on the target branch.
 execution_lock:
   scope: project
   key: software-development-integration

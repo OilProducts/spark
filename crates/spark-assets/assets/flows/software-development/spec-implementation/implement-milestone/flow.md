@@ -2,7 +2,7 @@
 type: Flow
 id: implement_milestone
 title: Implement Milestone
-description: A child milestone worker for the software-development spec implementation program. The committed spec package lives under specs/<slug>/ and is surfaced to this flow through the stable the project work area's spec-implementation/current/spec/ symlink. It keeps the authoritative live active-item binding in protected context.item.* keys and the durable child queue ledger under the project work area's spec-implementation/current/milestones/<id>/state.json while shared runtime binding files and validation artifacts under the project work area's spec-implementation/current/ remain runtime control data rather than the active item-control plane.
+description: Child subflow used internally by software-development/spec-implementation/implement-spec rather than as a top-level workflow. Decomposes the parent's active milestone into bounded items, implements, reviews, and validates each item, and records the milestone result.
 schema_version: '2'
 inputs:
 - key: context.milestone.id
