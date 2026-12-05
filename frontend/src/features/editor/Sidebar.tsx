@@ -61,7 +61,7 @@ function resolveInspectorScope({
     return 'none'
 }
 
-export type NodePropertyValue = string | boolean | Record<string, unknown>
+export type NodePropertyValue = string | boolean | undefined | Record<string, unknown>
 
 // `config.<field>` keys edit the node's typed config directly; an empty
 // value removes the field.
@@ -77,14 +77,18 @@ export function applyNodePropertyChangeToData(
         const nextConfig = { ...existingConfig }
         const field = key.slice('config.'.length)
         const isEmptyObject = typeof value === 'object' && value !== null && Object.keys(value).length === 0
-        if (value === '' || value === false || isEmptyObject) {
+        const deleteField = value === undefined
+            || value === ''
+            || isEmptyObject
+            || (value === false && field !== 'result_summary')
+        if (deleteField) {
             delete nextConfig[field]
         } else {
             nextConfig[field] = value
         }
         const nextData: Record<string, unknown> = { ...data, config: nextConfig }
         if (field in nextData && field !== 'kind') {
-            if (value === '' || value === false || isEmptyObject) {
+            if (deleteField) {
                 delete nextData[field]
             } else {
                 nextData[field] = value

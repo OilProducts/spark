@@ -207,3 +207,124 @@ fn okf_agent_task_and_human_gate_still_require_route_description() {
         );
     }
 }
+
+#[test]
+fn okf_route_clears_context_and_tristate_exit_result_summary_round_trip() {
+    let work_md = "\
+---
+type: agent_task
+title: Work
+contracts:
+  response: decision_envelope
+routes:
+  retry:
+    to: work
+    description: Try again with cleared review state.
+    clears_context:
+    - context.review.summary
+    - context.review.required_changes
+  done:
+    to: done
+    description: Work finished.
+  blocked:
+    to: failed
+    description: Cannot finish.
+---
+
+Complete the task.
+";
+    let done_md = "\
+---
+type: exit
+title: Done
+config:
+  result:
+    name: completed
+    outcome: success
+  result_summary: false
+---
+";
+    let failed_md = "\
+---
+type: exit
+title: Failed
+config:
+  result:
+    name: blocked
+    outcome: failure
+  result_summary: true
+---
+
+Explain what blocked the run.
+";
+    let default_exit_md = "\
+---
+type: exit
+title: Unmet
+config:
+  result:
+    name: unmet
+    outcome: failure
+---
+";
+    let files = BTreeMap::from([
+        ("flow.md".to_string(), FLOW_MD.to_string()),
+        (
+            "start.md".to_string(),
+            "---\ntype: start\ntitle: Start\nroutes:\n  next:\n    to: work\n---\n".to_string(),
+        ),
+        ("work.md".to_string(), work_md.to_string()),
+        ("done.md".to_string(), done_md.to_string()),
+        ("failed.md".to_string(), failed_md.to_string()),
+        ("unmet.md".to_string(), default_exit_md.to_string()),
+    ]);
+    let mut files = files;
+    files.insert(
+        "work.md".to_string(),
+        work_md.replace(
+            "  blocked:\n    to: failed\n    description: Cannot finish.\n",
+            "  blocked:\n    to: failed\n    description: Cannot finish.\n  unmet:\n    to: unmet\n    description: Goal unmet.\n",
+        ),
+    );
+
+    let flow = assemble_flow_files(&files).expect("assemble flow");
+    assert_eq!(
+        flow.nodes["work"].routes["retry"].clears_context,
+        vec![
+            "context.review.summary".to_string(),
+            "context.review.required_changes".to_string()
+        ]
+    );
+    assert!(flow.nodes["work"].routes["done"].clears_context.is_empty());
+
+    let rendered = render_flow_files(&flow).expect("render flow");
+    assert!(
+        rendered["work.md"].contains("clears_context:\n"),
+        "non-empty clears_context must serialize:\n{}",
+        rendered["work.md"]
+    );
+    assert!(
+        !rendered["start.md"].contains("clears_context"),
+        "empty clears_context must be omitted:\n{}",
+        rendered["start.md"]
+    );
+    assert!(
+        rendered["done.md"].contains("result_summary: false\n"),
+        "{}",
+        rendered["done.md"]
+    );
+    assert!(
+        rendered["failed.md"].contains("result_summary: true\n"),
+        "{}",
+        rendered["failed.md"]
+    );
+    assert!(
+        !rendered["unmet.md"].contains("result_summary"),
+        "omitted result_summary must stay omitted:\n{}",
+        rendered["unmet.md"]
+    );
+    assert_eq!(
+        assemble_flow_files(&rendered).expect("re-assemble rendered flow"),
+        flow
+    );
+}

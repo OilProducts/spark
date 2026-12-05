@@ -1503,3 +1503,131 @@ fn map_node_validation_rejects_invalid_configs_sources_and_routes() {
         "{found:?}"
     );
 }
+
+#[test]
+fn route_clears_context_validates_keys_duplicates_and_does_not_act_as_write_source() {
+    let base = || {
+        json!({
+            "schema_version": "2",
+            "id": "clears_validation",
+            "inputs": [{"key": "context.flag", "type": "string", "required": true}],
+            "nodes": {
+                "start": {
+                    "kind": "start",
+                    "routes": {"next": {"to": "decide"}}
+                },
+                "decide": {
+                    "kind": "switch",
+                    "config": {
+                        "kind": "switch",
+                        "on": "context.flag",
+                        "cases": {"\"reset\"": "reset"},
+                        "otherwise": "keep"
+                    },
+                    "routes": {
+                        "reset": {
+                            "to": "work",
+                            "clears_context": ["context.review.summary", "context.review.notes"]
+                        },
+                        "keep": {"to": "done"}
+                    }
+                },
+                "work": {
+                    "kind": "agent_task",
+                    "config": {"kind": "agent_task", "prompt": "Work."},
+                    "contracts": {"response": "decision_envelope"},
+                    "routes": {"done": {"to": "done", "description": "Done."}}
+                },
+                "done": {
+                    "kind": "exit",
+                    "config": {
+                        "kind": "exit",
+                        "result": {"name": "completed", "outcome": "success"}
+                    }
+                }
+            }
+        })
+    };
+
+    // Valid flow-owned context.* keys pass even on a switch node without writes_context.
+    assert!(rules(base()).is_empty(), "{:?}", rules(base()));
+
+    // Clearing a key does not count as a write source for downstream reads.
+    let mut unsourced = base();
+    unsourced["nodes"]["work"]["contracts"]["reads_context"] = json!(["context.review.summary"]);
+    let found = rules(unsourced);
+    assert!(
+        has(&found, "context_source", "context.review.summary"),
+        "clears_context must not count as a write source: {found:?}"
+    );
+
+    // Invalid keys are rejected: empty, surrounding whitespace, missing prefix, Spark-owned.
+    for (bad_key, expected_rule) in [
+        ("", "context_key"),
+        (" context.a", "context_key"),
+        ("context.a ", "context_key"),
+        ("context.", "context_key"),
+        ("bare_key", "context_key"),
+        ("internal.run_id", "context_write"),
+    ] {
+        let mut invalid = base();
+        invalid["nodes"]["decide"]["routes"]["reset"]["clears_context"] = json!([bad_key]);
+        let found = rules(invalid);
+        assert!(
+            found.iter().any(|(rule, _)| rule == expected_rule),
+            "key={bad_key:?} expected {expected_rule}, got {found:?}"
+        );
+    }
+
+    // Duplicate keys in clears_context are rejected.
+    let mut dup = base();
+    dup["nodes"]["decide"]["routes"]["reset"]["clears_context"] =
+        json!(["context.review.summary", "context.review.summary"]);
+    let found = rules(dup);
+    assert!(
+        has(&found, "clears_context", "duplicate clears_context key"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn exit_result_summary_preserves_tristate_none_true_and_false() {
+    let make = |summary: Option<bool>| {
+        let mut exit_config = json!({
+            "kind": "exit",
+            "result": {"name": "completed", "outcome": "success"}
+        });
+        if let Some(flag) = summary {
+            exit_config["result_summary"] = json!(flag);
+        }
+        FlowDefinition::from_json_str(
+            &json!({
+                "schema_version": "2",
+                "id": "tristate_exit",
+                "nodes": {
+                    "start": {"kind": "start", "routes": {"next": {"to": "done"}}},
+                    "done": {"kind": "exit", "config": exit_config}
+                }
+            })
+            .to_string(),
+        )
+        .expect("parse flow")
+    };
+
+    for expected in [None, Some(true), Some(false)] {
+        let flow = make(expected);
+        flow.validate().expect("valid flow");
+        match flow.nodes["done"].config.as_ref() {
+            Some(attractor_core::NodeConfig::Exit { result_summary, .. }) => {
+                assert_eq!(*result_summary, expected);
+            }
+            other => panic!("unexpected config: {other:?}"),
+        }
+        let serialized = flow.to_canonical_json_value();
+        let raw = serialized["nodes"]["done"]["config"].get("result_summary");
+        match expected {
+            None => assert!(raw.is_none(), "None must be omitted: {serialized}"),
+            Some(flag) => assert_eq!(raw, Some(&json!(flag))),
+        }
+    }
+}

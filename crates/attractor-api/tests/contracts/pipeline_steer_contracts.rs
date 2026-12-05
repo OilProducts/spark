@@ -249,7 +249,8 @@ fn agent_flow(id: &str) -> Value {
                 "kind": "exit",
                 "config": {
                     "kind": "exit",
-                    "result": {"name": "completed", "outcome": "success"}
+                    "result": {"name": "completed", "outcome": "success"},
+                    "result_summary": false
                 }
             }
         }
@@ -595,7 +596,8 @@ fn steer_rejects_ambiguous_target_until_a_node_is_named() {
                         "kind": "exit",
                         "config": {
                             "kind": "exit",
-                            "result": {"name": "completed", "outcome": "success"}
+                            "result": {"name": "completed", "outcome": "success"},
+                            "result_summary": false
                         }
                     }
                 }
@@ -1186,7 +1188,11 @@ fn flow_default_effort_reaches_the_cli_on_every_launch_path() {
             },
             "done": {
                 "kind": "exit",
-                "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}
+                "config": {
+                    "kind": "exit",
+                    "result": {"name": "completed", "outcome": "success"},
+                    "result_summary": false
+                }
             }
         }
     });

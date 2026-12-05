@@ -132,7 +132,8 @@ fn parent_map_flow(worker_ref: &str, max_parallel: u64, with_dag: bool) -> Value
                 "kind": "exit",
                 "config": {
                     "kind": "exit",
-                    "result": { "name": "completed", "outcome": "success" }
+                    "result": { "name": "completed", "outcome": "success" },
+                    "result_summary": false
                 }
             }
         }

@@ -429,7 +429,7 @@ fn autostart_child_pipeline(
         parent_run_id: parent_run_id.clone(),
         parent_node_id: runtime.node_id.clone(),
         root_run_id: root_run_id.clone(),
-        launch_override: None,
+        map_item_execution: None,
         node_overrides: BTreeMap::new(),
         child_invocation_index: None,
     };
@@ -931,12 +931,12 @@ pub(crate) fn launch_default_child_run(
         "internal.flow_name",
         json!(request.child_flow_ref.clone()),
     );
-    if let Some(launch_override) = request
-        .launch_override
+    let map_item_execution = request
+        .map_item_execution
         .as_ref()
-        .filter(|cfg| **cfg != attractor_core::ExecutionConfig::default())
-    {
-        crate::agent_settings::continue_launch_request(&mut child_context, launch_override);
+        .filter(|cfg| **cfg != attractor_core::ExecutionConfig::default());
+    if let Some(map_item_execution) = map_item_execution {
+        crate::agent_settings::continue_launch_request(&mut child_context, map_item_execution);
     }
     for node_id in request.node_overrides.keys() {
         let Some(node) = request.child_flow.nodes.get(node_id) else {
@@ -982,12 +982,14 @@ pub(crate) fn launch_default_child_run(
     record.child_invocation_index = Some(child_invocation_index);
     record.started_at = crate::events::utc_timestamp();
     // A child launch resolves its own nodes under the parent's launch request
-    // and captured settings, which its context carries.
-    crate::agent_settings::launch_record(
+    // and captured settings, which its context carries. A map item's flat
+    // execution layer resolves above child roles and below node overrides.
+    crate::agent_settings::launch_record_with_map_item_execution(
         &mut record,
         &request.child_flow,
         request.node_overrides,
         request.child_roles.clone(),
+        map_item_execution,
         &child_context,
     )
     .map_err(|error| format!("Child flow cannot launch: {error}"))?;
