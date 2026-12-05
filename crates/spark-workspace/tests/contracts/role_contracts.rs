@@ -184,8 +184,9 @@ fn missions_roles_and_ordinary_chats_each_get_their_own_frame() {
     let role = frame(&harness.request(0));
     for rule in [
         NEVER_CHANGE,
-        "`software-development/design-change` when the approach needs deciding",
-        "`software-development/implement-change` when it's clear",
+        "spark flow list --text",
+        "spark flow get <name> --inputs",
+        "spark playbook list",
         "check its design against what the user asked for",
         "tell the user exactly where it diverges and ask before implementing",
     ] {
@@ -205,6 +206,9 @@ fn missions_roles_and_ordinary_chats_each_get_their_own_frame() {
         chat.starts_with("You are the Spark workspace assistant."),
         "{chat}"
     );
+    for routing in ["Direct edit:", "Flow run:", "Mission:"] {
+        assert!(chat.contains(routing), "{routing}: {chat}");
+    }
     assert!(!chat.contains(NEVER_CHANGE), "{chat}");
     let missions = crate::missions(harness.settings.clone());
     let mission = missions
@@ -220,13 +224,16 @@ fn missions_roles_and_ordinary_chats_each_get_their_own_frame() {
     // Every frame points flow and role authors at the bundled guide, and
     // none gives a named role special authority or memory.
     for frame in [&role, &chat, &mission_frame] {
-        assert!(
-            frame.contains(
-                "read $SPARK_HOME/bundled/guides/flow-definition-authoring.md and follow its writing principles"
-            ),
-            "{frame}"
-        );
-        assert!(frame.contains("Never edit $SPARK_HOME/bundled."), "{frame}");
+        for expected in [
+            "CLI domains:",
+            "spark flow list --text",
+            "spark run retry",
+            "spark run continue",
+            "read $SPARK_HOME/bundled/guides/flow-definition-authoring.md and follow its writing principles",
+            "Never edit $SPARK_HOME/bundled.",
+        ] {
+            assert!(frame.contains(expected), "{expected}: {frame}");
+        }
     }
     for frame in [&chat, &mission_frame] {
         for named in [

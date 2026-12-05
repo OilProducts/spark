@@ -1,6 +1,6 @@
 ---
 title: Software change
-description: Design a change, challenge the proposal, implement it, independently verify the result, and deliver it within the mission's authority.
+description: Open a mission with this playbook for end-to-end delivery of a non-trivial change spanning design, implementation, independent review, and merge or PR delivery (use a single design-change, focused-change, or implement-change run when only one stage is needed). Challenges the design, coordinates implementation and verification runs, delivers within authority, and closes with final commits and proof.
 ---
 
 Take a requested repository change from intent to a verified result. The mission's objective defines the outcome, constraints, and delivery authority.

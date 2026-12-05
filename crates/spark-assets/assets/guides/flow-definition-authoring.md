@@ -162,7 +162,12 @@ config:
 `type: Flow`, plus the flow-level fields:
 
 - `id`: stable flow id, using letters, digits, `_`, or `-`.
-- `title` and `description`: catalog metadata.
+- `title` and `description`: catalog metadata shown by `spark flow list --text`.
+  Write `description` as a concise 1–3 sentence decision entry that tells a
+  caller *when* to choose the flow (including key contrasts with sibling flows,
+  and explicitly marking internal child subflows or example flows at the start
+  so callers do not pick them for top-level work) alongside what it does and
+  what it produces.
 - `schema_version`: required; the only accepted value is `'2'`. A missing
   version or `'1'` is rejected.
 - `inputs`: launch inputs with `key`, `label`, `type`, `description`, `required`,

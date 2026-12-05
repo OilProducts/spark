@@ -1,6 +1,6 @@
 ---
 title: Bug report
-description: Reproduce a reported defect, find and verify its root cause and fix, implement and verify the fix, and merge it.
+description: Open a mission with this playbook to take a reported bug end to end from diagnosis to a verified, merged fix across multiple runs (use a single investigate-bug run for diagnosis only, or focused-change when the fix is already known). Orchestrates investigation, implementation, independent review, and merge, closing with root-cause and verification evidence.
 ---
 
 Take a reported defect from diagnosis to a merged, verified fix. The objective is the bug report.

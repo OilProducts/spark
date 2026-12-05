@@ -2,7 +2,7 @@
 type: Flow
 id: investigate_bug
 title: Investigate Bug
-description: Investigate a reported defect, adversarially verify the diagnosis, propose a repair plan, and adversarially verify the plan. The run ends with the verified diagnosis and plan.
+description: Use when a bug's root cause or safe fix is unknown and must be verified before editing code (for a defect with a known fix, go straight to focused-change or implement-change). Reproduces and diagnoses the defect, adversarially verifies the diagnosis and repair plan without shipping code, and produces a verified diagnosis and repair plan.
 schema_version: '2'
 inputs:
 - key: context.request.objective

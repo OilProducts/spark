@@ -2,7 +2,7 @@
 type: Flow
 id: formalize_result
 title: Formalize Result
-description: Formalize a stated mathematical result in Lean 4 against the math-lab container's pinned Mathlib, gate on a kernel-checked build with no sorry and no new axioms, and adversarially verify that the formal statement faithfully encodes the requested claim. Launch with execution_profile_id math-lab.
+description: Use when a mathematical claim is already known or sketched and needs a faithful Lean 4 formalization rather than open-ended conjecture search. Builds a kernel-checked proof against pinned Mathlib with no sorry or new axioms, adversarially checks statement faithfulness, and commits the verified Lean result. Launch with execution_profile_id math-lab.
 execution_lock:
   scope: project
   key: math-research
