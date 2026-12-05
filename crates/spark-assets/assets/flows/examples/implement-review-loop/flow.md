@@ -2,7 +2,7 @@
 type: Flow
 id: implement_review_loop
 title: Implement And Review Loop
-description: Plan a change, implement it, review the result, and loop on failures until the work is ready.
+description: Example flow demonstrating an implement-and-review loop; do not use for real project work. Plans a change, implements it, reviews the result, and loops until ready.
 schema_version: '2'
 inputs:
 - key: context.request.summary

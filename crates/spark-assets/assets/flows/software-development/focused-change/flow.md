@@ -2,7 +2,7 @@
 type: Flow
 id: focused_change
 title: Focused Change
-description: Implement one well-scoped change in an isolated worktree, verify correctness, conceptual simplicity, and scope discipline, validate, and leave a committed branch.
+description: Use for one well-scoped inline change, bug fix, or small feature where the approach is already clear (use implement-change when working from a design/spec artifact_path, formal acceptance criteria, or a custom base_ref). Implements the change in an isolated worktree, runs adversarial review and validation, and produces a committed branch.
 schema_version: '2'
 inputs:
 - key: context.request.objective

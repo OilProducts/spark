@@ -70,9 +70,9 @@ fn workspace_assistant_frame(
     )
 }
 
-/// How a chat or standing role runs a playbook through a mission.
+/// How a chat or standing role opens a mission, with or without a playbook.
 pub(crate) fn playbook_instructions() -> &'static str {
-    "To run a playbook against an issue, pick one with `spark playbook list` and start a mission with `spark mission create --title <title> --description <issue> --playbook <name> --start`."
+    "A mission is a dedicated long-lived agent conversation with its own budget, run roster, and inbox for multi-step or autonomous work. Check `spark playbook list` and launch with `spark mission create --title <title> --description <issue> --playbook <name> --start` when a playbook fits, or open a plain mission with `spark mission create --title <title> --description <objective> --start`."
 }
 
 /// Where a chat, mission or standing role finds this project's run files
@@ -113,8 +113,8 @@ pub(crate) fn spark_control_surface(project_path: &str, in_mission: bool) -> Str
         )
     };
     format!(
-        "The Spark control surface is the `spark` CLI, pre-configured for this session ({session_env} are set in your environment), so {defaults} default automatically. Run `spark --help` or `spark <domain> --help` for commands, flags, and JSON examples, and read $SPARK_HOME/bundled/guides/spark-operations.md when needed.\n\n\
-        `spark run start` is the only way to start workflow runs; read required flow inputs with `spark flow get <name> --inputs` and supply them via `--input` or `--context`. Every flow can be launched. Definitions (flows/, roles/, and playbooks/) resolve in order: project definitions in {org}, then user definitions in $SPARK_HOME/definitions (shared across all projects), then the read-only $SPARK_HOME/bundled library, which Spark rewrites on every start. Before you write or change a flow or role, read $SPARK_HOME/bundled/guides/flow-definition-authoring.md and follow its writing principles. Never edit $SPARK_HOME/bundled.\n\n\
+        "The Spark control surface is the `spark` CLI, pre-configured for this session ({session_env} are set in your environment), so {defaults} default automatically. CLI domains: `flow` (list/inputs/validate), `run` (start/retry/continue/inspect/answer), `mission` & `playbook`, `role` (standing roles & memory), `conversation` & `send`, `inbox`, `trigger`, `models`/`usage`/`connection`, `project`/`settings`, and `environment`/`delegation`. Run `spark --help` or `spark <domain> --help` for commands, flags, and JSON examples, and read $SPARK_HOME/bundled/guides/spark-operations.md when needed.\n\n\
+        `spark run start` is the only way to start workflow runs; list available flows and when to use each with `spark flow list --text`, read required flow inputs with `spark flow get <name> --inputs`, and supply them via `--input` or `--context`. Recover failed or interrupted runs with `spark run retry` or `spark run continue` rather than starting a duplicate run from scratch. Every flow can be launched. Definitions (flows/, roles/, and playbooks/) resolve in order: project definitions in {org}, then user definitions in $SPARK_HOME/definitions (shared across all projects), then the read-only $SPARK_HOME/bundled library, which Spark rewrites on every start. Before you write or change a flow or role, read $SPARK_HOME/bundled/guides/flow-definition-authoring.md and follow its writing principles. Never edit $SPARK_HOME/bundled.\n\n\
         Never launch runs by other means: do not call the run APIs directly, do not invent run ids, and do not use any other Spark installation found on the filesystem (for example ~/.spark or ~/.local/bin/spark — these may be stale). If the control surface fails, report the failure instead of working around it.",
         org = spark_common::project::definitions_dir(Path::new(project_path)).display(),
     )

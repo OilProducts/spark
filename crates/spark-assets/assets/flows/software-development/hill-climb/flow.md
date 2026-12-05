@@ -2,7 +2,7 @@
 type: Flow
 id: hill_climb
 title: Hill Climb
-description: Improve work in an isolated worktree, round after round, until every judge scores it at or above a target.
+description: Use for iterative quality or rubric optimization against a measurable target_score out of 10 rather than a one-pass functional change (use focused-change or implement-change for standard fixes and features). Iterates in an isolated worktree against independent judges across up to max_rounds and produces a committed branch meeting the target score or an honest stop report.
 schema_version: '2'
 inputs:
 - key: context.request.objective

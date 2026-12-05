@@ -2,7 +2,7 @@
 type: Flow
 id: supervised_implementation
 title: Supervised Implementation
-description: Demonstrate a parent-child flow by running a bundled implementation worker and summarizing success or failure at the parent level.
+description: Example flow demonstrating parent-child subflow supervision; do not use for real project work. Runs the bundled implementation-worker child subflow and summarizes its success or failure.
 schema_version: '2'
 ---
 
