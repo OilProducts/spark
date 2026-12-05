@@ -315,7 +315,9 @@ export function Sidebar({ desktopWidthPx = 288 }: { desktopWidthPx?: number }) {
     const routeTargets = filterAuthoredNodes(nodes)
         .filter((node) => node.data?.kind !== 'start')
         .map((node) => ({ id: node.id, title: stepTitle(node.id) }))
-    const selectedEdgeIsFork = nodes.find((node) => node.id === selectedEdge?.source)?.data?.kind === 'parallel'
+    const selectedEdgeSourceKind = nodes.find((node) => node.id === selectedEdge?.source)?.data?.kind
+    const selectedEdgeIsFork = selectedEdgeSourceKind === 'parallel'
+    const selectedEdgeRequiresDescription = selectedEdgeSourceKind === 'agent_task' || selectedEdgeSourceKind === 'human_gate'
     const handlerType = getHandlerType((selectedNode?.data?.kind as string) || '')
     const selectedNodeReadsContextRaw = typeof selectedNode?.data?.['spark.reads_context'] === 'string'
         ? selectedNode.data['spark.reads_context']
@@ -628,6 +630,7 @@ export function Sidebar({ desktopWidthPx = 288 }: { desktopWidthPx?: number }) {
                         selectedEdgeExtensionEntries={selectedEdgeExtensionEntries}
                         edgeFieldDiagnostics={edgeFieldDiagnostics}
                         isForkEdge={selectedEdgeIsFork}
+                        requiresDescription={selectedEdgeRequiresDescription}
                         stepTitle={stepTitle}
                         targets={routeTargets}
                         onOpenStep={(nodeId) => openOnCanvas(nodeId, null)}

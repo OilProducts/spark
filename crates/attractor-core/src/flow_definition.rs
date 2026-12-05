@@ -198,7 +198,7 @@ pub struct FlowNode {
 #[serde(deny_unknown_fields)]
 pub struct FlowRoute {
     pub to: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
@@ -1183,7 +1183,9 @@ impl FlowDefinition {
                     decision,
                 ));
             }
-            if route.description.trim().is_empty() {
+            if matches!(node.kind, NodeKind::AgentTask | NodeKind::HumanGate)
+                && route.description.trim().is_empty()
+            {
                 diagnostics.push(decision_diagnostic(
                     "route_description",
                     format!("{file}: decision '{decision}' needs a nonempty description"),

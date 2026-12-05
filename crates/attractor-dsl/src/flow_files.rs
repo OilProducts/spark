@@ -83,7 +83,7 @@ struct NodeFile {
     ui: Option<UiConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     extensions: BTreeMap<String, Value>,
-    /// The node's decisions in authored order: `<decision>: {to, description, label?}`.
+    /// The node's decisions in authored order: `<decision>: {to, description?, label?}`.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     routes: IndexMap<String, FlowRoute>,
 }

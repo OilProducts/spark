@@ -444,6 +444,43 @@ describe('Editor step deletion', () => {
     expect(saves.at(-1)?.flow.nodes.step_1).toMatchObject({ label: 'Code review' })
   })
 
+  it('adds and clears a route on a non-agent node without requiring or serializing an empty description', async () => {
+    const toolFlow = {
+      ...REVIEW_FLOW,
+      nodes: {
+        ...REVIEW_FLOW.nodes,
+        step_1: {
+          kind: 'tool',
+          label: 'Run Checks',
+          config: { kind: 'tool', command: 'make test', exit_codes: { '0': 'passed', '1': 'failed' } },
+          routes: { passed: { to: 'done', description: 'Checks passed.' } },
+        },
+        failed: { kind: 'exit', label: 'Failed', config: { kind: 'exit', result: { name: 'blocked', outcome: 'failure' } } },
+      },
+    }
+    vi.mocked(loadEditorPreview).mockImplementation(previewOf(toolFlow as unknown as typeof REVIEW_FLOW))
+    const user = userEvent.setup()
+    render(<ReactFlowProvider><EditorGraphBridgeProvider><Editor /><Sidebar /></EditorGraphBridgeProvider></ReactFlowProvider>)
+    await waitFor(() => expect(canvasNode('step_1')).not.toBeNull())
+    fireEvent.click(canvasNode('step_1') as HTMLElement)
+
+    const routes = await screen.findByRole('region', { name: 'Routes' })
+    await user.selectOptions(within(routes).getByRole('combobox', { name: 'New route to' }), 'Failed')
+    await user.type(within(routes).getByRole('textbox', { name: 'Decision ID (optional)' }), 'failed')
+    await user.click(within(routes).getByRole('button', { name: 'Add route' }))
+    await waitFor(() => expect(saves.at(-1)?.flow.nodes.step_1.routes).toEqual({
+      passed: { to: 'done', description: 'Checks passed.' },
+      failed: { to: 'failed' },
+    }))
+
+    // Opening the route shows Description as optional, and clearing an existing description omits it on save.
+    await user.click(within(routes).getByRole('button', { name: 'passed to Done' }))
+    const description = await screen.findByRole('textbox', { name: 'Description' })
+    expect(description).not.toHaveAttribute('aria-required')
+    await user.clear(description)
+    await waitFor(() => expect(saves.at(-1)?.flow.nodes.step_1.routes?.passed).toEqual({ to: 'done' }))
+  })
+
   it('does not undo a deletion into the same flow name in another project', async () => {
     graphs['/project-b'] = {
       nodes: [node('start', 'Start', 'start'), node('review', 'Review'), node('done', 'Done', 'exit')],
