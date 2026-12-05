@@ -1,21 +1,40 @@
 ---
 type: agent_task
 title: Design Architecture
-runtime: {}
+role: author
+runtime:
+  session: architect
+  workdir_from: context.workspace.path
+  max_visits: 6
 contracts:
   reads_context:
-  - internal.project_work_dir
+  - context.spec.path
+  - context.review.summary
+  - context.review.required_changes
+  writes_context:
+  - context.spec.requirements
+  - context.spec.architecture
+  - context.review.contested
   response: decision_envelope
 routes:
-  blocked:
-    to: failed
-    description: This node cannot complete its bounded task without unavailable input or authority and no honest local workaround or deferral remains; record the blocker and its evidence in notes and any required artifacts.
-  done:
-    to: evaluate_architecture
-    description: The bounded work required by this node’s prompt is complete, including its required outputs; this does not assert that the whole workflow objective is achieved.
+  ready_for_review:
+    to: review_architecture
+    description: Requirements and architecture are recorded in context and ready for independent review.
   unfinished:
     to: design_architecture
-    description: Required work for this bounded node invocation remains and can be continued in the same session; no completed judgment is being asserted.
+    description: Required design work remains and can be continued in the same session.
+  blocked:
+    to: failed
+    description: Architecture design cannot proceed without unavailable input, authority, or resolution of a conflicting spec; record the blocker and evidence in notes.
 ---
 
-Read <internal.project_work_dir>/spec-implementation/current/spec/source.md and <internal.project_work_dir>/spec-implementation/current/spec/requirements.json. Treat <internal.project_work_dir>/spec-implementation/current/spec/source.md as the source of product behavior and external contract for this run. Do not reread another duplicate copy of the same spec from the repository. Read files needed from the current repository. Stay within the current cwd (the repository root) and <internal.project_work_dir>/spec-implementation/. Do not inspect paths outside it. Write <internal.project_work_dir>/spec-implementation/current/spec/architecture.md as the initial implementation architecture for the spec, and write <internal.project_work_dir>/spec-implementation/current/spec/contract-decisions.json as valid JSON with a top-level decisions array. The durable contract ledger is <internal.project_work_dir>/spec-implementation/current/spec/contract-decisions.json, symlinked from specs/<slug>/. Each decision must include id, title, summary, requirement_ids, spec_refs, architecture_refs, behavioral_contract, implementation_contract, and validation_expectations. The architecture must define the canonical repository topology, implementation boundaries, documented public interface, validation strategy, repository hygiene expectations, and any dependencies between requirements. The contract-decisions file must capture every material spec-versus-architecture resolution, naming normalization, surface ownership choice, or validation expectation needed to implement the architecture truthfully. If no material decisions are needed, still write a valid file with decisions=[]. Avoid wrapper-only or duplicate delivery layers unless an external compatibility contract requires them. Avoid designs that rely on environment-specific hacks, test-only bootstrap behavior, or compatibility shims as the primary way the system works. Keep the plan grounded in the current repository and the written spec rather than idealized greenfield assumptions. Choose `done` only after both files are written. Respond with ONLY a JSON decision envelope.
+Inspect the repository in the current working directory (an isolated git worktree) and read the specification at `context.spec.path`. Do not edit repository files in this stage.
+
+Produce two concise, concrete outputs in `context_updates`:
+
+1. `context.spec.requirements`: numbered requirement IDs covering all in-scope functional requirements, invariants, constraints, and explicit non-goals from the spec.
+2. `context.spec.architecture`: the simplest clean architecture grounded in the existing codebase — module boundaries, data and control flows, public interfaces, error and edge-case handling, and verification strategy.
+
+When `context.review.required_changes` is present from an earlier review pass, resolve each finding as your role describes. Record any findings you contest, each with checkable evidence, in `context.review.contested` (or set it to null when you contest nothing).
+
+If the spec contains genuine material ambiguity, contradictory requirements, or an unstated trust-boundary decision that requires human judgment, ask the run's owner through the clarification tool, or choose `blocked` with the exact conflict and evidence in `notes` instead of guessing. Choose `ready_for_review` once `context.spec.requirements` and `context.spec.architecture` are ready for independent review, or `unfinished` only when required design work remains in this session.
