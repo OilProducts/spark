@@ -25,6 +25,10 @@ case "$MAX_ACTIONS" in
     exit 1
     ;;
 esac
+if [ "$MAX_ACTIONS" -gt 32 ]; then
+  echo "prepare: context.request.max_actions must be at most 32 (loop nodes allow 64 visits and verify/repair_budget may run twice per action), got '$MAX_ACTIONS'" >&2
+  exit 1
+fi
 printf '0\n' > .math-research/action-count
 printf '%s\n' "$MAX_ACTIONS" > .math-research/max-actions
 if [ ! -f AGENTS.md ] && [ -f /opt/mathlab/workspace-template/AGENTS.md ]; then
