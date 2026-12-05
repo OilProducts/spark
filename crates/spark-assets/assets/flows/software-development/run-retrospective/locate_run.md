@@ -7,6 +7,7 @@ config:
     SPARK_TARGET_RUN_ID: context.request.run_id
   exit_codes:
     '0': done
+    '2': missing
   output_map:
     context.retro.run_dir: run_dir
 contracts:
@@ -15,11 +16,13 @@ contracts:
 routes:
   done:
     to: diagnose
-    description: The bounded work required by this node’s prompt is complete, including its required outputs; this does not assert that the whole workflow objective is achieved.
+  missing:
+    to: failed
 ---
 
 ```sh
 set -eu
+command -v jq >/dev/null 2>&1 || { echo "locate_run: jq is required" >&2; exit 1; }
 # Default runs live in <project-id>/runs/<run-id>, an external runs root
 # holds <project-id>/<run-id>.
 run_dir=
@@ -31,7 +34,8 @@ for dir in "$SPARK_RUNS_ROOT"/*/runs/"$SPARK_TARGET_RUN_ID" "$SPARK_RUNS_ROOT"/*
 done
 if [ -z "$run_dir" ]; then
   echo "run $SPARK_TARGET_RUN_ID not found under $SPARK_RUNS_ROOT" >&2
-  exit 1
+  printf '{"run_dir":null}\n'
+  exit 2
 fi
-printf '{"run_dir":"%s"}' "$run_dir"
+jq -cn --arg run_dir "$run_dir" '{run_dir: $run_dir}'
 ```

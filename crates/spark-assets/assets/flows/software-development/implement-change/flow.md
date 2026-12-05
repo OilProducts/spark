@@ -19,27 +19,27 @@ inputs:
 - key: context.request.target_paths
   label: Target Paths
   type: string[]
-  description: ''
+  description: Optional repository paths to focus the change on.
   required: false
 - key: context.request.constraints
   label: Constraints
   type: string[]
-  description: ''
+  description: Optional constraints or non-goals the implementation must respect.
   required: false
 - key: context.request.acceptance_criteria
   label: Acceptance Criteria
   type: string[]
-  description: ''
+  description: Optional explicit acceptance criteria the implementation must satisfy.
   required: false
 - key: context.request.validation_command
   label: Validation Command
   type: string
-  description: ''
+  description: Optional shell command to verify the change. Leave blank to discover a focused verification command for the scope.
   required: false
 - key: context.request.base_ref
   label: Base Ref
   type: string
-  description: ''
+  description: Optional git ref to branch the isolated worktree from (defaults to HEAD).
   required: false
 metadata:
   software_development:

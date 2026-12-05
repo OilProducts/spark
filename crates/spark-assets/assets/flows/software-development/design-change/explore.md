@@ -22,11 +22,8 @@ contracts:
 routes:
   done:
     to: choose
-    description: Every draft completed; choose one approach.
   failed:
     to: failed
-    description: No draft completed successfully.
   partial:
     to: choose
-    description: Some drafts completed while others failed; choose among the completed drafts.
 ---
