@@ -6,7 +6,7 @@ config:
   env_map:
     SPARK_HISTORY: context.climb.history
     SPARK_MAX_ROUNDS: context.request.max_rounds
-    SPARK_RESULTS: parallel.results
+    SPARK_RESULTS: context.climb.judge_results
     SPARK_ROUND: context.climb.round
     SPARK_TARGET: context.request.target_score
     SPARK_WORKSPACE_PATH: context.workspace.path
@@ -26,13 +26,10 @@ contracts:
 routes:
   climb:
     to: climb
-    description: Some judge scored below the target, and rounds remain.
   exhausted:
     to: cleanup
-    description: The last allowed round ended without every judge reaching the target.
   passed:
     to: cleanup
-    description: Every judge scored the work at or above the target this round.
 ---
 
 ```sh
@@ -46,8 +43,8 @@ printf '%s' "$SPARK_RESULTS" | jq -c \
   --argjson max "$SPARK_MAX_ROUNDS" --argjson history "$SPARK_HISTORY" \
   --arg commit "$commit" '
   ($round + 1) as $round
-  | [.[] | {judge: .id, status, score: .context["context.judge.score"],
-            findings: .context["context.judge.findings"], error}] as $judges
+  | [.[] | {judge: .id, status, score: .outputs.score,
+            findings: .outputs.findings, error: .failure_reason}] as $judges
   | {decision: (if ($judges | length > 0) and all($judges[]; .status == "completed"
                     and (.score | type) == "number" and .score >= $target) then "passed"
                 elif $round >= $max then "exhausted" else "climb" end),

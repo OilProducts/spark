@@ -378,3 +378,464 @@ fn design_change_prepare_drafts_emits_default_or_multi_model_items() {
         assert!(!run(invalid).status.success(), "{invalid}");
     }
 }
+
+fn run_tool_with_env(
+    path: &str,
+    dir: &Path,
+    context: &[(&str, &str)],
+    extra_env: &[(&str, &str)],
+) -> Output {
+    let (flow, node) = split(path);
+    let config = &bundled_flow(flow)["nodes"][node]["config"];
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(config["command"].as_str().expect("tool command"))
+        .current_dir(dir);
+    for (variable, key) in config["env_map"].as_object().into_iter().flatten() {
+        let value = context
+            .iter()
+            .find(|(k, _)| *k == key.as_str().unwrap())
+            .unwrap_or_else(|| panic!("{path}: no context value for {key}"))
+            .1;
+        command.env(variable, value);
+    }
+    for (variable, value) in extra_env {
+        command.env(variable, value);
+    }
+    command.output().expect("spawn tool")
+}
+
+fn init_git_repo(repo: &Path) {
+    for args in [
+        &["init"][..],
+        &["config", "user.name", "Contracts"][..],
+        &["config", "user.email", "contracts@example.com"][..],
+    ] {
+        assert!(Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .status()
+            .unwrap()
+            .success());
+    }
+    std::fs::write(repo.join("seed.txt"), "seed\n").unwrap();
+    for args in [&["add", "seed.txt"][..], &["commit", "-m", "initial"][..]] {
+        assert!(Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .status()
+            .unwrap()
+            .success());
+    }
+}
+
+#[test]
+fn hill_climb_tools_handle_default_and_multi_model_judge_panels() {
+    const PREPARE: &str = "software-development/hill-climb/prepare";
+    const SYNC: &str = "software-development/hill-climb/sync";
+    const TALLY: &str = "software-development/hill-climb/tally";
+    const CLEANUP: &str = "software-development/hill-climb/cleanup";
+    if !have(&["jq", "git"], "hill_climb_tools") {
+        return;
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("project");
+    std::fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo);
+    // Include a space in SPARK_PROJECT_WORK_DIR to exercise quoting & JSON escaping.
+    let work_dir = temp.path().join("work area");
+    std::fs::create_dir(&work_dir).unwrap();
+    let work_str = work_dir.to_str().unwrap();
+
+    // 1. Default single-judge panel for empty / null models.
+    for (idx, empty) in ["", "[]", "null", " [ ] "].iter().enumerate() {
+        let run_id = format!("hc-default-{idx}");
+        let prep_out = run_tool_with_env(
+            PREPARE,
+            &repo,
+            &[
+                ("internal.run_id", &run_id),
+                ("context.request.models", empty),
+            ],
+            &[("SPARK_PROJECT_WORK_DIR", work_str)],
+        );
+        assert!(
+            prep_out.status.success(),
+            "{empty:?}: {}",
+            String::from_utf8_lossy(&prep_out.stderr)
+        );
+        let prepared: Value = serde_json::from_slice(&prep_out.stdout).expect("prepare json");
+        let root = work_dir.join(format!("checkouts/{run_id}"));
+        let judge_workdir = work_dir.join(format!("checkouts/{run_id}-judge"));
+        assert_eq!(
+            prepared,
+            json!({
+                "path": root.to_str().unwrap(),
+                "branch": format!("spark/hill-climb/{run_id}"),
+                "judges": [{
+                    "id": "judge",
+                    "workdir": judge_workdir.to_str().unwrap(),
+                }],
+                "round": 0,
+                "history": [],
+            }),
+            "{empty:?}"
+        );
+        assert!(root.exists());
+        assert!(judge_workdir.exists());
+
+        if idx == 0 {
+            // Re-running prepare is idempotent.
+            let retry_out = run_tool_with_env(
+                PREPARE,
+                &repo,
+                &[
+                    ("internal.run_id", &run_id),
+                    ("context.request.models", empty),
+                ],
+                &[("SPARK_PROJECT_WORK_DIR", work_str)],
+            );
+            assert!(
+                retry_out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&retry_out.stderr)
+            );
+
+            // Commit a change on the climber branch and sync the judge worktree.
+            std::fs::write(root.join("seed.txt"), "climbed-1\n").unwrap();
+            for args in [&["add", "seed.txt"][..], &["commit", "-m", "climb 1"][..]] {
+                assert!(Command::new("git")
+                    .args(args)
+                    .current_dir(&root)
+                    .status()
+                    .unwrap()
+                    .success());
+            }
+            let head = String::from_utf8(
+                Command::new("git")
+                    .args(["rev-parse", "HEAD"])
+                    .current_dir(&root)
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+            .trim()
+            .to_string();
+
+            let judges_json = prepared["judges"].to_string();
+            let branch = prepared["branch"].as_str().unwrap();
+            let sync_out = run_tool_with_env(
+                SYNC,
+                &repo,
+                &[
+                    ("context.workspace.branch", branch),
+                    ("context.climb.judges", &judges_json),
+                    ("context.climb.round", "0"),
+                    ("internal.run_id", &run_id),
+                ],
+                &[("SPARK_PROJECT_WORK_DIR", work_str)],
+            );
+            assert!(
+                sync_out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&sync_out.stderr)
+            );
+            let synced: Value = serde_json::from_slice(&sync_out.stdout).expect("sync json");
+            let expected_evidence = work_dir.join(format!("hill-climb/{run_id}/round-1"));
+            assert_eq!(
+                synced,
+                json!({"evidence_dir": expected_evidence.to_str().unwrap()})
+            );
+            assert!(expected_evidence.join("judge").is_dir());
+            assert_eq!(
+                std::fs::read_to_string(judge_workdir.join("seed.txt")).unwrap(),
+                "climbed-1\n"
+            );
+
+            // Tally: score below target with rounds left -> climb.
+            let below = json!([{
+                "index": 0,
+                "id": "judge",
+                "status": "completed",
+                "outcome": "success",
+                "outputs": {"score": 7, "findings": "needs polish"}
+            }])
+            .to_string();
+            let tally_climb = decision_output(
+                TALLY,
+                &run_tool_with_env(
+                    TALLY,
+                    &repo,
+                    &[
+                        ("context.climb.history", "[]"),
+                        ("context.request.max_rounds", "2"),
+                        ("context.climb.judge_results", &below),
+                        ("context.climb.round", "0"),
+                        ("context.request.target_score", "9"),
+                        ("context.workspace.path", root.to_str().unwrap()),
+                    ],
+                    &[],
+                ),
+            );
+            assert_eq!(tally_climb["decision"], "climb");
+            assert_eq!(tally_climb["round"], 1);
+            assert_eq!(
+                tally_climb["history"],
+                json!([{
+                    "round": 1,
+                    "commit": head,
+                    "scores": [{"judge": "judge", "status": "completed", "score": 7}]
+                }])
+            );
+            assert_eq!(
+                tally_climb["findings"],
+                json!([{
+                    "judge": "judge",
+                    "status": "completed",
+                    "score": 7,
+                    "findings": "needs polish",
+                    "error": null
+                }])
+            );
+
+            // Tally: score at target -> passed.
+            let passing = json!([{
+                "index": 0,
+                "id": "judge",
+                "status": "completed",
+                "outcome": "success",
+                "outputs": {"score": 9.5, "findings": "great"}
+            }])
+            .to_string();
+            let tally_pass = decision_output(
+                TALLY,
+                &run_tool_with_env(
+                    TALLY,
+                    &repo,
+                    &[
+                        ("context.climb.history", &tally_climb["history"].to_string()),
+                        ("context.request.max_rounds", "2"),
+                        ("context.climb.judge_results", &passing),
+                        ("context.climb.round", "1"),
+                        ("context.request.target_score", "9"),
+                        ("context.workspace.path", root.to_str().unwrap()),
+                    ],
+                    &[],
+                ),
+            );
+            assert_eq!(tally_pass["decision"], "passed");
+            assert_eq!(tally_pass["round"], 2);
+
+            // Cleanup removes judge worktree and keeps climber worktree intact.
+            let clean_out = decision_output(
+                CLEANUP,
+                &run_tool_with_env(
+                    CLEANUP,
+                    &repo,
+                    &[
+                        ("context.climb.judges", &judges_json),
+                        ("context.climb.outcome", "passed"),
+                    ],
+                    &[],
+                ),
+            );
+            assert_eq!(clean_out, json!({"decision": "passed"}));
+            assert!(!judge_workdir.exists());
+            assert!(root.exists());
+        } else {
+            let clean_out = decision_output(
+                CLEANUP,
+                &run_tool_with_env(
+                    CLEANUP,
+                    &repo,
+                    &[
+                        ("context.climb.judges", &prepared["judges"].to_string()),
+                        ("context.climb.outcome", "exhausted"),
+                    ],
+                    &[],
+                ),
+            );
+            assert_eq!(clean_out, json!({"decision": "exhausted"}));
+            assert!(!judge_workdir.exists());
+        }
+    }
+
+    // 2. Multi-model panel with labels, duplicate model names, and label-only entry.
+    let multi_models = r#"[
+        {"label": "alpha", "llm_provider": "claude-code", "llm_model": "model-a", "reasoning_effort": "high"},
+        {"llm_provider": "codex", "llm_model": "m1", "reasoning_effort": "medium"},
+        {"llm_provider": "codex", "llm_model": "m1", "reasoning_effort": "high"},
+        {"label": "default judge"}
+    ]"#;
+    let run_id = "hc-multi";
+    let prep_out = run_tool_with_env(
+        PREPARE,
+        &repo,
+        &[
+            ("internal.run_id", run_id),
+            ("context.request.models", multi_models),
+        ],
+        &[("SPARK_PROJECT_WORK_DIR", work_str)],
+    );
+    assert!(
+        prep_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&prep_out.stderr)
+    );
+    let prepared: Value = serde_json::from_slice(&prep_out.stdout).expect("multi prepare json");
+    let root = work_dir.join(format!("checkouts/{run_id}"));
+    let root_str = root.to_str().unwrap();
+    assert_eq!(
+        prepared["judges"],
+        json!([
+            {
+                "id": "alpha",
+                "workdir": format!("{root_str}-judge-alpha"),
+                "execution": {"llm_provider": "claude-code", "llm_model": "model-a", "reasoning_effort": "high"}
+            },
+            {
+                "id": "m1_2",
+                "workdir": format!("{root_str}-judge-m1_2"),
+                "execution": {"llm_provider": "codex", "llm_model": "m1", "reasoning_effort": "medium"}
+            },
+            {
+                "id": "m1_3",
+                "workdir": format!("{root_str}-judge-m1_3"),
+                "execution": {"llm_provider": "codex", "llm_model": "m1", "reasoning_effort": "high"}
+            },
+            {
+                "id": "default-judge",
+                "workdir": format!("{root_str}-judge-default-judge")
+            }
+        ])
+    );
+    for judge in prepared["judges"].as_array().unwrap() {
+        assert!(judge["execution"].get("node_overrides").is_none());
+        assert!(Path::new(judge["workdir"].as_str().unwrap()).exists());
+    }
+
+    // Advance climber branch and sync all multi-model judge worktrees.
+    std::fs::write(root.join("seed.txt"), "multi-commit\n").unwrap();
+    for args in [&["add", "seed.txt"][..], &["commit", "-m", "multi"][..]] {
+        assert!(Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+    }
+    let judges_json = prepared["judges"].to_string();
+    let branch = prepared["branch"].as_str().unwrap();
+    let sync_out = run_tool_with_env(
+        SYNC,
+        &repo,
+        &[
+            ("context.workspace.branch", branch),
+            ("context.climb.judges", &judges_json),
+            ("context.climb.round", "2"),
+            ("internal.run_id", run_id),
+        ],
+        &[("SPARK_PROJECT_WORK_DIR", work_str)],
+    );
+    assert!(
+        sync_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sync_out.stderr)
+    );
+    let synced: Value = serde_json::from_slice(&sync_out.stdout).expect("multi sync json");
+    let evidence_dir = Path::new(synced["evidence_dir"].as_str().unwrap());
+    assert_eq!(evidence_dir, work_dir.join("hill-climb/hc-multi/round-3"));
+    for judge in prepared["judges"].as_array().unwrap() {
+        let id = judge["id"].as_str().unwrap();
+        let dir = Path::new(judge["workdir"].as_str().unwrap());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("seed.txt")).unwrap(),
+            "multi-commit\n"
+        );
+        assert!(evidence_dir.join(id).is_dir(), "{id}");
+    }
+
+    // Tally: one judge passes and another fails -> exhausted on final round, with failure_reason mapped to error.
+    let mixed_results = json!([
+        {
+            "index": 0,
+            "id": "alpha",
+            "status": "completed",
+            "outcome": "success",
+            "outputs": {"score": 9, "findings": "solid"}
+        },
+        {
+            "index": 1,
+            "id": "m1_2",
+            "status": "failed",
+            "outcome": "failure",
+            "failure_reason": "judge blocked on missing fixtures",
+            "outputs": {}
+        }
+    ])
+    .to_string();
+    let tally_exhausted = decision_output(
+        TALLY,
+        &run_tool_with_env(
+            TALLY,
+            &repo,
+            &[
+                ("context.climb.history", "[]"),
+                ("context.request.max_rounds", "3"),
+                ("context.climb.judge_results", &mixed_results),
+                ("context.climb.round", "2"),
+                ("context.request.target_score", "9"),
+                ("context.workspace.path", root_str),
+            ],
+            &[],
+        ),
+    );
+    assert_eq!(tally_exhausted["decision"], "exhausted");
+    assert_eq!(tally_exhausted["round"], 3);
+    assert_eq!(
+        tally_exhausted["findings"][1],
+        json!({
+            "judge": "m1_2",
+            "status": "failed",
+            "score": null,
+            "findings": null,
+            "error": "judge blocked on missing fixtures"
+        })
+    );
+
+    // Cleanup removes every judge worktree and keeps climber worktree intact.
+    let clean_out = decision_output(
+        CLEANUP,
+        &run_tool_with_env(
+            CLEANUP,
+            &repo,
+            &[
+                ("context.climb.judges", &judges_json),
+                ("context.climb.outcome", "exhausted"),
+            ],
+            &[],
+        ),
+    );
+    assert_eq!(clean_out, json!({"decision": "exhausted"}));
+    for judge in prepared["judges"].as_array().unwrap() {
+        assert!(!Path::new(judge["workdir"].as_str().unwrap()).exists());
+    }
+    assert!(root.exists());
+
+    // Invalid models fail prepare cleanly.
+    for invalid in [r#""not-an-array""#, r#"["bad"]"#, "{"] {
+        let out = run_tool_with_env(
+            PREPARE,
+            &repo,
+            &[
+                ("internal.run_id", "hc-invalid"),
+                ("context.request.models", invalid),
+            ],
+            &[("SPARK_PROJECT_WORK_DIR", work_str)],
+        );
+        assert!(!out.status.success(), "{invalid}");
+    }
+}

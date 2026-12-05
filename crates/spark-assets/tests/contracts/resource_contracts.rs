@@ -24,6 +24,7 @@ const STARTER_FLOW_NAMES: &[&str] = &[
     "software-development/hill-climb",
     "software-development/implement-change",
     "software-development/investigate-bug",
+    "software-development/judge-candidate",
     "software-development/merge-change",
     "software-development/mission-retrospective",
     "software-development/review-change",
@@ -138,7 +139,7 @@ fn frontend_asset_lookup_rejects_unsafe_paths_and_symlink_escapes() {
 #[test]
 fn starter_flow_inventory_is_packaged_sorted_and_assembles() {
     let names = flows::starter_flow_names().expect("starter flow names");
-    assert_eq!(names.len(), 23);
+    assert_eq!(names.len(), 24);
     assert_eq!(
         names,
         STARTER_FLOW_NAMES
@@ -378,6 +379,10 @@ fn bundled_flow_and_playbook_descriptions_act_as_a_decision_catalog() {
         (
             "software-development/draft-approach",
             "software-development/design-change",
+        ),
+        (
+            "software-development/judge-candidate",
+            "software-development/hill-climb",
         ),
         (
             "software-development/spec-implementation/implement-milestone",
@@ -1670,6 +1675,219 @@ fn software_development_flows_follow_run_b_hygiene_and_routing_contracts() {
         .1;
     assert!(bug_report.contains("grants no delivery authority beyond the user's request"));
     assert!(bug_report.contains("context.request.validation_command"));
+}
+
+#[test]
+fn hill_climb_uses_dynamic_map_judges_and_cleans_up_roles_and_metadata() {
+    let flow = bundled_flow("software-development/hill-climb");
+    let node = |id: &str| json!(flow.nodes[id]);
+
+    let mut ids = flow.nodes.keys().map(String::as_str).collect::<Vec<_>>();
+    ids.sort();
+    assert_eq!(
+        ids,
+        vec![
+            "cleanup", "climb", "done", "failed", "judges", "prepare", "start", "sync", "tally",
+            "unmet",
+        ]
+    );
+    assert_eq!(
+        flow.metadata
+            .get("software_development")
+            .and_then(|v| v.get("launcher")),
+        Some(&json!(true))
+    );
+
+    for input in &flow.inputs {
+        assert!(
+            !input.description.trim().is_empty(),
+            "hill-climb input '{}' has empty description",
+            input.key
+        );
+    }
+    let models_input = flow
+        .inputs
+        .iter()
+        .find(|input| input.key == "context.request.models")
+        .expect("context.request.models input");
+    assert_eq!(models_input.r#type, "json");
+    assert!(!models_input.required);
+    assert_eq!(models_input.default, Some(json!([])));
+
+    let max_rounds_input = flow
+        .inputs
+        .iter()
+        .find(|input| input.key == "context.request.max_rounds")
+        .expect("context.request.max_rounds input");
+    assert!(
+        max_rounds_input.description.contains("Round 1")
+            && max_rounds_input.description.contains("baseline")
+            && max_rounds_input.description.contains("64"),
+        "max_rounds description should clarify baseline round and visit cap: {}",
+        max_rounds_input.description
+    );
+
+    let prepare = node("prepare");
+    assert_eq!(
+        prepare["config"]["env_map"],
+        json!({
+            "SPARK_MODELS": "context.request.models",
+            "SPARK_RUN_ID": "internal.run_id",
+        })
+    );
+    assert_eq!(
+        prepare["contracts"]["writes_context"],
+        json!([
+            "context.workspace.path",
+            "context.workspace.branch",
+            "context.climb.judges",
+            "context.climb.round",
+            "context.climb.history",
+        ])
+    );
+
+    let sync = node("sync");
+    assert_eq!(
+        sync["config"]["env_map"]["SPARK_JUDGES"],
+        json!("context.climb.judges")
+    );
+
+    let judges = node("judges");
+    assert_eq!(judges["kind"], json!("map"));
+    assert_eq!(judges["config"]["flow_ref"], json!("judge-candidate"));
+    assert_eq!(
+        judges["config"]["items_from"],
+        json!("context.climb.judges")
+    );
+    assert_eq!(judges["config"]["id_field"], json!("id"));
+    assert_eq!(judges["config"]["execution_field"], json!("execution"));
+    assert_eq!(judges["config"]["max_parallel"], json!(4));
+    assert_eq!(judges["config"]["on_item_failure"], json!("continue"));
+    assert_eq!(
+        judges["config"]["input_map"],
+        json!({
+            "context.climb.evidence_dir": "context.climb.evidence_dir",
+            "context.judge.id": "item.id",
+            "context.request.objective": "context.request.objective",
+            "context.workspace.judge_path": "item.workdir",
+        })
+    );
+    assert_eq!(
+        judges["config"]["output_map"],
+        json!({
+            "context.judge.findings": "findings",
+            "context.judge.score": "score",
+        })
+    );
+    assert_eq!(
+        judges["config"]["outputs_to"],
+        json!("context.climb.judge_results")
+    );
+    assert_eq!(
+        judges["contracts"]["writes_context"],
+        json!(["context.climb.judge_results"])
+    );
+    assert_eq!(judges["runtime"]["max_visits"], json!(64));
+    for decision in ["done", "partial", "failed"] {
+        assert_eq!(route_to(&flow, "judges", decision), "tally", "{decision}");
+    }
+
+    let tally = node("tally");
+    assert_eq!(
+        tally["config"]["env_map"]["SPARK_RESULTS"],
+        json!("context.climb.judge_results")
+    );
+
+    let cleanup = node("cleanup");
+    assert_eq!(
+        cleanup["config"]["env_map"],
+        json!({
+            "SPARK_JUDGES": "context.climb.judges",
+            "SPARK_OUTCOME": "context.climb.outcome",
+        })
+    );
+    assert_eq!(route_to(&flow, "cleanup", "passed"), "done");
+    assert_eq!(route_to(&flow, "cleanup", "exhausted"), "unmet");
+
+    let climb = node("climb");
+    assert_eq!(climb["role"], json!("author"));
+    assert_eq!(
+        climb["runtime"]["workdir_from"],
+        json!("context.workspace.path")
+    );
+    assert_eq!(climb["runtime"]["max_visits"], json!(64));
+    assert!(!climb["config"]["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("Respond with ONLY a JSON decision envelope."));
+
+    for exit_id in ["done", "unmet"] {
+        let cfg = json!(flow.nodes[exit_id].config);
+        assert!(
+            cfg.get("result_summary").is_none() || cfg["result_summary"].is_null(),
+            "hill-climb/{exit_id} must omit redundant result_summary: {cfg}"
+        );
+    }
+
+    for node_id in ["start", "prepare", "sync", "judges", "tally", "cleanup"] {
+        for (decision, route) in &flow.nodes[node_id].routes {
+            assert!(
+                route.description.is_empty(),
+                "hill-climb/{node_id}.{decision} should omit boilerplate route description"
+            );
+        }
+    }
+
+    let child = bundled_flow("software-development/judge-candidate");
+    assert_ne!(
+        child
+            .metadata
+            .get("software_development")
+            .and_then(|v| v.get("launcher"))
+            .and_then(serde_json::Value::as_bool),
+        Some(true),
+        "judge-candidate must not declare launcher: true"
+    );
+    let mut child_ids = child.nodes.keys().map(String::as_str).collect::<Vec<_>>();
+    child_ids.sort();
+    assert_eq!(child_ids, vec!["done", "failed", "judge", "start"]);
+
+    let judge = json!(child.nodes["judge"]);
+    assert_eq!(judge["kind"], json!("agent_task"));
+    assert_eq!(judge["role"], json!("adversarial-reviewer"));
+    assert_eq!(
+        judge["runtime"]["workdir_from"],
+        json!("context.workspace.judge_path")
+    );
+    assert!(judge["execution"].is_null());
+    assert!(judge["runtime"]["session"].is_null());
+    assert_eq!(
+        judge["contracts"]["reads_context"],
+        json!([
+            "context.request.objective",
+            "context.climb.evidence_dir",
+            "context.judge.id",
+        ])
+    );
+    assert_eq!(
+        judge["contracts"]["writes_context"],
+        json!(["context.judge.score", "context.judge.findings"])
+    );
+    assert_eq!(route_to(&child, "judge", "scored"), "done");
+    assert_eq!(route_to(&child, "judge", "blocked"), "failed");
+    assert!(!child.nodes["judge"].routes.contains_key("unfinished"));
+    assert!(!judge["config"]["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("Respond with ONLY a JSON decision envelope."));
+    for exit_id in ["done", "failed"] {
+        let cfg = json!(child.nodes[exit_id].config);
+        assert!(
+            cfg.get("result_summary").is_none() || cfg["result_summary"].is_null(),
+            "judge-candidate/{exit_id} must omit result_summary: {cfg}"
+        );
+    }
+    assert!(child.nodes["start"].routes["next"].description.is_empty());
 }
 
 #[test]

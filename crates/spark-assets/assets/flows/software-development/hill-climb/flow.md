@@ -19,8 +19,17 @@ inputs:
 - key: context.request.max_rounds
   label: Max Rounds
   type: number
-  description: Rounds of judging before the run stops without reaching the target.
+  description: Rounds of judging before the run stops without reaching the target. Round 1 scores the baseline commit before the first climb pass (so e.g. max_rounds 3 scores the baseline plus up to 2 climb iterations, capped by max_visits 64).
   required: true
+- key: context.request.models
+  label: Models
+  type: json
+  description: Optional list of model execution objects ({ label?, llm_provider, llm_model, reasoning_effort? }) to run a multi-model judge panel. When unset or empty, a single judge runs on the adversarial-reviewer role default.
+  required: false
+  default: []
+metadata:
+  software_development:
+    launcher: true
 ---
 
 Improve the work in an isolated worktree until every judge scores it at or above the target, or stop honestly when the rounds run out.
