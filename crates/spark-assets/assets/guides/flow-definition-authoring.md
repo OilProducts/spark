@@ -259,6 +259,13 @@ routes:
   agent or explains the human choice, and optional on other node kinds.
   Optional `label` is display text and optional `extensions` is presentation
   metadata; neither affects routing. Several decisions may target one node.
+- Optional `clears_context` lists flow-owned `context.*` keys (non-empty, no
+  surrounding whitespace, no duplicates) that the runtime removes from the
+  active context immediately after selecting that route and before entering
+  the target node. Use it on loop-back or branch-reset routes to clear stale
+  state without needing a separate tool node. Keys in `clears_context` do not
+  count as write sources for context-reachability analysis and do not need to
+  appear in the source node's `contracts.writes_context`.
 - There are no conditions, weights, fallback or default routes. The runtime
   looks the decision up in the map; a decision missing from the map fails the
   run with `no_matching_route`.
@@ -349,8 +356,10 @@ layer of its own, just below the node's. The editor shows the authored form
 with the role text.
 
 A run resolves each agent node's settings once, at launch, from these layers,
-highest first: the launch's override for the node, the node, its role, the
-launch request, the flow's `defaults`, then the workspace settings.
+highest first: the launch's override for the node (`node_overrides`), the node
+(`node.execution`), a `type: map` item's flat `execution_field` override (for
+`map` child runs only), its `role`, the launch request, the flow's `defaults`,
+then the workspace settings.
 The node's harness is the highest layer's `llm_provider`. A
 child flow or continuation resolves again with its own flow's `defaults`. The
 layer that selects the harness owns the selection whole: its model, reasoning
@@ -615,7 +624,15 @@ stop choice to a failure exit; external cancellation still aborts the run.
 
 ## Run Result Summaries
 
-An exit node may opt in to producing the run's result:
+Result summaries are enabled by default for root runs and disabled by default
+for child runs (`subflow` and `map` children). Each exit node's optional
+`config.result_summary` controls this per exit:
+
+- Omitted (`None`): enabled for root runs, disabled for child runs.
+- `result_summary: false`: disables summarization when the run reaches this
+  exit (for example, when the raw artifact from the last step is already the
+  deliverable, or to suppress summarization on a root exit).
+- `result_summary: true`: forces summarization even on a child run.
 
 ```markdown
 ---
@@ -625,18 +642,19 @@ config:
   result:
     name: completed
     outcome: success
-  result_summary: true
+  result_summary: false
 ---
 ```
 
-When the run reaches an opted-in exit — or fails, in which case the first
-opted-in exit by node id counts — the runtime executes one summarizer agent
-whose working directory is the run's artifact root. It reads the recorded transcripts
-(`events.jsonl`, `checkpoint.json`, `logs/<node>/…`) directly and its markdown
-response becomes the run result shown in the Runs view. The exit node's body,
-when present, overrides the default instructions. A summarizer failure never
-fails the run; the result falls back to the exit predecessor's response with
-the error recorded.
+When a run reaches an exit with summarization enabled — or fails with an
+unhandled execution error, in which case the first non-disabled exit by node id
+counts (unless every exit disables summarization) — the runtime executes one
+summarizer agent whose working directory is the run's artifact root. It reads
+the recorded transcripts (`events.jsonl`, `checkpoint.json`, `logs/<node>/…`)
+directly and its markdown response becomes the run result shown in the Runs
+view. The exit node's body, when present, overrides the default instructions. A
+summarizer failure never fails the run; the result falls back to the exit
+predecessor's response with the error recorded.
 
 ## Subflows
 
@@ -831,7 +849,9 @@ Optional `config` fields:
 - `execution_field`: item object field holding an optional per-item execution
   override object (`llm_provider`, `llm_model`, `reasoning_effort`,
   `reasoning_summary`, `service_tier`, `session_config`, and `node_overrides`
-  keyed by child node ID).
+  keyed by child node ID). The item's flat execution fields resolve above a
+  child node's `role` and below `node.execution` and `node_overrides`
+  (`node_overrides > node.execution > map_item_execution > role > launch_request > flow.defaults > workspace`).
 - `on_item_failure`: `fail_fast` (default) cancels in-flight siblings and skips
   unstarted items on the first failure; `continue` keeps scheduling ready items
   and marks transitive dependents of failed items `skipped`.

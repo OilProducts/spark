@@ -11,34 +11,53 @@ pub const DEFAULT_RESULT_SUMMARY_PROMPT: &str = "You are writing the final resul
 /// The prompt and outcome of one summarizer-agent attempt.
 pub type ResultSummaryAttempt = (String, std::result::Result<String, String>);
 
+/// Whether an exit node with `result_summary` summarizes this run.
+/// Root runs default to `true`; child runs default to `false`.
+pub fn exit_result_summary_enabled(result_summary: Option<bool>, is_child_run: bool) -> bool {
+    result_summary.unwrap_or(!is_child_run)
+}
+
+/// Whether any exit in `flow` has result summarization enabled for this run.
+pub fn flow_has_result_summary(flow: &FlowDefinition, is_child_run: bool) -> bool {
+    flow.nodes
+        .values()
+        .any(|node| exit_summary_prompt(node, is_child_run).is_some())
+}
+
 /// Resolves whether this terminal run wants a summarized result and with
 /// which prompt. Completed runs honor the exit node they reached; failed
-/// runs, which never reach an exit, honor any opted-in exit.
+/// runs, which never reach an exit, honor the first non-disabled exit by node
+/// ID. Root runs default `None` to enabled; child runs default `None` to
+/// disabled.
 pub fn result_summary_request(
     flow: &FlowDefinition,
     checkpoint: &CheckpointState,
     status: &str,
+    is_child_run: bool,
 ) -> Option<String> {
     let reached = flow
         .nodes
         .get(&checkpoint.current_node)
-        .and_then(exit_summary_prompt);
+        .and_then(|node| exit_summary_prompt(node, is_child_run));
     if let Some(prompt) = reached {
         return Some(prompt);
     }
     if status == "failed" {
-        return flow.nodes.values().find_map(exit_summary_prompt);
+        return flow
+            .nodes
+            .values()
+            .find_map(|node| exit_summary_prompt(node, is_child_run));
     }
     None
 }
 
-fn exit_summary_prompt(node: &attractor_core::FlowNode) -> Option<String> {
+fn exit_summary_prompt(node: &attractor_core::FlowNode, is_child_run: bool) -> Option<String> {
     match node.config.as_ref() {
         Some(NodeConfig::Exit {
-            result_summary: true,
+            result_summary,
             result_summary_prompt,
             ..
-        }) => Some(
+        }) if exit_result_summary_enabled(*result_summary, is_child_run) => Some(
             result_summary_prompt
                 .as_deref()
                 .map(str::trim)

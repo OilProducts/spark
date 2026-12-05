@@ -609,7 +609,7 @@ fn agent_flow() -> FlowDefinition {
                             name: "completed".to_string(),
                             outcome: ExitOutcome::Success,
                         },
-                        result_summary: false,
+                        result_summary: Some(false),
                         result_summary_prompt: None,
                     }),
                     ..FlowNode::default()

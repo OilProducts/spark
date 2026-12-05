@@ -1639,7 +1639,8 @@ fn start_to(to: &str) -> serde_json::Value {
 
 fn exit_node() -> serde_json::Value {
     json!({"kind": "exit", "config": {"kind": "exit",
-        "result": {"name": "completed", "outcome": "success"}}})
+        "result": {"name": "completed", "outcome": "success"},
+        "result_summary": false}})
 }
 
 /// An agent task whose single decision `done` goes to `to`.

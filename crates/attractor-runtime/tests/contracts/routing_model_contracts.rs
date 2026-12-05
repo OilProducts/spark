@@ -25,7 +25,7 @@ fn agent(routes: Value) -> Value {
 }
 
 fn exit(name: &str, outcome: &str) -> Value {
-    json!({"kind": "exit", "config": {"kind": "exit", "result": {"name": name, "outcome": outcome}}})
+    json!({"kind": "exit", "config": {"kind": "exit", "result": {"name": name, "outcome": outcome}, "result_summary": false}})
 }
 
 fn parse_flow(nodes: Value) -> FlowDefinition {
@@ -3267,4 +3267,170 @@ fn a_recovered_fork_cancels_its_waiting_child_when_a_sibling_blocks() {
         assert_eq!(children.len(), 1, "{children:?}");
         assert_eq!(children[0].status, "canceled", "hold_sub={hold_sub}");
     }
+}
+
+#[test]
+fn route_clears_context_removes_declared_keys_in_executor_and_parallel_branches() {
+    // 1. Main executor: taking a route with clears_context removes those keys
+    //    before entering the target node and in the saved checkpoint; taking a
+    //    sibling route leaves them intact.
+    let flow = parse_flow(json!({
+        "start": {"kind": "start", "routes": {"next": route("seed")}},
+        "seed": {
+            "kind": "agent_task",
+            "contracts": {
+                "response": "decision_envelope",
+                "writes_context": ["context.stale", "context.keep"]
+            },
+            "routes": {
+                "clear_it": {
+                    "to": "after",
+                    "description": "Clear stale key.",
+                    "clears_context": ["context.stale", "context.absent"]
+                },
+                "keep_it": {
+                    "to": "after",
+                    "description": "Keep all keys."
+                }
+            }
+        },
+        "after": {
+            "kind": "agent_task",
+            "contracts": {
+                "response": "decision_envelope",
+                "reads_context": ["context.stale", "context.keep"]
+            },
+            "routes": {"done": route("done")}
+        },
+        "done": exit("completed", "success"),
+    }));
+
+    for (decision, expect_stale_present) in [("clear_it", false), ("keep_it", true)] {
+        let seen_after = Arc::new(Mutex::new(None::<ContextMap>));
+        let seen_after_c = Arc::clone(&seen_after);
+        let decision = decision.to_string();
+        let mut runner = RuntimeHandlerRunner::new();
+        runner.register_thread_safe_handler_fn(HANDLER_CODERGEN, move |runtime| {
+            if runtime.node_id == "seed" {
+                return Ok(Outcome {
+                    context_updates: ContextMap::from([
+                        ("context.stale".to_string(), json!("old")),
+                        ("context.keep".to_string(), json!("kept")),
+                    ]),
+                    ..Outcome::completed(decision.clone())
+                });
+            }
+            if runtime.node_id == "after" {
+                *seen_after_c.lock().unwrap() = Some(runtime.context.clone());
+                return Ok(Outcome::completed("done"));
+            }
+            panic!("unexpected node {}", runtime.node_id);
+        });
+        let run = execute(flow.clone(), runner, None);
+        assert_eq!(run.result.status, "completed");
+        let after_ctx = seen_after.lock().unwrap().clone().expect("after ran");
+        assert_eq!(
+            after_ctx.contains_key("context.stale"),
+            expect_stale_present
+        );
+        assert_eq!(after_ctx.get("context.keep"), Some(&json!("kept")));
+        assert_eq!(
+            run.result.context.contains_key("context.stale"),
+            expect_stale_present
+        );
+        assert_eq!(run.result.context.get("context.keep"), Some(&json!("kept")));
+    }
+
+    // 2. Parallel branch: clears_context removes keys inside the branch before
+    //    the next branch node and in parallel.results, without affecting siblings.
+    let parallel_flow = parse_flow(json!({
+        "start": {"kind": "start", "routes": {"next": route("fork")}},
+        "fork": {
+            "kind": "parallel",
+            "config": {"kind": "parallel", "branches": ["b1_a", "b2_a"], "join": "join"}
+        },
+        "b1_a": {
+            "kind": "agent_task",
+            "contracts": {
+                "response": "decision_envelope",
+                "writes_context": ["context.branch_temp", "context.branch_keep"]
+            },
+            "routes": {
+                "next": {
+                    "to": "b1_b",
+                    "description": "Clear temp key in branch 1.",
+                    "clears_context": ["context.branch_temp"]
+                }
+            }
+        },
+        "b1_b": {
+            "kind": "agent_task",
+            "contracts": {
+                "response": "decision_envelope",
+                "reads_context": ["context.branch_temp", "context.branch_keep"]
+            },
+            "routes": {"done": route("join")}
+        },
+        "b2_a": {
+            "kind": "agent_task",
+            "contracts": {
+                "response": "decision_envelope",
+                "writes_context": ["context.branch_temp"]
+            },
+            "routes": {"done": route("join")}
+        },
+        "join": {"kind": "fan_in", "config": {"kind": "fan_in"}, "routes": {"next": route("done")}},
+        "done": exit("completed", "success"),
+    }));
+
+    let seen_b1_b = Arc::new(Mutex::new(None::<ContextMap>));
+    let seen_b1_b_c = Arc::clone(&seen_b1_b);
+    let mut runner = RuntimeHandlerRunner::new();
+    runner.register_thread_safe_handler_fn(HANDLER_CODERGEN, move |runtime| {
+        match runtime.node_id.as_str() {
+            "b1_a" => Ok(Outcome {
+                context_updates: ContextMap::from([
+                    ("context.branch_temp".to_string(), json!("ephemeral")),
+                    ("context.branch_keep".to_string(), json!("durable")),
+                ]),
+                ..Outcome::completed("next")
+            }),
+            "b1_b" => {
+                *seen_b1_b_c.lock().unwrap() = Some(runtime.context.clone());
+                Ok(Outcome::completed("done"))
+            }
+            "b2_a" => Ok(Outcome {
+                context_updates: ContextMap::from([(
+                    "context.branch_temp".to_string(),
+                    json!("sibling-intact"),
+                )]),
+                ..Outcome::completed("done")
+            }),
+            other => panic!("unexpected node {other}"),
+        }
+    });
+    let run = execute(parallel_flow, runner, None);
+    assert_eq!(
+        run.result.status, "completed",
+        "{}",
+        run.result.failure_reason
+    );
+    let b1_b_ctx = seen_b1_b.lock().unwrap().clone().expect("b1_b ran");
+    assert!(!b1_b_ctx.contains_key("context.branch_temp"));
+    assert_eq!(b1_b_ctx.get("context.branch_keep"), Some(&json!("durable")));
+
+    let parallel_results = run.result.context["parallel.results"]
+        .as_array()
+        .expect("parallel.results");
+    assert!(parallel_results[0]["context"]
+        .get("context.branch_temp")
+        .is_none());
+    assert_eq!(
+        parallel_results[0]["context"]["context.branch_keep"],
+        json!("durable")
+    );
+    assert_eq!(
+        parallel_results[1]["context"]["context.branch_temp"],
+        json!("sibling-intact")
+    );
 }

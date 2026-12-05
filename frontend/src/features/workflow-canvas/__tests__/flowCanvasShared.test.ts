@@ -1222,6 +1222,128 @@ describe('schema-2 routes and fork structure', () => {
             on_item_failure: 'fail_fast',
         })
     })
+
+    it('preserves route clears_context and tri-state exit result_summary across open and save', () => {
+        const flow = {
+            schema_version: '2',
+            id: 'route_clear_and_tristate_summary',
+            title: 'Route Clear And Tristate Summary',
+            nodes: {
+                start: {
+                    kind: 'start',
+                    label: 'Start',
+                    config: { kind: 'start' },
+                    routes: { next: { to: 'work' } },
+                },
+                work: {
+                    kind: 'agent_task',
+                    label: 'Work',
+                    config: { kind: 'agent_task', prompt: 'Do work.' },
+                    contracts: { response: 'decision_envelope' },
+                    routes: {
+                        retry: {
+                            to: 'work',
+                            description: 'Retry after clearing stale review state.',
+                            clears_context: ['context.review.summary', 'context.review.required_changes'],
+                        },
+                        done: {
+                            to: 'done_default',
+                            description: 'Complete with default summary behavior.',
+                        },
+                        raw: {
+                            to: 'done_off',
+                            description: 'Complete without summary.',
+                        },
+                        forced: {
+                            to: 'done_on',
+                            description: 'Complete with forced summary.',
+                        },
+                    },
+                },
+                done_default: {
+                    kind: 'exit',
+                    label: 'Done Default',
+                    config: {
+                        kind: 'exit',
+                        result: { name: 'completed', outcome: 'success' },
+                    },
+                },
+                done_off: {
+                    kind: 'exit',
+                    label: 'Done Off',
+                    config: {
+                        kind: 'exit',
+                        result: { name: 'raw_done', outcome: 'success' },
+                        result_summary: false,
+                    },
+                },
+                done_on: {
+                    kind: 'exit',
+                    label: 'Done On',
+                    config: {
+                        kind: 'exit',
+                        result: { name: 'forced_done', outcome: 'success' },
+                        result_summary: true,
+                        result_summary_prompt: 'Summarize concisely.',
+                    },
+                },
+            },
+        }
+        const preview: PreviewResponsePayload = {
+            status: 'ok',
+            flow,
+            graph: {
+                metadata: { id: 'route_clear_and_tristate_summary', label: 'Route Clear And Tristate Summary' },
+                nodes: Object.keys(flow.nodes).map((id) => ({ id })),
+                edges: [
+                    { from: 'start', to: 'work', decision: 'next' },
+                    { from: 'work', to: 'work', decision: 'retry' },
+                    { from: 'work', to: 'done_default', decision: 'done' },
+                    { from: 'work', to: 'done_off', decision: 'raw' },
+                    { from: 'work', to: 'done_on', decision: 'forced' },
+                ],
+            },
+        }
+        const hydrated = buildHydratedFlowGraph('route-clear', preview, {
+            llm_model: '',
+            llm_provider: '',
+            reasoning_effort: '',
+        })
+        expect(hydrated).not.toBeNull()
+
+        const saved = buildFlow(
+            'route-clear',
+            hydrated?.nodes ?? [],
+            filterAuthoredEdges(hydrated?.edges ?? []),
+            hydrated?.flowMetadata ?? {},
+            hydrated?.flow,
+        )
+
+        expect(saved.nodes.work.routes.retry).toEqual({
+            to: 'work',
+            description: 'Retry after clearing stale review state.',
+            clears_context: ['context.review.summary', 'context.review.required_changes'],
+        })
+        expect(saved.nodes.work.routes.retry.extensions).toBeUndefined()
+        expect(saved.nodes.work.routes.done.clears_context).toBeUndefined()
+
+        expect(saved.nodes.done_default.config).toEqual({
+            kind: 'exit',
+            result: { name: 'completed', outcome: 'success' },
+        })
+        expect('result_summary' in saved.nodes.done_default.config).toBe(false)
+        expect(saved.nodes.done_off.config).toEqual({
+            kind: 'exit',
+            result: { name: 'raw_done', outcome: 'success' },
+            result_summary: false,
+        })
+        expect(saved.nodes.done_on.config).toEqual({
+            kind: 'exit',
+            result: { name: 'forced_done', outcome: 'success' },
+            result_summary: true,
+            result_summary_prompt: 'Summarize concisely.',
+        })
+    })
 })
 
 describe('routeLabels', () => {

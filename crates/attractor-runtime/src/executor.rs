@@ -23,11 +23,13 @@ use crate::events::{
     stage_started_event, stage_transition_event,
 };
 use crate::records::{mark_record_canceled, mark_record_paused, write_run_record};
-use crate::results::{canceled_run_result, failed_run_result, result_summary_request};
+use crate::results::{
+    canceled_run_result, failed_run_result, flow_has_result_summary, result_summary_request,
+};
 use crate::retry::{retry_policy_for_outcome, should_retry_attempt};
 use crate::routing::{
     is_exit_node, mark_unavailable_routes, max_visits, outgoing_routing_edges, resolve_start_node,
-    select_transition, stage_failure_reason, VISIT_LIMIT_REACHED,
+    route_clears_context, select_transition, stage_failure_reason, VISIT_LIMIT_REACHED,
 };
 use crate::store::{CreateRunRequest, RunStore};
 use crate::terminal::{exit_terminal_outcome, TerminalWorkflowOutcome};
@@ -589,15 +591,7 @@ where
                 .unwrap_or_else(|| PathBuf::from(&record.working_directory));
             let node_attrs = crate::flow_runtime::node_attrs_for_handler(&current_node, node);
             let mut agent_settings = record.agent_settings.clone();
-            if flow.nodes.values().any(|node| {
-                matches!(
-                    node.config.as_ref(),
-                    Some(attractor_core::NodeConfig::Exit {
-                        result_summary: true,
-                        ..
-                    })
-                )
-            }) {
+            if flow_has_result_summary(&flow, is_child_run(&record, &context)) {
                 if let Some(settings) = record.run_settings.clone() {
                     agent_settings
                         .entry(RESULT_SUMMARY_NODE_ID.to_string())
@@ -943,6 +937,9 @@ where
                 .map(Advance::Finished);
             }
         };
+        for key in route_clears_context(flow, &transition) {
+            context.remove(key);
+        }
         *current_node = transition.target;
         context.set(CURRENT_NODE_KEY, json!(current_node.clone()))?;
         record_visit(visit_counts, current_node);
@@ -1407,6 +1404,27 @@ fn save_checkpoint_event(
 #[allow(clippy::too_many_arguments)]
 const RESULT_SUMMARY_NODE_ID: &str = "result_summary";
 
+fn is_child_run(record: &RunRecord, context: &AttractorContext) -> bool {
+    if record.parent_run_id.is_some() {
+        return true;
+    }
+    let root_run_id = context
+        .get("internal.root_run_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let run_id = context
+        .get("internal.run_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .or_else(|| {
+            let id = record.run_id.trim();
+            (!id.is_empty()).then_some(id)
+        });
+    matches!((root_run_id, run_id), (Some(root), Some(current)) if root != current)
+}
+
 /// Runs one synthetic agent execution whose working directory is the run's
 /// artifact root, so the summarizer reads the recorded transcripts directly
 /// instead of a separately maintained digest. Its prompt/response artifacts
@@ -1568,7 +1586,13 @@ fn finalize_completed<E: NodeExecutor>(
             artifact_count,
         ),
     )?;
-    let summary = result_summary_request(flow, &checkpoint, &record.status).map(|prompt| {
+    let summary = result_summary_request(
+        flow,
+        &checkpoint,
+        &record.status,
+        is_child_run(record, context),
+    )
+    .map(|prompt| {
         let attempt =
             run_result_summary(node_executor, &prompt, flow, context, paths, record, run_id);
         (prompt, attempt)
@@ -1710,7 +1734,13 @@ fn finalize_failed_unless_canceled<E: NodeExecutor>(
         paths,
         pipeline_failed_event(run_id, current_node, &failure_reason, artifact_count),
     )?;
-    let summary = result_summary_request(flow, &checkpoint, &record.status).map(|prompt| {
+    let summary = result_summary_request(
+        flow,
+        &checkpoint,
+        &record.status,
+        is_child_run(record, context),
+    )
+    .map(|prompt| {
         let attempt =
             run_result_summary(node_executor, &prompt, flow, context, paths, record, run_id);
         (prompt, attempt)

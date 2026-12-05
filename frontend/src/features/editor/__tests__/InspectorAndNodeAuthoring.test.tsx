@@ -228,6 +228,15 @@ describe('Inspector and node authoring behavior', () => {
       applyNodePropertyChangeToData({ kind: 'parallel', config: { kind: 'parallel', tolerate_branch_execution_errors: true } }, 'config.tolerate_branch_execution_errors', false),
     ).toEqual({ kind: 'parallel', config: { kind: 'parallel' } })
     expect(
+      applyNodePropertyChangeToData({ kind: 'exit', config: { kind: 'exit', result: { name: 'completed', outcome: 'success' } } }, 'config.result_summary', false),
+    ).toEqual({ kind: 'exit', config: { kind: 'exit', result: { name: 'completed', outcome: 'success' }, result_summary: false } })
+    expect(
+      applyNodePropertyChangeToData({ kind: 'exit', config: { kind: 'exit', result: { name: 'completed', outcome: 'success' }, result_summary: false } }, 'config.result_summary', true),
+    ).toEqual({ kind: 'exit', config: { kind: 'exit', result: { name: 'completed', outcome: 'success' }, result_summary: true } })
+    expect(
+      applyNodePropertyChangeToData({ kind: 'exit', config: { kind: 'exit', result: { name: 'completed', outcome: 'success' }, result_summary: true } }, 'config.result_summary', undefined),
+    ).toEqual({ kind: 'exit', config: { kind: 'exit', result: { name: 'completed', outcome: 'success' } } })
+    expect(
       applyNodePropertyChangeToData({ kind: 'agent_task', config: { kind: 'agent_task', prompt: 'Do it' } }, 'kind', 'switch'),
     ).toMatchObject({ kind: 'switch', shape: 'diamond', config: { kind: 'switch' } })
   })
