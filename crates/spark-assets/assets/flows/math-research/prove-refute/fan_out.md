@@ -7,4 +7,6 @@ config:
   - refute
   join: join
   max_parallel: 2
+runtime:
+  max_visits: 32
 ---

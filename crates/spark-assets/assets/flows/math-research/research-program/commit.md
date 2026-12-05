@@ -4,13 +4,14 @@ title: Commit Knowledge
 config:
   exit_codes:
     '0': done
+runtime:
+  max_visits: 64
 extensions:
   tool.artifacts.stderr: commit.stderr.txt
   tool.artifacts.stdout: commit.stdout.txt
 routes:
   done:
     to: resolution
-    description: The bounded work required by this node’s prompt is complete, including its required outputs; this does not assert that the whole workflow objective is achieved.
 ---
 
 ```sh

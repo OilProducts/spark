@@ -3,16 +3,16 @@ type: tool
 title: Round Gate
 config:
   decision_field: decision
+runtime:
+  max_visits: 32
 extensions:
   tool.artifacts.stderr: round-gate.stderr.txt
   tool.artifacts.stdout: round-gate.stdout.txt
 routes:
   exhausted:
     to: synthesize
-    description: The completed round was recorded and the domain round budget is exhausted; synthesize the honest current findings.
   more:
     to: fan_out
-    description: The completed round was recorded and the explicit domain round budget permits another round.
 ---
 
 ```sh

@@ -1,18 +1,15 @@
 ---
 type: agent_task
-title: implement
+title: Implement
 contracts:
   response: decision_envelope
 routes:
   blocked:
     to: failed
-    description: This node cannot complete its bounded task without unavailable input or authority and no honest local workaround or deferral remains; record the blocker and its evidence in notes and any required artifacts.
+    description: Implementation cannot complete without unavailable input or authority; record the blocker in notes.
   done:
     to: approval
-    description: The bounded work required by this node’s prompt is complete, including its required outputs; this does not assert that the whole workflow objective is achieved.
-  unfinished:
-    to: implement
-    description: Required work for this bounded node invocation remains and can be continued in the same session; no completed judgment is being asserted.
+    description: The planned changes are implemented and ready for approval.
 ---
 
-Implement the planned changes Respond with ONLY a JSON decision envelope.
+Implement the planned changes.
