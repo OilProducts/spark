@@ -12,17 +12,14 @@ config:
     context.workspace.base_commit: base_commit
     context.workspace.branch: branch
     context.workspace.path: path
-    context.workspace.source_dirty: source_dirty
 contracts:
   writes_context:
   - context.workspace.path
   - context.workspace.branch
   - context.workspace.base_commit
-  - context.workspace.source_dirty
 routes:
   done:
     to: implement
-    description: The bounded work required by this node’s prompt is complete, including its required outputs; this does not assert that the whole workflow objective is achieved.
 ---
 
 ```sh
@@ -87,8 +84,6 @@ if [ -n "$artifact" ]; then
     cp "$repo_root/$artifact" "$destination"
   fi
 fi
-dirty=false
-if [ -n "$(git status --porcelain)" ]; then dirty=true; fi
-printf '{"path":"%s","branch":"%s","base_commit":"%s","source_dirty":%s}' \
-  "$worktree" "$branch" "$base_commit" "$dirty"
+printf '{"path":"%s","branch":"%s","base_commit":"%s"}' \
+  "$worktree" "$branch" "$base_commit"
 ```

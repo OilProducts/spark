@@ -17,8 +17,9 @@ inputs:
 - key: context.request.validation_command
   label: Validation Command
   type: string
-  description: ''
+  description: Optional shell command to validate the merged tree when conflicts occurred or the target moved past the merge base. Leave blank to discover the project validation command automatically.
   required: false
+  default: ''
 metadata:
   software_development:
     launcher: true

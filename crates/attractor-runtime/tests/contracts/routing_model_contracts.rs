@@ -979,8 +979,8 @@ fn bundled_audit_sweep_runs_each_lens_once_and_joins_once() {
         1
     );
 
-    // A lens that cannot review ends the audit blocked; nothing after the
-    // join runs.
+    // A lens that is blocked still settles at fan_in so sibling lenses finish
+    // and verify_findings/report run with the blocker recorded as missing coverage.
     entries[1] = ("lens_minimality", vec![completed("blocked")]);
     let (runner, calls) = scripted_runner(script(&entries), false);
     let run = execute(
@@ -989,9 +989,12 @@ fn bundled_audit_sweep_runs_each_lens_once_and_joins_once() {
         None,
     );
     assert_eq!(run.result.status, "completed");
-    assert_eq!(run.record().outcome.as_deref(), Some("failure"));
-    assert_eq!(run.record().outcome_reason_code.as_deref(), Some("blocked"));
-    assert_eq!(count(&calls, "verify_findings"), 0);
+    assert_eq!(run.record().outcome.as_deref(), Some("success"));
+    for lens in lenses {
+        assert_eq!(count(&calls, lens), 1, "{lens}");
+    }
+    assert_eq!(count(&calls, "verify_findings"), 1);
+    assert_eq!(count(&calls, "report"), 1);
 }
 
 #[test]
@@ -1008,7 +1011,6 @@ fn bundled_design_review_allows_three_rounds_then_fails_the_fourth() {
         .map(|node| (*node, vec![completed("done")]))
         .collect::<Vec<_>>();
     entries.extend([
-        ("route_request", vec![completed("new")]),
         ("prepare_drafts", vec![completed("done")]),
         ("explore", vec![completed("done")]),
         ("choose", vec![completed("done")]),
@@ -1043,7 +1045,6 @@ fn implement_change(entries: &[(&str, Vec<Outcome>)]) -> (Run, Arc<Mutex<Vec<Str
         ("prepare_workspace", vec![completed("done")]),
         ("validate", vec![completed("passed")]),
         ("diagnose_validation", vec![completed("done")]),
-        ("finalize_commit", vec![completed("done")]),
         ("cleanup_workspace", vec![completed("done")]),
         // The done exit's result summary is one synthetic agent call.
         (
@@ -1095,7 +1096,6 @@ fn bundled_implement_change_reviews_every_pass_before_validating_and_committing(
             "implement",
             "evaluate",
             "validate",
-            "finalize_commit",
             "cleanup_workspace",
             "result_summary",
         ]
@@ -1112,25 +1112,25 @@ fn bundled_implement_change_reviews_every_pass_before_validating_and_committing(
         "{}",
         run.record().last_error
     );
-    assert_eq!(count(&calls, "implement"), 5);
+    assert_eq!(count(&calls, "implement"), 10);
     assert_eq!(count(&calls, "validate"), 0);
-    assert_eq!(count(&calls, "finalize_commit"), 0);
+    assert_eq!(count(&calls, "cleanup_workspace"), 0);
 
-    // A failed commit never runs cleanup or reaches a success exit.
+    // A failed validation wrapper (e.g. dirty worktree) never runs cleanup or reaches a success exit.
     let (run, calls) = implement_change(&[
         ("implement", vec![completed("ready_for_review")]),
         ("evaluate", vec![completed("ready")]),
         (
-            "finalize_commit",
+            "validate",
             vec![Outcome::error(
                 FailureKind::Runtime,
-                "git commit failed",
+                "worktree has uncommitted changes",
                 Some(false),
             )],
         ),
     ]);
     assert_eq!(run.result.status, "failed");
-    assert_eq!(run.record().last_error, "git commit failed");
+    assert_eq!(run.record().last_error, "worktree has uncommitted changes");
     assert_eq!(count(&calls, "cleanup_workspace"), 0);
 }
 

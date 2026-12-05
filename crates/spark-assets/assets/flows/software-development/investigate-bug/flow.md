@@ -14,12 +14,12 @@ inputs:
 - key: context.request.target_paths
   label: Target Paths
   type: string[]
-  description: ''
+  description: Optional repository paths or subsystems to focus the investigation on.
   required: false
 - key: context.request.validation_command
   label: Validation Command
   type: string
-  description: ''
+  description: Optional shell command to carry into the repair plan for verifying the fix.
   required: false
 metadata:
   software_development:

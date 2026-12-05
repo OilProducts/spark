@@ -279,8 +279,12 @@ fn bundled_flows_use_named_sessions_instead_of_fidelity() {
             json!({"investigator": ["investigate"], "planner": ["propose_plan"]}),
         ),
         (
+            "software-development/merge-change",
+            json!({"merger": ["resolve_conflicts"]}),
+        ),
+        (
             "software-development/mission-retrospective",
-            json!({"reviewer": ["review_mission"]}),
+            json!({"retrospective_author": ["review_mission"]}),
         ),
         (
             "software-development/run-retrospective",
@@ -636,7 +640,10 @@ fn reviewers_hold_the_evidence_rules_and_authors_resolve_findings_within_a_cap()
     }
     let author = attractor_dsl::parse_role("author", &role("author.md")).expect("author");
     assert!(!author.isolated);
-    assert!(author.persona.contains("context.review.contested"));
+    assert!(
+        !author.persona.contains("context.review.contested"),
+        "author.md must stay key-agnostic"
+    );
     let assistant =
         attractor_dsl::parse_role("assistant", &role("assistant.md")).expect("assistant");
     assert!(assistant
@@ -665,7 +672,7 @@ fn reviewers_hold_the_evidence_rules_and_authors_resolve_findings_within_a_cap()
     let contested = json!("context.review.contested");
     for (flow, id, cap) in [
         ("software-development/focused-change", "implement", 10),
-        ("software-development/implement-change", "implement", 5),
+        ("software-development/implement-change", "implement", 10),
         ("software-development/investigate-bug", "investigate", 4),
         ("software-development/investigate-bug", "propose_plan", 4),
         (
@@ -680,6 +687,13 @@ fn reviewers_hold_the_evidence_rules_and_authors_resolve_findings_within_a_cap()
         let writes = node["contracts"]["writes_context"].as_array().unwrap();
         assert!(writes.contains(&contested), "{flow}/{id}");
         assert_eq!(node["role"], json!("author"), "{flow}/{id}");
+        assert!(
+            node["config"]["prompt"]
+                .as_str()
+                .unwrap()
+                .contains("context.review.contested"),
+            "{flow}/{id} prompt must name context.review.contested"
+        );
     }
     // The validation fix loop is bounded by diagnose_validation's visits, not a counter node.
     let implement_change = bundled_flow("software-development/implement-change");
@@ -687,9 +701,14 @@ fn reviewers_hold_the_evidence_rules_and_authors_resolve_findings_within_a_cap()
         json!(implement_change.nodes["diagnose_validation"])["runtime"]["max_visits"],
         json!(3)
     );
+    assert_eq!(
+        json!(implement_change.nodes["diagnose_validation"])["role"],
+        json!("adversarial-reviewer")
+    );
     assert!(!implement_change
         .nodes
         .contains_key("count_validate_attempt"));
+    assert!(!implement_change.nodes.contains_key("finalize_commit"));
     // The implementer and conflict resolver are agent steps run in their worktree.
     for (flow, id, key) in [
         (
@@ -710,34 +729,96 @@ fn reviewers_hold_the_evidence_rules_and_authors_resolve_findings_within_a_cap()
     ] {
         let node = node(flow, id);
         assert_eq!(node["kind"], json!("agent_task"), "{flow}/{id}");
+        assert_eq!(node["role"], json!("author"), "{flow}/{id}");
         assert_eq!(node["runtime"]["workdir_from"], json!(key), "{flow}/{id}");
     }
-    for (flow, id) in [
-        ("software-development/focused-change", "review"),
-        ("software-development/implement-change", "evaluate"),
+    for (flow, id, clear_route, expected_clears) in [
+        (
+            "software-development/focused-change",
+            "review",
+            "ready",
+            &[
+                "context.review.summary",
+                "context.review.required_changes",
+                "context.review.contested",
+            ][..],
+        ),
+        (
+            "software-development/implement-change",
+            "evaluate",
+            "ready",
+            &[
+                "context.review.summary",
+                "context.review.required_changes",
+                "context.review.contested",
+            ][..],
+        ),
         (
             "software-development/investigate-bug",
             "verify_investigation",
+            "verified",
+            &[
+                "context.review.required_changes",
+                "context.review.contested",
+            ][..],
         ),
-        ("software-development/investigate-bug", "verify_plan"),
+        (
+            "software-development/investigate-bug",
+            "verify_plan",
+            "verified",
+            &[
+                "context.review.required_changes",
+                "context.review.contested",
+            ][..],
+        ),
         (
             "software-development/mission-retrospective",
             "verify_review",
+            "verified",
+            &[
+                "context.review.required_changes",
+                "context.review.contested",
+            ][..],
         ),
-        ("software-development/run-retrospective", "verify_diagnosis"),
+        (
+            "software-development/run-retrospective",
+            "verify_diagnosis",
+            "verified",
+            &[
+                "context.review.required_changes",
+                "context.review.contested",
+            ][..],
+        ),
     ] {
         let node = node(flow, id);
         assert_eq!(node["role"], json!("adversarial-reviewer"), "{flow}/{id}");
-        for direction in ["reads_context", "writes_context"] {
-            assert!(
-                node["contracts"][direction]
-                    .as_array()
-                    .unwrap()
-                    .contains(&contested),
-                "{flow}/{id} {direction}"
-            );
-        }
+        assert!(
+            node["contracts"]["reads_context"]
+                .as_array()
+                .unwrap()
+                .contains(&contested),
+            "{flow}/{id} reads_context"
+        );
+        assert!(
+            !node["contracts"]["writes_context"]
+                .as_array()
+                .unwrap()
+                .contains(&contested),
+            "{flow}/{id} should clear contested via route clears_context, not writes_context"
+        );
+        assert_eq!(
+            node["routes"][clear_route]["clears_context"],
+            json!(expected_clears),
+            "{flow}/{id}.{clear_route}.clears_context"
+        );
     }
+    assert_eq!(
+        node("software-development/focused-change", "review")["routes"]["fix"]["clears_context"],
+        json!([
+            "context.validation.command_exit_code",
+            "context.validation.command_output"
+        ])
+    );
 }
 
 /// Writes the bundled roles and flows under `root`, as Spark seeds them.
@@ -881,6 +962,24 @@ fn design_change_chooses_among_drafts_then_reviews_with_isolated_lenses() {
     expected.sort();
     assert_eq!(ids, expected);
 
+    // Optional `context.request.artifact_path` defaults to "" so the switch
+    // node `route_request` routes cleanly when omitted.
+    let artifact_input = flow
+        .inputs
+        .iter()
+        .find(|input| input.key == "context.request.artifact_path")
+        .expect("context.request.artifact_path input");
+    assert_eq!(artifact_input.default, Some(json!("")));
+
+    let route_request = node("route_request");
+    assert_eq!(route_request["kind"], json!("switch"));
+    assert_eq!(
+        route_request["config"]["on"],
+        json!("context.request.artifact_path")
+    );
+    assert_eq!(route_request["config"]["cases"], json!({"\"\"": "new"}));
+    assert_eq!(route_request["config"]["otherwise"], json!("existing"));
+
     // Optional `context.request.models` input defaults to an empty list so
     // `prepare_drafts` can bind it cleanly when omitted.
     let models_input = flow
@@ -936,12 +1035,12 @@ fn design_change_chooses_among_drafts_then_reviews_with_isolated_lenses() {
         json!(["context.explore.drafts"])
     );
 
-    // The mapped child flow drafts one approach in a fresh, role-free session
-    // with no hardcoded model.
+    // The mapped child flow drafts one approach in a fresh session with the
+    // author role and no hardcoded model (map item execution overrides role).
     let child = bundled_flow("software-development/draft-approach");
     let drafter = json!(child.nodes["draft_approach"]);
     assert_eq!(drafter["kind"], json!("agent_task"));
-    assert!(drafter["role"].is_null());
+    assert_eq!(drafter["role"], json!("author"));
     assert!(drafter["runtime"]["session"].is_null());
     assert!(drafter["execution"].is_null());
     assert_eq!(
@@ -971,11 +1070,19 @@ fn design_change_chooses_among_drafts_then_reviews_with_isolated_lenses() {
     for id in ["draft", "resolve"] {
         assert_eq!(node(id)["role"], json!("author"), "{id}");
         assert_eq!(node(id)["runtime"]["session"], json!("designer"), "{id}");
-        assert!(node(id)["contracts"]["writes_context"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("context.review.contested")));
     }
+    assert!(!node("draft")["contracts"]["writes_context"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("context.review.contested")));
+    assert!(node("resolve")["contracts"]["writes_context"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("context.review.contested")));
+    assert!(node("resolve")["config"]["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("context.review.contested"));
     assert_eq!(node("review")["kind"], json!("parallel"));
     assert_eq!(node("review")["runtime"]["max_visits"], json!(3));
     for id in reviewers {
@@ -1020,12 +1127,9 @@ fn design_change_chooses_among_drafts_then_reviews_with_isolated_lenses() {
         ("start", "route_request"),
         ("route_request", "draft"),
         ("route_request", "prepare_drafts"),
-        ("route_request", "failed"),
-        ("route_request", "route_request"),
         ("prepare_drafts", "explore"),
         ("explore", "choose"),
         ("explore", "failed"),
-        ("choose", "choose"),
         ("choose", "draft"),
         ("choose", "failed"),
         ("draft", "draft"),
@@ -1034,7 +1138,6 @@ fn design_change_chooses_among_drafts_then_reviews_with_isolated_lenses() {
         ("fan_in", "synthesize"),
         ("synthesize", "failed"),
         ("synthesize", "resolve"),
-        ("synthesize", "synthesize"),
         ("resolve", "done"),
         ("resolve", "failed"),
         ("resolve", "resolve"),
@@ -1042,7 +1145,14 @@ fn design_change_chooses_among_drafts_then_reviews_with_isolated_lenses() {
         ("review", "fan_in"),
     ];
     for id in reviewers {
-        expected.extend([("review", id), (id, "fan_in"), (id, "failed"), (id, id)]);
+        expected.extend([("review", id), (id, "fan_in"), (id, "failed")]);
+        assert!(
+            node(id)["config"]["prompt"]
+                .as_str()
+                .unwrap()
+                .contains("Pre-existing:"),
+            "{id} must retain the Pre-existing: rule"
+        );
     }
     let mut expected = expected
         .into_iter()
@@ -1055,34 +1165,51 @@ fn design_change_chooses_among_drafts_then_reviews_with_isolated_lenses() {
 #[test]
 fn merge_change_skips_validation_only_when_the_target_is_the_merge_base() {
     let flow = bundled_flow("software-development/merge-change");
-    // Preparation only publishes data; the check_conflicts switch routes on it.
+    assert!(!flow.nodes.contains_key("normalize_task"));
+    assert!(!flow.nodes.contains_key("check_conflicts"));
+    assert!(!flow.nodes.contains_key("check_target_moved"));
     assert_eq!(
         flow.nodes["prepare_integration"]
             .routes
             .keys()
             .collect::<Vec<_>>(),
-        ["next"]
+        ["conflicts", "tested", "untested"]
     );
     for (from, decision, to) in [
-        ("prepare_integration", "next", "check_conflicts"),
-        ("check_conflicts", "clean", "check_target_moved"),
-        ("check_conflicts", "conflicts", "resolve_conflicts"),
-        ("check_target_moved", "tested", "finish_merge"),
-        ("check_target_moved", "untested", "validate"),
-        ("resolve_conflicts", "done", "validate"),
+        ("start", "next", "prepare_integration"),
+        ("prepare_integration", "conflicts", "resolve_conflicts"),
+        ("prepare_integration", "tested", "finish_merge"),
+        (
+            "prepare_integration",
+            "untested",
+            "check_validation_command",
+        ),
+        ("resolve_conflicts", "done", "check_validation_command"),
+        (
+            "check_validation_command",
+            "discover",
+            "discover_validation",
+        ),
+        ("check_validation_command", "validate", "validate"),
+        ("discover_validation", "done", "validate"),
         ("validate", "done", "finish_merge"),
+        ("finish_merge", "done", "done"),
     ] {
         assert_eq!(route_to(&flow, from, decision), to, "{from}.{decision}");
     }
-    let switch = json!(flow.nodes["check_conflicts"].config);
-    assert_eq!(switch["on"], json!("context.integration.conflict_count"));
-    assert_eq!(switch["cases"], json!({"0": "clean"}));
-    assert_eq!(switch["otherwise"], json!("conflicts"));
-    let moved = json!(flow.nodes["check_target_moved"].config);
-    assert_eq!(moved["on"], json!("context.integration.target_moved"));
-    assert_eq!(moved["cases"], json!({"false": "tested"}));
-    assert_eq!(moved["otherwise"], json!("untested"));
+    let validation_input = flow
+        .inputs
+        .iter()
+        .find(|input| input.key == "context.request.validation_command")
+        .expect("validation_command input");
+    assert_eq!(validation_input.default, Some(json!("")));
+    let check_cmd = json!(flow.nodes["check_validation_command"].config);
+    assert_eq!(check_cmd["on"], json!("context.request.validation_command"));
+    assert_eq!(check_cmd["cases"], json!({"\"\"": "discover"}));
+    assert_eq!(check_cmd["otherwise"], json!("validate"));
+
     let prepare = serde_json::to_value(&flow.nodes["prepare_integration"].config).unwrap();
+    assert_eq!(prepare["decision_field"], json!("decision"));
     let finish = serde_json::to_value(&flow.nodes["finish_merge"].config).unwrap();
     for scenario in [
         "clean",
@@ -1156,11 +1283,59 @@ fn merge_change_skips_validation_only_when_the_target_is_the_merge_base() {
             if scenario == "conflict" { 1 } else { 0 }
         );
         // Only an unmoved target skips validation: the merged tree is the source's.
+        assert_eq!(result["target_moved"], json!(scenario != "clean"));
         assert_eq!(
-            result["target_moved"],
-            if scenario == "clean" { "false" } else { "true" }
+            result["decision"],
+            json!(match scenario {
+                "conflict" => "conflicts",
+                "clean" => "tested",
+                _ => "untested",
+            })
         );
         if scenario.starts_with("clean") {
+            // Unexpected untracked files left in the integration worktree must block finish_merge
+            // rather than being blindly staged by `git add --all`.
+            if scenario == "clean-target-moved" {
+                fs::write(integration.join("leftover.tmp"), "untracked").unwrap();
+                let dirty_untracked = Command::new("sh")
+                    .arg("-ec")
+                    .arg(finish["command"].as_str().unwrap())
+                    .current_dir(repo)
+                    .env("SPARK_INTEGRATION_PATH", result["path"].as_str().unwrap())
+                    .env(
+                        "SPARK_TARGET_COMMIT",
+                        result["target_commit"].as_str().unwrap(),
+                    )
+                    .env("SPARK_SOURCE_REF", "source")
+                    .env("SPARK_RUN_ID", "merge-check")
+                    .output()
+                    .unwrap();
+                assert!(!dirty_untracked.status.success());
+                assert!(String::from_utf8_lossy(&dirty_untracked.stderr)
+                    .contains("unexpected untracked files"));
+                fs::remove_file(integration.join("leftover.tmp")).unwrap();
+
+                // Unstaged modifications must also block finish_merge.
+                fs::write(integration.join("seed.txt"), "unstaged edit").unwrap();
+                let dirty_unstaged = Command::new("sh")
+                    .arg("-ec")
+                    .arg(finish["command"].as_str().unwrap())
+                    .current_dir(repo)
+                    .env("SPARK_INTEGRATION_PATH", result["path"].as_str().unwrap())
+                    .env(
+                        "SPARK_TARGET_COMMIT",
+                        result["target_commit"].as_str().unwrap(),
+                    )
+                    .env("SPARK_SOURCE_REF", "source")
+                    .env("SPARK_RUN_ID", "merge-check")
+                    .output()
+                    .unwrap();
+                assert!(!dirty_unstaged.status.success());
+                assert!(
+                    String::from_utf8_lossy(&dirty_unstaged.stderr).contains("unstaged changes")
+                );
+                run_git(&integration, &["checkout", "--", "seed.txt"]);
+            }
             let output = Command::new("sh")
                 .arg("-ec")
                 .arg(finish["command"].as_str().unwrap())
@@ -1229,7 +1404,11 @@ fn run_retrospective_locates_default_and_external_run_directories() {
             temp.path().join(dir)
         );
     }
-    assert!(!locate("run-other").status.success());
+    let missing = locate("run-other");
+    assert_eq!(missing.status.code(), Some(2));
+    let missing_json: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(missing_json["run_dir"], serde_json::Value::Null);
+    assert_eq!(route_to(&flow, "locate_run", "missing"), "failed");
 }
 
 #[test]
@@ -1262,6 +1441,7 @@ fn mission_retrospective_reads_missions_through_the_cli_not_the_state_db() {
 #[test]
 fn focused_change_workspace_commits_branch_and_cleans_up_worktree() {
     let flow = bundled_flow("software-development/focused-change");
+    assert!(!flow.nodes.contains_key("finalize_commit"));
     for (from, decision, to) in [
         ("start", "next", "prepare_workspace"),
         ("prepare_workspace", "done", "implement"),
@@ -1269,8 +1449,7 @@ fn focused_change_workspace_commits_branch_and_cleans_up_worktree() {
         ("review", "fix", "implement"),
         ("review", "ready", "validate"),
         ("validate", "rejected", "implement"),
-        ("validate", "passed", "finalize_commit"),
-        ("finalize_commit", "done", "cleanup_workspace"),
+        ("validate", "passed", "cleanup_workspace"),
         ("cleanup_workspace", "done", "done"),
     ] {
         assert_eq!(route_to(&flow, from, decision), to, "{from}.{decision}");
@@ -1283,7 +1462,7 @@ fn focused_change_workspace_commits_branch_and_cleans_up_worktree() {
     let work = temp.path().join("work");
 
     let prepare = serde_json::to_value(&flow.nodes["prepare_workspace"].config).unwrap();
-    let finalize = serde_json::to_value(&flow.nodes["finalize_commit"].config).unwrap();
+    let validate = serde_json::to_value(&flow.nodes["validate"].config).unwrap();
     let cleanup = serde_json::to_value(&flow.nodes["cleanup_workspace"].config).unwrap();
 
     let run_prepare = || {
@@ -1306,32 +1485,59 @@ fn focused_change_workspace_commits_branch_and_cleans_up_worktree() {
     let checkout = Path::new(prepared["path"].as_str().unwrap());
     assert_eq!(checkout, work.join("checkouts/focused-1"));
     assert_eq!(prepared["branch"], "spark/focused-change/focused-1");
-    assert_eq!(prepared["source_dirty"], false);
+    assert!(prepared.get("source_dirty").is_none());
     assert!(!repo.join(".spark").exists());
     // Re-running prepare_workspace for the same run id is idempotent.
     assert!(run_prepare().status.success());
 
+    // Uncommitted worktree changes fail validation's clean-tree check instead of being silently committed.
     fs::write(checkout.join("seed.txt"), "updated\n").unwrap();
-    let finalized = Command::new("sh")
+    let dirty_validate = Command::new("sh")
         .arg("-c")
-        .arg(finalize["command"].as_str().unwrap())
+        .arg(validate["command"].as_str().unwrap())
         .current_dir(&repo)
-        .env("SPARK_RUN_ID", "focused-1")
         .env("SPARK_WORKSPACE_PATH", checkout)
-        .env("GIT_AUTHOR_NAME", "Contracts")
-        .env("GIT_AUTHOR_EMAIL", "contracts@example.com")
-        .env("GIT_COMMITTER_NAME", "Contracts")
-        .env("GIT_COMMITTER_EMAIL", "contracts@example.com")
+        .env("SPARK_VALIDATION_COMMAND", "true")
         .output()
-        .expect("finalize_commit");
+        .expect("validate dirty");
+    assert!(!dirty_validate.status.success());
+    assert!(String::from_utf8_lossy(&dirty_validate.stderr).contains("uncommitted or untracked"));
+
+    // Once committed by the implementer, validate passes and records HEAD as commit.
+    run_git(checkout, &["add", "seed.txt"]);
+    run_git(checkout, &["commit", "-m", "update seed"]);
+    let validated = Command::new("sh")
+        .arg("-c")
+        .arg(validate["command"].as_str().unwrap())
+        .current_dir(&repo)
+        .env("SPARK_WORKSPACE_PATH", checkout)
+        .env("SPARK_VALIDATION_COMMAND", "true")
+        .output()
+        .expect("validate clean");
     assert!(
-        finalized.status.success(),
+        validated.status.success(),
         "{}",
-        String::from_utf8_lossy(&finalized.stderr)
+        String::from_utf8_lossy(&validated.stderr)
     );
-    let finalized_json: serde_json::Value = serde_json::from_slice(&finalized.stdout).unwrap();
-    let commit = finalized_json["commit"].as_str().unwrap();
+    let validated_json: serde_json::Value = serde_json::from_slice(&validated.stdout).unwrap();
+    assert_eq!(validated_json["decision"], "passed");
+    let commit = validated_json["commit"].as_str().unwrap();
     assert_ne!(commit, prepared["base_commit"].as_str().unwrap());
+
+    // A failing validation command reports rejected with null commit.
+    let rejected = Command::new("sh")
+        .arg("-c")
+        .arg(validate["command"].as_str().unwrap())
+        .current_dir(&repo)
+        .env("SPARK_WORKSPACE_PATH", checkout)
+        .env("SPARK_VALIDATION_COMMAND", "exit 3")
+        .output()
+        .expect("validate rejected");
+    assert!(rejected.status.success());
+    let rejected_json: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    assert_eq!(rejected_json["decision"], "rejected");
+    assert_eq!(rejected_json["command_exit_code"], 3);
+    assert!(rejected_json["commit"].is_null());
 
     let cleaned = Command::new("sh")
         .arg("-c")
@@ -1355,6 +1561,115 @@ fn focused_change_workspace_commits_branch_and_cleans_up_worktree() {
     assert!(branch_tip.status.success());
     assert_eq!(String::from_utf8_lossy(&branch_tip.stdout).trim(), commit);
     assert_eq!(fs::read_to_string(repo.join("seed.txt")).unwrap(), "seed");
+}
+
+#[test]
+fn software_development_flows_follow_run_b_hygiene_and_routing_contracts() {
+    let touched = [
+        "software-development/audit-codebase",
+        "software-development/design-change",
+        "software-development/draft-approach",
+        "software-development/focused-change",
+        "software-development/implement-change",
+        "software-development/investigate-bug",
+        "software-development/merge-change",
+        "software-development/mission-retrospective",
+        "software-development/review-change",
+        "software-development/run-retrospective",
+    ];
+
+    for name in touched {
+        let flow = bundled_flow(name);
+        for input in &flow.inputs {
+            assert!(
+                !input.description.trim().is_empty(),
+                "{name}: input '{}' has empty description",
+                input.key
+            );
+        }
+        let done_cfg = json!(flow.nodes["done"].config);
+        if name == "software-development/review-change" {
+            assert_eq!(done_cfg["result_summary"], json!(false), "{name}/done");
+        } else {
+            assert!(
+                done_cfg.get("result_summary").is_none() || done_cfg["result_summary"].is_null(),
+                "{name}/done must omit redundant result_summary: {done_cfg}"
+            );
+        }
+        for (id, node) in &flow.nodes {
+            let value = json!(node);
+            if value["kind"] == "agent_task" {
+                let prompt = value["config"]["prompt"].as_str().unwrap_or_default();
+                assert!(
+                    !prompt.contains("Respond with ONLY a JSON decision envelope."),
+                    "{name}/{id}: redundant JSON envelope tail"
+                );
+                let has_session = value["runtime"]["session"].is_string();
+                let is_isolated_role = value["role"] == "adversarial-reviewer";
+                if !has_session || is_isolated_role {
+                    assert!(
+                        !node.routes.contains_key("unfinished"),
+                        "{name}/{id}: stateless/isolated node must not declare unfinished self-loop"
+                    );
+                }
+            }
+        }
+    }
+
+    // audit-codebase: lenses use adversarial-reviewer, write context.audit.lens_findings,
+    // and route blocked -> fan_in without canceling siblings.
+    let audit = bundled_flow("software-development/audit-codebase");
+    for lens in [
+        "lens_correctness",
+        "lens_minimality",
+        "lens_safety",
+        "lens_test_gaps",
+    ] {
+        let node = json!(audit.nodes[lens]);
+        assert_eq!(node["role"], json!("adversarial-reviewer"), "{lens}");
+        assert_eq!(
+            node["contracts"]["writes_context"],
+            json!(["context.audit.lens_findings"]),
+            "{lens}"
+        );
+        assert_eq!(route_to(&audit, lens, "blocked"), "fan_in", "{lens}");
+        assert_eq!(route_to(&audit, lens, "done"), "fan_in", "{lens}");
+    }
+    assert!(json!(audit.nodes["verify_findings"])["config"]["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("context.audit.lens_findings"));
+
+    // investigate-bug: propose_plan reads context.request.objective.
+    let investigate = bundled_flow("software-development/investigate-bug");
+    assert!(
+        json!(investigate.nodes["propose_plan"])["contracts"]["reads_context"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("context.request.objective"))
+    );
+
+    // review-change: find_issues uses adversarial-reviewer and covers single-commit diffs.
+    let review_change = bundled_flow("software-development/review-change");
+    assert_eq!(
+        json!(review_change.nodes["find_issues"])["role"],
+        json!("adversarial-reviewer")
+    );
+    assert!(
+        json!(review_change.nodes["find_issues"])["config"]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("^1..")
+    );
+
+    // playbooks/bug-report.md guards delivery authority and passes validation_command on merge-change.
+    let bug_report = spark_assets::playbooks::assets()
+        .into_iter()
+        .find(|(name, _)| name == "bug-report.md")
+        .expect("bug-report.md")
+        .1;
+    assert!(bug_report.contains("grants no delivery authority beyond the user's request"));
+    assert!(bug_report.contains("context.request.validation_command"));
 }
 
 #[test]
@@ -1495,7 +1810,7 @@ fn change_workspace_carries_only_the_request_and_preserves_retry_content() {
         String::from_utf8_lossy(&output.stderr)
     );
     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(result["source_dirty"], true);
+    assert!(result.get("source_dirty").is_none());
     let checkout = Path::new(result["path"].as_str().unwrap());
     assert_eq!(checkout, temp.path().join("work/checkouts/request-handoff"));
     assert_eq!(
@@ -1504,6 +1819,31 @@ fn change_workspace_carries_only_the_request_and_preserves_retry_content() {
     );
     assert!(!checkout.join("unrelated.txt").exists());
     assert!(!repo.join(".spark").exists());
+    assert!(prepare().status.success());
+
+    // Validation in implement-change removes an untracked copied artifact_path
+    // before checking for a clean worktree, then reports HEAD as commit.
+    let flow = bundled_flow("software-development/implement-change");
+    let validate = serde_json::to_value(&flow.nodes["validate"].config).unwrap();
+    let validated = Command::new("sh")
+        .arg("-c")
+        .arg(validate["command"].as_str().unwrap())
+        .current_dir(repo)
+        .env("SPARK_WORKSPACE_PATH", checkout)
+        .env("SPARK_VALIDATION_COMMAND", "true")
+        .env("SPARK_TASK_ARTIFACT", artifact)
+        .output()
+        .expect("implement-change validate");
+    assert!(
+        validated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&validated.stderr)
+    );
+    let validated_json: serde_json::Value = serde_json::from_slice(&validated.stdout).unwrap();
+    assert_eq!(validated_json["decision"], "passed");
+    assert_eq!(validated_json["commit"], result["base_commit"]);
+    assert!(!checkout.join(artifact).exists());
+    // Re-prepare to restore the artifact for the conflict check below.
     assert!(prepare().status.success());
     fs::write(checkout.join(artifact), "retained checkout request").unwrap();
     let conflict = prepare();

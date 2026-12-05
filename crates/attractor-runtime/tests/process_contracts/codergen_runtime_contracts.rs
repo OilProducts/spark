@@ -1439,7 +1439,7 @@ fn bundled_implement_change_evaluate_prompt_lists_its_decisions() {
             route.description
         )
     };
-    for decision in ["blocked", "fix", "ready", "unfinished"] {
+    for decision in ["blocked", "fix", "ready"] {
         assert!(prompt.contains(&route(decision)), "{decision}\n{prompt}");
     }
     assert!(
@@ -1459,7 +1459,7 @@ fn bundled_implement_change_evaluate_prompt_lists_its_decisions() {
 /// `draft_approach` node records `<aim> draft` (plus model when set), and
 /// `choose` picks [`CHOSEN_DRAFT`]. A reviewer records [`lens_findings`];
 /// `synthesize` forwards every branch's findings from `parallel.results`.
-/// `route_request` follows `context.request.artifact_path`. The first call of
+/// The first call of
 /// `flaky` fails retryably. Every other node answers `done`.
 #[derive(Clone, Default)]
 struct SessionBackend {
@@ -1548,14 +1548,6 @@ impl spark_agent_adapter::CodergenBackend for SessionBackend {
         } else {
             let decision = match (request.node_id.as_str(), checks) {
                 ("check", 1) => "again",
-                ("route_request", _)
-                    if request
-                        .context
-                        .contains_key("context.request.artifact_path") =>
-                {
-                    "existing"
-                }
-                ("route_request", _) => "new",
                 ("resolve", _)
                     if self.ignore_visit_budget
                         || !request.prompt.contains(&format!("({VISITS_USED}")) =>
