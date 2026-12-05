@@ -1,13 +1,14 @@
 ---
 type: agent_task
-title: Judge B
+title: Judge
 role: adversarial-reviewer
 runtime:
-  workdir_from: context.workspace.judge_b_path
+  workdir_from: context.workspace.judge_path
 contracts:
   reads_context:
   - context.request.objective
   - context.climb.evidence_dir
+  - context.judge.id
   writes_context:
   - context.judge.score
   - context.judge.findings
@@ -17,7 +18,7 @@ routes:
     to: failed
     description: You cannot observe the work well enough to score it; record what is missing in notes.
   scored:
-    to: judges_join
+    to: done
     description: The work is scored, the score backed by what you observed.
 ---
 
@@ -25,6 +26,6 @@ Judge the work in this directory, a checkout of its latest commit, against conte
 
 Score the work from 1 to 10, where 10 means its users would gain nothing from further change toward the objective. Record what holds the score down and where you saw it, most damaging first.
 
-This checkout is yours alone, so build and run here as you need; do not commit or push. Save the screenshots or other output your score rests on in the `judge_b` folder of context.climb.evidence_dir, so people can follow the work's progress round by round. Keep everything else you create, such as scripts and seed data, in this checkout, never in shared places such as /tmp, so the work's author cannot see how you judge it.
+This checkout is yours alone, so build and run here as you need; do not commit or push. Save the screenshots or other output your score rests on in the `<context.judge.id>` folder of context.climb.evidence_dir, so people can follow the work's progress round by round. Keep everything else you create, such as scripts and seed data, in this checkout, never in shared places such as /tmp, so the work's author cannot see how you judge it.
 
-Choose `scored` with context_updates setting context.judge.score to your score and context.judge.findings to your findings. Respond with ONLY a JSON decision envelope.
+Choose `scored` with context_updates setting context.judge.score to your score and context.judge.findings to your findings.
