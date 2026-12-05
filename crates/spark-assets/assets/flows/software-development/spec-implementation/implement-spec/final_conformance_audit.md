@@ -1,24 +1,44 @@
 ---
 type: agent_task
 title: Final Conformance Audit
-runtime: {}
+role: adversarial-reviewer
+runtime:
+  workdir_from: context.workspace.path
+  max_visits: 4
 contracts:
   reads_context:
-  - internal.project_work_dir
+  - context.workspace.base_commit
+  - context.spec.path
+  - context.spec.requirements
+  - context.spec.architecture
+  - context.spec.milestone_results
+  - context.request.validation_command
+  writes_context:
+  - context.review.summary
+  - context.review.required_changes
   response: decision_envelope
 routes:
-  blocked:
-    to: blocked_exit
-    description: This node cannot complete its bounded task without unavailable input or authority and no honest local workaround or deferral remains; record the blocker and its evidence in notes and any required artifacts.
+  complete:
+    to: cleanup_workspace
+    description: The cumulative implementation conforms to the spec and architecture, passes verification, and is clean and ready for workspace cleanup.
+    clears_context:
+    - context.review.summary
+    - context.review.required_changes
+    - context.review.contested
   extend:
     to: plan_milestones
-    description: Remaining implementable work belongs in the current scope; durably record the additional work required by this node’s prompt before continuing.
-  requirements_covered:
-    to: repository_integrity_audit
-    description: All in-scope requirements and bound contract decisions are covered; repository deliverability still requires its separate audit.
-  unfinished:
-    to: final_conformance_audit
-    description: Required work for this bounded node invocation remains and can be continued in the same session; no completed judgment is being asserted.
+    description: Concrete conformance gaps or cross-milestone defects remain and require bounded follow-up milestones.
+  blocked:
+    to: failed
+    description: Conformance cannot be verified or a genuine spec contradiction requires human judgment; record the blocker and evidence in notes.
 ---
 
-Read <internal.project_work_dir>/spec-implementation/current/spec/source.md, <internal.project_work_dir>/spec-implementation/current/spec/requirements.json, <internal.project_work_dir>/spec-implementation/current/milestones.json, <internal.project_work_dir>/spec-implementation/current/spec/architecture.md, and <internal.project_work_dir>/spec-implementation/current/spec/contract-decisions.json. Treat <internal.project_work_dir>/spec-implementation/current/spec/source.md as the source of product behavior and external contract, <internal.project_work_dir>/spec-implementation/current/spec/architecture.md as the binding implementation contract, and <internal.project_work_dir>/spec-implementation/current/spec/contract-decisions.json as the approved resolution set. Read the current repository state only as needed to judge whether all in-scope requirements are now covered. Treat unresolved contract decisions that are bound to in-scope requirements as uncovered requirement work, not as cosmetic follow-up. If all in-scope requirements and their bound decisions are covered, choose `requirements_covered`. If uncovered but implementable requirement or decision work remains, append or revise milestones in <internal.project_work_dir>/spec-implementation/current/milestones.json and choose `extend`. Milestones appended here must use the milestone schema including decision_ids. Ambiguity or an unresolved design issue is not a reason to stop: choose the most defensible interpretation consistent with the spec, record it as a new decision in <internal.project_work_dir>/spec-implementation/current/spec/contract-decisions.json using the existing decision schema, and proceed on that basis, then plan the remaining work through `extend`. Choose `blocked` only when progress requires something that no action within this repository and machine can supply, such as credentials, access to a paid or third-party account, or physical hardware, and no workaround, substitute, or deferral can keep the work moving, leaving the ledgers valid. Keep this decision tied to requirement coverage only; any remaining deliverability or repository-integrity cleanup belongs to repository_integrity_audit. Respond with ONLY a JSON decision envelope.
+Audit the full cumulative implementation in the isolated worktree (`git diff context.workspace.base_commit..HEAD` and `git log context.workspace.base_commit..HEAD`) against `context.spec.path`, `context.spec.requirements`, `context.spec.architecture`, and `context.spec.milestone_results`. Do not edit files, stage, or commit.
+
+Verify directly in the repository rather than trusting milestone summaries:
+
+1. **End-to-end spec conformance:** Every in-scope requirement and constraint is satisfied on the real execution path, with no missing behaviors, placeholder stubs, or broken cross-milestone wiring.
+2. **Verification and hygiene:** `git status --porcelain` is clean, the cumulative verification suite passes (including `context.request.validation_command` when provided and non-empty), and no unintended edits or temporary artifacts were committed.
+3. **Conceptual coherence:** Cross-milestone boundaries are clean, without accumulated workarounds or dead scaffolding.
+
+Choose `complete` only when all requirements are verified against the cumulative diff and checks pass. Choose `extend` when concrete conformance gaps or integration defects remain; write `context.review.summary` and actionable `context.review.required_changes` naming each gap, its evidence, and the outcome needed for follow-up milestone planning. Choose `blocked` only when you cannot verify conformance or human judgment is required; finding implementation gaps is `extend`, not `blocked`.
