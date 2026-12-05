@@ -14,7 +14,6 @@ contracts:
 routes:
   done:
     to: explore
-    description: The draft item list is prepared for exploration.
 ---
 
 ```sh

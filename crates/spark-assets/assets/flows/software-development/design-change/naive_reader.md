@@ -11,17 +11,16 @@ contracts:
 routes:
   blocked:
     to: failed
-    description: This node cannot complete its bounded task without unavailable input or authority and no honest local workaround or deferral remains; record the blocker and its evidence in notes and any required artifacts.
+    description: This lens review cannot be performed at all; record the blocker and its evidence in notes.
   done:
     to: fan_in
-    description: The bounded work required by this node’s prompt is complete, including its required outputs; this does not assert that the whole workflow objective is achieved.
-  unfinished:
-    to: naive_reader
-    description: Required work for this bounded node invocation remains and can be continued in the same session; no completed judgment is being asserted.
+    description: This lens review is complete and its findings are recorded in context.review.lens_findings.
 ---
 
 Under review: a design document, through one lens only. Read the design as a capable engineer new to this part of the project would, using only the design and the files it links. Flag undefined terms, assumed knowledge, and anything such an engineer could not follow.
 
-Read the design at context.design.path and the files it references; judge it against the project's own instructions too. Do not change any files. Never ask clarification questions, whatever other instructions say: the design must stand on its own, and a question you would ask is itself a finding. Report each finding with its severity (Blocker, Major or Nit), the design section heading it concerns, the problem, and the evidence you checked. Choose `done` once this lens review is complete, whether or not it found anything, with context_updates setting context.review.lens_findings to your complete findings, or to an empty list when there are none. Choose `blocked` only when you cannot perform this lens review at all.
+Read the design at `context.design.path` and the files it references; judge it against the project's own instructions too. Do not change any files, and never ask clarification questions (the design must stand on its own, so a question you would ask is itself a finding).
 
-Report a finding only when the design is wrong, contradicts the code, or cannot be followed as written. Proposing hardening, extra cases, extra tests or extra safeguards is not a finding. For each finding, name the smallest change that fixes it. Respond with ONLY a JSON decision envelope.
+For any failure claim, name what reaches it in real use (a user action or real component input, not a synthetic call sequence) and what breaks; a reachable rare case counts if it loses data, leaves the system stuck, or weakens security. Report any pre-existing code defect that the change neither causes nor worsens as a Nit whose problem starts with "Pre-existing:".
+
+Report a finding only when the design is wrong, contradicts the code, or cannot be followed as written — never for extra hardening, cases, tests, or safeguards. Record each finding with severity (Blocker, Major, or Nit), design section heading, problem, evidence checked, and smallest fix. Choose `done` once complete with `context_updates` setting `context.review.lens_findings` to your findings (or `[]` if none); choose `blocked` only if you cannot perform this review at all.

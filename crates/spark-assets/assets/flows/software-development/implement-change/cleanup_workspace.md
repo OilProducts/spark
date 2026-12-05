@@ -9,7 +9,6 @@ config:
 routes:
   done:
     to: done
-    description: The bounded work required by this node’s prompt is complete, including its required outputs; this does not assert that the whole workflow objective is achieved.
 ---
 
 ```sh

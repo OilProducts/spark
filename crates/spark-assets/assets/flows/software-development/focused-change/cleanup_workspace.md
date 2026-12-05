@@ -9,7 +9,6 @@ config:
 routes:
   done:
     to: done
-    description: The temporary worktree is removed while the committed branch remains.
 ---
 
 ```sh
