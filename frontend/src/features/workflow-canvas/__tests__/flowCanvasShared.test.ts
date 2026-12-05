@@ -901,8 +901,42 @@ describe('schema-2 routes and fork structure', () => {
             defer: { to: 'failed', label: 'Defer', description: 'Deferred.' },
             reject: reviewFlow.nodes.review.routes.reject,
         })
-        // A drawn edge gets a free decision ID and an empty description for validation to flag.
-        expect(resaved.nodes.done.routes).toEqual({ next: { to: 'failed', description: '' } })
+        // A drawn edge gets a free decision ID and omits an empty description.
+        expect(resaved.nodes.done.routes).toEqual({ next: { to: 'failed' } })
+    })
+
+    it('omits empty or blank route descriptions when saving while preserving non-empty ones', () => {
+        const flow = {
+            schema_version: '2',
+            id: 'optional_desc',
+            title: 'Optional desc',
+            nodes: {
+                start: { kind: 'start', label: 'Start', config: { kind: 'start' }, routes: { next: { to: 'check' } } },
+                check: {
+                    kind: 'tool',
+                    label: 'Check',
+                    config: { kind: 'tool', command: 'true', exit_codes: { '0': 'ok', '1': 'fail' } },
+                    routes: {
+                        ok: { to: 'done' },
+                        fail: { to: 'failed', description: 'Nonzero exit.' },
+                    },
+                },
+                done: exitNode('completed', 'success'),
+                failed: exitNode('blocked', 'failure'),
+            },
+        }
+        const hydrated = hydrate(flow)
+        const edited = hydrated.edges.map((edge) => (
+            edge.source === 'check' && edge.data?.decision === 'ok'
+                ? { ...edge, data: { ...edge.data, description: '   ' } }
+                : edge
+        ))
+        const saved = buildFlow('optional_desc', hydrated.nodes, edited, hydrated.flowMetadata, hydrated.flow)
+        expect(saved.nodes.start.routes).toEqual({ next: { to: 'check' } })
+        expect(saved.nodes.check.routes).toEqual({
+            ok: { to: 'done' },
+            fail: { to: 'failed', description: 'Nonzero exit.' },
+        })
     })
 
     it('keeps decision IDs that name object properties, such as constructor', () => {
