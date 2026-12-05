@@ -268,7 +268,8 @@ fn runs_root_flow() -> serde_json::Value {
                 "kind": "exit",
                 "config": {
                     "kind": "exit",
-                    "result": {"name": "completed", "outcome": "success"}
+                    "result": {"name": "completed", "outcome": "success"},
+                    "result_summary": false
                 }
             }
         }

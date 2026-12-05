@@ -931,7 +931,7 @@ fn result_flow(explicit_result_node: Option<&str>) -> FlowDefinition {
                             name: "completed".to_string(),
                             outcome: ExitOutcome::Success,
                         },
-                        result_summary: false,
+                        result_summary: Some(false),
                         result_summary_prompt: None,
                     }),
                     ..FlowNode::default()

@@ -29,8 +29,11 @@ pub struct ChildRunRequest {
     pub parent_run_id: String,
     pub parent_node_id: String,
     pub root_run_id: String,
+    /// Per-item flat execution override from a `type: map` node's
+    /// `execution_field`, resolved above child `role` and below `node.execution`
+    /// and `node_overrides`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub launch_override: Option<attractor_core::ExecutionConfig>,
+    pub map_item_execution: Option<attractor_core::ExecutionConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub node_overrides: BTreeMap<String, attractor_core::ExecutionConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

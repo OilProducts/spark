@@ -123,13 +123,14 @@ pub fn resolve_launch(
         .map(str::trim)
         .filter(|path| !path.is_empty())
         .map(Path::new);
-    resolve_launch_in(flow, overrides, roles, context, work_area)
+    resolve_launch_in(flow, overrides, roles, None, context, work_area)
 }
 
 fn resolve_launch_in(
     flow: &FlowDefinition,
     overrides: &BTreeMap<String, ExecutionConfig>,
     roles: &BTreeMap<String, ExecutionConfig>,
+    map_item_execution: Option<&ExecutionConfig>,
     context: &ContextMap,
     work_area: Option<&Path>,
 ) -> Result<(AgentSettings, BTreeMap<String, AgentSettings>), String> {
@@ -187,6 +188,7 @@ fn resolve_launch_in(
     }
     let below = below[..active_below].iter().collect::<Vec<_>>();
     let none = ExecutionConfig::default();
+    let map_item = map_item_execution.filter(|layer| **layer != none);
     let node_layers = flow
         .nodes
         .iter()
@@ -195,6 +197,7 @@ fn resolve_launch_in(
             let layers = [
                 overrides.get(id).unwrap_or(&none),
                 node.execution.as_ref().unwrap_or(&none),
+                map_item.unwrap_or(&none),
                 roles.get(id).unwrap_or(&none),
             ]
             .into_iter()
@@ -433,6 +436,20 @@ pub fn launch_record(
     roles: BTreeMap<String, ExecutionConfig>,
     context: &ContextMap,
 ) -> Result<AgentSettings, String> {
+    launch_record_with_map_item_execution(record, flow, overrides, roles, None, context)
+}
+
+/// Like [`launch_record`], with an optional `type: map` item flat execution
+/// layer resolved above `role` and below `node.execution` and `node_overrides`
+/// (callers have already layered it onto `context` via `continue_launch_request`).
+pub(crate) fn launch_record_with_map_item_execution(
+    record: &mut RunRecord,
+    flow: &FlowDefinition,
+    overrides: BTreeMap<String, ExecutionConfig>,
+    roles: BTreeMap<String, ExecutionConfig>,
+    map_item_execution: Option<&ExecutionConfig>,
+    context: &ContextMap,
+) -> Result<AgentSettings, String> {
     let work_area = [
         record.project_path.as_str(),
         record.working_directory.as_str(),
@@ -441,7 +458,14 @@ pub fn launch_record(
     .map(str::trim)
     .find(|path| !path.is_empty())
     .map(Path::new);
-    let (run, nodes) = resolve_launch_in(flow, &overrides, &roles, context, work_area)?;
+    let (run, nodes) = resolve_launch_in(
+        flow,
+        &overrides,
+        &roles,
+        map_item_execution,
+        context,
+        work_area,
+    )?;
     record.model = run.model.clone().unwrap_or_default();
     record.provider = run.provider.clone();
     record.llm_provider = run.provider.clone();

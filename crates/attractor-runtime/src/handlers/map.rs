@@ -66,7 +66,7 @@ struct ItemExecutionOverride {
 
 #[derive(Debug, Default, Clone)]
 struct ParsedExecutionOverride {
-    launch_override: Option<ExecutionConfig>,
+    map_item_execution: Option<ExecutionConfig>,
     node_overrides: BTreeMap<String, ExecutionConfig>,
 }
 
@@ -316,7 +316,7 @@ impl RuntimeHandlerRunner {
                         parent_run_id: parent_run_id.clone(),
                         parent_node_id: runtime.node_id.clone(),
                         root_run_id: root_run_id.clone(),
-                        launch_override: item_override.launch_override.clone(),
+                        map_item_execution: item_override.map_item_execution.clone(),
                         node_overrides: item_override.node_overrides.clone(),
                         child_invocation_index: Some(base_invocation_index + index as u64),
                     };
@@ -744,9 +744,9 @@ fn parse_item_execution_overrides(
                 node_cfg,
             )?;
         }
-        let launch_override = (launch != ExecutionConfig::default()).then_some(launch);
+        let map_item_execution = (launch != ExecutionConfig::default()).then_some(launch);
         parsed_all.push(ParsedExecutionOverride {
-            launch_override,
+            map_item_execution,
             node_overrides: parsed.node_overrides,
         });
     }

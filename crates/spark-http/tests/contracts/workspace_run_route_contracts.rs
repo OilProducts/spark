@@ -667,7 +667,11 @@ fn simple_flow() -> Value {
             },
             "done": {
                 "kind": "exit",
-                "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}
+                "config": {
+                    "kind": "exit",
+                    "result": {"name": "completed", "outcome": "success"},
+                    "result_summary": false
+                }
             }
         }
     })

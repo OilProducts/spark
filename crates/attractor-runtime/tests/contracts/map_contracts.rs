@@ -51,7 +51,7 @@ fn exit_node(name: &str, outcome: ExitOutcome) -> FlowNode {
                 name: name.to_string(),
                 outcome,
             },
-            result_summary: false,
+            result_summary: Some(false),
             result_summary_prompt: None,
         }),
         ..FlowNode::default()
@@ -1625,4 +1625,216 @@ fn map_controls_retry_target_accepts_failed_map_parent_and_map_child() {
         .retry_target(&failed_child.paths.run_id)
         .expect("child retry target");
     assert_eq!(child_target.run_id, failed_child.paths.run_id);
+}
+
+#[test]
+fn map_item_flat_execution_beats_child_role_while_node_execution_and_node_overrides_win() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    // Install a bundled role with its own provider/model execution config.
+    let roles_dir = temp.path().join("roles");
+    std::fs::create_dir_all(&roles_dir).expect("roles dir");
+    std::fs::write(
+        roles_dir.join("drafter.md"),
+        "---\ntype: Role\nexecution:\n  llm_provider: codex\n  llm_model: role-model\n  reasoning_effort: low\n---\n\nYou are a drafter.\n",
+    )
+    .expect("write role");
+
+    // Child flow with three agent_task nodes:
+    // - `role_only`: declares role `drafter` (no node.execution)
+    // - `node_exec`: declares role `drafter` AND node.execution
+    // - `overridden`: declares role `drafter` AND node.execution, plus targeted by item node_overrides
+    let child_flow = json!({
+        "schema_version": "2",
+        "id": "role_worker",
+        "title": "Role Worker",
+        "inputs": [
+            { "key": "context.id", "type": "string", "required": false }
+        ],
+        "nodes": {
+            "start": {
+                "kind": "start",
+                "routes": { "next": { "to": "role_only", "description": "Begin." } }
+            },
+            "role_only": {
+                "kind": "agent_task",
+                "role": "drafter",
+                "config": { "kind": "agent_task", "prompt": "Draft with role." },
+                "contracts": { "response": "decision_envelope" },
+                "routes": { "done": { "to": "node_exec", "description": "Next." } }
+            },
+            "node_exec": {
+                "kind": "agent_task",
+                "role": "drafter",
+                "execution": {
+                    "llm_provider": "claude-code",
+                    "llm_model": "node-exec-model"
+                },
+                "config": { "kind": "agent_task", "prompt": "Node exec." },
+                "contracts": { "response": "decision_envelope" },
+                "routes": { "done": { "to": "overridden", "description": "Next." } }
+            },
+            "overridden": {
+                "kind": "agent_task",
+                "role": "drafter",
+                "execution": {
+                    "llm_provider": "claude-code",
+                    "llm_model": "node-exec-model"
+                },
+                "config": { "kind": "agent_task", "prompt": "Overridden." },
+                "contracts": { "response": "decision_envelope" },
+                "routes": { "done": { "to": "done", "description": "Done." } }
+            },
+            "done": {
+                "kind": "exit",
+                "config": {
+                    "kind": "exit",
+                    "result": { "name": "completed", "outcome": "success" }
+                }
+            }
+        }
+    });
+    write_bundled_flow(temp.path(), "workers/role_item", child_flow);
+
+    let store = RunStore::for_runs_dir(temp.path().join("runs"));
+    let parent_paths = create_parent_run(&store, "parent-map-role", temp.path());
+
+    let flow = flow_of(
+        "map-role-precedence",
+        vec![(
+            "fan",
+            map_node_with(
+                NodeConfig::Map {
+                    flow_ref: "workers/role_item".to_string(),
+                    items_from: "context.items".to_string(),
+                    max_parallel: Some(1),
+                    id_field: Some("id".to_string()),
+                    depends_on_field: None,
+                    execution_field: Some("exec".to_string()),
+                    on_item_failure: MapFailurePolicy::FailFast,
+                    input_map: BTreeMap::from([("context.id".to_string(), "item.id".to_string())]),
+                    output_map: BTreeMap::new(),
+                    outputs_to: "context.results".to_string(),
+                },
+                &[("done", "done")],
+                "context.results",
+            ),
+        )],
+    );
+
+    let mut runner = RuntimeHandlerRunner::new();
+    runner.register_static_handler(HANDLER_CODERGEN, Outcome::completed("done"));
+
+    let items = json!([
+        {
+            "id": "with-flat-exec",
+            "exec": {
+                "llm_provider": "claude-code",
+                "llm_model": "map-item-model",
+                "reasoning_effort": "high",
+                "node_overrides": {
+                    "overridden": {
+                        "llm_provider": "codex",
+                        "llm_model": "override-model",
+                        "reasoning_effort": "medium"
+                    }
+                }
+            }
+        },
+        {
+            "id": "without-flat-exec",
+            "exec": null
+        }
+    ]);
+
+    let outcome = runner
+        .execute(node_request(
+            &flow,
+            "fan",
+            base_parent_context(temp.path(), temp.path(), items),
+            Some(parent_paths),
+            temp.path(),
+            "parent-map-role",
+            1,
+            0,
+        ))
+        .expect("outcome");
+    assert_eq!(outcome.status, OutcomeStatus::Completed, "{outcome:?}");
+
+    let results = outcome
+        .context_updates
+        .get("context.results")
+        .and_then(Value::as_array)
+        .expect("results");
+    let run_flat_id = results[0]["run_id"].as_str().expect("run_flat");
+    let run_no_flat_id = results[1]["run_id"].as_str().expect("run_no_flat");
+
+    // Item 0: map_item_execution beats role; node.execution beats map_item_execution;
+    // node_overrides beats both.
+    let rec_flat = store
+        .read_run_bundle(run_flat_id)
+        .expect("read")
+        .expect("bundle")
+        .record
+        .expect("record");
+    assert_eq!(rec_flat.agent_settings["role_only"].provider, "claude-code");
+    assert_eq!(
+        rec_flat.agent_settings["role_only"].model.as_deref(),
+        Some("map-item-model")
+    );
+    assert_eq!(
+        rec_flat.agent_settings["role_only"]
+            .reasoning_effort
+            .as_deref(),
+        Some("high")
+    );
+    assert_eq!(rec_flat.agent_settings["node_exec"].provider, "claude-code");
+    assert_eq!(
+        rec_flat.agent_settings["node_exec"].model.as_deref(),
+        Some("node-exec-model")
+    );
+    assert_eq!(rec_flat.agent_settings["overridden"].provider, "codex");
+    assert_eq!(
+        rec_flat.agent_settings["overridden"].model.as_deref(),
+        Some("override-model")
+    );
+
+    // Item 1 (no flat execution override): normal role > launch_request precedence holds.
+    let rec_no_flat = store
+        .read_run_bundle(run_no_flat_id)
+        .expect("read")
+        .expect("bundle")
+        .record
+        .expect("record");
+    assert_eq!(rec_no_flat.agent_settings["role_only"].provider, "codex");
+    assert_eq!(
+        rec_no_flat.agent_settings["role_only"].model.as_deref(),
+        Some("role-model")
+    );
+    assert_eq!(
+        rec_no_flat.agent_settings["role_only"]
+            .reasoning_effort
+            .as_deref(),
+        Some("low")
+    );
+    // And verify top-level launch_record still keeps role > launch_request unchanged.
+    let loaded = attractor_dsl::load_flow(
+        &attractor_dsl::FlowRoots::new(temp.path().to_path_buf(), None),
+        "workers/role_item",
+    )
+    .expect("load flow");
+    let mut top_record = RunRecord::new("top-level", temp.path().to_string_lossy());
+    let top_context = base_parent_context(temp.path(), temp.path(), json!([]));
+    attractor_runtime::agent_settings::launch_record(
+        &mut top_record,
+        &loaded.flow,
+        BTreeMap::new(),
+        loaded.roles,
+        &top_context,
+    )
+    .expect("top-level launch");
+    assert_eq!(top_record.agent_settings["role_only"].provider, "codex");
+    assert_eq!(
+        top_record.agent_settings["role_only"].model.as_deref(),
+        Some("role-model")
+    );
 }

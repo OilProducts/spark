@@ -146,7 +146,8 @@ fn flow(id: &str, defaults: Value, nodes: &[(&str, Value)]) -> Value {
     all.insert(
         "done".into(),
         json!({"kind": "exit", "config": {"kind": "exit",
-            "result": {"name": "completed", "outcome": "success"}}}),
+            "result": {"name": "completed", "outcome": "success"},
+            "result_summary": false}}),
     );
     json!({"schema_version": "2", "id": id, "defaults": defaults, "nodes": all})
 }
@@ -967,7 +968,8 @@ fn user_layer_role_model_override_applies_to_root_subflow_and_map_runs_without_p
                     "kind": "exit",
                     "config": {
                         "kind": "exit",
-                        "result": {"name": "completed", "outcome": "success"}
+                        "result": {"name": "completed", "outcome": "success"},
+                        "result_summary": false
                     }
                 }
             }

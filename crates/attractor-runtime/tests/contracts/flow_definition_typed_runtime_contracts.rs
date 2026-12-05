@@ -52,7 +52,7 @@ fn exit_node(name: &str, outcome: ExitOutcome) -> FlowNode {
                 name: name.to_string(),
                 outcome,
             },
-            result_summary: false,
+            result_summary: Some(false),
             result_summary_prompt: None,
         }),
         ..FlowNode::default()

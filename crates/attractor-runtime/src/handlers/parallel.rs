@@ -28,8 +28,8 @@ use crate::executor::{
 use crate::paths::RunRootPaths;
 use crate::retry::{retry_policy_for_outcome, should_retry_attempt};
 use crate::routing::{
-    is_exit_node, mark_unavailable_routes, outgoing_routing_edges, select_transition,
-    stage_failure_reason,
+    is_exit_node, mark_unavailable_routes, outgoing_routing_edges, route_clears_context,
+    select_transition, stage_failure_reason,
 };
 
 struct BranchCompletion {
@@ -646,6 +646,9 @@ impl RuntimeHandlerRunner {
                     )
                 }
             };
+            for key in route_clears_context(flow, &transition) {
+                context.remove(key);
+            }
             record_transition(
                 transition,
                 &outcome.notes,
@@ -831,15 +834,20 @@ pub(crate) fn cancel_unsettled_branches(paths: &RunRootPaths) -> std::io::Result
                 let mut routing_failure = None;
                 if let Some(outcome) = progress.accepted.take() {
                     match select_transition(&flow, &progress.current, &outcome, &progress.visits) {
-                        Ok(transition) => record_transition(
-                            transition,
-                            &outcome.notes,
-                            &mut progress.current,
-                            &mut progress.visits,
-                            &mut progress.trace,
-                            &mut progress.decisions,
-                            &mut progress.last,
-                        ),
+                        Ok(transition) => {
+                            for key in route_clears_context(&flow, &transition) {
+                                progress.context.remove(key);
+                            }
+                            record_transition(
+                                transition,
+                                &outcome.notes,
+                                &mut progress.current,
+                                &mut progress.visits,
+                                &mut progress.trace,
+                                &mut progress.decisions,
+                                &mut progress.last,
+                            );
+                        }
                         Err(reason) => routing_failure = Some(reason),
                     }
                 }

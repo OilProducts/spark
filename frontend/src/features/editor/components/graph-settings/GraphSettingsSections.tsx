@@ -281,7 +281,7 @@ export function GraphResultSection({
     })
     const summarizingExits = nodes.filter((node) => (
         node.data?.kind === 'exit'
-        && (node.data.config as { result_summary?: unknown } | undefined)?.result_summary === true
+        && (node.data.config as { result_summary?: unknown } | undefined)?.result_summary !== false
     ))
     return (
         <section className="space-y-3">
@@ -311,8 +311,8 @@ export function GraphResultSection({
                 </GraphSettingsField>
                 <p data-testid="graph-result-summary-exits" className="text-xs leading-5 text-muted-foreground">
                     {summarizingExits.length > 0
-                        ? `Runs that end at ${summarizingExits.map(nodeDisplayLabel).join(', ')} get an agent-written summary instead. Turn this on or off on each exit step.`
-                        : 'To have an agent summarize the run instead, select an exit step and turn on Summarize the run here.'}
+                        ? `Root runs that end at ${summarizingExits.map(nodeDisplayLabel).join(', ')} get an agent-written summary instead. Change or disable Result summary on each exit step.`
+                        : 'Result summary is disabled on every exit step. Select an exit step and change Result summary to enable it.'}
                 </p>
             </div>
         </section>

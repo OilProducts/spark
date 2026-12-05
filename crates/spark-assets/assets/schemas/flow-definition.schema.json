@@ -290,6 +290,13 @@
       "additionalProperties": false,
       "description": "One declared decision: its target and what choosing it means. `label` is display text only; it has no routing authority.",
       "properties": {
+        "clears_context": {
+          "description": "Flow-owned `context.*` keys removed from the active context when this route is taken.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "description": {
           "type": "string"
         },
@@ -404,8 +411,11 @@
               "$ref": "#/definitions/ExitResult"
             },
             "result_summary": {
-              "description": "When true, reaching this exit produces the run result by pointing a summarizer agent at the run's recorded transcripts and artifacts. Failed runs use the first opted-in exit by node ID.",
-              "type": "boolean"
+              "description": "Whether reaching this exit produces the run result by pointing a summarizer agent at the run's recorded transcripts and artifacts. When omitted (`None`), root runs default to `true` and child runs default to `false`.",
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "result_summary_prompt": {
               "type": [
