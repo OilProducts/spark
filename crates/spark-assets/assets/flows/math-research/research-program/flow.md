@@ -24,7 +24,7 @@ inputs:
 - key: context.request.max_actions
   label: Max Actions
   type: number
-  description: Maximum number of research actions before stopping cleanly on budget (default 20; loop nodes are capped at 64 visits).
+  description: Maximum number of research actions before stopping cleanly on budget (default 20, max 32; verify and repair_budget can run twice per action within the 64-visit loop cap).
   required: false
   default: 20
 metadata:

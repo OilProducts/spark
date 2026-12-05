@@ -25,6 +25,10 @@ case "$MAX_ROUNDS" in
     exit 1
     ;;
 esac
+if [ "$MAX_ROUNDS" -gt 32 ]; then
+  echo "prepare_workspace: context.request.max_rounds must be at most 32 (outer loop nodes are capped at 32 visits), got '$MAX_ROUNDS'" >&2
+  exit 1
+fi
 printf '0\n' > .mathlab/round
 printf '%s\n' "$MAX_ROUNDS" > .mathlab/max-rounds
 if [ ! -f AGENTS.md ] && [ -f /opt/mathlab/workspace-template/AGENTS.md ]; then

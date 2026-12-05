@@ -884,6 +884,27 @@ fn prove_refute_prepare_workspace_resets_transient_markers_and_writes_round_budg
         "3\n"
     );
 
+    // Upper boundary (32) is accepted; values above the 32-visit outer loop cap fail cleanly.
+    let max_ok = run_tool(TOOL, dir, &[("context.request.max_rounds", "32")]);
+    assert!(
+        max_ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&max_ok.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".mathlab/max-rounds")).unwrap(),
+        "32\n"
+    );
+    for too_large in ["33", "64"] {
+        let out = run_tool(TOOL, dir, &[("context.request.max_rounds", too_large)]);
+        assert!(!out.status.success(), "{too_large}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("32"),
+            "{too_large}: expected stderr to name limit 32, got: {stderr}"
+        );
+    }
+
     // Non-positive or non-integer values fail cleanly.
     for invalid in ["0", "-2", "03", "abc"] {
         let out = run_tool(TOOL, dir, &[("context.request.max_rounds", invalid)]);
@@ -1077,4 +1098,30 @@ fn research_program_prepare_and_resolution_enforce_action_budget() {
         std::fs::read_to_string(dir.join(".math-research/action-count")).unwrap(),
         "2\n"
     );
+
+    // Upper boundary (32) is accepted; values above 32 (where verify/repair_budget could exceed
+    // the 64-visit loop cap) and non-positive/non-integer values fail prepare cleanly.
+    let max_ok = run_tool(PREPARE, dir, &[("context.request.max_actions", "32")]);
+    assert!(
+        max_ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&max_ok.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".math-research/max-actions")).unwrap(),
+        "32\n"
+    );
+    for too_large in ["33", "64"] {
+        let out = run_tool(PREPARE, dir, &[("context.request.max_actions", too_large)]);
+        assert!(!out.status.success(), "{too_large}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("32"),
+            "{too_large}: expected stderr to name limit 32, got: {stderr}"
+        );
+    }
+    for invalid in ["0", "-1", "05", "abc"] {
+        let out = run_tool(PREPARE, dir, &[("context.request.max_actions", invalid)]);
+        assert!(!out.status.success(), "{invalid}");
+    }
 }
