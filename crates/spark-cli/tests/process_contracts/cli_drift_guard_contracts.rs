@@ -108,6 +108,54 @@ fn the_drift_guard_rejects_a_command_that_does_not_parse() {
     }
 }
 
+#[test]
+fn frame_cli_domain_map_lists_literal_subcommands() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let frame = fs::read_to_string(root.join("crates/spark-workspace/src/conversations/frame.rs"))
+        .expect("read frame.rs");
+    let (_, after_prefix) = frame
+        .split_once("CLI domains: ")
+        .expect("frame.rs must list CLI domains");
+    let (domain_list, _) = after_prefix
+        .split_once(". Run ")
+        .expect("CLI domains sentence must end before `. Run `");
+
+    let env = BTreeMap::new();
+    let mut checked = 0;
+    let mut rest = domain_list;
+    while let Some((_, after_open)) = rest.split_once('`') {
+        let (domain, after_close) = after_open.split_once('`').expect("closing backtick");
+        checked += 1;
+        if let Err(output) =
+            request_plan_with_args_env_and_stdin(["spark", domain, "--help"], &env, "")
+        {
+            assert_ne!(
+                output.exit_code, EXIT_USAGE_ERROR,
+                "invalid CLI domain `{domain}`: {}",
+                output.stderr
+            );
+        }
+        rest = after_close;
+        if let Some(after_paren) = rest.strip_prefix(" (") {
+            let (subs, after_subs) = after_paren.split_once(')').expect("closing paren");
+            for sub in subs.split('/') {
+                checked += 1;
+                if let Err(output) =
+                    request_plan_with_args_env_and_stdin(["spark", domain, sub, "--help"], &env, "")
+                {
+                    assert_ne!(
+                        output.exit_code, EXIT_USAGE_ERROR,
+                        "invalid CLI subcommand `spark {domain} {sub}`: {}",
+                        output.stderr
+                    );
+                }
+            }
+            rest = after_subs;
+        }
+    }
+    assert!(checked >= 50, "expected full CLI domain map, got {checked}");
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TaughtCommand {
     text: String,
