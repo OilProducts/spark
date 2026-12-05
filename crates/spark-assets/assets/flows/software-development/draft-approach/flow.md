@@ -2,7 +2,7 @@
 type: Flow
 id: draft_approach
 title: Draft Approach
-description: Draft one approach to a change for a given aim without modifying files.
+description: Child subflow used internally by software-development/design-change rather than as a top-level workflow. Drafts one competing design approach for a given aim (smallest or cleanest) without modifying repository files and returns the draft text.
 schema_version: '2'
 inputs:
 - key: context.request.objective

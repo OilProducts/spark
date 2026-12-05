@@ -2,7 +2,7 @@
 type: Flow
 id: mission_retrospective
 title: Mission Retrospective
-description: Review how a Spark mission ran from its recorded state, conversation, and child runs, adversarially verify the assessment, and recommend targeted improvements.
+description: Use to review how a Spark mission performed end to end across its conversation and child runs (use run-retrospective to diagnose a single flow run). Inspects the mission's recorded state, transcript, and runs, adversarially verifies the assessment, and produces targeted improvement recommendations.
 schema_version: '2'
 inputs:
 - key: context.request.mission_id

@@ -2,7 +2,7 @@
 type: Flow
 id: review_change
 title: Review Change
-description: Review a branch or diff with evidence-graded findings that survive an adversarial verification pass.
+description: Use for an independent code review of a specific branch or commit against its merge base without modifying code (use audit-codebase for a whole-repo sweep). Inspects the diff, adversarially verifies every finding, and produces evidence-graded review findings.
 schema_version: '2'
 inputs:
 - key: context.request.source_ref

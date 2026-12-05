@@ -14,6 +14,16 @@ Control-surface contract:
 - Commands print the server's JSON payload; `--text` opts into a readable rendering where offered. A failure prints one JSON object on stderr with the error, the exit code (2 for usage, 3 for not found) and, for server errors, the target it called.
 - The examples below use the assistant-runtime form (relying on ambient session environment variables) unless a detached, cross-project, or source-checkout example is called out explicitly.
 
+## Choosing a surface
+
+Pick the lightest surface that matches the scope, risk, and lifecycle of the work:
+
+- **Direct chat:** quick factual questions, exploration, or small, low-risk local edits where a workflow loop adds overhead without catching real risk.
+- **Single flow run:** a bounded task—such as a change, design, bug investigation, code review, audit, merge, or retrospective—that benefits from an isolated worktree, independent review, or structured verification. Inspect available flows with `spark flow list --text`, check inputs with `spark flow get <name> --inputs`, and launch with `spark run start`.
+- **Mission (plain or playbook):** multi-step or open-ended work needing multiple runs, a dedicated budget and run roster, waiting on external triggers, or autonomous orchestration in its own conversation. Check `spark playbook list` and attach a matching playbook when one fits (`spark mission create --title <title> --description <issue> --playbook <name> --start`), or open a plain mission otherwise (`spark mission create --title <title> --description <objective> --start`).
+- **Standing role:** an ongoing, project-wide responsibility that persists across turns with its own memory (`index.md`, `log.md`) and wakes on user messages, triggers, run reports, and messages from other conversations. Inspect and start roles with `spark role list` and `spark role start <name>`.
+- **Linked-environment delegation:** work that must execute in a project on another paired Spark environment (for example a remote build or target host). Inspect links with `spark environment link list` and delegate with `spark delegation start`.
+
 ## Environment And Bootstrap
 
 Installed or stable Spark instance:

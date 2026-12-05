@@ -2,7 +2,7 @@
 type: Flow
 id: prove_refute
 title: Prove or Refute
-description: Attack a conjecture from both sides at once — a prover branch attempts a kernel-checked Lean proof while a refuter branch searches for machine-verified counterexamples — exchanging stuck lemmas and near-misses each round, with an arbiter that settles, repairs the statement, or continues, and honest budget-bounded synthesis into the dossier. Launch with execution_profile_id math-lab.
+description: Use to test a precisely stated conjecture in bounded rounds when it is unclear whether it is true or false (for open-ended multi-step work, use research-program). Runs parallel Lean prover and counterexample-search branches with an arbiter each round and commits machine-checked evidence and a dossier synthesis. Launch with execution_profile_id math-lab.
 execution_lock:
   scope: project
   key: math-research

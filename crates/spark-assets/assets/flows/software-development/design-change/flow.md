@@ -2,7 +2,7 @@
 type: Flow
 id: design_change
 title: Design Change
-description: Draft competing approaches with two aims (optionally across multiple models), choose one, write it up as a design, review it with isolated single-lens reviewers, and resolve the findings in the author's session, re-reviewing up to twice if anything changed. The run ends with a design at a known path, listing any changes no reviewer saw under Open questions.
+description: Use when the approach needs deciding before writing code or when an existing design artifact_path needs adversarial review (skip straight to focused-change or implement-change when the approach is already clear). Explores competing approaches (optionally across models), selects and writes a design, reviews it with isolated single-lens reviewers, and produces a reviewed design file at a known path.
 schema_version: '2'
 inputs:
 - key: context.request.objective

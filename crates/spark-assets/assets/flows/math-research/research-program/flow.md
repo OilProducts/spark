@@ -2,7 +2,7 @@
 type: Flow
 id: research_program
 title: Research Program
-description: Repeatedly perform the most useful next mathematical action, assess its evidence, update a concise claim state, and commit the result until the exact problem is mechanically resolved or a human cancels the run. Launch with execution_profile_id math-lab.
+description: Use for sustained, open-ended mathematical investigation of a problem until it is mechanically resolved or canceled (rather than a single bounded session like explore-conjecture or prove-refute). Repeatedly picks the highest-value next action, assesses evidence, updates the claim state, and commits verified progress. Launch with execution_profile_id math-lab.
 schema_version: '2'
 inputs:
 - key: context.request.problem

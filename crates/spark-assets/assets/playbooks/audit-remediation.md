@@ -1,6 +1,6 @@
 ---
 title: Audit remediation
-description: Triage verified audit findings into bounded fix batches, implement and independently review each batch in isolated worktrees, and deliver within the mission's authority.
+description: Open a mission with this playbook to remediate a multi-finding codebase audit across bounded batches (use a single focused-change or implement-change run for one isolated finding). Triages findings against HEAD, designs only where warranted, implements and independently reviews each batch, delivers within authority, and closes with a disposition ledger.
 ---
 
 Take a verified codebase audit (or an explicit slice of one) from backlog to verified, delivered fixes. The mission's objective names the audit source, scope boundaries, constraints, and delivery authority.

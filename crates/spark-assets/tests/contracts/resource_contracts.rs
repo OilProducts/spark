@@ -348,6 +348,107 @@ fn playbooks_are_packaged() {
 }
 
 #[test]
+fn bundled_flow_and_playbook_descriptions_act_as_a_decision_catalog() {
+    for name in flows::starter_flow_names().expect("starter flow names") {
+        let flow = bundled_flow(&name);
+        let description = flow.description.trim();
+        assert!(!description.is_empty(), "{name}: missing description");
+        assert!(
+            description.len() <= 420,
+            "{name}: description should stay concise (got {} chars): {description}",
+            description.len()
+        );
+        if name.starts_with("examples/") {
+            assert!(
+                description.starts_with("Example"),
+                "{name}: example flow must start with Example label: {description}"
+            );
+            assert!(
+                description.contains("real project"),
+                "{name}: example flow must steer agents away from real project work: {description}"
+            );
+        }
+    }
+
+    for (child, parent) in [
+        (
+            "software-development/draft-approach",
+            "software-development/design-change",
+        ),
+        (
+            "software-development/spec-implementation/implement-milestone",
+            "software-development/spec-implementation/implement-spec",
+        ),
+        (
+            "examples/supervision/implementation-worker",
+            "examples/supervision/supervised-implementation",
+        ),
+    ] {
+        let description = bundled_flow(child).description;
+        assert!(
+            description.to_ascii_lowercase().contains("child subflow"),
+            "{child}: must label itself as a child subflow: {description}"
+        );
+        assert!(
+            description.contains(parent),
+            "{child}: must name its parent flow {parent}: {description}"
+        );
+    }
+
+    for (name, expected_terms) in [
+        (
+            "software-development/focused-change",
+            &["well-scoped", "implement-change"][..],
+        ),
+        (
+            "software-development/implement-change",
+            &["artifact_path", "focused-change", "implement-spec"][..],
+        ),
+        (
+            "software-development/design-change",
+            &["artifact_path", "focused-change", "implement-change"][..],
+        ),
+        (
+            "software-development/hill-climb",
+            &["target_score", "focused-change"][..],
+        ),
+        (
+            "software-development/spec-implementation/implement-spec",
+            &["spec_path", "implement-change", "implement-milestone"][..],
+        ),
+    ] {
+        let description = bundled_flow(name).description;
+        for term in expected_terms {
+            assert!(
+                description.contains(term),
+                "{name}: description lacks sibling/usage cue `{term}`: {description}"
+            );
+        }
+    }
+
+    for (name, text) in spark_assets::playbooks::assets() {
+        let (frontmatter, _) = text
+            .strip_prefix("---\n")
+            .and_then(|rest| rest.split_once("\n---"))
+            .unwrap_or_else(|| panic!("{name}: missing YAML frontmatter"));
+        let description = frontmatter
+            .lines()
+            .find_map(|line| line.strip_prefix("description:"))
+            .map(str::trim)
+            .unwrap_or_default();
+        assert!(!description.is_empty(), "{name}: missing description");
+        assert!(
+            description.starts_with("Open a mission with this playbook"),
+            "{name}: description must state when to open a mission: {description}"
+        );
+        assert!(
+            description.contains("single "),
+            "{name}: description must contrast with launching a single flow: {description}"
+        );
+    }
+}
+
+#[test]
 fn writing_principles_live_in_the_authoring_guide_and_roles_stand_alone() {
     let guide = guides::flow_definition_authoring_guide()
         .expect("authoring guide")
@@ -426,6 +527,39 @@ fn writing_principles_live_in_the_authoring_guide_and_roles_stand_alone() {
         ]) {
             assert!(!text.contains(stale), "{file}: {stale}");
         }
+    }
+
+    let assistant = role("assistant.md");
+    for expected in [
+        "Direct edit:",
+        "Flow run:",
+        "Mission:",
+        "spark flow list --text",
+        "spark flow get <name> --inputs",
+        "spark playbook list",
+    ] {
+        assert!(
+            assistant.contains(expected),
+            "assistant.md lacks {expected}"
+        );
+    }
+    assert!(
+        !assistant.contains("software-development/"),
+        "assistant.md must stay flow-agnostic"
+    );
+
+    let coordinator = role("coordinator.md");
+    for expected in [
+        "Never edit, create, delete or commit project files yourself",
+        "spark flow list --text",
+        "spark flow get <name> --inputs",
+        "spark playbook list",
+        "context.request.artifact_path",
+    ] {
+        assert!(
+            coordinator.contains(expected),
+            "coordinator.md lacks {expected}"
+        );
     }
 }
 
@@ -1505,6 +1639,9 @@ fn guide_model_icon_and_provider_template_resources_are_available() {
         "outputs_to",
         "dependency_outputs",
         "on_item_failure",
+        "spark flow list --text",
+        "sibling flows",
+        "child subflows",
     ] {
         assert!(
             flow_guide.contains(expected),
@@ -1515,6 +1652,12 @@ fn guide_model_icon_and_provider_template_resources_are_available() {
     let operations = operations_guide.text().expect("guide utf-8");
     for expected in [
         "Spark",
+        "## Choosing a surface",
+        "Direct chat:",
+        "Single flow run:",
+        "Mission (plain or playbook):",
+        "Standing role:",
+        "Linked-environment delegation:",
         "SPARK_CONVERSATION_HANDLE",
         "SPARK_PROJECT_PATH",
         "SPARK_PROJECT_WORK_DIR",
