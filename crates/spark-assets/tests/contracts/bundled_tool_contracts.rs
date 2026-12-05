@@ -839,3 +839,242 @@ fn hill_climb_tools_handle_default_and_multi_model_judge_panels() {
         assert!(!out.status.success(), "{invalid}");
     }
 }
+
+#[test]
+fn prove_refute_prepare_workspace_resets_transient_markers_and_writes_round_budget() {
+    const TOOL: &str = "math-research/prove-refute/prepare_workspace";
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+
+    // Seed stale markers from a prior run.
+    std::fs::create_dir_all(dir.join(".mathlab")).unwrap();
+    std::fs::create_dir_all(dir.join("prover")).unwrap();
+    std::fs::create_dir_all(dir.join("refuter")).unwrap();
+    std::fs::write(dir.join(".mathlab/round"), "3\n").unwrap();
+    std::fs::write(dir.join(".mathlab/max-rounds"), "9\n").unwrap();
+    std::fs::write(dir.join(".mathlab/prover-gate.log"), "old error\n").unwrap();
+    std::fs::write(dir.join(".mathlab/refuter-gate.log"), "old error\n").unwrap();
+    std::fs::write(dir.join("prover/PROVED"), "").unwrap();
+    std::fs::write(dir.join("refuter/REFUTED"), "").unwrap();
+
+    let out = run_tool(TOOL, dir, &[("context.request.max_rounds", "5")]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".mathlab/round")).unwrap(),
+        "0\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".mathlab/max-rounds")).unwrap(),
+        "5\n"
+    );
+    assert!(!dir.join(".mathlab/prover-gate.log").exists());
+    assert!(!dir.join(".mathlab/refuter-gate.log").exists());
+    assert!(!dir.join("prover/PROVED").exists());
+    assert!(!dir.join("refuter/REFUTED").exists());
+
+    // Empty string falls back to 3.
+    let default_out = run_tool(TOOL, dir, &[("context.request.max_rounds", "")]);
+    assert!(default_out.status.success());
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".mathlab/max-rounds")).unwrap(),
+        "3\n"
+    );
+
+    // Non-positive or non-integer values fail cleanly.
+    for invalid in ["0", "-2", "03", "abc"] {
+        let out = run_tool(TOOL, dir, &[("context.request.max_rounds", invalid)]);
+        assert!(!out.status.success(), "{invalid}");
+    }
+}
+
+#[test]
+fn formalize_result_prepare_workspace_reports_missing_mathlab_template() {
+    const TOOL: &str = "math-research/formalize-result/prepare_workspace";
+    if Path::new("/opt/mathlab/template").is_dir() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let out = run_tool(TOOL, dir, &[]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("/opt/mathlab/template"),
+        "expected stderr to name missing /opt/mathlab/template, got: {stderr}"
+    );
+}
+
+#[test]
+fn math_commit_tools_exclude_transient_markers_and_preserve_deliverables() {
+    if !have(&["git"], "math_commit_tools_exclude_transient_markers") {
+        return;
+    }
+    let committed_files = |repo: &Path| -> Vec<String> {
+        let out = Command::new("git")
+            .args(["ls-tree", "-r", "--name-only", "HEAD"])
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    };
+
+    // prove-refute: skips commit if only transient markers exist; commits findings without markers.
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        init_git_repo(repo);
+        std::fs::create_dir_all(repo.join(".mathlab")).unwrap();
+        std::fs::create_dir_all(repo.join("prover")).unwrap();
+        std::fs::create_dir_all(repo.join("refuter")).unwrap();
+        std::fs::write(repo.join(".mathlab/round"), "2\n").unwrap();
+        std::fs::write(repo.join(".mathlab/max-rounds"), "3\n").unwrap();
+        std::fs::write(repo.join(".mathlab/prover-gate.log"), "log\n").unwrap();
+        std::fs::write(repo.join("prover/PROVED"), "").unwrap();
+        std::fs::write(repo.join("refuter/REFUTED"), "").unwrap();
+
+        let skip = run_tool("math-research/prove-refute/commit_findings", repo, &[]);
+        assert!(
+            skip.status.success(),
+            "{}",
+            String::from_utf8_lossy(&skip.stderr)
+        );
+        assert_eq!(committed_files(repo), vec!["seed.txt"]);
+
+        std::fs::write(repo.join("findings.md"), "verified findings\n").unwrap();
+        let commit = run_tool("math-research/prove-refute/commit_findings", repo, &[]);
+        assert!(
+            commit.status.success(),
+            "{}",
+            String::from_utf8_lossy(&commit.stderr)
+        );
+        let files = committed_files(repo);
+        assert!(files.contains(&"findings.md".to_string()));
+        for transient in [
+            ".mathlab/round",
+            ".mathlab/max-rounds",
+            ".mathlab/prover-gate.log",
+            "prover/PROVED",
+            "refuter/REFUTED",
+        ] {
+            assert!(
+                !files.contains(&transient.to_string()),
+                "committed {transient}"
+            );
+        }
+    }
+
+    // formalize-result: excludes transient logs/markers while keeping .mathlab/theorems.txt and notes.md.
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        init_git_repo(repo);
+        std::fs::create_dir_all(repo.join(".mathlab")).unwrap();
+        std::fs::write(repo.join(".mathlab/lean-gate.log"), "err\n").unwrap();
+        std::fs::write(repo.join(".mathlab/theorems.txt"), "MathLab.thm\n").unwrap();
+        std::fs::write(repo.join(".mathlab/notes.md"), "no deviations\n").unwrap();
+
+        let commit = run_tool("math-research/formalize-result/commit_result", repo, &[]);
+        assert!(
+            commit.status.success(),
+            "{}",
+            String::from_utf8_lossy(&commit.stderr)
+        );
+        let files = committed_files(repo);
+        assert!(files.contains(&".mathlab/theorems.txt".to_string()));
+        assert!(files.contains(&".mathlab/notes.md".to_string()));
+        assert!(!files.contains(&".mathlab/lean-gate.log".to_string()));
+    }
+
+    // explore-conjecture: excludes transient .mathlab/verify.log while committing findings.md.
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        init_git_repo(repo);
+        std::fs::create_dir_all(repo.join(".mathlab")).unwrap();
+        std::fs::write(repo.join(".mathlab/verify.log"), "log\n").unwrap();
+        std::fs::write(repo.join("findings.md"), "explored\n").unwrap();
+
+        let commit = run_tool(
+            "math-research/explore-conjecture/commit_findings",
+            repo,
+            &[],
+        );
+        assert!(
+            commit.status.success(),
+            "{}",
+            String::from_utf8_lossy(&commit.stderr)
+        );
+        let files = committed_files(repo);
+        assert!(files.contains(&"findings.md".to_string()));
+        assert!(!files.contains(&".mathlab/verify.log".to_string()));
+    }
+}
+
+#[test]
+fn research_program_prepare_and_resolution_enforce_action_budget() {
+    const PREPARE: &str = "math-research/research-program/prepare";
+    const RESOLUTION: &str = "math-research/research-program/resolution";
+    if !have(&["bash", "jq"], "research_program_action_budget") {
+        return;
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+
+    let prep = run_tool(PREPARE, dir, &[("context.request.max_actions", "2")]);
+    assert!(
+        prep.status.success(),
+        "{}",
+        String::from_utf8_lossy(&prep.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".math-research/action-count")).unwrap(),
+        "0\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".math-research/max-actions")).unwrap(),
+        "2\n"
+    );
+
+    std::fs::create_dir_all(dir.join("evidence/A0001")).unwrap();
+    std::fs::write(dir.join(".math-research/current-action"), "A0001\n").unwrap();
+    let first = decision_output(RESOLUTION, &run_tool(RESOLUTION, dir, &[]));
+    assert_eq!(first, json!({"decision": "open"}));
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".math-research/action-count")).unwrap(),
+        "1\n"
+    );
+
+    // Second open action reaches max_actions=2 and exits cleanly via budget_reached.
+    let second = decision_output(RESOLUTION, &run_tool(RESOLUTION, dir, &[]));
+    assert_eq!(second, json!({"decision": "budget_reached"}));
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".math-research/action-count")).unwrap(),
+        "2\n"
+    );
+
+    // A mechanically verified resolution on the final action still routes to resolved.
+    std::fs::write(dir.join(".math-research/action-count"), "1\n").unwrap();
+    std::fs::write(
+        dir.join("evidence/A0001/resolution.json"),
+        r#"{"kind":"certified_proof","claim_id":"C1"}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("evidence/A0001/.verified"), "").unwrap();
+    std::fs::write(dir.join("evidence/A0001/verify.sh"), "exit 0\n").unwrap();
+    let resolved = decision_output(RESOLUTION, &run_tool(RESOLUTION, dir, &[]));
+    assert_eq!(resolved, json!({"decision": "resolved"}));
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".math-research/action-count")).unwrap(),
+        "2\n"
+    );
+}

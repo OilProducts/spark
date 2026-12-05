@@ -1,6 +1,6 @@
 ---
 type: human_gate
-title: approval
+title: Approval
 routes:
   cancel:
     to: failed

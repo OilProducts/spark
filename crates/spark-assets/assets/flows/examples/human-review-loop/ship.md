@@ -6,13 +6,10 @@ contracts:
 routes:
   blocked:
     to: failed
-    description: This node cannot complete its bounded task without unavailable input or authority and no honest local workaround or deferral remains; record the blocker and its evidence in notes and any required artifacts.
+    description: Finalization cannot complete without unavailable input or authority; record the blocker in notes.
   done:
     to: exit
-    description: The bounded work required by this node’s prompt is complete, including its required outputs; this does not assert that the whole workflow objective is achieved.
-  unfinished:
-    to: ship
-    description: Required work for this bounded node invocation remains and can be continued in the same session; no completed judgment is being asserted.
+    description: The approved change is finalized and summarized.
 ---
 
-Finalize the approved change and summarize what is ready to land. Respond with ONLY a JSON decision envelope.
+Finalize the approved change and summarize what is ready to land.

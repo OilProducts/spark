@@ -2,6 +2,8 @@
 type: tool
 title: Prepare Workspace
 config:
+  env_map:
+    SPARK_MAX_ROUNDS: context.request.max_rounds
   exit_codes:
     '0': done
 extensions:
@@ -10,12 +12,21 @@ extensions:
 routes:
   done:
     to: frame_problem
-    description: The bounded work required by this node’s prompt is complete, including its required outputs; this does not assert that the whole workflow objective is achieved.
 ---
 
 ```sh
 set -eu
 mkdir -p .mathlab shared prover refuter
+rm -f .mathlab/round .mathlab/max-rounds .mathlab/*-gate.log prover/PROVED refuter/REFUTED
+MAX_ROUNDS="${SPARK_MAX_ROUNDS:-3}"
+case "$MAX_ROUNDS" in
+  ''|*[!0-9]*|0|0?*)
+    echo "prepare_workspace: context.request.max_rounds must be a positive integer without leading zeros, got '$MAX_ROUNDS'" >&2
+    exit 1
+    ;;
+esac
+printf '0\n' > .mathlab/round
+printf '%s\n' "$MAX_ROUNDS" > .mathlab/max-rounds
 if [ ! -f AGENTS.md ] && [ -f /opt/mathlab/workspace-template/AGENTS.md ]; then
   cp /opt/mathlab/workspace-template/AGENTS.md AGENTS.md
 fi

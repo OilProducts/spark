@@ -3,16 +3,16 @@ type: tool
 title: Verify Evidence
 config:
   decision_field: decision
+runtime:
+  max_visits: 8
 extensions:
   tool.artifacts.stderr: verify-evidence.stderr.txt
   tool.artifacts.stdout: verify-evidence.stdout.txt
 routes:
   passed:
     to: synthesize
-    description: The evidence verifier completed successfully.
   rejected:
     to: experiment
-    description: Required verifier evidence is missing or the verifier did not pass.
 ---
 
 ```sh
