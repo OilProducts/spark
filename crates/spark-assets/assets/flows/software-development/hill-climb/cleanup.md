@@ -4,25 +4,31 @@ title: Clean Up
 config:
   decision_field: decision
   env_map:
-    SPARK_JUDGE_A_PATH: context.workspace.judge_a_path
-    SPARK_JUDGE_B_PATH: context.workspace.judge_b_path
+    SPARK_JUDGES: context.climb.judges
     SPARK_OUTCOME: context.climb.outcome
 routes:
   exhausted:
     to: unmet
-    description: The judges' checkouts are removed; the target was not reached.
   passed:
     to: done
-    description: The judges' checkouts are removed; every judge reached the target.
 ---
 
 ```sh
 # The climber's worktree stays for review; the judges' checkouts are removed.
 set -eu
-for dir in "$SPARK_JUDGE_A_PATH" "$SPARK_JUDGE_B_PATH"; do
+command -v jq >/dev/null 2>&1 || { echo "cleanup: jq is required" >&2; exit 1; }
+workdirs=$(printf '%s' "$SPARK_JUDGES" | jq -re '
+  if type != "array" then
+    error("context.climb.judges must be a JSON array")
+  else
+    .[] | .workdir // empty
+  end
+')
+printf '%s\n' "$workdirs" | while IFS= read -r dir; do
+  [ -n "$dir" ] || continue
   if git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
     git worktree remove --force "$dir" >&2
   fi
 done
-printf '{"decision":"%s"}\n' "$SPARK_OUTCOME"
+jq -cn --arg decision "$SPARK_OUTCOME" '{decision: $decision}'
 ```

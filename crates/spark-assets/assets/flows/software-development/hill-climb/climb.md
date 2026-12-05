@@ -1,6 +1,7 @@
 ---
 type: agent_task
 title: Climb
+role: author
 runtime:
   workdir_from: context.workspace.path
   max_visits: 64
@@ -27,4 +28,4 @@ Improve the work in this worktree, which is on its own branch, toward context.re
 
 Raise scores only by improving the work for its users; a change aimed at the judges is not an improvement. A finding that would break the objective's constraints is not worth its score. Existing tests describe the work as it was, not what it must become: when an improvement breaks a test, update or remove the test to match instead of holding the improvement back, unless the objective says the test must hold.
 
-Commit your changes with a message saying what changed; do not amend or rewrite earlier commits, and do not push or merge. Choose `ready` once this round's improvements are committed. Respond with ONLY a JSON decision envelope.
+Commit your changes with a message saying what changed; do not amend or rewrite earlier commits, and do not push or merge. Choose `ready` once this round's improvements are committed.
