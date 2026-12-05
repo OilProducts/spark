@@ -254,7 +254,9 @@ routes:
 
 - Each key is a decision ID matching `[a-z][a-z0-9_]*`; duplicate keys are a
   parse error.
-- Each entry has `to`, an existing node id, and a nonempty `description`.
+- Each entry has `to`, an existing node id. `description` is required
+  (nonempty) on `agent_task` and `human_gate` nodes, where it steers the
+  agent or explains the human choice, and optional on other node kinds.
   Optional `label` is display text and optional `extensions` is presentation
   metadata; neither affects routing. Several decisions may target one node.
 - There are no conditions, weights, fallback or default routes. The runtime

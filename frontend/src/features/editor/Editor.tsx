@@ -1458,12 +1458,21 @@ export function Editor({ isActive = true, title = null, flowList }: { isActive?:
                 if (taken.has(decision)) {
                     for (let suffix = 2; taken.has(decision); suffix += 1) decision = `next_${suffix}`
                 }
-                // A route saves only with a description; a new one starts with a plain one to edit.
+                // Agent tasks and human gates require a route description; start a new one with a plain one to edit.
+                const requiresDescription = sourceKind === 'agent_task' || sourceKind === 'human_gate'
                 const target = nodes.find((node) => node.id === params.target)
-                const description = `Continue to ${String(target?.data?.label || params.target)}.`
+                const defaultDescription = requiresDescription
+                    ? `Continue to ${String(target?.data?.label || params.target)}.`
+                    : ''
                 const nextEdge: Edge = {
                     ...params,
-                    ...(isFork ? {} : { data: { decision, description, ...('data' in params ? params.data : {}) } }),
+                    ...(isFork ? {} : {
+                        data: {
+                            decision,
+                            ...(defaultDescription ? { description: defaultDescription } : {}),
+                            ...('data' in params ? params.data : {}),
+                        },
+                    }),
                     id: edgeId,
                     type: EDGE_TYPE,
                     className: EDGE_CLASS,

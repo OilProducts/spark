@@ -191,6 +191,147 @@ fn routes_need_valid_ids_descriptions_and_existing_targets() {
 }
 
 #[test]
+fn route_description_is_required_only_on_agent_task_and_human_gate_nodes() {
+    // agent_task and human_gate routes still fail route_description when omitted or blank.
+    for (node_id, node_value) in [
+        (
+            "work",
+            json!({
+                "kind": "agent_task",
+                "contracts": {"response": "decision_envelope"},
+                "routes": {
+                    "omitted": {"to": "done"},
+                    "blank": {"to": "done", "description": "   "},
+                    "empty": {"to": "done", "description": ""},
+                },
+            }),
+        ),
+        (
+            "gate",
+            json!({
+                "kind": "human_gate",
+                "routes": {
+                    "omitted": {"to": "done"},
+                    "blank": {"to": "done", "description": "   "},
+                    "empty": {"to": "done", "description": ""},
+                },
+            }),
+        ),
+    ] {
+        let found = rules(flow(json!({
+            "start": {"kind": "start", "routes": {"next": {"to": node_id}}},
+            node_id: node_value,
+            "done": exit("completed", "success"),
+        })));
+        for decision in ["omitted", "blank", "empty"] {
+            assert!(
+                has(
+                    &found,
+                    "route_description",
+                    &format!("{node_id}.md: decision '{decision}' needs a nonempty description")
+                ),
+                "{node_id}.{decision}: {found:?}"
+            );
+        }
+        assert_eq!(found.len(), 3, "{node_id}: {found:?}");
+    }
+
+    // All non-agent, non-human node kinds pass validation with omitted, empty, or blank
+    // route descriptions, and serialize without emitting empty description fields.
+    let mut non_agent_flow = flow(json!({
+        "start": {
+            "kind": "start",
+            "routes": {"next": {"to": "check"}}
+        },
+        "check": {
+            "kind": "tool",
+            "config": {"kind": "tool", "command": "true", "exit_codes": {"0": "ok", "1": "bad"}, "output_map": {"context.count": "count"}},
+            "contracts": {"writes_context": ["context.count"]},
+            "routes": {
+                "ok": {"to": "branch_switch", "description": ""},
+                "bad": {"to": "failed", "description": "   "},
+            }
+        },
+        "branch_switch": {
+            "kind": "switch",
+            "config": {"kind": "switch", "on": "context.count", "cases": {"0": "zero"}, "otherwise": "other"},
+            "routes": {
+                "zero": {"to": "fork"},
+                "other": {"to": "failed", "description": ""},
+            }
+        },
+        "fork": {
+            "kind": "parallel",
+            "config": {"kind": "parallel", "branches": ["sub"], "join": "join"}
+        },
+        "sub": {
+            "kind": "subflow",
+            "config": {"kind": "subflow", "flow_ref": "child", "results": {"completed": "child_done"}},
+            "routes": {
+                "child_done": {"to": "join"}
+            }
+        },
+        "join": {
+            "kind": "fan_in",
+            "routes": {"next": {"to": "fan", "description": "   "}}
+        },
+        "fan": {
+            "kind": "map",
+            "config": {
+                "kind": "map",
+                "flow_ref": "workers/item",
+                "items_from": "context.items",
+                "outputs_to": "context.results",
+            },
+            "contracts": {"writes_context": ["context.results"]},
+            "routes": {
+                "done": {"to": "done"},
+                "empty": {"to": "done", "description": ""},
+            }
+        },
+        "done": exit("completed", "success"),
+        "failed": exit("blocked", "failure"),
+    }));
+    non_agent_flow["inputs"] = json!([{"key": "context.items", "label": "Items"}]);
+
+    assert_eq!(rules(non_agent_flow.clone()), Vec::new());
+
+    let parsed: FlowDefinition = serde_json::from_value(non_agent_flow).expect("flow JSON");
+    let canonical = parsed.to_canonical_json_value();
+    for (node_id, decision) in [
+        ("start", "next"),
+        ("check", "ok"),
+        ("check", "bad"),
+        ("branch_switch", "zero"),
+        ("branch_switch", "other"),
+        ("sub", "child_done"),
+        ("join", "next"),
+        ("fan", "done"),
+        ("fan", "empty"),
+    ] {
+        let route_obj = canonical["nodes"][node_id]["routes"][decision]
+            .as_object()
+            .expect("route object");
+        assert!(
+            !route_obj.contains_key("description"),
+            "{node_id}.{decision} should omit empty description: {route_obj:?}"
+        );
+    }
+
+    // Runtime DOT edges omit the description attribute when route.description is empty.
+    let dot = parsed.to_runtime_dot_graph();
+    for edge in &dot.edges {
+        assert!(
+            !edge.attrs.contains_key("description"),
+            "DOT edge {} -> {} should omit empty description: {:?}",
+            edge.source,
+            edge.target,
+            edge.attrs
+        );
+    }
+}
+
+#[test]
 fn kinds_declare_their_decision_domains() {
     // start and fan_in take exactly `next`; exits take none; agents need
     // the decision envelope and at least one decision.
