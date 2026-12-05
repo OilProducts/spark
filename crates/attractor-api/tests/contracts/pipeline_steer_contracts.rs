@@ -486,7 +486,8 @@ fn steer_targets_agent_node_of_child_run() {
                     "kind": "exit",
                     "config": {
                         "kind": "exit",
-                        "result": {"name": "completed", "outcome": "success"}
+                        "result": {"name": "completed", "outcome": "success"},
+                        "result_summary": false
                     }
                 }
             }
@@ -708,7 +709,8 @@ fn steer_follows_a_parallel_branch_past_its_entry_node() {
                         "kind": "exit",
                         "config": {
                             "kind": "exit",
-                            "result": {"name": "completed", "outcome": "success"}
+                            "result": {"name": "completed", "outcome": "success"},
+                            "result_summary": false
                         }
                     }
                 }
@@ -758,7 +760,8 @@ fn steer_rejects_when_no_agent_node_is_active() {
                         "kind": "exit",
                         "config": {
                             "kind": "exit",
-                            "result": {"name": "completed", "outcome": "success"}
+                            "result": {"name": "completed", "outcome": "success"},
+                            "result_summary": false
                         }
                     }
                 }
@@ -831,7 +834,8 @@ fn steer_counts_unsteerable_agent_nodes_when_resolving_the_target() {
                         "kind": "exit",
                         "config": {
                             "kind": "exit",
-                            "result": {"name": "completed", "outcome": "success"}
+                            "result": {"name": "completed", "outcome": "success"},
+                            "result_summary": false
                         }
                     }
                 }

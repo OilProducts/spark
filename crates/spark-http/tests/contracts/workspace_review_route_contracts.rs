@@ -266,7 +266,8 @@ fn simple_flow() -> Value {
                 "kind": "exit",
                 "config": {
                     "kind": "exit",
-                    "result": {"name": "completed", "outcome": "success"}
+                    "result": {"name": "completed", "outcome": "success"},
+                    "result_summary": false
                 }
             }
         }
@@ -297,7 +298,8 @@ fn codergen_flow() -> Value {
                 "kind": "exit",
                 "config": {
                     "kind": "exit",
-                    "result": {"name": "completed", "outcome": "success"}
+                    "result": {"name": "completed", "outcome": "success"},
+                    "result_summary": false
                 }
             }
         }
