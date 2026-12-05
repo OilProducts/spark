@@ -3,16 +3,16 @@ type: tool
 title: Prover Gate
 config:
   decision_field: decision
+runtime:
+  max_visits: 6
 extensions:
   tool.artifacts.stderr: prover-gate.stderr.txt
   tool.artifacts.stdout: prover-gate.stdout.txt
 routes:
   passed:
     to: join
-    description: No complete proof is claimed, or the claimed proof passed the build and integrity scans.
   rejected:
     to: prove
-    description: A claimed proof lacks required sources or failed those checks.
 ---
 
 ```sh

@@ -24,8 +24,9 @@ inputs:
 - key: context.request.max_rounds
   label: Max Rounds
   type: string
-  description: Maximum number of prove/refute rounds before the session synthesizes what it has (default 3).
+  description: Maximum number of prove/refute rounds before the session synthesizes what it has (default 3, max 32).
   required: false
+  default: '3'
 metadata:
   math_research:
     launcher: true

@@ -3,16 +3,16 @@ type: tool
 title: Refuter Gate
 config:
   decision_field: decision
+runtime:
+  max_visits: 6
 extensions:
   tool.artifacts.stderr: refuter-gate.stderr.txt
   tool.artifacts.stdout: refuter-gate.stdout.txt
 routes:
   passed:
     to: join
-    description: The refuter verifier passed and any REFUTED marker has its required witness report.
   rejected:
     to: refute
-    description: Required verifier or witness evidence is missing, or the verifier did not pass.
 ---
 
 ```sh

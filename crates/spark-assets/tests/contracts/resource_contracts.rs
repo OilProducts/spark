@@ -7,6 +7,8 @@ use spark_assets::{flows, frontend, guides, ResourceSource};
 use spark_common::settings::SparkSettings;
 
 const STARTER_FLOW_NAMES: &[&str] = &[
+    "examples/dynamic-map",
+    "examples/dynamic-map-worker",
     "examples/human-review-loop",
     "examples/implement-review-loop",
     "examples/parallel-review",
@@ -139,7 +141,7 @@ fn frontend_asset_lookup_rejects_unsafe_paths_and_symlink_escapes() {
 #[test]
 fn starter_flow_inventory_is_packaged_sorted_and_assembles() {
     let names = flows::starter_flow_names().expect("starter flow names");
-    assert_eq!(names.len(), 24);
+    assert_eq!(names.len(), 26);
     assert_eq!(
         names,
         STARTER_FLOW_NAMES
@@ -388,6 +390,7 @@ fn bundled_flow_and_playbook_descriptions_act_as_a_decision_catalog() {
             "software-development/spec-implementation/implement-milestone",
             "software-development/spec-implementation/implement-spec",
         ),
+        ("examples/dynamic-map-worker", "examples/dynamic-map"),
         (
             "examples/supervision/implementation-worker",
             "examples/supervision/supervised-implementation",
@@ -1915,6 +1918,337 @@ fn research_program_separates_correctness_from_substantive_progress() {
     let record = prompt("record");
     assert!(record.contains("substantive progress separately from claim correctness"));
     assert!(record.contains("prohibit another action of the same kind"));
+}
+
+#[test]
+fn math_research_flows_satisfy_run_d_contracts() {
+    let math_flows = [
+        "math-research/explore-conjecture",
+        "math-research/formalize-result",
+        "math-research/prove-refute",
+        "math-research/research-program",
+    ];
+    for name in math_flows {
+        let flow = bundled_flow(name);
+        let lock = flow
+            .execution_lock
+            .as_ref()
+            .unwrap_or_else(|| panic!("{name}: missing execution_lock"));
+        assert_eq!(lock.scope, "project", "{name}");
+        assert_eq!(lock.key, "math-research", "{name}");
+        assert_eq!(lock.conflict_policy, "queue", "{name}");
+
+        for (id, node) in &flow.nodes {
+            let value = json!(node);
+            if value["kind"] == "tool" {
+                for (decision, route) in &node.routes {
+                    assert!(
+                        !route.description.contains("this node's prompt")
+                            && !route.description.contains("this node’s prompt"),
+                        "{name}/{id}.{decision}: bogus tool route description"
+                    );
+                }
+            }
+            if value["kind"] == "agent_task" {
+                let prompt = value["config"]["prompt"].as_str().unwrap_or_default();
+                assert!(
+                    !prompt.contains("Respond with ONLY a JSON decision envelope."),
+                    "{name}/{id}: redundant JSON envelope tail"
+                );
+                let has_session = value["runtime"]["session"].is_string();
+                let is_isolated = value["role"] == "adversarial-reviewer";
+                if !has_session || is_isolated {
+                    assert!(
+                        !node.routes.contains_key("unfinished"),
+                        "{name}/{id}: stateless/isolated node must not declare unfinished self-loop"
+                    );
+                }
+            }
+        }
+    }
+
+    // prove-refute contracts
+    let pr = bundled_flow("math-research/prove-refute");
+    let max_rounds = pr
+        .inputs
+        .iter()
+        .find(|input| input.key == "context.request.max_rounds")
+        .expect("max_rounds input");
+    assert_eq!(max_rounds.default, Some(json!("3")));
+    assert_eq!(
+        json!(pr.nodes["prepare_workspace"])["config"]["env_map"]["SPARK_MAX_ROUNDS"],
+        json!("context.request.max_rounds")
+    );
+    let arbiter = json!(pr.nodes["arbiter"]);
+    assert_eq!(arbiter["role"], json!("adversarial-reviewer"));
+    let arbiter_prompt = arbiter["config"]["prompt"].as_str().unwrap();
+    assert!(!arbiter_prompt.contains("prover-gate.log"));
+    assert!(!arbiter_prompt.contains("refuter-gate.log"));
+    for (id, session) in [
+        ("prove", "prover"),
+        ("refute", "refuter"),
+        ("synthesize", "synthesizer"),
+    ] {
+        let node = json!(pr.nodes[id]);
+        assert_eq!(node["role"], json!("author"), "prove-refute/{id}");
+        assert_eq!(
+            node["runtime"]["session"],
+            json!(session),
+            "prove-refute/{id}"
+        );
+        assert_eq!(node["runtime"]["max_visits"], json!(6), "prove-refute/{id}");
+    }
+    for id in ["prover_gate", "refuter_gate", "review_findings"] {
+        assert_eq!(
+            json!(pr.nodes[id])["runtime"]["max_visits"],
+            json!(6),
+            "prove-refute/{id}"
+        );
+    }
+    for id in [
+        "fan_out",
+        "join",
+        "arbiter",
+        "repair_statement",
+        "round_gate",
+    ] {
+        assert_eq!(
+            json!(pr.nodes[id])["runtime"]["max_visits"],
+            json!(32),
+            "prove-refute/{id}"
+        );
+    }
+
+    // research-program contracts
+    let rp = bundled_flow("math-research/research-program");
+    let max_actions = rp
+        .inputs
+        .iter()
+        .find(|input| input.key == "context.request.max_actions")
+        .expect("max_actions input");
+    assert_eq!(max_actions.r#type, "number");
+    assert!(!max_actions.required);
+    assert_eq!(max_actions.default, Some(json!(20)));
+    let budget_exit = rp
+        .exit_result("budget_reached")
+        .expect("budget_reached exit");
+    assert_eq!(
+        (budget_exit.name.as_str(), budget_exit.outcome.as_str()),
+        ("budget_reached", "failure")
+    );
+    assert_eq!(
+        route_to(&rp, "resolution", "budget_reached"),
+        "budget_reached"
+    );
+    assert_eq!(
+        json!(rp.nodes["assess"])["role"],
+        json!("adversarial-reviewer")
+    );
+    for id in ["research", "repair", "record"] {
+        assert_eq!(json!(rp.nodes[id])["role"], json!("author"), "{id}");
+    }
+    for id in [
+        "research",
+        "verify",
+        "repair_budget",
+        "repair",
+        "assess",
+        "record",
+        "commit",
+        "resolution",
+    ] {
+        assert_eq!(
+            json!(rp.nodes[id])["runtime"]["max_visits"],
+            json!(64),
+            "research-program/{id}"
+        );
+    }
+
+    // formalize-result contracts
+    let fr = bundled_flow("math-research/formalize-result");
+    let formalize = json!(fr.nodes["formalize"]);
+    assert_eq!(formalize["role"], json!("author"));
+    assert_eq!(formalize["runtime"]["session"], json!("formalizer"));
+    assert_eq!(formalize["runtime"]["max_visits"], json!(8));
+    assert!(!formalize["config"]["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("findings.md"));
+
+    // explore-conjecture contracts
+    let ec = bundled_flow("math-research/explore-conjecture");
+    for id in ["experiment", "synthesize"] {
+        let node = json!(ec.nodes[id]);
+        assert_eq!(node["role"], json!("author"), "explore-conjecture/{id}");
+        assert_eq!(
+            node["runtime"]["session"],
+            json!("experimenter"),
+            "explore-conjecture/{id}"
+        );
+        assert_eq!(
+            node["runtime"]["max_visits"],
+            json!(8),
+            "explore-conjecture/{id}"
+        );
+    }
+}
+
+#[test]
+fn examples_flows_satisfy_run_d_modernization_and_hygiene_contracts() {
+    for name in flows::starter_flow_names()
+        .expect("names")
+        .into_iter()
+        .filter(|name| name.starts_with("examples/"))
+    {
+        let flow = bundled_flow(&name);
+        for (id, node) in &flow.nodes {
+            let value = json!(node);
+            let kind = value["kind"].as_str().unwrap_or_default();
+            if kind == "exit" {
+                let cfg = &value["config"];
+                assert!(
+                    cfg.get("result_summary").is_none() || cfg["result_summary"].is_null(),
+                    "{name}/{id} must omit redundant result_summary: {cfg}"
+                );
+            }
+            if matches!(kind, "start" | "fan_in" | "tool" | "map") {
+                for (decision, route) in &node.routes {
+                    assert!(
+                        route.description.is_empty(),
+                        "{name}/{id}.{decision} should omit boilerplate route description"
+                    );
+                }
+            }
+            if kind == "agent_task" {
+                let prompt = value["config"]["prompt"].as_str().unwrap_or_default();
+                assert!(
+                    !prompt.contains("Respond with ONLY a JSON decision envelope."),
+                    "{name}/{id}: redundant JSON envelope tail"
+                );
+                let has_session = value["runtime"]["session"].is_string();
+                let is_isolated = value["role"] == "adversarial-reviewer";
+                if !has_session || is_isolated {
+                    assert!(
+                        !node.routes.contains_key("unfinished"),
+                        "{name}/{id}: stateless/isolated node must not declare unfinished self-loop"
+                    );
+                }
+            }
+        }
+    }
+
+    // examples/supervision/supervised-implementation
+    let sup = bundled_flow("examples/supervision/supervised-implementation");
+    let summary_input = sup
+        .inputs
+        .iter()
+        .find(|input| input.key == "context.request.summary")
+        .expect("supervised-implementation context.request.summary input");
+    assert!(summary_input.required);
+    let manager = json!(sup.nodes["manager"]);
+    assert_eq!(
+        manager["config"]["input_map"],
+        json!({"context.request.summary": "context.request.summary"})
+    );
+    assert!(manager["config"]["output_map"]
+        .as_object()
+        .is_some_and(|map| !map.is_empty()));
+    assert!(manager["manager"]["max_cycles"].is_null());
+    for id in ["summarize_success", "summarize_failure"] {
+        let node = json!(sup.nodes[id]);
+        let reads = node["contracts"]["reads_context"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect::<Vec<_>>();
+        for key in [
+            "stack.child.run_id",
+            "stack.child.status",
+            "stack.child.outcome",
+            "stack.child.failure_reason",
+        ] {
+            assert!(reads.contains(&key), "{id} missing {key}");
+        }
+        assert!(
+            reads.len() <= 8,
+            "{id} should not read unused stack.child.* keys: {reads:?}"
+        );
+    }
+
+    // examples/implement-review-loop
+    let irl = bundled_flow("examples/implement-review-loop");
+    for id in ["plan", "implement"] {
+        let node = json!(irl.nodes[id]);
+        assert_eq!(node["role"], json!("author"), "{id}");
+        assert_eq!(node["runtime"]["session"], json!("implementer"), "{id}");
+        assert_eq!(node["runtime"]["max_visits"], json!(5), "{id}");
+    }
+    let review = json!(irl.nodes["review"]);
+    assert_eq!(review["role"], json!("adversarial-reviewer"));
+    assert_eq!(review["runtime"]["max_visits"], json!(5));
+    assert_eq!(
+        review["routes"]["ready"]["clears_context"],
+        json!([
+            "context.review.summary",
+            "context.review.required_changes",
+            "context.review.blockers",
+        ])
+    );
+
+    // examples/dynamic-map + examples/dynamic-map-worker
+    let dm = bundled_flow("examples/dynamic-map");
+    let map_node = json!(dm.nodes["map_items"]);
+    assert_eq!(map_node["kind"], json!("map"));
+    assert_eq!(map_node["config"]["flow_ref"], json!("dynamic-map-worker"));
+    assert_eq!(
+        map_node["config"]["items_from"],
+        json!("context.request.items")
+    );
+    assert_eq!(map_node["config"]["id_field"], json!("id"));
+    assert_eq!(map_node["config"]["on_item_failure"], json!("continue"));
+    assert_eq!(
+        map_node["config"]["outputs_to"],
+        json!("context.map.results")
+    );
+    assert!(map_node["config"]["input_map"]
+        .as_object()
+        .is_some_and(|m| !m.is_empty()));
+    assert!(map_node["config"]["output_map"]
+        .as_object()
+        .is_some_and(|m| !m.is_empty()));
+    assert_eq!(route_to(&dm, "map_items", "done"), "summarize");
+    assert_eq!(route_to(&dm, "map_items", "partial"), "summarize");
+    assert_eq!(route_to(&dm, "map_items", "empty"), "done");
+    assert_eq!(route_to(&dm, "map_items", "failed"), "failed");
+
+    let worker = bundled_flow("examples/dynamic-map-worker");
+    let proc = json!(worker.nodes["process_item"]);
+    assert_eq!(
+        proc["contracts"]["writes_context"],
+        json!(["context.item.summary"])
+    );
+
+    // examples/parallel-review
+    let pr = bundled_flow("examples/parallel-review");
+    for (id, node) in &pr.nodes {
+        assert!(
+            node.label.chars().next().is_some_and(char::is_uppercase) && !node.label.contains('_'),
+            "examples/parallel-review/{id}: expected Title Case title, got '{}'",
+            node.label
+        );
+    }
+    for branch in ["branch_docs", "branch_tests"] {
+        assert_eq!(
+            json!(pr.nodes[branch])["contracts"]["writes_context"],
+            json!(["context.review.branch_findings"]),
+            "{branch}"
+        );
+    }
+    assert!(json!(pr.nodes["final_review"])["config"]["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("context.review.branch_findings"));
 }
 
 #[test]

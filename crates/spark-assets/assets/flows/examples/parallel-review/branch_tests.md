@@ -1,18 +1,17 @@
 ---
 type: agent_task
-title: branch_tests
+title: Review Tests
 contracts:
+  writes_context:
+  - context.review.branch_findings
   response: decision_envelope
 routes:
   blocked:
     to: failed
-    description: This node cannot complete its bounded task without unavailable input or authority and no honest local workaround or deferral remains; record the blocker and its evidence in notes and any required artifacts.
+    description: Test review cannot complete without unavailable input or authority; record the blocker in notes.
   done:
     to: fan_in
-    description: The bounded work required by this node’s prompt is complete, including its required outputs; this does not assert that the whole workflow objective is achieved.
-  unfinished:
-    to: branch_tests
-    description: Required work for this bounded node invocation remains and can be continued in the same session; no completed judgment is being asserted.
+    description: Test review is complete and its findings are written to context.review.branch_findings.
 ---
 
-Review test updates Respond with ONLY a JSON decision envelope.
+Review test updates and write your findings to `context.review.branch_findings`.

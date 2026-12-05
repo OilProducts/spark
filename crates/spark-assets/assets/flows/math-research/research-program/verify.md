@@ -3,16 +3,16 @@ type: tool
 title: Check Evidence
 config:
   decision_field: decision
+runtime:
+  max_visits: 64
 extensions:
   tool.artifacts.stderr: verify.stderr.txt
   tool.artifacts.stdout: verify.stdout.txt
 routes:
   passed:
     to: assess
-    description: The action has no proposed machine-checkable verifier or its verifier passed, and the corresponding marker was written.
   rejected:
     to: repair_budget
-    description: Required claim evidence is missing or malformed, or the action verifier did not pass; record the evidence for repair.
 ---
 
 ```sh

@@ -1,6 +1,6 @@
 ---
 type: parallel
-title: parallel_work
+title: Parallel Work
 config:
   branches:
   - branch_docs

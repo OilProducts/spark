@@ -3,16 +3,16 @@ type: tool
 title: Lean Gate
 config:
   decision_field: decision
+runtime:
+  max_visits: 8
 extensions:
   tool.artifacts.stderr: lean-gate.stderr.txt
   tool.artifacts.stdout: lean-gate.stdout.txt
 routes:
   passed:
     to: review_fidelity
-    description: The Lean build and proof-integrity scans passed.
   rejected:
     to: formalize
-    description: Deliverable proof sources are missing, the build did not pass, or a forbidden proof construct was found.
 ---
 
 ```sh
