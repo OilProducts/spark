@@ -10,15 +10,19 @@ extensions:
 routes:
   done:
     to: done
-    description: The bounded work required by this node’s prompt is complete, including its required outputs; this does not assert that the whole workflow objective is achieved.
 ---
 
 ```sh
 set -eu
-if git diff --quiet && git diff --cached --quiet && [ -z "$(git ls-files --others --exclude-standard)" ]; then
+git add -A -- . \
+  ':!.mathlab/round' \
+  ':!.mathlab/max-rounds' \
+  ':!.mathlab/*-gate.log' \
+  ':!prover/PROVED' \
+  ':!refuter/REFUTED'
+if git diff --cached --quiet; then
   echo "Skipping commit: no repository changes detected."
   exit 0
 fi
-git add -A
 git commit -m "ProveRefute: $(head -c 72 shared/statement.md 2>/dev/null | head -1 || echo session)"
 ```

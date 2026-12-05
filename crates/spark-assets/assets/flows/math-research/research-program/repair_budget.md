@@ -3,16 +3,16 @@ type: tool
 title: One Repair
 config:
   decision_field: decision
+runtime:
+  max_visits: 64
 extensions:
   tool.artifacts.stderr: repair-budget.stderr.txt
   tool.artifacts.stdout: repair-budget.stdout.txt
 routes:
   allowed:
     to: repair
-    description: The current action was read and the one-repair marker was successfully written; one focused repair is allowed.
   exhausted:
     to: assess
-    description: The marker already exists, so assess the existing evidence without another repair.
 ---
 
 ```sh

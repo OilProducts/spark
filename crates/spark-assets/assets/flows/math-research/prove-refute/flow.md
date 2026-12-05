@@ -26,6 +26,7 @@ inputs:
   type: string
   description: Maximum number of prove/refute rounds before the session synthesizes what it has (default 3).
   required: false
+  default: '3'
 metadata:
   math_research:
     launcher: true

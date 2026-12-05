@@ -10,12 +10,12 @@ extensions:
 routes:
   done:
     to: survey
-    description: The bounded work required by this node’s prompt is complete, including its required outputs; this does not assert that the whole workflow objective is achieved.
 ---
 
 ```sh
 set -eu
 mkdir -p .mathlab experiments
+rm -f .mathlab/verify.log
 if [ ! -f AGENTS.md ] && [ -f /opt/mathlab/workspace-template/AGENTS.md ]; then
   cp /opt/mathlab/workspace-template/AGENTS.md AGENTS.md
 fi
