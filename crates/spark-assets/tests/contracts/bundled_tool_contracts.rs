@@ -188,16 +188,50 @@ fn research_verify_rejects_missing_evidence_and_passes_unverifiable_claims() {
 #[test]
 fn implement_change_validate_reports_the_wrapped_command_status_as_data() {
     const TOOL: &str = "software-development/implement-change/validate";
-    if !have(&["jq"], "implement_change_validate") {
+    if !have(&["jq", "git"], "implement_change_validate") {
         return;
     }
     let temp = tempfile::tempdir().unwrap();
     let workspace = temp.path().to_str().unwrap();
+    for args in [
+        &["init"][..],
+        &["config", "user.name", "Contracts"][..],
+        &["config", "user.email", "contracts@example.com"][..],
+    ] {
+        assert!(Command::new("git")
+            .args(args)
+            .current_dir(temp.path())
+            .status()
+            .unwrap()
+            .success());
+    }
+    std::fs::write(temp.path().join("seed.txt"), "seed\n").unwrap();
+    for args in [&["add", "seed.txt"][..], &["commit", "-m", "initial"][..]] {
+        assert!(Command::new("git")
+            .args(args)
+            .current_dir(temp.path())
+            .status()
+            .unwrap()
+            .success());
+    }
+    let head = String::from_utf8(
+        Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(temp.path())
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+
     let run = |command: &str| {
         run_tool(
             TOOL,
             temp.path(),
             &[
+                ("context.task.artifact_path", ""),
                 ("context.task.validation_command", command),
                 ("context.workspace.path", workspace),
             ],
@@ -206,13 +240,19 @@ fn implement_change_validate_reports_the_wrapped_command_status_as_data() {
     let passed = decision_output(TOOL, &run("true"));
     assert_eq!(
         passed,
-        json!({"decision": "passed", "command_exit_code": 0, "command_output": ""})
+        json!({
+            "decision": "passed",
+            "command_exit_code": 0,
+            "command_output": "",
+            "commit": head,
+        })
     );
 
     let rejected = decision_output(TOOL, &run("echo 'quote \" and\ttab'; exit 3"));
     assert_eq!(rejected["decision"], "rejected");
     assert_eq!(rejected["command_exit_code"], 3);
     assert_eq!(rejected["command_output"], "quote \" and\ttab\n");
+    assert!(rejected["commit"].is_null());
 
     // Every output_map source is present in the decision object.
     let config =
@@ -221,12 +261,18 @@ fn implement_change_validate_reports_the_wrapped_command_status_as_data() {
         assert!(rejected.get(source.as_str().unwrap()).is_some(), "{source}");
     }
 
+    // Uncommitted worktree changes after passing validation fail as an execution error.
+    std::fs::write(temp.path().join("dirty.txt"), "uncommitted\n").unwrap();
+    assert_execution_error(TOOL, &run("true"));
+    std::fs::remove_file(temp.path().join("dirty.txt")).unwrap();
+
     // A missing workspace is the wrapper's own failure, not a rejection.
     let missing = temp.path().join("missing");
     let output = run_tool(
         TOOL,
         temp.path(),
         &[
+            ("context.task.artifact_path", ""),
             ("context.task.validation_command", "true"),
             ("context.workspace.path", missing.to_str().unwrap()),
         ],

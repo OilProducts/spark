@@ -2,11 +2,10 @@
 type: tool
 title: Prepare Integration
 config:
+  decision_field: decision
   env_map:
     SPARK_RUN_ID: internal.run_id
-    SPARK_SOURCE_REF: context.task.source_ref
-  exit_codes:
-    '0': next
+    SPARK_SOURCE_REF: context.request.source_ref
   output_map:
     context.integration.conflict_count: conflict_count
     context.integration.path: path
@@ -23,9 +22,12 @@ contracts:
   - context.integration.conflict_count
   - context.integration.target_moved
 routes:
-  next:
-    to: check_conflicts
-    description: Integration preparation completed; inspect its conflict count.
+  conflicts:
+    to: resolve_conflicts
+  tested:
+    to: finish_merge
+  untested:
+    to: check_validation_command
 ---
 
 ```sh
@@ -77,6 +79,13 @@ case "$conflicts" in
     exit 1
     ;;
 esac
-printf '{"path":"%s","target_branch":"%s","target_commit":"%s","source_commit":"%s","conflict_count":%s,"target_moved":"%s"}' \
-  "$worktree" "$target_branch" "$target_commit" "$source_commit" "$conflicts" "$target_moved"
+if [ "$conflicts" -gt 0 ]; then
+  decision=conflicts
+elif [ "$target_moved" = "true" ]; then
+  decision=untested
+else
+  decision=tested
+fi
+printf '{"decision":"%s","path":"%s","target_branch":"%s","target_commit":"%s","source_commit":"%s","conflict_count":%s,"target_moved":%s}' \
+  "$decision" "$worktree" "$target_branch" "$target_commit" "$source_commit" "$conflicts" "$target_moved"
 ```

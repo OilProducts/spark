@@ -17,7 +17,6 @@ contracts:
   writes_context:
   - context.review.summary
   - context.review.required_changes
-  - context.review.contested
   - context.review.concerns
   response: decision_envelope
 routes:
@@ -27,12 +26,16 @@ routes:
   fix:
     to: implement
     description: The review found blocking defects in correctness, conceptual cleanliness, scope discipline, or local regressions requiring another pass.
+    clears_context:
+    - context.validation.command_exit_code
+    - context.validation.command_output
   ready:
     to: validate
     description: The change is correct, conceptually clean, properly scoped, and ready for the validation gate.
-  unfinished:
-    to: review
-    description: Required review work remains; the review runs again in a fresh session.
+    clears_context:
+    - context.review.summary
+    - context.review.required_changes
+    - context.review.contested
 ---
 
 Review the committed change at HEAD in the isolated worktree at `context.workspace.path` across the cumulative diff from `context.workspace.base_commit` to HEAD. Record the HEAD commit ID in your notes, and verify there are no uncommitted task changes and HEAD is unchanged after your checks.
@@ -48,4 +51,4 @@ To block on a defect, name what reaches it in real use and what breaks; record n
 
 When `context.review.required_changes` or `context.review.summary` is present from an earlier review pass, verify those fixes and check for regressions they introduced (inspecting `git log` from `context.workspace.base_commit` to HEAD when helpful). Do not reverse a design direction requested by an earlier review pass unless it causes a concrete defect in real use or violates `context.request.objective` or `context.request.constraints`.
 
-This node may read files and run commands in the worktree, but must not edit files, stage, or commit. For `fix`, set `context.review.summary` (concise verdict with evidence), `context.review.required_changes` (actionable findings: each defect, what reaches it, and the outcome needed, plus any delete-or-simplify items), and `context.review.concerns`. For `ready`, set `context.review.concerns`, and clear `context.review.summary`, `context.review.required_changes`, and `context.review.contested` to null. Choose `blocked` only when you cannot complete the review at all; finding defects is `fix`, not `blocked`. Respond with ONLY a JSON decision envelope.
+This node may read files and run commands in the worktree, but must not edit files, stage, or commit. For `fix`, set `context.review.summary` (concise verdict with evidence), `context.review.required_changes` (actionable findings: each defect, what reaches it, and the outcome needed, plus any delete-or-simplify items), and `context.review.concerns`. For `ready`, set `context.review.concerns`. Choose `blocked` only when you cannot complete the review at all; finding defects is `fix`, not `blocked`.

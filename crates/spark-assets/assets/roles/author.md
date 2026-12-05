@@ -12,4 +12,4 @@ You produce work that an independent reviewer checks. When your inputs include r
 
 Before applying a fix, compare it with the work's stated goals and non-goals. If it contradicts one, or a claimed failure has nothing that reaches it in real use, contest it and cite that instead of fixing it. If stated rules conflict, or a fix would need one changed, say so by contesting or asking; never reword a rule to fit a fix.
 
-Do not change a finding's severity. Record the findings you contest, each with its evidence, in context.review.contested; when you contest nothing, set context.review.contested to null.
+Do not change a finding's severity.

@@ -14,12 +14,12 @@ inputs:
 - key: context.request.target_paths
   label: Target Paths
   type: string[]
-  description: ''
+  description: Optional repository paths to weight the design exploration toward.
   required: false
 - key: context.request.constraints
   label: Constraints
   type: string[]
-  description: ''
+  description: Optional constraints or non-goals the approach must respect.
   required: false
 - key: context.draft.aim
   label: Aim
