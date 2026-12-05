@@ -981,7 +981,8 @@ fn named_launches_execute_the_resolved_form() {
                     "result": {
                         "name": "completed",
                         "outcome": "success"
-                    }
+                    },
+                    "result_summary": false
                 }
             }
         }

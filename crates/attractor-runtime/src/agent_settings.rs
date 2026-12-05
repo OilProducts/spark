@@ -117,76 +117,108 @@ pub fn resolve_launch(
     roles: &BTreeMap<String, ExecutionConfig>,
     context: &ContextMap,
 ) -> Result<(AgentSettings, BTreeMap<String, AgentSettings>), String> {
+    resolve_launch_with_map_item_execution(flow, overrides, roles, None, context)
+}
+
+/// Like [`resolve_launch`], with an optional `type: map` item flat execution
+/// layer resolved above `role` and below `node.execution` and `node_overrides`.
+pub fn resolve_launch_with_map_item_execution(
+    flow: &FlowDefinition,
+    overrides: &BTreeMap<String, ExecutionConfig>,
+    roles: &BTreeMap<String, ExecutionConfig>,
+    map_item_execution: Option<&ExecutionConfig>,
+    context: &ContextMap,
+) -> Result<(AgentSettings, BTreeMap<String, AgentSettings>), String> {
     let work_area = context
         .get("internal.run_workdir")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|path| !path.is_empty())
         .map(Path::new);
-    resolve_launch_in(flow, overrides, roles, context, work_area)
+    resolve_launch_in(
+        flow,
+        overrides,
+        roles,
+        map_item_execution,
+        context,
+        work_area,
+    )
 }
 
 fn resolve_launch_in(
     flow: &FlowDefinition,
     overrides: &BTreeMap<String, ExecutionConfig>,
     roles: &BTreeMap<String, ExecutionConfig>,
+    map_item_execution: Option<&ExecutionConfig>,
     context: &ContextMap,
     work_area: Option<&Path>,
 ) -> Result<(AgentSettings, BTreeMap<String, AgentSettings>), String> {
-    let launch = launch_layers(context);
-    let defaults = defaults_layer(&flow.defaults);
+    let map_item = map_item_execution.filter(|layer| **layer != ExecutionConfig::default());
+    let map_item_selected = map_item.map(selection).transpose()?.flatten();
     let group = context
         .get(MODEL_DEFAULTS_SNAPSHOT_KEY)
         .and_then(|snapshot| snapshot.get("group"))
         .map(|group| serde_json::from_value::<ModelSettings>(group.clone()))
         .transpose()
         .map_err(|error| format!("Invalid captured model settings: {error}"))?;
-    let workspace = group.as_ref().map(workspace_layer).unwrap_or_default();
-    let mut below = launch;
-    below.extend([defaults, workspace]);
-    let chosen = below.len() - 1;
-    // Stop at the first run-wide layer that selects a harness: layers below it
-    // (including an invalid or removed workspace default) are unreachable by
-    // the run and every node, so they are neither resolved nor validated.
-    let mut selections = Vec::with_capacity(below.len());
-    let mut below_owner = None;
-    for (index, layer) in below.iter().enumerate() {
-        let selected = selection(layer)?;
-        let is_owner = selected.is_some();
-        selections.push(selected);
-        if is_owner {
-            below_owner = Some(index);
-            break;
+    let mut below = Vec::new();
+    let mut below_uses_workspace = false;
+    if map_item_selected.is_none() {
+        let launch = launch_layers(context);
+        let defaults = defaults_layer(&flow.defaults);
+        let workspace = group.as_ref().map(workspace_layer).unwrap_or_default();
+        below = launch;
+        below.extend([defaults, workspace]);
+        let chosen = below.len() - 1;
+        // Stop at the first run-wide layer that selects a harness: layers below it
+        // (including an invalid or removed workspace default) are unreachable by
+        // the run and every node, so they are neither resolved nor validated.
+        let mut selections = Vec::with_capacity(below.len());
+        let mut below_owner = None;
+        for (index, layer) in below.iter().enumerate() {
+            let selected = selection(layer)?;
+            let is_owner = selected.is_some();
+            selections.push(selected);
+            if is_owner {
+                below_owner = Some(index);
+                break;
+            }
         }
+        let active_below = below_owner.map_or(below.len(), |index| index + 1);
+        below_uses_workspace = below_owner.is_none() || below_owner == Some(chosen);
+        // A launch's chosen effort (its request's, the flow's default) is
+        // normalized as a stored setting is, for the harness it applies to (its
+        // layer's, else the one below): known levels are lowercased for every
+        // harness but ACP, and other effort IDs are opaque and kept.
+        let mut harness = AgentSettings::default().provider;
+        for (index, (layer, selection)) in below[..active_below]
+            .iter_mut()
+            .zip(&selections)
+            .enumerate()
+            .rev()
+        {
+            if let Some(selection) = selection {
+                harness = selection.clone();
+            }
+            if index == chosen {
+                continue;
+            }
+            layer.reasoning_effort = layer
+                .reasoning_effort
+                .as_deref()
+                .map(|effort| {
+                    spark_agent_adapter::config::validate_reasoning_effort(effort, Some(&harness))
+                })
+                .transpose()?;
+        }
+        below.truncate(active_below);
     }
-    let active_below = below_owner.map_or(below.len(), |index| index + 1);
-    // A launch's chosen effort (its request's, the flow's default) is
-    // normalized as a stored setting is, for the harness it applies to (its
-    // layer's, else the one below): known levels are lowercased for every
-    // harness but ACP, and other effort IDs are opaque and kept.
-    let mut harness = AgentSettings::default().provider;
-    for (index, (layer, selection)) in below[..active_below]
-        .iter_mut()
-        .zip(&selections)
-        .enumerate()
-        .rev()
-    {
-        if let Some(selection) = selection {
-            harness = selection.clone();
-        }
-        if index == chosen {
-            continue;
-        }
-        layer.reasoning_effort = layer
-            .reasoning_effort
-            .as_deref()
-            .map(|effort| {
-                spark_agent_adapter::config::validate_reasoning_effort(effort, Some(&harness))
-            })
-            .transpose()?;
-    }
-    let below = below[..active_below].iter().collect::<Vec<_>>();
+    let below = below.iter().collect::<Vec<_>>();
     let none = ExecutionConfig::default();
+    let run_layers = map_item
+        .into_iter()
+        .chain(below.iter().copied())
+        .collect::<Vec<_>>();
     let node_layers = flow
         .nodes
         .iter()
@@ -195,6 +227,7 @@ fn resolve_launch_in(
             let layers = [
                 overrides.get(id).unwrap_or(&none),
                 node.execution.as_ref().unwrap_or(&none),
+                map_item.unwrap_or(&none),
                 roles.get(id).unwrap_or(&none),
             ]
             .into_iter()
@@ -203,7 +236,7 @@ fn resolve_launch_in(
             (id, layers)
         })
         .collect::<Vec<_>>();
-    let mut run = resolve_agent_settings(&below)?;
+    let mut run = resolve_agent_settings(&run_layers)?;
     let mut nodes = node_layers
         .iter()
         .map(|(id, layers)| {
@@ -217,7 +250,7 @@ fn resolve_launch_in(
     // runs over the run-wide layers, so one takes from them exactly when no
     // run-wide layer above them selects a harness. Probing an ACP harness is
     // left to check_models, for the settings that resolve to it.
-    if let Some(group) = group.filter(|_| below_owner.is_none() || below_owner == Some(chosen)) {
+    if let Some(group) = group.filter(|_| below_uses_workspace) {
         spark_agent_adapter::config::validate_model_settings_fields(&group)?;
     }
     check_models(&mut run, &mut nodes, context, work_area)?;
@@ -433,6 +466,19 @@ pub fn launch_record(
     roles: BTreeMap<String, ExecutionConfig>,
     context: &ContextMap,
 ) -> Result<AgentSettings, String> {
+    launch_record_with_map_item_execution(record, flow, overrides, roles, None, context)
+}
+
+/// Like [`launch_record`], with an optional `type: map` item flat execution
+/// layer resolved above `role` and below `node.execution` and `node_overrides`.
+pub fn launch_record_with_map_item_execution(
+    record: &mut RunRecord,
+    flow: &FlowDefinition,
+    overrides: BTreeMap<String, ExecutionConfig>,
+    roles: BTreeMap<String, ExecutionConfig>,
+    map_item_execution: Option<&ExecutionConfig>,
+    context: &ContextMap,
+) -> Result<AgentSettings, String> {
     let work_area = [
         record.project_path.as_str(),
         record.working_directory.as_str(),
@@ -441,7 +487,14 @@ pub fn launch_record(
     .map(str::trim)
     .find(|path| !path.is_empty())
     .map(Path::new);
-    let (run, nodes) = resolve_launch_in(flow, &overrides, &roles, context, work_area)?;
+    let (run, nodes) = resolve_launch_in(
+        flow,
+        &overrides,
+        &roles,
+        map_item_execution,
+        context,
+        work_area,
+    )?;
     record.model = run.model.clone().unwrap_or_default();
     record.provider = run.provider.clone();
     record.llm_provider = run.provider.clone();

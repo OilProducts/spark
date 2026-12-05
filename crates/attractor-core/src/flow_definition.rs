@@ -202,6 +202,10 @@ pub struct FlowRoute {
     pub description: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
+    /// Flow-owned `context.*` keys removed from the active context when this
+    /// route is taken.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clears_context: Vec<String>,
     /// Presentation metadata, such as canvas layout hints.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extensions: BTreeMap<String, Value>,
@@ -255,11 +259,12 @@ pub enum NodeConfig {
     Start {},
     Exit {
         result: ExitResult,
-        /// When true, reaching this exit produces the run result by pointing
-        /// a summarizer agent at the run's recorded transcripts and
-        /// artifacts. Failed runs use the first opted-in exit by node ID.
-        #[serde(default, skip_serializing_if = "is_false")]
-        result_summary: bool,
+        /// Whether reaching this exit produces the run result by pointing a
+        /// summarizer agent at the run's recorded transcripts and artifacts.
+        /// When omitted (`None`), root runs default to `true` and child runs
+        /// default to `false`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result_summary: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         result_summary_prompt: Option<String>,
     },
@@ -1205,6 +1210,27 @@ impl FlowDefinition {
                     decision: Some(decision.clone()),
                     node_label: None,
                 });
+            }
+            let mut seen_clears = BTreeSet::new();
+            for key in &route.clears_context {
+                if let Some(mut diagnostic) = context_key_diagnostic(
+                    Some(node_id),
+                    &format!("routes.{decision}.clears_context"),
+                    key,
+                    true,
+                ) {
+                    diagnostic.decision = Some(decision.clone());
+                    diagnostics.push(diagnostic);
+                } else if !seen_clears.insert(key.as_str()) {
+                    diagnostics.push(decision_diagnostic(
+                        "clears_context",
+                        format!(
+                            "{file}: decision '{decision}' lists duplicate clears_context key '{key}'"
+                        ),
+                        node_id,
+                        decision,
+                    ));
+                }
             }
             for key in route
                 .extensions

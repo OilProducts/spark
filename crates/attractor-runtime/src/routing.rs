@@ -92,6 +92,13 @@ pub fn select_transition(
     })
 }
 
+/// Flow-owned `context.*` keys cleared when `transition` is taken.
+pub fn route_clears_context<'a>(flow: &'a FlowDefinition, transition: &Transition) -> &'a [String] {
+    flow.route(&transition.from, &transition.decision)
+        .map(|route| route.clears_context.as_slice())
+        .unwrap_or(&[])
+}
+
 /// Why a returned decision selects nothing: the decision and the node's
 /// full declared decision-to-target set.
 pub fn no_matching_route_reason(flow: &FlowDefinition, node_id: &str, decision: &str) -> String {

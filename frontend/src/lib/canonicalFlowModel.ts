@@ -162,7 +162,7 @@ const NODE_EXTENSION_CORE_KEYS = new Set([
     'stack.child_autostart',
     'max_parallel',
 ])
-const EDGE_EXTENSION_CORE_KEYS = new Set(['kind', 'decision', 'description', 'label', 'extensions'])
+const EDGE_EXTENSION_CORE_KEYS = new Set(['kind', 'decision', 'description', 'label', 'clears_context', 'extensions'])
 const VALID_NODE_KINDS = new Set<string>([
     'start',
     'exit',
@@ -287,6 +287,9 @@ function flowEdgesFromDefinition(flow: CanonicalFlowDefinition, previewEdges: Ar
         const routeEdges: CanonicalFlowEdge[] = routes.flatMap(([decision, routeValue]) => {
             const route = asUnknownRecord(routeValue)
             if (typeof route?.to !== 'string') return []
+            const clearsContext = Array.isArray(route.clears_context)
+                ? route.clears_context.filter((key): key is string => typeof key === 'string')
+                : []
             return [{
                 source,
                 target: route.to,
@@ -296,6 +299,7 @@ function flowEdgesFromDefinition(flow: CanonicalFlowDefinition, previewEdges: Ar
                     decision,
                     description: typeof route.description === 'string' ? route.description : '',
                     label: typeof route.label === 'string' ? route.label : '',
+                    ...(clearsContext.length > 0 ? { clears_context: clearsContext } : {}),
                 },
             }]
         })
@@ -777,10 +781,12 @@ function nodeRoutingFromEdges(kind: string, edges: CanonicalFlowEdge[]) {
                 suffix += 1
             } while (taken.has(decision) || routes.has(decision))
         }
+        const clearsContext = parseStringArrayJson(edge.attrs.clears_context)
         routes.set(decision, compactObject({
             to: edge.target,
             description: readStringAttr(edge.attrs, 'description').trim() || undefined,
             label: readStringAttr(edge.attrs, 'label') || undefined,
+            clears_context: clearsContext.length > 0 ? clearsContext : undefined,
             extensions: extensionAttrs(edge.attrs, EDGE_EXTENSION_CORE_KEYS),
         }))
     })

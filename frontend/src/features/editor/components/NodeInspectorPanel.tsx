@@ -317,23 +317,29 @@ export function NodeInspectorPanel({
                                         <option value="failure">Failure</option>
                                     </NativeSelect>
                                 </div>
-                                <div className="flex items-start gap-2">
-                                    <Checkbox
+                                <div className="space-y-1.5">
+                                    <Label htmlFor={`${id}-exit-result-summary`}>Result summary</Label>
+                                    <NativeSelect
                                         id={`${id}-exit-result-summary`}
                                         aria-describedby={`${id}-exit-result-summary-help`}
-                                        checked={config.result_summary === true}
-                                        onCheckedChange={(checked) => onPropertyChange('config.result_summary', checked === true)}
-                                    />
-                                    <div className="space-y-0.5">
-                                        <Label htmlFor={`${id}-exit-result-summary`} className="text-sm font-medium">
-                                            Summarize the run here
-                                        </Label>
-                                        <p id={`${id}-exit-result-summary-help`} className="text-xs text-muted-foreground">
-                                            When a run ends at this exit, an agent reads the run&apos;s records and writes its result.
-                                        </p>
-                                    </div>
+                                        value={config.result_summary === true ? 'true' : config.result_summary === false ? 'false' : ''}
+                                        onChange={(event) => {
+                                            const next = event.target.value
+                                            onPropertyChange(
+                                                'config.result_summary',
+                                                next === 'true' ? true : next === 'false' ? false : undefined,
+                                            )
+                                        }}
+                                    >
+                                        <option value="">Default (on for root runs, off for child runs)</option>
+                                        <option value="true">Always summarize</option>
+                                        <option value="false">Never summarize</option>
+                                    </NativeSelect>
+                                    <p id={`${id}-exit-result-summary-help`} className="text-xs text-muted-foreground">
+                                        When enabled for a run ending at this exit, an agent reads the run&apos;s records and writes its result.
+                                    </p>
                                 </div>
-                                {config.result_summary === true ? (
+                                {config.result_summary !== false ? (
                                     <div className="space-y-1.5">
                                         <Label htmlFor={`${id}-exit-result-summary-prompt`}>Summary instructions</Label>
                                         <Textarea

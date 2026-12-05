@@ -138,6 +138,10 @@ impl AttractorContext {
         self.values.get(key)
     }
 
+    pub fn remove(&mut self, key: &str) -> Option<ContextValue> {
+        self.values.remove(key)
+    }
+
     pub fn get_string(&self, key: &str) -> String {
         self.get_string_or(key, "")
     }

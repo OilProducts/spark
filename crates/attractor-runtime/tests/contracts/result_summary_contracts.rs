@@ -20,7 +20,7 @@ struct ObservedSummaryCall {
     node_id: String,
 }
 
-fn summary_exit(result_summary: bool, prompt: Option<&str>) -> FlowNode {
+fn summary_exit(result_summary: Option<bool>, prompt: Option<&str>) -> FlowNode {
     FlowNode {
         kind: NodeKind::Exit,
         config: Some(NodeConfig::Exit {
@@ -164,7 +164,7 @@ fn opted_in_exit_summarizes_completed_run_from_run_directory() {
         &temp.path().join("runs"),
         &workdir,
         "run-summary-ok",
-        flow_with_exit("printf worked", summary_exit(true, None)),
+        flow_with_exit("printf worked", summary_exit(Some(true), None)),
     );
     assert_eq!(status, "completed");
 
@@ -205,7 +205,7 @@ fn opted_in_exit_summarizes_failed_run_and_preserves_failure_reason() {
         "run-summary-fail",
         flow_with_exit(
             "echo boom-reason >&2; exit 1",
-            summary_exit(true, Some("Explain what blocked this run.")),
+            summary_exit(Some(true), Some("Explain what blocked this run.")),
         ),
     );
     assert_eq!(status, "failed");
@@ -242,7 +242,7 @@ fn exit_without_opt_in_keeps_source_artifact_result() {
         &temp.path().join("runs"),
         &workdir,
         "run-summary-off",
-        flow_with_exit("printf plain-output", summary_exit(false, None)),
+        flow_with_exit("printf plain-output", summary_exit(Some(false), None)),
     );
     assert_eq!(status, "completed");
     assert!(
@@ -270,7 +270,7 @@ fn summarizer_failure_falls_back_and_records_the_error() {
             Some(false),
         ))
     });
-    let flow = flow_with_exit("printf still-here", summary_exit(true, None));
+    let flow = flow_with_exit("printf still-here", summary_exit(Some(true), None));
     let mut record = RunRecord::new("run-summary-broken", workdir.to_string_lossy());
     record.flow_name = flow.title.clone();
     let launch_context = LaunchContext::empty();
@@ -322,7 +322,7 @@ fn summarizer_resolves_through_the_real_codergen_graph_lookup() {
     let workdir = temp.path().join("project");
     std::fs::create_dir_all(&workdir).expect("workdir");
     let store = RunStore::for_runs_dir(temp.path().join("runs"));
-    let flow = flow_with_exit("printf worked", summary_exit(true, None));
+    let flow = flow_with_exit("printf worked", summary_exit(Some(true), None));
     let mut record = RunRecord::new("run-summary-lookup", workdir.to_string_lossy());
     record.flow_name = flow.title.clone();
     let launch_model_context = attractor_core::ContextMap::from([
@@ -433,7 +433,7 @@ fn execution_finalizes_before_return_on_every_exit_without_replacing_outcome() {
                 (polls == 2 && mode == "cancel").then_some(ExecutionControlAction::Cancel)
             },
         );
-        let mut flow = flow_with_exit("true", summary_exit(false, None));
+        let mut flow = flow_with_exit("true", summary_exit(Some(false), None));
         if mode == "invalid" {
             flow.nodes.clear();
         }
@@ -481,5 +481,123 @@ fn execution_finalizes_before_return_on_every_exit_without_replacing_outcome() {
                 .count(),
             1
         );
+    }
+}
+
+#[test]
+fn root_runs_default_result_summary_on_and_child_runs_default_off() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let workdir = temp.path().join("project");
+    std::fs::create_dir_all(&workdir).expect("workdir");
+
+    // 1. Root run with omitted result_summary (None) summarizes on completion.
+    let (status, observed, store) = execute_flow(
+        &temp.path().join("runs"),
+        &workdir,
+        "root-default-ok",
+        flow_with_exit("printf worked", summary_exit(None, None)),
+    );
+    assert_eq!(status, "completed");
+    assert_eq!(observed.lock().unwrap().len(), 1);
+    let result = read_result(&store, "root-default-ok");
+    assert_eq!(result.display_mode.as_deref(), Some("summary"));
+    assert!(result.summary_enabled);
+
+    // 2. Root run with omitted result_summary (None) summarizes on unhandled failure.
+    let (status, observed, store) = execute_flow(
+        &temp.path().join("runs"),
+        &workdir,
+        "root-default-fail",
+        flow_with_exit("echo boom >&2; exit 1", summary_exit(None, None)),
+    );
+    assert_eq!(status, "failed");
+    assert_eq!(observed.lock().unwrap().len(), 1);
+    let result = read_result(&store, "root-default-fail");
+    assert_eq!(result.display_mode.as_deref(), Some("summary"));
+    assert!(result.summary_enabled);
+
+    // 3. Root run on unhandled failure skips summarization when every exit sets Some(false).
+    let (status, observed, store) = execute_flow(
+        &temp.path().join("runs"),
+        &workdir,
+        "root-disabled-fail",
+        flow_with_exit("echo boom >&2; exit 1", summary_exit(Some(false), None)),
+    );
+    assert_eq!(status, "failed");
+    assert!(observed.lock().unwrap().is_empty());
+    let result = read_result(&store, "root-disabled-fail");
+    assert!(!result.summary_enabled);
+    assert_eq!(result.display_mode, None);
+
+    // 4. Child run (parent_run_id set) with omitted result_summary (None) skips summarization,
+    //    and explicit Some(true) enables it on a child run.
+    for (run_id, exit_flag, expect_summary, via_context_only) in [
+        ("child-default-off", None, false, false),
+        ("child-context-default-off", None, false, true),
+        ("child-explicit-on", Some(true), true, false),
+    ] {
+        let observed = Arc::new(Mutex::new(Vec::<ObservedSummaryCall>::new()));
+        let recorder = Arc::clone(&observed);
+        let mut runner = RuntimeHandlerRunner::new();
+        runner.register_thread_safe_handler_fn(HANDLER_CODERGEN, move |runtime| {
+            recorder
+                .lock()
+                .expect("record call")
+                .push(ObservedSummaryCall {
+                    prompt: runtime.prompt.clone(),
+                    workdir: runtime.run_workdir.clone(),
+                    node_id: runtime.node_id.clone(),
+                });
+            Ok(Outcome {
+                raw_response_text: CANNED_SUMMARY.to_string(),
+                ..Outcome::completed("")
+            })
+        });
+        let store = RunStore::for_runs_dir(temp.path().join("runs"));
+        let flow = flow_with_exit("printf child-output", summary_exit(exit_flag, None));
+        let mut record = RunRecord::new(run_id, workdir.to_string_lossy());
+        record.flow_name = flow.title.clone();
+        let runtime_context = attractor_core::ContextMap::from([(
+            "internal.run_workdir".to_string(),
+            serde_json::json!(workdir.to_string_lossy().to_string()),
+        )]);
+        if via_context_only {
+            record.root_run_id = Some("root-owner".to_string());
+        } else {
+            record.parent_run_id = Some("root-owner".to_string());
+            record.root_run_id = Some("root-owner".to_string());
+        }
+        let launch_context = LaunchContext::empty();
+        let paths = prepare_fresh_run(
+            &store,
+            &record,
+            &flow,
+            None,
+            None,
+            &launch_context,
+            &runtime_context,
+        )
+        .expect("prepare child run");
+        let status = PipelineExecutor::new(runner)
+            .execute(ExecuteRunRequest {
+                store: store.clone(),
+                record,
+                flow,
+                flow_definition_json: None,
+                launch_context,
+                runtime_context,
+                max_steps: None,
+                start: ExecutionStart::Prepared { paths },
+            })
+            .expect("execute child run")
+            .status;
+        assert_eq!(status, "completed");
+        assert_eq!(
+            observed.lock().unwrap().len(),
+            usize::from(expect_summary),
+            "{run_id}"
+        );
+        let result = read_result(&store, run_id);
+        assert_eq!(result.summary_enabled, expect_summary, "{run_id}");
     }
 }
