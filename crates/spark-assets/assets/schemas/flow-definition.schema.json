@@ -291,7 +291,6 @@
       "description": "One declared decision: its target and what choosing it means. `label` is display text only; it has no routing authority.",
       "properties": {
         "description": {
-          "default": "",
           "type": "string"
         },
         "extensions": {

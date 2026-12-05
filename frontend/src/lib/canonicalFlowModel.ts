@@ -744,7 +744,7 @@ export function duplicateDecisionsInFlow(flow: unknown): string[] {
 
 // Edges leaving a node, serialized back into that node's own `routes` map
 // (or, for a fork, its branches and join). A drawn edge without a decision ID
-// gets a free `next`-style ID; validation then asks for its description.
+// gets a free `next`-style ID.
 function nodeRoutingFromEdges(kind: string, edges: CanonicalFlowEdge[]) {
     if (kind === 'parallel') {
         const joinEdge = edges.find((edge) => edge.attrs.kind === 'join')
@@ -779,7 +779,7 @@ function nodeRoutingFromEdges(kind: string, edges: CanonicalFlowEdge[]) {
         }
         routes.set(decision, compactObject({
             to: edge.target,
-            description: readStringAttr(edge.attrs, 'description'),
+            description: readStringAttr(edge.attrs, 'description').trim() || undefined,
             label: readStringAttr(edge.attrs, 'label') || undefined,
             extensions: extensionAttrs(edge.attrs, EDGE_EXTENSION_CORE_KEYS),
         }))

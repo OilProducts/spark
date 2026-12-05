@@ -6,6 +6,7 @@ import {
   resolveNodeFieldDiagnostics,
 } from '@/lib/inspectorFieldDiagnostics'
 import { getHandlerType, getNodeFieldVisibility } from '@/lib/nodeVisibility'
+import { EdgeInspectorPanel } from '@/features/editor/components/EdgeInspectorPanel'
 import { NodeInspectorPanel } from '@/features/editor/components/NodeInspectorPanel'
 import { applyNodePropertyChangeToData } from '@/features/editor/Sidebar'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -794,5 +795,50 @@ describe('Accessible node inspector fields', () => {
     expect(screen.queryByRole('button', { name: 'Add route' })).not.toBeInTheDocument()
     rerender(<NodeInspectorPanel {...panelProps('exit')} />)
     expect(screen.queryByRole('region', { name: 'Routes' })).not.toBeInTheDocument()
+  })
+
+  it('marks route description required only for agent_task and human_gate sources and still shows diagnostics', () => {
+    const baseProps: ComponentProps<typeof EdgeInspectorPanel> = {
+      selectedEdge: {
+        id: 'e-route',
+        source: 'step_1',
+        target: 'done',
+        data: { kind: 'route', decision: 'next', description: '', label: '' },
+      },
+      selectedEdgeExtensionEntries: [],
+      edgeFieldDiagnostics: {},
+      isForkEdge: false,
+      requiresDescription: false,
+      stepTitle: (nodeId) => nodeId,
+      targets: [{ id: 'done', title: 'Done' }],
+      onOpenStep: vi.fn(),
+      onTargetChange: vi.fn(),
+      onDelete: vi.fn(),
+      onPropertyChange: vi.fn(),
+      onExtensionValueChange: vi.fn(),
+      onExtensionRemove: vi.fn(),
+      onExtensionAdd: vi.fn(),
+      renderFieldDiagnostics: vi.fn((_scope, field, diagnostics, testId) => (
+        diagnostics[field]?.length ? <div data-testid={testId}>{diagnostics[field].map((entry, index) => <p key={index}>{entry.message}</p>)}</div> : null
+      )),
+    }
+    const { rerender } = render(<EdgeInspectorPanel {...baseProps} />)
+    const optionalDesc = screen.getByRole('textbox', { name: 'Description' })
+    expect(optionalDesc).not.toHaveAttribute('aria-required')
+    expect(optionalDesc.labels?.[0]?.textContent).toBe('Description')
+
+    rerender(
+      <EdgeInspectorPanel
+        {...baseProps}
+        requiresDescription
+        edgeFieldDiagnostics={{
+          description: [{ rule_id: 'route_description', severity: 'error', message: 'step_1.md: decision \'next\' needs a nonempty description' }],
+        }}
+      />,
+    )
+    const requiredDesc = screen.getByRole('textbox', { name: 'Description' })
+    expect(requiredDesc).toHaveAttribute('aria-required', 'true')
+    expect(requiredDesc.labels?.[0]?.textContent).toBe('Description*')
+    expect(screen.getByTestId('edge-field-diagnostics-description')).toHaveTextContent("decision 'next' needs a nonempty description")
   })
 })

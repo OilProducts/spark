@@ -22,6 +22,7 @@ interface EdgeInspectorPanelProps {
     selectedEdgeExtensionEntries: ExtensionEntry[]
     edgeFieldDiagnostics: Record<string, DiagnosticEntry[]>
     isForkEdge: boolean
+    requiresDescription?: boolean
     /** A step's title, as the canvas shows it. */
     stepTitle: (nodeId: string) => string
     /** The steps a route can go to. */
@@ -49,6 +50,7 @@ export function EdgeInspectorPanel({
     selectedEdgeExtensionEntries,
     edgeFieldDiagnostics,
     isForkEdge,
+    requiresDescription = false,
     stepTitle,
     targets,
     onOpenStep,
@@ -123,10 +125,12 @@ export function EdgeInspectorPanel({
                                     {renderFieldDiagnostics('edge', 'decision', edgeFieldDiagnostics, 'edge-field-diagnostics-decision')}
                                 </div>
                                 <div className="space-y-1.5">
-                                    <Label htmlFor={`${id}-description`}>Description<RequiredMark /></Label>
+                                    <Label htmlFor={`${id}-description`}>
+                                        Description{requiresDescription ? <RequiredMark /> : null}
+                                    </Label>
                                     <Textarea
                                         id={`${id}-description`}
-                                        aria-required
+                                        aria-required={requiresDescription || undefined}
                                         value={(selectedEdge.data?.description as string) || ''}
                                         onChange={(event) => onPropertyChange('description', event.target.value)}
                                         placeholder="What choosing this decision means."
