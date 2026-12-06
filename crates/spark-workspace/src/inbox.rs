@@ -220,8 +220,87 @@ pub struct ThreadMessageRequest {
     pub message: String,
 }
 
+fn peer_identity(
+    settings: &SparkSettings,
+    repository: &ConversationRepository,
+    missions: &crate::missions::WorkspaceMissionService,
+    roles: &crate::roles::WorkspaceRoleService,
+    peer: &spark_storage::ConversationHandleMatch,
+) -> WorkspaceResult<Value> {
+    let head = repository.read_head(&peer.conversation_id, Some(&peer.project_path))?;
+    let (conversation_kind, label, title, role_model) = if let Some(mission) =
+        missions.conversation_mission(&peer.project_path, &peer.conversation_id)
+    {
+        (
+            "mission",
+            Some(format!("mission {:?}", mission.fields.title)),
+            spark_common::segments::non_empty_string(&mission.fields.title),
+            None,
+        )
+    } else if let Some(role) = roles.conversation_role(&peer.project_path, &peer.conversation_id) {
+        let role_model = crate::roles::role_file(settings, &peer.project_path, &role.name)
+            .ok()
+            .and_then(|file| crate::roles::role_model_settings(&file));
+        (
+            "role",
+            Some(format!("standing role {}", role.name)),
+            spark_common::segments::non_empty_string(&role.title),
+            role_model,
+        )
+    } else {
+        let title = head
+            .as_ref()
+            .and_then(|head| head["title"].as_str())
+            .and_then(spark_common::segments::non_empty_string)
+            .filter(|title| title != "New thread" && !title.starts_with("[Inbox:"));
+        ("chat", None, title, None)
+    };
+    let stored_model: Option<spark_common::settings::ModelSettings> = head
+        .as_ref()
+        .and_then(|head| head.get("model_settings").cloned())
+        .and_then(|value| serde_json::from_value(value).ok())
+        .flatten();
+    let effective_model = crate::settings::conversation_model_settings(
+        settings,
+        &peer.project_path,
+        role_model.as_ref(),
+        stored_model.as_ref(),
+    )
+    .ok()
+    .flatten()
+    .map(|(effective, _)| effective);
+    let mut identity = json!({
+        "conversation_id": peer.conversation_id,
+        "project_path": peer.project_path,
+        "conversation_handle": peer.conversation_handle,
+        "conversation_kind": conversation_kind,
+    });
+    if let Some(label) = label {
+        identity["label"] = json!(label);
+    }
+    if let Some(title) = title {
+        identity["title"] = json!(title);
+    }
+    if let Some(provider) = effective_model
+        .as_ref()
+        .and_then(|effective| effective.provider.as_deref())
+        .and_then(spark_common::segments::non_empty_string)
+    {
+        identity["provider"] = json!(provider);
+    }
+    if let Some(model) = effective_model
+        .as_ref()
+        .and_then(|effective| effective.model.as_deref())
+        .and_then(spark_common::segments::non_empty_string)
+    {
+        identity["model"] = json!(model);
+    }
+    Ok(identity)
+}
+
 /// Stores `request` as a `thread.message` event in the inbox of the
-/// conversation with handle `to`, then processes that conversation. Every
+/// conversation with handle `to`, records the outgoing message on the
+/// sender's conversation, then processes the recipient conversation. Every
 /// call is a new message. Returns the stored event's recipient.
 pub fn send_message(
     settings: &SparkSettings,
@@ -248,81 +327,17 @@ pub fn send_message(
     let sender = resolve(&request.conversation_handle)?;
     let missions = crate::missions::WorkspaceMissionService::new(settings.clone(), store.clone());
     let roles = crate::roles::WorkspaceRoleService::new(settings.clone(), store.clone());
-    let head = repository.read_head(&sender.conversation_id, Some(&sender.project_path))?;
-    let (conversation_kind, label, title, role_model) = if let Some(mission) =
-        missions.conversation_mission(&sender.project_path, &sender.conversation_id)
-    {
-        (
-            "mission",
-            Some(format!("mission {:?}", mission.fields.title)),
-            spark_common::segments::non_empty_string(&mission.fields.title),
-            None,
-        )
-    } else if let Some(role) =
-        roles.conversation_role(&sender.project_path, &sender.conversation_id)
-    {
-        let role_model = crate::roles::role_file(settings, &sender.project_path, &role.name)
-            .ok()
-            .and_then(|file| crate::roles::role_model_settings(&file));
-        (
-            "role",
-            Some(format!("standing role {}", role.name)),
-            spark_common::segments::non_empty_string(&role.title),
-            role_model,
-        )
+    let sender_identity = peer_identity(settings, &repository, &missions, &roles, &sender)?;
+    let recipient_identity = if recipient.conversation_id == sender.conversation_id {
+        sender_identity.clone()
     } else {
-        let title = head
-            .as_ref()
-            .and_then(|head| head["title"].as_str())
-            .and_then(spark_common::segments::non_empty_string)
-            .filter(|title| title != "New thread" && !title.starts_with("[Inbox:"));
-        ("chat", None, title, None)
+        peer_identity(settings, &repository, &missions, &roles, &recipient)?
     };
-    let stored_model: Option<spark_common::settings::ModelSettings> = head
-        .as_ref()
-        .and_then(|head| head.get("model_settings").cloned())
-        .and_then(|value| serde_json::from_value(value).ok())
-        .flatten();
-    let effective_model = crate::settings::conversation_model_settings(
-        settings,
-        &sender.project_path,
-        role_model.as_ref(),
-        stored_model.as_ref(),
-    )
-    .ok()
-    .flatten()
-    .map(|(effective, _)| effective);
-    let mut identity = json!({
-        "conversation_id": sender.conversation_id,
-        "project_path": sender.project_path,
-        "conversation_handle": sender.conversation_handle,
-        "conversation_kind": conversation_kind,
-    });
-    if let Some(label) = label {
-        identity["label"] = json!(label);
-    }
-    if let Some(title) = title {
-        identity["title"] = json!(title);
-    }
-    if let Some(provider) = effective_model
-        .as_ref()
-        .and_then(|effective| effective.provider.as_deref())
-        .and_then(spark_common::segments::non_empty_string)
-    {
-        identity["provider"] = json!(provider);
-    }
-    if let Some(model) = effective_model
-        .as_ref()
-        .and_then(|effective| effective.model.as_deref())
-        .and_then(spark_common::segments::non_empty_string)
-    {
-        identity["model"] = json!(model);
-    }
     let post = InboxPost {
         id: None,
         kind: "thread.message".into(),
         source: Some(sender.conversation_id.clone()),
-        payload: json!({"sender": identity, "message": message}),
+        payload: json!({"sender": sender_identity, "message": message}),
     };
     if !append(
         store,
@@ -333,6 +348,19 @@ pub fn send_message(
         return Err(WorkspaceError::Internal(
             "The message was not stored".into(),
         ));
+    }
+    // Stored is accepted; record the outgoing segment before delivering so
+    // self-sends stay chronologically ordered and lock-free.
+    if let Err(error) = repository.record_outgoing_peer_message(
+        &sender.conversation_id,
+        &sender.project_path,
+        recipient_identity,
+        message,
+    ) {
+        eprintln!(
+            "Could not record outgoing peer message on conversation {}: {error}",
+            sender.conversation_id
+        );
     }
     // Stored is accepted; a delivery failure is the recipient's to show.
     let _ = process_conversation(settings, store, &recipient.conversation_id);

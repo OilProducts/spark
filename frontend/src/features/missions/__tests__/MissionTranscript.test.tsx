@@ -254,3 +254,101 @@ it('routes openPeerConversation to Missions for missions and to Chats for chats 
     expect(useStore.getState().activeProjectPath).toBe('/project-c')
     expect(useStore.getState().projectSessionsByPath['/project-c']?.conversationId).toBe('conv-chat-2')
 })
+
+it('renders outgoing peer_message segments inline in mission transcripts and wires recipient navigation', async () => {
+    const onOpenPeerConversation = vi.fn()
+    const sentAt = '2026-03-10T10:08:00Z'
+    const fixture: ConversationSnapshotResponse = {
+        ...snapshot('reasoning'),
+        turns: [
+            { id: 'turn-start', role: 'user', content: 'Begin work on this mission.', timestamp: at, kind: 'message', status: 'complete', artifact_id: null },
+            { id: 'turn-work', role: 'assistant', content: 'Delegated review.', timestamp: sentAt, kind: 'message', status: 'complete', artifact_id: null },
+        ],
+        segments: [
+            {
+                id: 'segment-peer-message-out-1',
+                turn_id: 'turn-work',
+                order: 1,
+                kind: 'peer_message',
+                role: 'system',
+                status: 'complete',
+                timestamp: sentAt,
+                updated_at: sentAt,
+                completed_at: sentAt,
+                content: 'Check **release** notes before tagging.',
+                artifact_id: null,
+                error: null,
+                source: null,
+                tool_call: null,
+                recipient: {
+                    conversation_id: 'mission-2',
+                    conversation_handle: 'release-prep',
+                    project_path: '/project-b',
+                    conversation_kind: 'mission',
+                    title: 'Release Prep',
+                    label: 'mission "Release Prep"',
+                    provider: 'openai',
+                    model: 'gpt-5.4',
+                },
+            },
+            {
+                id: 'segment-answer',
+                turn_id: 'turn-work',
+                order: 2,
+                kind: 'assistant_message',
+                role: 'assistant',
+                status: 'complete',
+                timestamp: sentAt,
+                updated_at: sentAt,
+                completed_at: sentAt,
+                content: 'Delegated review.',
+                artifact_id: null,
+                error: null,
+                source: null,
+                tool_call: null,
+            },
+        ],
+    }
+
+    const { rerender } = render(
+        <MissionTranscript
+            conversation={{ conversationId: 'mission-1', record: record(fixture), loading: false, error: '', reload: vi.fn() }}
+            project="/project"
+            runs={new Map()}
+            onOpenPeerConversation={onOpenPeerConversation}
+        />,
+    )
+
+    const card = screen.getByTestId('mission-outgoing-peer-message')
+    expect(card).toHaveAttribute('aria-label', 'Message sent to Release Prep')
+    expect(within(card).getByText('Sent to')).toBeVisible()
+    expect(within(card).getByRole('button', { name: 'Release Prep' })).toBeVisible()
+    expect(within(card).getByText('release-prep')).toBeVisible()
+    expect(within(card).getByText('Mission')).toBeVisible()
+    expect(within(card).getByText('openai/gpt-5.4')).toBeVisible()
+    expect(within(card).getByText('release').tagName).toBe('STRONG')
+
+    await userEvent.click(within(card).getByRole('button', { name: 'Release Prep' }))
+    expect(onOpenPeerConversation).toHaveBeenCalledWith({
+        conversationId: 'mission-2',
+        conversationHandle: 'release-prep',
+        projectPath: '/project-b',
+        conversationKind: 'mission',
+        title: 'Release Prep',
+        label: 'mission "Release Prep"',
+        provider: 'openai',
+        model: 'gpt-5.4',
+    })
+
+    // Without onOpenPeerConversation, recipient renders as non-interactive text.
+    rerender(
+        <MissionTranscript
+            conversation={{ conversationId: 'mission-1', record: record(fixture), loading: false, error: '', reload: vi.fn() }}
+            project="/project"
+            runs={new Map()}
+        />,
+    )
+    const readOnlyCard = screen.getByTestId('mission-outgoing-peer-message')
+    expect(within(readOnlyCard).getByText('Release Prep')).toBeVisible()
+    expect(within(readOnlyCard).queryByRole('button', { name: 'Release Prep' })).toBeNull()
+})

@@ -184,6 +184,25 @@ export function segmentTimelineEntry(segment: ConversationSegmentResponse, turnI
             timestamp: segment.timestamp,
         }
     }
+    if (segment.kind === 'peer_message' && segment.recipient) {
+        return {
+            id: segment.id,
+            kind: 'peer_message',
+            role: 'system',
+            timestamp: segment.timestamp,
+            content: segment.content,
+            recipient: {
+                conversationId: segment.recipient.conversation_id.trim(),
+                conversationHandle: segment.recipient.conversation_handle.trim(),
+                projectPath: segment.recipient.project_path.trim(),
+                conversationKind: segment.recipient.conversation_kind.trim(),
+                title: segment.recipient.title?.trim() || null,
+                label: segment.recipient.label?.trim() || null,
+                provider: segment.recipient.provider?.trim() || null,
+                model: segment.recipient.model?.trim() || null,
+            },
+        }
+    }
     return null
 }
 
@@ -197,14 +216,14 @@ function buildAssistantTimelineEntries(
     const sortedSegments = [...turnSegments].sort((left, right) => left.order - right.order)
     // The canonical projection guarantees a finished turn's final answer is its
     // last user-visible segment; only non-rendered lifecycle markers
-    // (agent_event) and run recoveries, which `spark run continue|retry` anchor
-    // to the latest finished turn, may follow it. Trust that order instead of
+    // (agent_event), run recoveries, and outgoing peer messages anchored to
+    // the latest finished turn may follow it. Trust that order instead of
     // scanning backwards past visible work rows. A subagent's segments are its
     // own conversation, never the turn's answer.
     let finalAssistantIndex = -1
     for (let index = sortedSegments.length - 1; index >= 0; index -= 1) {
         const kind: string = sortedSegments[index].kind
-        if (kind === 'agent_event' || kind === 'run_recovery' || segmentParentCallId(sortedSegments[index])) {
+        if (kind === 'agent_event' || kind === 'run_recovery' || kind === 'peer_message' || segmentParentCallId(sortedSegments[index])) {
             continue
         }
         if (kind === 'assistant_message' || kind === 'plan') {

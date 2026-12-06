@@ -139,6 +139,17 @@ export function MissionTranscript({
             case 'request_user_input': return <li className="flex min-w-0 justify-start">
                 <ProjectConversationRequestUserInputCard actionError={inputError} entry={entry} formatConversationTimestamp={formatTime} isSubmitting={submitting[entry.requestUserInput.requestId] === true} onSubmitRequestUserInput={submitInput} />
             </li>
+            case 'peer_message': return (
+                <PeerMessageRow
+                    direction="outgoing"
+                    peer={entry.recipient}
+                    message={entry.content}
+                    timestamp={entry.timestamp}
+                    formatTimestamp={formatTime}
+                    onOpenPeer={onOpenPeerConversation}
+                    testId="mission-outgoing-peer-message"
+                />
+            )
             default: return undefined
         }
     }
@@ -164,11 +175,11 @@ export function MissionTranscript({
                 case 'peer_message': return (
                     <PeerMessageRow
                         key={key}
-                        sender={event.sender}
+                        peer={event.sender}
                         message={event.message}
                         timestamp={event.at || entry.timestamp}
                         formatTimestamp={formatTime}
-                        onOpenSender={onOpenPeerConversation}
+                        onOpenPeer={onOpenPeerConversation}
                         testId="mission-peer-message"
                     />
                 )

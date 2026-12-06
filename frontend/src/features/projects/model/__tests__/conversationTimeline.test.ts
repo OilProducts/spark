@@ -569,4 +569,85 @@ describe('conversation timeline normalization', () => {
       expect(recoveryRows(timeline).map((entry) => entry.id)).toEqual(['assistant_message-segment'])
     })
   })
+
+  it('maps outgoing peer_message segments and preserves the Worked separator when anchored after the final answer', () => {
+    const timeline = buildTimeline({
+      ...baseSnapshot,
+      segments: [
+        {
+          id: 'tool-segment',
+          turn_id: 'turn-assistant',
+          order: 1,
+          kind: 'tool_call',
+          role: 'system',
+          status: 'complete',
+          timestamp: '2026-03-10T10:00:05Z',
+          updated_at: '2026-03-10T10:00:06Z',
+          completed_at: '2026-03-10T10:00:06Z',
+          content: '',
+          artifact_id: null,
+          error: null,
+          source: null,
+          tool_call: {
+            id: 'call-1',
+            kind: 'command_execution',
+            status: 'completed',
+            title: 'Send message',
+            command: 'spark send --to reviewer --message -',
+            output: '{"ok":true}',
+            file_paths: [],
+          },
+        },
+        ...baseSnapshot.segments.map((segment) => ({ ...segment, order: 2 })),
+        {
+          id: 'segment-peer-message-1',
+          turn_id: 'turn-assistant',
+          order: 3,
+          kind: 'peer_message',
+          role: 'system',
+          status: 'complete',
+          timestamp: '2026-03-10T10:00:15Z',
+          updated_at: '2026-03-10T10:00:15Z',
+          completed_at: '2026-03-10T10:00:15Z',
+          content: 'Please review the **diff**.',
+          artifact_id: null,
+          error: null,
+          source: null,
+          tool_call: null,
+          recipient: {
+            conversation_id: 'conv-reviewer',
+            project_path: '/tmp/project',
+            conversation_handle: 'reviewer',
+            conversation_kind: 'role',
+            title: 'Code Reviewer',
+            label: 'standing role reviewer',
+            provider: 'anthropic',
+            model: 'claude-sonnet-4-6',
+          },
+        },
+      ],
+    })
+
+    expect(timeline).toContainEqual(expect.objectContaining({
+      kind: 'final_separator',
+      label: expect.stringMatching(/^Worked/),
+    }))
+    expect(timeline).toContainEqual({
+      id: 'segment-peer-message-1',
+      kind: 'peer_message',
+      role: 'system',
+      timestamp: '2026-03-10T10:00:15Z',
+      content: 'Please review the **diff**.',
+      recipient: {
+        conversationId: 'conv-reviewer',
+        projectPath: '/tmp/project',
+        conversationHandle: 'reviewer',
+        conversationKind: 'role',
+        title: 'Code Reviewer',
+        label: 'standing role reviewer',
+        provider: 'anthropic',
+        model: 'claude-sonnet-4-6',
+      },
+    })
+  })
 })

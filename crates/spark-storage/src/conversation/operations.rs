@@ -736,6 +736,39 @@ impl ConversationRepository {
             .0)
     }
 
+    /// Record an immutable outgoing `peer_message` segment on the sender's
+    /// conversation, anchored to its running or latest completed assistant
+    /// turn. Does nothing when the sender has no assistant turn yet.
+    pub fn record_outgoing_peer_message(
+        &self,
+        conversation_id: &str,
+        project_path: &str,
+        recipient: Value,
+        message: &str,
+    ) -> Result<Option<ConversationCommit>> {
+        Ok(self
+            .operate(conversation_id, Some(project_path), Open::Existing, |op| {
+                let Some(owner) = op.artifact_owner()? else {
+                    return Ok(());
+                };
+                op.put_segment(json!({
+                    "id": format!("segment-peer-message-{}", uuid::Uuid::new_v4().simple()),
+                    "turn_id": owner,
+                    "order": super::records::ORDER_UNASSIGNED,
+                    "kind": "peer_message",
+                    "role": "system",
+                    "status": "complete",
+                    "timestamp": op.now.clone(),
+                    "updated_at": op.now.clone(),
+                    "completed_at": op.now.clone(),
+                    "content": message,
+                    "recipient": recipient,
+                }))?;
+                Ok(())
+            })?
+            .0)
+    }
+
     /// Store a generated title while the conversation still qualifies for
     /// one: exactly one completed reply and no stored title.
     pub fn set_generated_title(

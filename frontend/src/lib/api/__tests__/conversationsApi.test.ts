@@ -598,6 +598,54 @@ describe('conversationsApi parsing', () => {
         expect(row.payload?.tool_call?.completion_reason).toBe('turn_boundary_yield')
     })
 
+    it('parses outgoing peer_message segments with recipient provenance', () => {
+        const at = '2026-12-06T12:00:00Z'
+        const batch = batchOf([segmentRow('conversation-peer', {
+            id: 'segment-peer-message-1',
+            turn_id: 'turn-1',
+            order: 3,
+            kind: 'peer_message',
+            role: 'system',
+            status: 'complete',
+            timestamp: at,
+            updated_at: at,
+            completed_at: at,
+            content: 'Please review **Slice 4**.',
+            recipient: {
+                conversation_id: 'conv-reviewer',
+                project_path: '/tmp/project',
+                conversation_handle: 'reviewer',
+                conversation_kind: 'role',
+                title: 'Code Reviewer',
+                label: 'standing role reviewer',
+                provider: 'anthropic',
+                model: 'claude-sonnet-4-6',
+            },
+        }, '9')])
+        const row = batch.rows[0]
+        expect(row.kind).toBe('segment')
+        if (row.kind !== 'segment') {
+            return
+        }
+        expect(row.payload).toMatchObject({
+            id: 'segment-peer-message-1',
+            kind: 'peer_message',
+            role: 'system',
+            status: 'complete',
+            content: 'Please review **Slice 4**.',
+            recipient: {
+                conversation_id: 'conv-reviewer',
+                project_path: '/tmp/project',
+                conversation_handle: 'reviewer',
+                conversation_kind: 'role',
+                title: 'Code Reviewer',
+                label: 'standing role reviewer',
+                provider: 'anthropic',
+                model: 'claude-sonnet-4-6',
+            },
+        })
+    })
+
     it('keeps a tool call\'s valid file changes in order and ignores invalid ones', () => {
         const toolCall = (file_changes: unknown) => {
             const row = batchOf([segmentRow('conversation-edit', {

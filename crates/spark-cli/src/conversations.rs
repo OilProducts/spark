@@ -640,6 +640,7 @@ fn segment_lines(segment: &Value, conversation_id: Option<&str>) -> Vec<String> 
             tool_call_lines(kind, &segment["tool_call"], status, conversation_id)
         }
         "request_user_input" => request_user_input_lines(&segment["request_user_input"]),
+        "peer_message" => peer_message_lines(segment, status),
         _ => vec![bracket(
             kind,
             text_of(&segment["content"]).map(preview),
@@ -840,6 +841,55 @@ fn request_user_input_lines(request: &Value) -> Vec<String> {
     }
     if let Some(action) = text_of(&request["reply"]["action"]) {
         lines.push(format!("reply: {action}"));
+    }
+    lines
+}
+
+/// Outgoing peer message header with recipient provenance, followed by the full body lines.
+fn peer_message_lines(segment: &Value, status: Option<&str>) -> Vec<String> {
+    let recipient = &segment["recipient"];
+    let title = text_of(&recipient["title"]);
+    let handle = text_of(&recipient["conversation_handle"]);
+    let label = text_of(&recipient["label"]);
+    let conversation_id = text_of(&recipient["conversation_id"]);
+    let kind = text_of(&recipient["conversation_kind"]);
+    let provider = text_of(&recipient["provider"]);
+    let model = text_of(&recipient["model"]);
+
+    let display = title
+        .or(handle)
+        .or(label)
+        .or(conversation_id)
+        .unwrap_or("peer conversation");
+    let mut descriptors = Vec::new();
+    if let Some(handle) = handle.filter(|h| *h != display) {
+        descriptors.push(handle.to_string());
+    }
+    if let Some(kind) = kind {
+        descriptors.push(kind.to_string());
+    }
+    match (provider, model) {
+        (Some(provider), Some(model)) => {
+            if model.starts_with(&format!("{provider}/")) {
+                descriptors.push(model.to_string());
+            } else {
+                descriptors.push(format!("{provider}/{model}"));
+            }
+        }
+        (Some(provider), None) => descriptors.push(provider.to_string()),
+        (None, Some(model)) => descriptors.push(model.to_string()),
+        (None, None) => {}
+    }
+    let detail = if descriptors.is_empty() {
+        format!("sent to {}", one_line(display))
+    } else {
+        format!("sent to {} ({})", one_line(display), descriptors.join(", "))
+    };
+    let mut lines = vec![bracket("peer_message", Some(detail), status)];
+    if let Some(content) = text_of(&segment["content"]) {
+        for line in content.lines() {
+            lines.push(line.to_string());
+        }
     }
     lines
 }

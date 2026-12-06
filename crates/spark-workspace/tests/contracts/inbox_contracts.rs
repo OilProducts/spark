@@ -1112,3 +1112,307 @@ fn thread_message_carries_domain_provenance_and_exposes_structured_inbox_events(
         "{human_user_turn}"
     );
 }
+
+#[test]
+fn send_message_records_outgoing_peer_message_segment_with_recipient_provenance_and_edge_cases() {
+    let h = Harness::new();
+    let store = crate::shared_store(&h.settings.data_dir);
+    let conversations = spark_workspace::WorkspaceConversationService::new_with_runtime_handler_runner_factory_and_agent_turn_backend(
+        h.settings.clone(),
+        store.clone(),
+        attractor_api::default_runtime_handler_runner_factory(),
+        h.agent.clone(),
+    );
+
+    // 1. Set up recipients of each domain kind: titled chat, standing role, and mission.
+    let titled_chat = conversations
+        .create_conversation(spark_workspace::conversations::CreateConversationRequest {
+            project_path: Some(h.project.clone()),
+            provider: Some("claude-code".into()),
+            model: Some("claude-sonnet-4-6".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    h.agent.gated.release(1);
+    conversations
+        .send_turn(
+            &titled_chat.conversation_id,
+            ConversationTurnRequest {
+                project_path: h.project.clone(),
+                message: "Audit auth flow".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let roles_dir =
+        spark_common::project::definitions_dir(std::path::Path::new(&h.project)).join("roles");
+    std::fs::create_dir_all(&roles_dir).unwrap();
+    std::fs::write(
+        roles_dir.join("reviewer.md"),
+        "---\ntype: Role\ntitle: Code Reviewer\nstanding: true\nexecution:\n  llm_provider: claude-code\n  llm_model: claude-opus-4-6\n---\n\nYou review changes.\n",
+    )
+    .unwrap();
+    let role = crate::roles(h.settings.clone())
+        .start(&h.project, "reviewer")
+        .unwrap();
+    let role_handle = h.handle(&role.conversation_id);
+
+    let mission = crate::missions(h.settings.clone())
+        .create(
+            &h.project,
+            serde_json::from_value(json!({"fields": {"title": "Ship release"}})).unwrap(),
+        )
+        .unwrap();
+    let mission_handle = h.handle(&mission.id);
+
+    // 2. Start an active assistant turn on the sender (gated so it stays running).
+    h.agent.live.store(true, Ordering::SeqCst);
+    let sender = conversations
+        .create_conversation(spark_workspace::conversations::CreateConversationRequest {
+            project_path: Some(h.project.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let sender_id = sender.conversation_id.clone();
+    let sender_handle = sender.conversation_handle.clone();
+    let (prepared, _) = conversations
+        .start_turn(
+            &sender_id,
+            ConversationTurnRequest {
+                project_path: h.project.clone(),
+                message: "Coordinate with peers".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let active_turn_id = prepared.assistant_turn_id.clone();
+    let sender_thread = {
+        let conversations = conversations.clone();
+        std::thread::spawn(move || {
+            let _ = conversations.complete_started_turn_with_progress_payloads(prepared, |_| {});
+        })
+    };
+    h.wait_prompt(&sender_id, "Coordinate with peers");
+
+    let before_page = match spark_workspace::live::read_conversation_page(
+        &h.settings,
+        &store,
+        &sender_id,
+        &h.project,
+        50,
+        None,
+    )
+    .unwrap()
+    {
+        spark_workspace::live::ConversationReadOutcome::Rows(rows) => rows,
+        spark_workspace::live::ConversationReadOutcome::Reset(_) => panic!("unexpected reset"),
+    };
+    let generation = before_page["generation"].as_str().unwrap().to_string();
+    let before_watermark: i64 = before_page["watermark"].as_str().unwrap().parse().unwrap();
+
+    // Send to chat, role, and mission while sender's turn is active.
+    h.send(
+        &sender_handle,
+        &titled_chat.conversation_handle,
+        "Please check token refresh.",
+    )
+    .unwrap();
+    h.send(&sender_handle, &role_handle, "Review the diff.")
+        .unwrap();
+    h.send(&sender_handle, &mission_handle, "Ready to ship?")
+        .unwrap();
+
+    // Agent-initiated create_conversation with opening message also goes through send_message.
+    let created_peer = conversations
+        .create_conversation(spark_workspace::conversations::CreateConversationRequest {
+            project_path: Some(h.project.clone()),
+            provider: Some("codex".into()),
+            model: Some("gpt-5".into()),
+            message: Some("Investigate flakiness.".into()),
+            from_conversation_handle: Some(sender_handle.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    // Self-send while active must work without deadlock and record outgoing segment before incoming delivery.
+    h.send(
+        &sender_handle,
+        &sender_handle,
+        "Note to self while running.",
+    )
+    .unwrap();
+
+    // Verify all 5 outgoing peer_message segments appear on the active turn in snapshot and changes.
+    let snapshot = conversations
+        .get_snapshot(&sender_id, Some(&h.project))
+        .unwrap();
+    let outgoing: Vec<&Value> = snapshot["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|segment| segment["kind"] == "peer_message")
+        .collect();
+    assert_eq!(outgoing.len(), 5, "{outgoing:?}");
+    for segment in &outgoing {
+        assert_eq!(segment["turn_id"], active_turn_id);
+        assert_eq!(segment["role"], "system");
+        assert_eq!(segment["status"], "complete");
+        assert!(segment["completed_at"].as_str().is_some());
+        assert!(segment["timestamp"].as_str().is_some());
+    }
+
+    assert_eq!(outgoing[0]["content"], "Please check token refresh.");
+    assert_eq!(
+        outgoing[0]["recipient"]["conversation_id"],
+        titled_chat.conversation_id
+    );
+    assert_eq!(outgoing[0]["recipient"]["conversation_kind"], "chat");
+    assert_eq!(outgoing[0]["recipient"]["title"], "Audit auth flow");
+    assert_eq!(outgoing[0]["recipient"]["provider"], "claude-code");
+    assert_eq!(outgoing[0]["recipient"]["model"], "claude-sonnet-4-6");
+
+    assert_eq!(outgoing[1]["content"], "Review the diff.");
+    assert_eq!(
+        outgoing[1]["recipient"]["conversation_id"],
+        role.conversation_id
+    );
+    assert_eq!(outgoing[1]["recipient"]["conversation_kind"], "role");
+    assert_eq!(outgoing[1]["recipient"]["label"], "standing role reviewer");
+    assert_eq!(outgoing[1]["recipient"]["title"], "Code Reviewer");
+    assert_eq!(outgoing[1]["recipient"]["provider"], "claude-code");
+    assert_eq!(outgoing[1]["recipient"]["model"], "claude-opus-4-6");
+
+    assert_eq!(outgoing[2]["content"], "Ready to ship?");
+    assert_eq!(outgoing[2]["recipient"]["conversation_id"], mission.id);
+    assert_eq!(outgoing[2]["recipient"]["conversation_kind"], "mission");
+    assert_eq!(
+        outgoing[2]["recipient"]["label"],
+        "mission \"Ship release\""
+    );
+    assert_eq!(outgoing[2]["recipient"]["title"], "Ship release");
+
+    assert_eq!(outgoing[3]["content"], "Investigate flakiness.");
+    assert_eq!(
+        outgoing[3]["recipient"]["conversation_id"],
+        created_peer.conversation_id
+    );
+    assert_eq!(
+        outgoing[3]["recipient"]["conversation_handle"],
+        created_peer.conversation_handle
+    );
+    assert_eq!(outgoing[3]["recipient"]["provider"], "codex");
+    assert_eq!(outgoing[3]["recipient"]["model"], "gpt-5");
+
+    assert_eq!(outgoing[4]["content"], "Note to self while running.");
+    assert_eq!(outgoing[4]["recipient"]["conversation_id"], sender_id);
+    assert_eq!(
+        outgoing[4]["recipient"]["conversation_handle"],
+        sender_handle
+    );
+
+    // Self-send delivered the incoming user_message segment after the outgoing peer_message segment.
+    let self_incoming = snapshot["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|segment| {
+            segment["kind"] == "user_message"
+                && segment["inbox_events"].as_array().is_some_and(|events| {
+                    events
+                        .iter()
+                        .any(|event| event["payload"]["message"] == "Note to self while running.")
+                })
+        })
+        .expect("self-send incoming user_message segment");
+    assert!(
+        outgoing[4]["order"].as_i64().unwrap() < self_incoming["order"].as_i64().unwrap(),
+        "outgoing segment must precede incoming delivery on self-send"
+    );
+
+    // Incremental changes since before the sends include every outgoing peer_message segment.
+    let changes = match spark_workspace::live::read_conversation_changes(
+        &h.settings,
+        &store,
+        &sender_id,
+        &h.project,
+        &generation,
+        before_watermark,
+    )
+    .unwrap()
+    {
+        spark_workspace::live::ConversationReadOutcome::Rows(rows) => rows,
+        spark_workspace::live::ConversationReadOutcome::Reset(_) => panic!("unexpected reset"),
+    };
+    let change_peer_rows: Vec<&Value> = changes["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["kind"] == "segment" && row["payload"]["kind"] == "peer_message")
+        .collect();
+    assert_eq!(change_peer_rows.len(), 5, "{change_peer_rows:?}");
+
+    // Finish the active turn so the sender becomes idle with a completed assistant turn.
+    h.agent.gated.release(100);
+    sender_thread.join().unwrap();
+    wait_for("sender active turn completes", || {
+        conversations
+            .get_snapshot(&sender_id, Some(&h.project))
+            .unwrap()["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|turn| turn["id"] == active_turn_id && turn["status"] == "complete")
+    });
+
+    // 3. Idle sender WITH completed assistant turn anchors cleanly to latest completed turn.
+    h.send(
+        &sender_handle,
+        &titled_chat.conversation_handle,
+        "Follow-up from idle shell.",
+    )
+    .unwrap();
+    let after_idle_send = conversations
+        .get_snapshot(&sender_id, Some(&h.project))
+        .unwrap();
+    let idle_outgoing = after_idle_send["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|segment| {
+            segment["kind"] == "peer_message" && segment["content"] == "Follow-up from idle shell."
+        })
+        .expect("idle sender with completed turn records outgoing peer_message");
+    assert_eq!(idle_outgoing["turn_id"], active_turn_id);
+
+    // 4. Idle sender with NO assistant turns at all succeeds cleanly without failing send_message.
+    let brand_new = conversations
+        .create_conversation(spark_workspace::conversations::CreateConversationRequest {
+            project_path: Some(h.project.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let response = h
+        .send(
+            &brand_new.conversation_handle,
+            &titled_chat.conversation_handle,
+            "From brand-new empty chat.",
+        )
+        .expect("send from empty idle conversation must succeed");
+    assert_eq!(response["ok"], true);
+    let empty_snapshot = conversations
+        .get_snapshot(&brand_new.conversation_id, Some(&h.project))
+        .unwrap();
+    assert!(empty_snapshot["segments"].as_array().unwrap().is_empty());
+
+    // Self-send on an empty idle conversation also works without deadlock.
+    let self_empty = h
+        .send(
+            &brand_new.conversation_handle,
+            &brand_new.conversation_handle,
+            "Self-ping on empty idle chat.",
+        )
+        .expect("self-send on empty idle chat must succeed");
+    assert_eq!(self_empty["ok"], true);
+    h.wait_prompt(&brand_new.conversation_id, "Self-ping on empty idle chat.");
+}

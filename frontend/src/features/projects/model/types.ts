@@ -56,6 +56,17 @@ export interface ConversationTimelineRequestUserInput {
     reply?: FormReply | null
 }
 
+export interface ConversationPeerIdentity {
+    conversationId: string
+    conversationHandle: string
+    projectPath: string
+    conversationKind: string
+    title: string | null
+    label: string | null
+    provider: string | null
+    model: string | null
+}
+
 export type ConversationTimelineEntry =
     | {
         id: string
@@ -132,9 +143,17 @@ export type ConversationTimelineEntry =
         label: string
     }
     | {
-    id: string
-    kind: 'flow_run_request' | 'flow_launch' | 'run_recovery'
-    role: 'system'
-    artifactId: string
-    timestamp: string
-}
+        id: string
+        kind: 'flow_run_request' | 'flow_launch' | 'run_recovery'
+        role: 'system'
+        artifactId: string
+        timestamp: string
+    }
+    | {
+        id: string
+        kind: 'peer_message'
+        role: 'system'
+        timestamp: string
+        content: string
+        recipient: ConversationPeerIdentity
+    }
