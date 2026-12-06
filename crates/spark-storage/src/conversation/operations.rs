@@ -366,6 +366,29 @@ fn established_session(event: &TurnStreamEvent) -> Option<&Value> {
 }
 
 impl ConversationRepository {
+    /// Create a new idle conversation with optional initial settings. Rejects
+    /// an id that already exists.
+    pub fn create_conversation(
+        &self,
+        conversation_id: &str,
+        project_path: &str,
+        patch: ConversationMetadataPatch,
+    ) -> Result<ConversationCommit> {
+        let (commit, ()) =
+            self.operate(conversation_id, Some(project_path), Open::Create, |op| {
+                if !op.created {
+                    return Err(commit_rejected(
+                        conversation_id,
+                        "Conversation already exists.",
+                    ));
+                }
+                op.touch();
+                op.apply_settings(patch)?;
+                Ok(())
+            })?;
+        commit.ok_or_else(|| invalid("Conversation creation produced no commit."))
+    }
+
     /// Change settings named against the settings revision the caller read;
     /// an older revision conflicts. Creates the conversation when missing.
     /// Returns the settings revision now in effect.

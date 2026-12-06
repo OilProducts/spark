@@ -621,6 +621,55 @@ fn send_messages_a_conversation_by_handle_and_replaces_the_role_and_mission_send
         plan.body.unwrap(),
         serde_json::json!({"conversation_handle": "amber-anchor", "message": "Prefer small diffs"})
     );
+    let stdin_plan = spark_cli::request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "send",
+            "--to",
+            "brisk-otter",
+            "--from",
+            "amber-anchor",
+            "--message",
+            "-",
+            "--base-url",
+            "http://localhost:8000",
+        ],
+        &env,
+        "Line one\nLine two\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdin_plan.body.unwrap(),
+        serde_json::json!({"conversation_handle": "amber-anchor", "message": "Line one\nLine two"})
+    );
+    for blank in ["", "   \n\t  "] {
+        let err = spark_cli::request_plan_with_args_env_and_stdin(
+            [
+                "spark",
+                "send",
+                "--to",
+                "brisk-otter",
+                "--from",
+                "amber-anchor",
+                "--message",
+                "-",
+                "--base-url",
+                "http://localhost:8000",
+            ],
+            &env,
+            blank,
+        )
+        .expect_err("blank stdin must fail");
+        assert_eq!(err.exit_code, 2, "{blank:?}: {}", err.stderr);
+        assert!(
+            stderr_json(&err)["error"]
+                .as_str()
+                .unwrap()
+                .contains("--message from stdin"),
+            "{}",
+            err.stderr
+        );
+    }
     for missing in ["--to", "--from", "--message"] {
         let mut args = vec!["spark", "send", "--base-url", "http://localhost:8000"];
         for (flag, value) in [
@@ -3649,7 +3698,20 @@ fn conversation_commands_plan_their_requests_and_defaults() {
         request_plan_with_args_env_and_stdin([&["spark", "conversation"], args].concat(), env, "")
     };
 
-    let create = plan(
+    let no_handle_in_project = BTreeMap::from([
+        (
+            "SPARK_API_BASE_URL".to_string(),
+            "http://127.0.0.1:9".to_string(),
+        ),
+        (
+            spark_common::project::PROJECT_PATH_ENV.to_string(),
+            "/Repo/X".to_string(),
+        ),
+    ]);
+
+    // Inside a session (SPARK_CONVERSATION_HANDLE set), `create --message`
+    // defaults `--from` to the session handle and routes to POST /conversations.
+    let peer_create = plan(
         &[
             "create",
             "--message",
@@ -3664,6 +3726,120 @@ fn conversation_commands_plan_their_requests_and_defaults() {
             "plan",
         ],
         &env,
+    )
+    .unwrap();
+    assert_eq!(peer_create.method, HttpMethod::Post);
+    assert_eq!(peer_create.path, "/workspace/api/conversations");
+    assert_eq!(
+        peer_create.body,
+        Some(serde_json::json!({
+            "message": "Hi",
+            "from_conversation_handle": "amber-owl",
+            "project_path": "/Repo/X",
+            "provider": "codex",
+            "model": "m",
+            "reasoning_effort": "high",
+            "chat_mode": "plan",
+        }))
+    );
+
+    // Explicit `--from` works outside a session and overrides ambient env.
+    let explicit_peer = plan(
+        &["create", "--message", "Hi", "--from", "calm-fox"],
+        &no_handle_in_project,
+    )
+    .unwrap();
+    assert_eq!(explicit_peer.method, HttpMethod::Post);
+    assert_eq!(explicit_peer.path, "/workspace/api/conversations");
+    assert_eq!(
+        explicit_peer.body,
+        Some(serde_json::json!({
+            "message": "Hi",
+            "from_conversation_handle": "calm-fox",
+            "project_path": "/Repo/X",
+        }))
+    );
+
+    // Omitting `--message` creates an idle conversation even with ambient SPARK_CONVERSATION_HANDLE.
+    let idle_create = plan(
+        &[
+            "create",
+            "--provider",
+            "Codex",
+            "--model",
+            "m",
+            "--effort",
+            "high",
+            "--mode",
+            "plan",
+        ],
+        &env,
+    )
+    .unwrap();
+    assert_eq!(idle_create.method, HttpMethod::Post);
+    assert_eq!(idle_create.path, "/workspace/api/conversations");
+    assert_eq!(
+        idle_create.body,
+        Some(serde_json::json!({
+            "project_path": "/Repo/X",
+            "provider": "codex",
+            "model": "m",
+            "reasoning_effort": "high",
+            "chat_mode": "plan",
+        }))
+    );
+
+    // `--message -` reads from stdin and rejects empty/whitespace-only stdin.
+    let stdin_create = request_plan_with_args_env_and_stdin(
+        ["spark", "conversation", "create", "--message", "-"],
+        &env,
+        "First line\nSecond line\n",
+    )
+    .unwrap();
+    assert_eq!(stdin_create.path, "/workspace/api/conversations");
+    assert_eq!(
+        stdin_create.body,
+        Some(serde_json::json!({
+            "project_path": "/Repo/X",
+            "message": "First line\nSecond line",
+            "from_conversation_handle": "amber-owl",
+        }))
+    );
+    for blank in ["", " \n\t "] {
+        let err = request_plan_with_args_env_and_stdin(
+            ["spark", "conversation", "create", "--message", "-"],
+            &env,
+            blank,
+        )
+        .expect_err("blank stdin must fail");
+        assert_eq!(err.exit_code, 2, "{blank:?}: {}", err.stderr);
+        assert!(
+            stderr_json(&err)["error"]
+                .as_str()
+                .unwrap()
+                .contains("--message from stdin"),
+            "{}",
+            err.stderr
+        );
+    }
+
+    // Outside a session (or with `--detached`), `create --message` keeps the
+    // human turn path `/workspace/api/conversations/{id}/turns`.
+    let create = plan(
+        &[
+            "create",
+            "--message",
+            "Hi",
+            "--provider",
+            "Codex",
+            "--model",
+            "m",
+            "--effort",
+            "high",
+            "--mode",
+            "plan",
+        ],
+        &no_handle_in_project,
     )
     .unwrap();
     assert_eq!(create.method, HttpMethod::Post);
@@ -3683,9 +3859,22 @@ fn conversation_commands_plan_their_requests_and_defaults() {
             "reasoning_effort": "high", "chat_mode": "plan",
         }))
     );
+    let detached = plan(&["create", "--detached", "--message", "Hi"], &env).unwrap();
+    assert!(
+        detached.path.ends_with("/turns"),
+        "detached create must use /turns: {}",
+        detached.path
+    );
+    assert_eq!(
+        detached.body,
+        Some(serde_json::json!({
+            "message": "Hi",
+            "project_path": "/Repo/X",
+        }))
+    );
     let aliased_create = plan(
         &["create", "--message", "Hi", "--reasoning-effort", "medium"],
-        &env,
+        &no_handle_in_project,
     )
     .unwrap();
     assert_eq!(
@@ -3696,7 +3885,7 @@ fn conversation_commands_plan_their_requests_and_defaults() {
             "reasoning_effort": "medium",
         }))
     );
-    let other = plan(&["create", "--message", "Hi"], &env).unwrap();
+    let other = plan(&["create", "--message", "Hi"], &no_handle_in_project).unwrap();
     assert_ne!(
         other.path, create.path,
         "each create names a new conversation"
@@ -3798,7 +3987,15 @@ fn conversation_commands_plan_their_requests_and_defaults() {
     for args in [
         &["interrupt"][..],
         &["delete"],
-        &["create"],
+        &["create", "--from", "amber-owl"],
+        &[
+            "create",
+            "--from",
+            "amber-owl",
+            "--detached",
+            "--message",
+            "Hi",
+        ],
         &["answer", "h"],
         &["answer", "h", "--option", "a", "--text", "b"],
         &["settings", "h", "--json", "{}", "--model", "m"],

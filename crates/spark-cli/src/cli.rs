@@ -338,12 +338,35 @@ fn conversation_command() -> Command {
             ),
             switch("text", "Print a readable transcript instead of JSON"),
         ]),
-        leaf("create", "Start a new conversation with its first message.")
-            .args([
-                text_value("message", "TEXT", "First message").required(true),
-                project("The conversation's project; defaults to SPARK_PROJECT_PATH, else Home"),
-            ])
-            .args(conversation_model_args()),
+        leaf(
+            "create",
+            "Create a new conversation, optionally with its first message.",
+        )
+        .args([
+            text_value(
+                "message",
+                "TEXT",
+                "First message; - reads it from stdin; omit to create an idle conversation",
+            ),
+            value(
+                "from",
+                "HANDLE",
+                "Sender conversation handle for --message; defaults to SPARK_CONVERSATION_HANDLE when --message is given and --detached is unset",
+            ),
+            switch(
+                "detached",
+                "Send --message as a human turn instead of using SPARK_CONVERSATION_HANDLE",
+            )
+            .conflicts_with("from"),
+            project("The conversation's project; defaults to SPARK_PROJECT_PATH, else Home"),
+        ])
+        .args(conversation_model_args())
+        .after_help(
+            "Examples:\n  \
+             spark conversation create --project /path/to/repo --model gpt-5.4 --mode plan\n  \
+             spark conversation create --message \"Review the diff.\" --from amber-owl\n  \
+             spark conversation create --detached --message \"Summarize the open issues.\"",
+        ),
         leaf("interrupt", "Stop a conversation's running turn.").arg(handle()),
         leaf("retry", "Retry a conversation's failed turn.").args([
             handle(),
@@ -531,7 +554,7 @@ fn send_command() -> Command {
                 "HANDLE",
                 "Your own conversation's handle; defaults to SPARK_CONVERSATION_HANDLE",
             ),
-            text_value("message", "TEXT", "Message text").required(true),
+            text_value("message", "TEXT", "Message text; - reads it from stdin").required(true),
         ])
 }
 

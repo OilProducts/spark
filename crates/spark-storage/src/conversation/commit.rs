@@ -161,7 +161,7 @@ pub(crate) struct Op<'a> {
     pub(crate) now: String,
     settings_changed: bool,
     touched: bool,
-    created: bool,
+    pub(crate) created: bool,
     project_created: bool,
     changes_before: u64,
     closed: Vec<(String, String)>,

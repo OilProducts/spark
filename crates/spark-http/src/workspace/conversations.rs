@@ -15,7 +15,8 @@ use spark_agent_adapter::AgentTurnBackend;
 use spark_common::settings::SparkSettings;
 use spark_storage::ConversationStore;
 use spark_workspace::conversations::{
-    ConversationDeleteResponse, ConversationSettingsUpdate, WorkspaceConversationService,
+    ConversationCreateResponse, ConversationDeleteResponse, ConversationSettingsUpdate,
+    CreateConversationRequest, WorkspaceConversationService,
 };
 use spark_workspace::live::{
     mutation_ack_wire, read_conversation_changes, read_conversation_page,
@@ -33,6 +34,7 @@ pub(super) fn router() -> Router<HttpAppState> {
     Router::new()
         .route("/projects/conversations", get(list_project_conversations))
         .route("/attention", get(pending_attention))
+        .route("/conversations", post(create_conversation))
         .route(
             "/conversations/{conversation_id}/tool-output/{segment_id}",
             get(get_conversation_segment_tool_output),
@@ -233,6 +235,32 @@ async fn get_conversation_changes(
         WorkspaceError::Internal(format!("conversation read task failed: {error}"))
     })??;
     Ok(conversation_read_response(outcome))
+}
+
+async fn create_conversation(
+    State(settings): State<Arc<SparkSettings>>,
+    State(store): State<Arc<ConversationStore>>,
+    State(live_hub): State<Arc<WorkspaceLiveHub>>,
+    payload: Result<Json<CreateConversationRequest>, JsonRejection>,
+) -> ApiResult<ConversationCreateResponse> {
+    let request = json_payload(payload)?;
+    let changes_models =
+        request.provider.is_some() || request.model.is_some() || request.reasoning_effort.is_some();
+    let service = WorkspaceConversationService::new((*settings).clone(), store.clone());
+    let created = tokio::task::spawn_blocking(move || service.create_conversation(request))
+        .await
+        .map_err(|error| {
+            WorkspaceError::Internal(format!("conversation create task failed: {error}"))
+        })??;
+    if changes_models {
+        live_hub.publish_settings_change(
+            "conversation",
+            "models",
+            Some(created.project_path.clone()),
+            created.settings["models"]["revision"].clone(),
+        );
+    }
+    Ok(Json(created))
 }
 
 async fn update_conversation_settings(

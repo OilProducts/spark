@@ -998,3 +998,114 @@ async fn conversation_by_handle_read_and_settings_handle_scope_contracts() {
     .await;
     assert_eq!(after_delete_settings.0, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn create_conversation_route_supports_idle_and_peer_thread_message_creation() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project = temp.path().join("project");
+    std::fs::create_dir_all(&project).expect("project dir");
+    let project_path = project.to_string_lossy().to_string();
+    let app = crate::store_app_default(settings.clone());
+
+    // 1. Create an idle conversation with explicit settings and mode.
+    let (status, idle, _) = request_json(
+        app.clone(),
+        "POST",
+        "/workspace/api/conversations",
+        Some(json!({
+            "project_path": project_path,
+            "provider": "codex",
+            "model": "gpt-5",
+            "reasoning_effort": "high",
+            "chat_mode": "plan",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{idle}");
+    let idle_id = idle["conversation_id"].as_str().expect("id").to_string();
+    let idle_handle = idle["conversation_handle"]
+        .as_str()
+        .expect("handle")
+        .to_string();
+    assert!(idle_id.starts_with("conversation-"), "{idle_id}");
+    assert!(!idle_handle.is_empty());
+    assert_eq!(idle["chat_mode"], "plan");
+    assert_eq!(idle["effective"]["provider"], "codex");
+    assert_eq!(idle["effective"]["model"], "gpt-5");
+    assert_eq!(idle["effective"]["reasoning_effort"], "high");
+    assert!(idle["settings"]["models"].is_object(), "{idle}");
+    assert!(idle.get("message_accepted").is_none(), "{idle}");
+
+    // Immediately addressable by handle for spark send / by-handle read.
+    let (read_status, page, _) = request_json(
+        app.clone(),
+        "GET",
+        &format!("/workspace/api/conversations/by-handle/{idle_handle}"),
+        None,
+    )
+    .await;
+    assert_eq!(read_status, StatusCode::OK, "{page}");
+    assert_eq!(page["conversation_id"], idle_id);
+
+    // 2. Create a peer conversation with an opening thread.message from idle_handle.
+    let (peer_status, peer, _) = request_json(
+        app.clone(),
+        "POST",
+        "/workspace/api/conversations",
+        Some(json!({
+            "project_path": project_path,
+            "provider": "codex",
+            "model": "gpt-5",
+            "message": "Opening peer note",
+            "from_conversation_handle": idle_handle,
+        })),
+    )
+    .await;
+    assert_eq!(peer_status, StatusCode::OK, "{peer}");
+    assert_eq!(peer["message_accepted"], true);
+    let peer_id = peer["conversation_id"].as_str().expect("peer id");
+    let events =
+        spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir))
+            .inbox_events(peer_id)
+            .unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, "thread.message");
+    assert_eq!(
+        events[0].payload["sender"]["conversation_handle"],
+        idle_handle
+    );
+    assert_eq!(events[0].payload["message"], "Opening peer note");
+
+    // 3. Reject invalid requests and unknown sender handles cleanly.
+    let (bad_from_only, _, _) = request_json(
+        app.clone(),
+        "POST",
+        "/workspace/api/conversations",
+        Some(json!({ "from_conversation_handle": idle_handle })),
+    )
+    .await;
+    assert_eq!(bad_from_only, StatusCode::BAD_REQUEST);
+
+    let (bad_msg_only, _, _) = request_json(
+        app.clone(),
+        "POST",
+        "/workspace/api/conversations",
+        Some(json!({ "message": "Missing sender" })),
+    )
+    .await;
+    assert_eq!(bad_msg_only, StatusCode::BAD_REQUEST);
+
+    let (unknown_sender, _, _) = request_json(
+        app,
+        "POST",
+        "/workspace/api/conversations",
+        Some(json!({
+            "project_path": project_path,
+            "message": "Hi",
+            "from_conversation_handle": "no-such-handle",
+        })),
+    )
+    .await;
+    assert_eq!(unknown_sender, StatusCode::NOT_FOUND);
+}
