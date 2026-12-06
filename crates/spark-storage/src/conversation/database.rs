@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -23,7 +23,7 @@ use crate::error::{Result, StorageError};
 /// File name of the state database inside the Spark home.
 pub const STATE_DATABASE_FILE_NAME: &str = "state.sqlite3";
 /// Schema version written to `store_meta`; any other stored version fails closed.
-pub const STATE_DATABASE_SCHEMA_VERSION: i64 = 8;
+pub const STATE_DATABASE_SCHEMA_VERSION: i64 = 9;
 /// Maximum rows returned by one catch-up before a resync is required.
 pub const CATCH_UP_MAX_ROWS: usize = 1000;
 /// Maximum payload bytes returned by one catch-up before a resync is required.
@@ -141,7 +141,7 @@ CREATE INDEX attachments_revision ON attachments(conversation_id, revision);
 
 CREATE TABLE blob_references (
     conversation_id TEXT NOT NULL REFERENCES conversations(id),
-    owner_kind TEXT NOT NULL CHECK (owner_kind IN ('attachment', 'tool_output')),
+    owner_kind TEXT NOT NULL CHECK (owner_kind = 'attachment'),
     owner_id TEXT NOT NULL CHECK (length(owner_id) > 0),
     blob_path TEXT NOT NULL CHECK (length(blob_path) > 0),
     revision INTEGER NOT NULL CHECK (revision >= 1),
@@ -149,6 +149,13 @@ CREATE TABLE blob_references (
     PRIMARY KEY (conversation_id, owner_kind, owner_id, blob_path)
 ) WITHOUT ROWID;
 CREATE INDEX blob_references_path ON blob_references(blob_path, deleted);
+
+CREATE TABLE tool_outputs (
+    conversation_id TEXT NOT NULL REFERENCES conversations(id),
+    segment_id TEXT NOT NULL CHECK (length(segment_id) > 0),
+    content TEXT NOT NULL,
+    PRIMARY KEY (conversation_id, segment_id)
+) WITHOUT ROWID;
 
 CREATE TABLE runtime_sessions (
     conversation_id TEXT NOT NULL REFERENCES conversations(id),
@@ -1187,8 +1194,8 @@ impl WriteTransaction<'_> {
                 params![self.revision, conversation_id],
             )?;
         }
-        // Inbox rows are internal state with no tombstones to deliver.
-        for table in ["inbox_events", "inbox_runs"] {
+        // Internal state with no tombstones to deliver.
+        for table in ["inbox_events", "inbox_runs", "tool_outputs"] {
             self.tx.execute(
                 &format!("DELETE FROM {table} WHERE conversation_id = ?1"),
                 [conversation_id],
@@ -1352,20 +1359,48 @@ impl WriteTransaction<'_> {
         self.tombstone("turns", "turn_id = ?3", conversation_id, &[turn_id])
     }
 
-    /// Tombstone a segment and the tool-output references it owns.
-    pub(crate) fn delete_segment(&self, conversation_id: &str, segment_id: &str) -> Result<bool> {
-        self.tombstone(
-            "blob_references",
-            "owner_kind = 'tool_output' AND owner_id = ?3",
-            conversation_id,
-            &[segment_id],
+    pub(crate) fn put_tool_output(
+        &self,
+        conversation_id: &str,
+        segment_id: &str,
+        content: &str,
+    ) -> Result<()> {
+        self.require_live(conversation_id)?;
+        self.tx.execute(
+            "INSERT INTO tool_outputs (conversation_id, segment_id, content) \
+             VALUES (?1, ?2, ?3) \
+             ON CONFLICT (conversation_id, segment_id) DO UPDATE SET content = excluded.content",
+            params![conversation_id, segment_id, content],
         )?;
-        self.tombstone(
+        Ok(())
+    }
+
+    pub(crate) fn delete_tool_output(
+        &self,
+        conversation_id: &str,
+        segment_id: &str,
+    ) -> Result<bool> {
+        self.require_live(conversation_id)?;
+        let deleted = self.tx.execute(
+            "DELETE FROM tool_outputs WHERE conversation_id = ?1 AND segment_id = ?2",
+            params![conversation_id, segment_id],
+        )?;
+        Ok(deleted > 0)
+    }
+
+    /// Tombstone a segment and delete any externalized tool output it owns.
+    pub(crate) fn delete_segment(&self, conversation_id: &str, segment_id: &str) -> Result<bool> {
+        let deleted = self.tombstone(
             "segments",
             "segment_id = ?3",
             conversation_id,
             &[segment_id],
-        )
+        )?;
+        self.tx.execute(
+            "DELETE FROM tool_outputs WHERE conversation_id = ?1 AND segment_id = ?2",
+            params![conversation_id, segment_id],
+        )?;
+        Ok(deleted)
     }
 
     pub(crate) fn delete_attachment(
@@ -1539,6 +1574,18 @@ impl ReadTransaction<'_> {
                 [conversation_id, turn_id],
             )?
             .pop())
+    }
+
+    /// One segment's externalized tool output, if stored.
+    pub fn tool_output(&self, conversation_id: &str, segment_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .tx
+            .query_row(
+                "SELECT content FROM tool_outputs WHERE conversation_id = ?1 AND segment_id = ?2",
+                params![conversation_id, segment_id],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     /// One segment's current row or tombstone.

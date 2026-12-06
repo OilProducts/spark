@@ -316,6 +316,103 @@ fn a_v7_store_without_proposed_plans_is_refused_without_mutation() {
 }
 
 #[test]
+fn tool_outputs_arrive_with_schema_v9_and_v8_stores_fail_closed() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("spark-home");
+    let database = ConversationDatabase::open(&home).expect("open");
+    assert_eq!(STATE_DATABASE_SCHEMA_VERSION, 9);
+    database
+        .write(|write| {
+            write.put_conversation(&conversation("c1", "/p", "t1"))?;
+            write.put_turn(&turn("c1", "t1", 0))?;
+            write.put_segment(&segment("c1", "s1", "t1", 0))?;
+            write.put_segment(&segment("c1", "s2", "t1", 1))?;
+            write.put_tool_output("c1", "s1", "full output one")?;
+            write.put_tool_output("c1", "s2", "full output two")
+        })
+        .expect("write");
+
+    assert_eq!(
+        database.read(|r| r.tool_output("c1", "s1")).unwrap(),
+        Some("full output one".to_string())
+    );
+    // Upsert replaces content in place; tool_outputs never appear in catch-up batches.
+    database
+        .write(|write| write.put_tool_output("c1", "s1", "replaced output"))
+        .unwrap();
+    assert_eq!(
+        database.read(|r| r.tool_output("c1", "s1")).unwrap(),
+        Some("replaced output".to_string())
+    );
+    assert!(batch(&database, ChangeScope::Conversation("c1"), 0)
+        .rows
+        .iter()
+        .all(|row| row.id != "replaced output"));
+
+    // Tombstoning a segment deletes its tool_outputs row in the same transaction.
+    database
+        .write(|write| write.delete_segment("c1", "s1"))
+        .unwrap();
+    assert_eq!(database.read(|r| r.tool_output("c1", "s1")).unwrap(), None);
+    assert_eq!(
+        database.read(|r| r.tool_output("c1", "s2")).unwrap(),
+        Some("full output two".to_string())
+    );
+
+    // Deleting a conversation deletes all of its remaining tool_outputs rows.
+    database
+        .write(|write| write.delete_conversation("c1"))
+        .unwrap();
+    assert_eq!(database.read(|r| r.tool_output("c1", "s2")).unwrap(), None);
+
+    // Deleting a project deletes its conversations' tool_outputs rows.
+    database
+        .write(|write| {
+            write.put_conversation(&conversation("c2", "/p2", "t1"))?;
+            write.put_turn(&turn("c2", "t1", 0))?;
+            write.put_segment(&segment("c2", "s3", "t1", 0))?;
+            write.put_tool_output("c2", "s3", "project output")
+        })
+        .unwrap();
+    database
+        .write(|write| {
+            write.delete_project(&crate::conversation::ProjectDeletionMarker {
+                project_path: "/p2".to_string(),
+                project_id: "proj-2".to_string(),
+                response: json!({"status": "deleted"}),
+            })
+        })
+        .unwrap();
+    assert_eq!(database.read(|r| r.tool_output("c2", "s3")).unwrap(), None);
+    drop(database);
+
+    // A schema v8 store fails closed without mutating stored data.
+    let raw = rusqlite::Connection::open(home.join(STATE_DATABASE_FILE_NAME)).unwrap();
+    raw.execute("UPDATE store_meta SET schema_version = 8", [])
+        .unwrap();
+    let error = ConversationDatabase::open(&home)
+        .err()
+        .expect("a v8 store must fail closed");
+    assert!(
+        matches!(
+            error,
+            StorageError::UnsupportedConversationDatabase {
+                found: 8,
+                expected: STATE_DATABASE_SCHEMA_VERSION,
+                ..
+            }
+        ),
+        "{error}"
+    );
+    let version: i64 = raw
+        .query_row("SELECT schema_version FROM store_meta", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(version, 8, "a refused v8 store is left untouched");
+}
+
+#[test]
 fn constraints_reject_orphans_duplicate_live_handles_and_invalid_values() {
     let (_temp, database) = open();
     database
@@ -355,6 +452,15 @@ fn constraints_reject_orphans_duplicate_live_handles_and_invalid_values() {
             .map(drop),
         database
             .write(|write| write.put_blob_reference("c1", "unknown", "x", "blobs/x"))
+            .map(drop),
+        database
+            .write(|write| write.put_blob_reference("c1", "tool_output", "x", "blobs/x"))
+            .map(drop),
+        database
+            .write(|write| write.put_tool_output("missing", "s1", "out"))
+            .map(drop),
+        database
+            .write(|write| write.put_tool_output("c1", "", "out"))
             .map(drop),
         // Sessions belong to live conversations only.
         database

@@ -601,8 +601,16 @@ fn project_deletion_tombstones_everything_then_removes_only_conversation_files()
     let handle = repo.conversation_handle("chat-a", None).unwrap();
     let project_root = home.join("projects").join(&deleted.project_id);
     assert!(project_root
+        .join("conversations/chat-a/attachments")
+        .exists());
+    assert!(!project_root
         .join("conversations/chat-a/tool-output")
         .exists());
+    assert!(store
+        .database()
+        .read(|read| read.tool_output("chat-a", "segment-tool-turn-a-call"))
+        .unwrap()
+        .is_some());
     let retained = Retained::seed(&home, &deleted.project_id, temp.path());
 
     let cancelled = std::sync::Mutex::new(Vec::new());
@@ -613,6 +621,13 @@ fn project_deletion_tombstones_everything_then_removes_only_conversation_files()
         .unwrap();
     assert_eq!(*cancelled.lock().unwrap(), vec!["chat-a", "chat-b"]);
     assert!(!project_root.join("conversations").exists());
+    assert_eq!(
+        store
+            .database()
+            .read(|read| read.tool_output("chat-a", "segment-tool-turn-a-call"))
+            .unwrap(),
+        None
+    );
     retained.assert_intact();
     // Retained trees keep `G` but never the cleanup marker.
     assert_eq!(store.pending_project_deletion(path).unwrap(), None);
@@ -828,7 +843,7 @@ fn deferred_project_cleanup_keeps_every_file_until_restart_finishes_it() {
     let before = tree(&project_root);
     assert!(before
         .iter()
-        .any(|(file, _)| file.parent().unwrap().ends_with("tool-output")));
+        .any(|(file, _)| file.components().any(|c| c.as_os_str() == "attachments")));
 
     let faults = [
         CheckpointFault::Busy,
@@ -857,6 +872,13 @@ fn deferred_project_cleanup_keeps_every_file_until_restart_finishes_it() {
     );
     // The rows went with the tombstones, before file cleanup.
     assert_private_rows_removed(&home, path, &deleted.project_id);
+    assert_eq!(
+        store
+            .database()
+            .read(|read| read.tool_output("chat-a", "segment-tool-turn-a-call"))
+            .unwrap(),
+        None
+    );
     // Nothing new is admitted while cleanup is pending.
     assert!(start(&repo, "chat-c", path, "turn-c", &[]).is_err());
     drop(repo);

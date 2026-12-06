@@ -25,7 +25,7 @@ use super::database::{
 };
 use super::records::{ConversationMeta, TranscriptSegment, TranscriptTurn};
 use super::store::{CommitNotice, ConversationStore, ALL_COLLECTIONS, EVENT_LOG_COLLECTION};
-use super::tool_output::{externalize_conversation_segment_tool_output, safe_tool_output_artifact};
+use super::tool_output::take_oversized_tool_output;
 
 /// The result of one committed conversation operation: its revision and the
 /// rows it changed, never the conversation's full state.
@@ -75,10 +75,9 @@ impl ConversationRepository {
         let gate = store.project_gate(&project_path);
         let _gate = gate.read().unwrap_or_else(|poison| poison.into_inner());
         store.admit_project(&project_path)?;
-        let root = store.conversation_root(&project_path, conversation_id)?;
         let (revision, (value, finished)) = store.database().write_if_changed(
             |tx| {
-                let mut op = Op::open(tx, &store, conversation_id, &project_path, root, open)?;
+                let mut op = Op::open(tx, &store, conversation_id, &project_path, open)?;
                 let value = apply(&mut op)?;
                 let finished = op.finish()?;
                 Ok((value, finished))
@@ -153,7 +152,6 @@ pub(crate) struct Op<'a> {
     tx: &'a WriteTransaction<'a>,
     store: &'a ConversationStore,
     pub(crate) conversation_id: String,
-    pub(crate) root: PathBuf,
     /// The conversation's metadata; changes are written when it finishes.
     pub(crate) meta: ConversationMeta,
     stored_meta: ConversationMeta,
@@ -174,7 +172,6 @@ impl<'a> Op<'a> {
         store: &'a ConversationStore,
         conversation_id: &str,
         project_path: &str,
-        root: PathBuf,
         open: Open,
     ) -> Result<Self> {
         let connection = tx.connection();
@@ -238,7 +235,6 @@ impl<'a> Op<'a> {
             tx,
             store,
             conversation_id: conversation_id.to_string(),
-            root,
             stored_meta: meta.clone(),
             meta,
             now,
@@ -489,9 +485,10 @@ impl<'a> Op<'a> {
         Ok(())
     }
 
-    /// Write a segment and its tool-output reference. An unassigned order is
-    /// allocated at its first insert and kept after; a full tool output
-    /// moves to a new immutable blob. Returns the stored payload.
+    /// Write a segment and any externalized tool output. An unassigned order is
+    /// allocated at its first insert and kept after; an oversized tool output
+    /// is truncated inline and stored in `tool_outputs` in the same transaction.
+    /// Returns the stored payload.
     pub(crate) fn put_segment(&mut self, segment: Value) -> Result<Value> {
         let mut segment: TranscriptSegment = parse(&self.conversation_id, "segment", segment)?;
         if self.turn(&segment.turn_id)?.is_none() {
@@ -521,22 +518,27 @@ impl<'a> Op<'a> {
             &mut segment.extra,
             existing.as_ref().map(|existing| &existing.extra),
         );
-        let previous_output = existing.as_ref().and_then(tool_output_artifact);
-        // An echoed preview keeps referencing the stored output.
-        if let (Some(previous), Some(tool_call)) = (
-            previous_output.as_ref(),
-            segment.tool_call.as_mut().and_then(Value::as_object_mut),
-        ) {
-            if tool_call.get("output_truncated") == Some(&json!(true))
-                && !tool_call.contains_key("output_artifact")
-            {
-                tool_call.insert("output_artifact".into(), json!(previous));
-            }
-        }
-        externalize_conversation_segment_tool_output(&self.root, &mut segment)?;
+        let full_output = take_oversized_tool_output(&mut segment);
         let payload = to_object(&segment)?;
         let existing_payload = existing.as_ref().map(to_object).transpose()?;
-        if existing_payload.as_ref() == Some(&payload) {
+        let payload_unchanged = existing_payload.as_ref() == Some(&payload);
+        let tool_output_unchanged = match &full_output {
+            Some(full) if payload_unchanged => {
+                self.connection()
+                    .query_row(
+                        "SELECT content FROM tool_outputs WHERE conversation_id = ?1 \
+                     AND segment_id = ?2",
+                        params![self.conversation_id, segment.id],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()?
+                    .as_deref()
+                    == Some(full.as_str())
+            }
+            Some(_) => false,
+            None => true,
+        };
+        if payload_unchanged && tool_output_unchanged {
             return Ok(payload);
         }
         self.tx.put_segment(&SegmentRow {
@@ -549,25 +551,14 @@ impl<'a> Op<'a> {
             updated_at: self.now.clone(),
             payload: payload.clone(),
         })?;
-        let current = tool_output_artifact(&segment);
-        if let Some(previous) = previous_output
-            .as_ref()
-            .filter(|previous| Some(*previous) != current.as_ref())
+        if let Some(full) = full_output {
+            self.tx
+                .put_tool_output(&self.conversation_id, &segment.id, &full)?;
+        } else if !is_truncated_tool_segment(&segment)
+            && existing.as_ref().is_some_and(is_truncated_tool_segment)
         {
-            self.tx.delete_blob_reference(
-                &self.conversation_id,
-                "tool_output",
-                &segment.id,
-                &self.store.home_relative(&self.root.join(previous)),
-            )?;
-        }
-        if let Some(current) = current {
-            self.tx.put_blob_reference(
-                &self.conversation_id,
-                "tool_output",
-                &segment.id,
-                &self.store.home_relative(&self.root.join(current)),
-            )?;
+            self.tx
+                .delete_tool_output(&self.conversation_id, &segment.id)?;
         }
         // The completion timestamp closes a segment's content for good.
         if segment.completed_at.is_some()
@@ -602,7 +593,7 @@ impl<'a> Op<'a> {
         Ok(payload)
     }
 
-    /// Tombstone a segment and the tool-output reference it owns.
+    /// Tombstone a segment and delete any externalized tool output it owns.
     pub(crate) fn delete_segment(&mut self, segment_id: &str) -> Result<()> {
         if let Some(segment) = self.segment(segment_id)? {
             if segment.get("completed_at").is_none() {
@@ -1011,14 +1002,13 @@ fn keep_acceptance(extra: &mut Map<String, Value>, existing: Option<&Map<String,
     }
 }
 
-fn tool_output_artifact(segment: &TranscriptSegment) -> Option<String> {
+fn is_truncated_tool_segment(segment: &TranscriptSegment) -> bool {
     segment
         .tool_call
-        .as_ref()?
-        .get("output_artifact")?
-        .as_str()
-        .and_then(safe_tool_output_artifact)
-        .map(str::to_string)
+        .as_ref()
+        .and_then(|tool_call| tool_call.get("output_truncated"))
+        .and_then(Value::as_bool)
+        == Some(true)
 }
 
 pub(crate) fn truncate_text(value: &str, limit: usize) -> String {
