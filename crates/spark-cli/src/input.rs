@@ -173,6 +173,25 @@ pub(crate) fn value_of(m: &ArgMatches, id: &str) -> Option<String> {
     m.try_get_one::<String>(id).ok().flatten().cloned()
 }
 
+/// Reads `--message`, resolving `-` from stdin and rejecting empty/whitespace stdin.
+pub(crate) fn message_input(
+    m: &ArgMatches,
+    stdin: &mut RuntimeStdin,
+) -> Result<Option<String>, CommandOutput> {
+    match value_of(m, "message") {
+        None => Ok(None),
+        Some(message) if message == "-" => {
+            let text = stdin.read("message")?;
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Err(usage_error("--message from stdin must not be empty."));
+            }
+            Ok(Some(trimmed.to_string()))
+        }
+        Some(message) => Ok(Some(message)),
+    }
+}
+
 pub(crate) fn switch_of(m: &ArgMatches, id: &str) -> bool {
     m.try_get_one::<bool>(id)
         .ok()

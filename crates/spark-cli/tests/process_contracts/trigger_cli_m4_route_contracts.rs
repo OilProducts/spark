@@ -1668,6 +1668,308 @@ async fn conversation_cli_creates_controls_and_deletes_through_the_real_routes()
     assert_eq!(gone.status.code(), Some(3), "{}", stderr(&gone));
 }
 
+/// Idle `conversation create`, peer `conversation create --message` (with
+/// ambient `SPARK_CONVERSATION_HANDLE`), `--detached`, and `--message -`
+/// stdin messaging through the real server routes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn conversation_cli_peer_create_idle_detached_and_stdin_through_real_routes() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let project = registered_project(&settings, &temp.path().join("project"));
+    let server = serve(
+        spark_http::build_app_with_agent_turn_backend(
+            settings.clone(),
+            std::sync::Arc::new(QuietAgent),
+        )
+        .expect("app"),
+    )
+    .await;
+    let base_url = server.base_url.clone();
+    let home = temp.path().to_path_buf();
+    let run_cli =
+        move |args: Vec<String>, extra_env: Vec<(String, String)>, stdin_text: Option<String>| {
+            let home = home.clone();
+            let base_url = base_url.clone();
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let mut cmd = Command::new(spark_bin());
+                    cmd.args(&args)
+                        .args(["--base-url", &base_url])
+                        .env_clear()
+                        .env("SPARK_HOME", &home)
+                        .env("HOME", &home)
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped());
+                    for (k, v) in extra_env {
+                        cmd.env(k, v);
+                    }
+                    if stdin_text.is_some() {
+                        cmd.stdin(Stdio::piped());
+                    } else {
+                        cmd.stdin(Stdio::null());
+                    }
+                    let mut child = cmd.spawn().expect("spawn spark");
+                    if let Some(text) = stdin_text {
+                        child
+                            .stdin
+                            .take()
+                            .expect("stdin")
+                            .write_all(text.as_bytes())
+                            .expect("write stdin");
+                    }
+                    child.wait_with_output().expect("wait spark")
+                })
+                .await
+                .expect("join spark")
+            }
+        };
+
+    // 1. Seed a sender conversation by creating an idle one (no ambient handle).
+    let sender_out = run_cli(
+        vec![
+            "conversation".into(),
+            "create".into(),
+            "--project".into(),
+            project.clone(),
+        ],
+        vec![],
+        None,
+    )
+    .await;
+    assert_eq!(sender_out.status.code(), Some(0), "{}", stderr(&sender_out));
+    let sender_json: Value = serde_json::from_slice(&sender_out.stdout).unwrap();
+    let sender_handle = sender_json["conversation_handle"]
+        .as_str()
+        .expect("sender handle")
+        .to_string();
+
+    let session_env = vec![
+        ("SPARK_PROJECT_PATH".to_string(), project.clone()),
+        (
+            "SPARK_CONVERSATION_HANDLE".to_string(),
+            sender_handle.clone(),
+        ),
+    ];
+
+    // 2. Idle create inside an agent session (ambient SPARK_CONVERSATION_HANDLE must not error).
+    let idle_out = run_cli(
+        vec![
+            "conversation".into(),
+            "create".into(),
+            "--model".into(),
+            "test-model".into(),
+            "--effort".into(),
+            "high".into(),
+            "--mode".into(),
+            "plan".into(),
+        ],
+        session_env.clone(),
+        None,
+    )
+    .await;
+    assert_eq!(idle_out.status.code(), Some(0), "{}", stderr(&idle_out));
+    let idle_json: Value = serde_json::from_slice(&idle_out.stdout).unwrap();
+    let idle_handle = idle_json["conversation_handle"]
+        .as_str()
+        .expect("idle handle")
+        .to_string();
+    assert_eq!(idle_json["project_path"], project.as_str());
+    assert_eq!(idle_json["chat_mode"], "plan");
+    assert_eq!(idle_json["effective"]["model"], "test-model");
+    assert_eq!(idle_json["effective"]["reasoning_effort"], "high");
+    assert!(idle_json["settings"]["models"].is_object(), "{idle_json}");
+
+    // `spark send --message -` reads multi-line text from stdin and delivers to the idle conversation.
+    let sent_out = run_cli(
+        vec![
+            "send".into(),
+            "--to".into(),
+            idle_handle.clone(),
+            "--message".into(),
+            "-".into(),
+        ],
+        session_env.clone(),
+        Some("Hello from stdin\nSecond line\n".to_string()),
+    )
+    .await;
+    assert_eq!(sent_out.status.code(), Some(0), "{}", stderr(&sent_out));
+
+    let mut idle_transcript = String::new();
+    for _ in 0..50 {
+        let read = run_cli(
+            vec![
+                "conversation".into(),
+                "read".into(),
+                idle_handle.clone(),
+                "--text".into(),
+            ],
+            vec![],
+            None,
+        )
+        .await;
+        assert_eq!(read.status.code(), Some(0), "{}", stderr(&read));
+        idle_transcript = stdout(&read);
+        if idle_transcript.contains("Understood.") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(
+        idle_transcript.contains("Hello from stdin\nSecond line"),
+        "{idle_transcript}"
+    );
+    assert!(
+        idle_transcript.contains(&sender_handle),
+        "{idle_transcript}"
+    );
+
+    // 3. Agent-initiated `conversation create --message -` delivers turn 1 as a thread.message.
+    let peer_out = run_cli(
+        vec![
+            "conversation".into(),
+            "create".into(),
+            "--message".into(),
+            "-".into(),
+            "--model".into(),
+            "test-model".into(),
+            "--mode".into(),
+            "plan".into(),
+        ],
+        session_env.clone(),
+        Some("Peer opening via stdin\nLine two".to_string()),
+    )
+    .await;
+    assert_eq!(peer_out.status.code(), Some(0), "{}", stderr(&peer_out));
+    let peer_json: Value = serde_json::from_slice(&peer_out.stdout).unwrap();
+    let peer_handle = peer_json["conversation_handle"]
+        .as_str()
+        .expect("peer handle")
+        .to_string();
+    assert_eq!(peer_json["message_accepted"], true);
+    assert_eq!(peer_json["chat_mode"], "plan");
+
+    let mut peer_transcript = String::new();
+    for _ in 0..50 {
+        let read = run_cli(
+            vec![
+                "conversation".into(),
+                "read".into(),
+                peer_handle.clone(),
+                "--text".into(),
+            ],
+            vec![],
+            None,
+        )
+        .await;
+        assert_eq!(read.status.code(), Some(0), "{}", stderr(&read));
+        peer_transcript = stdout(&read);
+        if peer_transcript.contains("Understood.") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(
+        peer_transcript.contains("Peer opening via stdin\nLine two"),
+        "{peer_transcript}"
+    );
+    assert!(
+        peer_transcript.contains(&sender_handle),
+        "agent-initiated create should deliver thread.message with sender handle:\n{peer_transcript}"
+    );
+
+    // 4. `--detached --message -` inside an agent session sends a regular human turn via `/turns`.
+    let detached_out = run_cli(
+        vec![
+            "conversation".into(),
+            "create".into(),
+            "--detached".into(),
+            "--message".into(),
+            "-".into(),
+        ],
+        session_env.clone(),
+        Some("Detached human prompt\n".to_string()),
+    )
+    .await;
+    assert_eq!(
+        detached_out.status.code(),
+        Some(0),
+        "{}",
+        stderr(&detached_out)
+    );
+    let detached_json: Value = serde_json::from_slice(&detached_out.stdout).unwrap();
+    let detached_handle = detached_json["changes"]["rows"]
+        .as_array()
+        .expect("turn acceptance rows")
+        .iter()
+        .find(|row| row["kind"] == "conversation")
+        .expect("conversation row")["payload"]["handle"]
+        .as_str()
+        .expect("detached handle")
+        .to_string();
+
+    let mut detached_transcript = String::new();
+    for _ in 0..50 {
+        let read = run_cli(
+            vec![
+                "conversation".into(),
+                "read".into(),
+                detached_handle.clone(),
+                "--text".into(),
+            ],
+            vec![],
+            None,
+        )
+        .await;
+        assert_eq!(read.status.code(), Some(0), "{}", stderr(&read));
+        detached_transcript = stdout(&read);
+        if detached_transcript.contains("Understood.") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(
+        detached_transcript.contains("Detached human prompt"),
+        "{detached_transcript}"
+    );
+    assert!(
+        !detached_transcript.contains(&sender_handle),
+        "detached create must NOT deliver as thread.message from ambient handle:\n{detached_transcript}"
+    );
+
+    // 5. Empty/whitespace stdin is rejected clearly for both commands.
+    for args in [
+        vec![
+            "send".into(),
+            "--to".into(),
+            idle_handle.clone(),
+            "--message".into(),
+            "-".into(),
+        ],
+        vec![
+            "conversation".into(),
+            "create".into(),
+            "--message".into(),
+            "-".into(),
+        ],
+    ] {
+        let blank_out = run_cli(args.clone(), session_env.clone(), Some("   \n\t ".into())).await;
+        assert_eq!(
+            blank_out.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            stderr(&blank_out)
+        );
+        assert!(
+            stderr(&blank_out).contains("--message from stdin"),
+            "{args:?}: {}",
+            stderr(&blank_out)
+        );
+    }
+}
+
 /// `project register|metadata|state|delete`, `inbox`, `trigger issues` and
 /// `role get|memory` reach the real routes and their storage.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

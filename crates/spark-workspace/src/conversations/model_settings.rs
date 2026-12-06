@@ -13,7 +13,9 @@ use crate::projects::normalize_project_path_or_400;
 
 use super::paths::normalize_project_path_string;
 use super::snapshot::{prepare_snapshot_core_defaults, shell_snapshot, snapshot_project_path};
-use super::types::{ConversationSettingsUpdate, MutationAck};
+use super::types::{
+    ConversationCreateResponse, ConversationSettingsUpdate, CreateConversationRequest, MutationAck,
+};
 use super::WorkspaceConversationService;
 
 impl WorkspaceConversationService {
@@ -186,6 +188,164 @@ impl WorkspaceConversationService {
         Ok(head["settings"].clone())
     }
 
+    /// Create a new idle conversation with optional settings, and optionally
+    /// deliver an opening `thread.message` from `from_conversation_handle`.
+    pub fn create_conversation(
+        &self,
+        request: CreateConversationRequest,
+    ) -> WorkspaceResult<ConversationCreateResponse> {
+        let opening_message = match (
+            request.message.as_deref(),
+            request.from_conversation_handle.as_deref(),
+        ) {
+            (None, None) => None,
+            (None, Some(_)) => {
+                return Err(WorkspaceError::Validation(
+                    "from_conversation_handle requires message.".to_string(),
+                ));
+            }
+            (Some(_), None) => {
+                return Err(WorkspaceError::Validation(
+                    "from_conversation_handle is required when sending an opening message on conversation create.".to_string(),
+                ));
+            }
+            (Some(message), Some(from_handle)) => {
+                let message = message.trim();
+                if message.is_empty() {
+                    return Err(WorkspaceError::Validation(
+                        "Message is required.".to_string(),
+                    ));
+                }
+                let from_handle = from_handle.trim();
+                if from_handle.is_empty() {
+                    return Err(WorkspaceError::Validation(
+                        "Sender conversation handle is required.".to_string(),
+                    ));
+                }
+                if self
+                    .repository()
+                    .find_conversation_by_handle(from_handle)?
+                    .is_none()
+                {
+                    return Err(WorkspaceError::NotFound(format!(
+                        "Unknown conversation handle: {from_handle}"
+                    )));
+                }
+                Some((from_handle.to_string(), message.to_string()))
+            }
+        };
+
+        let mut created = {
+            let _references =
+                spark_storage::settings::lock_profile_references(&self.settings.config_dir)?;
+            let project_path = match request
+                .project_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+            {
+                Some(path) => normalize_project_path_or_400(path)?,
+                None => {
+                    crate::WorkspaceProjectService::new(self.settings.clone())
+                        .ensure_home_project()?
+                        .project_path
+                }
+            };
+            let chat_mode = request
+                .chat_mode
+                .as_deref()
+                .map(validate_chat_mode)
+                .transpose()?;
+            let provider = request
+                .provider
+                .as_deref()
+                .and_then(non_empty_string)
+                .map(|value| validate_provider(&value))
+                .transpose()?;
+            let normalized_model = request.model.as_deref().and_then(non_empty_string);
+            let conversation_id = new_conversation_id(&project_path);
+            let snapshot = shell_snapshot(&conversation_id, &project_path);
+            let group_patch = self
+                .explicit_model_group(
+                    &snapshot,
+                    &project_path,
+                    provider.as_deref(),
+                    request.model.as_deref(),
+                    request.reasoning_effort.as_deref(),
+                )?
+                .map(Some);
+            let mut patch = ConversationMetadataPatch {
+                model_settings: group_patch,
+                chat_mode,
+                ..Default::default()
+            };
+            if let Some(provider) = provider {
+                patch.provider = Some(provider);
+            }
+            if request.model.is_some() {
+                patch.model = Some(normalized_model);
+            }
+            if request.reasoning_effort.is_some() {
+                patch.reasoning_effort = Some(
+                    patch
+                        .model_settings
+                        .clone()
+                        .flatten()
+                        .and_then(|group| group.reasoning_effort),
+                );
+            }
+            let commit =
+                self.repository()
+                    .create_conversation(&conversation_id, &project_path, patch)?;
+            let mut row = commit
+                .changes
+                .rows
+                .into_iter()
+                .find(|row| {
+                    row.kind == spark_storage::conversation::EntityKind::Conversation
+                        && row.id == conversation_id
+                })
+                .ok_or_else(|| {
+                    WorkspaceError::Internal(
+                        "Conversation creation commit contained no conversation row.".to_string(),
+                    )
+                })?;
+            self.decorate_conversation_row(&mut row)?;
+            let payload = row.payload.unwrap_or(Value::Null);
+            ConversationCreateResponse {
+                conversation_id,
+                conversation_handle: payload["handle"].as_str().unwrap_or_default().to_string(),
+                project_path: payload["project_path"]
+                    .as_str()
+                    .unwrap_or(&project_path)
+                    .to_string(),
+                chat_mode: payload["metadata"]["chat_mode"]
+                    .as_str()
+                    .unwrap_or("chat")
+                    .to_string(),
+                settings: payload["settings"].clone(),
+                effective: payload["effective"].clone(),
+                revision: commit.revision,
+                message_accepted: None,
+            }
+        };
+
+        if let Some((from_handle, message)) = opening_message {
+            crate::inbox::send_message(
+                &self.settings,
+                &self.store,
+                &created.conversation_handle,
+                crate::inbox::ThreadMessageRequest {
+                    conversation_handle: from_handle,
+                    message,
+                },
+            )?;
+            created.message_accepted = Some(true);
+        }
+
+        Ok(created)
+    }
+
     pub fn update_conversation_settings(
         &self,
         conversation_id: &str,
@@ -317,6 +477,17 @@ impl WorkspaceConversationService {
             },
         })
     }
+}
+
+fn new_conversation_id(project_path: &str) -> String {
+    let slug = project_path
+        .to_lowercase()
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let slug = if slug.is_empty() { "project" } else { &slug };
+    format!("conversation-{slug}-{}", uuid::Uuid::new_v4().simple())
 }
 
 /// The revision a settings update must name: the conversation's last

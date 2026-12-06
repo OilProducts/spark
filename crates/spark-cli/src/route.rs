@@ -10,7 +10,7 @@ use crate::cli::{CONNECTION_PROVIDERS, USAGE_PROVIDERS};
 use crate::conversations::new_conversation_id;
 use crate::input::{
     env_conversation_handle, env_mission_id, env_project_path, env_run_id, json_input, launch_body,
-    model_fields, put, switch_of, value_of, RuntimeStdin,
+    message_input, model_fields, put, switch_of, value_of, RuntimeStdin,
 };
 use crate::output::{usage_error, CommandOutput};
 use crate::plan::{encode, encode_path_segments, query};
@@ -409,20 +409,47 @@ pub(crate) fn route(
             }
         }
         ["conversation", "create"] => {
-            let mut turn = Map::new();
-            put(&mut turn, "message", value_of(m, "message"));
-            put(&mut turn, "project_path", defaulted_project.clone());
-            conversation_fields(&mut turn);
-            let conversation_id = new_conversation_id(defaulted_project.as_deref());
-            ApiRequestPlan {
-                body: body(turn),
-                ..request(
-                    Post,
-                    format!(
-                        "/workspace/api/conversations/{}/turns",
-                        encode(&conversation_id)
-                    ),
-                )
+            let explicit_from = value_of(m, "from");
+            let detached = switch_of(m, "detached");
+            if explicit_from.is_some() && value_of(m, "message").is_none() {
+                return Err(usage_error(
+                    "spark conversation create --from requires --message.",
+                ));
+            }
+            let message = message_input(m, stdin)?;
+            let sender = message.as_ref().and_then(|_| {
+                explicit_from
+                    .or_else(|| (!detached).then(|| env_conversation_handle(env)).flatten())
+            });
+            match (message, sender) {
+                (Some(message), None) => {
+                    let mut turn = Map::new();
+                    put(&mut turn, "message", Some(message));
+                    put(&mut turn, "project_path", defaulted_project.clone());
+                    conversation_fields(&mut turn);
+                    let conversation_id = new_conversation_id(defaulted_project.as_deref());
+                    ApiRequestPlan {
+                        body: body(turn),
+                        ..request(
+                            Post,
+                            format!(
+                                "/workspace/api/conversations/{}/turns",
+                                encode(&conversation_id)
+                            ),
+                        )
+                    }
+                }
+                (message, sender) => {
+                    let mut create = Map::new();
+                    put(&mut create, "project_path", defaulted_project.clone());
+                    conversation_fields(&mut create);
+                    put(&mut create, "message", message);
+                    put(&mut create, "from_conversation_handle", sender);
+                    ApiRequestPlan {
+                        body: body(create),
+                        ..request(Post, "/workspace/api/conversations".to_string())
+                    }
+                }
             }
         }
         ["conversation", "settings"] => {
@@ -580,10 +607,11 @@ pub(crate) fn route(
                     "spark send requires --from <HANDLE> (or SPARK_CONVERSATION_HANDLE).",
                 ));
             };
+            let message = message_input(m, stdin)?;
             ApiRequestPlan {
                 body: Some(json!({
                     "conversation_handle": from,
-                    "message": value_of(m, "message"),
+                    "message": message,
                 })),
                 ..request(
                     Post,

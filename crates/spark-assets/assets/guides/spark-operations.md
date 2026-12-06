@@ -53,16 +53,16 @@ Operational rules:
 Inside an agent session (chat, mission, standing role, or flow run), Spark pre-configures the environment so session-scoped flags default automatically:
 
 - `SPARK_HOME` and `SPARK_API_BASE_URL`: the active Spark installation and server target.
-- `SPARK_PROJECT_PATH`: default `--project` for project-scoped commands (`flow`, `run list`, `conversation list`, `models`, `mission`, `role`, `playbook`, `trigger`, `settings get`, and detached `run start`), and the default `<PATH>` for `project metadata`.
+- `SPARK_PROJECT_PATH`: default `--project` for project-scoped commands (`flow`, `run list`, `conversation list`, `conversation create`, `models`, `mission`, `role`, `playbook`, `trigger`, `settings get`, and detached `run start`), and the default `<PATH>` for `project metadata`.
 - `SPARK_PROJECT_WORK_DIR`: this project's private work area (`G/work`), shared by chats, missions, standing roles, and flow runs.
-- `SPARK_CONVERSATION_HANDLE`: default `--conversation` for `run start`, `run retry`, `run continue`, `mission create`, and `delegation start`, and default `--from` for `spark send`.
+- `SPARK_CONVERSATION_HANDLE`: default `--conversation` for `run start`, `run retry`, `run continue`, `mission create`, and `delegation start`, and default `--from` for `spark send` and `spark conversation create --message <text>` (ignored when `--message` is omitted or `--detached` is set).
 - `SPARK_MISSION_ID`: set in mission conversations; default `<mission_id>` for `mission get`, `mission update`, `mission start`, `mission wait`, and `mission close`.
 - `SPARK_RUN_ID`: set in flow runs; default `--run` for `spark delegation start` when neither `--conversation` nor `SPARK_CONVERSATION_HANDLE` is set.
 
 Override or opt out of ambient defaults explicitly when needed:
 
 - Pass `--all-projects` to `spark run list`, `spark conversation list`, `spark mission list`, `spark trigger list`, or `spark trigger issues` to ignore `SPARK_PROJECT_PATH` and list across every registered project.
-- Pass `--detached` to `spark run start` or `spark run continue` to ignore `SPARK_CONVERSATION_HANDLE` and run without a conversation. Detached `run start` uses `--project` or `SPARK_PROJECT_PATH`; `run continue` sends a project only when `--project` is passed and never reads `SPARK_PROJECT_PATH`.
+- Pass `--detached` to `spark run start` or `spark run continue` to ignore `SPARK_CONVERSATION_HANDLE` and run without a conversation, or to `spark conversation create --message <text>` to send the opening message as a regular human turn instead of a `thread.message`. Detached `run start` uses `--project` or `SPARK_PROJECT_PATH`; `run continue` sends a project only when `--project` is passed and never reads `SPARK_PROJECT_PATH`.
 - Pass `--workspace` to `spark settings get` to ignore `SPARK_PROJECT_PATH` and read workspace settings only.
 - Pass `--project /absolute/path/to/project`, `--conversation <handle>`, `--from <handle>`, or explicit IDs in a human shell or when targeting another project or conversation.
 
@@ -247,7 +247,10 @@ spark settings get --conversation <handle>
 Start and control conversations:
 
 ```bash
+spark conversation create --provider codex --model gpt-5.4 --effort high --mode plan
 spark conversation create --message "Summarize the open issues." --provider codex --model gpt-5.4 --effort high --mode plan
+spark conversation create --message -
+spark conversation create --detached --message "Summarize the open issues."
 spark conversation interrupt <handle>
 spark conversation retry <handle>
 spark conversation retry <handle> --turn <turn_id>
@@ -260,7 +263,7 @@ spark conversation answer <handle> --request <request_id> --answers '{"q1":"Appr
 
 - `spark conversation list` defaults to `SPARK_PROJECT_PATH`; pass `--project <path>` for another project or `--all-projects` to list conversations across all registered projects.
 - `spark conversation read <handle>` reads a conversation's turns by handle (`--last <n>` for the most recent `1..=100` turns, `--before <cursor>` with an earlier response's `older_cursor`, `--text` for a readable transcript, with terminal control characters escaped). The transcript shows each tool call's command, changed files with line counts (or `diff truncated`), and an output preview; each sub-agent's type, title, status, prompt, summary and output, with its own calls marked `↳ <sub-agent>` under it; reasoning previews; and each request for user input with its questions, options and answers.
-- `spark conversation create` starts a new conversation in `--project` (default `SPARK_PROJECT_PATH`, else Home) and sends its first message; `--provider`, `--model`, `--effort` and `--mode chat|plan` set its model and mode. It prints the send's acceptance, whose changed conversation row holds the new handle.
+- `spark conversation create` creates a new conversation in `--project` (default `SPARK_PROJECT_PATH`, else Home), with optional `--provider`, `--model`, `--effort` and `--mode chat|plan` settings. Omit `--message` to create an idle conversation (prints `conversation_id`, `conversation_handle`, `project_path`, `chat_mode`, `settings` and `effective` so callers can message it with `spark send`; ambient `SPARK_CONVERSATION_HANDLE` is ignored when `--message` is omitted). When `--message` is given (`-` reads it from stdin and rejects empty or whitespace-only input), `--from` defaults to `SPARK_CONVERSATION_HANDLE` unless `--detached` is set: with a sender handle, Spark creates the conversation with the requested settings and delivers the opening message as a `thread.message` through its inbox (the same sender identity and batch delivery as `spark send`); with no sender (outside a session or with `--detached`), it sends a regular human user turn via `/turns` and prints the turn acceptance. Passing `--from` without `--message` or with `--detached` is a usage error.
 - `spark conversation interrupt`, `retry`, `delete` and `answer` take the conversation's handle and look up its id and project. `retry` retries `--turn <turn_id>`, else the newest failed turn, reading older pages until it finds one. `answer` answers `--request <request_id>`, else the only pending request, reading older pages as needed: `--option` or `--text` answers a request that asks one question; for several, `--answers` takes an answer for every question, keyed by question id; `--form` takes a form question's reply. An answer is sent once; if its outcome is lost, check with `spark conversation read <handle> --text`.
 - `spark conversation settings` prints a conversation's settings and chat mode, defaulting `<handle>` to `SPARK_CONVERSATION_HANDLE`; with `--provider`, `--model`, `--effort`, `--mode` or `--json` it changes them.
 - `spark models` lists available chat models and providers (`--project` defaults to `SPARK_PROJECT_PATH`; `--refresh` re-probes harnesses instead of reusing cached results).
@@ -473,9 +476,10 @@ Message any conversation by handle (`--from` defaults to `SPARK_CONVERSATION_HAN
 
 ```sh
 spark send --to <recipient handle> --message "The review flow is fixed"
+spark send --to <recipient handle> --message -
 ```
 
-The same request is `POST /workspace/api/conversations/by-handle/{recipient handle}/messages` with `{"conversation_handle": "<your handle>", "message": "<text>"}`; it answers 202 once the message is stored, not once the recipient replies. Each call is a new message, so a repeated send arrives twice. The recipient sees your handle, your project and, for a mission or standing role, its label; it replies the same way, to your handle. Handles work across projects, and a conversation can message itself. Find a standing role's handle with `spark role list`, a mission's with `spark mission get <mission_id>`, a chat's with `spark conversation list`, and your own in your instructions.
+Pass `--message -` to read multi-line message text from stdin (empty or whitespace-only stdin is rejected). The same request is `POST /workspace/api/conversations/by-handle/{recipient handle}/messages` with `{"conversation_handle": "<your handle>", "message": "<text>"}`; it answers 202 once the message is stored, not once the recipient replies. Each call is a new message, so a repeated send arrives twice. The recipient sees your handle, your project and, for a mission or standing role, its label; it replies the same way, to your handle. Handles work across projects, and a conversation can message itself. Find a standing role's handle with `spark role list`, a mission's with `spark mission get <mission_id>`, a chat's with `spark conversation list`, and your own in your instructions.
 
 ## Delegate To A Linked Environment
 

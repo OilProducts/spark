@@ -753,3 +753,134 @@ fn recovery_registers_an_owned_run_a_crash_left_out_of_its_roster_and_reports_it
         .iter()
         .all(|request| request.conversation_id == chat));
 }
+
+#[test]
+fn create_conversation_creates_idle_chat_and_delivers_peer_opening_message_via_inbox() {
+    let h = Harness::new();
+    h.agent.gated.release(10);
+    let conversations = crate::conversations(h.settings.clone());
+
+    // 1. Idle conversation with settings/mode starts no turn and is immediately addressable by handle.
+    let idle = conversations
+        .create_conversation(spark_workspace::conversations::CreateConversationRequest {
+            project_path: Some(h.project.clone()),
+            provider: Some("codex".into()),
+            model: Some("gpt-5".into()),
+            reasoning_effort: Some("high".into()),
+            chat_mode: Some("plan".into()),
+            ..Default::default()
+        })
+        .expect("idle create");
+    assert!(idle.conversation_id.starts_with("conversation-"));
+    assert!(!idle.conversation_handle.is_empty());
+    assert_eq!(idle.project_path, h.project);
+    assert_eq!(idle.chat_mode, "plan");
+    assert_eq!(idle.effective["provider"], "codex");
+    assert_eq!(idle.effective["model"], "gpt-5");
+    assert_eq!(idle.effective["reasoning_effort"], "high");
+    assert_eq!(idle.message_accepted, None);
+    assert!(h.requests().is_empty(), "idle create must not start a turn");
+
+    // 2. Omitting project_path defaults to Home.
+    let home_idle = conversations
+        .create_conversation(spark_workspace::conversations::CreateConversationRequest::default())
+        .expect("home idle create");
+    assert_eq!(
+        home_idle.project_path,
+        spark_workspace::WorkspaceProjectService::new(h.settings.clone())
+            .ensure_home_project()
+            .unwrap()
+            .project_path
+    );
+    assert_eq!(home_idle.chat_mode, "chat");
+    assert!(h.requests().is_empty());
+
+    // 3. Peer conversation with opening message delivers turn 1 as a thread.message via inbox.
+    let peer = conversations
+        .create_conversation(spark_workspace::conversations::CreateConversationRequest {
+            project_path: Some(h.project.clone()),
+            provider: Some("codex".into()),
+            model: Some("gpt-5".into()),
+            reasoning_effort: Some("low".into()),
+            chat_mode: Some("plan".into()),
+            message: Some("Please audit the migration.".into()),
+            from_conversation_handle: Some(idle.conversation_handle.clone()),
+        })
+        .expect("peer create");
+    assert_eq!(peer.message_accepted, Some(true));
+    assert_eq!(peer.chat_mode, "plan");
+    assert_eq!(peer.effective["reasoning_effort"], "low");
+
+    h.wait_prompt(&peer.conversation_id, "Please audit the migration.");
+    let req = h
+        .requests()
+        .into_iter()
+        .find(|request| request.conversation_id == peer.conversation_id)
+        .expect("peer turn request");
+    assert!(
+        req.prompt.contains(&idle.conversation_handle),
+        "turn 1 should carry sender handle: {}",
+        req.prompt
+    );
+    assert_eq!(req.model.as_deref(), Some("gpt-5"));
+    assert_eq!(req.reasoning_effort.as_deref(), Some("low"));
+    let events = h.repository().inbox_events(&peer.conversation_id).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, "thread.message");
+    assert_eq!(
+        events[0].payload["sender"]["conversation_handle"],
+        idle.conversation_handle
+    );
+    assert_eq!(events[0].payload["message"], "Please audit the migration.");
+
+    // 4. Unknown sender handle fails before creating a conversation.
+    let before_count = conversations
+        .list_project_conversations(&h.project)
+        .unwrap()
+        .len();
+    let missing_sender = conversations
+        .create_conversation(spark_workspace::conversations::CreateConversationRequest {
+            project_path: Some(h.project.clone()),
+            message: Some("Hello".into()),
+            from_conversation_handle: Some("no-such-sender".into()),
+            ..Default::default()
+        })
+        .expect_err("unknown sender must fail");
+    assert!(
+        matches!(missing_sender, spark_workspace::WorkspaceError::NotFound(_)),
+        "{missing_sender}"
+    );
+    assert_eq!(
+        conversations
+            .list_project_conversations(&h.project)
+            .unwrap()
+            .len(),
+        before_count,
+        "failed peer create must not leave an orphan conversation"
+    );
+
+    // 5. Mismatched message/from combinations are rejected cleanly.
+    for bad in [
+        spark_workspace::conversations::CreateConversationRequest {
+            from_conversation_handle: Some(idle.conversation_handle.clone()),
+            ..Default::default()
+        },
+        spark_workspace::conversations::CreateConversationRequest {
+            message: Some("No sender".into()),
+            ..Default::default()
+        },
+        spark_workspace::conversations::CreateConversationRequest {
+            message: Some("   ".into()),
+            from_conversation_handle: Some(idle.conversation_handle.clone()),
+            ..Default::default()
+        },
+    ] {
+        let err = conversations
+            .create_conversation(bad)
+            .expect_err("invalid create request");
+        assert!(
+            matches!(err, spark_workspace::WorkspaceError::Validation(_)),
+            "{err}"
+        );
+    }
+}

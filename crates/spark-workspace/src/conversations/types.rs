@@ -41,6 +41,42 @@ pub struct StandingRoleSummary {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateConversationRequest {
+    /// Empty or omitted means the Home project.
+    #[serde(default)]
+    pub project_path: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub chat_mode: Option<String>,
+    /// Optional opening message delivered as a `thread.message` from
+    /// `from_conversation_handle`.
+    #[serde(default)]
+    pub message: Option<String>,
+    /// Sender conversation handle for the opening `thread.message`.
+    #[serde(default)]
+    pub from_conversation_handle: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ConversationCreateResponse {
+    pub conversation_id: String,
+    pub conversation_handle: String,
+    pub project_path: String,
+    pub chat_mode: String,
+    pub settings: Value,
+    pub effective: Value,
+    pub revision: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_accepted: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct ConversationSettingsUpdate {
     #[serde(default)]
     pub expected_revision: Option<String>,

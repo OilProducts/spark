@@ -24,11 +24,11 @@ pub(crate) use frame::{
 pub(crate) use paths::absolute_path_string;
 pub(crate) use turns::InboxDelivery;
 pub use types::{
-    ConversationDeleteResponse, ConversationRequestUserInputAnswerRequest,
-    ConversationSettingsUpdate, ConversationSummary, ConversationTurnRequest,
-    FlowRunRequestCreateByHandleRequest, FlowRunRequestReviewRequest, MutationAck,
-    PreparedConversationTurn, RunContinueRequest, RunLaunchRequest, RunRetryRequest,
-    StandingRoleSummary, TurnAcceptance,
+    ConversationCreateResponse, ConversationDeleteResponse,
+    ConversationRequestUserInputAnswerRequest, ConversationSettingsUpdate, ConversationSummary,
+    ConversationTurnRequest, CreateConversationRequest, FlowRunRequestCreateByHandleRequest,
+    FlowRunRequestReviewRequest, MutationAck, PreparedConversationTurn, RunContinueRequest,
+    RunLaunchRequest, RunRetryRequest, StandingRoleSummary, TurnAcceptance,
 };
 
 use std::sync::Arc;
