@@ -91,6 +91,7 @@ export function segmentTimelineEntry(segment: ConversationSegmentResponse, turnI
             timestamp: segment.timestamp,
             status: segment.status === 'failed' || segment.status === 'delivery_pending' ? segment.status : 'delivered',
             error: segment.error ?? null,
+            ...(segment.inbox_events?.length ? { inboxEvents: segment.inbox_events } : {}),
         }
     }
     if (segment.kind === 'reasoning') {
@@ -320,6 +321,7 @@ export function buildConversationTimelineEntriesForTurn(
             status: turn.status,
             error: turn.error ?? null,
             ...(turn.attachments?.length ? { attachments: turn.attachments } : {}),
+            ...(turn.inbox_events?.length ? { inboxEvents: turn.inbox_events } : {}),
         }]
     }
     return []

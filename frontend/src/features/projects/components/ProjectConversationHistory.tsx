@@ -21,7 +21,8 @@ import { conversationToolOutput } from '../services/conversationArtifacts'
 import { SheetEmpty } from '@/components/app/view-layout'
 import { Check, CircleHelp, Inbox, MessageSquare, X, Zap } from 'lucide-react'
 import { EventDetail, EventLine, MessageRow, messageDelivery } from '@/components/app/transcript/SegmentRows'
-import { isInboxBatch, parseTurn, runKinds } from '@/features/missions/model/missionModel'
+import { PeerMessageRow } from '@/components/app/transcript/PeerMessageRow'
+import { isInboxBatch, parseTurn, runKinds, type PeerMessageSender } from '@/features/missions/model/missionModel'
 import { describeFailure, flowTitle, isCancelReason, runStatusKind } from '@/features/runs/model/runOverviewModel'
 import { STATUS_LABELS } from '@/features/runs/model/shared'
 import { statusTextClassName } from '@/components/app/status'
@@ -40,7 +41,15 @@ type MessageEntry = Extract<ConversationTimelineEntry, { kind: 'message' }>
  * messages from other chats. It reaches the agent as a user turn; here each reads as the event it
  * reports, with its run linked, rather than as something you said.
  */
-function InboxEventRows({ entry, onOpenFlowRun }: { entry: MessageEntry; onOpenFlowRun: (request: { run_id?: string | null; flow_name: string }) => void }) {
+function InboxEventRows({
+    entry,
+    onOpenFlowRun,
+    onOpenPeerConversation,
+}: {
+    entry: MessageEntry
+    onOpenFlowRun: (request: { run_id?: string | null; flow_name: string }) => void
+    onOpenPeerConversation?: (sender: PeerMessageSender) => void
+}) {
     const at = formatCardTime(entry.timestamp)
     const runLink = (runId: string, flowName: string, label: string) => (
         <button type="button" className="text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => onOpenFlowRun({ run_id: runId, flow_name: flowName })}>
@@ -48,7 +57,7 @@ function InboxEventRows({ entry, onOpenFlowRun }: { entry: MessageEntry; onOpenF
         </button>
     )
     const delivery = messageDelivery(entry)
-    return <>{parseTurn(entry.content).map((event, index) => {
+    return <>{parseTurn(entry.content, false, entry.inboxEvents).map((event, index) => {
         const key = `${entry.id}:${index}`
         switch (event.kind) {
         case 'result': {
@@ -71,6 +80,18 @@ function InboxEventRows({ entry, onOpenFlowRun }: { entry: MessageEntry; onOpenF
                 </EventLine>
                 <EventDetail>{event.prompt}</EventDetail>
             </li>
+        case 'peer_message':
+            return (
+                <PeerMessageRow
+                    key={key}
+                    sender={event.sender}
+                    message={event.message}
+                    timestamp={event.at || entry.timestamp}
+                    formatTimestamp={formatCardTime}
+                    onOpenSender={onOpenPeerConversation}
+                    testId="project-peer-message"
+                />
+            )
         case 'reply':
             return <MessageRow key={key} entry={{ ...entry, id: key, content: event.text }} enableCopy formatConversationTimestamp={formatCardTime} />
         case 'start':
@@ -122,6 +143,8 @@ interface ProjectConversationHistoryProps {
         disposition: 'approved' | 'rejected',
     ) => void | Promise<void>
     onOpenFlowRun: (request: { run_id?: string | null; flow_name: string }) => void
+    /** Opens the peer conversation that sent an incoming `thread.message`. */
+    onOpenPeerConversation?: (sender: PeerMessageSender) => void
     /** Resends a failed turn's message. */
     onRetryTurn?: (turnId: string) => void | Promise<void>
     /** The chat was deleted, or is gone after a reset. */
@@ -296,6 +319,7 @@ export function ProjectConversationHistory({
     onToggleThinkingEntryExpanded,
     onReviewFlowRunRequest,
     onOpenFlowRun,
+    onOpenPeerConversation,
     onRetryTurn,
     isConversationUnavailable = false,
     hasOlderMessages = false,
@@ -318,8 +342,8 @@ export function ProjectConversationHistory({
     const renderEntry = (entry: ConversationTimelineEntry): ReactNode | undefined => {
         switch (entry.kind) {
         case 'message':
-            return entry.role === 'user' && isInboxBatch(entry.content)
-                ? <InboxEventRows entry={entry} onOpenFlowRun={onOpenFlowRun} />
+            return entry.role === 'user' && isInboxBatch(entry.content, entry.inboxEvents)
+                ? <InboxEventRows entry={entry} onOpenFlowRun={onOpenFlowRun} onOpenPeerConversation={onOpenPeerConversation} />
                 : undefined
         case 'request_user_input':
             return (

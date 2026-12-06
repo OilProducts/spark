@@ -24,6 +24,16 @@ export interface ConversationAttachmentResponse {
     size_bytes: number
 }
 
+/** One structured inbox event persisted on a delivered inbox turn or segment. */
+export interface ConversationInboxEventResponse {
+    id: string
+    seq: number
+    at: string
+    kind: string
+    source: string
+    payload: unknown
+}
+
 /** Server-enforced limits, mirrored so the composer can refuse early. */
 export const CONVERSATION_ATTACHMENT_LIMITS = {
     maxFiles: 10,
@@ -44,6 +54,7 @@ export interface ConversationTurnResponse {
     error?: string | null
     token_usage?: Record<string, unknown> | null
     attachments?: ConversationAttachmentResponse[]
+    inbox_events?: ConversationInboxEventResponse[]
 }
 
 export type ConversationChatMode = 'chat' | 'plan'
@@ -124,6 +135,7 @@ export interface ConversationSegmentResponse {
         summary_index?: number | null
         call_id?: string | null
     } | null
+    inbox_events?: ConversationInboxEventResponse[]
 }
 
 /** One file a tool call changed; `diff` is unified-diff-style text. */
@@ -428,6 +440,7 @@ function parseConversationTurnResponse(value: unknown): ConversationTurnResponse
             .map((entry) => parseConversationAttachment(entry))
             .filter((entry): entry is ConversationAttachmentResponse => entry !== null)
         : []
+    const inboxEvents = parseConversationInboxEvents(record.inbox_events)
     return {
         id: record.id,
         role,
@@ -440,7 +453,39 @@ function parseConversationTurnResponse(value: unknown): ConversationTurnResponse
         error: asOptionalNullableString(record.error),
         token_usage: asUnknownRecord(record.token_usage),
         ...(attachments.length > 0 ? { attachments } : {}),
+        ...(inboxEvents.length > 0 ? { inbox_events: inboxEvents } : {}),
     }
+}
+
+function parseConversationInboxEvent(value: unknown): ConversationInboxEventResponse | null {
+    const record = asUnknownRecord(value)
+    if (
+        !record
+        || typeof record.id !== 'string'
+        || typeof record.seq !== 'number'
+        || typeof record.at !== 'string'
+        || typeof record.kind !== 'string'
+        || typeof record.source !== 'string'
+    ) {
+        return null
+    }
+    return {
+        id: record.id,
+        seq: record.seq,
+        at: record.at,
+        kind: record.kind,
+        source: record.source,
+        payload: record.payload ?? null,
+    }
+}
+
+function parseConversationInboxEvents(value: unknown): ConversationInboxEventResponse[] {
+    if (!Array.isArray(value)) {
+        return []
+    }
+    return value
+        .map((entry) => parseConversationInboxEvent(entry))
+        .filter((entry): entry is ConversationInboxEventResponse => entry !== null)
 }
 
 function parseConversationAttachment(value: unknown): ConversationAttachmentResponse | null {
@@ -506,6 +551,7 @@ export function parseConversationSegmentResponse(value: unknown): ConversationSe
     const requestUserInput = asUnknownRecord(record.request_user_input)
     const source = asUnknownRecord(record.source)
     const requestUserInputAnswers = requestUserInput ? asUnknownRecord(requestUserInput.answers) : null
+    const inboxEvents = parseConversationInboxEvents(record.inbox_events)
     return {
         id: record.id,
         turn_id: record.turn_id,
@@ -610,6 +656,7 @@ export function parseConversationSegmentResponse(value: unknown): ConversationSe
                 call_id: asOptionalNullableString(source.call_id),
             }
             : null,
+        ...(inboxEvents.length > 0 ? { inbox_events: inboxEvents } : {}),
     }
 }
 

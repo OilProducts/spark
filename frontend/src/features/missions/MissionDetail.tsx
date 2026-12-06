@@ -1,4 +1,5 @@
 import { useStore } from '@/store'
+import { openPeerConversation } from '@/app/useAttention'
 import { fetchTriggerListValidated, triggerKey, type TriggerResponse } from '@/lib/api/triggersApi'
 import { useInheritedModelSettings } from '@/components/model-chooser/useInheritedModelSettings'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
@@ -240,7 +241,7 @@ export function MissionDetail({ mission, project, busy, error, narrow, focusRequ
                             </Well>}
                             {status === 'draft'
                                 ? <Empty><EmptyDescription>No conversation yet. Start the mission and its agent picks up the objective.</EmptyDescription></Empty>
-                                : <MissionTranscript conversation={conversation} project={project} runs={runsById} closed={closed} />}
+                                : <MissionTranscript conversation={conversation} project={project} runs={runsById} closed={closed} onOpenPeerConversation={openPeerConversation} />}
                             {question && <Well role="region" aria-label="Waiting on you" className="flex flex-col gap-2">
                                 <p className={`text-xs font-medium ${statusTextClassName('warning')}`}>Waiting on you{question.runId && <> · from <RunLink runId={question.runId} className="text-foreground">{runsById.get(question.runId)?.title || flowTitle(question.flowName)}</RunLink></>}</p>
                                 <p className="font-medium whitespace-pre-wrap break-words">{question.prompt}</p>

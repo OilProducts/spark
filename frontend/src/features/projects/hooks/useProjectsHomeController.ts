@@ -4,6 +4,8 @@ import { effectiveModelSettings as withInheritedModelSettings } from '@/componen
 import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from '@/store'
+import { openPeerConversation } from '@/app/useAttention'
+import type { PeerMessageSender } from '@/features/missions/model/missionModel'
 import { useNarrowViewport } from '@/lib/useNarrowViewport'
 import type { ModelSettings } from '@/lib/api/settingsApi'
 import type { FormReply } from '@/lib/forms'
@@ -499,6 +501,17 @@ export function useProjectsHomeController() {
         setViewMode('runs')
     }, [setRunsSelectedRunId, setViewMode])
 
+    const onOpenPeerConversation = useCallback((sender: PeerMessageSender) => {
+        if (!sender.conversationId || !sender.projectPath) {
+            return
+        }
+        if (sender.conversationKind === 'mission') {
+            openPeerConversation(sender)
+            return
+        }
+        onSelectConversationThread(sender.projectPath, sender.conversationId)
+    }, [onSelectConversationThread])
+
     const onStopTurn = useCallback(async () => {
         if (!activeConversationId || !activeProjectPath) return
         try {
@@ -606,6 +619,7 @@ export function useProjectsHomeController() {
             onToggleThinkingEntryExpanded: toggleThinkingEntryExpanded,
             onReviewFlowRunRequest,
             onOpenFlowRun,
+            onOpenPeerConversation,
             onRetryTurn,
             isConversationUnavailable,
             hasOlderMessages: Boolean(activeConversationRecord?.olderCursor),

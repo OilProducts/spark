@@ -7,6 +7,7 @@ import { InlineError } from '@/components/app/inline-error'
 import { SectionHeading } from '@/components/app/section-heading'
 import { statusTextClassName } from '@/components/app/status'
 import { EventDetail, EventLine, MessageRow, RunCard, ShowThinkingToggle } from '@/components/app/transcript/SegmentRows'
+import { PeerMessageRow } from '@/components/app/transcript/PeerMessageRow'
 import { Transcript } from '@/components/app/transcript/Transcript'
 import { OlderMessagesControl } from '@/features/projects/components/ProjectConversationHistory'
 import { ProjectConversationRequestUserInputCard } from '@/features/projects/components/ProjectConversationRequestUserInputCard'
@@ -22,7 +23,7 @@ import { STATUS_LABELS } from '@/features/runs/model/shared'
 import { conversationToolOutput, retryConversationTurn, submitConversationRequestUserInput } from '@/features/projects/services/conversationArtifacts'
 import type { FormReply } from '@/lib/forms'
 import { cn } from '@/lib/utils'
-import { parseTurn, runKinds, runStatusLabel, type MissionRun } from './model/missionModel'
+import { parseTurn, runKinds, runStatusLabel, type MissionRun, type PeerMessageSender } from './model/missionModel'
 
 export function openRun(runId: string) {
     const state = useStore.getState()
@@ -48,7 +49,19 @@ type Conversation = {
 }
 
 /** The mission's log in the shared transcript grammar: turn headers, folded commands, run cards and quiet event lines. */
-export function MissionTranscript({ conversation, project, runs, closed = false }: { conversation: Conversation; project: string; runs: Map<string, MissionRun>; closed?: boolean }) {
+export function MissionTranscript({
+    conversation,
+    project,
+    runs,
+    closed = false,
+    onOpenPeerConversation,
+}: {
+    conversation: Conversation
+    project: string
+    runs: Map<string, MissionRun>
+    closed?: boolean
+    onOpenPeerConversation?: (sender: PeerMessageSender) => void
+}) {
     const { conversationId, record, loading, error, reload } = conversation
     const [submitting, setSubmitting] = useState<Record<string, boolean>>({})
     const [inputError, setInputError] = useState<string | null>(null)
@@ -131,7 +144,7 @@ export function MissionTranscript({ conversation, project, runs, closed = false 
     }
 
     function userTurn(entry: Extract<Entry, { kind: 'message' }>) {
-        return parseTurn(entry.content, entry.id === firstTurnId).map((event, index) => {
+        return parseTurn(entry.content, entry.id === firstTurnId, entry.inboxEvents).map((event, index) => {
             const key = `${entry.id}:${index}`
             const at = when(entry.timestamp)
             switch (event.kind) {
@@ -148,6 +161,17 @@ export function MissionTranscript({ conversation, project, runs, closed = false 
                 case 'question': return <li key={key}><EventLine data-testid="mission-event" icon={<CircleHelp className={statusTextClassName('warning')} />} at={at}>
                     {event.runId ? <RunLink runId={event.runId}>{title(event.runId, flowOf(event.runId, event.flowName))}</RunLink> : flowTitle(event.flowName)} asked
                 </EventLine><EventDetail>{event.prompt}</EventDetail></li>
+                case 'peer_message': return (
+                    <PeerMessageRow
+                        key={key}
+                        sender={event.sender}
+                        message={event.message}
+                        timestamp={event.at || entry.timestamp}
+                        formatTimestamp={formatTime}
+                        onOpenSender={onOpenPeerConversation}
+                        testId="mission-peer-message"
+                    />
+                )
                 // What the runtime told the agent (a trigger fired, the mission was edited) is an event, not prose; the full text is the tooltip.
                 case 'event': return <li key={key}><EventLine data-testid="mission-event" icon={event.text.startsWith('Trigger fired') ? <Zap /> : <Pencil />} at={at} title={event.text}>{event.text.split('\n')[0]}</EventLine></li>
                 default: return <MessageRow key={key} entry={{ ...entry, id: key, content: event.text }} enableCopy formatConversationTimestamp={formatTime} />

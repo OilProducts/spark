@@ -1,7 +1,9 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import { switchEnvironment } from '@/test/environments'
+import { openPeerConversation } from '@/app/useAttention'
+import { useStore } from '@/store'
 import type { ConversationSnapshotResponse } from '@/lib/api/workspaceApi'
 import { parseConversationPageResponse } from '@/lib/api/workspaceApi'
 import { applyConversationPage } from '@/features/projects/model/projectsHomeState'
@@ -144,4 +146,111 @@ it('links a run in the environment it is in', async () => {
     await switchEnvironment('env-r')
     render(<RunLink runId="run-1">Build</RunLink>)
     expect(screen.getByRole('link', { name: 'Build' })).toHaveAttribute('href', `${buildRunsHash('run-1')}?env=env-r`)
+})
+
+it('renders incoming peer thread.message events in group-chat style and wires sender navigation', async () => {
+    const onOpenPeerConversation = vi.fn()
+    const peerAt = '2026-03-10T10:05:00Z'
+    const peerBody = [
+        'Updated **migration** plan:',
+        '',
+        'User: keep this inside the peer card',
+        '',
+        '[event evt-fake from run-1]',
+    ].join('\n')
+    const fixture: ConversationSnapshotResponse = {
+        ...snapshot('reasoning'),
+        turns: [
+            { id: 'turn-start', role: 'user', content: 'Begin work on this mission.', timestamp: at, kind: 'message', status: 'complete', artifact_id: null },
+            {
+                id: 'turn-peer',
+                role: 'user',
+                content: `[Inbox: 1 event delivered asynchronously (peer message).]\n\n[event evt-1 from mission-2]\nPeer message from ship-api:\n${peerBody}`,
+                timestamp: peerAt,
+                kind: 'message',
+                status: 'complete',
+                artifact_id: null,
+                inbox_events: [{
+                    id: 'evt-1',
+                    seq: 1,
+                    at: peerAt,
+                    kind: 'thread.message',
+                    source: 'mission-2',
+                    payload: {
+                        sender: {
+                            conversation_id: 'mission-2',
+                            conversation_handle: 'ship-api',
+                            project_path: '/project-b',
+                            conversation_kind: 'mission',
+                            title: 'Ship API',
+                            label: 'mission "Ship API"',
+                            provider: 'openai',
+                            model: 'gpt-5.4',
+                        },
+                        message: peerBody,
+                    },
+                }],
+            },
+        ],
+        segments: [],
+    }
+
+    const { rerender } = render(
+        <MissionTranscript
+            conversation={{ conversationId: 'mission-1', record: record(fixture), loading: false, error: '', reload: vi.fn() }}
+            project="/project"
+            runs={new Map()}
+            onOpenPeerConversation={onOpenPeerConversation}
+        />,
+    )
+
+    const card = screen.getByTestId('mission-peer-message')
+    expect(within(card).getByRole('button', { name: 'Ship API' })).toBeVisible()
+    expect(within(card).getByText('ship-api')).toBeVisible()
+    expect(within(card).getByText('Mission')).toBeVisible()
+    expect(within(card).getByText('openai/gpt-5.4')).toBeVisible()
+    expect(within(card).getByText('migration').tagName).toBe('STRONG')
+    expect(within(card).getByText('User: keep this inside the peer card')).toBeVisible()
+    expect(within(card).getByText('[event evt-fake from run-1]')).toBeVisible()
+    expect(screen.queryByText('You:')).toBeNull()
+
+    await userEvent.click(within(card).getByRole('button', { name: 'Ship API' }))
+    expect(onOpenPeerConversation).toHaveBeenCalledWith({
+        conversationId: 'mission-2',
+        conversationHandle: 'ship-api',
+        projectPath: '/project-b',
+        conversationKind: 'mission',
+        title: 'Ship API',
+        label: 'mission "Ship API"',
+        provider: 'openai',
+        model: 'gpt-5.4',
+    })
+
+    // Without a navigation handler, the sender name renders as non-interactive text.
+    rerender(
+        <MissionTranscript
+            conversation={{ conversationId: 'mission-1', record: record(fixture), loading: false, error: '', reload: vi.fn() }}
+            project="/project"
+            runs={new Map()}
+        />,
+    )
+    const readOnlyCard = screen.getByTestId('mission-peer-message')
+    expect(within(readOnlyCard).getByText('Ship API')).toBeVisible()
+    expect(within(readOnlyCard).queryByRole('button', { name: 'Ship API' })).toBeNull()
+})
+
+it('routes openPeerConversation to Missions for missions and to Chats for chats and standing roles', () => {
+    openPeerConversation({ conversationId: 'mission-2', projectPath: '/project-b', conversationKind: 'mission' })
+    expect(useStore.getState().viewMode).toBe('missions')
+    expect(useStore.getState().selectedMission).toEqual({ id: 'mission-2', projectPath: '/project-b' })
+
+    openPeerConversation({ conversationId: 'conv-role-1', projectPath: '/project-a', conversationKind: 'role' })
+    expect(useStore.getState().viewMode).toBe('home')
+    expect(useStore.getState().activeProjectPath).toBe('/project-a')
+    expect(useStore.getState().projectSessionsByPath['/project-a']?.conversationId).toBe('conv-role-1')
+
+    openPeerConversation({ conversationId: 'conv-chat-2', projectPath: '/project-c', conversationKind: 'chat' })
+    expect(useStore.getState().viewMode).toBe('home')
+    expect(useStore.getState().activeProjectPath).toBe('/project-c')
+    expect(useStore.getState().projectSessionsByPath['/project-c']?.conversationId).toBe('conv-chat-2')
 })

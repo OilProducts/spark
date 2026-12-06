@@ -1,6 +1,7 @@
 import type { FormQuestion, FormReply } from '@/lib/forms'
 import type {
     ConversationAttachmentResponse,
+    ConversationInboxEventResponse,
     ConversationSegmentResponse,
     ConversationSummaryResponse,
     ConversationTurnResponse,
@@ -69,6 +70,8 @@ export type ConversationTimelineEntry =
         error?: string | null
         presentation?: 'default' | 'thinking'
         attachments?: ConversationAttachmentResponse[]
+        /** Structured inbox events persisted on delivered inbox turns/segments. */
+        inboxEvents?: ConversationInboxEventResponse[]
         /** The subagent call this thought or message is from; absent for the turn's own. */
         parentCallId?: string | null
     }

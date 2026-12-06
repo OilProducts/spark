@@ -187,6 +187,20 @@ export function openMission(id: string, projectPath: string) {
     useStore.getState().setViewMode('missions')
 }
 
+/** Opens a peer conversation (chat, standing role, or mission) in its project. */
+export function openPeerConversation(sender: { conversationId: string; projectPath: string; conversationKind?: string | null }) {
+    if (!sender.conversationId || !sender.projectPath) return
+    if (sender.conversationKind === 'mission') {
+        const missionId = useStore.getState().missionBoard.find(
+            (mission) => mission.conversation_id === sender.conversationId
+                && normalizeProjectPath(mission.project_path) === normalizeProjectPath(sender.projectPath),
+        )?.id ?? sender.conversationId
+        openMission(missionId, sender.projectPath)
+        return
+    }
+    openChat(sender.projectPath, sender.conversationId)
+}
+
 /** Opens an attention item where it can be answered. */
 export function openAttentionItem(item: AttentionItem) {
     if (item.kind === 'run_gate' && item.run_id) {
