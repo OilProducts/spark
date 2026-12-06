@@ -2619,6 +2619,25 @@ fn inbox_batches_admit_exactly_the_pending_events_they_take() {
         .unwrap()
         .is_none());
 
+    // After a restart the taken batch stays taken, structured inbox_events
+    // survive on the turn, and the pending event waits for startup recovery.
+    let home = temp.path().join("spark-home");
+    drop(repo);
+    let repo = ConversationRepository::new(ConversationStore::open(&home).unwrap());
+    assert_eq!(pending_ids(&repo, "inbox-b"), vec!["e3"]);
+    assert_eq!(
+        repo.pending_inbox_conversations().unwrap(),
+        vec![("inbox-b".to_string(), project_path.to_string())]
+    );
+    let restarted = snapshot(&repo, "inbox-b");
+    let restarted_batch = restarted["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|turn| turn["id"] == "turn-batch")
+        .expect("restarted user turn");
+    assert_eq!(restarted_batch["inbox_events"].as_array().unwrap().len(), 2);
+
     // Live-joining a running turn preserves structured inbox_events on the
     // user_message segment and carries them onto the queued turn if delivery fails.
     let live_join = inbox_batch(&repo, "inbox-b", project_path, "turn-live", 3)
@@ -2693,20 +2712,6 @@ fn inbox_batches_admit_exactly_the_pending_events_they_take() {
         .find(|turn| turn["id"] == "turn-begin")
         .expect("begin turn");
     assert!(begin_turn.get("inbox_events").is_none(), "{begin_turn}");
-
-    // After a restart the taken batch stays taken.
-    let home = temp.path().join("spark-home");
-    drop(repo);
-    let repo = ConversationRepository::new(ConversationStore::open(&home).unwrap());
-    assert!(pending_ids(&repo, "inbox-b").is_empty());
-    let restarted = snapshot(&repo, "inbox-b");
-    let restarted_batch = restarted["turns"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|turn| turn["id"] == "turn-batch")
-        .expect("restarted user turn");
-    assert_eq!(restarted_batch["inbox_events"].as_array().unwrap().len(), 2);
 }
 
 #[test]
