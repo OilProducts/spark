@@ -1535,15 +1535,6 @@ impl ReadTransaction<'_> {
         &self.tx
     }
 
-    /// Whether any live row references exactly `blob_path`.
-    pub fn has_live_reference(&self, blob_path: &str) -> Result<bool> {
-        Ok(self.tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM blob_references WHERE blob_path = ?1 AND deleted = 0)",
-            [blob_path],
-            |row| row.get(0),
-        )?)
-    }
-
     /// Highest committed revision visible to this snapshot.
     pub fn watermark(&self) -> i64 {
         self.watermark

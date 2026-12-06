@@ -433,7 +433,6 @@ pub(crate) fn conversation_read_text(payload: &Value) -> String {
     let conversation_row = rows
         .iter()
         .find(|row| row["kind"] == "conversation" && row["payload"].is_object());
-    let conversation_id = conversation_row.and_then(|row| text_of(&row["id"]));
     if let Some(conv) = conversation_row.and_then(|row| row["payload"].as_object()) {
         let handle = conv
             .get("handle")
@@ -592,7 +591,7 @@ pub(crate) fn conversation_read_text(payload: &Value) -> String {
                     }
                     continue;
                 }
-                let mut lines = segment_lines(segment, conversation_id);
+                let mut lines = segment_lines(segment);
                 let indent = match parent {
                     Some(parent) => {
                         let label = subagents.get(parent).copied().unwrap_or(parent);
@@ -632,13 +631,11 @@ pub(crate) fn conversation_read_text(payload: &Value) -> String {
 }
 
 /// A segment's summary line, then any detail lines.
-fn segment_lines(segment: &Value, conversation_id: Option<&str>) -> Vec<String> {
+fn segment_lines(segment: &Value) -> Vec<String> {
     let kind = text_of(&segment["kind"]).unwrap_or("segment");
     let status = text_of(&segment["status"]).filter(|status| *status != "complete");
     let mut lines = match kind {
-        "tool_call" | "model_tool_call" => {
-            tool_call_lines(kind, &segment["tool_call"], status, conversation_id)
-        }
+        "tool_call" | "model_tool_call" => tool_call_lines(kind, &segment["tool_call"], status),
         "request_user_input" => request_user_input_lines(&segment["request_user_input"]),
         "peer_message" => peer_message_lines(segment, status),
         _ => vec![bracket(
@@ -653,12 +650,7 @@ fn segment_lines(segment: &Value, conversation_id: Option<&str>) -> Vec<String> 
     lines
 }
 
-fn tool_call_lines(
-    kind: &str,
-    call: &Value,
-    status: Option<&str>,
-    conversation_id: Option<&str>,
-) -> Vec<String> {
+fn tool_call_lines(kind: &str, call: &Value, status: Option<&str>) -> Vec<String> {
     let status = text_of(&call["status"]).or(status);
     let title = text_of(&call["title"]).or_else(|| text_of(&call["name"]));
     let call_kind = text_of(&call["kind"]);
@@ -712,18 +704,7 @@ fn tool_call_lines(
     if let Some(output) = text_of(&call["output"]) {
         let mut line = format!("output: {}", preview(output));
         if call["output_truncated"] == true {
-            match (conversation_id, text_of(&call["output_artifact"])) {
-                (Some(cid), Some(artifact)) => {
-                    let _ = write!(
-                        line,
-                        " (truncated; full output in conversations/{cid}/{artifact})"
-                    );
-                }
-                (None, Some(artifact)) => {
-                    let _ = write!(line, " (truncated; full output in {artifact})");
-                }
-                (_, None) => line.push_str(" (truncated)"),
-            }
+            line.push_str(" (truncated)");
         }
         lines.push(line);
     }

@@ -4425,8 +4425,7 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
                 "content": "Thinking about\n\nthe plan"})),
             segment("s-2", "2", serde_json::json!({"kind": "tool_call", "status": "complete", "tool_call": {
                 "id": "call-cmd", "kind": "command_execution", "status": "failed", "title": "Run",
-                "command": "cargo test -p x", "output": "error: \u{1b}[31mboom\u{1b}]0;pwned\u{7}", "output_truncated": true,
-                "output_artifact": "tool-output/call-cmd.txt"}})),
+                "command": "cargo test -p x", "output": "error: \u{1b}[31mboom\u{1b}]0;pwned\u{7}", "output_truncated": true}})),
             segment("s-3", "3", serde_json::json!({"kind": "tool_call", "tool_call": {
                 "id": "call-edit", "kind": "file_change", "status": "completed",
                 "file_paths": ["src/a.rs", "src/b.rs"],
@@ -4509,7 +4508,7 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
          [#1] assistant (message):\n\
          \x20 [reasoning: Thinking about the plan]\n\
          \x20 [command: $ cargo test -p x (failed)]\n\
-         \x20   output: error: \\u{1b}[31mboom\\u{1b}]0;pwned\\u{7} (truncated; full output in conversations/c-1/tool-output/call-cmd.txt)\n\
+         \x20   output: error: \\u{1b}[31mboom\\u{1b}]0;pwned\\u{7} (truncated)\n\
          \x20 [file_change: 2 files: src/a.rs (update, +2 -1), src/b.rs (add, +1 -0) (completed)]\n\
          \x20 [sub-agent Explore: Find callers (running)]\n\
          \x20   prompt: Look for callers of foo\n\
