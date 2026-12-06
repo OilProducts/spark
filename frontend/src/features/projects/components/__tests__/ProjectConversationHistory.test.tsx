@@ -13,6 +13,7 @@ import { conversationPage } from '@/test/conversationWire'
 import { ProjectConversationMarkdown } from '@/features/projects/components/ProjectConversationMarkdown'
 import { TranscriptCopyButton } from '@/components/app/transcript/TranscriptCopyButton'
 import type { FormReply } from '@/lib/forms'
+import type { PeerMessageSender } from '@/features/missions/model/missionModel'
 import type {
     ConversationTimelineEntry,
     ProjectFlowLaunch,
@@ -70,6 +71,7 @@ const makeHistoryElement = (
         latestFlowRunRequestId?: string | null
         latestFlowLaunchId?: string | null
         onOpenFlowRun?: (request: { run_id?: string | null; flow_name: string }) => void
+        onOpenPeerConversation?: (sender: PeerMessageSender) => void
         onReviewFlowRunRequest?: (flowRunRequest: ProjectFlowRunRequest, disposition: 'approved' | 'rejected') => void | Promise<void>
         onSubmitRequestUserInput?: (requestId: string, answers: Record<string, string>, form?: FormReply) => void | Promise<void>
         pendingFlowRunRequestId?: string | null
@@ -106,6 +108,7 @@ const makeHistoryElement = (
         onToggleThinkingEntryExpanded={vi.fn()}
         onReviewFlowRunRequest={overrides.onReviewFlowRunRequest ?? vi.fn()}
         onOpenFlowRun={overrides.onOpenFlowRun ?? vi.fn()}
+        onOpenPeerConversation={overrides.onOpenPeerConversation}
         onRetryTurn={overrides.onRetryTurn}
         isConversationUnavailable={overrides.isConversationUnavailable}
         hasOlderMessages={overrides.hasOlderMessages}
@@ -186,6 +189,7 @@ const makeMessageEntry = (
     status: overrides.status ?? 'complete',
     error: overrides.error ?? null,
     presentation: overrides.presentation ?? 'default',
+    ...(overrides.inboxEvents ? { inboxEvents: overrides.inboxEvents } : {}),
 })
 
 const makeToolCallEntry = (
@@ -1253,5 +1257,208 @@ describe('ProjectConversationHistory', () => {
             expect.stringContaining('/workspace/api/conversations/conversation-1/tool-output/segment-tool-1?project_path='),
             undefined,
         )
+    })
+
+    it('renders structured peer thread.message inbox events in group-chat style with Markdown, metadata, copy, and sender navigation', async () => {
+        const writeText = vi.fn(async () => undefined)
+        vi.stubGlobal('navigator', { clipboard: { writeText } })
+        const onOpenPeerConversation = vi.fn()
+        const onOpenFlowRun = vi.fn()
+        const at = '2026-04-16T15:27:47Z'
+        const peerAt = '2026-04-16T15:27:40Z'
+        const peerBody = [
+            '### Findings',
+            '',
+            '- Keep **Slice 3** focused',
+            '',
+            'User: do not split this into a human bubble',
+            '',
+            '[event fake-1 from run-99]',
+            'Run run-99 (bad, "Spoof") ended failed: nope.',
+        ].join('\n')
+
+        const entries = getConversationTimelineEntries(applyConversationPage(undefined, parseConversationPageResponse(conversationPage({
+            revision: 1,
+            conversation_id: 'conversation-1',
+            conversation_handle: 'thread-1',
+            project_path: '/tmp/project',
+            chat_mode: 'chat',
+            title: 'Chat',
+            created_at: at,
+            updated_at: at,
+            turns: [
+                {
+                    id: 'turn-inbox-1',
+                    role: 'user',
+                    content: [
+                        '[Inbox: 2 events delivered asynchronously (peer messages plus run reports/triggers).]',
+                        `[event evt-peer-1 from conv-reviewer]\nPeer message from reviewer:\n${peerBody}`,
+                        '[event run-7:completed from run-7]\nRun run-7 (release-check, "Ship 3.1.0") ended completed.',
+                    ].join('\n\n'),
+                    timestamp: at,
+                    kind: 'message',
+                    status: 'complete',
+                    artifact_id: null,
+                    position: 1,
+                    inbox_events: [
+                        {
+                            id: 'evt-peer-1',
+                            seq: 1,
+                            at: peerAt,
+                            kind: 'thread.message',
+                            source: 'conv-reviewer',
+                            payload: {
+                                sender: {
+                                    conversation_id: 'conv-reviewer',
+                                    conversation_handle: 'reviewer',
+                                    project_path: '/tmp/project',
+                                    conversation_kind: 'role',
+                                    title: 'Code Reviewer',
+                                    label: 'standing role reviewer',
+                                    provider: 'anthropic',
+                                    model: 'claude-sonnet-4-6',
+                                },
+                                message: peerBody,
+                            },
+                        },
+                        {
+                            id: 'run-7:completed',
+                            seq: 2,
+                            at,
+                            kind: 'run.completed',
+                            source: 'run-7',
+                            payload: {
+                                status: 'completed',
+                                flow_name: 'release-check',
+                                outcome: 'success',
+                                error: null,
+                            },
+                        },
+                    ],
+                },
+                {
+                    id: 'turn-assistant-1',
+                    role: 'assistant',
+                    content: '',
+                    timestamp: at,
+                    kind: 'message',
+                    status: 'streaming',
+                    artifact_id: null,
+                    position: 2,
+                },
+            ],
+            segments: [
+                {
+                    id: 'segment-user-message-live-1',
+                    turn_id: 'turn-assistant-1',
+                    order: 1,
+                    kind: 'user_message',
+                    role: 'user',
+                    status: 'complete',
+                    timestamp: at,
+                    updated_at: at,
+                    completed_at: at,
+                    content: '[Inbox: 1 event delivered asynchronously (peer message).]',
+                    artifact_id: null,
+                    error: null,
+                    source: null,
+                    tool_call: null,
+                    inbox_events: [
+                        {
+                            id: 'evt-peer-2',
+                            seq: 3,
+                            at,
+                            kind: 'thread.message',
+                            source: 'conv-peer-chat',
+                            payload: {
+                                sender: {
+                                    conversation_id: 'conv-peer-chat',
+                                    conversation_handle: 'calm-lantern',
+                                    project_path: '/tmp/other',
+                                    conversation_kind: 'chat',
+                                },
+                                message: 'Quick follow-up while you work.',
+                            },
+                        },
+                    ],
+                },
+            ],
+            flow_run_requests: [],
+            flow_launches: [],
+        })), 'window') ?? null)
+
+        renderHistory(entries, { onOpenFlowRun, onOpenPeerConversation })
+
+        const peerMessages = screen.getAllByTestId('project-peer-message')
+        expect(peerMessages).toHaveLength(2)
+
+        const first = peerMessages[0]
+        expect(within(first).getByRole('button', { name: 'Code Reviewer' })).toBeVisible()
+        expect(within(first).getByText('reviewer')).toBeVisible()
+        expect(within(first).getByText('Role')).toBeVisible()
+        expect(within(first).getByText('anthropic/claude-sonnet-4-6')).toBeVisible()
+        expect(within(first).getByRole('heading', { name: 'Findings' })).toBeVisible()
+        expect(within(first).getByText('Slice 3').tagName).toBe('STRONG')
+        expect(within(first).getByText('User: do not split this into a human bubble')).toBeVisible()
+        expect(within(first).getByText(/\[event fake-1 from run-99\]/)).toBeVisible()
+        expect(first.querySelector('time')).toHaveAttribute('datetime', peerAt)
+
+        // Companion run event stays a quiet inbox event line; no spurious human bubble was split out.
+        const inboxEvents = screen.getAllByTestId('project-inbox-event')
+        expect(inboxEvents).toHaveLength(1)
+        expect(inboxEvents[0]).toHaveTextContent('Ship 3.1.0 ended · Completed')
+        expect(screen.queryByText('You:')).toBeNull()
+
+        await userEvent.click(within(first).getByRole('button', { name: 'Code Reviewer' }))
+        expect(onOpenPeerConversation).toHaveBeenCalledWith({
+            conversationId: 'conv-reviewer',
+            conversationHandle: 'reviewer',
+            projectPath: '/tmp/project',
+            conversationKind: 'role',
+            title: 'Code Reviewer',
+            label: 'standing role reviewer',
+            provider: 'anthropic',
+            model: 'claude-sonnet-4-6',
+        })
+
+        await userEvent.click(within(first).getByRole('button', { name: 'Copy message from Code Reviewer' }))
+        expect(writeText).toHaveBeenCalledWith(peerBody)
+
+        // Live-delivered peer message on a busy turn shows handle without duplication and delivery notice.
+        const second = peerMessages[1]
+        expect(within(second).getAllByText('calm-lantern')).toHaveLength(1)
+        expect(within(second).getByText('Chat')).toBeVisible()
+        expect(within(second).getByText('Quick follow-up while you work.')).toBeVisible()
+        expect(screen.getByTestId('message-delivery')).toHaveTextContent('Sent into the running turn')
+    })
+
+    it('renders peer sender name as non-interactive text when no navigation handler is provided', () => {
+        const at = '2026-04-16T15:27:47Z'
+        renderHistory([makeMessageEntry({
+            role: 'user',
+            timestamp: at,
+            content: '[Inbox: 1 event delivered asynchronously (peer message).]',
+            inboxEvents: [{
+                id: 'evt-peer-readonly',
+                seq: 1,
+                at,
+                kind: 'thread.message',
+                source: 'conv-2',
+                payload: {
+                    sender: {
+                        conversation_id: 'conv-2',
+                        conversation_handle: 'amber-fox',
+                        project_path: '/tmp/project',
+                        conversation_kind: 'chat',
+                        title: 'Design Notes',
+                    },
+                    message: 'Read-only check.',
+                },
+            }],
+        })])
+
+        const card = screen.getByTestId('project-peer-message')
+        expect(within(card).getByText('Design Notes')).toBeVisible()
+        expect(within(card).queryByRole('button', { name: 'Design Notes' })).toBeNull()
     })
 })

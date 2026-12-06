@@ -1,4 +1,5 @@
 import type { StatusTone } from '@/components/app/status'
+import type { ConversationInboxEventResponse } from '@/lib/api/workspaceApi'
 import { flowTitle, formatRunDate, runFlowTitle, runStatusKind, type RunStatusKind } from '@/features/runs/model/runOverviewModel'
 import { formatDuration, runHasEnded, STATUS_LABELS, type RunRecord } from '@/features/runs/model/shared'
 import type { Mission, RosterEntry } from './missionApi'
@@ -53,10 +54,22 @@ export function missionTone(mission: Mission): StatusTone {
     }
 }
 
+export interface PeerMessageSender {
+    conversationId: string
+    conversationHandle: string
+    projectPath: string
+    conversationKind: string
+    title: string | null
+    label: string | null
+    provider: string | null
+    model: string | null
+}
+
 export type TurnEvent =
     | { kind: 'start' }
     | { kind: 'result'; runId: string; flowName: string; summary: string; status: string; error: string }
     | ({ kind: 'question' } & MissionQuestion)
+    | { kind: 'peer_message'; id: string; at: string; sender: PeerMessageSender; message: string }
     | { kind: 'reply'; text: string }
     /** Something the runtime told the agent happened: a trigger fired, the mission was edited. */
     | { kind: 'event'; text: string }
@@ -69,18 +82,149 @@ const EVENT_START = new RegExp(`\n\n(?=\\[Inbox: |\\[event |${EVENT.source.slice
 const HEADER = /^\[Inbox: [^\n]*\]$/
 
 /** A turn Spark wrote to deliver its inbox to the agent, rather than one a person typed. */
-export const isInboxBatch = (content: string): boolean => content.split(EVENT_START).some((chunk) => HEADER.test(chunk))
+export const isInboxBatch = (
+    content: string,
+    inboxEvents?: readonly ConversationInboxEventResponse[],
+): boolean => Boolean(inboxEvents?.length) || content.split(EVENT_START).some((chunk) => HEADER.test(chunk))
 const MARK = /^\[event \S+ from \S+\]\n/
 const RUNTIME_EVENT = /^(?:Trigger fired: |The user updated this mission)/
 const RESULT = /^Run (\S+) \(([^,]*), ("(?:[^"\\]|\\.)*")\) (?:ended (\w*)|is waiting on a recovery decision)(?:: ([\s\S]*))?\.$/
 // A question names its root run's flow and launch summary; its own flow name may be empty.
 const QUESTION = /^Run question in run \S+ \(([^,]*), "(?:[^"\\]|\\.)*"\): /
 
+const asRecord = (value: unknown): Record<string, unknown> | null => (
+    value !== null && typeof value === 'object' && !Array.isArray(value)
+        ? value as Record<string, unknown>
+        : null
+)
+const readString = (record: Record<string, unknown> | null, key: string): string => (
+    typeof record?.[key] === 'string' ? record[key] : ''
+)
+const readOptionalString = (record: Record<string, unknown> | null, key: string): string | null => {
+    const value = readString(record, key).trim()
+    return value.length > 0 ? value : null
+}
+
+/** Reads the roster flow and launch summary from an event's rendered header line when the payload omits them. */
+function extractRunHeaderForEvent(
+    content: string,
+    event: ConversationInboxEventResponse,
+    runId: string,
+): { flowName: string; summary: string } | null {
+    if (!content || !runId) return null
+    const safeId = event.id.replace(/[\r\n]/g, ' ')
+    const safeSource = event.source.replace(/[\r\n]/g, ' ')
+    const marker = `[event ${safeId} from ${safeSource}]\n`
+    const start = content.indexOf(marker)
+    const slice = start >= 0 ? content.slice(start + marker.length) : content
+    const escaped = runId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const match = new RegExp(`^Run (?:question in run )?${escaped} \\(([^,]*), ("(?:[^"\\\\]|\\\\.)*")\\)`).exec(slice)
+    if (!match) return null
+    let summary = ''
+    try { summary = JSON.parse(match[2]) } catch { summary = match[2].slice(1, -1) }
+    return { flowName: match[1], summary }
+}
+
+function parseInboxEvent(event: ConversationInboxEventResponse, content: string): TurnEvent {
+    const payload = asRecord(event.payload)
+    switch (event.kind) {
+        case 'thread.message': {
+            const sender = asRecord(payload?.sender)
+            return {
+                kind: 'peer_message',
+                id: event.id,
+                at: event.at,
+                sender: {
+                    conversationId: readString(sender, 'conversation_id').trim() || event.source,
+                    conversationHandle: readString(sender, 'conversation_handle').trim(),
+                    projectPath: readString(sender, 'project_path').trim(),
+                    conversationKind: readString(sender, 'conversation_kind').trim(),
+                    title: readOptionalString(sender, 'title'),
+                    label: readOptionalString(sender, 'label'),
+                    provider: readOptionalString(sender, 'provider'),
+                    model: readOptionalString(sender, 'model'),
+                },
+                message: readString(payload, 'message'),
+            }
+        }
+        case 'human.message':
+            return { kind: 'reply', text: readString(payload, 'message') }
+        case 'run.question': {
+            const question = readQuestion(event.payload)
+            if (question) {
+                const header = extractRunHeaderForEvent(content, event, question.runId || event.source)
+                return { kind: 'question', ...question, flowName: question.flowName || header?.flowName || '' }
+            }
+            return { kind: 'event', text: `Run question in run ${event.source}` }
+        }
+        case 'run.completed':
+        case 'run.failed':
+        case 'run.canceled':
+        case 'run.waiting': {
+            const runId = event.source
+            const header = extractRunHeaderForEvent(content, event, runId)
+            const flowName = readString(payload, 'flow_name') || header?.flowName || ''
+            const summary = readString(payload, 'summary') || header?.summary || ''
+            const status = event.kind === 'run.waiting' ? 'waiting' : (readString(payload, 'status') || event.kind.slice(4))
+            const error = readString(payload, 'error')
+            return { kind: 'result', runId, flowName, summary, status, error }
+        }
+        case 'trigger.fired': {
+            const triggerName = readString(payload, 'trigger_name')
+            const sourceType = readString(payload, 'source_type')
+            const title = `Trigger fired: ${triggerName ? JSON.stringify(triggerName) : event.source}${sourceType ? ` (${sourceType})` : ''}`
+            const sourcePayload = payload?.source_payload
+            const detail = sourcePayload !== undefined ? JSON.stringify(sourcePayload) : ''
+            return { kind: 'event', text: detail ? `${title}\n${detail}` : title }
+        }
+        case 'mission.updated': {
+            const lines = ['The user updated this mission; these replace the values in your instructions.']
+            const title = readString(payload, 'title')
+            if (title) lines.push(`Title: ${title}`)
+            const objective = readString(payload, 'objective')
+            if (objective) lines.push(`Objective:\n${objective}`)
+            const budget = asRecord(payload?.budget)
+            if (budget) lines.push(`Budget: ${budget.concurrent_runs} concurrent runs, ${budget.total_runs} runs in total.`)
+            return { kind: 'event', text: lines.join('\n') }
+        }
+        case 'mission.closed': {
+            const title = payload?.title !== undefined ? JSON.stringify(payload.title) : ''
+            const missionId = readString(payload, 'mission_id')
+            const status = readString(payload, 'status')
+            const reason = readString(payload, 'reason')
+            return {
+                kind: 'event',
+                text: `Mission ${title || missionId}${missionId ? ` (${missionId})` : ''} closed as ${status || 'closed'}${reason ? `: ${reason}` : ''}`,
+            }
+        }
+        default: {
+            const message = readString(payload, 'message')
+            return { kind: 'event', text: message || `${event.kind} (${event.source})` }
+        }
+    }
+}
+
 /**
- * Reads the events a mission's user turn carries: its start, run results, run questions, runtime events, and your replies.
+ * Reads the events a mission's or chat's user turn carries: its start, run results, run questions, peer messages, runtime events, and your replies.
+ * Uses persisted structured `inboxEvents` directly when present so multi-line peer bodies cannot collide with flattened text markers.
  * The conversation's first turn opens with the start, whatever its wording; older missions repeated the objective there.
  */
-export function parseTurn(content: string, first = false): TurnEvent[] {
+export function parseTurn(
+    content: string,
+    first = false,
+    inboxEvents?: readonly ConversationInboxEventResponse[],
+): TurnEvent[] {
+    if (inboxEvents && inboxEvents.length > 0) {
+        const events: TurnEvent[] = []
+        const firstChunk = content.split(EVENT_START, 1)[0]?.trim() ?? ''
+        if (first && firstChunk.length > 0 && !HEADER.test(firstChunk) && !MARK.test(`${firstChunk}\n`) && !EVENT.test(firstChunk)) {
+            events.push({ kind: 'start' })
+        }
+        for (const event of inboxEvents) {
+            events.push(parseInboxEvent(event, content))
+        }
+        return events
+    }
     return content.split(EVENT_START).filter(chunk => !HEADER.test(chunk)).map((marked, index): TurnEvent => {
         const chunk = marked.replace(MARK, '')
         if (first && index === 0 && !EVENT.test(chunk)) return { kind: 'start' }
