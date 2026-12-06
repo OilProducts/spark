@@ -34,6 +34,18 @@ export interface ConversationInboxEventResponse {
     payload: unknown
 }
 
+/** Domain provenance of a peer conversation persisted on an outgoing `peer_message` segment. */
+export interface ConversationPeerIdentityResponse {
+    conversation_id: string
+    project_path: string
+    conversation_handle: string
+    conversation_kind: string
+    title?: string | null
+    label?: string | null
+    provider?: string | null
+    model?: string | null
+}
+
 /** Server-enforced limits, mirrored so the composer can refuse early. */
 export const CONVERSATION_ATTACHMENT_LIMITS = {
     maxFiles: 10,
@@ -64,7 +76,7 @@ export interface ConversationSegmentResponse {
     turn_id: string
     order: number
     /** `user_message`: a message delivered into the running turn. */
-    kind: 'assistant_message' | 'plan' | 'reasoning' | 'tool_call' | 'context_compaction' | 'request_user_input' | 'flow_run_request' | 'flow_launch' | 'run_recovery' | 'user_message' | 'agent_event'
+    kind: 'assistant_message' | 'plan' | 'reasoning' | 'tool_call' | 'context_compaction' | 'request_user_input' | 'flow_run_request' | 'flow_launch' | 'run_recovery' | 'peer_message' | 'user_message' | 'agent_event'
     /** An `agent_event`'s category; only `warning` is shown. */
     category?: string | null
     role: 'assistant' | 'system' | 'user'
@@ -136,6 +148,8 @@ export interface ConversationSegmentResponse {
         call_id?: string | null
     } | null
     inbox_events?: ConversationInboxEventResponse[]
+    /** Recipient provenance persisted on outgoing `peer_message` segments. */
+    recipient?: ConversationPeerIdentityResponse | null
 }
 
 /** One file a tool call changed; `diff` is unified-diff-style text. */
@@ -488,6 +502,30 @@ function parseConversationInboxEvents(value: unknown): ConversationInboxEventRes
         .filter((entry): entry is ConversationInboxEventResponse => entry !== null)
 }
 
+function parseConversationPeerIdentity(value: unknown): ConversationPeerIdentityResponse | null {
+    const record = asUnknownRecord(value)
+    if (!record) {
+        return null
+    }
+    const conversationId = asOptionalString(record.conversation_id) ?? ''
+    const projectPath = asOptionalString(record.project_path) ?? ''
+    const conversationHandle = asOptionalString(record.conversation_handle) ?? ''
+    const conversationKind = asOptionalString(record.conversation_kind) ?? ''
+    if (!conversationId && !conversationHandle) {
+        return null
+    }
+    return {
+        conversation_id: conversationId,
+        project_path: projectPath,
+        conversation_handle: conversationHandle,
+        conversation_kind: conversationKind,
+        title: asOptionalNullableString(record.title),
+        label: asOptionalNullableString(record.label),
+        provider: asOptionalNullableString(record.provider),
+        model: asOptionalNullableString(record.model),
+    }
+}
+
 function parseConversationAttachment(value: unknown): ConversationAttachmentResponse | null {
     const record = asUnknownRecord(value)
     if (
@@ -532,6 +570,7 @@ export function parseConversationSegmentResponse(value: unknown): ConversationSe
         || record.kind === 'flow_run_request'
         || record.kind === 'flow_launch'
         || record.kind === 'run_recovery'
+        || record.kind === 'peer_message'
         || record.kind === 'user_message'
         || record.kind === 'agent_event'
         ? record.kind
@@ -552,6 +591,7 @@ export function parseConversationSegmentResponse(value: unknown): ConversationSe
     const source = asUnknownRecord(record.source)
     const requestUserInputAnswers = requestUserInput ? asUnknownRecord(requestUserInput.answers) : null
     const inboxEvents = parseConversationInboxEvents(record.inbox_events)
+    const recipient = parseConversationPeerIdentity(record.recipient)
     return {
         id: record.id,
         turn_id: record.turn_id,
@@ -657,6 +697,7 @@ export function parseConversationSegmentResponse(value: unknown): ConversationSe
             }
             : null,
         ...(inboxEvents.length > 0 ? { inbox_events: inboxEvents } : {}),
+        ...(recipient ? { recipient } : {}),
     }
 }
 

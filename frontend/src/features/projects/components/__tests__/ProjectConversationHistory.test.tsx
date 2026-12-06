@@ -1461,4 +1461,136 @@ describe('ProjectConversationHistory', () => {
         expect(within(card).getByText('Design Notes')).toBeVisible()
         expect(within(card).queryByRole('button', { name: 'Design Notes' })).toBeNull()
     })
+
+    it('renders outgoing peer_message segments inline with direction, badges, Markdown, copy, and recipient navigation', async () => {
+        const writeText = vi.fn().mockResolvedValue(undefined)
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText },
+        })
+        const onOpenPeerConversation = vi.fn()
+        const at = '2026-04-16T15:30:00Z'
+        const body = '## Handoff\n\nPlease inspect **Slice 4** and verify `send_message`.'
+
+        const entries = getConversationTimelineEntries(applyConversationPage(undefined, parseConversationPageResponse(conversationPage({
+            schema_version: 5,
+            revision: 3,
+            conversation_id: 'conv-sender',
+            project_path: '/tmp/project',
+            chat_mode: 'chat',
+            provider: 'codex',
+            model: 'gpt-5',
+            title: 'Sender Chat',
+            created_at: at,
+            updated_at: at,
+            turns: [
+                { id: 'turn-user-1', role: 'user', kind: 'message', status: 'complete', content: 'Send this to reviewer.', timestamp: at },
+                { id: 'turn-assistant-1', role: 'assistant', kind: 'message', status: 'complete', content: 'Sent!', timestamp: at, parent_turn_id: 'turn-user-1' },
+            ],
+            segments: [
+                {
+                    id: 'segment-peer-message-1',
+                    turn_id: 'turn-assistant-1',
+                    order: 1,
+                    kind: 'peer_message',
+                    role: 'system',
+                    status: 'complete',
+                    timestamp: at,
+                    updated_at: at,
+                    completed_at: at,
+                    content: body,
+                    artifact_id: null,
+                    error: null,
+                    source: null,
+                    tool_call: null,
+                    recipient: {
+                        conversation_id: 'conv-reviewer',
+                        conversation_handle: 'reviewer',
+                        project_path: '/tmp/project',
+                        conversation_kind: 'role',
+                        title: 'Code Reviewer',
+                        label: 'standing role reviewer',
+                        provider: 'anthropic',
+                        model: 'claude-sonnet-4-6',
+                    },
+                },
+                {
+                    id: 'segment-assistant-1',
+                    turn_id: 'turn-assistant-1',
+                    order: 2,
+                    kind: 'assistant_message',
+                    role: 'assistant',
+                    status: 'complete',
+                    timestamp: at,
+                    updated_at: at,
+                    completed_at: at,
+                    content: 'Sent!',
+                    artifact_id: null,
+                    error: null,
+                    source: null,
+                    tool_call: null,
+                },
+            ],
+            flow_run_requests: [],
+            flow_launches: [],
+        })), 'window') ?? null)
+
+        const { rerender } = renderHistory(entries, { onOpenPeerConversation })
+        const card = screen.getByTestId('project-outgoing-peer-message')
+        expect(card).toHaveAttribute('aria-label', 'Message sent to Code Reviewer')
+        expect(within(card).getByText('Sent to')).toBeVisible()
+        expect(within(card).getByRole('button', { name: 'Code Reviewer' })).toBeVisible()
+        expect(within(card).getByText('reviewer')).toBeVisible()
+        expect(within(card).getByText('Role')).toBeVisible()
+        expect(within(card).getByText('anthropic/claude-sonnet-4-6')).toBeVisible()
+        expect(within(card).getByRole('heading', { name: 'Handoff' })).toBeVisible()
+        expect(within(card).getByText('Slice 4').tagName).toBe('STRONG')
+        expect(card.querySelector('time')).toHaveAttribute('datetime', at)
+
+        await userEvent.click(within(card).getByRole('button', { name: 'Code Reviewer' }))
+        expect(onOpenPeerConversation).toHaveBeenCalledWith({
+            conversationId: 'conv-reviewer',
+            conversationHandle: 'reviewer',
+            projectPath: '/tmp/project',
+            conversationKind: 'role',
+            title: 'Code Reviewer',
+            label: 'standing role reviewer',
+            provider: 'anthropic',
+            model: 'claude-sonnet-4-6',
+        })
+
+        await userEvent.click(within(card).getByRole('button', { name: 'Copy message sent to Code Reviewer' }))
+        expect(writeText).toHaveBeenCalledWith(body)
+
+        // Without onOpenPeerConversation, recipient renders as non-interactive text.
+        rerender(
+            <ProjectConversationHistory
+                activeConversationId="conv-sender"
+                activeProjectPath="/tmp/project"
+                isConversationHistoryLoading={false}
+                hasRenderableConversationHistory
+                activeConversationHistory={entries}
+                activeFlowRunRequestsById={new Map()}
+                activeFlowLaunchesById={new Map()}
+                activeRunRecoveriesById={new Map()}
+                latestFlowRunRequestId={null}
+                latestFlowLaunchId={null}
+                expandedToolCalls={{}}
+                expandedThinkingEntries={{}}
+                showThinking={false}
+                pendingFlowRunRequestId={null}
+                requestUserInputActionError={null}
+                submittingRequestUserInputIds={{}}
+                formatConversationTimestamp={(value) => value}
+                onSubmitRequestUserInput={vi.fn()}
+                onToggleToolCallExpanded={vi.fn()}
+                onToggleThinkingEntryExpanded={vi.fn()}
+                onReviewFlowRunRequest={vi.fn()}
+                onOpenFlowRun={vi.fn()}
+            />,
+        )
+        const readOnlyCard = screen.getByTestId('project-outgoing-peer-message')
+        expect(within(readOnlyCard).getByText('Code Reviewer')).toBeVisible()
+        expect(within(readOnlyCard).queryByRole('button', { name: 'Code Reviewer' })).toBeNull()
+    })
 })

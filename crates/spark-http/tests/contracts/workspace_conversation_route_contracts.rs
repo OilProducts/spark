@@ -1190,3 +1190,138 @@ async fn create_conversation_route_supports_idle_and_peer_thread_message_creatio
     .await;
     assert_eq!(unknown_sender, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn post_conversation_message_records_outgoing_peer_message_on_sender_page_and_changes() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project = temp.path().join("project");
+    std::fs::create_dir_all(&project).expect("project dir");
+    let project_path = project.to_string_lossy().to_string();
+    let app = crate::store_app_default(settings.clone());
+
+    // Create sender conversation with a completed assistant turn and a titled recipient conversation.
+    let (s_status, sender_body, _) = request_json(
+        app.clone(),
+        "POST",
+        "/workspace/api/conversations",
+        Some(json!({ "project_path": project_path })),
+    )
+    .await;
+    assert_eq!(s_status, StatusCode::OK, "{sender_body}");
+    let sender_id = sender_body["conversation_id"].as_str().unwrap().to_string();
+    let sender_handle = sender_body["conversation_handle"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (turn_status, turn_body, _) = request_json(
+        app.clone(),
+        "POST",
+        &format!("/workspace/api/conversations/{sender_id}/turns"),
+        Some(json!({
+            "project_path": project_path,
+            "message": "Coordinate release",
+        })),
+    )
+    .await;
+    assert_eq!(turn_status, StatusCode::OK, "{turn_body}");
+
+    let (r_status, recipient_body, _) = request_json(
+        app.clone(),
+        "POST",
+        "/workspace/api/conversations",
+        Some(json!({
+            "project_path": project_path,
+            "provider": "codex",
+            "model": "gpt-5",
+        })),
+    )
+    .await;
+    assert_eq!(r_status, StatusCode::OK, "{recipient_body}");
+    let recipient_id = recipient_body["conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let recipient_handle = recipient_body["conversation_handle"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Capture sender's watermark before sending so we can verify incremental changes delivery.
+    let (before_status, before_page, _) = request_json(
+        app.clone(),
+        "GET",
+        &format!("/workspace/api/conversations/{sender_id}?project_path={project_path}"),
+        None,
+    )
+    .await;
+    assert_eq!(before_status, StatusCode::OK, "{before_page}");
+    let generation = before_page["generation"].as_str().unwrap().to_string();
+    let since = before_page["watermark"].as_str().unwrap().to_string();
+
+    let (send_status, send_body, _) = request_json(
+        app.clone(),
+        "POST",
+        &format!("/workspace/api/conversations/by-handle/{recipient_handle}/messages"),
+        Some(json!({
+            "conversation_handle": sender_handle,
+            "message": "Please verify the migration script.",
+        })),
+    )
+    .await;
+    assert_eq!(send_status, StatusCode::ACCEPTED, "{send_body}");
+    assert_eq!(send_body["ok"], true);
+
+    // Outgoing peer_message segment appears on sender's page read and incremental changes.
+    let (after_status, after_page, _) = request_json(
+        app.clone(),
+        "GET",
+        &format!("/workspace/api/conversations/{sender_id}?project_path={project_path}"),
+        None,
+    )
+    .await;
+    assert_eq!(after_status, StatusCode::OK, "{after_page}");
+    let page_segment = after_page["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "segment" && row["payload"]["kind"] == "peer_message")
+        .expect("outgoing peer_message segment in sender page");
+    assert_eq!(
+        page_segment["payload"]["content"],
+        "Please verify the migration script."
+    );
+    assert_eq!(
+        page_segment["payload"]["recipient"]["conversation_id"],
+        recipient_id
+    );
+    assert_eq!(
+        page_segment["payload"]["recipient"]["conversation_handle"],
+        recipient_handle
+    );
+    assert_eq!(
+        page_segment["payload"]["recipient"]["conversation_kind"],
+        "chat"
+    );
+    assert_eq!(page_segment["payload"]["recipient"]["provider"], "codex");
+    assert_eq!(page_segment["payload"]["recipient"]["model"], "gpt-5");
+
+    let (changes_status, changes_body, _) = request_json(
+        app,
+        "GET",
+        &format!(
+            "/workspace/api/conversations/{sender_id}/changes?project_path={project_path}&generation={generation}&since={since}"
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(changes_status, StatusCode::OK, "{changes_body}");
+    let change_segment = changes_body["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "segment" && row["payload"]["kind"] == "peer_message")
+        .expect("outgoing peer_message segment in sender changes");
+    assert_eq!(change_segment["payload"], page_segment["payload"]);
+}

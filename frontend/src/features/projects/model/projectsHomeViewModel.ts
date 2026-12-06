@@ -87,6 +87,7 @@ export function buildProjectsHomeViewModel({
         || entry.kind === 'flow_run_request'
         || entry.kind === 'flow_launch'
         || entry.kind === 'run_recovery'
+        || entry.kind === 'peer_message'
         || entry.kind === 'tool_call'
         || entry.role === 'user'
         || entry.role === 'assistant'

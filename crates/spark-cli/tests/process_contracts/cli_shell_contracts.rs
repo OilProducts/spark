@@ -4466,7 +4466,22 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
                 "id": "call-signs", "kind": "file_change", "status": "completed",
                 "file_paths": ["md.md", "img.png"],
                 "file_changes": [{"path": "md.md", "diff": "+++ heading\n--- rule\n-old\n"}]}})),
-            segment("s-11", "11", serde_json::json!({"kind": "assistant_message", "content": "All done."})),
+            segment("s-peer", "11", serde_json::json!({
+                "kind": "peer_message",
+                "status": "complete",
+                "content": "Please review the auth diff.\nFocus on refresh expiry.",
+                "recipient": {
+                    "conversation_id": "conv-reviewer",
+                    "conversation_handle": "reviewer",
+                    "project_path": "/repo",
+                    "conversation_kind": "role",
+                    "title": "Code Reviewer",
+                    "label": "standing role reviewer",
+                    "provider": "anthropic",
+                    "model": "claude-sonnet-4-6"
+                }
+            })),
+            segment("s-11", "12", serde_json::json!({"kind": "assistant_message", "content": "All done."})),
             {"kind": "turn", "id": "t-2", "position": "2", "deleted": false,
                 "payload": {"id": "t-2", "role": "assistant", "status": "failed", "error": "boom"}}
         ]})
@@ -4513,6 +4528,9 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
          \x20   files: 2 files: cfg.toml (+1 -1), notes.md (update, diff truncated)\n\
          \x20 [command: $ printf '%s\\n' 'a  b'\\necho done (completed)]\n\
          \x20 [file_change: 2 files: md.md (+1 -2), img.png (completed)]\n\
+         \x20 [peer_message: sent to Code Reviewer (reviewer, role, anthropic/claude-sonnet-4-6)]\n\
+         \x20   Please review the auth diff.\n\
+         \x20   Focus on refresh expiry.\n\
          All done.\n\
          \n\
          [#2] assistant (message) [failed] (turn t-2):\n\

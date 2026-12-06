@@ -1,5 +1,6 @@
 import type { StatusTone } from '@/components/app/status'
 import type { ConversationInboxEventResponse } from '@/lib/api/workspaceApi'
+import type { ConversationPeerIdentity } from '@/features/projects/model/types'
 import { flowTitle, formatRunDate, runFlowTitle, runStatusKind, type RunStatusKind } from '@/features/runs/model/runOverviewModel'
 import { formatDuration, runHasEnded, STATUS_LABELS, type RunRecord } from '@/features/runs/model/shared'
 import type { Mission, RosterEntry } from './missionApi'
@@ -54,16 +55,7 @@ export function missionTone(mission: Mission): StatusTone {
     }
 }
 
-export interface PeerMessageSender {
-    conversationId: string
-    conversationHandle: string
-    projectPath: string
-    conversationKind: string
-    title: string | null
-    label: string | null
-    provider: string | null
-    model: string | null
-}
+export type PeerMessageSender = ConversationPeerIdentity
 
 export type TurnEvent =
     | { kind: 'start' }

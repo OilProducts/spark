@@ -1,11 +1,11 @@
 import { memo } from 'react'
-import { Flag, MessageSquare, Network } from 'lucide-react'
+import { Flag, MessageSquare, Network, Send } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { ProjectConversationMarkdown } from '@/features/projects/components/ProjectConversationMarkdown'
-import type { PeerMessageSender } from '@/features/missions/model/missionModel'
+import type { ConversationPeerIdentity } from '@/features/projects/model/types'
 import { TranscriptCopyButton } from './TranscriptCopyButton'
 
-function senderKindMeta(kind: string) {
+function peerKindMeta(kind: string) {
     switch (kind) {
         case 'mission':
             return { label: 'Mission', variant: 'default' as const, Icon: Flag }
@@ -26,51 +26,67 @@ function formatModelPill(provider: string | null, model: string | null): string 
 }
 
 /**
- * An incoming peer `thread.message` rendered in group-chat style: clickable sender identity,
- * kind and model badges, timestamp, copy button, and full Markdown body.
+ * A peer conversation message rendered in group-chat style: clickable peer identity,
+ * direction indicator (for outgoing), kind and model badges, timestamp, copy button,
+ * and full Markdown body.
  */
 export const PeerMessageRow = memo(function PeerMessageRow({
-    sender,
+    direction = 'incoming',
+    peer,
     message,
     timestamp,
     formatTimestamp,
-    onOpenSender,
+    onOpenPeer,
     testId = 'peer-message',
 }: {
-    sender: PeerMessageSender
+    direction?: 'incoming' | 'outgoing'
+    peer: ConversationPeerIdentity
     message: string
     timestamp: string
     formatTimestamp: (value: string) => string
-    onOpenSender?: (sender: PeerMessageSender) => void
+    onOpenPeer?: (peer: ConversationPeerIdentity) => void
     testId?: string
 }) {
-    const displayName = sender.title || sender.conversationHandle || sender.label || sender.conversationId || 'Peer conversation'
-    const handle = sender.conversationHandle
+    const outgoing = direction === 'outgoing'
+    const displayName = peer.title || peer.conversationHandle || peer.label || peer.conversationId || 'Peer conversation'
+    const handle = peer.conversationHandle
     const showHandle = Boolean(handle && handle !== displayName)
-    const { label: kindLabel, variant: kindVariant, Icon: KindIcon } = senderKindMeta(sender.conversationKind)
-    const modelPill = formatModelPill(sender.provider, sender.model)
-    const canOpen = Boolean(onOpenSender && sender.conversationId && sender.projectPath)
+    const { label: kindLabel, variant: kindVariant, Icon: KindIcon } = peerKindMeta(peer.conversationKind)
+    const modelPill = formatModelPill(peer.provider, peer.model)
+    const canOpen = Boolean(onOpenPeer && peer.conversationId && peer.projectPath)
     const formattedTime = timestamp ? (formatTimestamp(timestamp) || timestamp) : ''
     const openTitle = `Open ${displayName}${showHandle ? ` (${handle})` : ''}`
+    const ariaLabel = outgoing ? `Message sent to ${displayName}` : `Message from ${displayName}`
+    const copyLabel = outgoing ? `Copy message sent to ${displayName}` : `Copy message from ${displayName}`
+    const HeaderIcon = outgoing ? Send : KindIcon
 
     return (
         <li className="flex min-w-0 justify-start">
             <article
                 data-testid={testId}
-                aria-label={`Message from ${displayName}`}
-                className="group min-w-0 w-full max-w-[72ch] rounded-xl border border-border bg-muted/40 px-3.5 py-2.5 text-foreground"
+                aria-label={ariaLabel}
+                className={outgoing
+                    ? 'group min-w-0 w-full max-w-[72ch] rounded-xl border border-primary/20 bg-primary/5 px-3.5 py-2.5 text-foreground'
+                    : 'group min-w-0 w-full max-w-[72ch] rounded-xl border border-border bg-muted/40 px-3.5 py-2.5 text-foreground'}
             >
                 <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                     <span
                         aria-hidden="true"
-                        className="flex size-5.5 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted-foreground"
+                        className={outgoing
+                            ? 'flex size-5.5 shrink-0 items-center justify-center rounded-md border border-primary/25 bg-primary/10 text-primary'
+                            : 'flex size-5.5 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted-foreground'}
                     >
-                        <KindIcon className="size-3.5" />
+                        <HeaderIcon className="size-3.5" />
                     </span>
+                    {outgoing ? (
+                        <span className="shrink-0 text-xs font-medium text-muted-foreground">
+                            Sent to
+                        </span>
+                    ) : null}
                     {canOpen ? (
                         <button
                             type="button"
-                            onClick={() => onOpenSender?.(sender)}
+                            onClick={() => onOpenPeer?.(peer)}
                             title={openTitle}
                             className="min-w-0 max-w-full truncate rounded-sm text-left text-sm font-semibold text-foreground outline-none transition-colors hover:text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
                         >
@@ -97,7 +113,7 @@ export const PeerMessageRow = memo(function PeerMessageRow({
                     <span className="ml-auto flex shrink-0 items-center gap-1">
                         {message.length > 0 ? (
                             <span className="opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                                <TranscriptCopyButton label={`Copy message from ${displayName}`} text={message} />
+                                <TranscriptCopyButton label={copyLabel} text={message} />
                             </span>
                         ) : null}
                         {formattedTime ? (

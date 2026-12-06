@@ -84,11 +84,11 @@ function InboxEventRows({
             return (
                 <PeerMessageRow
                     key={key}
-                    sender={event.sender}
+                    peer={event.sender}
                     message={event.message}
                     timestamp={event.at || entry.timestamp}
                     formatTimestamp={formatCardTime}
-                    onOpenSender={onOpenPeerConversation}
+                    onOpenPeer={onOpenPeerConversation}
                     testId="project-peer-message"
                 />
             )
@@ -143,8 +143,8 @@ interface ProjectConversationHistoryProps {
         disposition: 'approved' | 'rejected',
     ) => void | Promise<void>
     onOpenFlowRun: (request: { run_id?: string | null; flow_name: string }) => void
-    /** Opens the peer conversation that sent an incoming `thread.message`. */
-    onOpenPeerConversation?: (sender: PeerMessageSender) => void
+    /** Opens the peer conversation for an incoming or outgoing peer message. */
+    onOpenPeerConversation?: (peer: PeerMessageSender) => void
     /** Resends a failed turn's message. */
     onRetryTurn?: (turnId: string) => void | Promise<void>
     /** The chat was deleted, or is gone after a reset. */
@@ -385,6 +385,18 @@ export function ProjectConversationHistory({
                     runRecovery={activeRunRecoveriesById.get(entry.artifactId) || null}
                     formatConversationTimestamp={formatCardTime}
                     onOpenFlowRun={onOpenFlowRun}
+                />
+            )
+        case 'peer_message':
+            return (
+                <PeerMessageRow
+                    direction="outgoing"
+                    peer={entry.recipient}
+                    message={entry.content}
+                    timestamp={entry.timestamp}
+                    formatTimestamp={formatCardTime}
+                    onOpenPeer={onOpenPeerConversation}
+                    testId="project-outgoing-peer-message"
                 />
             )
         case 'plan':
