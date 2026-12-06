@@ -1075,7 +1075,88 @@ async fn create_conversation_route_supports_idle_and_peer_thread_message_creatio
         events[0].payload["sender"]["conversation_handle"],
         idle_handle
     );
+    assert_eq!(events[0].payload["sender"]["conversation_kind"], "chat");
+    assert_eq!(events[0].payload["sender"]["provider"], "codex");
+    assert_eq!(events[0].payload["sender"]["model"], "gpt-5");
     assert_eq!(events[0].payload["message"], "Opening peer note");
+
+    // Structured inbox_events appear on delivered inbox turns across id, by-handle, and changes routes.
+    let peer_handle = peer["conversation_handle"].as_str().expect("peer handle");
+    let (by_id_status, by_id, _) = request_json(
+        app.clone(),
+        "GET",
+        &format!("/workspace/api/conversations/{peer_id}?project_path={project_path}"),
+        None,
+    )
+    .await;
+    assert_eq!(by_id_status, StatusCode::OK, "{by_id}");
+    let by_id_turn = by_id["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "turn" && row["payload"]["role"] == "user")
+        .expect("peer turn in GET /{id}");
+    assert_eq!(
+        by_id_turn["payload"]["inbox_events"][0]["kind"],
+        "thread.message"
+    );
+    assert_eq!(
+        by_id_turn["payload"]["inbox_events"][0]["payload"]["sender"]["conversation_handle"],
+        idle_handle
+    );
+    assert_eq!(
+        by_id_turn["payload"]["inbox_events"][0]["payload"]["sender"]["conversation_kind"],
+        "chat"
+    );
+    assert_eq!(
+        by_id_turn["payload"]["inbox_events"][0]["payload"]["sender"]["provider"],
+        "codex"
+    );
+    assert_eq!(
+        by_id_turn["payload"]["inbox_events"][0]["payload"]["sender"]["model"],
+        "gpt-5"
+    );
+
+    let (by_handle_status, by_handle, _) = request_json(
+        app.clone(),
+        "GET",
+        &format!("/workspace/api/conversations/by-handle/{peer_handle}"),
+        None,
+    )
+    .await;
+    assert_eq!(by_handle_status, StatusCode::OK, "{by_handle}");
+    let by_handle_turn = by_handle["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "turn" && row["payload"]["role"] == "user")
+        .expect("peer turn in GET /by-handle/{handle}");
+    assert_eq!(
+        by_handle_turn["payload"]["inbox_events"],
+        by_id_turn["payload"]["inbox_events"]
+    );
+
+    let generation = by_id["generation"].as_str().expect("generation");
+    let (changes_status, changes, _) = request_json(
+        app.clone(),
+        "GET",
+        &format!(
+            "/workspace/api/conversations/{peer_id}/changes?project_path={project_path}&generation={generation}&since=0"
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(changes_status, StatusCode::OK, "{changes}");
+    let changes_turn = changes["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "turn" && row["payload"]["role"] == "user")
+        .expect("peer turn in GET /{id}/changes");
+    assert_eq!(
+        changes_turn["payload"]["inbox_events"],
+        by_id_turn["payload"]["inbox_events"]
+    );
 
     // 3. Reject invalid requests and unknown sender handles cleanly.
     let (bad_from_only, _, _) = request_json(

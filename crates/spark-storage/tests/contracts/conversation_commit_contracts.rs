@@ -5,8 +5,8 @@ use serde_json::{json, Value};
 use spark_storage::conversation::{
     record_from_snapshot, snapshot_from_record, Accepted, Admission, Answer, ArtifactChange,
     ArtifactCollection, ArtifactOutcome, CommitNotice, ConversationCommit,
-    ConversationMetadataPatch, EntityKind, EntityRow, ExecutionOutcome, FlowRequestApproval,
-    MessageInput, Settlement, TransientStreamBody, TransientStreamEvent,
+    ConversationMetadataPatch, Delivery, EntityKind, EntityRow, ExecutionOutcome,
+    FlowRequestApproval, MessageInput, Settlement, TransientStreamBody, TransientStreamEvent,
     TOOL_OUTPUT_INLINE_LIMIT_BYTES,
 };
 use spark_storage::{ConversationRepository, ConversationStore, ProjectRegistry, StorageError};
@@ -2601,22 +2601,112 @@ fn inbox_batches_admit_exactly_the_pending_events_they_take() {
         .find(|turn| turn["id"] == "turn-batch")
         .expect("user turn");
     assert_eq!(user["content"], json!(message));
+    let stored_events = user["inbox_events"]
+        .as_array()
+        .expect("structured inbox_events on inbox user turn");
+    assert_eq!(stored_events.len(), 2);
+    assert_eq!(stored_events[0]["id"], "e1");
+    assert_eq!(stored_events[0]["seq"], 1);
+    assert_eq!(stored_events[0]["kind"], "run.completed");
+    assert_eq!(stored_events[0]["source"], "run-e1");
+    assert!(stored_events[0]["at"].is_string());
+    assert_eq!(stored_events[0]["payload"]["status"], "completed");
+    assert_eq!(stored_events[1]["id"], "e2");
+    assert_eq!(stored_events[1]["seq"], 2);
     assert_eq!(pending_ids(&repo, "inbox-b"), vec!["e3"]);
     // The batch is taken: another drain through it finds no work.
     assert!(inbox_batch(&repo, "inbox-b", project_path, "turn-again", 2)
         .unwrap()
         .is_none());
 
-    // After a restart the taken batch stays taken and the pending event
-    // waits for the next admission.
+    // Live-joining a running turn preserves structured inbox_events on the
+    // user_message segment and carries them onto the queued turn if delivery fails.
+    let live_join = inbox_batch(&repo, "inbox-b", project_path, "turn-live", 3)
+        .unwrap()
+        .expect("joined running turn");
+    assert!(matches!(
+        live_join.accepted,
+        Accepted::DeliveryPending { .. }
+    ));
+    let persisted_mid = snapshot(&repo, "inbox-b");
+    let live_segment = persisted_mid["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|segment| segment["id"] == "segment-user-message-turn-live")
+        .expect("user_message segment");
+    assert_eq!(live_segment["inbox_events"].as_array().unwrap().len(), 1);
+    assert_eq!(live_segment["inbox_events"][0]["id"], "e3");
+    let (_, delivery) = repo
+        .record_message_delivery("inbox-b", project_path, "turn-live", false)
+        .unwrap();
+    assert_eq!(delivery, Delivery::Queued);
+    let persisted_queued = snapshot(&repo, "inbox-b");
+    let queued_turn = persisted_queued["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|turn| turn["id"] == "turn-live")
+        .expect("queued user turn");
+    assert_eq!(queued_turn["inbox_events"].as_array().unwrap().len(), 1);
+    assert_eq!(queued_turn["inbox_events"][0]["id"], "e3");
+
+    // Ordinary human turns and begin-only turns omit inbox_events.
+    repo.touch_conversation("human-c", project_path).unwrap();
+    repo.accept_message(
+        "human-c",
+        project_path,
+        self::message("turn-human", "assistant-human", "Plain human message"),
+    )
+    .unwrap();
+    let human_snap = snapshot(&repo, "human-c");
+    let human_turn = human_snap["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|turn| turn["id"] == "turn-human")
+        .expect("human turn");
+    assert!(human_turn.get("inbox_events").is_none(), "{human_turn}");
+
+    repo.touch_conversation("begin-c", project_path).unwrap();
+    let begin_only = repo
+        .accept_inbox_batch(
+            "begin-c",
+            project_path,
+            0,
+            Some("Begin work."),
+            MessageInput {
+                admission: Admission::Deliver,
+                expected_settings_revision: 0,
+                ..self::message("turn-begin", "assistant-begin", "")
+            },
+        )
+        .unwrap()
+        .1
+        .expect("begin-only admitted");
+    assert!(matches!(begin_only.accepted, Accepted::Started { .. }));
+    let begin_snap = snapshot(&repo, "begin-c");
+    let begin_turn = begin_snap["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|turn| turn["id"] == "turn-begin")
+        .expect("begin turn");
+    assert!(begin_turn.get("inbox_events").is_none(), "{begin_turn}");
+
+    // After a restart the taken batch stays taken.
     let home = temp.path().join("spark-home");
     drop(repo);
     let repo = ConversationRepository::new(ConversationStore::open(&home).unwrap());
-    assert_eq!(pending_ids(&repo, "inbox-b"), vec!["e3"]);
-    assert_eq!(
-        repo.pending_inbox_conversations().unwrap(),
-        vec![("inbox-b".to_string(), project_path.to_string())]
-    );
+    assert!(pending_ids(&repo, "inbox-b").is_empty());
+    let restarted = snapshot(&repo, "inbox-b");
+    let restarted_batch = restarted["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|turn| turn["id"] == "turn-batch")
+        .expect("restarted user turn");
+    assert_eq!(restarted_batch["inbox_events"].as_array().unwrap().len(), 2);
 }
 
 #[test]
