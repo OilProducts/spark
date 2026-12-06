@@ -105,108 +105,62 @@ const readOptionalString = (record: Record<string, unknown> | null, key: string)
     return value.length > 0 ? value : null
 }
 
-/** Reads the roster flow and launch summary from an event's rendered header line when the payload omits them. */
-function extractRunHeaderForEvent(
-    content: string,
-    event: ConversationInboxEventResponse,
-    runId: string,
-): { flowName: string; summary: string } | null {
-    if (!content || !runId) return null
-    const safeId = event.id.replace(/[\r\n]/g, ' ')
-    const safeSource = event.source.replace(/[\r\n]/g, ' ')
-    const marker = `[event ${safeId} from ${safeSource}]\n`
-    const start = content.indexOf(marker)
-    const slice = start >= 0 ? content.slice(start + marker.length) : content
-    const escaped = runId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const match = new RegExp(`^Run (?:question in run )?${escaped} \\(([^,]*), ("(?:[^"\\\\]|\\\\.)*")\\)`).exec(slice)
-    if (!match) return null
-    let summary = ''
-    try { summary = JSON.parse(match[2]) } catch { summary = match[2].slice(1, -1) }
-    return { flowName: match[1], summary }
+const eventMarker = (event: ConversationInboxEventResponse): string => (
+    `[event ${event.id.replace(/[\r\n]/g, ' ')} from ${event.source.replace(/[\r\n]/g, ' ')}]\n`
+)
+
+function findEventMarker(content: string, marker: string, fromIndex: number): number {
+    if (!content) return -1
+    if (fromIndex === 0 && content.startsWith(marker)) return 0
+    const prefixed = content.indexOf(`\n\n${marker}`, fromIndex)
+    if (prefixed >= 0) return prefixed + 2
+    return content.indexOf(marker, fromIndex)
 }
 
-function parseInboxEvent(event: ConversationInboxEventResponse, content: string): TurnEvent {
+function parsePeerMessage(event: ConversationInboxEventResponse): Extract<TurnEvent, { kind: 'peer_message' }> {
     const payload = asRecord(event.payload)
-    switch (event.kind) {
-        case 'thread.message': {
-            const sender = asRecord(payload?.sender)
-            return {
-                kind: 'peer_message',
-                id: event.id,
-                at: event.at,
-                sender: {
-                    conversationId: readString(sender, 'conversation_id').trim() || event.source,
-                    conversationHandle: readString(sender, 'conversation_handle').trim(),
-                    projectPath: readString(sender, 'project_path').trim(),
-                    conversationKind: readString(sender, 'conversation_kind').trim(),
-                    title: readOptionalString(sender, 'title'),
-                    label: readOptionalString(sender, 'label'),
-                    provider: readOptionalString(sender, 'provider'),
-                    model: readOptionalString(sender, 'model'),
-                },
-                message: readString(payload, 'message'),
-            }
-        }
-        case 'human.message':
-            return { kind: 'reply', text: readString(payload, 'message') }
-        case 'run.question': {
-            const question = readQuestion(event.payload)
-            if (question) {
-                const header = extractRunHeaderForEvent(content, event, question.runId || event.source)
-                return { kind: 'question', ...question, flowName: question.flowName || header?.flowName || '' }
-            }
-            return { kind: 'event', text: `Run question in run ${event.source}` }
-        }
-        case 'run.completed':
-        case 'run.failed':
-        case 'run.canceled':
-        case 'run.waiting': {
-            const runId = event.source
-            const header = extractRunHeaderForEvent(content, event, runId)
-            const flowName = readString(payload, 'flow_name') || header?.flowName || ''
-            const summary = readString(payload, 'summary') || header?.summary || ''
-            const status = event.kind === 'run.waiting' ? 'waiting' : (readString(payload, 'status') || event.kind.slice(4))
-            const error = readString(payload, 'error')
-            return { kind: 'result', runId, flowName, summary, status, error }
-        }
-        case 'trigger.fired': {
-            const triggerName = readString(payload, 'trigger_name')
-            const sourceType = readString(payload, 'source_type')
-            const title = `Trigger fired: ${triggerName ? JSON.stringify(triggerName) : event.source}${sourceType ? ` (${sourceType})` : ''}`
-            const sourcePayload = payload?.source_payload
-            const detail = sourcePayload !== undefined ? JSON.stringify(sourcePayload) : ''
-            return { kind: 'event', text: detail ? `${title}\n${detail}` : title }
-        }
-        case 'mission.updated': {
-            const lines = ['The user updated this mission; these replace the values in your instructions.']
-            const title = readString(payload, 'title')
-            if (title) lines.push(`Title: ${title}`)
-            const objective = readString(payload, 'objective')
-            if (objective) lines.push(`Objective:\n${objective}`)
-            const budget = asRecord(payload?.budget)
-            if (budget) lines.push(`Budget: ${budget.concurrent_runs} concurrent runs, ${budget.total_runs} runs in total.`)
-            return { kind: 'event', text: lines.join('\n') }
-        }
-        case 'mission.closed': {
-            const title = payload?.title !== undefined ? JSON.stringify(payload.title) : ''
-            const missionId = readString(payload, 'mission_id')
-            const status = readString(payload, 'status')
-            const reason = readString(payload, 'reason')
-            return {
-                kind: 'event',
-                text: `Mission ${title || missionId}${missionId ? ` (${missionId})` : ''} closed as ${status || 'closed'}${reason ? `: ${reason}` : ''}`,
-            }
-        }
-        default: {
-            const message = readString(payload, 'message')
-            return { kind: 'event', text: message || `${event.kind} (${event.source})` }
-        }
+    const sender = asRecord(payload?.sender)
+    return {
+        kind: 'peer_message',
+        id: event.id,
+        at: event.at,
+        sender: {
+            conversationId: readString(sender, 'conversation_id').trim() || event.source,
+            conversationHandle: readString(sender, 'conversation_handle').trim(),
+            projectPath: readString(sender, 'project_path').trim(),
+            conversationKind: readString(sender, 'conversation_kind').trim(),
+            title: readOptionalString(sender, 'title'),
+            label: readOptionalString(sender, 'label'),
+            provider: readOptionalString(sender, 'provider'),
+            model: readOptionalString(sender, 'model'),
+        },
+        message: readString(payload, 'message'),
     }
+}
+
+function parseTextChunk(chunk: string): TurnEvent {
+    if (chunk.startsWith('User: ')) return { kind: 'reply', text: chunk.slice(6) }
+    const asked = QUESTION.exec(chunk)
+    if (asked) {
+        try {
+            const question = readQuestion(JSON.parse(chunk.slice(asked[0].length)))
+            if (question) return { kind: 'question', ...question, flowName: question.flowName || asked[1] }
+        } catch { /* not JSON: show it as written */ }
+    }
+    const result = RESULT.exec(chunk)
+    if (result) {
+        let summary = ''
+        try { summary = JSON.parse(result[3]) } catch { summary = result[3].slice(1, -1) }
+        return { kind: 'result', runId: result[1], flowName: result[2], summary, status: result[4] ?? 'waiting', error: result[5] ?? '' }
+    }
+    if (RUNTIME_EVENT.test(chunk)) return { kind: 'event', text: chunk }
+    return { kind: 'text', text: chunk }
 }
 
 /**
  * Reads the events a mission's or chat's user turn carries: its start, run results, run questions, peer messages, runtime events, and your replies.
- * Uses persisted structured `inboxEvents` directly when present so multi-line peer bodies cannot collide with flattened text markers.
+ * When structured `inboxEvents` are present, locates each event's exact marker in `content` in order so multi-line peer bodies cannot split events,
+ * building `thread.message` from its structured payload and delegating every other event's rendered text chunk to `parseTextChunk`.
  * The conversation's first turn opens with the start, whatever its wording; older missions repeated the objective there.
  */
 export function parseTurn(
@@ -220,30 +174,52 @@ export function parseTurn(
         if (first && firstChunk.length > 0 && !HEADER.test(firstChunk) && !MARK.test(`${firstChunk}\n`) && !EVENT.test(firstChunk)) {
             events.push({ kind: 'start' })
         }
-        for (const event of inboxEvents) {
-            events.push(parseInboxEvent(event, content))
-        }
+        let cursor = 0
+        const located = inboxEvents.map((event) => {
+            const marker = eventMarker(event)
+            const markerStart = findEventMarker(content, marker, cursor)
+            if (markerStart < 0) return null
+            const bodyStart = markerStart + marker.length
+            cursor = bodyStart
+            if (event.kind === 'thread.message') {
+                const message = readString(asRecord(event.payload), 'message')
+                if (message) {
+                    const bodyPos = content.indexOf(message, bodyStart)
+                    if (bodyPos >= 0) cursor = bodyPos + message.length
+                }
+            }
+            return { markerStart, bodyStart }
+        })
+        inboxEvents.forEach((event, index) => {
+            if (event.kind === 'thread.message') {
+                events.push(parsePeerMessage(event))
+                return
+            }
+            const range = located[index]
+            if (!range) {
+                events.push({ kind: 'event', text: `${event.kind} (${event.source})` })
+                return
+            }
+            let nextMarkerStart = content.length
+            let hasNext = false
+            for (let next = index + 1; next < located.length; next += 1) {
+                const candidate = located[next]
+                if (candidate) {
+                    nextMarkerStart = candidate.markerStart
+                    hasNext = true
+                    break
+                }
+            }
+            const raw = content.slice(range.bodyStart, nextMarkerStart)
+            const chunk = hasNext ? raw.replace(/\n\n$/, '') : raw
+            events.push(parseTextChunk(chunk))
+        })
         return events
     }
     return content.split(EVENT_START).filter(chunk => !HEADER.test(chunk)).map((marked, index): TurnEvent => {
         const chunk = marked.replace(MARK, '')
         if (first && index === 0 && !EVENT.test(chunk)) return { kind: 'start' }
-        if (chunk.startsWith('User: ')) return { kind: 'reply', text: chunk.slice(6) }
-        const asked = QUESTION.exec(chunk)
-        if (asked) {
-            try {
-                const question = readQuestion(JSON.parse(chunk.slice(asked[0].length)))
-                if (question) return { kind: 'question', ...question, flowName: question.flowName || asked[1] }
-            } catch { /* not JSON: show it as written */ }
-        }
-        const result = RESULT.exec(chunk)
-        if (result) {
-            let summary = ''
-            try { summary = JSON.parse(result[3]) } catch { summary = result[3].slice(1, -1) }
-            return { kind: 'result', runId: result[1], flowName: result[2], summary, status: result[4] ?? 'waiting', error: result[5] ?? '' }
-        }
-        if (RUNTIME_EVENT.test(chunk)) return { kind: 'event', text: chunk }
-        return { kind: 'text', text: chunk }
+        return parseTextChunk(chunk)
     })
 }
 

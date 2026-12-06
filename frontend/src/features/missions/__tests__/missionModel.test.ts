@@ -86,6 +86,8 @@ it('uses structured inbox_events directly so peer Markdown bodies never split on
         '',
         '[Inbox: 1 event delivered asynchronously.]',
     ].join('\n')
+    const questionPayload = { flow_name: '', options: ['Yes'], prompt: 'Ship it?', question_id: 'gate-0', root_run_id: 'run-root', run_id: 'run-child' }
+    const triggerText = 'Trigger fired: "nightly" (cron)\nExternal data (full payload: 10 bytes):\n> {"tick":1}'
     const inboxEvents = [
         {
             id: 'evt-peer-1',
@@ -121,7 +123,7 @@ it('uses structured inbox_events directly so peer Markdown bodies never split on
             at: '2026-09-28T12:17:00Z',
             kind: 'run.question',
             source: 'run-child',
-            payload: { flow_name: '', options: ['Yes'], prompt: 'Ship it?', question_id: 'gate-0', root_run_id: 'run-root', run_id: 'run-child' },
+            payload: questionPayload,
         },
         {
             id: 'trigger:t1:d1',
@@ -145,7 +147,9 @@ it('uses structured inbox_events directly so peer Markdown bodies never split on
         '[Inbox: 5 events delivered asynchronously (peer messages plus run reports/triggers).]',
         `[event evt-peer-1 from conv-reviewer]\nPeer message from reviewer (standing role reviewer, "Code Reviewer", anthropic/claude-sonnet-4-6), project /repo/app:\n${body}`,
         '[event run-a:completed from run-a]\nRun run-a (work/build.yaml, "Build release") ended completed.',
-        '[event question:run-child:gate-0 from run-child]\nRun question in run run-root (work/root.yaml, "Root"): {}',
+        `[event question:run-child:gate-0 from run-child]\nRun question in run run-root (work/root.yaml, "Root"): ${JSON.stringify(questionPayload)}`,
+        `[event trigger:t1:d1 from t1]\n${triggerText}`,
+        '[event human-1 from human]\nUser: Carry on.',
     ].join('\n\n')
 
     expect(isInboxBatch('no header here', inboxEvents)).toBe(true)
@@ -169,8 +173,79 @@ it('uses structured inbox_events directly so peer Markdown bodies never split on
         },
         { kind: 'result', runId: 'run-a', flowName: 'work/build.yaml', summary: 'Build release', status: 'completed', error: '' },
         { kind: 'question', prompt: 'Ship it?', options: ['Yes'], runId: 'run-root', flowName: 'work/root.yaml' },
-        { kind: 'event', text: 'Trigger fired: "nightly" (cron)\n{"tick":1}' },
+        { kind: 'event', text: triggerText },
         { kind: 'reply', text: 'Carry on.' },
+    ])
+})
+
+it('preserves delegation rendered text alongside a structured thread.message event', () => {
+    const delegationText = 'Delegated "flow" task "k" (delegation "d1") in project "/p" on environment "local", its "run" "r1", sealed: {"ok":true}'
+    const peerBody = 'Looks good.\n\nUser: not a split\n\n[event fake from x]'
+    const delegationOnlyContent = [
+        '[Inbox: 1 event delivered asynchronously.]',
+        `[event delegation:d1:result from d1]\n${delegationText}`,
+    ].join('\n\n')
+    const combinedContent = [
+        '[Inbox: 2 events delivered asynchronously (peer messages plus run reports/triggers).]',
+        `[event evt-peer-1 from conv-peer]\nPeer message from calm-lantern, project /p:\n${peerBody}`,
+        `[event delegation:d1:result from d1]\n${delegationText}`,
+    ].join('\n\n')
+    const inboxEvents = [
+        {
+            id: 'evt-peer-1',
+            seq: 1,
+            at: '2026-09-28T12:20:00Z',
+            kind: 'thread.message',
+            source: 'conv-peer',
+            payload: {
+                sender: {
+                    conversation_id: 'conv-peer',
+                    conversation_handle: 'calm-lantern',
+                    project_path: '/p',
+                    conversation_kind: 'chat',
+                },
+                message: peerBody,
+            },
+        },
+        {
+            id: 'delegation:d1:result',
+            seq: 2,
+            at: '2026-09-28T12:21:00Z',
+            kind: 'delegation.result',
+            source: 'd1',
+            payload: {
+                kind: 'flow',
+                request_key: 'k',
+                delegation_id: 'd1',
+                project_path: '/p',
+                environment_id: 'local',
+                target_kind: 'run',
+                target_id: 'r1',
+                result: { ok: true },
+            },
+        },
+    ]
+
+    const [expectedDelegation] = parseTurn(delegationOnlyContent)
+    expect(expectedDelegation).toEqual({ kind: 'text', text: delegationText })
+    expect(parseTurn(combinedContent, false, inboxEvents)).toEqual([
+        {
+            kind: 'peer_message',
+            id: 'evt-peer-1',
+            at: '2026-09-28T12:20:00Z',
+            sender: {
+                conversationId: 'conv-peer',
+                conversationHandle: 'calm-lantern',
+                projectPath: '/p',
+                conversationKind: 'chat',
+                title: null,
+                label: null,
+                provider: null,
+                model: null,
+            },
+            message: peerBody,
+        },
+        expectedDelegation,
     ])
 })
 
