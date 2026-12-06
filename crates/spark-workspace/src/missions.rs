@@ -822,7 +822,8 @@ pub(crate) fn mission_frame(
         Mission title: {title}\n\
         Objective:\n{objective}\n\n\
         {playbook}\
-        Work in the project directly, and launch Spark flows when a flow fits the work. Every run you launch reports back to this conversation: when runs complete, fail, are canceled, or wait on a human gate, you receive a new turn listing them. Never poll or sleep waiting for runs; end your turn instead. Launches count against the mission budget ({concurrent} concurrent runs, {total} runs in total); a refused launch names the limit it hit.\n\n\
+        Work in the project directly, and launch Spark flows when a flow fits the work. Every run you launch reports back to this conversation: when runs complete, fail, are canceled, or wait on a human gate, or another conversation messages you, you receive a new turn with a marked inbox batch. Never poll or sleep waiting for runs or replies; end your turn instead. Launches count against the mission budget ({concurrent} concurrent runs, {total} runs in total); a refused launch names the limit it hit.\n\n\
+        {peer_messaging}\n\n\
         {work}\n\n\
         {questions}\n\n\
         When the objective is met or cannot be met, close the mission with `spark mission close` (mission ID and project default from env). When only the user can decide something, ask and end your turn; their reply arrives as a new turn.\n\n\
@@ -842,6 +843,7 @@ pub(crate) fn mission_frame(
             name = playbook.name,
             text = playbook.text,
         )),
+        peer_messaging = crate::conversations::peer_messaging_instructions(),
         work = crate::conversations::project_storage_instructions(settings, &mission.project_path),
         questions = crate::conversations::run_question_instructions("the objective, the playbook"),
         concurrent = budget.concurrent_runs,

@@ -18,8 +18,8 @@ mod types;
 
 pub(crate) use backend::capture_execution_settings;
 pub(crate) use frame::{
-    playbook_instructions, project_storage_instructions, run_question_instructions,
-    spark_control_surface,
+    peer_messaging_instructions, playbook_instructions, project_storage_instructions,
+    run_question_instructions, spark_control_surface,
 };
 pub(crate) use paths::absolute_path_string;
 pub(crate) use turns::InboxDelivery;

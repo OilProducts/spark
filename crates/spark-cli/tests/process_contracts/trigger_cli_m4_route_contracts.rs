@@ -1879,6 +1879,38 @@ async fn conversation_cli_peer_create_idle_detached_and_stdin_through_real_route
         peer_transcript.contains(&sender_handle),
         "agent-initiated create should deliver thread.message with sender handle:\n{peer_transcript}"
     );
+    let peer_json_read = run_cli(
+        vec!["conversation".into(), "read".into(), peer_handle.clone()],
+        vec![],
+        None,
+    )
+    .await;
+    assert_eq!(
+        peer_json_read.status.code(),
+        Some(0),
+        "{}",
+        stderr(&peer_json_read)
+    );
+    let peer_page: Value = serde_json::from_slice(&peer_json_read.stdout).unwrap();
+    let peer_user_turn = peer_page["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "turn" && row["payload"]["role"] == "user")
+        .expect("peer user turn");
+    let peer_inbox_events = peer_user_turn["payload"]["inbox_events"]
+        .as_array()
+        .expect("structured inbox_events on spark conversation read");
+    assert_eq!(peer_inbox_events.len(), 1);
+    assert_eq!(peer_inbox_events[0]["kind"], "thread.message");
+    assert_eq!(
+        peer_inbox_events[0]["payload"]["sender"]["conversation_handle"],
+        sender_handle
+    );
+    assert_eq!(
+        peer_inbox_events[0]["payload"]["sender"]["conversation_kind"],
+        "chat"
+    );
 
     // 4. `--detached --message -` inside an agent session sends a regular human turn via `/turns`.
     let detached_out = run_cli(
@@ -1937,6 +1969,33 @@ async fn conversation_cli_peer_create_idle_detached_and_stdin_through_real_route
     assert!(
         !detached_transcript.contains(&sender_handle),
         "detached create must NOT deliver as thread.message from ambient handle:\n{detached_transcript}"
+    );
+    let detached_json_read = run_cli(
+        vec![
+            "conversation".into(),
+            "read".into(),
+            detached_handle.clone(),
+        ],
+        vec![],
+        None,
+    )
+    .await;
+    assert_eq!(
+        detached_json_read.status.code(),
+        Some(0),
+        "{}",
+        stderr(&detached_json_read)
+    );
+    let detached_page: Value = serde_json::from_slice(&detached_json_read.stdout).unwrap();
+    let detached_user_turn = detached_page["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "turn" && row["payload"]["role"] == "user")
+        .expect("detached human user turn");
+    assert!(
+        detached_user_turn["payload"].get("inbox_events").is_none(),
+        "ordinary human turn must omit inbox_events: {detached_user_turn}"
     );
 
     // 5. Empty/whitespace stdin is rejected clearly for both commands.
