@@ -25,6 +25,7 @@ pub mod routing;
 pub mod store;
 pub mod terminal;
 pub mod usage;
+pub mod workflow_log;
 
 pub use artifacts::{
     append_tool_hook_failure, artifact_media_type, copy_tool_artifact_matches, ensure_run_layout,
@@ -94,7 +95,7 @@ pub use routing::{
 pub use spark_common::project::RunsRoot;
 pub use store::{
     execution_conversation_id, ChildRunMeta, CreateRunRequest, JournalPage, NodeExecution,
-    PendingSubtreeGates, RunArtifactFile, RunBundle, RunEventObserver, RunMeta, RunStore,
-    FLOW_FILES_MANIFEST,
+    PendingSubtreeGates, RunArtifactFile, RunBundle, RunMeta, RunStore, FLOW_FILES_MANIFEST,
 };
 pub use terminal::{exit_terminal_outcome, TerminalWorkflowOutcome};
+pub use workflow_log::WorkflowLogEntry;

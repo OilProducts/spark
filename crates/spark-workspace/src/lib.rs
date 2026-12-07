@@ -42,8 +42,8 @@ pub use spark_triggers::{
 };
 pub use triggers::WorkspaceTriggerService;
 pub use workflow_log::{
-    project_run_milestones, read_workflow_log_tail, workflow_log_envelope,
-    workflow_log_tail_envelopes, WorkflowLogEntry, WORKFLOW_LOG_TAIL_LIMIT,
+    read_workflow_log_after, read_workflow_log_tail, workflow_log_envelope, WorkflowLogEntry,
+    WORKFLOW_LOG_TAIL_LIMIT,
 };
 pub mod inbox;
 pub mod missions;

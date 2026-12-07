@@ -43,16 +43,11 @@ pub fn handle_attractor_request_with_options(
     json_body: bool,
     settings: SparkSettings,
     runtime_handler_runner_factory: RuntimeHandlerRunnerFactory,
-    run_event_observer: Option<attractor_runtime::RunEventObserver>,
 ) -> RuntimeRouteResponse {
     let service = AttractorApiService::new_with_runtime_handler_runner_factory(
         settings,
         runtime_handler_runner_factory,
     );
-    let service = match run_event_observer {
-        Some(observer) => service.with_run_event_observer(observer),
-        None => service,
-    };
     dispatch_attractor_route(&service, method, path, body, json_body)
 }
 

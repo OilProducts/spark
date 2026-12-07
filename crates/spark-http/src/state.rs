@@ -9,7 +9,7 @@ use spark_common::settings::SparkSettings;
 use crate::background::TriggerSourceLoop;
 use crate::codex_auth;
 use crate::live_hub::WorkspaceLiveHub;
-use crate::run_events::RunEventPublisher;
+use crate::run_side_effects::RunSideEffectTask;
 
 #[derive(Clone)]
 pub(crate) struct HttpAppState {
@@ -21,22 +21,10 @@ pub(crate) struct HttpAppState {
     pub(crate) live_hub: Arc<WorkspaceLiveHub>,
     pub(crate) runtime_handler_runner_factory: attractor_api::RuntimeHandlerRunnerFactory,
     pub(crate) agent_turn_backend: Arc<dyn AgentTurnBackend>,
-    pub(crate) run_event_observer: RunEventObserverHandle,
     #[allow(dead_code)]
     pub(crate) trigger_source_loop: Option<Arc<TriggerSourceLoop>>,
     #[allow(dead_code)]
-    pub(crate) run_event_publisher: Option<Arc<RunEventPublisher>>,
-}
-
-/// The app-wide run-event observer handed to every execution surface; fires
-/// into the coalescing publisher so background runs stream live updates.
-#[derive(Clone, Default)]
-pub(crate) struct RunEventObserverHandle(pub(crate) Option<attractor_api::RunEventObserver>);
-
-impl FromRef<HttpAppState> for RunEventObserverHandle {
-    fn from_ref(input: &HttpAppState) -> Self {
-        input.run_event_observer.clone()
-    }
+    pub(crate) run_side_effects: Option<Arc<RunSideEffectTask>>,
 }
 
 impl FromRef<HttpAppState> for Arc<SparkSettings> {
@@ -71,11 +59,8 @@ impl FromRef<HttpAppState> for Arc<dyn AgentTurnBackend> {
 
 impl HttpAppState {
     pub(crate) fn with_trigger_source_loop(mut self) -> Self {
-        self.trigger_source_loop = TriggerSourceLoop::spawn(
-            self.settings.clone(),
-            self.live_hub.clone(),
-            self.run_event_observer.clone(),
-        );
+        self.trigger_source_loop =
+            TriggerSourceLoop::spawn(self.settings.clone(), self.live_hub.clone());
         self
     }
 }

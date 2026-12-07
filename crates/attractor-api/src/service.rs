@@ -29,7 +29,6 @@ pub type RuntimeHandlerRunnerFactory = Arc<dyn Fn() -> RuntimeHandlerRunner + Se
 pub struct AttractorApiService {
     settings: SparkSettings,
     runtime_handler_runner_factory: RuntimeHandlerRunnerFactory,
-    run_event_observer: Option<attractor_runtime::RunEventObserver>,
 }
 
 impl AttractorApiService {
@@ -47,32 +46,15 @@ impl AttractorApiService {
         Self {
             settings,
             runtime_handler_runner_factory,
-            run_event_observer: None,
         }
-    }
-
-    pub fn with_run_event_observer(
-        mut self,
-        observer: attractor_runtime::RunEventObserver,
-    ) -> Self {
-        self.run_event_observer = Some(observer);
-        self
     }
 
     fn observed_store(&self) -> RunStore {
-        let store = RunStore::for_settings(&self.settings);
-        match &self.run_event_observer {
-            Some(observer) => store.with_run_event_observer(observer.clone()),
-            None => store,
-        }
+        RunStore::for_settings(&self.settings)
     }
 
     fn observed_node_executor(&self) -> RuntimeHandlerRunner {
-        let runner = (self.runtime_handler_runner_factory.as_ref())();
-        match &self.run_event_observer {
-            Some(observer) => runner.with_run_event_observer(observer.clone()),
-            None => runner,
-        }
+        (self.runtime_handler_runner_factory.as_ref())()
     }
 
     pub fn get_status(&self) -> RuntimeRouteResponse {

@@ -210,14 +210,18 @@ impl WorkspaceLiveHub {
         if notice.projects_changed {
             self.publish_projects_change();
         }
-        if notice.conversations.is_empty() {
+        if notice.conversations.is_empty()
+            && notice.runs.is_empty()
+            && !notice.runs_overview_changed
+            && !notice.workflow_log_changed
+        {
             return;
         }
         for subscriber in self.live_subscribers() {
             let Some(query) = subscriber.query.as_ref() else {
                 continue;
             };
-            let relevant = notice.conversations.iter().any(|(id, project_path)| {
+            let conversation_relevant = notice.conversations.iter().any(|(id, project_path)| {
                 query.conversation_id.as_deref() == Some(id.as_str())
                     || (query.include_conversations
                         && query
@@ -225,7 +229,27 @@ impl WorkspaceLiveHub {
                             .as_deref()
                             .is_none_or(|filter| filter == project_path))
             });
-            if relevant {
+            let run_relevant = query.run_id.as_deref().is_some_and(|run_id| {
+                notice
+                    .runs
+                    .iter()
+                    .any(|(touched_id, _, _)| touched_id == run_id)
+            });
+            let overview_relevant = query.include_runs_overview
+                && notice.runs_overview_changed
+                && match query.runs_project_path.as_deref() {
+                    None => true,
+                    Some(filter) => {
+                        notice
+                            .runs
+                            .iter()
+                            .any(|(_, project_path, working_directory)| {
+                                project_path == filter || working_directory == filter
+                            })
+                    }
+                };
+            let workflow_log_relevant = query.include_workflow_log && notice.workflow_log_changed;
+            if conversation_relevant || run_relevant || overview_relevant || workflow_log_relevant {
                 subscriber.wake_changed();
             }
         }
@@ -882,5 +906,69 @@ mod live_queue_tests {
         assert!(lagged);
         assert_eq!(changed, 1);
         assert!(other_project.try_recv().is_none());
+    }
+
+    /// Run, runs_overview (including working_directory filter), and
+    /// workflow_log commit notices wake only matching subscribers.
+    #[test]
+    fn commit_wakeups_match_run_overview_and_workflow_log_scopes() {
+        let (_temp, hub) = hub();
+        let query = |raw: spark_workspace::live::RawLiveQuery| {
+            Some(spark_workspace::live::validate_live_query(raw).unwrap())
+        };
+        let run_sub = hub.subscribe_with(query(spark_workspace::live::RawLiveQuery {
+            run_id: Some("run-target".into()),
+            ..Default::default()
+        }));
+        let overview_all = hub.subscribe_with(query(spark_workspace::live::RawLiveQuery {
+            include_runs_overview: Some("true".into()),
+            ..Default::default()
+        }));
+        let overview_proj_a = hub.subscribe_with(query(spark_workspace::live::RawLiveQuery {
+            include_runs_overview: Some("true".into()),
+            runs_project_path: Some("/proj-a".into()),
+            ..Default::default()
+        }));
+        let overview_proj_b = hub.subscribe_with(query(spark_workspace::live::RawLiveQuery {
+            include_runs_overview: Some("true".into()),
+            runs_project_path: Some("/proj-b".into()),
+            ..Default::default()
+        }));
+        let workflow_log_sub = hub.subscribe_with(query(spark_workspace::live::RawLiveQuery {
+            include_workflow_log: Some("true".into()),
+            ..Default::default()
+        }));
+
+        // Run event only (runs_overview_changed = false): wakes only run_sub.
+        hub.notify_commit(&spark_storage::conversation::CommitNotice {
+            revision: 1,
+            runs: vec![("run-target".into(), "/proj-a".into(), "/worktree-b".into())],
+            ..Default::default()
+        });
+        assert!(matches!(run_sub.try_recv(), Some(Received::Changed)));
+        assert!(overview_all.try_recv().is_none());
+        assert!(overview_proj_a.try_recv().is_none());
+        assert!(overview_proj_b.try_recv().is_none());
+        assert!(workflow_log_sub.try_recv().is_none());
+
+        // Overview + workflow_log notice where working_directory matches /proj-b.
+        hub.notify_commit(&spark_storage::conversation::CommitNotice {
+            revision: 2,
+            runs: vec![("run-other".into(), "/proj-c".into(), "/proj-b".into())],
+            runs_overview_changed: true,
+            workflow_log_changed: true,
+            ..Default::default()
+        });
+        assert!(run_sub.try_recv().is_none());
+        assert!(matches!(overview_all.try_recv(), Some(Received::Changed)));
+        assert!(overview_proj_a.try_recv().is_none());
+        assert!(matches!(
+            overview_proj_b.try_recv(),
+            Some(Received::Changed)
+        ));
+        assert!(matches!(
+            workflow_log_sub.try_recv(),
+            Some(Received::Changed)
+        ));
     }
 }

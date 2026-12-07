@@ -1172,13 +1172,17 @@ fn answer_pipeline_question_resolves_unique_descendant_and_notifies_owning_run()
     let project_path = temp.path().join("ProjectDescendant");
     let observed_runs = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let observed_sink = observed_runs.clone();
-    let observer: attractor_api::RunEventObserver = std::sync::Arc::new(move |run_id: &str| {
-        observed_sink
-            .lock()
-            .expect("observed lock")
-            .push(run_id.to_string());
-    });
-    let service = AttractorApiService::new(settings.clone()).with_run_event_observer(observer);
+    let store = RunStore::for_settings(&settings);
+    store
+        .database()
+        .expect("database")
+        .set_commit_listener(std::sync::Arc::new(move |notice| {
+            observed_sink
+                .lock()
+                .expect("observed lock")
+                .extend(notice.runs.iter().map(|(run_id, _, _)| run_id.clone()));
+        }));
+    let service = AttractorApiService::new(settings.clone());
     service.start_pipeline(PipelineStartRequest {
         wait: Some(true),
         run_id: Some("run-root".to_string()),
@@ -1186,7 +1190,6 @@ fn answer_pipeline_question_resolves_unique_descendant_and_notifies_owning_run()
         working_directory: project_path.to_string_lossy().to_string(),
         ..PipelineStartRequest::default()
     });
-    let store = RunStore::for_settings(&settings);
     store
         .update_run_record("run-root", |record| record.status = "waiting".to_string())
         .expect("root waiting");

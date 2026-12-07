@@ -20,9 +20,7 @@ use spark_common::events::{
 use spark_common::settings::SparkSettings;
 use spark_storage::conversation::{Accepted, Admission, MessageInput};
 use spark_storage::ConversationRepository;
-use spark_workspace::{
-    project_run_milestones, ConversationTurnRequest, TriggerCreateRequest, WorkspaceTriggerService,
-};
+use spark_workspace::{ConversationTurnRequest, TriggerCreateRequest, WorkspaceTriggerService};
 use tower::ServiceExt;
 
 #[tokio::test]
@@ -2486,8 +2484,9 @@ async fn live_route_streams_workflow_log_tail_and_new_milestones() {
     // Built first: startup recovery fails non-terminal runs seeded before app startup.
     let app = crate::store_app_default(settings.clone());
 
-    // Seed one milestone before any stream connects: it must arrive as the
-    // initial tail for include_workflow_log subscribers.
+    // Seed one run before any stream connects: create_run atomically inserts
+    // its run_started milestone, which arrives as the initial tail for
+    // include_workflow_log subscribers.
     let store = RunStore::for_settings(&settings);
     let mut seeded = RunRecord::new("run-log-seeded", "/spark-contract-fixture/project");
     seeded.flow_name = "ops/seeded".to_string();
@@ -2498,9 +2497,6 @@ async fn live_route_streams_workflow_log_tail_and_new_milestones() {
             ..CreateRunRequest::default()
         })
         .expect("seed run");
-    let seeded_entries =
-        project_run_milestones(&settings, "run-log-seeded", &[]).expect("seed milestones");
-    assert_eq!(seeded_entries.len(), 1);
 
     let workflow_live = request(
         app.clone(),
@@ -4823,4 +4819,629 @@ async fn live_projects_lagged_subscriber_receives_resync_required() {
     assert!(resyncs
         .iter()
         .all(|envelope| envelope.resource.kind != "projects"));
+}
+
+#[tokio::test]
+async fn live_route_run_scope_returns_404_and_catches_up_bursts_and_lag_without_spurious_resync() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_path = temp.path().join("project");
+    fs::create_dir_all(&project_path).expect("project");
+    let app = crate::store_app_default(settings.clone());
+    let conv_store = crate::shared_store(&settings.data_dir);
+
+    // Unknown run_id returns HTTP 404 "Unknown pipeline" before streaming begins.
+    let missing = request(
+        app.clone(),
+        "GET",
+        "/workspace/api/live/events?run_id=run-does-not-exist",
+        None,
+    )
+    .await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert_eq!(json_body(missing).await["detail"], "Unknown pipeline");
+
+    let run_store = RunStore::for_settings(&settings);
+    let mut record = RunRecord::new("run-burst", project_path.to_string_lossy().into_owned());
+    record.flow_name = "ops/burst".to_string();
+    record.status = "running".to_string();
+    let paths = run_store
+        .create_run(CreateRunRequest {
+            record,
+            ..Default::default()
+        })
+        .expect("create run");
+    let initial_seq = run_store
+        .latest_event("run-burst")
+        .expect("latest")
+        .and_then(|event| event.sequence)
+        .expect("initial seq");
+
+    let response = request(
+        app.clone(),
+        "GET",
+        &format!(
+            "/workspace/api/live/events?run_id=run-burst&run_sequence={initial_seq}&include_runs_overview=true&include_workflow_log=true&include_projects=true"
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body().into_data_stream();
+
+    // Drain initial runs_overview and workflow_log frames before the burst.
+    let mut saw_initial_upsert = false;
+    let mut saw_initial_milestone = false;
+    while !(saw_initial_upsert && saw_initial_milestone) {
+        let env = next_envelope(&mut stream).await;
+        if env["type"] == "run.upsert" && env["payload"]["run"]["run_id"] == "run-burst" {
+            saw_initial_upsert = true;
+        } else if env["type"] == "workflow_log.entry"
+            && env["payload"]["id"] == "run-burst:run_started"
+        {
+            saw_initial_milestone = true;
+        }
+    }
+
+    // Trigger unrelated queue overflow (> 256 project change notifications) while
+    // writing a burst of 300 journal events + a root human_gate + completion.
+    for _ in 0..300 {
+        conv_store.notify_projects_changed();
+    }
+    const BURST_LOGS: usize = 300;
+    for index in 0..BURST_LOGS {
+        let mut event = RawRuntimeEvent::new("Log", "run-burst");
+        event
+            .payload
+            .insert("msg".to_string(), json!(format!("burst-{index}")));
+        run_store.append_event(&paths, event).expect("append burst");
+    }
+    let mut gate = RawRuntimeEvent::new("human_gate", "run-burst");
+    gate.payload
+        .insert("question_id".to_string(), json!("q-burst"));
+    gate.payload.insert("node_id".to_string(), json!("approve"));
+    gate.payload
+        .insert("source_scope".to_string(), json!("root"));
+    run_store.append_event(&paths, gate).expect("append gate");
+    run_store
+        .update_run_record("run-burst", |record| {
+            record.status = "completed".to_string();
+        })
+        .expect("complete run");
+
+    let expected_last_seq = initial_seq as i64 + BURST_LOGS as i64 + 1;
+    let mut received_run_seqs = Vec::new();
+    let mut saw_projects_resync = false;
+    let mut saw_waiting_milestone = false;
+    let mut saw_completed_milestone = false;
+    let mut saw_completed_upsert = false;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while received_run_seqs.last().copied() != Some(expected_last_seq)
+        || !saw_projects_resync
+        || !saw_waiting_milestone
+        || !saw_completed_milestone
+        || !saw_completed_upsert
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out: last_seq={:?}/{expected_last_seq} projects_resync={saw_projects_resync} waiting_ms={saw_waiting_milestone} completed_ms={saw_completed_milestone} completed_upsert={saw_completed_upsert}",
+            received_run_seqs.last()
+        );
+        let frame = next_sse_chunk(&mut stream).await;
+        if frame.starts_with(": keepalive") {
+            continue;
+        }
+        let env = sse_data_json(&frame);
+        match env["type"].as_str() {
+            Some("resync_required") => {
+                let kind = env["resource"]["kind"].as_str().unwrap_or_default();
+                assert_eq!(
+                    kind, "projects",
+                    "SQLite-backed run/overview/workflow_log scopes must never emit spurious resync_required on queue lag: {env}"
+                );
+                saw_projects_resync = true;
+            }
+            Some("run.journal_entry" | "run.question_pending" | "run.question_answered") => {
+                let seq = env["cursor"]["value"].as_i64().expect("run_sequence");
+                received_run_seqs.push(seq);
+            }
+            Some("workflow_log.entry") => match env["payload"]["id"].as_str() {
+                Some("run-burst:waiting:q-burst") => saw_waiting_milestone = true,
+                Some("run-burst:run_completed") => saw_completed_milestone = true,
+                _ => {}
+            },
+            Some("run.upsert")
+                if env["payload"]["run"]["run_id"] == "run-burst"
+                    && env["payload"]["run"]["status"] == "completed" =>
+            {
+                saw_completed_upsert = true;
+            }
+            _ => {}
+        }
+    }
+    let expected_seqs: Vec<i64> = ((initial_seq as i64 + 1)..=expected_last_seq).collect();
+    assert_eq!(
+        received_run_seqs, expected_seqs,
+        "burst writes must catch up contiguously without drops or duplicates"
+    );
+}
+
+#[tokio::test]
+async fn live_route_runs_overview_catches_up_live_usage_and_cross_workdir_child_rollups() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_a = temp.path().join("project-a");
+    let worktree_b = temp.path().join("worktree-b");
+    fs::create_dir_all(&project_a).expect("project a");
+    fs::create_dir_all(&worktree_b).expect("worktree b");
+    let app = crate::store_app_default(settings.clone());
+
+    let run_store = RunStore::for_settings(&settings);
+    let mut parent = RunRecord::new("parent-cross", project_a.to_string_lossy().into_owned());
+    parent.model = "gpt-5".to_string();
+    parent.status = "running".to_string();
+    let parent_paths = run_store
+        .create_run(CreateRunRequest {
+            record: parent,
+            ..Default::default()
+        })
+        .expect("create parent");
+
+    // Child runs in a completely different project_path and working_directory.
+    let mut child = RunRecord::new("child-cross", worktree_b.to_string_lossy().into_owned());
+    child.project_path = worktree_b.to_string_lossy().into_owned();
+    child.parent_run_id = Some("parent-cross".to_string());
+    child.root_run_id = Some("parent-cross".to_string());
+    child.model = "gpt-5".to_string();
+    child.status = "running".to_string();
+    let child_paths = run_store
+        .create_run(CreateRunRequest {
+            record: child,
+            ..Default::default()
+        })
+        .expect("create child");
+
+    // Subscribe to project_a ONLY.
+    let response = request(
+        app.clone(),
+        "GET",
+        &format!(
+            "/workspace/api/live/events?include_runs_overview=true&runs_project_path={}",
+            url_encode(&project_a.to_string_lossy())
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body().into_data_stream();
+    let initial = next_envelope(&mut stream).await;
+    assert_eq!(initial["type"], "run.upsert");
+    assert_eq!(initial["payload"]["run"]["run_id"], "parent-cross");
+    assert_eq!(initial["payload"]["run"]["token_usage"], Value::Null);
+
+    // Appending a CodergenAdapter event on the child in worktree_b must bump the
+    // parent's revision, wake the project_a subscriber, and emit rolled-up usage
+    // without mutating parent's persisted record_json.
+    let mut usage_event = RawRuntimeEvent::new("CodergenAdapter", "child-cross");
+    usage_event.payload.insert("node_id".into(), json!("work"));
+    usage_event.payload.insert(
+        "adapter_event_type".into(),
+        json!("codex_app_server_session_event"),
+    );
+    usage_event.payload.insert(
+        "payload".into(),
+        json!({"model": "gpt-5", "token_usage": {"input_tokens": 80, "output_tokens": 20}}),
+    );
+    run_store
+        .append_event(&child_paths, usage_event)
+        .expect("append child usage");
+
+    let live_update = next_envelope(&mut stream).await;
+    assert_eq!(live_update["type"], "run.upsert");
+    assert_eq!(live_update["payload"]["run"]["run_id"], "parent-cross");
+    assert_eq!(live_update["payload"]["run"]["token_usage"], json!(100));
+    assert_eq!(
+        run_store
+            .read_run_record(&parent_paths)
+            .expect("parent record")
+            .expect("record")
+            .token_usage,
+        None,
+        "live usage overlay must not mutate persisted record_json"
+    );
+
+    // Completing child and parent persists subtree_usage_json; wiping run_events
+    // still serves the rolled-up parent total on a fresh snapshot.
+    run_store
+        .update_run_record("child-cross", |r| r.status = "completed".into())
+        .expect("complete child");
+    run_store
+        .update_run_record("parent-cross", |r| r.status = "completed".into())
+        .expect("complete parent");
+    let conn = rusqlite::Connection::open(
+        settings
+            .data_dir
+            .join(spark_storage::conversation::STATE_DATABASE_FILE_NAME),
+    )
+    .expect("open sqlite");
+    conn.execute("DELETE FROM run_events", [])
+        .expect("wipe run_events");
+    drop(conn);
+
+    let after_resp = request(
+        app.clone(),
+        "GET",
+        &format!(
+            "/workspace/api/live/events?include_runs_overview=true&runs_project_path={}",
+            url_encode(&project_a.to_string_lossy())
+        ),
+        None,
+    )
+    .await;
+    let mut after_stream = after_resp.into_body().into_data_stream();
+    let stopped_snapshot = next_envelope(&mut after_stream).await;
+    assert_eq!(stopped_snapshot["payload"]["run"]["run_id"], "parent-cross");
+    assert_eq!(
+        stopped_snapshot["payload"]["run"]["token_usage"],
+        json!(100)
+    );
+}
+
+#[tokio::test]
+async fn run_side_effects_delivers_inbox_transitions_without_deadlock_or_lock_leak() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_path = temp.path().join("project");
+    fs::create_dir_all(&project_path).expect("project");
+    let project_text = project_path.to_string_lossy().into_owned();
+
+    // Open the ConversationStore directly so dropping both `store` and `app`
+    // must release server.lock (proving RunSideEffectTask holds no strong Arc).
+    let store = spark_storage::ConversationStore::open(&settings.data_dir).expect("open store");
+    let app = spark_http::build_app_with_conversation_store(
+        settings.clone(),
+        store.clone(),
+        Arc::new(StaticAgentTurnBackend::from_output(AgentTurnOutput {
+            final_assistant_text: Some("ok".into()),
+            ..Default::default()
+        })),
+    )
+    .expect("build app");
+
+    // Create a mission so we can observe MissionStatus::NeedsYou clearing on external answer.
+    let mission_resp = request(
+        app.clone(),
+        "POST",
+        &format!(
+            "/workspace/api/missions?project_path={}",
+            url_encode(&project_text)
+        ),
+        Some(json!({ "actor": "human", "fields": { "title": "Side-effect mission" } })),
+    )
+    .await;
+    assert_eq!(mission_resp.status(), StatusCode::OK);
+    let mission = json_body(mission_resp).await;
+    let mission_id = mission["id"].as_str().expect("mission id").to_string();
+    let owner_conv_id = mission["conversation_id"]
+        .as_str()
+        .expect("mission conversation id")
+        .to_string();
+    let started_mission = request(
+        app.clone(),
+        "POST",
+        &format!(
+            "/workspace/api/missions/{mission_id}/start?project_path={}",
+            url_encode(&project_text)
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(started_mission.status(), StatusCode::OK);
+
+    ConversationRepository::new(store.clone())
+        .register_inbox_run(&owner_conv_id, "run-owned-root", "ops/owned", "Owned run")
+        .expect("register inbox run");
+    let run_store = RunStore::for_settings(&settings);
+    let mut root = RunRecord::new("run-owned-root", project_text.clone());
+    root.flow_name = "ops/owned".into();
+    root.status = "running".into();
+    root.launch_context = Some(std::collections::BTreeMap::from([(
+        "context.spark_owner".to_string(),
+        json!({ "conversation_id": owner_conv_id }),
+    )]));
+    let root_paths = run_store
+        .create_run(CreateRunRequest {
+            record: root,
+            ..Default::default()
+        })
+        .expect("create owned root");
+
+    let mut child = RunRecord::new("run-owned-child", project_text.clone());
+    child.parent_run_id = Some("run-owned-root".into());
+    child.root_run_id = Some("run-owned-root".into());
+    child.status = "waiting".into();
+    let child_paths = run_store
+        .create_run(CreateRunRequest {
+            record: child,
+            ..Default::default()
+        })
+        .expect("create child");
+
+    let inbox_run_status = |data_dir: &std::path::Path, run_id: &str| -> Option<String> {
+        let conn = rusqlite::Connection::open(
+            data_dir.join(spark_storage::conversation::STATE_DATABASE_FILE_NAME),
+        )
+        .ok()?;
+        conn.query_row(
+            "SELECT status FROM inbox_runs WHERE run_id = ?1",
+            [run_id],
+            |row| row.get(0),
+        )
+        .ok()
+    };
+    let wait_status = |expected: &str| {
+        let data_dir = settings.data_dir.clone();
+        let expected = expected.to_string();
+        async move {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                if inbox_run_status(&data_dir, "run-owned-root").as_deref() == Some(&expected) {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "expected inbox_runs.status == {expected:?}, got {:?}",
+                    inbox_run_status(&data_dir, "run-owned-root")
+                );
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }
+    };
+
+    // 1. Child human_gate wakes RunSideEffectTask -> inbox_runs.status = "waiting" & mission NeedsYou.
+    let mut child_gate = RawRuntimeEvent::new("human_gate", "run-owned-child");
+    child_gate
+        .payload
+        .insert("question_id".into(), json!("q-child-1"));
+    child_gate.payload.insert("node_id".into(), json!("gate"));
+    child_gate
+        .payload
+        .insert("prompt".into(), json!("Approve child step?"));
+    run_store
+        .append_event(&child_paths, child_gate)
+        .expect("append child gate");
+    wait_status("waiting").await;
+
+    let mission_url = format!(
+        "/workspace/api/missions/{mission_id}?project_path={}",
+        url_encode(&project_text)
+    );
+    let wait_mission_status = |expected: &str| {
+        let app = app.clone();
+        let mission_url = mission_url.clone();
+        let expected = expected.to_string();
+        async move {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let body = json_body(request(app.clone(), "GET", &mission_url, None).await).await;
+                if body["status"].as_str() == Some(&expected) {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "expected mission status == {expected:?}, got {}",
+                    body["status"]
+                );
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }
+    };
+    wait_mission_status("needs_you").await;
+
+    // 2. External answer on child gate transitions inbox_runs back to "running", clearing NeedsYou.
+    let mut completed_interview = attractor_runtime::interview_completed_event(
+        "run-owned-child",
+        "gate",
+        "Approve child step?",
+        "approve",
+        "user",
+    );
+    completed_interview
+        .payload
+        .insert("question_id".into(), json!("q-child-1"));
+    run_store
+        .append_event(&child_paths, completed_interview)
+        .expect("answer child gate");
+    run_store
+        .transition_wait_status(&child_paths, false)
+        .expect("resume child");
+    wait_status("running").await;
+    wait_mission_status("running").await;
+
+    // 3. Recovery wait transitions inbox_runs.status to "waiting".
+    run_store
+        .update_run_record("run-owned-root", |r| {
+            r.status = "waiting".into();
+            r.outcome_reason_code = Some("recovery_decision_required".into());
+        })
+        .expect("recovery wait");
+    wait_status("waiting").await;
+
+    // 4. Paused transition -> "paused", then resume -> "running".
+    run_store
+        .update_run_record("run-owned-root", |r| {
+            r.status = "paused".into();
+            r.outcome_reason_code = None;
+        })
+        .expect("pause run");
+    wait_status("paused").await;
+    run_store
+        .update_run_record("run-owned-root", |r| {
+            r.status = "running".into();
+        })
+        .expect("resume paused run");
+    wait_status("running").await;
+
+    // 5. Completing while result.state == "pending" defers delivery until write_result lands.
+    run_store
+        .update_run_record("run-owned-root", |r| {
+            r.status = "completed".into();
+        })
+        .expect("complete root");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_ne!(
+        inbox_run_status(&settings.data_dir, "run-owned-root").as_deref(),
+        Some("completed"),
+        "inbox delivery must wait while result.state == pending"
+    );
+    run_store
+        .write_result(
+            &root_paths,
+            &attractor_core::RunResult::unavailable("run-owned-root", "completed"),
+        )
+        .expect("write ready result");
+    wait_status("completed").await;
+
+    // 6. Wait for the completion inbox turn to settle, then drop `store` and
+    //    `app` and verify RunSideEffectTask released server.lock cleanly.
+    wait_mission_status("needs_you").await;
+    drop(store);
+    drop(app);
+    let reopen_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match spark_storage::ConversationStore::open(&settings.data_dir) {
+            Ok(_) => break,
+            Err(error) if std::time::Instant::now() < reopen_deadline => {
+                let _ = error;
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Err(error) => {
+                panic!(
+                    "dropping HttpAppState must not leak server.lock via RunSideEffectTask: {error:?}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn startup_recovery_delivers_terminal_triggers_and_inbox_without_dropping_notices() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_path = temp.path().join("project");
+    fs::create_dir_all(&project_path).expect("project");
+    let project_text = project_path.to_string_lossy().into_owned();
+    write_flow(&settings, "ops/on-failure");
+
+    // Seed project, owning chat, flow_event trigger watching ops/interrupted failure,
+    // and an interrupted root run (missing flow snapshot so recovery fails it).
+    {
+        let store = spark_storage::ConversationStore::open(&settings.data_dir).expect("open store");
+        let repo = ConversationRepository::new(store.clone());
+        repo.touch_conversation("chat-startup-owner", &project_text)
+            .expect("touch owner chat");
+        let trigger_service = WorkspaceTriggerService::new(settings.clone(), store.clone());
+        trigger_service
+            .create_trigger(TriggerCreateRequest {
+                project_path: project_text.clone(),
+                name: "On interrupted failure".into(),
+                enabled: true,
+                source_type: "flow_event".into(),
+                source: json!({
+                    "flow_name": "ops/interrupted",
+                    "statuses": ["failed"]
+                })
+                .as_object()
+                .cloned()
+                .expect("source object"),
+                action: json!({
+                    "flow_name": "ops/on-failure",
+                    "static_context": {}
+                })
+                .as_object()
+                .cloned()
+                .expect("action object"),
+            })
+            .expect("create flow_event trigger");
+
+        let run_store = RunStore::for_settings(&settings);
+        let mut interrupted = RunRecord::new("run-startup-crash", project_text.clone());
+        interrupted.flow_name = "ops/interrupted".into();
+        interrupted.status = "running".into();
+        interrupted.launch_context = Some(std::collections::BTreeMap::from([(
+            "context.spark_owner".to_string(),
+            json!({ "conversation_id": "chat-startup-owner" }),
+        )]));
+        run_store
+            .create_run(CreateRunRequest {
+                record: interrupted,
+                ..Default::default()
+            })
+            .expect("seed interrupted run");
+    }
+
+    // Booting the app installs inbox runtime + RunSideEffectTask + CommitListener
+    // BEFORE recover_interrupted_runs(), so the recovery failure must fire the
+    // flow_event trigger, deliver the inbox event, and write the run_failed milestone.
+    let app = spark_http::build_app_with_agent_turn_backend(
+        settings.clone(),
+        Arc::new(StaticAgentTurnBackend::from_output(AgentTurnOutput {
+            final_assistant_text: Some("ok".into()),
+            ..Default::default()
+        })),
+    )
+    .expect("boot app");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let milestones =
+            spark_workspace::read_workflow_log_tail(&settings, 50).expect("milestones");
+        let saw_failed_milestone = milestones
+            .iter()
+            .any(|entry| entry.id == "run-startup-crash:run_failed");
+        let triggered_run = RunStore::for_settings(&settings)
+            .list_run_records()
+            .expect("runs")
+            .iter()
+            .any(|record| record.flow_name == "ops/on-failure");
+        let inbox_failed = {
+            let conn = rusqlite::Connection::open(
+                settings
+                    .data_dir
+                    .join(spark_storage::conversation::STATE_DATABASE_FILE_NAME),
+            )
+            .expect("open db");
+            conn.query_row(
+                "SELECT status FROM inbox_runs WHERE run_id = 'run-startup-crash'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+            .as_deref()
+                == Some("failed")
+        };
+        if saw_failed_milestone && triggered_run && inbox_failed {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "startup recovery missed side effects: failed_milestone={saw_failed_milestone} triggered_run={triggered_run} inbox_failed={inbox_failed}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    drop(app);
+    let reopen_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match spark_storage::ConversationStore::open(&settings.data_dir) {
+            Ok(_) => break,
+            Err(_) if std::time::Instant::now() < reopen_deadline => {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Err(error) => {
+                panic!("server.lock must be released on drop after startup recovery: {error:?}");
+            }
+        }
+    }
 }

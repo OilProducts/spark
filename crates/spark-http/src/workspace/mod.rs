@@ -8,7 +8,6 @@ use spark_common::settings::SparkSettings;
 use spark_storage::ConversationStore;
 use spark_workspace::conversations::WorkspaceConversationService;
 
-use crate::state::RunEventObserverHandle;
 use crate::{HttpAppState, WorkspaceApiError};
 
 mod attachments;
@@ -36,19 +35,13 @@ pub(crate) fn conversation_service(
     store: &Arc<ConversationStore>,
     runtime_handler_runner_factory: &attractor_api::RuntimeHandlerRunnerFactory,
     agent_turn_backend: &Arc<dyn AgentTurnBackend>,
-    run_event_observer: &RunEventObserverHandle,
 ) -> WorkspaceConversationService {
-    let service =
-        WorkspaceConversationService::new_with_runtime_handler_runner_factory_and_agent_turn_backend(
-            settings.clone(),
-            store.clone(),
-            runtime_handler_runner_factory.clone(),
-            agent_turn_backend.clone(),
-        );
-    match &run_event_observer.0 {
-        Some(observer) => service.with_run_event_observer(observer.clone()),
-        None => service,
-    }
+    WorkspaceConversationService::new_with_runtime_handler_runner_factory_and_agent_turn_backend(
+        settings.clone(),
+        store.clone(),
+        runtime_handler_runner_factory.clone(),
+        agent_turn_backend.clone(),
+    )
 }
 
 pub fn router() -> Router<HttpAppState> {

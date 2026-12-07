@@ -15,7 +15,7 @@ use tower_http::compression::CompressionLayer;
 use crate::attractor::attractor_dispatch;
 use crate::background::log_trigger_issues;
 use crate::live_hub::WorkspaceLiveHub;
-use crate::run_events::RunEventPublisher;
+use crate::run_side_effects::{RunSideEffectBatch, RunSideEffectTask};
 use crate::state::HttpAppState;
 use crate::ui::{serve_asset, serve_favicon, serve_index};
 use crate::{environment_auth, workspace, ListenerAddr};
@@ -203,13 +203,6 @@ fn build_app_on_store(
     agent_turn_backend: Arc<dyn AgentTurnBackend>,
 ) -> (Router, Arc<WorkspaceLiveHub>) {
     let live_hub = Arc::new(WorkspaceLiveHub::new(&conversation_store));
-    // Every committed conversation write wakes the subscribers it concerns.
-    let notified_hub = Arc::downgrade(&live_hub);
-    conversation_store.set_commit_listener(Arc::new(move |notice| {
-        if let Some(hub) = notified_hub.upgrade() {
-            hub.notify_commit(notice);
-        }
-    }));
     let settings = Arc::new(settings);
     let inner_factory = runtime_handler_runner_factory;
     let runner_store = Arc::downgrade(&conversation_store);
@@ -233,8 +226,67 @@ fn build_app_on_store(
             }
             runner
         });
-    let (run_event_observer, run_event_publisher) =
-        RunEventPublisher::spawn(settings.clone(), live_hub.clone());
+
+    // 1. Pre-recovery home setup: register Home project, reconcile triggers,
+    // and settle orphaned conversation/run_node turns before resuming runs.
+    if let Err(error) =
+        spark_workspace::WorkspaceProjectService::new((*settings).clone()).ensure_home_project()
+    {
+        eprintln!("Unable to register the Home project: {error}");
+    }
+    match spark_workspace::WorkspaceTriggerService::new(
+        (*settings).clone(),
+        conversation_store.clone(),
+    )
+    .reconcile_triggers()
+    {
+        Ok(issues) => log_trigger_issues(&issues, &[]),
+        Err(error) => eprintln!("Unable to reconcile triggers: {error}"),
+    }
+    let _ = spark_workspace::WorkspaceConversationService::new(
+        (*settings).clone(),
+        conversation_store.clone(),
+    )
+    .settle_orphaned_turns();
+
+    // 2. Install inbox runtime and ACP continuation before wiring CommitListener
+    // so no commit-triggered inbox side effect can fire before runtime install.
+    {
+        let inbox_hub = live_hub.clone();
+        spark_workspace::inbox::install_runtime(
+            &settings,
+            spark_workspace::inbox::InboxRuntime {
+                agent_turn_backend: agent_turn_backend.clone(),
+                runtime_handler_runner_factory: runtime_handler_runner_factory.clone(),
+                publish: Arc::new(move |envelope| inbox_hub.publish(envelope)),
+            },
+        );
+        spark_workspace::inbox::install_acp_continuation(&settings, &conversation_store);
+    }
+
+    // 3. Spawn RunSideEffectTask and install CommitListener before starting
+    // background loops and startup recovery so no terminal/inbox/conversation
+    // commit during recovery is missed.
+    let (side_effect_tx, run_side_effects) =
+        match RunSideEffectTask::spawn(settings.clone(), live_hub.clone()) {
+            Some((tx, task)) => (Some(tx), Some(task)),
+            None => (None, None),
+        };
+    let notified_hub = Arc::downgrade(&live_hub);
+    conversation_store.set_commit_listener(Arc::new(move |notice| {
+        if let Some(hub) = notified_hub.upgrade() {
+            hub.notify_commit(notice);
+        }
+        if let Some(tx) = &side_effect_tx {
+            if !notice.terminal_run_ids.is_empty() || !notice.inbox_run_ids.is_empty() {
+                let _ = tx.send(RunSideEffectBatch {
+                    terminal_run_ids: notice.terminal_run_ids.clone(),
+                    inbox_run_ids: notice.inbox_run_ids.clone(),
+                });
+            }
+        }
+    }));
+
     let state = HttpAppState {
         claude_connection: Arc::new(Mutex::new(Default::default())),
         codex_connection: Arc::new(Mutex::new(Default::default())),
@@ -243,76 +295,29 @@ fn build_app_on_store(
         live_hub: live_hub.clone(),
         runtime_handler_runner_factory,
         agent_turn_backend,
-        run_event_observer,
         trigger_source_loop: None,
-        run_event_publisher,
+        run_side_effects,
     };
+
+    // 4. Start background trigger/delegation loops and run startup recovery.
     let state = state.with_trigger_source_loop();
-    // Runs execute as threads, so any previous process's restart orphaned its
-    // non-terminal runs; re-arm them before serving traffic. Resumption is
-    // detached — this does not block startup.
     {
-        let mut service =
-            attractor_api::AttractorApiService::new_with_runtime_handler_runner_factory(
-                (*state.settings).clone(),
-                state.runtime_handler_runner_factory.clone(),
-            );
-        if let Some(observer) = state.run_event_observer.0.clone() {
-            service = service.with_run_event_observer(observer);
-        }
-        if let Err(error) = spark_workspace::WorkspaceProjectService::new((*state.settings).clone())
-            .ensure_home_project()
-        {
-            eprintln!("Unable to register the Home project: {error}");
-        }
-        // Triggers removed while no server ran lose their activation; the
-        // source loop reconciles again before each dispatch.
-        match spark_workspace::WorkspaceTriggerService::new(
+        let service = attractor_api::AttractorApiService::new_with_runtime_handler_runner_factory(
             (*state.settings).clone(),
-            state.conversation_store.clone(),
-        )
-        .reconcile_triggers()
-        {
-            Ok(issues) => log_trigger_issues(&issues, &[]),
-            Err(error) => eprintln!("Unable to reconcile triggers: {error}"),
-        }
-        // Settle any in-flight conversation and `run_node` transcript turns
-        // the previous process left open before resuming runs, so resumed
-        // executions do not race startup orphan recovery.
-        let _ = spark_workspace::WorkspaceConversationService::new(
-            (*state.settings).clone(),
-            state.conversation_store.clone(),
-        )
-        .settle_orphaned_turns();
+            state.runtime_handler_runner_factory.clone(),
+        );
         let _ = service.recover_interrupted_runs();
-        let live_hub = state.live_hub.clone();
-        spark_workspace::inbox::install_runtime(
-            &state.settings,
-            spark_workspace::inbox::InboxRuntime {
-                agent_turn_backend: state.agent_turn_backend.clone(),
-                runtime_handler_runner_factory: state.runtime_handler_runner_factory.clone(),
-                publish: Arc::new(move |envelope| live_hub.publish(envelope)),
-            },
-        );
-        spark_workspace::inbox::install_acp_continuation(
-            &state.settings,
-            &state.conversation_store,
-        );
-        // Then every conversation's inbox: runs that reported while no
-        // server ran, and events still waiting for a turn.
         if let Err(error) =
             spark_workspace::inbox::recover(&state.settings, &state.conversation_store)
         {
             eprintln!("Unable to recover conversation inboxes: {error}");
         }
-        // Then delegations admitted but never launched.
         if let Err(error) =
             spark_workspace::delegations::launch_accepted(&workspace::conversation_service(
                 &state.settings,
                 &state.conversation_store,
                 &state.runtime_handler_runner_factory,
                 &state.agent_turn_backend,
-                &state.run_event_observer,
             ))
         {
             eprintln!("Unable to launch admitted delegations: {error}");

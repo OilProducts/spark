@@ -88,7 +88,6 @@ fn conversations(state: &HttpAppState) -> WorkspaceConversationService {
         &state.conversation_store,
         &state.runtime_handler_runner_factory,
         &state.agent_turn_backend,
-        &state.run_event_observer,
     )
 }
 

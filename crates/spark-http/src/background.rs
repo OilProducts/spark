@@ -10,8 +10,7 @@ use tokio::time::{self, Duration};
 use tokio_util::sync::CancellationToken;
 
 use crate::live_hub::WorkspaceLiveHub;
-use crate::run_events::publish_trigger_activation_outcomes;
-use crate::state::RunEventObserverHandle;
+use crate::run_side_effects::publish_trigger_upserts;
 
 /// The trigger source loop and, beside it, the delegation follower.
 pub(crate) struct TriggerSourceLoop {
@@ -24,7 +23,6 @@ impl TriggerSourceLoop {
     pub(crate) fn spawn(
         settings: Arc<SparkSettings>,
         live_hub: Arc<WorkspaceLiveHub>,
-        run_event_observer: RunEventObserverHandle,
     ) -> Option<Arc<Self>> {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return None;
@@ -40,7 +38,6 @@ impl TriggerSourceLoop {
             settings,
             live_hub,
             task_cancellation,
-            run_event_observer,
         ));
         Some(Arc::new(Self {
             cancellation,
@@ -76,7 +73,6 @@ async fn run_trigger_source_loop(
     settings: Arc<SparkSettings>,
     live_hub: Arc<WorkspaceLiveHub>,
     cancellation: CancellationToken,
-    run_event_observer: RunEventObserverHandle,
 ) {
     let mut interval = time::interval(Duration::from_secs(1));
     // Each tick logs the trigger issues the previous tick did not report.
@@ -88,12 +84,9 @@ async fn run_trigger_source_loop(
                 let Some(store) = live_hub.conversation_store() else {
                     break;
                 };
-                let mut service = WorkspaceTriggerService::new((*settings).clone(), store);
-                if let Some(observer) = &run_event_observer.0 {
-                    service = service.with_run_event_observer(observer.clone());
-                }
+                let service = WorkspaceTriggerService::new((*settings).clone(), store);
                 if let Ok((outcomes, issues)) = service.process_due_trigger_sources().await {
-                    publish_trigger_activation_outcomes(&settings, &live_hub, outcomes);
+                    publish_trigger_upserts(&live_hub, outcomes);
                     log_trigger_issues(&issues, &reported);
                     reported = issues;
                 }
