@@ -5,7 +5,6 @@ import { Button } from '@/components/ui/button'
 import { useLiveThinkingStore } from '@/components/app/transcript/liveThinking'
 import { resetModelOptionsCache } from '@/components/model-chooser/useModelOptions'
 import { useRunJournalStore } from '@/features/runs/state/runJournalStore'
-import { useRunTranscriptStore } from '@/features/runs/state/runTranscriptStore'
 import {
     describeEnvironmentVersion,
     ENVIRONMENT_LINKS_CHANGED_EVENT,
@@ -27,7 +26,6 @@ function ensureEnvironmentResetHandler() {
     registerEnvironmentResetHandler((targetEnvironmentId) => {
         resetStoreForEnvironmentSwitch(targetEnvironmentId === null)
         useRunJournalStore.setState({ byRunId: {} })
-        useRunTranscriptStore.setState({ byRunId: {} })
         useLiveThinkingStore.getState().clear()
         resetAttentionState()
         resetModelOptionsCache()

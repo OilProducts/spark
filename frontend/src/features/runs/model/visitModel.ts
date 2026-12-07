@@ -1,15 +1,11 @@
-import {
-    fetchPipelineArtifactPreviewValidated,
-    type ChildRunActivityResponse,
-    type NodeExecutionResponse,
-    type RunExecutionPrompt,
-    type RunTranscriptSegment,
+import type {
+    ChildRunActivityResponse,
+    NodeExecutionResponse,
 } from '@/lib/api/attractorApi'
-import type { ToolOutputSource } from '@/components/app/transcript/Transcript'
-import { formatElapsed, runHasEnded, type TimelineEventEntry } from './shared'
+import { formatElapsed, runHasEnded, timestampMs, type TimelineEventEntry } from './shared'
 import { segmentTimelineEntry } from '@/features/projects/model/conversationTimeline'
+import type { NormalizedConversationRecord } from '@/features/projects/model/projectsHomeState'
 import type { ConversationTimelineEntry } from '@/features/projects/model/types'
-import { timestampMs } from './transcriptModel'
 import { asUnknownRecord } from '@/lib/utils'
 
 // A visit is one execution of one node: run id, node id, stage_index and
@@ -592,16 +588,10 @@ export function visitToolResult(visit: RunVisit): { output: string | null; exitC
     }
 }
 
-const isVisitSegment = (visit: RunVisit, item: { source_run_id?: string | null; run_id?: string; node_id: string | null; stage_index: number; attempt: number }) => (
-    visit.executionIdentity !== null
-    && (item.source_run_id ?? item.run_id) === visit.runId
-    && item.node_id === visit.nodeId
-    && item.stage_index === visit.stageIndex
-    && item.attempt === visit.attempt
-)
-
-export function visitPrompt(visit: RunVisit, prompts: RunExecutionPrompt[]): string | null {
-    return prompts.find((prompt) => isVisitSegment(visit, prompt))?.content ?? null
+/** The visit's instructions, read from the execution conversation's `"prompt"` user turn. */
+export function visitPrompt(record: NormalizedConversationRecord | null | undefined): string | null {
+    const turn = record?.turnsById['prompt']
+    return turn?.role === 'user' ? turn.content : null
 }
 
 // The final structured response is shown under Returned, so the transcript
@@ -679,15 +669,20 @@ export function parallelBranchResults(visit: Pick<RunVisit, 'status'>): Parallel
 }
 
 /**
- * One visit's segments as transcript entries. Questions, flow requests, launches and run
- * recoveries are left to the raw journal, so the transcript stays on the agent exchange; ids stay segment ids, unique within
- * the visit's one execution.
+ * One execution conversation's segments as transcript entries. Questions, flow requests, launches
+ * and run recoveries are left to the raw journal, and the node's own decision envelope is shown
+ * under Returned, so the transcript stays on the agent exchange.
  */
-export function visitTranscriptEntries(visit: RunVisit, segments: RunTranscriptSegment[]): ConversationTimelineEntry[] {
-    return segments
-        .filter((segment) => isVisitSegment(visit, segment))
-        .sort((left, right) => left.order - right.order)
-        .flatMap((segment) => {
+export function visitTranscriptEntries(record: NormalizedConversationRecord | null | undefined): ConversationTimelineEntry[] {
+    if (!record) {
+        return []
+    }
+    return record.orderedTurnIds.flatMap((turnId) => (
+        (record.orderedSegmentIdsByTurnId[turnId] ?? []).flatMap((segmentId) => {
+            const segment = record.segmentsById[segmentId]
+            if (!segment) {
+                return []
+            }
             const entry = segmentTimelineEntry(segment)
             if (
                 !entry
@@ -702,6 +697,7 @@ export function visitTranscriptEntries(visit: RunVisit, segments: RunTranscriptS
             }
             return [entry]
         })
+    ))
 }
 
 /** Node labels, kinds and declared reads from the run's flow snapshot. */
@@ -730,11 +726,3 @@ export function visitFlowNodesFromSnapshot(flow: Record<string, unknown> | null 
 
 /** Where an execution's files are, relative to its run. */
 export const executionDir = (visit: RunVisit) => `logs/${visit.nodeId}/executions/${visit.stageIndex}-${visit.attempt}/`
-
-/** A visit's truncated tool outputs, read in full from the file its execution stored each in. */
-export const visitToolOutput = (visit: RunVisit): ToolOutputSource | undefined => visit.executionIdentity === null ? undefined : {
-    scope: visit.key,
-    load: (entry) => entry.toolCall.outputArtifact
-        ? fetchPipelineArtifactPreviewValidated(visit.runId, executionDir(visit) + entry.toolCall.outputArtifact)
-        : Promise.reject(new Error('No full output was stored.')),
-}

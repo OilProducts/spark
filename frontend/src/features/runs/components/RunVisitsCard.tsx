@@ -1,14 +1,27 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { ArrowRight, ChevronRight, CircleHelp, Minus, Undo2, Workflow, X, type LucideIcon } from 'lucide-react'
 
-import type { RunExecutionPrompt, RunTranscriptSegment } from '@/lib/api/attractorApi'
+import { loadExecutionTranscriptPage } from '../services/runStreamTransport'
+import type { ConversationBatch, ConversationPage, ConversationStreamDeltaEventResponse } from '@/lib/api/workspaceApi'
+import { isAbortError } from '@/lib/abortError'
+import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
+import { useConversationStream } from '@/features/projects/hooks/useConversationStream'
+import {
+    applyConversationBatchToCache,
+    applyConversationPageToCache,
+    applyTransientConversationEventToCache,
+    extractApiErrorMessage,
+    markConversationUnavailableInCache,
+    resetConversationInCache,
+} from '@/features/projects/model/projectsHomeState'
+import { conversationToolOutput } from '@/features/projects/services/conversationArtifacts'
 import type { ConversationTimelineEntry } from '@/features/projects/model/types'
 import { useStore } from '@/store'
 import { InlineError } from '@/components/app/inline-error'
 import { SectionHeading } from '@/components/app/section-heading'
 import { SegmentedControl } from '@/components/app/segmented-control'
 import { StatusDot, StatusPill, statusTextClassName, type StatusTone } from '@/components/app/status'
-import { LiveThinkingIndicator } from '@/components/app/transcript/liveThinking'
+import { conversationThinkingKey, LiveThinkingIndicator } from '@/components/app/transcript/liveThinking'
 import { ShowThinkingToggle } from '@/components/app/transcript/SegmentRows'
 import { SubagentThreads } from '@/components/app/transcript/SubagentThreads'
 import { Transcript, type ToolOutputSource } from '@/components/app/transcript/Transcript'
@@ -29,13 +42,11 @@ import {
     parallelBranchResults,
     parseBranchFailure,
     visitContextWrites,
-    visitKey,
     visitDurationMs,
     visitMark,
     visitPrompt,
     visitToolResult,
     executionDir,
-    visitToolOutput,
     visitTranscriptEntries,
     type RunVisit,
     type VisitFlowNode,
@@ -71,7 +82,11 @@ const OUTCOME_TONES: Record<RunVisit['outcome'], StatusTone> = {
 }
 
 // ponytail: fixed file set per execution; list the directory if nodes write more worth reading.
-const VISIT_FILES = ['initial-context.txt', 'prompt.md', 'response.md', 'status.json', 'transcript.jsonl']
+const VISIT_FILES = ['initial-context.txt', 'prompt.md', 'response.md', 'status.json']
+
+const getConversationRecord = (conversationId: string) => (
+    useStore.getState().homeConversationCache.conversationsById[conversationId]
+)
 
 type ItemKey = 'status' | 'context'
 
@@ -126,10 +141,9 @@ function useFollowOutput(ref: RefObject<HTMLElement | null>, active: boolean) {
 }
 
 interface RunVisitsCardProps {
+    runId?: string
     visits: RunVisit[]
     flowNodes: Record<string, VisitFlowNode>
-    segments: RunTranscriptSegment[]
-    prompts: RunExecutionPrompt[]
     journal: TimelineEventEntry[]
     now: number
     isNarrowViewport: boolean
@@ -159,10 +173,9 @@ interface RunVisitsCardProps {
 }
 
 export function RunVisitsCard({
+    runId,
     visits: allVisits,
     flowNodes,
-    segments,
-    prompts,
     journal,
     now,
     isNarrowViewport,
@@ -285,9 +298,173 @@ export function RunVisitsCard({
 
     const showThinking = useStore((state) => state.preferredShowThinking)
     const setShowThinking = useStore((state) => state.setPreferredShowThinking)
+    const [environmentId] = useState(getActiveEnvironmentId)
+    const isCurrentEnvironment = useCallback(() => getActiveEnvironmentId() === environmentId, [environmentId])
     const selectedVisit = showJournal || typeof selected === 'string' ? null : selected
-    const visitEntries = useMemo(() => selectedVisit ? visitTranscriptEntries(selectedVisit, segments) : [], [selectedVisit, segments])
-    const visitOutput = selectedVisit ? visitToolOutput(selectedVisit) : undefined
+    const sessionRunId = runId ?? selectedVisit?.runId ?? visits[0]?.runId ?? null
+    const targetKey = selectedVisit && selectedVisit.executionIdentity !== null ? selectedVisit.key : null
+    const targetRunId = targetKey ? selectedVisit!.runId : null
+    const targetNodeId = targetKey ? selectedVisit!.nodeId : null
+    const targetStageIndex = targetKey ? selectedVisit!.stageIndex : null
+    const targetAttempt = targetKey ? selectedVisit!.attempt : null
+
+    const [resolvedConversation, setResolvedConversation] = useState<{
+        visitKey: string
+        conversationId: string
+        projectPath: string
+    } | null>(null)
+    const [visitTranscriptError, setVisitTranscriptError] = useState<string | null>(null)
+    const [visitTranscriptLoading, setVisitTranscriptLoading] = useState(false)
+
+    const activeVisitConversation = useMemo(
+        () => (targetKey && resolvedConversation?.visitKey === targetKey
+            ? { conversationId: resolvedConversation.conversationId, projectPath: resolvedConversation.projectPath }
+            : null),
+        [resolvedConversation, targetKey],
+    )
+
+    const setSelectedVisitConversation = useCallback((
+        targetSessionRunId: string | null,
+        next: { conversationId: string; projectPath: string } | null,
+    ) => {
+        if (!targetSessionRunId || !isCurrentEnvironment()) return
+        const current = useStore.getState().runDetailSessionsByRunId[targetSessionRunId]?.selectedVisitConversation ?? null
+        if (current?.conversationId === next?.conversationId && current?.projectPath === next?.projectPath) {
+            return
+        }
+        useStore.getState().updateRunDetailSession(targetSessionRunId, { selectedVisitConversation: next })
+    }, [isCurrentEnvironment])
+
+    const applyVisitConversationPage = useCallback((
+        projectPath: string,
+        page: ConversationPage,
+        mode: 'window' | 'older',
+    ) => {
+        if (!isCurrentEnvironment()) return
+        useStore.getState().commitHomeConversationCache((current) => (
+            applyConversationPageToCache(current, page, mode, projectPath, 'run_node')
+        ))
+    }, [isCurrentEnvironment])
+
+    const applyVisitConversationBatch = useCallback((
+        projectPath: string,
+        conversationId: string,
+        batch: ConversationBatch,
+        kind: 'live' | 'mutation',
+    ) => {
+        if (!isCurrentEnvironment()) return
+        useStore.getState().commitHomeConversationCache((current) => (
+            applyConversationBatchToCache(current, conversationId, batch, kind, projectPath, 'run_node')
+        ))
+    }, [isCurrentEnvironment])
+
+    const applyVisitTransientEvent = useCallback((
+        _projectPath: string,
+        event: ConversationStreamDeltaEventResponse,
+    ) => {
+        const current = useStore.getState().homeConversationCache
+        if (!isCurrentEnvironment()) return { status: 'dropped' as const, cache: current }
+        const result = applyTransientConversationEventToCache(current, event)
+        if (result.status === 'applied') {
+            useStore.getState().commitHomeConversationCache(result.cache)
+        }
+        return result
+    }, [isCurrentEnvironment])
+
+    const resetVisitConversation = useCallback((conversationId: string) => {
+        if (!isCurrentEnvironment()) return
+        useStore.getState().commitHomeConversationCache((current) => resetConversationInCache(current, conversationId))
+    }, [isCurrentEnvironment])
+
+    const markVisitConversationUnavailable = useCallback((conversationId: string) => {
+        if (!isCurrentEnvironment()) return
+        useStore.getState().commitHomeConversationCache((current) => markConversationUnavailableInCache(current, conversationId))
+    }, [isCurrentEnvironment])
+
+    useEffect(() => {
+        setVisitTranscriptError(null)
+        if (!targetKey || !targetRunId || !targetNodeId || targetStageIndex === null || targetAttempt === null) {
+            setResolvedConversation(null)
+            setVisitTranscriptLoading(false)
+            setSelectedVisitConversation(sessionRunId, null)
+            return
+        }
+        let cancelled = false
+        const controller = new AbortController()
+        setVisitTranscriptLoading(true)
+        setSelectedVisitConversation(sessionRunId, null)
+        void loadExecutionTranscriptPage(
+            targetRunId,
+            targetNodeId,
+            targetStageIndex,
+            targetAttempt,
+            { signal: controller.signal },
+        ).then((result) => {
+            if (cancelled || !isCurrentEnvironment()) return
+            const nextConversation = {
+                conversationId: result.page.conversation_id,
+                projectPath: result.projectPath,
+            }
+            applyVisitConversationPage(result.projectPath, result.page, 'window')
+            setResolvedConversation({ visitKey: targetKey, ...nextConversation })
+            setVisitTranscriptLoading(false)
+            setSelectedVisitConversation(sessionRunId, nextConversation)
+        }).catch((error) => {
+            if (cancelled || isAbortError(error) || !isCurrentEnvironment()) return
+            setResolvedConversation(null)
+            setVisitTranscriptLoading(false)
+            setVisitTranscriptError(extractApiErrorMessage(error, 'Unable to load visit transcript.'))
+            setSelectedVisitConversation(sessionRunId, null)
+        })
+        return () => {
+            cancelled = true
+            controller.abort()
+            setSelectedVisitConversation(sessionRunId, null)
+        }
+    }, [
+        applyVisitConversationPage,
+        isCurrentEnvironment,
+        sessionRunId,
+        setSelectedVisitConversation,
+        targetAttempt,
+        targetKey,
+        targetNodeId,
+        targetRunId,
+        targetStageIndex,
+    ])
+
+    useConversationStream({
+        activeConversationId: activeVisitConversation?.conversationId ?? null,
+        activeProjectPath: activeVisitConversation?.projectPath ?? null,
+        getConversationRecord,
+        applyConversationPage: applyVisitConversationPage,
+        applyConversationBatch: applyVisitConversationBatch,
+        applyTransientConversationEvent: applyVisitTransientEvent,
+        resetConversation: resetVisitConversation,
+        markConversationUnavailable: markVisitConversationUnavailable,
+        formatErrorMessage: extractApiErrorMessage,
+        setPanelError: setVisitTranscriptError,
+    })
+
+    const visitConversationRecord = useStore((state) => (
+        activeVisitConversation
+            ? state.homeConversationCache.conversationsById[activeVisitConversation.conversationId] ?? null
+            : null
+    ))
+    const visitEntries = useMemo(
+        () => (targetKey ? visitTranscriptEntries(visitConversationRecord) : []),
+        [targetKey, visitConversationRecord],
+    )
+    const visitPromptText = useMemo(
+        () => (targetKey ? visitPrompt(visitConversationRecord) : null),
+        [targetKey, visitConversationRecord],
+    )
+    const visitOutput = useMemo(
+        () => (activeVisitConversation
+            ? conversationToolOutput(activeVisitConversation.conversationId, activeVisitConversation.projectPath)
+            : undefined),
+        [activeVisitConversation],
+    )
 
     // On a phone the details lead (a question to answer, a result, why it failed); the steps follow.
     // Under the graph they scroll with it as one column, so they get its full height to read in.
@@ -307,7 +484,10 @@ export function RunVisitsCard({
                     flowNode={flowNodes[selected.nodeId] ?? null}
                     entries={visitEntries}
                     toolOutput={visitOutput}
-                    prompts={prompts}
+                    prompt={visitPromptText}
+                    conversationId={activeVisitConversation?.conversationId ?? null}
+                    transcriptLoading={visitTranscriptLoading}
+                    transcriptError={visitTranscriptError}
                     now={now}
                     artifactEntries={artifactEntries}
                     onViewArtifact={onViewArtifact}
@@ -520,7 +700,10 @@ function RunVisitView({
     flowNode,
     entries,
     toolOutput,
-    prompts,
+    prompt,
+    conversationId,
+    transcriptLoading,
+    transcriptError,
     now,
     artifactEntries,
     onViewArtifact,
@@ -533,7 +716,10 @@ function RunVisitView({
     flowNode: VisitFlowNode | null
     entries: ConversationTimelineEntry[]
     toolOutput?: ToolOutputSource
-    prompts: RunExecutionPrompt[]
+    prompt: string | null
+    conversationId: string | null
+    transcriptLoading: boolean
+    transcriptError: string | null
     now: number
     artifactEntries: ArtifactListEntry[]
     onViewArtifact: (entry: ArtifactListEntry) => void
@@ -547,7 +733,6 @@ function RunVisitView({
     useFollowOutput(articleRef, visit.outcome === 'running')
     const nodeVisits = visits.filter((candidate) => candidate.nodeId === visit.nodeId)
     const next = visits.find((candidate) => candidate.key === visit.next?.key) ?? null
-    const prompt = visitPrompt(visit, prompts)
     const hasThinking = entries.some(isThinkingEntry)
     const { writes } = visitContextWrites(visit)
     const duration = formatVisitDuration(visitDurationMs(visit, now))
@@ -827,21 +1012,27 @@ function RunVisitView({
                         <p data-testid="run-visit-child-runs-empty" className="text-sm text-muted-foreground">No child runs were recorded for this visit.</p>
                     )
                 ) : (
-                    <Transcript
-                        data-testid="run-visit-transcript"
-                        testIdPrefix="run"
-                        turns={false}
-                        entries={entries}
-                        showThinking={showThinking}
-                        formatTimestamp={formatTimestamp}
-                        toolOutput={toolOutput}
-                        empty="No transcript was recorded for this visit."
-                        className="max-w-[80ch]"
-                    />
+                    <>
+                        {transcriptError ? (
+                            <InlineError data-testid="run-visit-transcript-error">{transcriptError}</InlineError>
+                        ) : null}
+                        <Transcript
+                            data-testid="run-visit-transcript"
+                            testIdPrefix="run"
+                            turns={false}
+                            entries={entries}
+                            loading={transcriptLoading}
+                            showThinking={showThinking}
+                            formatTimestamp={formatTimestamp}
+                            toolOutput={toolOutput}
+                            empty="No transcript was recorded for this visit."
+                            className="max-w-[80ch]"
+                        />
+                    </>
                 )}
-                {visit.kind === 'agent_task' && visit.outcome === 'running' && visit.executionIdentity !== null ? (
+                {visit.kind === 'agent_task' && visit.outcome === 'running' && visit.executionIdentity !== null && conversationId ? (
                     <LiveThinkingIndicator
-                        thinkingKey={visitKey(visit.runId, visit.nodeId, visit.stageIndex, visit.attempt)}
+                        thinkingKey={conversationThinkingKey(conversationId)}
                         testId="run-visit-thinking"
                     />
                 ) : null}

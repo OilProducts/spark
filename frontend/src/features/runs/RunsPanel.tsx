@@ -14,7 +14,6 @@ import { useRunsList } from './hooks/useRunsList'
 import { useRunActions } from './hooks/useRunActions'
 import { useRunDetails } from './hooks/useRunDetails'
 import { useRunTimeline } from './hooks/useRunTimeline'
-import { useRunTranscriptStore } from './state/runTranscriptStore'
 import { flattenRunJournalSegments, useRunJournalStore } from './state/runJournalStore'
 import { buildRunVisits, visitFlowNodesFromSnapshot, type VisitFlowNode } from './model/visitModel'
 import { loadRunGraphPreview } from './services/runGraphTransport'
@@ -211,10 +210,6 @@ export function RunsPanel() {
         manageSync: false,
     })
     const checkpointResumeNode = checkpointCurrentNode !== '—' ? checkpointCurrentNode : null
-    const transcriptState = useRunTranscriptStore((state) => (
-        selectedRun ? state.byRunId[selectedRun.run_id] : undefined
-    ))
-    const transcriptError = transcriptState?.status === 'error' ? transcriptState.error : null
     const {
         confirmedQuestionIds,
         freeformAnswersByGateId,
@@ -243,7 +238,6 @@ export function RunsPanel() {
     const degradedRunPanels = [
         ...(resultError ? ['result'] : []),
         ...(timelineError ? ['steps'] : []),
-        ...(transcriptError ? ['agent transcripts'] : []),
         ...degradedDetailPanels,
     ]
     const showRunSelectionEmptyState = !selectedRunId && hasRuns && !selectedRun
@@ -319,15 +313,17 @@ export function RunsPanel() {
             .filter((nodeId): nodeId is string => Boolean(nodeId)),
         [humanGateNodeId, visiblePendingInterviewGates],
     )
+    const selectedRunExecutions = selectedRunSessionState?.executions
+    const selectedRunChildRuns = selectedRunSessionState?.childRuns
     const visits = useMemo(() => (selectedRunTimelineId ? buildRunVisits({
         runId: selectedRunTimelineId,
         runStatus: selectedRunStatus,
         journal,
-        executions: transcriptState?.executions ?? [],
-        childRuns: transcriptState?.childRuns ?? [],
+        executions: selectedRunExecutions ?? [],
+        childRuns: selectedRunChildRuns ?? [],
         flowNodes,
         waitingNodeIds,
-    }) : []), [flowNodes, journal, selectedRunStatus, selectedRunTimelineId, transcriptState, waitingNodeIds])
+    }) : []), [flowNodes, journal, selectedRunChildRuns, selectedRunExecutions, selectedRunStatus, selectedRunTimelineId, waitingNodeIds])
     const finalContext = contextData?.context ?? null
     const launchContext = selectedRun?.launch_context
     const contextOverview = useMemo(
@@ -660,10 +656,9 @@ export function RunsPanel() {
                         >
                             <RunVisitsCard
                                 key={selectedRun.run_id}
+                                runId={selectedRun.run_id}
                                 visits={visits}
                                 flowNodes={flowNodes}
-                                segments={transcriptState?.segments ?? []}
-                                prompts={transcriptState?.prompts ?? []}
                                 journal={journal}
                                 now={now}
                                 isNarrowViewport={isNarrowViewport}

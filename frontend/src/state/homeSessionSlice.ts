@@ -169,7 +169,7 @@ export const createHomeSessionSlice: StateCreator<AppState, [], [], HomeSessionS
             const nextConversationsById = { ...state.homeConversationCache.conversationsById }
             const nextConversationSessionsById = { ...state.homeConversationSessionsById }
             Object.entries(state.homeConversationCache.conversationsById).forEach(([conversationId, conversation]) => {
-                if (conversation.project_path === projectPath) {
+                if (conversation.scope !== 'run_node' && conversation.project_path === projectPath) {
                     removedConversationIds.add(conversationId)
                     delete nextConversationsById[conversationId]
                 }

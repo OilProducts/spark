@@ -384,6 +384,8 @@ export const cancelRunActionLabel = (status: string) => {
     return 'Cancel'
 }
 
+export const timestampMs = (value: string | null | undefined): number => Date.parse(value ?? '') || 0
+
 export const formatTimestamp = (value?: string | null) => {
     if (!value) return '—'
     const date = new Date(value)

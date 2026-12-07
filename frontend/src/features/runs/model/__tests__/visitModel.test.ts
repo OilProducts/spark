@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
-import type { NodeExecutionResponse, RunTranscriptSegment } from '@/lib/api/attractorApi'
+import type { NodeExecutionResponse } from '@/lib/api/attractorApi'
+import { parseConversationPageResponse, type ConversationSegmentResponse } from '@/lib/api/conversationsApi'
+import { applyConversationPage } from '@/features/projects/model/projectsHomeState'
+import { conversationPage } from '@/test/conversationWire'
 import type { TimelineEventEntry } from '../shared'
 import {
   buildRunVisits,
@@ -459,9 +462,7 @@ describe('buildRunVisits', () => {
     expect(done.label).toBe('Done')
     expect(lint.endedAt).not.toBeNull()
 
-    // The parent's stage and attempt are not the branch's: no execution content matches.
-    const records = { run_id: RUN, node_id: 'lint', stage_index: 0, attempt: 0 }
-    expect(visitPrompt(lint, [{ ...records, content: 'Not known to be this visit.' }])).toBeNull()
+    // The parent's stage and attempt are not the branch's: it claims no execution identity.
     expect(build({
       journal,
       executions: [execution('lint', 0, { status: 'completed', decision: 'clean' })],
@@ -626,14 +627,12 @@ describe('buildRunVisits', () => {
       // The record stays reachable on its own row rather than on either branch.
       ['Lint', true, 'completed', 'shared'],
     ])
-    const prompts = [{ run_id: RUN, node_id: 'lint', stage_index: 1, attempt: 0, content: 'Shared.' }]
     for (const branch of nested(visits)) {
       expect(branch.executionIdentity).toBeNull()
       expect(branch.status).toBeNull()
-      expect(visitPrompt(branch, prompts)).toBeNull()
       expect(visitContextWrites(branch).writes).toEqual([])
     }
-    expect(visitPrompt(visits[3], prompts)).toBe('Shared.')
+    expect(visits[3].executionIdentity).toBeUndefined()
     // Before any execution arrives neither branch can claim content either.
     expect(nested(build({ journal })).map((visit) => visit.executionIdentity)).toEqual([null, null])
   })
@@ -711,10 +710,7 @@ describe('buildRunVisits', () => {
     expect(visits[1].next?.key).toBe(visits[4].key)
     // The replays neither moved nor extended the original invocation.
     expect(visits[2]).toMatchObject({ startedAt: first[3].receivedAt, endedAt: first[5].receivedAt, attempt: 0 })
-    expect(visits[3]).toMatchObject({ attempt: 1 })
-    expect(visitPrompt(visits[3], [
-      { run_id: RUN, node_id: 'second', stage_index: 1, attempt: 1, content: 'Second instructions.' },
-    ])).toBe('Second instructions.')
+    expect(visits[3]).toMatchObject({ attempt: 1, executionIdentity: { stageIndex: 1, attempt: 1 } })
   })
 
   it('reuses an interrupted invocation still open when its identity starts again', () => {
@@ -816,65 +812,45 @@ describe('buildRunVisits', () => {
 })
 
 describe('visit transcript', () => {
-  const segment = (overrides: Partial<RunTranscriptSegment>): RunTranscriptSegment => ({
-    id: 'segment-1', turn_id: 'turn', order: 1, kind: 'assistant_message', role: 'assistant', status: 'complete',
+  const segment = (overrides: Partial<ConversationSegmentResponse>): ConversationSegmentResponse => ({
+    id: 'segment-1', turn_id: 'response', order: 1, kind: 'assistant_message', role: 'assistant', status: 'complete',
     timestamp: '2026-09-27T17:00:00Z', updated_at: '2026-09-27T17:00:00Z', content: 'Checking.',
-    node_id: 'evaluate', stage_index: 2, attempt: 0, latest_sequence: 1, source_scope: 'root',
-    source_flow_name: null, source_parent_node_id: null, source_run_id: RUN,
     ...overrides,
   })
 
-  it('keeps this visit rows, drops the final status envelope, and finds the prompt', () => {
-    const [visit] = build({ journal: stage('evaluate', 2) })
-    const entries = visitTranscriptEntries(visit, [
+  const buildRecord = (segments: ConversationSegmentResponse[], prompt?: string) => applyConversationPage(
+    undefined,
+    parseConversationPageResponse(conversationPage({
+      conversation_id: 'run-node-conv',
+      project_path: '/tmp/repo',
+      scope: 'run_node',
+      revision: 1,
+      turns: [
+        ...(prompt !== undefined ? [{ id: 'prompt', role: 'user', content: prompt, timestamp: '2026-09-27T17:00:00Z', status: 'complete', kind: 'message', position: 0 }] : []),
+        { id: 'response', role: 'assistant', content: '', timestamp: '2026-09-27T17:00:01Z', status: 'complete', kind: 'message', position: 1 },
+      ],
+      segments,
+    })),
+    'window',
+    '/tmp/repo',
+    'run_node',
+  )
+
+  it('keeps execution rows, drops the final status envelope, and reads the prompt user turn', () => {
+    const record = buildRecord([
       segment({ id: 'a', order: 1 }),
       segment({ id: 'b', order: 2, content: '{"decision":"revise","context_updates":{}}' }),
       segment({ id: 'c', order: 3, kind: 'plan', content: '```json\n{"decision":"done"}\n```' }),
       segment({ id: 'd', order: 4, kind: 'user_message', role: 'user', content: '{"decision":"done"}' }),
-      segment({ id: 'other-visit', stage_index: 4 }),
-    ])
+    ], 'Judge the worktree.')
+    const entries = visitTranscriptEntries(record)
     expect(entries.map((entry) => entry.id)).toEqual(['a'])
-    expect(visitPrompt(visit, [
-      { run_id: RUN, node_id: 'evaluate', stage_index: 4, attempt: 0, content: 'Other.' },
-      { run_id: RUN, node_id: 'evaluate', stage_index: 2, attempt: 0, content: 'Judge the worktree.' },
-    ])).toBe('Judge the worktree.')
+    expect(visitPrompt(record)).toBe('Judge the worktree.')
+    expect(visitPrompt(buildRecord([]))).toBeNull()
+    expect(visitPrompt(null)).toBeNull()
+    expect(visitTranscriptEntries(null)).toEqual([])
     expect(flowNodes.evaluate.readsContext).toEqual(['context.workspace.path', 'context.task.objective'])
     expect(flowNodes.validate.command).toBe('just test')
     expect(flowNodes.ask.routeLabels).toEqual({ approve: 'Approve' })
-  })
-
-  describe('of a parallel branch visit', () => {
-    const journal = [
-      started('fan_out', 1),
-      branchStarted('evaluate'),
-      nodeStarted('evaluate', 1, 2),
-      nodeCompleted('evaluate', 1, 2),
-    ]
-
-    it('keeps only its own run, node, stage and attempt, with the transcript rules unchanged', () => {
-      const [, branch] = build({ journal })
-      const own = { node_id: 'evaluate', stage_index: 1, attempt: 2 }
-      const entries = visitTranscriptEntries(branch, [
-        segment({ id: 'own', ...own }),
-        segment({ id: 'envelope', ...own, order: 2, content: '{"decision":"done"}' }),
-        segment({ id: 'other-run', ...own, source_run_id: 'other' }),
-        segment({ id: 'other-node', ...own, node_id: 'lint' }),
-        segment({ id: 'other-stage', ...own, stage_index: 2 }),
-        segment({ id: 'other-attempt', ...own, attempt: 1 }),
-      ])
-      expect(entries.map((entry) => entry.id)).toEqual(['own'])
-      expect(visitPrompt(branch, [
-        { run_id: RUN, ...own, attempt: 1, content: 'Other attempt.' },
-        { run_id: 'other', ...own, content: 'Other run.' },
-        { run_id: RUN, ...own, content: 'Its instructions.' },
-      ])).toBe('Its instructions.')
-    })
-
-    it('finds nothing while the branch has reported no node', () => {
-      const [, provisional] = build({ journal: journal.slice(0, 2), runStatus: 'running' })
-      expect(visitTranscriptEntries(provisional, [
-        segment({ id: 'parent-identity', stage_index: 1, attempt: 0 }),
-      ])).toEqual([])
-    })
   })
 })

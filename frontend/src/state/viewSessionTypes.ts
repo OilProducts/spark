@@ -1,6 +1,6 @@
 import type { Edge, Node } from '@xyflow/react'
 import type { TriggerResponse } from '@/lib/api/workspaceApi'
-import type { PipelineResultResponse } from '@/lib/api/attractorApi'
+import type { ChildRunActivityResponse, NodeExecutionResponse, PipelineResultResponse } from '@/lib/api/attractorApi'
 import type { PendingConversationTurnState, PendingUserMessage } from '@/features/projects/model/conversationState'
 import type { ProjectConversationCacheState } from '@/features/projects/model/projectsHomeState'
 import type { ComposerAttachment } from '@/features/projects/model/types'
@@ -76,6 +76,9 @@ export interface RunDetailSessionState {
     statusError: string | null
     completedNodesSnapshot: string[]
     statusFetchedAtMs: number | null
+    executions: NodeExecutionResponse[]
+    childRuns: ChildRunActivityResponse[]
+    selectedVisitConversation: { conversationId: string; projectPath: string } | null
     selectedNodeId: string | null
     graphStatus: ResourceStatus
     graphError: string | null

@@ -1,23 +1,27 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import { useRunTranscriptStore } from '../../state/runTranscriptStore'
-
-import type { RunTranscriptSegment } from '@/lib/api/attractorApi'
+import { parseConversationPageResponse, type ConversationSegmentResponse } from '@/lib/api/conversationsApi'
+import { applyConversationPage } from '@/features/projects/model/projectsHomeState'
+import { conversationToolOutput } from '@/features/projects/services/conversationArtifacts'
 import { Transcript } from '@/components/app/transcript/Transcript'
 import type { ConversationTimelineEntry } from '@/features/projects/model/types'
+import { conversationPage } from '@/test/conversationWire'
 import { formatTimestamp } from '../shared'
-import { visitToolOutput, visitTranscriptEntries, type RunVisit } from '../visitModel'
+import { visitTranscriptEntries } from '../visitModel'
 
-const fetchArtifact = vi.hoisted(() => vi.fn(async (_runId: string, _path: string) => 'whole output'))
-vi.mock('@/lib/api/attractorApi', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/lib/api/attractorApi')>(),
-  fetchPipelineArtifactPreviewValidated: fetchArtifact,
+const fetchToolOutput = vi.hoisted(() => vi.fn(async (_conversationId: string, _segmentId: string, _projectPath: string) => ({
+  output: 'whole output',
+  output_size: 12,
+})))
+vi.mock('@/lib/api/workspaceApi', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/api/workspaceApi')>(),
+  fetchConversationSegmentToolOutputValidated: fetchToolOutput,
 }))
 
-const segment = (overrides: Partial<RunTranscriptSegment>): RunTranscriptSegment => ({
+const segment = (overrides: Partial<ConversationSegmentResponse>): ConversationSegmentResponse => ({
   id: 'segment-1',
-  turn_id: 'root:implement:attempt-0',
+  turn_id: 'response',
   order: 1,
   kind: 'assistant_message',
   role: 'assistant',
@@ -32,20 +36,26 @@ const segment = (overrides: Partial<RunTranscriptSegment>): RunTranscriptSegment
   tool_call: null,
   request_user_input: null,
   source: null,
-  node_id: 'implement',
-  stage_index: 0,
-  attempt: 0,
-  latest_sequence: 1,
-  source_scope: 'root',
-  source_flow_name: null,
-  source_parent_node_id: null,
-  source_run_id: null,
   ...overrides,
 })
 
-// The visit only scopes segments to its execution (node, visit, attempt, run).
-const visit = { nodeId: 'implement', stageIndex: 0, attempt: 0, runId: 'run-1', parentKey: null } as RunVisit
-const entriesOf = (segments: RunTranscriptSegment[]) => visitTranscriptEntries(visit, segments.map((entry, order) => ({ ...entry, order, source_run_id: 'run-1' })))
+const entriesOf = (segments: ConversationSegmentResponse[]) => visitTranscriptEntries(applyConversationPage(
+  undefined,
+  parseConversationPageResponse(conversationPage({
+    conversation_id: 'run-1:implement:0:0',
+    project_path: '/tmp/repo',
+    scope: 'run_node',
+    revision: 1,
+    turns: [
+      { id: 'prompt', role: 'user', content: 'Implement it.', timestamp: '2026-07-08T09:59:59Z', status: 'complete', kind: 'message', position: 0 },
+      { id: 'response', role: 'assistant', content: '', timestamp: '2026-07-08T10:00:00Z', status: 'complete', kind: 'message', position: 1 },
+    ],
+    segments: segments.map((entry, order) => ({ ...entry, order })),
+  })),
+  'window',
+  '/tmp/repo',
+  'run_node',
+))
 const RunTranscript = ({ entries, showThinking = false }: { entries: ConversationTimelineEntry[]; showThinking?: boolean }) => (
   <Transcript testIdPrefix="run" turns={false} entries={entries} showThinking={showThinking} formatTimestamp={formatTimestamp} />
 )
@@ -124,7 +134,7 @@ describe('visitTranscriptEntries', () => {
 })
 
 describe('RunTranscript subagents', () => {
-  const toolSegment = (id: string, toolCall: Partial<NonNullable<RunTranscriptSegment['tool_call']>>, extra: Partial<RunTranscriptSegment> = {}) => segment({
+  const toolSegment = (id: string, toolCall: Partial<NonNullable<ConversationSegmentResponse['tool_call']>>, extra: Partial<ConversationSegmentResponse> = {}) => segment({
     id: `s-${id}`,
     kind: 'tool_call',
     role: 'system',
@@ -132,7 +142,7 @@ describe('RunTranscript subagents', () => {
     ...extra,
   })
   const child = (id: string, kind: 'reasoning' | 'assistant_message', content: string) => segment({ id, kind, content, parent_call_id: 'agent' })
-  const agent = (overrides: Partial<NonNullable<RunTranscriptSegment['tool_call']>> = {}) => toolSegment('agent', {
+  const agent = (overrides: Partial<NonNullable<ConversationSegmentResponse['tool_call']>> = {}) => toolSegment('agent', {
     kind: 'subagent', title: 'Find the config loader', command: null, subagent_type: 'Explore',
     prompt: 'Find where config loads.', output: 'It loads in **config.rs**.', model: 'haiku', duration_ms: 65_000, total_tokens: 12_300, ...overrides,
   })
@@ -192,39 +202,12 @@ describe('RunTranscript subagents', () => {
     expect(entries.map((entry) => entry.id)).toEqual(['s-agent', 's-structured'])
   })
 
-  it('reads a truncated output in full from the file the visit\'s execution stored it in', async () => {
-    const stored = { ...visit, key: 'implement:0:0', executionIdentity: { stageIndex: 2, attempt: 1 }, stageIndex: 2, attempt: 1 } as RunVisit
-    const [entry] = entriesOf([toolSegment('big', { output: 'pre', output_truncated: true, output_artifact: 'tool-output/big.txt' })])
+  it('reads a truncated output in full from the conversation tool-output endpoint', async () => {
+    const [entry] = entriesOf([toolSegment('big', { output: 'pre', output_truncated: true })])
     if (entry.kind !== 'tool_call') throw new Error('expected a tool call')
-    const source = visitToolOutput(stored)!
-    expect(source.scope).toBe('implement:0:0')
+    const source = conversationToolOutput('run-1:implement:2:1', '/tmp/repo')
+    expect(source.scope).toBe('run-1:implement:2:1')
     await expect(source.load(entry)).resolves.toBe('whole output')
-    expect(fetchArtifact).toHaveBeenCalledWith('run-1', 'logs/implement/executions/2-1/tool-output/big.txt')
-    await expect(source.load({ ...entry, toolCall: { ...entry.toolCall, outputArtifact: null } })).rejects.toThrow('No full output was stored.')
-    // A visit sharing its execution with others cannot name the file.
-    expect(visitToolOutput({ ...stored, executionIdentity: null })).toBeUndefined()
-  })
-})
-
-describe('runTranscriptStore.applySegmentUpsert', () => {
-  const contents = (runId: string) => (
-    useRunTranscriptStore.getState().byRunId[runId].segments.map((entry) => entry.content)
-  )
-
-  it('upserts a later visit without overwriting the earlier one', () => {
-    const shared = { turn_id: 'response', id: 'final-response', node_id: 'evaluate', source_run_id: 'run-1' }
-    const store = useRunTranscriptStore.getState()
-    store.setSegments('run-1', [segment({ ...shared, stage_index: 3, content: 'First.' })], 0)
-    store.applySegmentUpsert('run-1', segment({ ...shared, stage_index: 7, content: 'Second, streaming.' }))
-    store.applySegmentUpsert('run-1', segment({ ...shared, stage_index: 7, content: 'Second, done.' }))
-    expect(contents('run-1')).toEqual(['First.', 'Second, done.'])
-  })
-
-  it('upserts a child run segment without overwriting the root one', () => {
-    const shared = { turn_id: 'response', id: 'final-response', node_id: 'implement' }
-    const store = useRunTranscriptStore.getState()
-    store.setSegments('run-2', [segment({ ...shared, source_run_id: 'run-2', content: 'Root.' })], 0)
-    store.applySegmentUpsert('run-2', segment({ ...shared, source_run_id: 'run-child', source_scope: 'child', content: 'Child.' }))
-    expect(contents('run-2')).toEqual(['Root.', 'Child.'])
+    expect(fetchToolOutput).toHaveBeenCalledWith('run-1:implement:2:1', 's-big', '/tmp/repo')
   })
 })

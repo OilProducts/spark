@@ -424,7 +424,21 @@ describe('project scope store behavior', () => {
     store.registerProject('/tmp/project-b')
     store.commitHomeConversationCache((cache) => {
       const withProjectA = applyConversationWindow(cache, 'conversation-a', '/tmp/project-a')
-      return applyConversationWindow(withProjectA, 'conversation-b', '/tmp/project-b')
+      const withProjectB = applyConversationWindow(withProjectA, 'conversation-b', '/tmp/project-b')
+      return applyConversationPageToCache(
+        withProjectB,
+        parseConversationPageResponse(conversationPage({
+          conversation_id: 'exec:run-a:implement:1:0',
+          project_path: '/tmp/project-a',
+          scope: 'run_node',
+          revision: 1,
+          turns: [],
+          segments: [],
+        })),
+        'window',
+        '/tmp/project-a',
+        'run_node',
+      )
     })
     store.updateHomeConversationSession('conversation-a', { scrollTop: 120 })
     store.updateHomeConversationSession('conversation-b', { scrollTop: 240 })
@@ -433,6 +447,7 @@ describe('project scope store behavior', () => {
 
     const next = useStore.getState()
     expect(next.homeConversationCache.conversationsById['conversation-a']).toBeUndefined()
+    expect(next.homeConversationCache.conversationsById['exec:run-a:implement:1:0']?.scope).toBe('run_node')
     expect(next.homeConversationCache.summariesByProjectPath['/tmp/project-a']).toBeUndefined()
     expect(next.homeConversationSessionsById['conversation-a']).toBeUndefined()
     expect(next.homeConversationCache.conversationsById['conversation-b']?.project_path).toBe('/tmp/project-b')

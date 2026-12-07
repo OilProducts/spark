@@ -21,6 +21,7 @@ export function conversationPayload(fixture: Fixture): Fixture {
     const launches = Array.isArray(fixture.flow_launches) ? fixture.flow_launches as Fixture[] : []
     const lastMessage = [...turns].reverse().find((turn) => turn.kind !== 'mode_change' && typeof turn.content === 'string' && turn.content.trim())
     return {
+        ...(fixture.scope !== undefined ? { scope: fixture.scope } : {}),
         handle: fixture.conversation_handle ?? null,
         project_path: fixture.project_path,
         title: fixture.title ?? 'New thread',

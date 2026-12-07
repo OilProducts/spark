@@ -10,6 +10,7 @@ import {
     type ConversationPage,
     type ConversationRow,
     type ConversationRowPayload,
+    type ConversationScope,
     type ConversationSegmentResponse,
     type ConversationStreamDeltaEventResponse,
     type ConversationSummaryResponse,
@@ -39,6 +40,7 @@ type StreamText = { turnId: string; text: string; sequence: number }
 
 /** What a conversation's loaded rows hold: its live cursor, loaded pages and stream overlay. */
 type ConversationWindowState = {
+    scope: ConversationScope
     generation: string
     /**
      * The project path the client opened the conversation under. The server may spell a
@@ -269,8 +271,9 @@ const segmentKey = (conversationId: string, id: string) => conversationRowKey({ 
 
 let lastWindowEpoch = 0
 
-function emptyWindow(generation: string, projectPath: string | null): ConversationWindowState {
+function emptyWindow(generation: string, projectPath: string | null, scope: ConversationScope = 'workspace'): ConversationWindowState {
     return {
+        scope,
         generation,
         projectPath,
         watermark: null,
@@ -285,8 +288,8 @@ function emptyWindow(generation: string, projectPath: string | null): Conversati
 }
 
 function windowOf(record: NormalizedConversationRecord): ConversationWindowState {
-    const { generation, projectPath, watermark, resetting, windowEpoch, olderCursor, windowStart, pinnedTurnIds, rows, streamTextBySegmentId } = record
-    return { generation, projectPath, watermark, resetting, windowEpoch, olderCursor, windowStart, pinnedTurnIds, rows, streamTextBySegmentId }
+    const { scope, generation, projectPath, watermark, resetting, windowEpoch, olderCursor, windowStart, pinnedTurnIds, rows, streamTextBySegmentId } = record
+    return { scope, generation, projectPath, watermark, resetting, windowEpoch, olderCursor, windowStart, pinnedTurnIds, rows, streamTextBySegmentId }
 }
 
 /** A deleted conversation keeps only its tombstone: every child it had is invalid. */
@@ -395,6 +398,7 @@ function deriveConversationRecord(
     const payload = conversation?.payload ?? null
     return {
         ...state,
+        scope: payload?.scope ?? state.scope,
         revision: conversation?.revision ?? '0',
         settingsRevision: payload?.settings_revision ?? '0',
         latestRevision,
@@ -445,6 +449,7 @@ export function applyConversationPage(
     page: ConversationPage,
     mode: 'window' | 'older',
     projectPath?: string,
+    scope?: ConversationScope,
 ): NormalizedConversationRecord | undefined {
     const sameGeneration = record?.generation === page.generation
     if (mode === 'older') {
@@ -454,6 +459,7 @@ export function applyConversationPage(
         const start = pageStart(page)
         return deriveConversationRecord(page.conversation_id, {
             ...windowOf(record),
+            scope: scope ?? record.scope,
             rows: mergeConversationRows(record.rows, page.rows),
             olderCursor: page.older_cursor,
             windowStart: record.windowStart === null || (start !== null && compareRevisions(start, record.windowStart) < 0)
@@ -468,6 +474,7 @@ export function applyConversationPage(
     const keepsWatermark = record && sameGeneration && !record.resetting && record.watermark !== null
         && compareRevisions(record.watermark, page.watermark) > 0
     return deriveConversationRecord(page.conversation_id, dropChildrenOfDeletedConversation(page.conversation_id, {
+        scope: scope ?? record?.scope ?? 'workspace',
         generation: page.generation,
         projectPath: projectPath ?? record?.projectPath ?? null,
         watermark: keepsWatermark ? record.watermark : page.watermark,
@@ -519,11 +526,12 @@ export function applyConversationBatch(
     batch: ConversationBatch,
     kind: 'live' | 'mutation',
     projectPath?: string,
+    scope?: ConversationScope,
 ): NormalizedConversationRecord | undefined {
     if (!record) {
         return kind === 'mutation'
             ? deriveConversationRecord(conversationId, dropChildrenOfDeletedConversation(conversationId, {
-                ...emptyWindow(batch.generation, projectPath ?? null),
+                ...emptyWindow(batch.generation, projectPath ?? null, scope ?? 'workspace'),
                 rows: mergeConversationRows({}, batch.rows),
             }))
             : undefined
@@ -540,6 +548,7 @@ export function applyConversationBatch(
     }
     return deriveConversationRecord(conversationId, dropChildrenOfDeletedConversation(conversationId, {
         ...windowOf(record),
+        scope: scope ?? record.scope,
         rows,
         watermark,
         streamTextBySegmentId: settleStreamText(record, rows, batch.rows),
@@ -558,6 +567,7 @@ function mergeSummaryRows(current: ProjectConversationCacheState, rows: Conversa
     Object.entries(lists).forEach(([path, items]) => items.forEach((item) => pathById.set(item.conversation_id, path)))
     rows.forEach((row) => {
         if (row.kind !== 'conversation') return
+        if (row.payload?.scope === 'run_node') return
         const tombstone = tombstones[row.id]
         const path = pathById.get(row.id)
         const existing = path === undefined ? undefined : lists[path].find((item) => item.conversation_id === row.id)
@@ -603,11 +613,15 @@ function withConversationRecord(
     const unavailable = { ...current.unavailableConversationIds }
     if (record.deleted) unavailable[record.conversation_id] = true
     else delete unavailable[record.conversation_id]
-    return mergeSummaryRows({
+    const nextState: ProjectConversationCacheState = {
         ...current,
         conversationsById: { ...current.conversationsById, [record.conversation_id]: record },
         unavailableConversationIds: unavailable,
-    }, rows, record.projectPath ?? undefined)
+    }
+    // Execution transcripts live in the shared record cache without appearing in thread lists.
+    return record.scope === 'run_node'
+        ? nextState
+        : mergeSummaryRows(nextState, rows, record.projectPath ?? undefined)
 }
 
 export function applyConversationPageToCache(
@@ -615,10 +629,11 @@ export function applyConversationPageToCache(
     page: ConversationPage,
     mode: 'window' | 'older',
     projectPath?: string,
+    scope?: ConversationScope,
 ): ProjectConversationCacheState {
     return withConversationRecord(
         current,
-        applyConversationPage(current.conversationsById[page.conversation_id], page, mode, projectPath),
+        applyConversationPage(current.conversationsById[page.conversation_id], page, mode, projectPath, scope),
         page.rows,
     )
 }
@@ -629,10 +644,11 @@ export function applyConversationBatchToCache(
     batch: ConversationBatch,
     kind: 'live' | 'mutation',
     projectPath?: string,
+    scope?: ConversationScope,
 ): ProjectConversationCacheState {
     return withConversationRecord(
         current,
-        applyConversationBatch(current.conversationsById[conversationId], conversationId, batch, kind, projectPath),
+        applyConversationBatch(current.conversationsById[conversationId], conversationId, batch, kind, projectPath, scope),
         batch.rows,
     )
 }
@@ -650,7 +666,7 @@ export function resetConversationInCache(current: ProjectConversationCacheState,
     const key = conversationRowKey({ kind: 'conversation', conversation_id: conversationId, id: conversationId })
     const conversation = record.rows[key]
     const cleared = deriveConversationRecord(conversationId, {
-        ...emptyWindow(record.generation, record.projectPath),
+        ...emptyWindow(record.generation, record.projectPath, record.scope),
         resetting: true,
         rows: conversation ? { [key]: conversation } : {},
     }, record)
@@ -831,7 +847,7 @@ export function removeProjectFromCache(
 
     const nextConversationsById: Record<string, NormalizedConversationRecord> = {}
     Object.entries(current.conversationsById).forEach(([conversationId, conversation]) => {
-        if (conversation.project_path !== projectPath) {
+        if (conversation.scope === 'run_node' || conversation.project_path !== projectPath) {
             nextConversationsById[conversationId] = conversation
         }
     })

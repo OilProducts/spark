@@ -1,16 +1,64 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { useLiveThinkingStore } from '@/components/app/transcript/liveThinking'
+import { conversationThinkingKey, useLiveThinkingStore } from '@/components/app/transcript/liveThinking'
 import { useState, type ComponentProps } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { RunTranscriptSegment } from '@/lib/api/attractorApi'
 import type { PipelineResultResponse } from '@/lib/api/attractorApi'
+import type { ConversationSegmentResponse } from '@/lib/api/conversationsApi'
+import { useStore } from '@/store'
+import { conversationBatch, conversationPage, segmentRow, TEST_GENERATION } from '@/test/conversationWire'
 import type { RunRecord, TimelineEventEntry } from '../../model/shared'
 import { buildRunContextOverview, runStatusKind } from '../../model/runOverviewModel'
-import { visitKey, type RunVisit, type VisitFlowNode, type VisitOutcome } from '../../model/visitModel'
+import { type RunVisit, type VisitFlowNode, type VisitOutcome } from '../../model/visitModel'
 import { RunContextItem } from '../RunContextItem'
 import { RunStatusItem } from '../RunStatusItem'
 import { RunVisitsCard } from '../RunVisitsCard'
+
+const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
+  status,
+  headers: { 'Content-Type': 'application/json' },
+})
+
+const executionTranscriptWire = ({
+  runId = 'run-1',
+  nodeId = 'review',
+  stageIndex = 1,
+  attempt = 0,
+  conversationId = `exec:${runId}:${nodeId}:${stageIndex}:${attempt}`,
+  projectPath = '/tmp/project',
+  prompt,
+  segments = [],
+  revision = 1,
+  turnStatus = 'complete',
+}: {
+  runId?: string
+  nodeId?: string
+  stageIndex?: number
+  attempt?: number
+  conversationId?: string
+  projectPath?: string
+  prompt?: string
+  segments?: ConversationSegmentResponse[]
+  revision?: number
+  turnStatus?: 'streaming' | 'complete' | 'failed'
+} = {}) => ({
+  ...conversationPage({
+    conversation_id: conversationId,
+    project_path: projectPath,
+    scope: 'run_node',
+    revision,
+    turns: [
+      ...(prompt !== undefined ? [{ id: 'prompt', role: 'user', content: prompt, timestamp: '2026-09-29T09:59:59Z', status: 'complete', kind: 'message', position: 0 }] : []),
+      { id: 'response', role: 'assistant', content: '', timestamp: '2026-09-29T10:00:00Z', status: turnStatus, kind: 'message', position: 1 },
+    ],
+    segments,
+  }),
+  run_id: runId,
+  node_id: nodeId,
+  stage_index: stageIndex,
+  attempt,
+  project_path: projectPath,
+})
 
 const run = (overrides: Partial<RunRecord> = {}): RunRecord => ({
   run_id: 'run-1',
@@ -423,6 +471,31 @@ function SelectingVisitsCard(props: Omit<ComponentProps<typeof RunVisitsCard>, '
 }
 
 describe('RunVisitsCard', () => {
+  beforeEach(() => {
+    useStore.setState(useStore.getInitialState(), true)
+    useLiveThinkingStore.getState().clear()
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const match = url.match(/\/attractor\/pipelines\/([^/]+)\/executions\/([^/]+)\/(\d+)-(\d+)\/transcript/)
+      if (match) {
+        return jsonResponse(executionTranscriptWire({
+          runId: decodeURIComponent(match[1]),
+          nodeId: decodeURIComponent(match[2]),
+          stageIndex: Number(match[3]),
+          attempt: Number(match[4]),
+        }))
+      }
+      if (url.includes('/workspace/api/conversations/')) {
+        return jsonResponse({ detail: 'Not found' }, 404)
+      }
+      return jsonResponse({}, 404)
+    }))
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
   it('opens on the status item, opens a written key in the Context item, and links a visit to its files', () => {
     const review = visit('review', 1, 'completed', { status: { context_updates: { 'context.review.findings': 'x' } } })
     const onViewArtifact = vi.fn()
@@ -430,8 +503,6 @@ describe('RunVisitsCard', () => {
       <SelectingVisitsCard
         visits={[review]}
         flowNodes={{}}
-        segments={[]}
-        prompts={[]}
         journal={[]}
         now={0}
         isNarrowViewport={false}
@@ -439,6 +510,7 @@ describe('RunVisitsCard', () => {
         timelineError={null}
         onOpenRun={vi.fn()}
         statusRow={{ label: 'Result' }}
+        contextKeyCount={0}
         renderStatus={() => <p>status item</p>}
         renderContext={(focusKey) => (
           <p data-context-key={focusKey ?? undefined}>context item focused on {focusKey}</p>
@@ -447,6 +519,7 @@ describe('RunVisitsCard', () => {
           { path: 'logs/review/executions/1-0/initial-context.txt', size_bytes: 1, media_type: 'text/plain', viewable: true, context_capture_kind: 'codex_turn_input' },
           { path: 'logs/review/executions/1-0/prompt.md', size_bytes: 1, media_type: 'text/markdown', viewable: true },
           { path: 'logs/review/executions/1-0/status.json', size_bytes: 1, media_type: 'application/json', viewable: true },
+          { path: 'logs/review/executions/1-0/transcript.jsonl', size_bytes: 1, media_type: 'application/jsonl', viewable: true },
           { path: 'logs/review/executions/1-0/events.jsonl', size_bytes: 1, media_type: 'application/jsonl', viewable: true },
         ]}
         onViewArtifact={onViewArtifact}
@@ -485,8 +558,6 @@ describe('RunVisitsCard', () => {
       <SelectingVisitsCard
         visits={[evaluate1, implement2, evaluate2]}
         flowNodes={{}}
-        segments={[]}
-        prompts={[]}
         journal={[]}
         now={0}
         isNarrowViewport={false}
@@ -556,30 +627,39 @@ describe('RunVisitsCard', () => {
     expect(screen.getByTestId('run-visit-ended')).toHaveTextContent('Visit ended · Completed · 7m 43s')
   })
 
-  it('folds a visit transcript into command groups, showing thinking by default and live thinking while it runs', () => {
-    const segment = (id: string, order: number, extra: Partial<RunTranscriptSegment>): RunTranscriptSegment => ({
+  it('folds a visit transcript into command groups, showing thinking by default and live thinking while it runs', async () => {
+    const segment = (id: string, order: number, extra: Partial<ConversationSegmentResponse>): ConversationSegmentResponse => ({
       id, turn_id: 'response', order, kind: 'assistant_message', role: 'assistant', status: 'complete',
       timestamp: '2026-09-29T10:00:00Z', updated_at: '2026-09-29T10:00:00Z', content: '',
-      node_id: 'review', stage_index: 1, attempt: 0, latest_sequence: order, source_scope: 'root',
-      source_flow_name: null, source_parent_node_id: null, source_run_id: 'run-1',
       ...extra,
     })
     const call = (id: string, order: number, command: string, status: 'completed' | 'failed' = 'completed') => segment(id, order, {
       kind: 'tool_call',
+      role: 'system',
       tool_call: { id, kind: 'command_execution', status, title: 'Ran command', command, output: `${id} output`, file_paths: [] },
     })
+    const conversationId = 'exec:run-1:review:1:0'
+    const pageWire = executionTranscriptWire({
+      conversationId,
+      turnStatus: 'streaming',
+      segments: [
+        call('a', 1, "/bin/zsh -lc 'git status --short'"),
+        segment('think', 2, { kind: 'reasoning', content: '**Checking the diff**\n\nLooks tidy.' }),
+        call('b', 3, "/bin/zsh -lc 'npm test'", 'failed'),
+        segment('say', 4, { content: 'The tests fail on the loop.' }),
+        call('c', 5, 'cat AGENTS.md'),
+      ],
+    })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/executions/review/1-0/transcript')) return jsonResponse(pageWire)
+      if (url.includes(`/workspace/api/conversations/${encodeURIComponent(conversationId)}`)) return jsonResponse(pageWire)
+      return jsonResponse({}, 404)
+    }))
     render(
       <SelectingVisitsCard
         visits={[visit('review', 1, 'running')]}
         flowNodes={{}}
-        segments={[
-          call('a', 1, "/bin/zsh -lc 'git status --short'"),
-          segment('think', 2, { kind: 'reasoning', content: '**Checking the diff**\n\nLooks tidy.' }),
-          call('b', 3, "/bin/zsh -lc 'npm test'", 'failed'),
-          segment('say', 4, { content: 'The tests fail on the loop.' }),
-          call('c', 5, 'cat AGENTS.md'),
-        ]}
-        prompts={[]}
         journal={[]}
         now={0}
         isNarrowViewport={false}
@@ -600,7 +680,7 @@ describe('RunVisitsCard', () => {
     expect(screen.queryByTestId('run-visit-returned')).not.toBeInTheDocument()
     expect(screen.queryByTestId('run-visit-ended')).not.toBeInTheDocument()
 
-    const transcript = screen.getByTestId('run-visit-transcript')
+    const transcript = await screen.findByTestId('run-visit-transcript')
     const groups = () => within(transcript).queryAllByRole('button', { expanded: false }).filter((button) => button.dataset.testid?.startsWith('run-tool-group-'))
     // Thinking shows by default, and the calls around it stay plain rows, as does a lone call.
     expect(screen.getByRole('button', { name: 'Hide thinking' })).toBeInTheDocument()
@@ -612,9 +692,9 @@ describe('RunVisitsCard', () => {
     expect(within(transcript).getByText('npm test').closest('button')).toHaveAttribute('title', "/bin/zsh -lc 'npm test'")
     expect(within(transcript).getByText('Failed')).toBeVisible()
     expect(screen.queryByTestId('run-visit-thinking')).toBeNull()
-    act(() => useLiveThinkingStore.getState().report(visitKey('run-1', 'review', 1, 0), true, 1200))
+    act(() => useLiveThinkingStore.getState().report(conversationThinkingKey(conversationId), true, 1200))
     expect(screen.getByTestId('run-visit-thinking')).toHaveTextContent('~1,200 tokens')
-    act(() => useLiveThinkingStore.getState().report(visitKey('run-1', 'review', 1, 0), false))
+    act(() => useLiveThinkingStore.getState().report(conversationThinkingKey(conversationId), false))
     expect(screen.queryByTestId('run-visit-thinking')).toBeNull()
     // With thinking off, the calls it separated fold into a group.
     fireEvent.click(screen.getByRole('button', { name: 'Hide thinking' }))
@@ -627,26 +707,34 @@ describe('RunVisitsCard', () => {
     expect(within(transcript).getByText('b output')).toBeVisible()
   })
 
-  it('pins the subagent bar above the visit scroller and opens a subagent over the whole visit, steering included', () => {
-    const segment = (id: string, order: number, extra: Partial<RunTranscriptSegment>): RunTranscriptSegment => ({
+  it('pins the subagent bar above the visit scroller and opens a subagent over the whole visit, steering included', async () => {
+    const segment = (id: string, order: number, extra: Partial<ConversationSegmentResponse>): ConversationSegmentResponse => ({
       id, turn_id: 'response', order, kind: 'assistant_message', role: 'assistant', status: 'complete',
       timestamp: '2026-09-29T10:00:00Z', updated_at: '2026-09-29T10:00:00Z', content: '',
-      node_id: 'review', stage_index: 1, attempt: 0, latest_sequence: order, source_scope: 'root',
-      source_flow_name: null, source_parent_node_id: null, source_run_id: 'run-1',
       ...extra,
     })
+    const conversationId = 'exec:run-1:review:1:0'
+    const pageWire = executionTranscriptWire({
+      conversationId,
+      turnStatus: 'streaming',
+      segments: [
+        segment('agent-seg', 1, { kind: 'tool_call', role: 'system', tool_call: {
+          id: 'agent', kind: 'subagent', status: 'running', title: 'Scout', command: null, file_paths: [], subagent_type: 'Explore', prompt: 'Look.',
+        } }),
+        segment('think', 2, { kind: 'reasoning', content: '**Weighing the paths**', parent_call_id: 'agent' }),
+        segment('note', 3, { content: 'Scouting *now*.', parent_call_id: 'agent' }),
+      ],
+    })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/executions/review/1-0/transcript')) return jsonResponse(pageWire)
+      if (url.includes(`/workspace/api/conversations/${encodeURIComponent(conversationId)}`)) return jsonResponse(pageWire)
+      return jsonResponse({}, 404)
+    }))
     render(
       <SelectingVisitsCard
         visits={[visit('review', 1, 'running')]}
         flowNodes={{}}
-        segments={[
-          segment('agent-seg', 1, { kind: 'tool_call', role: 'system', tool_call: {
-            id: 'agent', kind: 'subagent', status: 'running', title: 'Scout', command: null, file_paths: [], subagent_type: 'Explore', prompt: 'Look.',
-          } }),
-          segment('think', 2, { kind: 'reasoning', content: '**Weighing the paths**', parent_call_id: 'agent' }),
-          segment('note', 3, { content: 'Scouting *now*.', parent_call_id: 'agent' }),
-        ]}
-        prompts={[]}
         journal={[]}
         now={0}
         isNarrowViewport={false}
@@ -662,7 +750,7 @@ describe('RunVisitsCard', () => {
       />,
     )
     fireEvent.click(screen.getByTestId('run-visit-row'))
-    const bar = screen.getByTestId('run-subagent-bar')
+    const bar = await screen.findByTestId('run-subagent-bar')
     const details = screen.getByTestId('run-visit-details')
     expect(details).toHaveClass('overflow-y-auto')
     expect(details).not.toContainElement(bar)
@@ -679,14 +767,13 @@ describe('RunVisitsCard', () => {
     expect(within(view).getByText('Weighing the paths')).toBeVisible()
   })
 
-  it('shows live thinking only while the visit runs', () => {
-    useLiveThinkingStore.getState().report(visitKey('run-1', 'review', 1, 0), true, 5)
+  it('shows live thinking only while the visit runs', async () => {
+    const conversationId = 'exec:run-1:review:1:0'
+    useLiveThinkingStore.getState().report(conversationThinkingKey(conversationId), true, 5)
     render(
       <SelectingVisitsCard
         visits={[visit('review', 1, 'completed')]}
         flowNodes={{}}
-        segments={[]}
-        prompts={[]}
         journal={[]}
         now={0}
         isNarrowViewport={false}
@@ -702,9 +789,187 @@ describe('RunVisitsCard', () => {
       />,
     )
     fireEvent.click(screen.getByTestId('run-visit-row'))
-    expect(screen.getByTestId('run-visit-view-outcome')).toBeVisible()
+    await waitFor(() => expect(screen.getByTestId('run-visit-view-outcome')).toBeVisible())
     expect(screen.queryByTestId('run-visit-thinking')).toBeNull()
-    act(() => useLiveThinkingStore.getState().report(visitKey('run-1', 'review', 1, 0), false))
+    act(() => useLiveThinkingStore.getState().report(conversationThinkingKey(conversationId), false))
+  })
+
+  it('streams live visit conversation deltas, loads full tool outputs via conversationToolOutput, and clears selectedVisitConversation off visits', async () => {
+    const conversationId = 'exec:run-1:review:1:0'
+    const projectPath = '/tmp/unregistered-work'
+    const initialSegment: ConversationSegmentResponse = {
+      id: 'seg-stream',
+      turn_id: 'response',
+      order: 1,
+      kind: 'assistant_message',
+      role: 'assistant',
+      status: 'streaming',
+      timestamp: '2026-09-29T10:00:00Z',
+      updated_at: '2026-09-29T10:00:00Z',
+      content: 'Initial',
+    }
+    const truncatedTool: ConversationSegmentResponse = {
+      id: 'seg-tool',
+      turn_id: 'response',
+      order: 2,
+      kind: 'tool_call',
+      role: 'system',
+      status: 'complete',
+      timestamp: '2026-09-29T10:00:01Z',
+      updated_at: '2026-09-29T10:00:01Z',
+      content: '',
+      completed_at: '2026-09-29T10:00:02Z',
+      tool_call: {
+        id: 'call-big',
+        kind: 'command_execution',
+        status: 'completed',
+        title: 'Ran tests',
+        command: 'cargo test',
+        output: 'preview output',
+        output_size: 4096,
+        output_truncated: true,
+        file_paths: [],
+      },
+    }
+    const pageWire = executionTranscriptWire({
+      conversationId,
+      projectPath,
+      prompt: 'Audit the diff.',
+      turnStatus: 'streaming',
+      revision: 1,
+      segments: [initialSegment, truncatedTool],
+    })
+    const toolOutputRequests: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/executions/review/1-0/transcript')) return jsonResponse(pageWire)
+      if (url.includes(`/workspace/api/conversations/${encodeURIComponent(conversationId)}/tool-output/seg-tool`)) {
+        toolOutputRequests.push(url)
+        return jsonResponse({ output: 'full output from sqlite', output_size: 23 })
+      }
+      if (url.includes(`/workspace/api/conversations/${encodeURIComponent(conversationId)}`)) return jsonResponse(pageWire)
+      return jsonResponse({}, 404)
+    }))
+
+    act(() => {
+      useStore.getState().setRunsSelectedRunId('run-1')
+    })
+    const visits = [
+      visit('review', 1, 'running'),
+      visit('branch_pending', 2, 'running', { key: 'branch-pending', executionIdentity: null }),
+    ]
+    render(
+      <SelectingVisitsCard
+        runId="run-1"
+        visits={visits}
+        flowNodes={{}}
+        journal={[]}
+        now={0}
+        isNarrowViewport={false}
+        isLive
+        timelineError={null}
+        onOpenRun={vi.fn()}
+        statusRow={{ label: 'Running', tone: 'info' }}
+        contextKeyCount={0}
+        renderStatus={() => <p>status</p>}
+        renderContext={() => <p>context</p>}
+        artifactEntries={[]}
+        onViewArtifact={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getAllByTestId('run-visit-row')[0])
+    await waitFor(() => {
+      expect(useStore.getState().runDetailSessionsByRunId['run-1']?.selectedVisitConversation).toEqual({
+        conversationId,
+        projectPath,
+      })
+    })
+    expect(screen.getByTestId('run-visit-instructions-preview')).toHaveTextContent('Audit the diff.')
+    expect(screen.getByTestId('run-visit-transcript')).toHaveTextContent('Initial')
+    // Never leaks into sidebar summaries.
+    expect(useStore.getState().homeConversationCache.summariesByProjectPath).toEqual({})
+
+    // Live stream delta updates the open segment text without committing.
+    act(() => {
+      window.dispatchEvent(new CustomEvent('spark:conversation-live-event', {
+        detail: {
+          type: 'conversation.stream_delta',
+          conversationId,
+          projectPath,
+          payload: {
+            type: 'stream_delta',
+            conversation_id: conversationId,
+            turn_id: 'response',
+            stream_sequence: 1,
+            base_revision: 1,
+            delta_kind: 'segment_text',
+            segment_id: 'seg-stream',
+            text: 'Streamed progress...',
+          },
+        },
+      }))
+    })
+    expect(screen.getByTestId('run-visit-transcript')).toHaveTextContent('Streamed progress...')
+
+    // Committed batch appends a new segment and advances the cursor.
+    act(() => {
+      window.dispatchEvent(new CustomEvent('spark:conversation-live-event', {
+        detail: {
+          type: 'conversation.changes',
+          conversationId,
+          projectPath,
+          payload: conversationBatch(
+            [segmentRow(conversationId, {
+              id: 'seg-final',
+              turn_id: 'response',
+              order: 3,
+              kind: 'assistant_message',
+              role: 'assistant',
+              status: 'complete',
+              timestamp: '2026-09-29T10:00:03Z',
+              updated_at: '2026-09-29T10:00:03Z',
+              content: 'Committed summary.',
+            }, '2')],
+            { generation: TEST_GENERATION, from_revision: '1', watermark: '2' },
+          ),
+        },
+      }))
+    })
+    expect(screen.getByTestId('run-visit-transcript')).toHaveTextContent('Committed summary.')
+
+    // Expanding the truncated tool call fetches full output from SQLite conversation tool-output endpoint.
+    fireEvent.click(screen.getByTestId('run-tool-call-toggle-call-big'))
+    await waitFor(() => {
+      expect(screen.getByText('full output from sqlite')).toBeVisible()
+    })
+    expect(toolOutputRequests).toHaveLength(1)
+    expect(toolOutputRequests[0]).toContain(`project_path=${encodeURIComponent(projectPath)}`)
+
+    // Selecting Status, Context, Journal, or a visit with executionIdentity === null clears selectedVisitConversation.
+    fireEvent.click(screen.getByTestId('run-visit-item-status'))
+    expect(useStore.getState().runDetailSessionsByRunId['run-1']?.selectedVisitConversation).toBeNull()
+
+    fireEvent.click(screen.getAllByTestId('run-visit-row')[0])
+    await waitFor(() => {
+      expect(useStore.getState().runDetailSessionsByRunId['run-1']?.selectedVisitConversation?.conversationId).toBe(conversationId)
+    })
+    fireEvent.click(screen.getByTestId('run-visit-item-context'))
+    expect(useStore.getState().runDetailSessionsByRunId['run-1']?.selectedVisitConversation).toBeNull()
+
+    fireEvent.click(screen.getAllByTestId('run-visit-row')[0])
+    await waitFor(() => {
+      expect(useStore.getState().runDetailSessionsByRunId['run-1']?.selectedVisitConversation?.conversationId).toBe(conversationId)
+    })
+    fireEvent.click(screen.getByTestId('run-journal-toggle'))
+    expect(useStore.getState().runDetailSessionsByRunId['run-1']?.selectedVisitConversation).toBeNull()
+
+    fireEvent.click(screen.getAllByTestId('run-visit-row')[0])
+    await waitFor(() => {
+      expect(useStore.getState().runDetailSessionsByRunId['run-1']?.selectedVisitConversation?.conversationId).toBe(conversationId)
+    })
+    fireEvent.click(screen.getAllByTestId('run-visit-row')[1])
+    expect(useStore.getState().runDetailSessionsByRunId['run-1']?.selectedVisitConversation).toBeNull()
   })
 
   it('clears a search that hides a key opened from a visit', () => {
@@ -720,8 +985,6 @@ describe('RunVisitsCard', () => {
         <SelectingVisitsCard
           visits={[review]}
           flowNodes={{}}
-          segments={[]}
-          prompts={[]}
           journal={[]}
           now={0}
           isNarrowViewport={false}
@@ -729,6 +992,7 @@ describe('RunVisitsCard', () => {
           timelineError={null}
           onOpenRun={vi.fn()}
           statusRow={{ label: 'Result' }}
+          contextKeyCount={0}
           renderStatus={() => null}
           renderContext={(focusKey, selectVisit) => (
             <RunContextItem
@@ -807,8 +1071,6 @@ describe('RunVisitsCard', () => {
       <SelectingVisitsCard
         visits={[mapVisit, emptyMapVisit]}
         flowNodes={{}}
-        segments={[]}
-        prompts={[]}
         journal={[]}
         now={Date.parse('2026-09-29T10:01:00Z')}
         isNarrowViewport={false}
@@ -848,13 +1110,29 @@ describe('RunVisitsCard', () => {
 })
 
 describe('RunVisitsCard returned evidence', () => {
+  beforeEach(() => {
+    useStore.setState(useStore.getInitialState(), true)
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const match = url.match(/\/attractor\/pipelines\/([^/]+)\/executions\/([^/]+)\/(\d+)-(\d+)\/transcript/)
+      if (match) {
+        return jsonResponse(executionTranscriptWire({
+          runId: decodeURIComponent(match[1]),
+          nodeId: decodeURIComponent(match[2]),
+          stageIndex: Number(match[3]),
+          attempt: Number(match[4]),
+        }))
+      }
+      return jsonResponse({}, 404)
+    }))
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
   const openOnly = (visits: RunVisit[], flowNodes: Record<string, VisitFlowNode> = {}) => {
     render(
       <SelectingVisitsCard
         visits={visits}
         flowNodes={flowNodes}
-        segments={[]}
-        prompts={[]}
         journal={[]}
         now={0}
         isNarrowViewport={false}
@@ -948,8 +1226,6 @@ describe('RunVisitsCard returned evidence', () => {
       <SelectingVisitsCard
         visits={[]}
         flowNodes={{ validate: { label: 'Validate', kind: 'tool', readsContext: [], command: null } }}
-        segments={[]}
-        prompts={[]}
         journal={[entry(1, 'StageFailed', { error }), entry(2, 'PipelineFailed', { error })]}
         now={0}
         isNarrowViewport={false}
@@ -1035,8 +1311,6 @@ describe('RunVisitsCard steering', () => {
     <SelectingVisitsCard
       visits={visits}
       flowNodes={{}}
-      segments={[]}
-      prompts={[]}
       journal={[]}
       now={0}
       isNarrowViewport={false}
@@ -1053,9 +1327,15 @@ describe('RunVisitsCard steering', () => {
   )
   const renderVisits = (visits: RunVisit[]) => render(visitsCard(visits))
   const openVisit = (index: number) => fireEvent.click(screen.getAllByTestId('run-visit-row')[index])
-  const steerResponse = (body: Record<string, unknown>) => vi.fn(async () => new Response(JSON.stringify(body), { status: 200 }))
+  const steerResponse = (body: Record<string, unknown>) => vi.fn(async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (url.includes('/transcript')) return jsonResponse(executionTranscriptWire({ nodeId: 'implement' }))
+    if (url.includes('/workspace/api/conversations/')) return jsonResponse({}, 404)
+    return new Response(JSON.stringify(body), { status: 200 })
+  })
 
   it('offers a message input only on a running agent node', () => {
+    vi.stubGlobal('fetch', steerResponse({}))
     renderVisits([
       visit('implement', 1, 'running'),
       visit('check', 2, 'running', { kind: 'tool' }),
@@ -1082,8 +1362,8 @@ describe('RunVisitsCard steering', () => {
 
     expect(await screen.findByTestId('run-visit-steer-delivered')).toHaveTextContent('Sent to the running Claude Code turn.')
     expect(fetchMock).toHaveBeenCalledWith('/attractor/pipelines/run-1/steer', expect.objectContaining({ method: 'POST' }))
-    const init = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1]
-    expect(JSON.parse(init.body as string)).toEqual({
+    const steerCall = fetchMock.mock.calls.find(([url]) => url === '/attractor/pipelines/run-1/steer') as unknown as [string, RequestInit]
+    expect(JSON.parse(steerCall[1].body as string)).toEqual({
       message: 'Use the existing helper.', target_run_id: 'run-1', target_node_id: 'implement',
     })
     expect(screen.getByTestId('run-visit-steer-input')).toHaveValue('')
@@ -1108,7 +1388,12 @@ describe('RunVisitsCard steering', () => {
   })
 
   it('shows an HTTP error', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ detail: 'Unknown pipeline' }), { status: 404 })))
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/transcript')) return jsonResponse(executionTranscriptWire({ nodeId: 'implement' }))
+      if (url.includes('/workspace/api/conversations/')) return jsonResponse({}, 404)
+      return new Response(JSON.stringify({ detail: 'Unknown pipeline' }), { status: 404 })
+    }))
     renderVisits([visit('implement', 1, 'running')])
     openVisit(0)
     fireEvent.change(screen.getByTestId('run-visit-steer-input'), { target: { value: 'Stop.' } })
@@ -1124,7 +1409,12 @@ describe('RunVisitsCard steering', () => {
     ['after', 'rejected', 'run-visit-steer-rejected'],
   ])('keeps the result when the visit ends %s a %s response', async (when, status, testId) => {
     let respond = (_: Response) => {}
-    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { respond = resolve })))
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/transcript')) return Promise.resolve(jsonResponse(executionTranscriptWire({ nodeId: 'implement' })))
+      if (url.includes('/workspace/api/conversations/')) return Promise.resolve(jsonResponse({}, 404))
+      return new Promise<Response>((resolve) => { respond = resolve })
+    }))
     const view = renderVisits([visit('implement', 1, 'running')])
     openVisit(0)
     fireEvent.change(screen.getByTestId('run-visit-steer-input'), { target: { value: 'Stop.' } })

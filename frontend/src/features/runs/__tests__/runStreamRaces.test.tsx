@@ -1,23 +1,23 @@
 import { act, render, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { useLiveThinkingStore } from '@/components/app/transcript/liveThinking'
+import { conversationThinkingKey, useLiveThinkingStore } from '@/components/app/transcript/liveThinking'
+import { applyConversationPageToCache } from '@/features/projects/model/projectsHomeState'
+import { parseConversationPageResponse } from '@/lib/api/conversationsApi'
+import { conversationPage } from '@/test/conversationWire'
 import { useStore } from '@/store'
-import { visitKey } from '../model/visitModel'
 import { RunStream } from '../RunStream'
 import { WorkspaceLiveEventsController } from '@/app/AppSessionControllers'
 import { useRunJournalStore } from '../state/runJournalStore'
-import { useRunTranscriptStore } from '../state/runTranscriptStore'
 import { useRunsList } from '../hooks/useRunsList'
 import { selectSelectedRunSession } from '@/state/runsSessionSelectors'
 import { buildRunNodeStatuses } from '../model/nodeStatusModel'
-import { ApiHttpError, loadSelectedRunStatus, loadSelectedRunJournal, loadRunTranscript } from '../services/runStreamTransport'
+import { ApiHttpError, loadSelectedRunStatus, loadSelectedRunJournal } from '../services/runStreamTransport'
 import type { PipelineStatusResponse } from '@/lib/api/attractorApi'
 
 vi.mock('../services/runStreamTransport', async (original) => ({
     ...await original<typeof import('../services/runStreamTransport')>(),
     loadSelectedRunStatus: vi.fn(),
     loadSelectedRunJournal: vi.fn(),
-    loadRunTranscript: vi.fn(),
 }))
 
 const pending: { runId: string; resolve: (value: PipelineStatusResponse) => void; reject: (error: Error) => void }[] = []
@@ -33,11 +33,10 @@ const dispatch = (name: string, detail: unknown) => act(() => {
 beforeEach(() => {
     pending.length = 0
     useRunJournalStore.setState(useRunJournalStore.getInitialState(), true)
-    useRunTranscriptStore.setState(useRunTranscriptStore.getInitialState(), true)
+    useLiveThinkingStore.getState().clear()
     useStore.setState(useStore.getInitialState(), true)
     vi.mocked(loadSelectedRunStatus).mockImplementation((runId) => new Promise((resolve, reject) => pending.push({ runId, resolve, reject })))
     vi.mocked(loadSelectedRunJournal).mockResolvedValue({ pipeline_id: 'a', entries: [], oldest_sequence: null, newest_sequence: null, has_older: false })
-    vi.mocked(loadRunTranscript).mockResolvedValue({ run_id: 'a', segments: [], newest_sequence: null })
 })
 afterEach(() => {
     vi.useRealTimers()
@@ -290,28 +289,25 @@ it.each(['selection revisit', 'session recreation', 'connection replacement'])(
         expect(current).not.toBe(original)
         const sessions = useStore.getState().runDetailSessionsByRunId
         const journal = useRunJournalStore.getState().byRunId
-        const transcript = useRunTranscriptStore.getState().byRunId
-        const requests = [loadSelectedRunStatus, loadSelectedRunJournal, loadRunTranscript].map((load) => vi.mocked(load).mock.calls.length)
+        const requests = [loadSelectedRunStatus, loadSelectedRunJournal].map((load) => vi.mocked(load).mock.calls.length)
         const events = [
             { sequence: 91, emitted_at: '2026-01-01T00:00:00Z', type: 'runtime', status: 'failed' },
             { type: 'run.journal_entry', resource: { kind: 'run', id: 'a' }, cursor: { kind: 'run_sequence', value: 92 },
                 payload: { sequence: 92, emitted_at: '2026-01-01T00:00:00Z', type: 'human_gate', node_id: 'stale', question_id: 'stale', prompt: 'obsolete' } },
             { type: 'resync_required', resource: { kind: 'run', id: 'a' }, payload: { reason: 'gap' } },
-            { type: 'conversation.segment_upsert', resource: { kind: 'node_execution', id: 'stale' },
-                payload: { run_id: 'a', node_id: 'stale', attempt: 1, record: { source_event_sequence: 93,
-                    segment: { id: 'segment', turn_id: 'turn', order: 0, kind: 'assistant_message', role: 'assistant',
-                        status: 'complete', timestamp: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', content: 'message' } } } },
+            { type: 'conversation.stream_delta', resource: { kind: 'conversation', id: 'exec-conv' },
+                payload: { type: 'stream_delta', conversation_id: 'exec-conv', turn_id: 'response', stream_sequence: 1, base_revision: 1,
+                    delta_kind: 'segment_text', segment_id: 'seg-1', text: 'live text' } },
         ]
         const emit = (callback: typeof obsoleteMessage, envelope: unknown) => act(() => callback(new MessageEvent('message', { data: JSON.stringify(envelope) })))
         const dispatched = vi.fn()
-        window.addEventListener('spark:run-segment-upsert', dispatched)
+        window.addEventListener('spark:conversation-live-event', dispatched)
         try {
             for (const event of events) emit(obsoleteMessage, event)
             expect(useStore.getState().runDetailSessionsByRunId).toBe(sessions)
             expect(useRunJournalStore.getState().byRunId).toBe(journal)
-            expect(useRunTranscriptStore.getState().byRunId).toBe(transcript)
             expect(dispatched).not.toHaveBeenCalled()
-            expect([loadSelectedRunStatus, loadSelectedRunJournal, loadRunTranscript].map((load) => vi.mocked(load).mock.calls.length)).toEqual(requests)
+            expect([loadSelectedRunStatus, loadSelectedRunJournal].map((load) => vi.mocked(load).mock.calls.length)).toEqual(requests)
             act(() => obsoleteError())
             act(() => vi.advanceTimersByTime(500))
             expect(Source.instances.at(-1)).toBe(current)
@@ -329,13 +325,14 @@ it.each(['selection revisit', 'session recreation', 'connection replacement'])(
             })
             expect(useRunJournalStore.getState().byRunId.a.newestSequence).toBe(1)
             emit(replacement.onmessage!, events[3])
-            expect(useRunTranscriptStore.getState().byRunId.a.segments[0]).toMatchObject({ id: 'segment', content: 'message' })
+            expect(dispatched).toHaveBeenCalledTimes(1)
             emit(replacement.onmessage!, events[2])
             expect(loadSelectedRunStatus).toHaveBeenCalledTimes(requests[0] + 1)
-            // Live thinking reaches its node's visit through the same stream, and only there.
-            const thinking = (active: boolean) => ({ type: 'run.thinking', resource: { kind: 'node_execution', id: 'n' },
-                payload: { run_id: 'a', node_id: 'task', stage_index: 2, attempt: 1, active, estimated_tokens: 90 } })
-            const key = visitKey('a', 'task', 2, 1)
+            // Live thinking reaches the execution conversation through the shared conversation stream_delta envelope.
+            const thinking = (active: boolean) => ({ type: 'conversation.stream_delta', resource: { kind: 'conversation', id: 'exec-conv' },
+                payload: { type: 'stream_delta', conversation_id: 'exec-conv', turn_id: 'response', stream_sequence: 2, base_revision: 1,
+                    delta_kind: 'thinking', active, estimated_tokens: 90 } })
+            const key = conversationThinkingKey('exec-conv')
             emit(replacement.onmessage!, thinking(true))
             expect(useLiveThinkingStore.getState().byKey[key]).toMatchObject({ estimatedTokens: 90 })
             emit(replacement.onmessage!, thinking(false))
@@ -353,7 +350,7 @@ it.each(['selection revisit', 'session recreation', 'connection replacement'])(
             emit(reconnected.onmessage!, { ...restored, payload: { ...restored.payload, elapsed_ms: 60_000 } })
             expect(useLiveThinkingStore.getState().byKey[key].startedAt).toBeLessThanOrEqual(Date.now() - 60_000)
         } finally {
-            window.removeEventListener('spark:run-segment-upsert', dispatched)
+            window.removeEventListener('spark:conversation-live-event', dispatched)
         }
     },
 )
@@ -380,11 +377,7 @@ it('broadcasts detected journal gaps so question snapshots also reconcile', asyn
 })
 
 
-it.each([
-    ['root', 'a', 'a', 'a', 'root'],
-    ['selected child', 'a', 'a', 'parent', 'root'],
-    ['parent viewing child', 'a', 'child', 'a', 'child'],
-])('receives live execution activity for %s', async (_, selected, owner, presentation, scope) => {
+it('binds WorkspaceLiveEventsController conversation scope and cursors to selectedVisitConversation on Runs', async () => {
     class Source {
         static instances: Source[] = []
         onmessage: ((event: MessageEvent) => void) | null = null
@@ -393,37 +386,97 @@ it.each([
         constructor(readonly url: string) { Source.instances.push(this) }
     }
     vi.stubGlobal('EventSource', Source)
-    select(selected)
+    const params = () => new URL(Source.instances.at(-1)!.url, window.location.href).searchParams
+    act(() => {
+        useStore.getState().registerProject('/tmp/registered')
+        useStore.getState().setActiveProjectPath('/tmp/registered')
+        useStore.getState().updateProjectSessionState('/tmp/registered', { conversationId: 'chat-home' })
+        useStore.getState().setViewMode('runs')
+    })
+    select('a')
     render(<><WorkspaceLiveEventsController /><RunStream /></>)
-    await act(async () => pending[0].resolve(snapshot(selected)))
-    const dispatched = vi.fn()
-    const conversation = vi.fn()
-    window.addEventListener('spark:run-segment-upsert', dispatched)
-    window.addEventListener('spark:conversation-live-event', conversation)
-    const segment = {
-        id: 'live-segment', turn_id: 'turn', order: 0, kind: 'assistant_message', role: 'assistant',
-        status: 'complete', timestamp: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', content: 'Live progress',
-    }
-    const emit = (resource: object, payload: object) => act(() => Source.instances.at(-1)!.onmessage!(
-        new MessageEvent('message', { data: JSON.stringify({ type: 'conversation.segment_upsert', resource, payload }) }),
-    ))
-    try {
-        emit({ kind: 'node_execution', id: `${owner}:work:1:0` }, {
-            run_id: owner, presentation_run_id: presentation, node_id: 'work', attempt: 0,
-            source_scope: owner === presentation ? 'root' : 'child',
-            record: { source_event_sequence: 7, segment },
+    await act(async () => pending[0].resolve(snapshot('a')))
+    // Before a visit is selected, the stream falls back to the active workspace chat.
+    expect(params().get('conversation_id')).toBe('chat-home')
+    expect(params().get('conversation_project_path')).toBe('/tmp/registered')
+
+    // Seed the run_node conversation record with a watermark, then select the visit.
+    act(() => {
+        useStore.getState().commitHomeConversationCache((current) => applyConversationPageToCache(
+            current,
+            parseConversationPageResponse(conversationPage({
+                conversation_id: 'exec:a:work:1:0',
+                project_path: '/tmp/unregistered',
+                scope: 'run_node',
+                revision: 7,
+                turns: [],
+                segments: [],
+            }, { generation: 'gen-exec', watermark: '7' })),
+            'window',
+            '/tmp/unregistered',
+            'run_node',
+        ))
+        useStore.getState().updateRunDetailSession('a', {
+            selectedVisitConversation: { conversationId: 'exec:a:work:1:0', projectPath: '/tmp/unregistered' },
         })
-        expect(useRunTranscriptStore.getState().byRunId[selected].segments).toEqual([
-            expect.objectContaining({ id: 'live-segment', content: 'Live progress', node_id: 'work',
-                source_run_id: owner, source_scope: scope, latest_sequence: 7 }),
-        ])
-        expect(dispatched).toHaveBeenCalledTimes(owner === presentation ? 1 : 2)
-        expect(conversation).not.toHaveBeenCalled()
-        emit({ kind: 'conversation', id: 'chat' }, { segment })
-        expect(conversation).toHaveBeenCalledTimes(1)
-        expect(dispatched).toHaveBeenCalledTimes(owner === presentation ? 1 : 2)
-    } finally {
-        window.removeEventListener('spark:run-segment-upsert', dispatched)
-        window.removeEventListener('spark:conversation-live-event', conversation)
+    })
+    expect(params().get('conversation_id')).toBe('exec:a:work:1:0')
+    expect(params().get('conversation_project_path')).toBe('/tmp/unregistered')
+    expect(params().get('conversation_generation')).toBe('gen-exec')
+    expect(params().get('conversation_revision')).toBe('7')
+
+    // A conversation.reset clears the cursor while preserving run_node scope and reconnects without cursors.
+    const countBeforeReset = Source.instances.length
+    act(() => {
+        Source.instances.at(-1)!.onmessage!(new MessageEvent('message', {
+            data: JSON.stringify({
+                type: 'conversation.reset',
+                resource: { kind: 'conversation', id: 'exec:a:work:1:0' },
+                payload: { code: 'resync_required', reason: 'generation_changed', generation: 'gen-next', watermark: '1' },
+            }),
+        }))
+    })
+    expect(Source.instances.length).toBe(countBeforeReset + 1)
+    expect(params().get('conversation_id')).toBe('exec:a:work:1:0')
+    expect(params().get('conversation_generation')).toBeNull()
+    expect(params().get('conversation_revision')).toBeNull()
+    expect(useStore.getState().homeConversationCache.conversationsById['exec:a:work:1:0']?.scope).toBe('run_node')
+
+    // Leaving Runs switches the live scope back to the workspace chat.
+    act(() => useStore.getState().setViewMode('home'))
+    expect(params().get('conversation_id')).toBe('chat-home')
+    expect(params().get('conversation_project_path')).toBe('/tmp/registered')
+})
+
+it('populates executions and childRuns from status and refreshes on root StageCompleted, StageFailed, and ParallelBranchNodeCompleted', async () => {
+    select('a')
+    render(<RunStream />)
+    const initialExecutions = [{ run_id: 'a', node_id: 'plan', stage_index: 0, attempt: 0, status: { status: 'completed' } }]
+    const initialChildRuns = [{ run_id: 'child-1', executions: [] }]
+    await act(async () => pending[0].resolve({
+        ...snapshot('a'),
+        executions: initialExecutions,
+        child_runs: initialChildRuns,
+    }))
+    expect(useStore.getState().runDetailSessionsByRunId.a.executions).toEqual(initialExecutions)
+    expect(useStore.getState().runDetailSessionsByRunId.a.childRuns).toEqual(initialChildRuns)
+
+    // Child-scope events do not trigger a root status refresh.
+    dispatch('spark:run-journal-entry', {
+        runId: 'a',
+        entry: { type: 'StageCompleted', node_id: 'child_step', sequence: 1, source_scope: 'child', emitted_at: '2026-09-08T00:00:01Z' },
+    })
+    expect(pending).toHaveLength(1)
+
+    for (const [sequence, type] of [[2, 'StageCompleted'], [3, 'StageFailed'], [4, 'ParallelBranchNodeCompleted']] as const) {
+        const before = pending.length
+        dispatch('spark:run-journal-entry', {
+            runId: 'a',
+            entry: { type, node_id: 'work', sequence, source_scope: 'root', emitted_at: `2026-09-08T00:00:0${sequence}Z` },
+        })
+        expect(pending).toHaveLength(before + 1)
+        const updatedExecutions = [...initialExecutions, { run_id: 'a', node_id: 'work', stage_index: sequence, attempt: 0, status: { status: 'completed' } }]
+        await act(async () => pending.at(-1)!.resolve({ ...snapshot('a'), executions: updatedExecutions, child_runs: [] }))
+        expect(useStore.getState().runDetailSessionsByRunId.a.executions).toEqual(updatedExecutions)
     }
 })

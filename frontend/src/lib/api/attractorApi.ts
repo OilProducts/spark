@@ -1,6 +1,5 @@
 import type { CanonicalPreviewGraphPayload } from '@/lib/canonicalFlowModel'
-import { parseConversationSegmentResponse } from './conversationsApi'
-import type { ConversationSegmentResponse } from './conversationsApi'
+import { parseConversationPageResponse, type ConversationPage } from './conversationsApi'
 import { encodeFlowPath } from '@/lib/flowPaths'
 import type { PipelineContinuePayload, PipelineStartPayload } from '@/lib/pipelineStartPayload'
 import type { FormReply } from '@/lib/forms'
@@ -1248,80 +1247,49 @@ export function pipelineArtifactHref(pipelineId: string, artifactPath: string, d
     return attractorUrl(`/pipelines/${encodeURIComponent(pipelineId)}/artifacts/${encodedPath}${query}`)
 }
 
-export interface RunTranscriptSegment extends ConversationSegmentResponse {
-    node_id: string | null
-    stage_index: number
+export interface ExecutionTranscriptPage {
+    page: ConversationPage
+    runId: string
+    nodeId: string
+    stageIndex: number
     attempt: number
-    latest_sequence: number
-    source_scope: 'root' | 'child'
-    source_flow_name: string | null
-    source_parent_node_id: string | null
-    source_run_id: string | null
+    projectPath: string
 }
 
-export interface RunExecutionPrompt {
-    run_id: string
-    node_id: string
-    stage_index: number
-    attempt: number
-    content: string
-}
-
-export function parseRunTranscriptSegment(value: unknown): RunTranscriptSegment | null {
-    const base = parseConversationSegmentResponse(value)
-    const record = asUnknownRecord(value)
-    if (!base || !record) {
-        return null
+export function parseExecutionTranscriptPageResponse(
+    payload: unknown,
+    endpoint = '/attractor/pipelines/{id}/executions/{node}/{identity}/transcript',
+): ExecutionTranscriptPage {
+    const record = expectObjectRecord(payload, endpoint)
+    const page = parseConversationPageResponse(record, endpoint)
+    const projectPath = expectString(record.project_path, endpoint, 'project_path')
+    const runId = expectString(record.run_id, endpoint, 'run_id')
+    const nodeId = expectString(record.node_id, endpoint, 'node_id')
+    if (typeof record.stage_index !== 'number' || !Number.isFinite(record.stage_index)) {
+        throw new ApiSchemaError(endpoint, 'Expected "stage_index" to be a number.')
+    }
+    if (typeof record.attempt !== 'number' || !Number.isFinite(record.attempt)) {
+        throw new ApiSchemaError(endpoint, 'Expected "attempt" to be a number.')
     }
     return {
-        ...base,
-        node_id: asOptionalNullableString(record.node_id) ?? null,
-        stage_index: typeof record.stage_index === 'number' ? record.stage_index : 0,
-        attempt: typeof record.attempt === 'number' ? record.attempt : 0,
-        latest_sequence: typeof record.latest_sequence === 'number' ? record.latest_sequence : 0,
-        source_scope: record.source_scope === 'child' ? 'child' : 'root',
-        source_flow_name: asOptionalNullableString(record.source_flow_name) ?? null,
-        source_parent_node_id: asOptionalNullableString(record.source_parent_node_id) ?? null,
-        source_run_id: asOptionalNullableString(record.source_run_id) ?? null,
+        page,
+        runId,
+        nodeId,
+        stageIndex: record.stage_index,
+        attempt: record.attempt,
+        projectPath,
     }
 }
 
-/** Loads one execution's transcript segments and the prompt that opens it. */
-export async function fetchExecutionTranscriptValidated(execution: NodeExecutionResponse, sourceScope: 'root' | 'child'): Promise<{ segments: RunTranscriptSegment[]; prompt: RunExecutionPrompt | null }> {
-    const endpoint = `/attractor/pipelines/{id}/executions/{node}/{identity}/transcript`
-    const url = attractorUrl(`/pipelines/${encodeURIComponent(execution.run_id)}/executions/${encodeURIComponent(execution.node_id)}/${execution.stage_index}-${execution.attempt}/transcript`)
-    const response = await fetchJsonWithValidation(url, undefined, endpoint, (payload) => {
-        const record = expectObjectRecord(payload, endpoint)
-        return Array.isArray(record.records) ? record.records : []
-    })
-    let prompt: RunExecutionPrompt | null = null
-    const segments = response.flatMap((value): RunTranscriptSegment[] => {
-        const record = asUnknownRecord(value)
-        const turn = asUnknownRecord(record?.turn)
-        if (record?.type === 'turn_upsert' && turn?.id === 'prompt' && typeof turn.content === 'string') {
-            prompt = {
-                run_id: execution.run_id,
-                node_id: execution.node_id,
-                stage_index: execution.stage_index,
-                attempt: execution.attempt,
-                content: turn.content,
-            }
-            return []
-        }
-        if (record?.type !== 'segment_upsert') return []
-        const segment = parseConversationSegmentResponse(record.segment)
-        if (!segment) return []
-        return [{
-            ...segment,
-            node_id: execution.node_id,
-            stage_index: execution.stage_index,
-            attempt: execution.attempt,
-            latest_sequence: typeof record.source_event_sequence === 'number' ? record.source_event_sequence : 0,
-            source_scope: sourceScope,
-            source_flow_name: null,
-            source_parent_node_id: null,
-            source_run_id: execution.run_id,
-        }]
-    })
-    return { segments, prompt }
+/** Resolves one execution's `run_node` conversation id, project path, and newest transcript page. */
+export async function fetchExecutionTranscriptPageValidated(
+    runId: string,
+    nodeId: string,
+    stageIndex: number,
+    attempt: number,
+    init?: RequestInit,
+): Promise<ExecutionTranscriptPage> {
+    const endpoint = '/attractor/pipelines/{id}/executions/{node}/{identity}/transcript'
+    const url = attractorUrl(`/pipelines/${encodeURIComponent(runId)}/executions/${encodeURIComponent(nodeId)}/${stageIndex}-${attempt}/transcript`)
+    return fetchJsonWithValidation(url, init, endpoint, parseExecutionTranscriptPageResponse)
 }

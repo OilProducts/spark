@@ -70,6 +70,7 @@ export interface ConversationTurnResponse {
 }
 
 export type ConversationChatMode = 'chat' | 'plan'
+export type ConversationScope = 'workspace' | 'run_node'
 
 export interface ConversationSegmentResponse {
     id: string
@@ -302,6 +303,7 @@ export interface ConversationStreamDeltaEventResponse {
 
 /** Metadata and summary of a conversation; never its transcript. */
 export interface ConversationRowPayload {
+    scope: ConversationScope
     handle: string | null
     project_path: string
     title: string
@@ -869,6 +871,7 @@ function parseConversationRowPayload(value: unknown, endpoint: string): Conversa
     const modelSettingsView = record.settings == null ? undefined : parseModelSettingsView(record.settings, endpoint)
     const settingsRevision = typeof metadata.settings_revision === 'number' ? String(metadata.settings_revision) : metadata.settings_revision
     return {
+        scope: record.scope === 'run_node' ? 'run_node' : 'workspace',
         handle: asOptionalNullableString(record.handle) ?? null,
         project_path: expectString(record.project_path, endpoint, 'project_path'),
         title: asOptionalString(record.title) || 'New thread',

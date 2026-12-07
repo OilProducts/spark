@@ -145,7 +145,7 @@ const pruneRemovedProjectsState = (
 
     const nextHomeConversationsById = { ...state.homeConversationCache.conversationsById }
     Object.entries(state.homeConversationCache.conversationsById).forEach(([conversationId, conversation]) => {
-        if (removedPathSet.has(normalizeProjectPath(conversation.project_path))) {
+        if (conversation.scope !== 'run_node' && removedPathSet.has(normalizeProjectPath(conversation.project_path))) {
             removedConversationIds.add(conversationId)
             delete nextHomeConversationsById[conversationId]
         }
