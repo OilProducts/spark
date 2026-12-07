@@ -520,6 +520,7 @@ mod live_queue_tests {
                 .map(|(c, t)| (c.to_string(), t.to_string()))
                 .collect(),
             projects_changed: false,
+            ..Default::default()
         }
     }
 

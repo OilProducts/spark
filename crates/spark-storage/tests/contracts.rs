@@ -8,6 +8,8 @@ mod conversation_seed;
 mod environment_contracts;
 #[path = "../../test-fixtures/isolated_spark_env.rs"]
 mod isolated_spark_env;
+#[path = "contracts/run_storage_contracts.rs"]
+mod run_storage_contracts;
 #[path = "contracts/storage_contracts.rs"]
 mod storage_contracts;
 #[path = "contracts/workspace_project_contracts.rs"]

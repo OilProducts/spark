@@ -9,10 +9,11 @@
 //! selects the replacement rows a client at cursor `R` needs to reach watermark
 //! `H`. [`super::ConversationStore`] owns the one connection per Spark home.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, Weak};
+use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -20,10 +21,12 @@ use serde_json::Value;
 
 use crate::error::{Result, StorageError};
 
+use super::store::{CommitListener, CommitNotice};
+
 /// File name of the state database inside the Spark home.
 pub const STATE_DATABASE_FILE_NAME: &str = "state.sqlite3";
 /// Schema version written to `store_meta`; any other stored version fails closed.
-pub const STATE_DATABASE_SCHEMA_VERSION: i64 = 11;
+pub const STATE_DATABASE_SCHEMA_VERSION: i64 = 12;
 /// Maximum rows returned by one catch-up before a resync is required.
 pub const CATCH_UP_MAX_ROWS: usize = 1000;
 /// Maximum payload bytes returned by one catch-up before a resync is required.
@@ -228,10 +231,55 @@ CREATE TABLE workflow_milestones (
     milestone_id TEXT NOT NULL UNIQUE,
     entry TEXT NOT NULL CHECK (json_type(entry) = 'object')
 );
-CREATE TABLE workflow_projection (
-    run_id TEXT PRIMARY KEY,
-    state TEXT NOT NULL CHECK (json_type(state) = 'object')
+-- Workflow runs, launch contexts, checkpoints and ordered per-run events.
+CREATE TABLE runs (
+    run_id TEXT PRIMARY KEY CHECK (length(run_id) > 0),
+    project_id TEXT NOT NULL CHECK (length(project_id) > 0),
+    project_path TEXT NOT NULL,
+    working_directory TEXT NOT NULL,
+    owner_conversation_id TEXT,
+    title TEXT,
+    status TEXT NOT NULL,
+    parent_run_id TEXT,
+    parent_node_id TEXT,
+    root_run_id TEXT NOT NULL CHECK (length(root_run_id) > 0),
+    child_invocation_index INTEGER,
+    sort_key TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    record_json TEXT NOT NULL CHECK (json_type(record_json) = 'object'),
+    subtree_usage_json TEXT CHECK (subtree_usage_json IS NULL OR json_type(subtree_usage_json) = 'object')
+);
+CREATE INDEX runs_project_listing ON runs(project_path);
+CREATE INDEX runs_workdir_listing ON runs(working_directory);
+CREATE INDEX runs_all_listing ON runs(sort_key DESC, run_id ASC);
+CREATE INDEX runs_revision ON runs(revision, run_id);
+CREATE UNIQUE INDEX runs_child_invocation ON runs(parent_run_id, parent_node_id, child_invocation_index)
+    WHERE parent_run_id IS NOT NULL;
+CREATE INDEX runs_root ON runs(root_run_id, run_id);
+CREATE INDEX runs_active ON runs(status, run_id)
+    WHERE status IN ('queued', 'running', 'waiting', 'cancel_requested');
+CREATE INDEX runs_owner ON runs(owner_conversation_id, run_id)
+    WHERE owner_conversation_id IS NOT NULL;
+
+CREATE TABLE run_launch_contexts (
+    run_id TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE,
+    payload TEXT NOT NULL CHECK (json_type(payload) = 'object')
+);
+
+CREATE TABLE run_checkpoints (
+    run_id TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE,
+    payload TEXT NOT NULL CHECK (json_type(payload) = 'object')
+);
+
+CREATE TABLE run_events (
+    run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL CHECK (seq >= 1),
+    event_type TEXT NOT NULL CHECK (length(event_type) > 0),
+    emitted_at TEXT NOT NULL,
+    payload TEXT NOT NULL CHECK (json_type(payload) = 'object'),
+    PRIMARY KEY (run_id, seq)
 ) WITHOUT ROWID;
+CREATE INDEX run_events_type ON run_events(run_id, event_type, seq);
 -- Environments (see crate::environment): tokens this home issued to peers,
 -- its single-use pairing codes, its links to other homes, and the
 -- delegations it sent and admitted. Secrets are stored only as hashes,
@@ -402,8 +450,13 @@ const UNSETTLED_CONVERSATIONS_SQL: &str = "SELECT c.id, c.project_path FROM conv
      WHERE s.status = 'delivery_pending' AND s.conversation_id = c.id AND s.deleted = 0)) \
      ORDER BY c.id";
 
-/// The app-owned conversation database.
-pub struct ConversationDatabase {
+/// Process-local registry of live [`StateDatabase`] handles keyed by normalized
+/// database path so conversations and runs share one connection, commit
+/// listener, and wakeup condvar per Spark home.
+static SHARED_DATABASES: OnceLock<Mutex<HashMap<PathBuf, Weak<StateDatabase>>>> = OnceLock::new();
+
+/// The app-owned SQLite state database for one Spark home.
+pub struct StateDatabase {
     path: PathBuf,
     generation: String,
     connection: Mutex<Connection>,
@@ -412,6 +465,15 @@ pub struct ConversationDatabase {
     injected_checkpoints: Mutex<VecDeque<CheckpointFault>>,
     /// Set by each committed write; cleared by a complete passive checkpoint.
     written_since_checkpoint: AtomicBool,
+    /// Installed by the owning store; called after commits while the database
+    /// connection mutex is held so notices arrive in commit order.
+    commit_listener: RwLock<Option<CommitListener>>,
+    /// Monotonic generation incremented after every committed run write so
+    /// blocked human-gate waiters wake immediately.
+    // ponytail: single global condvar is plenty for local concurrency where at
+    // most a handful of human gates block simultaneously and each wakeup is one
+    // indexed PK lookup; switch to per-run condvars if concurrent gate counts grow.
+    run_wakeup: (Mutex<u64>, Condvar),
 }
 
 /// A cleanup checkpoint result to inject in place of the real one.
@@ -648,11 +710,53 @@ pub struct ReadTransaction<'a> {
     watermark: i64,
 }
 
-impl ConversationDatabase {
+impl StateDatabase {
     /// Open or create `$SPARK_HOME/state.sqlite3`.
     pub fn open(spark_home: impl AsRef<Path>) -> Result<Self> {
         let path = spark_home.as_ref().join(STATE_DATABASE_FILE_NAME);
-        let connection = open_state_database(spark_home.as_ref())?;
+        let (connection, _) = open_state_database_with_path(spark_home.as_ref())?;
+        Self::from_connection(path, connection)
+    }
+
+    /// Open or reuse the process-shared [`StateDatabase`] for `spark_home`.
+    ///
+    /// Cache hits normalize the database path without calling
+    /// `prepare_private_files`; misses hold the registry lock across open and
+    /// registration so concurrent first-time openers share one handle.
+    pub fn open_shared(spark_home: impl AsRef<Path>) -> Result<Arc<Self>> {
+        let spark_home = spark_home.as_ref();
+        let db_path = spark_home.join(STATE_DATABASE_FILE_NAME);
+        let normalized =
+            spark_common::paths::normalize_path(&db_path).unwrap_or_else(|_| db_path.clone());
+
+        let registry = SHARED_DATABASES.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut map = registry.lock().unwrap_or_else(|poison| poison.into_inner());
+
+        if let Some(existing) = map.get(&normalized).and_then(Weak::upgrade) {
+            return Ok(existing);
+        }
+
+        let (connection, resolved_path) = open_state_database_with_path(spark_home)?;
+        let resolved_key = spark_common::paths::normalize_path(&resolved_path)
+            .unwrap_or_else(|_| resolved_path.clone());
+
+        if resolved_key != normalized {
+            if let Some(existing) = map.get(&resolved_key).and_then(Weak::upgrade) {
+                map.insert(normalized, Arc::downgrade(&existing));
+                return Ok(existing);
+            }
+        }
+
+        let database = Arc::new(Self::from_connection(resolved_path, connection)?);
+        map.retain(|_, weak| weak.strong_count() > 0);
+        map.insert(resolved_key.clone(), Arc::downgrade(&database));
+        if normalized != resolved_key {
+            map.insert(normalized, Arc::downgrade(&database));
+        }
+        Ok(database)
+    }
+
+    fn from_connection(path: PathBuf, connection: Connection) -> Result<Self> {
         let generation = connection.query_row(
             "SELECT generation FROM store_meta WHERE singleton = 1",
             [],
@@ -665,7 +769,83 @@ impl ConversationDatabase {
             connection: Mutex::new(connection),
             injected_checkpoints: Mutex::new(VecDeque::new()),
             written_since_checkpoint: AtomicBool::new(false),
+            commit_listener: RwLock::new(None),
+            run_wakeup: (Mutex::new(0), Condvar::new()),
         })
+    }
+
+    /// Install the commit listener, replacing any earlier one. It runs while
+    /// the database connection mutex is held, so it must not reenter the
+    /// database or store.
+    pub fn set_commit_listener(&self, listener: CommitListener) {
+        *self
+            .commit_listener
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(listener);
+    }
+
+    /// Wake live subscribers about a committed write. Called while the
+    /// database is serialized so notices arrive in commit order; the listener
+    /// must not block or reenter the database.
+    pub fn notify_commit(&self, notice: &CommitNotice) {
+        let listener = self
+            .commit_listener
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        if let Some(listener) = listener {
+            listener(notice);
+        }
+    }
+
+    /// Snapshot the monotonic run-wakeup generation before reading run state.
+    pub fn run_wakeup_generation(&self) -> u64 {
+        *self
+            .run_wakeup
+            .0
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Block until a run commit advances past `seen_generation` or `timeout`
+    /// elapses, returning the observed generation.
+    pub fn wait_for_run_change(&self, seen_generation: u64, timeout: Duration) -> u64 {
+        let (lock, condvar) = &self.run_wakeup;
+        let guard = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+        if *guard != seen_generation {
+            return *guard;
+        }
+        let (guard, _) = condvar
+            .wait_timeout_while(guard, timeout, |current| *current == seen_generation)
+            .unwrap_or_else(|poison| poison.into_inner());
+        *guard
+    }
+
+    pub(crate) fn signal_run_wakeup(&self) {
+        let (lock, condvar) = &self.run_wakeup;
+        let mut generation = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+        *generation = generation.wrapping_add(1);
+        condvar.notify_all();
+    }
+
+    pub(crate) fn mark_written_since_checkpoint(&self) {
+        self.written_since_checkpoint.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn lock_connection(&self) -> MutexGuard<'_, Connection> {
+        self.lock()
+    }
+
+    /// Read the newest `limit` workflow milestones (oldest first) and the
+    /// current highest `seq` (`-1` when empty) in one snapshot.
+    pub fn workflow_milestones_tail(&self, limit: usize) -> Result<(i64, Vec<Value>)> {
+        self.read(|read| read.workflow_milestones_tail(limit))
+    }
+
+    /// Read workflow milestones with `seq > after_seq` in ascending order,
+    /// returning `(last_seq, entries)`.
+    pub fn workflow_milestones_after(&self, after_seq: i64) -> Result<(i64, Vec<Value>)> {
+        self.read(|read| read.workflow_milestones_after(after_seq))
     }
 
     /// The destructive-cleanup barrier. Holding the connection, so no write
@@ -927,10 +1107,15 @@ impl ConversationDatabase {
 /// without the conversation store, including other processes, use their own
 /// short-lived connection; WAL lets them read beside the store's writer.
 pub fn open_state_database(spark_home: &Path) -> Result<Connection> {
+    let (connection, _) = open_state_database_with_path(spark_home)?;
+    Ok(connection)
+}
+
+fn open_state_database_with_path(spark_home: &Path) -> Result<(Connection, PathBuf)> {
     std::fs::create_dir_all(spark_home)
         .map_err(|source| StorageError::io("create directory", spark_home, source))?;
     let path = spark_home.join(STATE_DATABASE_FILE_NAME);
-    let mut connection = connect(&path)?;
+    let (mut connection, resolved_path) = connect(&path)?;
     configure(&connection, &path)?;
     let version = |connection: &Connection| -> Result<Option<i64>> {
         let initialized: bool = connection.query_row(
@@ -976,12 +1161,15 @@ pub fn open_state_database(spark_home: &Path) -> Result<Connection> {
             expected: STATE_DATABASE_SCHEMA_VERSION,
         });
     }
-    Ok(connection)
+    Ok((connection, resolved_path))
 }
 
 #[cfg(not(unix))]
-fn connect(path: &Path) -> Result<Connection> {
-    Ok(Connection::open(path)?)
+fn connect(path: &Path) -> Result<(Connection, PathBuf)> {
+    let connection = Connection::open(path)?;
+    let resolved =
+        spark_common::paths::canonicalize_clean(path).unwrap_or_else(|_| path.to_path_buf());
+    Ok((connection, resolved))
 }
 
 /// Opens the state database only after making it and its present sidecars
@@ -989,12 +1177,13 @@ fn connect(path: &Path) -> Result<Connection> {
 /// following a link, so a file that disappears in between fails instead of
 /// being recreated with the default mode; new sidecars inherit its mode.
 #[cfg(unix)]
-fn connect(path: &Path) -> Result<Connection> {
+fn connect(path: &Path) -> Result<(Connection, PathBuf)> {
     use rusqlite::OpenFlags;
     let resolved = prepare_private_files(path)?;
     let flags =
         (OpenFlags::default() - OpenFlags::SQLITE_OPEN_CREATE) | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    Ok(Connection::open_with_flags(resolved, flags)?)
+    let connection = Connection::open_with_flags(&resolved, flags)?;
+    Ok((connection, resolved))
 }
 
 /// Owner read and write: the state database holds bearer secrets.
@@ -1152,6 +1341,7 @@ fn require_live(connection: &Connection, conversation_id: &str) -> Result<()> {
 }
 
 fn configure(connection: &Connection, path: &Path) -> Result<()> {
+    connection.busy_timeout(Duration::from_secs(5))?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
     let journal_mode: String =
         connection.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
@@ -1967,6 +2157,48 @@ impl ReadTransaction<'_> {
                 })
             })
             .collect()
+    }
+
+    /// Newest `limit` workflow milestones (oldest first) and the snapshot's
+    /// highest `seq` (`-1` when the table is empty).
+    pub fn workflow_milestones_tail(&self, limit: usize) -> Result<(i64, Vec<Value>)> {
+        let last_seq: i64 = self.tx.query_row(
+            "SELECT coalesce(max(seq), -1) FROM workflow_milestones",
+            [],
+            |row| row.get(0),
+        )?;
+        let mut statement = self.tx.prepare_cached(
+            "SELECT entry FROM (SELECT seq, entry FROM workflow_milestones \
+             ORDER BY seq DESC LIMIT ?1) ORDER BY seq ASC",
+        )?;
+        let entries = statement
+            .query_map([limit as i64], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let parsed = entries
+            .iter()
+            .map(|text| parse(text))
+            .collect::<Result<Vec<_>>>()?;
+        Ok((last_seq, parsed))
+    }
+
+    /// Workflow milestones with `seq > after_seq`, oldest first, together with
+    /// the highest returned `seq` (or `after_seq` when none matched).
+    pub fn workflow_milestones_after(&self, after_seq: i64) -> Result<(i64, Vec<Value>)> {
+        let mut statement = self.tx.prepare_cached(
+            "SELECT seq, entry FROM workflow_milestones WHERE seq > ?1 ORDER BY seq ASC",
+        )?;
+        let rows = statement
+            .query_map([after_seq], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut last_seq = after_seq;
+        let mut entries = Vec::with_capacity(rows.len());
+        for (seq, text) in rows {
+            last_seq = seq;
+            entries.push(parse(&text)?);
+        }
+        Ok((last_seq, entries))
     }
 
     fn json_rows<T>(

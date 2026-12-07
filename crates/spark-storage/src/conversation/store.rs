@@ -16,7 +16,7 @@ use fs2::FileExt;
 use crate::error::{Result, StorageError};
 use crate::{DeletedProjectRecord, ProjectRegistry};
 
-use super::database::{ConversationDatabase, ProjectDeletionMarker};
+use super::database::{ProjectDeletionMarker, StateDatabase};
 
 /// Held exclusively for the app's lifetime; never unlinked.
 pub const SERVER_LOCK_FILE_NAME: &str = "server.lock";
@@ -34,8 +34,8 @@ const PASSIVE_CHECKPOINT_INTERVAL: std::time::Duration = std::time::Duration::fr
 /// subscribers, who read the changed rows themselves. It must not block.
 pub type CommitListener = Arc<dyn Fn(&CommitNotice) + Send + Sync>;
 
-/// One committed write: the conversations it changed and its revision, and
-/// the open content it ended, whose live display copies are now obsolete.
+/// One committed write: the conversations and runs it changed and its revision,
+/// and the open content it ended, whose live display copies are now obsolete.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommitNotice {
     pub revision: i64,
@@ -47,18 +47,44 @@ pub struct CommitNotice {
     pub settled_executions: Vec<(String, String)>,
     /// Whether this commit changed the project registry.
     pub projects_changed: bool,
+    /// Touched runs (including bumped ancestors): (run_id, project_path, working_directory).
+    pub runs: Vec<(String, String, String)>,
+    /// True when any `runs` row updated or bumped revision for overview catch-up.
+    pub runs_overview_changed: bool,
+    /// True when a new row was inserted into `workflow_milestones`.
+    pub workflow_log_changed: bool,
+    /// Runs transitioning to terminal status or finishing `write_result`.
+    pub terminal_run_ids: Vec<String>,
+    /// Root run IDs (with `owner_conversation_id IS NOT NULL`) needing inbox
+    /// reconciliation: terminal, paused/resumed, result-ready, pending question
+    /// (root or child), answered gate / wait-exit resume, or recovery wait.
+    pub inbox_run_ids: Vec<String>,
+}
+
+impl CommitNotice {
+    /// Whether this notice carries any observable change for listeners.
+    pub fn has_changes(&self) -> bool {
+        !self.conversations.is_empty()
+            || !self.closed_segments.is_empty()
+            || !self.settled_executions.is_empty()
+            || self.projects_changed
+            || !self.runs.is_empty()
+            || self.runs_overview_changed
+            || self.workflow_log_changed
+            || !self.terminal_run_ids.is_empty()
+            || !self.inbox_run_ids.is_empty()
+    }
 }
 
 /// The one conversation store of a running Spark app.
 pub struct ConversationStore {
     home_dir: PathBuf,
     registry: ProjectRegistry,
-    database: ConversationDatabase,
+    database: Arc<StateDatabase>,
     project_gates: Mutex<HashMap<String, Arc<RwLock<()>>>>,
     pending_deletions: Mutex<HashSet<String>>,
     /// Handles promised to conversations before their first commit.
     reserved_handles: Mutex<HashMap<String, String>>,
-    commit_listener: RwLock<Option<CommitListener>>,
     environment_id: String,
     // Declared last so the database closes before the lock is released.
     _home_lock: fs::File,
@@ -101,7 +127,7 @@ impl ConversationStore {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let environment_id = crate::environment::ensure_environment_id(&home_dir)?;
-        let database = ConversationDatabase::open(&home_dir)?;
+        let database = StateDatabase::open_shared(&home_dir)?;
         let markers = database.read(|read| read.project_deletions())?;
         let store = Self {
             registry: ProjectRegistry::new(home_dir.clone()),
@@ -115,7 +141,6 @@ impl ConversationStore {
                     .collect(),
             ),
             reserved_handles: Mutex::new(HashMap::new()),
-            commit_listener: RwLock::new(None),
             environment_id,
             _home_lock: lock,
         };
@@ -155,10 +180,7 @@ impl ConversationStore {
     /// Install the app's commit listener, replacing any earlier one. It runs
     /// while the database is held, so it must not reenter the store.
     pub fn set_commit_listener(&self, listener: CommitListener) {
-        *self
-            .commit_listener
-            .write()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(listener);
+        self.database.set_commit_listener(listener);
     }
 
     /// Wake live subscribers about a committed write. Called while the
@@ -166,14 +188,7 @@ impl ConversationStore {
     /// listener must not block or reenter the store. A lost notice is closed
     /// by the subscriber's heartbeat catch-up.
     pub(crate) fn notify_commit(&self, notice: CommitNotice) {
-        let listener = self
-            .commit_listener
-            .read()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone();
-        if let Some(listener) = listener {
-            listener(&notice);
-        }
+        self.database.notify_commit(&notice);
     }
 
     /// Notify live subscribers that the project registry changed.
@@ -196,7 +211,7 @@ impl ConversationStore {
         Ok(paths)
     }
 
-    pub fn database(&self) -> &ConversationDatabase {
+    pub fn database(&self) -> &StateDatabase {
         &self.database
     }
 
@@ -245,6 +260,7 @@ impl ConversationStore {
                         closed_segments: Vec::new(),
                         settled_executions: open.clone(),
                         projects_changed: *project_deleted,
+                        ..CommitNotice::default()
                     })
                 },
             )?;

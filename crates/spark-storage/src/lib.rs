@@ -20,6 +20,9 @@ pub mod environment;
 /// Storage error types.
 pub mod error;
 
+/// SQLite storage primitives for workflow runs, checkpoints, and events.
+pub mod runs;
+
 /// Revision-checked settings documents and backed-up version transitions.
 pub mod settings;
 
@@ -37,8 +40,9 @@ pub use codecs::{
     append_jsonl, read_json, read_json_optional, read_jsonl, write_json_atomic, JsonLinesOptions,
     JsonLinesPolicy, JsonWriteOptions,
 };
-pub use conversation::ConversationStore;
+pub use conversation::{ConversationStore, StateDatabase};
 pub use error::{Result, StorageError};
+pub use runs::{RunWriteTransaction, StoredRunEventRow, StoredRunOwner, StoredRunRow};
 pub use workspace_conversations::{
     normalize_conversation_handle, ConversationHandleMatch, ConversationRepository,
     RawConversationLogLine, CONVERSATION_STATE_SCHEMA_VERSION,

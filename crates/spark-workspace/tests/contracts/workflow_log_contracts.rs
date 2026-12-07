@@ -188,19 +188,8 @@ fn a_retry_without_progress_logs_each_milestone_once_and_tail_applies_limit() {
     let entries = project_run_milestones(&settings, "run-tail", &[]).expect("started");
     assert_eq!(entries.len(), 1);
 
-    // A retry that lost the run's progress re-derives the same milestone;
-    // its id is already logged, so it is not appended again.
-    rusqlite::Connection::open(
-        settings
-            .data_dir
-            .join(spark_storage::conversation::STATE_DATABASE_FILE_NAME),
-    )
-    .unwrap()
-    .execute(
-        "DELETE FROM workflow_projection WHERE run_id = 'run-tail'",
-        [],
-    )
-    .unwrap();
+    // Re-projecting the same run re-derives the same milestone; its id is
+    // already logged (UNIQUE(milestone_id)), so it is not appended again.
     assert!(project_run_milestones(&settings, "run-tail", &[])
         .expect("retry")
         .is_empty());

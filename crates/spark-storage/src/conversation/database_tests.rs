@@ -4,16 +4,16 @@
 use serde_json::json;
 
 use super::database::{
-    ArtifactRow, AttachmentRow, CatchUp, ChangeBatch, ChangeScope, ConversationDatabase,
-    ConversationRow, ConversationScope, EntityKind, PageRead, ResetReason, SegmentRow, TurnPage,
+    ArtifactRow, AttachmentRow, CatchUp, ChangeBatch, ChangeScope, ConversationRow,
+    ConversationScope, EntityKind, PageRead, ResetReason, SegmentRow, StateDatabase, TurnPage,
     TurnRow, CATCH_UP_MAX_BYTES, CATCH_UP_MAX_ROWS, STATE_DATABASE_FILE_NAME,
     STATE_DATABASE_SCHEMA_VERSION,
 };
 use crate::StorageError;
 
-fn open() -> (tempfile::TempDir, ConversationDatabase) {
+fn open() -> (tempfile::TempDir, StateDatabase) {
     let temp = tempfile::tempdir().expect("tempdir");
-    let database = ConversationDatabase::open(temp.path().join("spark-home")).expect("open");
+    let database = StateDatabase::open(temp.path().join("spark-home")).expect("open");
     (temp, database)
 }
 
@@ -84,11 +84,11 @@ fn attachment(conversation_id: &str, id: &str, status: &str) -> AttachmentRow {
     }
 }
 
-fn watermark(database: &ConversationDatabase) -> i64 {
+fn watermark(database: &StateDatabase) -> i64 {
     database.read(|read| Ok(read.watermark())).expect("read")
 }
 
-fn batch(database: &ConversationDatabase, scope: ChangeScope<'_>, since: i64) -> ChangeBatch {
+fn batch(database: &StateDatabase, scope: ChangeScope<'_>, since: i64) -> ChangeBatch {
     match database
         .read(|read| read.changes(scope, database.generation(), since))
         .expect("changes")
@@ -98,10 +98,7 @@ fn batch(database: &ConversationDatabase, scope: ChangeScope<'_>, since: i64) ->
     }
 }
 
-fn page(
-    database: &ConversationDatabase,
-    before: Option<&crate::conversation::PageCursor>,
-) -> TurnPage {
+fn page(database: &StateDatabase, before: Option<&crate::conversation::PageCursor>) -> TurnPage {
     match database
         .read(|read| read.page("c1", 2, before))
         .expect("page")
@@ -115,9 +112,10 @@ fn page(
 fn open_configures_pragmas_and_keeps_generation_across_reopen() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("spark-home");
-    let database = ConversationDatabase::open(&home).expect("open");
+    let database = StateDatabase::open(&home).expect("open");
 
     assert_eq!(database.path(), home.join(STATE_DATABASE_FILE_NAME));
+    assert_eq!(database.pragma("busy_timeout").unwrap(), "5000");
     assert_eq!(database.pragma("journal_mode").unwrap(), "wal");
     assert_eq!(database.pragma("synchronous").unwrap(), "1", "NORMAL");
     assert_eq!(database.pragma("foreign_keys").unwrap(), "1");
@@ -129,7 +127,7 @@ fn open_configures_pragmas_and_keeps_generation_across_reopen() {
     assert_eq!(watermark(&database), 0);
     drop(database);
 
-    let reopened = ConversationDatabase::open(&home).expect("reopen");
+    let reopened = StateDatabase::open(&home).expect("reopen");
     assert_eq!(reopened.generation(), generation);
     let (_other_temp, other) = open();
     assert_ne!(other.generation(), generation);
@@ -139,7 +137,7 @@ fn open_configures_pragmas_and_keeps_generation_across_reopen() {
 fn unsupported_schema_version_fails_open_without_wiping_rows() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("spark-home");
-    let database = ConversationDatabase::open(&home).expect("open");
+    let database = StateDatabase::open(&home).expect("open");
     database
         .write(|write| write.put_conversation(&conversation("c1", "/p", "t1")))
         .expect("write");
@@ -149,7 +147,7 @@ fn unsupported_schema_version_fails_open_without_wiping_rows() {
     raw.execute("UPDATE store_meta SET schema_version = 99", [])
         .unwrap();
 
-    let error = ConversationDatabase::open(&home)
+    let error = StateDatabase::open(&home)
         .err()
         .expect("future schema must fail");
     assert!(
@@ -167,8 +165,11 @@ fn unsupported_schema_version_fails_open_without_wiping_rows() {
     assert!(
         message.contains("stop every Spark server")
             && message.contains("remove exactly")
+            && message.contains("workflow runs, checkpoints, run events")
             && message.contains("registered projects and their model settings")
-            && message.contains("config/spark.toml, project files and run records are kept"),
+            && message.contains(
+                "config/spark.toml, project files and on-disk run artifacts (logs/, artifacts/, result/, manifest.json) are kept"
+            ),
         "{message}"
     );
     let rows: i64 = raw
@@ -181,7 +182,7 @@ fn unsupported_schema_version_fails_open_without_wiping_rows() {
 fn inbox_tables_arrive_with_a_new_schema_version_and_older_databases_fail_closed() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("spark-home");
-    let database = ConversationDatabase::open(&home).expect("open");
+    let database = StateDatabase::open(&home).expect("open");
     database
         .write(|write| write.put_conversation(&conversation("c1", "/p", "t1")))
         .expect("write");
@@ -204,7 +205,7 @@ fn inbox_tables_arrive_with_a_new_schema_version_and_older_databases_fail_closed
     // or migrated.
     raw.execute("UPDATE store_meta SET schema_version = 6", [])
         .unwrap();
-    let error = ConversationDatabase::open(&home)
+    let error = StateDatabase::open(&home)
         .err()
         .expect("an older schema must fail");
     assert!(
@@ -225,7 +226,7 @@ fn inbox_tables_arrive_with_a_new_schema_version_and_older_databases_fail_closed
 fn a_v7_store_with_retired_proposed_plans_is_refused() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("spark-home");
-    let database = ConversationDatabase::open(&home).expect("open");
+    let database = StateDatabase::open(&home).expect("open");
     // What a v7 server wrote for a plan awaiting review: the retired
     // collection's row and the attention flag it set.
     database
@@ -248,7 +249,7 @@ fn a_v7_store_with_retired_proposed_plans_is_refused() {
         .unwrap();
 
     // Refused before any page, window, catch-up or attention summary reads it.
-    let error = ConversationDatabase::open(&home)
+    let error = StateDatabase::open(&home)
         .err()
         .expect("a v7 store must fail");
     assert!(
@@ -270,7 +271,7 @@ fn a_v7_store_with_retired_proposed_plans_is_refused() {
 fn a_v7_store_without_proposed_plans_is_refused_without_mutation() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("spark-home");
-    let database = ConversationDatabase::open(&home).expect("open");
+    let database = StateDatabase::open(&home).expect("open");
     database
         .write(|write| {
             write.put_conversation(&ConversationRow {
@@ -286,7 +287,7 @@ fn a_v7_store_without_proposed_plans_is_refused_without_mutation() {
     raw.execute("UPDATE store_meta SET schema_version = 7", [])
         .unwrap();
 
-    let error = ConversationDatabase::open(&home)
+    let error = StateDatabase::open(&home)
         .err()
         .expect("any v7 store must fail closed");
     assert!(
@@ -321,8 +322,8 @@ fn a_v7_store_without_proposed_plans_is_refused_without_mutation() {
 fn tool_outputs_work_and_older_schema_versions_fail_closed() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("spark-home");
-    let database = ConversationDatabase::open(&home).expect("open");
-    assert_eq!(STATE_DATABASE_SCHEMA_VERSION, 11);
+    let database = StateDatabase::open(&home).expect("open");
+    assert_eq!(STATE_DATABASE_SCHEMA_VERSION, 12);
     database
         .write(|write| {
             write.put_conversation(&conversation("c1", "/p", "t1"))?;
@@ -388,12 +389,12 @@ fn tool_outputs_work_and_older_schema_versions_fail_closed() {
     assert_eq!(database.read(|r| r.tool_output("c2", "s3")).unwrap(), None);
     drop(database);
 
-    // Earlier schema stores (v8 and v9) fail closed without mutating stored data.
+    // Earlier schema stores (v8, v9, and v11) fail closed without mutating stored data.
     let raw = rusqlite::Connection::open(home.join(STATE_DATABASE_FILE_NAME)).unwrap();
-    for old_version in [8, 9] {
+    for old_version in [8, 9, 11] {
         raw.execute("UPDATE store_meta SET schema_version = ?1", [old_version])
             .unwrap();
-        let error = ConversationDatabase::open(&home)
+        let error = StateDatabase::open(&home)
             .err()
             .expect("an older store must fail closed");
         assert!(

@@ -208,31 +208,21 @@ impl WorkflowMilestones {
             source,
         })
     }
-    /// In one immediate transaction, hands `project` the run's stored
-    /// progress and records the `(milestone id, entry)` pairs and next
-    /// progress it returns. Each entry gets the next sequence number as its
-    /// `seq`; an id already logged is skipped, so a retry never duplicates a
-    /// milestone or advances progress without it. Returns the new entries.
+    /// In one immediate transaction, records the `(milestone id, entry)` pairs
+    /// returned by `project`. Each entry gets the next sequence number as its
+    /// `seq`; an id already logged is skipped via `UNIQUE(milestone_id)`, so a
+    /// retry never duplicates a milestone. Returns the newly recorded entries.
     pub fn record<E: From<StorageError>>(
         &self,
-        run_id: &str,
+        _run_id: &str,
         project: impl FnOnce(Option<Value>) -> Result<(Vec<(String, Value)>, Value), E>,
     ) -> Result<Vec<Value>, E> {
         let mut connection = open_state_database(&self.home)?;
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StorageError::from)?;
-        let progress: Option<String> = tx
-            .query_row(
-                "SELECT state FROM workflow_projection WHERE run_id = ?1",
-                [run_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(StorageError::from)?;
-        let progress = progress.map(|text| self.parse(&text)).transpose()?;
-        let (milestones, next) = project(progress.clone())?;
-        if milestones.is_empty() && progress.as_ref() == Some(&next) {
+        let (milestones, _next) = project(None)?;
+        if milestones.is_empty() {
             return Ok(Vec::new());
         }
         let mut recorded = Vec::new();
@@ -256,13 +246,9 @@ impl WorkflowMilestones {
                 recorded.push(entry);
             }
         }
-        tx.execute(
-            "INSERT INTO workflow_projection (run_id, state) VALUES (?1, ?2) \
-             ON CONFLICT DO UPDATE SET state = excluded.state",
-            params![run_id, next.to_string()],
-        )
-        .map_err(StorageError::from)?;
-        tx.commit().map_err(StorageError::from)?;
+        if !recorded.is_empty() {
+            tx.commit().map_err(StorageError::from)?;
+        }
         Ok(recorded)
     }
     /// The newest `limit` entries, oldest first.
