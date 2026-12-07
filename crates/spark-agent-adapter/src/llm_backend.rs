@@ -17,7 +17,8 @@ use crate::claude_code::{
 use crate::codergen::{
     ActiveCodergenSession, CodergenBackend, CodergenBackendOutput, CodergenBackendRequest,
     CodergenBackendResponse, CodergenError, CodergenEventSink, CodergenSessionInterventionBroker,
-    CodergenStreamEvent, NATIVE_SESSION_HISTORY_METADATA_KEY, SESSION_HISTORY_PATH_METADATA_KEY,
+    CodergenStreamEvent, HumanWaitClock, ALLOW_QUESTIONS_METADATA_KEY,
+    NATIVE_SESSION_HISTORY_METADATA_KEY, SESSION_HISTORY_PATH_METADATA_KEY,
     SESSION_NAME_METADATA_KEY,
 };
 use crate::codex_app_server::{CodexAppServerBackend, CodexAppServerError};
@@ -31,7 +32,8 @@ const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Clone, Default)]
 pub struct RustLlmCodergenBackend {
-    clarification_handler: Option<crate::codergen::ClarificationHandler>,
+    allow_questions: bool,
+    human_wait_clock: HumanWaitClock,
     cancel_check: Option<crate::codergen::CancelCheck>,
     intervention_broker: Option<CodergenSessionInterventionBroker>,
     /// The last ACP attempt's exchange history, by session id, which its
@@ -48,7 +50,8 @@ impl RustLlmCodergenBackend {
         intervention_broker: CodergenSessionInterventionBroker,
     ) -> Self {
         Self {
-            clarification_handler: None,
+            allow_questions: false,
+            human_wait_clock: HumanWaitClock::default(),
             cancel_check: None,
             intervention_broker: Some(intervention_broker),
             resume: None,
@@ -57,8 +60,12 @@ impl RustLlmCodergenBackend {
 }
 
 impl CodergenBackend for RustLlmCodergenBackend {
-    fn set_clarification_handler(&mut self, handler: crate::codergen::ClarificationHandler) {
-        self.clarification_handler = Some(handler);
+    fn set_allow_questions(&mut self, allow: bool) {
+        self.allow_questions = allow;
+    }
+
+    fn set_human_wait_clock(&mut self, clock: HumanWaitClock) {
+        self.human_wait_clock = clock;
     }
 
     fn set_cancel_check(&mut self, check: crate::codergen::CancelCheck) {
@@ -195,11 +202,15 @@ impl RustLlmCodergenBackend {
         }
 
         let mut agent_request = codergen_agent_turn_request(&request);
+        agent_request.metadata.insert(
+            ALLOW_QUESTIONS_METADATA_KEY.to_string(),
+            json!(self.allow_questions),
+        );
         match &owner {
-            Owner::Codex if self.clarification_handler.is_some() => {
+            Owner::Codex if self.allow_questions => {
                 agent_request.prompt.push_str("\n\nInspect available evidence before asking for clarification. Use request_user_input for unresolved questions about the user’s intent that affect the outcome, then continue the same task after the answer.");
             }
-            Owner::ClaudeCode if self.clarification_handler.is_some() => {
+            Owner::ClaudeCode if self.allow_questions => {
                 agent_request.prompt.push_str("\n\nInspect available evidence before asking for clarification. Use AskUserQuestion for unresolved questions about the user’s intent that affect the outcome, then continue the same task after the answer.");
             }
             Owner::Acp(_) => {
@@ -219,14 +230,18 @@ impl RustLlmCodergenBackend {
         let provider = owner.provider_selector();
         let _active_session =
             self.register_live_turn(&request, &agent_request, &provider, request.model.clone());
-        let stop = NodeStop::watch(&request, &agent_request, self.cancel_check.clone())?;
-        let clarification = stop.pausing(self.clarification_handler.clone());
+        let stop = NodeStop::watch(
+            &request,
+            &agent_request,
+            self.cancel_check.clone(),
+            self.human_wait_clock.clone(),
+        )?;
         let session_node = request.metadata.contains_key(SESSION_NAME_METADATA_KEY);
 
         let raw = match owner {
             Owner::Codex => {
                 let run_turn = |req: AgentTurnRequest, sink: Option<AgentTurnEventSink>| {
-                    CodexAppServerBackend::new().run_codergen_turn(req, sink, clarification.clone())
+                    CodexAppServerBackend::new().run_agent_turn_with_event_sink(req, sink)
                 };
                 // A session node whose saved thread cannot be resumed retries on a
                 // fresh thread and emits ContinuityReset instead of failing the turn;
@@ -266,19 +281,17 @@ impl RustLlmCodergenBackend {
                 }
             }
             Owner::ClaudeCode => {
-                HarnessTurnResult::ClaudeCode(ClaudeCodeBackend::new().run_codergen_turn(
-                    agent_request.clone(),
-                    turn_event_sink,
-                    clarification,
-                ))
+                let backend = ClaudeCodeBackend::new();
+                let result = if self.allow_questions {
+                    backend.run_agent_turn_with_event_sink(agent_request.clone(), turn_event_sink)
+                } else {
+                    backend.run_agent_turn_without_questions(agent_request.clone(), turn_event_sink)
+                };
+                HarnessTurnResult::ClaudeCode(result)
             }
             Owner::Acp(harness) => {
-                let result = crate::acp::run_turn(
-                    &agent_request,
-                    &harness,
-                    turn_event_sink.as_ref(),
-                    clarification,
-                );
+                let result =
+                    crate::acp::run_turn(&agent_request, &harness, turn_event_sink.as_ref());
                 HarnessTurnResult::Acp { harness, result }
             }
         };
@@ -474,7 +487,6 @@ fn runtime_error_response(failure_reason: String) -> CodergenBackendResponse {
 
 struct NodeStop {
     reason: std::sync::Arc<std::sync::Mutex<Option<Outcome>>>,
-    waits: std::sync::Arc<std::sync::Mutex<HumanWaits>>,
     done: std::sync::Arc<std::sync::atomic::AtomicBool>,
     watcher: Option<std::thread::JoinHandle<()>>,
 }
@@ -484,10 +496,11 @@ impl NodeStop {
         request: &CodergenBackendRequest,
         agent_request: &AgentTurnRequest,
         cancel_check: Option<crate::codergen::CancelCheck>,
+        waits: HumanWaitClock,
     ) -> Result<Self, CodergenError> {
         let reason = std::sync::Arc::new(std::sync::Mutex::new(None));
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let waits = std::sync::Arc::default();
+        let wait_baseline = waits.total();
         let timeout = request.timeout_seconds;
         let deadline = timeout
             .map(|seconds| {
@@ -505,7 +518,6 @@ impl NodeStop {
         if cancel_check.is_none() && deadline.is_none() {
             return Ok(Self {
                 reason,
-                waits,
                 done,
                 watcher: None,
             });
@@ -515,7 +527,7 @@ impl NodeStop {
             agent_request.conversation_id.clone(),
         );
         let watcher = std::thread::spawn({
-            let (reason, waits, done) = (reason.clone(), waits.clone(), done.clone());
+            let (reason, done) = (reason.clone(), done.clone());
             move || {
                 let mut stopped_at = None;
                 while !done.load(std::sync::atomic::Ordering::SeqCst) {
@@ -532,11 +544,7 @@ impl NodeStop {
                             });
                         } else if deadline.is_some_and(|at| {
                             // Time spent waiting on a human answer does not count.
-                            let waits = waits.lock().unwrap();
-                            waits.open == 0
-                                && at
-                                    .checked_add(waits.total)
-                                    .is_some_and(|at| std::time::Instant::now() >= at)
+                            waits.is_expired(at, wait_baseline)
                         }) {
                             *slot = Some(Outcome {
                                 status: OutcomeStatus::Error,
@@ -568,31 +576,8 @@ impl NodeStop {
         });
         Ok(Self {
             reason,
-            waits,
             done,
             watcher: Some(watcher),
-        })
-    }
-
-    /// The node's clarification handler, with its timeout paused while a
-    /// question waits for its answer: a human gate never times out.
-    fn pausing(
-        &self,
-        handler: Option<crate::codergen::ClarificationHandler>,
-    ) -> Option<crate::codergen::ClarificationHandler> {
-        let waits = self.waits.clone();
-        handler.map(|handler| {
-            std::sync::Arc::new(move |params| {
-                let mut poll = handler(params)?;
-                let mut wait = Some(HumanWait::open(waits.clone()));
-                Ok(Box::new(move || {
-                    let answer = poll();
-                    if !matches!(answer, Ok(None)) {
-                        drop(wait.take());
-                    }
-                    answer
-                }) as crate::codergen::ClarificationPoll)
-            }) as crate::codergen::ClarificationHandler
         })
     }
 
@@ -609,41 +594,6 @@ impl NodeStop {
             usage: None,
             resume_metadata: BTreeMap::new(),
         })
-    }
-}
-
-/// A node's open human waits and the time it has spent in them.
-#[derive(Default)]
-struct HumanWaits {
-    open: usize,
-    since: Option<std::time::Instant>,
-    total: std::time::Duration,
-}
-
-/// One question waiting for its answer, closed when answered or dropped.
-struct HumanWait(std::sync::Arc<std::sync::Mutex<HumanWaits>>);
-
-impl HumanWait {
-    fn open(waits: std::sync::Arc<std::sync::Mutex<HumanWaits>>) -> Self {
-        let mut state = waits.lock().unwrap();
-        if state.open == 0 {
-            state.since = Some(std::time::Instant::now());
-        }
-        state.open += 1;
-        drop(state);
-        Self(waits)
-    }
-}
-
-impl Drop for HumanWait {
-    fn drop(&mut self) {
-        let mut state = self.0.lock().unwrap();
-        state.open -= 1;
-        if state.open == 0 {
-            if let Some(since) = state.since.take() {
-                state.total += since.elapsed();
-            }
-        }
     }
 }
 
@@ -954,7 +904,7 @@ fn run_acp_chat_turn(
     harness: &str,
     event_sink: Option<AgentTurnEventSink>,
 ) -> Result<AgentTurnOutput, AgentError> {
-    let turn = crate::acp::run_turn(request, harness, event_sink.as_ref(), None)
+    let turn = crate::acp::run_turn(request, harness, event_sink.as_ref())
         .map_err(|failure| agent_error(failure.message))?;
     let mut output = turn.output;
     match turn.stop_reason {

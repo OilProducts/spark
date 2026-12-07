@@ -36,6 +36,7 @@ pub fn list_available_codex_models_with_settings(
         native,
         BTreeMap::new(),
         None,
+        super::client::CodexQuestions::Deny,
         None,
     )
     .map_err(log_model_discovery_error)?;

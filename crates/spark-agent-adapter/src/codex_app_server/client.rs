@@ -41,6 +41,17 @@ pub struct CodexAppServerTurnResult {
     pub raw_log_lines: Vec<AgentRawLogLine>,
 }
 
+/// How a Codex app-server turn handles `item/tool/requestUserInput`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CodexQuestions {
+    /// Non-interactive turn: refuse `requestUserInput`.
+    Deny,
+    /// Chat turn: accept `requestUserInput` without enabling default-mode questions.
+    Chat,
+    /// Interactive agent node: enable default-mode questions and accept `requestUserInput`.
+    DefaultMode,
+}
+
 /// A synchronous handle on one app-server. Its connection's worker owns the
 /// JSON-RPC state and keeps servicing the app-server between calls.
 pub struct CodexAppServerClient {
@@ -49,8 +60,8 @@ pub struct CodexAppServerClient {
     commands: UnboundedSender<(Command, Held)>,
     command_budget: Budget,
     controls: Arc<TurnStop>,
-    /// Flow questions go to a clarification handler instead of a person.
-    clarifies: bool,
+    /// Enable `features.default_mode_request_user_input` on started/resumed threads.
+    default_mode_questions: bool,
     /// Pinned system instructions sent as `developerInstructions` on
     /// `thread/start` and `thread/resume`.
     pub(super) developer_instructions: Option<String>,
@@ -71,7 +82,15 @@ impl CodexAppServerClient {
         working_dir: PathBuf,
         trace_path: Option<PathBuf>,
     ) -> Result<Self, CodexAppServerError> {
-        Self::connect_with_settings(working_dir, trace_path, None, BTreeMap::new(), None, None)
+        Self::connect_with_settings(
+            working_dir,
+            trace_path,
+            None,
+            BTreeMap::new(),
+            None,
+            CodexQuestions::Chat,
+            None,
+        )
     }
 
     /// `controls` are a registered turn's; a standalone client gets its own.
@@ -82,7 +101,8 @@ impl CodexAppServerClient {
         native: Option<&spark_common::agent_settings::NativeAgentSettings>,
         turn_env: BTreeMap<String, OsString>,
         controls: Option<Arc<TurnStop>>,
-        clarification_handler: Option<crate::codergen::ClarificationHandler>,
+        questions: CodexQuestions,
+        turn_scope: Option<(String, String)>,
     ) -> Result<Self, CodexAppServerError> {
         let controls = controls.unwrap_or_else(TurnStop::new);
         if !working_dir.exists() {
@@ -116,11 +136,8 @@ impl CodexAppServerClient {
             }
         };
         let (completions, completed) = unbounded_channel();
-        let clarifies = clarification_handler.is_some();
-        let clarification = match clarification_handler {
-            Some(handler) => Some((handler, Blocking::spawn(&LIMITS).map_err(launch_failed)?)),
-            None => None,
-        };
+        let allow_questions = questions != CodexQuestions::Deny;
+        let default_mode_questions = questions == CodexQuestions::DefaultMode;
         let trace = match trace_path {
             Some(path) => Some(Trace::new(
                 path,
@@ -130,7 +147,13 @@ impl CodexAppServerClient {
             None => None,
         };
         let (commands, received) = unbounded_channel();
-        let worker = Worker::new(Arc::clone(&controls), clarification, trace, completions);
+        let worker = Worker::new(
+            Arc::clone(&controls),
+            allow_questions,
+            turn_scope,
+            trace,
+            completions,
+        );
         // Its own process group, so a forced stop also ends the agent's tools.
         let connection = stdio_transport::launch(command, LIMITS, move |endpoints| {
             worker.run(endpoints, received, completed)
@@ -141,7 +164,7 @@ impl CodexAppServerClient {
             commands,
             command_budget: Budget::new(&LIMITS),
             controls,
-            clarifies,
+            default_mode_questions,
             developer_instructions: None,
             service_tier: super::codex_service_tier(None).to_string(),
             executable,
@@ -267,7 +290,7 @@ impl CodexAppServerClient {
     /// questions in default mode.
     fn thread_config(&self) -> Value {
         let mut config = json!({"features.concurrent_reasoning_summaries": true});
-        if self.clarifies {
+        if self.default_mode_questions {
             config["features.default_mode_request_user_input"] = json!(true);
         }
         config

@@ -134,9 +134,9 @@ impl ClaudeCodeBackend {
         self.run_agent_turn_with_event_sink(request, None)
     }
 
-    /// A chat turn: `AskUserQuestion` reaches the request-user-input route
-    /// through the event sink. Without a sink nobody sees the question, so
-    /// it is denied.
+    /// A turn whose `AskUserQuestion` calls reach the request-user-input route
+    /// through the event sink. Without a sink nobody sees the question, so it
+    /// is denied.
     pub fn run_agent_turn_with_event_sink(
         &self,
         request: AgentTurnRequest,
@@ -146,21 +146,6 @@ impl ClaudeCodeBackend {
             control::Questions::Chat
         } else {
             control::Questions::Deny
-        };
-        self.run(request, event_sink, questions)
-    }
-
-    /// A flow node turn: `AskUserQuestion` goes to the flow's clarification
-    /// handler; without one it is denied.
-    pub(crate) fn run_codergen_turn(
-        &self,
-        request: AgentTurnRequest,
-        event_sink: Option<AgentTurnEventSink>,
-        clarification_handler: Option<crate::codergen::ClarificationHandler>,
-    ) -> Result<AgentTurnOutput, ClaudeCodeError> {
-        let questions = match clarification_handler {
-            Some(handler) => control::Questions::Flow(handler),
-            None => control::Questions::Deny,
         };
         self.run(request, event_sink, questions)
     }

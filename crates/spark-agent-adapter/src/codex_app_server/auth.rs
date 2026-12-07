@@ -179,6 +179,7 @@ impl CodexConnection {
             Some(native),
             Default::default(),
             None,
+            super::client::CodexQuestions::Deny,
             None,
         )?;
         match client.read_account(true) {
@@ -220,6 +221,7 @@ impl CodexConnection {
             Some(native),
             Default::default(),
             None,
+            super::client::CodexQuestions::Deny,
             None,
         )?;
         let result = client.account_request(
@@ -288,6 +290,7 @@ pub fn read_usage(
         Some(native),
         Default::default(),
         None,
+        super::client::CodexQuestions::Deny,
         None,
     )?;
     let result = client

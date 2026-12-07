@@ -1080,19 +1080,19 @@ fn terminate_settles_controls_and_ends_the_process_while_the_sink_is_blocked() {
 }
 
 #[test]
-fn flow_question_is_answered_from_state_the_turn_is_not_woken_for() {
+fn codergen_question_uses_in_process_answer_path_and_denies_when_disallowed() {
     let _lock = ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let temp = tempfile::tempdir().expect("tempdir");
     let _env = fake_codex(temp.path(), "request-user-input");
-    let request = || CodergenBackendRequest {
+    let request = |timeout_seconds: Option<f64>| CodergenBackendRequest {
         node_id: "task".to_string(),
         prompt: "Ask me".to_string(),
         context: BTreeMap::new(),
         response_contract: String::new(),
         contract_repair_attempts: 0,
-        timeout_seconds: None,
+        timeout_seconds,
         write_contract: Default::default(),
         provider: "codex".to_string(),
         model: Some("gpt-codex-test".to_string()),
@@ -1104,40 +1104,77 @@ fn flow_question_is_answered_from_state_the_turn_is_not_woken_for() {
         ..CodergenBackendRequest::default()
     };
 
-    // Another process records the answer; only the flow's poll can see it.
-    let answer_path = temp.path().join("recorded-answer");
+    // Interactive node: enables default-mode questions, emits RequestUserInputRequested,
+    // pauses node timeout while HumanWait is held, and wakes immediately via
+    // RustLlmAgentTurnBackend::answer_request_user_input.
     let (raised, raised_receiver) = mpsc::channel();
-    let recorder = {
-        let answer_path = answer_path.clone();
+    let clock = spark_agent_adapter::HumanWaitClock::new();
+    let project_path = temp.path().to_string_lossy().into_owned();
+    let answerer = {
+        let project_path = project_path.clone();
+        let clock = clock.clone();
         thread::spawn(move || {
-            raised_receiver.recv_timeout(PROMPTLY).expect("question");
-            thread::sleep(Duration::from_millis(300));
-            fs::write(answer_path, "A").expect("record answer");
+            let (request_id, wait_guard) =
+                raised_receiver.recv_timeout(PROMPTLY).expect("question");
+            // Wait longer than the 0.8s node timeout while HumanWait is held.
+            thread::sleep(Duration::from_millis(1100));
+            drop(wait_guard);
+            let delivery = spark_agent_adapter::RustLlmAgentTurnBackend::new()
+                .answer_request_user_input(AgentRequestUserInputAnswerRequest {
+                    conversation_id: "codergen:task".to_string(),
+                    project_path,
+                    request_id,
+                    assistant_turn_id: "response".to_string(),
+                    answers: BTreeMap::from([("choice".to_string(), "A".to_string())]),
+                    form: None,
+                    request_user_input: None,
+                    history: Vec::new(),
+                    provider: Some("codex".to_string()),
+                    model: None,
+                    reasoning_effort: None,
+                    chat_mode: Some("agent".to_string()),
+                    metadata: BTreeMap::new(),
+                })
+                .expect("answer delivery");
+            assert!(
+                delivery.thread_resume_failure.is_none(),
+                "{:?}",
+                delivery.thread_resume_failure
+            );
+            let _ = clock;
         })
     };
     let mut backend = RustLlmCodergenBackend::new();
-    backend.set_clarification_handler(Arc::new(move |params: Value| {
-        raised.send(params).expect("raise question");
-        let answer_path = answer_path.clone();
-        Ok(Box::new(move || {
-            Ok(fs::read_to_string(&answer_path)
-                .ok()
-                .filter(|answer| !answer.is_empty())
-                .map(|answer| {
-                    spark_agent_adapter::codergen::ClarificationReply::Answers(BTreeMap::from([(
-                        "choice".to_string(),
-                        answer,
-                    )]))
-                }))
-        })
-            as spark_agent_adapter::codergen::ClarificationPoll)
-    }));
-    let output = backend.run(request()).expect("answered node");
-    recorder.join().expect("recorder");
-    assert!(matches!(
-        output.response,
-        spark_agent_adapter::CodergenBackendResponse::Text(ref text) if text == "Ack"
-    ));
+    backend.set_allow_questions(true);
+    backend.set_human_wait_clock(clock.clone());
+    let sink: spark_agent_adapter::CodergenEventSink = Arc::new(move |event| {
+        if let spark_agent_adapter::CodergenStreamEvent::TurnEvent(turn_event) = event {
+            if turn_event.kind == TurnStreamEventKind::RequestUserInputRequested {
+                let request_id = turn_event
+                    .request_user_input
+                    .as_ref()
+                    .and_then(|v| v.get("request_id").or_else(|| v.get("itemId")))
+                    .and_then(Value::as_str)
+                    .or(turn_event.source.item_id.as_deref())
+                    .expect("request_id")
+                    .to_string();
+                let wait = clock.pause();
+                let _ = raised.send((request_id, wait));
+            }
+        }
+    });
+    let output = backend
+        .run_with_event_sink(request(Some(0.8)), Some(sink))
+        .expect("answered node");
+    answerer.join().expect("answerer");
+    assert!(
+        matches!(
+            output.response,
+            spark_agent_adapter::CodergenBackendResponse::Text(ref text) if text == "Ack"
+        ),
+        "{:?}",
+        output.response
+    );
     let log = read_jsonrpc_log(&temp.path().join("codex-rpc.jsonl"));
     assert!(log
         .iter()
@@ -1155,16 +1192,44 @@ fn flow_question_is_answered_from_state_the_turn_is_not_woken_for() {
         })
     );
 
-    // A poll that cannot read the run's state fails the turn.
-    let mut backend = RustLlmCodergenBackend::new();
-    backend.set_clarification_handler(Arc::new(|_| {
-        Ok(Box::new(|| Err("run record unavailable".to_string()))
-            as spark_agent_adapter::codergen::ClarificationPoll)
-    }));
-    let error = backend.run(request()).expect_err("poll failure");
+    // Non-interactive node (`allow_questions == false`): does not enable
+    // default-mode questions, refuses `item/tool/requestUserInput` with an
+    // RPC error, and emits no `RequestUserInputRequested` event.
+    let temp_deny = tempfile::tempdir().expect("tempdir");
+    let _env_deny = fake_codex(temp_deny.path(), "request-user-input");
+    let seen_question = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen_question_sink = Arc::clone(&seen_question);
+    let mut deny_backend = RustLlmCodergenBackend::new();
+    deny_backend.set_allow_questions(false);
+    let mut deny_req = request(None);
+    deny_req.project_path = Some(temp_deny.path().to_path_buf());
+    let _ = deny_backend.run_with_event_sink(
+        deny_req,
+        Some(Arc::new(move |event| {
+            if let spark_agent_adapter::CodergenStreamEvent::TurnEvent(turn_event) = event {
+                if turn_event.kind == TurnStreamEventKind::RequestUserInputRequested {
+                    seen_question_sink.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        })),
+    );
     assert!(
-        error.to_string().contains("run record unavailable"),
-        "{error}"
+        !seen_question.load(std::sync::atomic::Ordering::SeqCst),
+        "disallowed node must not emit RequestUserInputRequested"
+    );
+    let deny_log = read_jsonrpc_log(&temp_deny.path().join("codex-rpc.jsonl"));
+    assert!(deny_log.iter().any(
+        |message| message["id"] == json!("server-request-1") && message.get("error").is_some()
+    ));
+    let deny_thread_start = deny_log
+        .iter()
+        .find(|message| message["method"] == "thread/start")
+        .expect("thread/start");
+    assert_eq!(
+        deny_thread_start["params"]["config"],
+        json!({
+            "features.concurrent_reasoning_summaries": true,
+        })
     );
 }
 

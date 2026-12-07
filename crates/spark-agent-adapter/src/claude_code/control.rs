@@ -11,8 +11,8 @@ use tokio::time::Instant;
 use crate::agent::AgentRequestUserInputAnswerRequest;
 use crate::codex_app_server::json_len;
 use crate::stdio_transport::{
-    self, sleep_until, Blocking, Budget, Connection, End, Endpoints, Held, Incoming, Outgoing,
-    Refused, Status, Stop, LIMITS, PENDING_LIMIT,
+    self, sleep_until, Budget, Connection, End, Endpoints, Held, Incoming, Outgoing, Refused,
+    Status, Stop, LIMITS, PENDING_LIMIT,
 };
 
 const NO_QUESTION_HANDLER: &str =
@@ -24,8 +24,6 @@ const CONTEXT_USAGE_TIMEOUT: Duration = Duration::from_secs(5);
 const INIT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a model request may go unanswered before the turn fails.
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-/// How often a flow question's answer is looked for.
-const FLOW_POLL: Duration = Duration::from_millis(100);
 /// How long an exited process's stderr may take to end, for its tail.
 const STDERR_WAIT: Duration = Duration::from_secs(1);
 
@@ -40,10 +38,8 @@ fn registry() -> &'static Registry {
 #[derive(Clone)]
 pub(super) enum Questions {
     Deny,
-    /// The chat request-user-input route.
+    /// The in-process request-user-input route.
     Chat,
-    /// The flow's clarification handler, the path Codex nodes use.
-    Flow(crate::codergen::ClarificationHandler),
 }
 
 /// A running turn as other threads reach it: commands its worker answers,
@@ -98,29 +94,6 @@ pub(super) enum Outcome {
     Exited(String),
 }
 
-/// Flow clarification work finished off the runtime.
-enum Completion {
-    /// The clarification handler took a question.
-    Asked {
-        id: String,
-        poll: Result<crate::codergen::ClarificationPoll, String>,
-    },
-    Polled {
-        id: String,
-        poll: crate::codergen::ClarificationPoll,
-        answers: Result<Option<BTreeMap<String, String>>, String>,
-    },
-}
-
-/// A flow question awaiting its answer.
-struct Clarification {
-    id: String,
-    /// Its event, sequenced once the handler has taken the question.
-    event: Option<TurnStreamEvent>,
-    /// Absent while the handler or a poll runs.
-    poll: Option<crate::codergen::ClarificationPoll>,
-}
-
 /// Starts the turn's process with its worker, which sends `content` as the
 /// prompt and hands back events for the sink (if `sink`), then the turn. The
 /// turn stays with the caller if the process cannot start. `resumed` names
@@ -135,16 +108,11 @@ pub(super) fn start(
     sink: bool,
 ) -> std::io::Result<(Connection, Arc<Live>, std::sync::mpsc::Receiver<Message>)> {
     let (commands, received) = unbounded_channel();
-    let (completions, completed) = unbounded_channel();
     let (messages, delivered) = std::sync::mpsc::channel();
     let (hand_over, handed) = tokio::sync::oneshot::channel::<Turn>();
     let closed = Arc::new(AtomicBool::new(false));
-    let work = match questions {
-        Questions::Flow(_) => Some(Blocking::spawn(&LIMITS)?),
-        _ => None,
-    };
     let worker = Worker {
-        control: Control::new(request, questions, work, completions),
+        control: Control::new(request, questions),
         turn: Turn::default(),
         messages,
         sink,
@@ -156,9 +124,7 @@ pub(super) fn start(
     };
     let connection = stdio_transport::launch(command, LIMITS, move |endpoints| async move {
         if let Ok(turn) = handed.await {
-            worker
-                .run(endpoints, turn, content, received, completed)
-                .await;
+            worker.run(endpoints, turn, content, received).await;
         }
     })?;
     if let Err(unstarted) = hand_over.send(std::mem::take(turn)) {
@@ -188,13 +154,6 @@ struct Control {
     questions: Questions,
     /// A plan-mode turn: `ExitPlanMode` submits the turn's plan.
     plan_mode: bool,
-    /// Flow clarifications awaiting answers.
-    clarifications: Vec<Clarification>,
-    /// Runs the flow's clarification handler and its polls in order.
-    work: Option<Blocking>,
-    completions: UnboundedSender<Completion>,
-    /// When flow answers are next looked for.
-    flow_due: Option<Instant>,
     enabled: bool,
     initialized: bool,
     pending: BTreeMap<String, Value>,
@@ -244,20 +203,11 @@ struct Control {
 }
 
 impl Control {
-    fn new(
-        request: &AgentTurnRequest,
-        questions: Questions,
-        work: Option<Blocking>,
-        completions: UnboundedSender<Completion>,
-    ) -> Self {
+    fn new(request: &AgentTurnRequest, questions: Questions) -> Self {
         Self {
             stdin: None,
             questions,
             plan_mode: plan_mode(request),
-            clarifications: Vec::new(),
-            work,
-            completions,
-            flow_due: None,
             enabled: false,
             initialized: false,
             pending: BTreeMap::new(),
@@ -356,7 +306,6 @@ impl Control {
     /// denied first: the CLI waits on every request.
     fn one_shot(&mut self) {
         self.enabled = false;
-        self.clarifications.clear();
         for id in std::mem::take(&mut self.pending).into_keys() {
             if self.stdin.is_none() {
                 break;
@@ -656,7 +605,6 @@ impl Control {
                     .filter(|id| self.seen.contains(*id))
                 {
                     self.pending.remove(id);
-                    self.clarifications.retain(|question| question.id != id);
                 } else {
                     self.log("unknown cancellation request");
                 }
@@ -700,10 +648,7 @@ impl Control {
     /// The turn waits on the user, on background tasks or on nothing, so
     /// the CLI's silence is no hang.
     fn silence_suspended(&self) -> bool {
-        !self.pending.is_empty()
-            || !self.clarifications.is_empty()
-            || self.idle()
-            || self.finished()
+        !self.pending.is_empty() || self.idle() || self.finished()
     }
 
     /// Fails the turn once its model request has gone unanswered for
@@ -817,66 +762,7 @@ impl Control {
             },
         );
         self.pending.insert(id.to_string(), input.clone());
-        let (Questions::Flow(handler), Some(work)) = (&self.questions, &self.work) else {
-            return Some(event);
-        };
-        // The handler records the question for the run, off the runtime; the
-        // question is raised once it has.
-        let payload = json!({"questions": questions, "agent_request_id": id});
-        let (handler, completions, key) = (
-            Arc::clone(handler),
-            self.completions.clone(),
-            id.to_string(),
-        );
-        let queued = work.run(json_len(&payload), move || {
-            let poll = handler(payload);
-            let _ = completions.send(Completion::Asked { id: key, poll });
-        });
-        if queued.is_err() {
-            self.fail("claude code overloaded: its clarification queue is full".into());
-            return None;
-        }
-        self.clarifications.push(Clarification {
-            id: id.to_string(),
-            event: Some(event),
-            poll: None,
-        });
-        None
-    }
-
-    /// ponytail: a flow question's answer lives in the run record, which
-    /// another process writes, so each is polled every 100 ms while it waits,
-    /// at most one poll at a time. Removing this needs cross-process
-    /// notification.
-    fn poll_clarifications(&mut self, now: Instant) {
-        if self.clarifications.is_empty() {
-            self.flow_due = None;
-            return;
-        }
-        if !self.flow_due.is_some_and(|due| now >= due) {
-            return;
-        }
-        self.flow_due = Some(now + FLOW_POLL);
-        let Some(work) = &self.work else {
-            return;
-        };
-        let mut queued = Ok(());
-        for question in &mut self.clarifications {
-            let Some(mut poll) = question.poll.take() else {
-                continue;
-            };
-            let (id, completions) = (question.id.clone(), self.completions.clone());
-            queued = work.run(0, move || {
-                let answers = crate::codergen::ClarificationReply::polled_answers(poll());
-                let _ = completions.send(Completion::Polled { id, poll, answers });
-            });
-            if queued.is_err() {
-                break;
-            }
-        }
-        if queued.is_err() {
-            self.fail("claude code overloaded: its clarification queue is full".into());
-        }
+        Some(event)
     }
 
     /// Allows a pending question with `updatedInput.answers`, keyed by the
@@ -934,7 +820,6 @@ impl Worker {
         turn: Turn,
         content: Value,
         mut commands: UnboundedReceiver<(Command, Held)>,
-        mut completed: UnboundedReceiver<Completion>,
     ) {
         let Endpoints {
             mut stdout,
@@ -957,7 +842,6 @@ impl Worker {
                     .context_request
                     .as_ref()
                     .map(|(_, deadline)| *deadline),
-                self.control.flow_due,
                 self.control.silence,
             ]
             .into_iter()
@@ -975,7 +859,6 @@ impl Worker {
                         break;
                     }
                 },
-                Some(completion) = completed.recv() => self.completion(completion),
                 Ok(()) = status.changed() => {
                     let status = status.borrow_and_update().clone();
                     self.status(&status);
@@ -991,7 +874,6 @@ impl Worker {
                 self.control.one_shot();
                 self.initialized = true;
             }
-            self.control.poll_clarifications(Instant::now());
             self.control.check_silence(Instant::now(), suspended);
         }
 
@@ -1218,10 +1100,8 @@ impl Worker {
                 answers,
                 reply,
             } => {
-                // Flow clarifications are answered through the run, not the chat route.
                 let delivered = self.control.stdin.is_some()
                     && !self.exited
-                    && !matches!(self.control.questions, Questions::Flow(_))
                     && self.control.deliver(&request_id, &answers);
                 let _ = reply.send(delivered);
             }
@@ -1268,50 +1148,6 @@ impl Worker {
         true
     }
 
-    fn completion(&mut self, completion: Completion) {
-        let control = &mut self.control;
-        match completion {
-            Completion::Asked { id, poll } => {
-                // A question that expired meanwhile stays expired.
-                let Some(index) = control.clarifications.iter().position(|q| q.id == id) else {
-                    return;
-                };
-                match poll {
-                    Ok(poll) => {
-                        let question = &mut control.clarifications[index];
-                        question.poll = Some(poll);
-                        let event = question.event.take();
-                        control.flow_due.get_or_insert_with(Instant::now);
-                        if let Some(mut event) = event {
-                            event.source.app_thread_id = self.turn.state.session_id.clone();
-                            self.push(vec![event]);
-                        }
-                    }
-                    Err(reason) => {
-                        control.clarifications.remove(index);
-                        control.pending.remove(&id);
-                        control.log(&reason);
-                        control.deny(&id, &format!("{reason}. {NO_QUESTION_HANDLER}"));
-                    }
-                }
-            }
-            Completion::Polled { id, poll, answers } => {
-                let Some(index) = control.clarifications.iter().position(|q| q.id == id) else {
-                    return;
-                };
-                match answers {
-                    Ok(Some(answers)) => {
-                        control.clarifications.remove(index);
-                        control.deliver(&id, &answers);
-                    }
-                    Ok(None) => control.clarifications[index].poll = Some(poll),
-                    // The run stopped waiting for an answer; do not resume the session.
-                    Err(reason) => control.fail(reason),
-                }
-            }
-        }
-    }
-
     fn status(&mut self, status: &Status) {
         let control = &mut self.control;
         // A forced stop: the process group is going, so nothing more is
@@ -1328,7 +1164,6 @@ impl Worker {
             self.exited = true;
             self.closed.store(true, Ordering::SeqCst);
             control.pending.clear();
-            control.clarifications.clear();
         }
         // A failed write: nothing more reaches the process. A turn whose
         // result is in keeps it, losing only its context usage; any other
@@ -1568,7 +1403,7 @@ mod tests {
             chat_mode: None,
             metadata: BTreeMap::new(),
         };
-        let mut control = Control::new(&request, Questions::Deny, None, unbounded_channel().0);
+        let mut control = Control::new(&request, Questions::Deny);
         // As after an init that advertised control.
         control.enabled = true;
         control.undelivered.insert("steer".into(), "note-1".into());

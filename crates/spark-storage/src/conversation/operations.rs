@@ -804,7 +804,7 @@ impl ConversationRepository {
         self.operate(
             conversation_id,
             Some(project_path),
-            Open::WorkspaceExisting,
+            Open::AnyExisting,
             |op| op.answer_question(lookup_id, answers, form),
         )
     }

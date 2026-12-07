@@ -458,8 +458,6 @@ fn clarification_fixture_exits_only_after_asking_its_initial_questions() {
 
 #[test]
 fn dead_executor_questions_remain_historical_and_cannot_be_answered() {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
     let temp = tempfile::tempdir().unwrap();
     let settings = settings(temp.path());
     let store = attractor_runtime::RunStore::for_settings(&settings);
@@ -472,17 +470,12 @@ fn dead_executor_questions_remain_historical_and_cannot_be_answered() {
             ..Default::default()
         })
         .unwrap();
-    let directory = paths.root.join("clarifications");
-    fs::create_dir_all(&directory).unwrap();
-    let identity = "0123456789abcdef0123456789abcdef";
-    let mut executor = Command::new("python3").args(["-c", "import fcntl,sys; f=open(sys.argv[1],'w'); fcntl.flock(f,fcntl.LOCK_EX); print('ready',flush=True); sys.stdin.read()"])
-        .arg(directory.join(format!("{identity}.active")))
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-    let mut ready = String::new();
-    BufReader::new(executor.stdout.take().unwrap())
-        .read_line(&mut ready)
-        .unwrap();
-    assert_eq!(ready.trim(), "ready");
+    let active = attractor_runtime::clarification::ActiveClarification::new(&paths).unwrap();
+    assert!(
+        !paths.root.join("clarifications").exists(),
+        "in-process clarifications must not create lock files on disk"
+    );
+    let identity = active.id.clone();
     for id in ["answered", "pending"] {
         let mut event = attractor_runtime::human_gate_pending_event(
             "orphan",
@@ -519,8 +512,7 @@ fn dead_executor_questions_remain_historical_and_cannot_be_answered() {
             .status_code,
         200
     );
-    executor.kill().unwrap();
-    executor.wait().unwrap();
+    drop(active);
     let reloaded = AttractorApiService::new(settings);
     assert!(reloaded.list_pipeline_questions("orphan").body["questions"]
         .as_array()
@@ -1213,4 +1205,265 @@ while True:
     } else {
         std::env::remove_var("ATTRACTOR_CODEX_RUNTIME_ROOT");
     }
+}
+
+#[test]
+fn clarification_pauses_node_timeout_rejects_concurrent_answers_and_updates_transcript() {
+    use std::sync::{Arc, Barrier};
+    let _env = AGENT_BIN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    fs::create_dir_all(&settings.project_root).unwrap();
+    let bin = install(temp.path(), "claude", FAKE_CLAUDE);
+    let old_bin = std::env::var_os("SPARK_CLAUDE_CODE_BIN");
+    std::env::set_var("SPARK_CLAUDE_CODE_BIN", &bin);
+
+    let conv_store = spark_storage::ConversationStore::open(settings.data_dir.clone()).unwrap();
+    let factory_store = Arc::clone(&conv_store);
+    let service = Arc::new(
+        AttractorApiService::new_with_runtime_handler_runner_factory(
+            settings.clone(),
+            Arc::new(move || {
+                attractor_runtime::RuntimeHandlerRunner::new()
+                    .with_harness_codergen_backend()
+                    .with_blocking_human_gates()
+                    .with_conversation_store(Arc::clone(&factory_store))
+            }),
+        ),
+    );
+
+    start_node(
+        &service,
+        &settings,
+        temp.path(),
+        "claude-timeout-pause",
+        "claude-code",
+        "ASK about the audience",
+        json!({"timeout": "1s"}),
+    );
+    wait(|| {
+        assert_ne!(run_status(&settings, "claude-timeout-pause"), "failed");
+        service.list_pipeline_questions("claude-timeout-pause").body["questions"]
+            .as_array()
+            .is_some_and(|q| q.len() == 1)
+    });
+
+    // Wait past the 1s node timeout while the human clarification is open.
+    thread::sleep(Duration::from_millis(1250));
+    assert_eq!(
+        run_status(&settings, "claude-timeout-pause"),
+        "waiting",
+        "human clarification wait must pause the node timeout clock"
+    );
+
+    let question =
+        service.list_pipeline_questions("claude-timeout-pause").body["questions"][0].clone();
+    let question_id = question["question_id"].as_str().unwrap().to_string();
+    let path = format!("/attractor/pipelines/claude-timeout-pause/questions/{question_id}/answer");
+
+    // Race 6 concurrent answers: exactly one must succeed.
+    let barrier = Arc::new(Barrier::new(6));
+    let handles: Vec<_> = (0..6)
+        .map(|_| {
+            let service = Arc::clone(&service);
+            let barrier = Arc::clone(&barrier);
+            let path = path.clone();
+            thread::spawn(move || {
+                barrier.wait();
+                service
+                    .dispatch("POST", &path, r#"{"selected_value":"Developers"}"#)
+                    .status_code
+            })
+        })
+        .collect();
+    let codes: Vec<u16> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    assert_eq!(
+        codes.iter().filter(|&&code| code == 200).count(),
+        1,
+        "expected exactly one accepted answer across concurrent requests, got {codes:?}"
+    );
+
+    wait(|| {
+        let status = run_status(&settings, "claude-timeout-pause");
+        assert_ne!(
+            status,
+            "failed",
+            "{:?}",
+            stage_failures(&settings, "claude-timeout-pause")
+        );
+        status == "completed"
+    });
+
+    let run_bundle = attractor_runtime::RunStore::for_settings(&settings)
+        .read_run_bundle("claude-timeout-pause")
+        .unwrap()
+        .unwrap();
+    assert!(
+        !run_bundle.paths.root.join("clarifications").exists(),
+        "no clarifications flock directory should be created on disk"
+    );
+
+    // SQLite run_node conversation reflects the answered question state.
+    let repo = spark_storage::ConversationRepository::new(conv_store);
+    let conversation_id = attractor_runtime::execution_conversation_id(
+        "claude-timeout-pause",
+        "work",
+        question["stage_index"].as_u64().unwrap(),
+        question["attempt"].as_u64().unwrap(),
+    );
+    let snapshot = repo
+        .read_snapshot(&conversation_id, None)
+        .unwrap()
+        .expect("run_node snapshot");
+    let question_segment = snapshot["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|seg| seg["kind"] == "request_user_input")
+        .expect("run_node transcript should contain request_user_input segment");
+    assert_eq!(question_segment["status"], "complete");
+    assert_eq!(question_segment["request_user_input"]["status"], "answered");
+
+    match old_bin {
+        Some(value) => std::env::set_var("SPARK_CLAUDE_CODE_BIN", value),
+        None => std::env::remove_var("SPARK_CLAUDE_CODE_BIN"),
+    }
+}
+
+#[test]
+fn acp_form_clarification_wakes_in_process_and_records_owner_answer() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    fs::create_dir_all(&settings.project_root).unwrap();
+    fs::create_dir_all(&settings.config_dir).unwrap();
+    let log_path = temp.path().join("acp.log");
+    let script = json!({
+        "log": log_path,
+        "answers": [json!({"decision": "done"}).to_string()],
+        "forms": [{
+            "params": {
+                "mode": "form",
+                "message": "Pick deployment target.",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {
+                        "target": {
+                            "type": "string",
+                            "title": "Target",
+                            "enum": ["staging", "prod"]
+                        }
+                    },
+                    "required": ["target"]
+                }
+            }
+        }]
+    });
+    let fake_acp = env!("CARGO_BIN_EXE_attractor-api-fake-acp");
+    fs::write(
+        settings.config_dir.join("spark.toml"),
+        format!(
+            "[agents.acp_harnesses.fake]\nname = \"Fake ACP\"\nexecutable = {}\n\
+             [agents.acp_harnesses.fake.env]\nSPARK_FAKE_ACP = {}\n",
+            serde_json::to_string(fake_acp).unwrap(),
+            serde_json::to_string(&script.to_string()).unwrap(),
+        ),
+    )
+    .unwrap();
+
+    let service = AttractorApiService::new_with_runtime_handler_runner_factory(
+        settings.clone(),
+        attractor_api::harness_runtime_handler_runner_factory(),
+    );
+    let project = temp.path().join("acp-form-run");
+    fs::create_dir_all(&project).unwrap();
+    let start = service.start_pipeline(PipelineStartRequest {
+        run_id: Some("acp-form-run".into()),
+        working_directory: project.to_string_lossy().into(),
+        llm_provider: Some("acp:fake".into()),
+        model: Some(spark_common::agent_settings::ACP_HARNESS_DEFAULT_MODEL.into()),
+        flow_name: Some(crate::install_flow(
+            &settings,
+            json!({
+                "schema_version": "2",
+                "id": "acp-form-run",
+                "nodes": {
+                    "start": {
+                        "kind": "start",
+                        "config": {"kind": "start"},
+                        "routes": {
+                            "next": {"to": "work", "description": "Enter the first workflow step."}
+                        }
+                    },
+                    "work": {
+                        "kind": "agent_task",
+                        "config": {"kind": "agent_task", "prompt": "Ask deployment target"},
+                        "contracts": {"response": "decision_envelope"},
+                        "routes": {
+                            "done": {"to": "done", "description": "The step is complete."}
+                        }
+                    },
+                    "done": {
+                        "kind": "exit",
+                        "config": {
+                            "kind": "exit",
+                            "result": {"name": "completed", "outcome": "success"}
+                        }
+                    }
+                }
+            }),
+        )),
+        ..Default::default()
+    });
+    assert_eq!(start.status_code, 200, "{}", start.body);
+    wait(|| {
+        let status = run_status(&settings, "acp-form-run");
+        assert_ne!(
+            status,
+            "failed",
+            "{:?}",
+            stage_failures(&settings, "acp-form-run")
+        );
+        service.list_pipeline_questions("acp-form-run").body["questions"]
+            .as_array()
+            .is_some_and(|q| q.len() == 1)
+    });
+    assert_eq!(run_status(&settings, "acp-form-run"), "waiting");
+    let question = service.list_pipeline_questions("acp-form-run").body["questions"][0].clone();
+    assert_eq!(question["origin"], "agent_clarification");
+    assert_eq!(question["question_type"], "FORM");
+    let qid = question["question_id"].as_str().unwrap();
+    let path = format!("/attractor/pipelines/acp-form-run/questions/{qid}/answer");
+    let answer = service.dispatch(
+        "POST",
+        &path,
+        &json!({"form": {"action": "accept", "content": {"target": "staging"}}}).to_string(),
+    );
+    assert_eq!(answer.status_code, 200, "{}", answer.body);
+
+    wait(|| {
+        let status = run_status(&settings, "acp-form-run");
+        assert_ne!(
+            status,
+            "failed",
+            "{:?}",
+            stage_failures(&settings, "acp-form-run")
+        );
+        status == "completed"
+    });
+
+    let bundle = attractor_runtime::RunStore::for_settings(&settings)
+        .read_run_bundle("acp-form-run")
+        .unwrap()
+        .unwrap();
+    let owner_answers = attractor_runtime::clarification::owner_answers(&bundle.paths).unwrap();
+    assert_eq!(owner_answers.len(), 1);
+    assert_eq!(owner_answers[0].question, "Pick deployment target.");
+    assert_eq!(
+        owner_answers[0].answer,
+        json!({"action": "accept", "content": {"target": "staging"}})
+    );
+    assert!(
+        !bundle.paths.root.join("clarifications").exists(),
+        "no clarifications flock directory should be created on disk"
+    );
 }

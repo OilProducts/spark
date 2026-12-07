@@ -175,7 +175,7 @@ pub fn process_codex_app_server_message(
                     "request_user_input_requested",
                 )
                 .request_user_input(Value::Object(params.clone()))
-                .item_id(object_text(&params, &["itemId"]))
+                .item_id(object_text(&params, &["itemId", "requestId", "request_id"]))
                 .build(),
             );
         }

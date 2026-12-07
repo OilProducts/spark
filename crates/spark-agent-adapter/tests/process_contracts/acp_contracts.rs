@@ -58,15 +58,6 @@ fn run(
     request: &AgentTurnRequest,
     on_event: impl Fn(&TurnStreamEvent) + Send + Sync + 'static,
 ) -> (Result<AcpTurn, String>, Vec<TurnStreamEvent>) {
-    run_flow(request, None, on_event)
-}
-
-/// [`run`] for a flow node, whose forms go to `clarification`.
-fn run_flow(
-    request: &AgentTurnRequest,
-    clarification: Option<spark_agent_adapter::codergen::ClarificationHandler>,
-    on_event: impl Fn(&TurnStreamEvent) + Send + Sync + 'static,
-) -> (Result<AcpTurn, String>, Vec<TurnStreamEvent>) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let sink: AgentTurnEventSink = {
         let seen = Arc::clone(&seen);
@@ -75,8 +66,7 @@ fn run_flow(
             seen.lock().unwrap().push(event);
         })
     };
-    let result = acp::run_turn(request, "fake", Some(&sink), clarification)
-        .map_err(|failure| failure.message);
+    let result = acp::run_turn(request, "fake", Some(&sink)).map_err(|failure| failure.message);
     let seen = seen.lock().unwrap().clone();
     (result, seen)
 }
@@ -2326,52 +2316,119 @@ fn acp_unsupported_form_schemas_and_modes_are_refused_explicitly() {
 }
 
 #[test]
-fn acp_flow_form_is_one_clarification_answered_through_its_handler() {
-    use spark_agent_adapter::codergen::{
-        ClarificationHandler, ClarificationPoll, ClarificationReply,
-    };
-    let asked = Arc::new(Mutex::new(Vec::new()));
-    let handler = |asked: Arc<Mutex<Vec<Value>>>, answer: Result<ClarificationReply, String>| {
-        Arc::new(move |params: Value| {
-            asked.lock().unwrap().push(params);
-            let (mut polls, answer) = (0, answer.clone());
-            Ok(Box::new(move || {
-                polls += 1;
-                match polls {
-                    1 => Ok(None),
-                    _ => answer.clone().map(Some),
-                }
-            }) as ClarificationPoll)
-        }) as ClarificationHandler
+fn acp_flow_form_uses_in_process_answer_path_and_denies_when_disallowed() {
+    use spark_agent_adapter::{
+        AgentRequestUserInputAnswerRequest, AgentTurnBackend, CodergenBackend,
+        CodergenBackendRequest, CodergenStreamEvent, RustLlmAgentTurnBackend,
+        RustLlmCodergenBackend,
     };
 
     let dir = tempfile::tempdir().unwrap();
-    let request = request_in(dir.path(), json!({"forms": [form(json!({}))]}));
-    let answer = Ok(ClarificationReply::Form(typed_reply()));
-    let (result, seen) = run_flow(&request, Some(handler(Arc::clone(&asked), answer)), |_| {});
-    assert_eq!(
-        result.expect("answered turn").stop_reason,
-        StopReason::EndTurn
+    let agent_request = request_in(
+        dir.path(),
+        json!({"answers": ["Done."], "forms": [form(json!({}))]}),
     );
-    let asked = asked.lock().unwrap().clone();
-    let (_, request_asked) = forms_seen(&seen).remove(0);
-    assert_eq!(
-        asked,
-        [json!({"agent_request_id": request_asked["request_id"], "form": request_asked["form"]})],
-        "the whole form is one clarification"
+    let mut metadata = agent_request.metadata.clone();
+    metadata.insert("spark.runtime.run_id".into(), json!("run-acp-form"));
+    metadata.insert(
+        "spark.runtime.conversation_id".into(),
+        json!("run-acp-form:work"),
     );
+    let codergen_request = CodergenBackendRequest {
+        node_id: "work".to_string(),
+        prompt: agent_request.prompt.clone(),
+        provider: "acp:fake".to_string(),
+        project_path: Some(dir.path().to_path_buf()),
+        metadata: metadata.clone(),
+        ..CodergenBackendRequest::default()
+    };
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_sink = Arc::clone(&seen);
+    let project_path = dir.path().to_string_lossy().into_owned();
+    let mut backend = RustLlmCodergenBackend::new();
+    backend.set_allow_questions(true);
+    let output = backend
+        .run_with_event_sink(
+            codergen_request,
+            Some(Arc::new(move |event: CodergenStreamEvent| {
+                if let CodergenStreamEvent::TurnEvent(turn_event) = event {
+                    if let Some(asked) = turn_event
+                        .request_user_input
+                        .as_ref()
+                        .filter(|_| turn_event.status.is_none())
+                    {
+                        let request_id = asked["request_id"].as_str().unwrap().to_string();
+                        let reply_req: AgentRequestUserInputAnswerRequest =
+                            serde_json::from_value(json!({
+                                "conversation_id": "run-acp-form:work",
+                                "project_path": project_path,
+                                "request_id": request_id,
+                                "assistant_turn_id": "response",
+                                "form": typed_reply(),
+                                "provider": "acp:fake",
+                            }))
+                            .unwrap();
+                        let delivered = RustLlmAgentTurnBackend::new()
+                            .answer_request_user_input(reply_req)
+                            .unwrap();
+                        assert!(delivered.thread_resume_failure.is_none());
+                    }
+                    seen_sink.lock().unwrap().push(turn_event);
+                }
+            })),
+        )
+        .expect("answered ACP flow node");
+    assert!(matches!(
+        output.response,
+        spark_agent_adapter::CodergenBackendResponse::Text(_)
+    ));
+    assert_eq!(forms_seen(&seen.lock().unwrap()).len(), 1);
     assert_eq!(
         reply_to(dir.path(), "form-1")[0]["result"],
         json!({"action": "accept", "content": {"name": "x", "count": 0, "agree": false, "tags": []}})
     );
 
-    // A flow whose wait fails, such as a cancelled run, fails the turn.
-    let dir = tempfile::tempdir().unwrap();
-    let request = request_in(dir.path(), json!({"forms": [form(json!({}))]}));
-    let failed = Err("Run canceled while waiting for clarification".to_string());
-    let (result, _) = run_flow(&request, Some(handler(Arc::default(), failed)), |_| {});
-    let error = result.err().expect("failed wait");
-    assert!(error.contains("Run canceled while waiting"), "{error}");
+    // Non-interactive flow node (`allow_questions == false`) does not advertise
+    // elicitation and refuses form requests without emitting RequestUserInputRequested.
+    let dir_deny = tempfile::tempdir().unwrap();
+    let deny_agent_req = request_in(dir_deny.path(), json!({"forms": [form(json!({}))]}));
+    let mut deny_metadata = deny_agent_req.metadata.clone();
+    deny_metadata.insert("spark.runtime.run_id".into(), json!("run-acp-deny"));
+    deny_metadata.insert(
+        "spark.runtime.conversation_id".into(),
+        json!("run-acp-deny:work"),
+    );
+    let deny_request = CodergenBackendRequest {
+        node_id: "work".to_string(),
+        prompt: deny_agent_req.prompt,
+        provider: "acp:fake".to_string(),
+        project_path: Some(dir_deny.path().to_path_buf()),
+        metadata: deny_metadata,
+        ..CodergenBackendRequest::default()
+    };
+    let seen_deny = Arc::new(Mutex::new(Vec::new()));
+    let seen_deny_sink = Arc::clone(&seen_deny);
+    let mut deny_backend = RustLlmCodergenBackend::new();
+    deny_backend.set_allow_questions(false);
+    let _ = deny_backend.run_with_event_sink(
+        deny_request,
+        Some(Arc::new(move |event: CodergenStreamEvent| {
+            if let CodergenStreamEvent::TurnEvent(turn_event) = event {
+                seen_deny_sink.lock().unwrap().push(turn_event);
+            }
+        })),
+    );
+    assert!(
+        forms_seen(&seen_deny.lock().unwrap()).is_empty(),
+        "disallowed ACP node must not emit RequestUserInputRequested"
+    );
+    assert!(
+        reply_to(dir_deny.path(), "form-1")[0]
+            .get("error")
+            .is_some(),
+        "disallowed ACP node must refuse elicitation with an RPC error"
+    );
 }
 
 #[test]
