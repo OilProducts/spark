@@ -216,18 +216,15 @@ impl AttractorApiService {
                 // Reserve the tree before preparation, and transfer ownership to
                 // the ordinary resume thread just as the Retry route does.
                 let mut live = live_run_registry().lock().expect("live run registry");
-                let tree = match store.list_run_records() {
+                let root = record.root_run_id.as_deref().unwrap_or(run_id);
+                let tree = match store.list_runs_by_root(root) {
                     Ok(tree) => tree,
                     Err(error) => {
                         failed.push(json!({"run_id": run_id, "error": error.to_string()}));
                         continue;
                     }
                 };
-                let root = record.root_run_id.as_deref().unwrap_or(run_id);
-                if tree.iter().any(|r| {
-                    r.root_run_id.as_deref().unwrap_or(&r.run_id) == root
-                        && live.contains(&r.run_id)
-                }) {
+                if tree.iter().any(|r| live.contains(&r.run_id)) {
                     continue;
                 }
                 if let Err(error) = RuntimeControls::new(store.clone()).retry_target(run_id) {
@@ -252,11 +249,10 @@ impl AttractorApiService {
                 }
             }
             let status = store
-                .read_run_meta(run_id)
+                .run_status(run_id)
                 .ok()
                 .flatten()
-                .and_then(|b| b.record)
-                .map(|r| attractor_runtime::normalize_run_status(&r.status))
+                .map(|status| attractor_runtime::normalize_run_status(&status))
                 .unwrap_or_else(|| attractor_runtime::normalize_run_status(&record.status));
             let restart_marked = status == "failed"
                 && record.outcome.is_none()

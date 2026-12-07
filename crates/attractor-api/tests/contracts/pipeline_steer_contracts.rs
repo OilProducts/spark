@@ -1270,3 +1270,84 @@ fn flow_default_effort_reaches_the_cli_on_every_launch_path() {
         .unwrap()
         .contains("--effort\nxhigh\n"));
 }
+
+#[test]
+fn running_agent_nodes_replays_stage_events_chronologically_after_earlier_nodes_complete() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let service = service(&settings);
+    let store = RunStore::for_settings(&settings);
+
+    let two_stage_flow = json!({
+        "schema_version": "2",
+        "id": "two_stage_steer",
+        "nodes": {
+            "start": {
+                "kind": "start",
+                "config": {"kind": "start"},
+                "routes": {"next": {"to": "first", "description": "Begin."}}
+            },
+            "first": {
+                "kind": "agent_task",
+                "config": {"kind": "agent_task", "prompt": "First step"},
+                "contracts": {"response": "decision_envelope"},
+                "routes": {"done": {"to": "second", "description": "Continue."}}
+            },
+            "second": {
+                "kind": "agent_task",
+                "config": {"kind": "agent_task", "prompt": "Second step"},
+                "contracts": {"response": "decision_envelope"},
+                "routes": {"done": {"to": "done", "description": "Finish."}}
+            },
+            "done": {
+                "kind": "exit",
+                "config": {
+                    "kind": "exit",
+                    "result": {"name": "completed", "outcome": "success"},
+                    "result_summary": false
+                }
+            }
+        }
+    });
+
+    let mut record =
+        attractor_core::RunRecord::new("steer-order", settings.project_root.to_string_lossy());
+    record.status = "running".to_string();
+    let paths = store
+        .create_run(CreateRunRequest {
+            record,
+            flow_definition_json: Some(two_stage_flow.to_string()),
+            ..Default::default()
+        })
+        .expect("create run");
+
+    store
+        .append_event(&paths, stage_started_event("steer-order", 0, "first"))
+        .expect("start first");
+    store
+        .append_event(
+            &paths,
+            attractor_runtime::stage_completed_event("steer-order", 0, "first", "done"),
+        )
+        .expect("complete first");
+    store
+        .append_event(&paths, stage_started_event("steer-order", 1, "second"))
+        .expect("start second");
+
+    // Chronological ORDER BY seq ASC replay closes `first` and leaves only `second` active.
+    let result = steer(&service, "steer-order", json!({"message": "Keep going"}));
+    assert_eq!(result["status"], "rejected");
+    assert_eq!(result["reason"], "provider_steering_unsupported");
+    assert_eq!(result["target_node_id"], "second");
+
+    // Once `second` also completes, no active agent node remains.
+    store
+        .append_event(
+            &paths,
+            attractor_runtime::stage_completed_event("steer-order", 1, "second", "done"),
+        )
+        .expect("complete second");
+    let after = steer(&service, "steer-order", json!({"message": "Too late"}));
+    assert_eq!(after["status"], "rejected");
+    assert_eq!(after["reason"], "no_active_agent_node");
+}

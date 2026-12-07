@@ -254,6 +254,14 @@ impl TokenUsageBreakdown {
             .add(delta);
     }
 
+    pub fn merge(&mut self, other: &TokenUsageBreakdown) {
+        self.totals.add(&other.totals);
+        for (model, bucket) in &other.by_model {
+            self.by_model.entry(model.clone()).or_default().add(bucket);
+        }
+        self.requests_without_usage += other.requests_without_usage;
+    }
+
     pub fn has_any_usage(&self) -> bool {
         self.totals.has_any_usage() || !self.by_model.is_empty()
     }

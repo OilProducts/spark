@@ -93,7 +93,8 @@ pub use routing::{
 };
 pub use spark_common::project::RunsRoot;
 pub use store::{
-    execution_conversation_id, CreateRunRequest, NodeExecution, RunArtifactFile, RunBundle,
-    RunEventObserver, RunMeta, RunStore, FLOW_FILES_MANIFEST,
+    execution_conversation_id, ChildRunMeta, CreateRunRequest, JournalPage, NodeExecution,
+    PendingSubtreeGates, RunArtifactFile, RunBundle, RunEventObserver, RunMeta, RunStore,
+    FLOW_FILES_MANIFEST,
 };
 pub use terminal::{exit_terminal_outcome, TerminalWorkflowOutcome};

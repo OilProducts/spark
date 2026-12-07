@@ -66,26 +66,17 @@ impl RuntimeControlService {
         pipeline_id: &str,
         live: &std::collections::HashSet<String>,
     ) -> RuntimeRouteResponse {
-        let records = match self.controls.store().list_run_records() {
-            Ok(records) => records,
+        let tree_run_ids = match self.controls.store().list_tree_run_ids(pipeline_id) {
+            Ok(run_ids) => run_ids,
             Err(error) => {
                 return runtime_error_response(error.into(), "Retry ownership check failed")
             }
         };
-        {
-            let root = records
-                .iter()
-                .find(|r| r.run_id == pipeline_id)
-                .map(|r| r.root_run_id.as_deref().unwrap_or(&r.run_id));
-            if records.iter().any(|r| {
-                Some(r.root_run_id.as_deref().unwrap_or(&r.run_id)) == root
-                    && live.contains(&r.run_id)
-            }) {
-                return RuntimeRouteResponse::json(
-                    409,
-                    json!({"detail": "Retry conflicts with an active executor in the run tree"}),
-                );
-            }
+        if tree_run_ids.iter().any(|run_id| live.contains(run_id)) {
+            return RuntimeRouteResponse::json(
+                409,
+                json!({"detail": "Retry conflicts with an active executor in the run tree"}),
+            );
         }
         match self.controls.prepare_retry(pipeline_id) {
             Ok(prepared) => RuntimeRouteResponse::json(200, json!(prepared)),

@@ -174,6 +174,10 @@ const RUN_READ_STATEMENTS: &[(&str, &str)] = &[
         "interview_completed_events_after",
         INTERVIEW_COMPLETED_EVENTS_AFTER_SQL,
     ),
+    (
+        "human_gate_and_interview_events",
+        HUMAN_GATE_AND_INTERVIEW_EVENTS_SQL,
+    ),
 ];
 
 /// One row of the `runs` table (with `title` rehydrated into `record_json`,

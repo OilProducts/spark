@@ -13,69 +13,70 @@ impl WorkspaceConversationService {
     /// Derived entirely from state the runtime already records.
     pub fn pending_attention(&self) -> WorkspaceResult<Vec<Value>> {
         let mut items = Vec::new();
-        let runs_response = self.runtime_api_service().list_runs();
-        if let Some(runs) = runs_response.body.get("runs").and_then(Value::as_array) {
-            for run in runs {
-                let status = run.get("status").and_then(Value::as_str).unwrap_or("");
-                if status != "waiting" {
-                    continue;
+        let run_store = attractor_runtime::RunStore::for_settings(&self.settings);
+        let waiting_runs = run_store
+            .list_waiting_run_records()
+            .map_err(|error| crate::WorkspaceError::Internal(error.to_string()))?;
+        let runtime_api = self.runtime_api_service();
+        for run in waiting_runs {
+            let run_id = run.run_id.as_str();
+            let questions = runtime_api.list_pipeline_questions(run_id);
+            let mut pending = questions
+                .body
+                .get("questions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten();
+            let clarifications: Vec<_> = pending
+                .clone()
+                .filter(|question| {
+                    question["origin"] == "agent_clarification" && question["run_id"] == run_id
+                })
+                .collect();
+            if !clarifications.is_empty() {
+                for question in clarifications {
+                    let gate_id = format!(
+                        "{run_id}:{}",
+                        question["question_id"].as_str().unwrap_or("")
+                    );
+                    items.push(json!({
+                        "kind": "run_gate", "id": gate_id, "run_id": run_id,
+                        "title": question["prompt"], "flow_name": run.flow_name,
+                        "project_path": run.project_path,
+                        "updated_at": question["asked_at"],
+                    }));
                 }
-                let run_id = run.get("run_id").and_then(Value::as_str).unwrap_or("");
-                let questions = self.runtime_api_service().list_pipeline_questions(run_id);
-                let mut pending = questions
-                    .body
-                    .get("questions")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten();
-                let clarifications: Vec<_> = pending
-                    .clone()
-                    .filter(|question| {
-                        question["origin"] == "agent_clarification" && question["run_id"] == run_id
-                    })
-                    .collect();
-                if !clarifications.is_empty() {
-                    for question in clarifications {
-                        let gate_id = format!(
-                            "{run_id}:{}",
-                            question["question_id"].as_str().unwrap_or("")
-                        );
-                        items.push(json!({
-                            "kind": "run_gate", "id": gate_id, "run_id": run_id,
-                            "title": question["prompt"], "flow_name": run["flow_name"],
-                            "project_path": run["project_path"],
-                            "updated_at": question["asked_at"],
-                        }));
-                    }
-                    continue;
-                }
-                // Question ids are run-local, so the run id and the pending
-                // question's id together name this gate: a later gate on the
-                // same run is a new item, and runs at the same gate stay apart.
-                let question = pending.find(|question| question["question_id"].is_string());
-                let question_id = question
-                    .and_then(|question| question["question_id"].as_str())
-                    .unwrap_or("");
-                let gate_id = format!("{run_id}:{question_id}");
-                items.push(json!({
-                    "kind": "run_gate",
-                    "id": gate_id,
-                    "run_id": run_id,
-                    // A run named at launch goes by its name; the flow is said beside it.
-                    "title": run
-                        .get("title")
-                        .filter(|title| title.as_str().is_some_and(|title| !title.trim().is_empty()))
-                        .or_else(|| run.get("flow_name"))
-                        .cloned()
-                        .unwrap_or_default(),
-                    "flow_name": run.get("flow_name").cloned().unwrap_or_default(),
-                    // What the gate asks, so runs of one flow read apart.
-                    "question": question.map_or(&Value::Null, |question| &question["prompt"]),
-                    "project_path": run.get("project_path").cloned().unwrap_or_default(),
-                    // When the gate asked, so a later gate on the same run is newer.
-                    "updated_at": question.map_or(&run["started_at"], |question| &question["asked_at"]),
-                }));
+                continue;
             }
+            // Question ids are run-local, so the run id and the pending
+            // question's id together name this gate: a later gate on the
+            // same run is a new item, and runs at the same gate stay apart.
+            let question = pending.find(|question| question["question_id"].is_string());
+            let question_id = question
+                .and_then(|question| question["question_id"].as_str())
+                .unwrap_or("");
+            let gate_id = format!("{run_id}:{question_id}");
+            let title = run
+                .title
+                .as_deref()
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or(run.flow_name.as_str());
+            items.push(json!({
+                "kind": "run_gate",
+                "id": gate_id,
+                "run_id": run_id,
+                // A run named at launch goes by its name; the flow is said beside it.
+                "title": title,
+                "flow_name": run.flow_name,
+                // What the gate asks, so runs of one flow read apart.
+                "question": question.map_or(&Value::Null, |question| &question["prompt"]),
+                "project_path": run.project_path,
+                // When the gate asked, so a later gate on the same run is newer.
+                "updated_at": question.map_or_else(
+                    || json!(run.started_at),
+                    |question| question["asked_at"].clone(),
+                ),
+            }));
         }
         let missions = crate::missions::WorkspaceMissionService::new(
             self.settings.clone(),

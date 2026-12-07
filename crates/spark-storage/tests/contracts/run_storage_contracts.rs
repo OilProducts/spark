@@ -295,6 +295,12 @@ fn run_read_query_plans_use_expected_indexes_without_unintended_table_scans() {
         false,
         false,
     );
+    assert_plan(
+        "human_gate_and_interview_events",
+        &["USING INDEX run_events_type (run_id=? AND event_type=?)"],
+        true,
+        false,
+    );
 }
 
 #[test]

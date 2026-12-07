@@ -232,16 +232,8 @@ pub fn run_upsert_envelope(
     run_id: &str,
 ) -> WorkspaceResult<Option<LiveEnvelope>> {
     let store = RunStore::for_settings(settings);
-    // Record-only read: the upsert never uses events or checkpoint, and a
-    // full bundle read reparses the entire event log.
-    let Some(paths) = store
-        .find_run_root(run_id)
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
-    else {
-        return Ok(None);
-    };
     let Some(record) = store
-        .read_run_record(&paths)
+        .read_run_record_with_usage(run_id)
         .map_err(|error| WorkspaceError::Internal(error.to_string()))?
     else {
         return Ok(None);
@@ -436,7 +428,7 @@ pub fn run_live_publication(
     }))
 }
 
-/// The run's token usage, projected from its journal.
+/// The run's token usage, projected from its `CodergenAdapter` journal events.
 pub fn full_run_usage_accumulator(
     settings: &SparkSettings,
     run_id: &str,
@@ -454,7 +446,7 @@ pub fn full_run_usage_accumulator(
         .map(|record| record.model.as_str())
         .unwrap_or_default();
     let entries = store
-        .read_journal(&meta.paths)
+        .read_codergen_journal_entries(run_id)
         .map_err(|error| WorkspaceError::Internal(error.to_string()))?;
     Ok(RunUsageAccumulator::from_entries(&entries, fallback_model))
 }
@@ -502,25 +494,10 @@ fn runs_overview_envelopes(
     project_path: Option<&str>,
 ) -> WorkspaceResult<Vec<LiveEnvelope>> {
     let store = RunStore::for_settings(settings);
-    let mut records = store
-        .list_run_metas()
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
-        .into_iter()
-        .filter_map(|meta| {
-            let record = meta.record?;
-            let in_project = project_path.is_none_or(|project_path| {
-                normalized_record_path(&record.project_path).as_deref() == Some(project_path)
-                    || normalized_record_path(&record.working_directory).as_deref()
-                        == Some(project_path)
-            });
-            in_project.then_some(record)
-        })
-        .collect::<Vec<_>>();
-    records.sort_by(|left, right| {
-        run_sort_key(right)
-            .cmp(&run_sort_key(left))
-            .then_with(|| left.run_id.cmp(&right.run_id))
-    });
+    let normalized_filter = normalize_project_path_opt(project_path)?;
+    let records = store
+        .list_run_records_with_usage_for_project(normalized_filter.as_deref())
+        .map_err(|error| WorkspaceError::Internal(error.to_string()))?;
     Ok(records
         .into_iter()
         .map(|record| run_upsert_envelope_from_record(record, project_path.map(str::to_string)))
@@ -540,14 +517,8 @@ pub fn run_upsert_envelope_with_usage(
     usage: Option<&attractor_runtime::usage::TokenUsageBreakdown>,
 ) -> WorkspaceResult<Option<LiveEnvelope>> {
     let store = RunStore::for_settings(settings);
-    let Some(paths) = store
-        .find_run_root(run_id)
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
-    else {
-        return Ok(None);
-    };
     let Some(record) = store
-        .read_run_record(&paths)
+        .read_run_record_with_usage(run_id)
         .map_err(|error| WorkspaceError::Internal(error.to_string()))?
     else {
         return Ok(None);
@@ -730,13 +701,6 @@ fn public_run_record(record: attractor_core::RunRecord) -> Value {
         value["agent_settings"] = json!(record.agent_settings);
     }
     value
-}
-
-fn run_sort_key(record: &attractor_core::RunRecord) -> String {
-    match record.started_at.trim() {
-        "" => record.ended_at.clone().unwrap_or_default(),
-        started_at => started_at.to_string(),
-    }
 }
 
 fn trigger_project_path(trigger: &Value) -> Option<String> {

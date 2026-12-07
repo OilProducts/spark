@@ -168,42 +168,22 @@ impl AttractorApiService {
 
 /// `run_id` followed by every run it launched, transitively.
 fn run_tree(store: &RunStore, run_id: &str) -> attractor_runtime::Result<Vec<String>> {
-    let mut runs = vec![run_id.to_string()];
-    let mut index = 0;
-    while index < runs.len() {
-        for child in store.list_child_run_bundles(&runs[index])? {
-            if !runs.contains(&child.paths.run_id) {
-                runs.push(child.paths.run_id);
-            }
-        }
-        index += 1;
-    }
-    Ok(runs)
+    store.list_subtree_run_ids(run_id)
 }
 
 /// `(run, node)` for each agent node a running run in `runs` has started
-/// and not yet finished, per its stage events.
+/// and not yet finished, per its chronologically ordered stage events.
 fn running_agent_nodes(
     store: &RunStore,
     runs: &[String],
 ) -> attractor_runtime::Result<Vec<(String, String)>> {
     let mut active = Vec::new();
-    for run_id in runs {
-        let Some(bundle) = store.read_run_bundle(run_id)? else {
-            continue;
-        };
-        if bundle
-            .record
-            .as_ref()
-            .is_none_or(|record| record.status != "running")
-        {
-            continue;
-        }
-        let Some(flow) = store.read_graph_source(&bundle.paths).ok().flatten() else {
+    for (paths, events) in store.running_stage_events(runs)? {
+        let Some(flow) = store.read_graph_source(&paths).ok().flatten() else {
             continue;
         };
         let mut open = std::collections::BTreeSet::new();
-        for event in &bundle.raw_events {
+        for event in &events {
             let Some(node_id) = event.payload.get("node_id").and_then(Value::as_str) else {
                 continue;
             };
@@ -224,7 +204,7 @@ fn running_agent_nodes(
                         .get(node_id)
                         .is_some_and(|node| node.kind == NodeKind::AgentTask)
                 })
-                .map(|node_id| (run_id.clone(), node_id)),
+                .map(|node_id| (paths.run_id.clone(), node_id)),
         );
     }
     Ok(active)

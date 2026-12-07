@@ -1,7 +1,7 @@
 //! Human questions: a run tree's pending gates and clarifications, and their answers.
 
 use attractor_core::RawRuntimeEvent;
-use attractor_runtime::{RunBundle, RunStore};
+use attractor_runtime::{PendingSubtreeGates, RunStore};
 use serde_json::{json, Value};
 
 use super::AttractorApiService;
@@ -10,22 +10,12 @@ use crate::types::{validation_error_response, HumanAnswerRequest, RuntimeRouteRe
 impl AttractorApiService {
     pub fn list_pipeline_questions(&self, pipeline_id: &str) -> RuntimeRouteResponse {
         let store = RunStore::for_settings(&self.settings);
-        match store.read_run_bundle(pipeline_id) {
-            Ok(Some(bundle)) => {
-                let mut questions = pending_pipeline_questions(&bundle);
-                match collect_descendant_run_bundles(&store, pipeline_id) {
-                    Ok(descendants) => {
-                        for child in descendants {
-                            questions.extend(pending_pipeline_questions(&child));
-                        }
-                    }
-                    Err(error) => {
-                        return RuntimeRouteResponse::json(
-                            500,
-                            json!({"detail": error.to_string()}),
-                        )
-                    }
-                }
+        match store.read_subtree_pending_gates(pipeline_id) {
+            Ok(Some(entries)) => {
+                let questions = entries
+                    .iter()
+                    .flat_map(pending_pipeline_questions)
+                    .collect::<Vec<_>>();
                 RuntimeRouteResponse::json(200, json!({"questions": questions}))
             }
             Ok(None) => RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"})),
@@ -42,8 +32,8 @@ impl AttractorApiService {
         // Observed store: answering must notify the live publisher so the
         // waiting gate resumes and subscribers see run.question_answered.
         let store = self.observed_store();
-        let bundle = match store.read_run_bundle(pipeline_id) {
-            Ok(Some(bundle)) => bundle,
+        let entries = match store.read_subtree_pending_gates(pipeline_id) {
+            Ok(Some(entries)) => entries,
             Ok(None) => {
                 return RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"}));
             }
@@ -51,44 +41,39 @@ impl AttractorApiService {
                 return RuntimeRouteResponse::json(500, json!({"detail": error.to_string()}));
             }
         };
-        let (target_bundle, question) = if let Some(question) = pending_pipeline_questions(&bundle)
-            .into_iter()
-            .find(|question| {
-                question.get("question_id").and_then(Value::as_str) == Some(question_id)
-            }) {
-            (bundle, question)
-        } else {
-            let descendants = match collect_descendant_run_bundles(&store, pipeline_id) {
-                Ok(descendants) => descendants,
-                Err(error) => {
-                    return RuntimeRouteResponse::json(500, json!({"detail": error.to_string()}));
-                }
-            };
-            let mut matches = descendants
+        let mut own_match = None;
+        let mut descendant_matches = Vec::new();
+        for entry in entries {
+            let matched = pending_pipeline_questions(&entry)
                 .into_iter()
-                .filter_map(|child| {
-                    let question =
-                        pending_pipeline_questions(&child)
-                            .into_iter()
-                            .find(|question| {
-                                question.get("question_id").and_then(Value::as_str)
-                                    == Some(question_id)
-                            })?;
-                    Some((child, question))
-                })
-                .collect::<Vec<_>>();
-            match matches.len() {
+                .find(|question| {
+                    question.get("question_id").and_then(Value::as_str) == Some(question_id)
+                });
+            if let Some(question) = matched {
+                if entry.paths.run_id == pipeline_id {
+                    own_match = Some((entry.paths, question));
+                    break;
+                }
+                descendant_matches.push((entry.paths, question));
+            }
+        }
+        let (target_paths, question) = if let Some(found) = own_match {
+            found
+        } else {
+            match descendant_matches.len() {
                 0 => {
                     return RuntimeRouteResponse::json(
                         404,
                         json!({"detail": "Unknown question for pipeline"}),
                     );
                 }
-                1 => matches.pop().expect("single descendant question match"),
+                1 => descendant_matches
+                    .pop()
+                    .expect("single descendant question match"),
                 _ => {
-                    let owners = matches
+                    let owners = descendant_matches
                         .iter()
-                        .map(|(child, _)| child.paths.run_id.as_str())
+                        .map(|(paths, _)| paths.run_id.as_str())
                         .collect::<Vec<_>>()
                         .join(", ");
                     return RuntimeRouteResponse::json(
@@ -102,7 +87,7 @@ impl AttractorApiService {
                 }
             }
         };
-        let owning_pipeline_id = target_bundle.paths.run_id.as_str();
+        let owning_pipeline_id = target_paths.run_id.as_str();
         let answer = match (question.get("form"), &request.form) {
             (Some(form), Some(reply)) => {
                 if let Err(error) = spark_common::forms::check_reply(&form["schema"], reply) {
@@ -178,20 +163,16 @@ impl AttractorApiService {
                 }
             }
         }
-        let result =
-            if question.get("origin").and_then(Value::as_str) == Some("agent_clarification") {
-                attractor_runtime::clarification::accept_answer(
-                    &store,
-                    &target_bundle.paths,
-                    &question,
-                    event,
-                )
-            } else {
-                store
-                    .append_event(&target_bundle.paths, event)
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
-            };
+        let result = if question.get("origin").and_then(Value::as_str)
+            == Some("agent_clarification")
+        {
+            attractor_runtime::clarification::accept_answer(&store, &target_paths, &question, event)
+        } else {
+            store
+                .append_event(&target_paths, event)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
         if let Err(error) = result {
             return RuntimeRouteResponse::json(409, json!({"detail": error}));
         }
@@ -202,74 +183,17 @@ impl AttractorApiService {
     }
 }
 
-fn collect_descendant_run_bundles(
-    store: &RunStore,
-    pipeline_id: &str,
-) -> std::result::Result<Vec<RunBundle>, attractor_runtime::RuntimeStorageError> {
-    let mut descendants = Vec::new();
-    let mut parents = vec![pipeline_id.to_string()];
-    let mut visited = std::collections::BTreeSet::new();
-    while let Some(parent) = parents.pop() {
-        if !visited.insert(parent.clone()) {
-            continue;
-        }
-        for child in store.list_child_run_bundles(&parent)? {
-            parents.push(child.paths.run_id.clone());
-            descendants.push(child);
-        }
-    }
-    Ok(descendants)
-}
-
-fn pending_pipeline_questions(bundle: &RunBundle) -> Vec<Value> {
-    // An ended run's unanswered gates stay in its log but can take no answer.
-    if bundle.record.as_ref().is_some_and(|record| {
-        matches!(
-            record.status.as_str(),
-            "completed" | "failed" | "canceled" | "validation_error"
-        )
-    }) {
-        return Vec::new();
-    }
-    let answered = answered_question_ids(&bundle.raw_events);
-    bundle
-        .raw_events
+fn pending_pipeline_questions(entry: &PendingSubtreeGates) -> Vec<Value> {
+    entry
+        .events
         .iter()
-        .filter(|event| event.event_type == "human_gate")
-        .filter(|event| matches!(event.payload.get("answer"), None | Some(Value::Null)))
-        .filter_map(|event| pending_question_payload(event, &bundle.paths.run_id))
+        .filter_map(|event| pending_question_payload(event, &entry.paths.run_id))
         .filter(|question| {
             question.get("origin").and_then(Value::as_str) != Some("agent_clarification")
-                || (bundle
-                    .record
-                    .as_ref()
-                    .is_some_and(|r| matches!(r.status.as_str(), "waiting" | "running"))
-                    && attractor_runtime::clarification::is_active(&bundle.paths, question))
-        })
-        .filter(|question| {
-            question
-                .get("question_id")
-                .and_then(Value::as_str)
-                .is_some_and(|question_id| !answered.iter().any(|answered| answered == question_id))
+                || (matches!(entry.status.as_str(), "waiting" | "running")
+                    && attractor_runtime::clarification::is_active(&entry.paths, question))
         })
         .collect()
-}
-
-fn answered_question_ids(events: &[RawRuntimeEvent]) -> Vec<String> {
-    let mut question_ids = Vec::new();
-    for event in events {
-        let question_id = event_payload_string(event, "question_id");
-        let Some(question_id) = question_id else {
-            continue;
-        };
-        if event.event_type == "InterviewCompleted"
-            || (event.event_type == "human_gate"
-                && !matches!(event.payload.get("answer"), None | Some(Value::Null)))
-        {
-            question_ids.push(question_id);
-        }
-    }
-    question_ids
 }
 
 fn pending_question_payload(event: &RawRuntimeEvent, pipeline_id: &str) -> Option<Value> {

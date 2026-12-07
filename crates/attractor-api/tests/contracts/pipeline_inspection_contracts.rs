@@ -1453,4 +1453,348 @@ fn cursorless_pipeline_events_checks_run_meta_without_reading_full_journal() {
 
     let missing = service.get_pipeline_events("run-does-not-exist", None);
     assert_eq!(missing.status_code, 404);
+    assert_eq!(missing.body, json!({"detail": "Unknown pipeline"}));
+}
+
+#[test]
+fn inspection_endpoints_use_indexed_pagination_symlink_project_filter_and_parent_usage_rollups() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let service = AttractorApiService::new(settings.clone());
+    let store = RunStore::for_settings(&settings);
+
+    let real_project = temp.path().join("real-project");
+    let work_dir = temp.path().join("worktree-dir");
+    fs::create_dir_all(&real_project).expect("real project");
+    fs::create_dir_all(&work_dir).expect("work dir");
+
+    let mut parent =
+        attractor_core::RunRecord::new("run-rollup-parent", real_project.to_string_lossy());
+    parent.flow_name = "parent-flow".to_string();
+    parent.working_directory = work_dir.to_string_lossy().into_owned();
+    parent.model = "gpt-5".to_string();
+    parent.status = "running".to_string();
+    parent.launch_context = Some(std::collections::BTreeMap::from([(
+        "context.user.goal".to_string(),
+        json!("ship slice 3"),
+    )]));
+    let parent_paths = store
+        .create_run(CreateRunRequest {
+            record: parent,
+            ..Default::default()
+        })
+        .expect("create parent");
+
+    let mut child =
+        attractor_core::RunRecord::new("run-rollup-child", real_project.to_string_lossy());
+    child.flow_name = "child-flow".to_string();
+    child.working_directory = work_dir.to_string_lossy().into_owned();
+    child.model = "gpt-5.4".to_string();
+    child.status = "running".to_string();
+    child.parent_run_id = Some("run-rollup-parent".to_string());
+    child.parent_node_id = Some("delegate".to_string());
+    child.root_run_id = Some("run-rollup-parent".to_string());
+    child.child_invocation_index = Some(1);
+    let child_paths = store
+        .create_run(CreateRunRequest {
+            record: child,
+            ..Default::default()
+        })
+        .expect("create child");
+
+    let mut codergen = attractor_core::RawRuntimeEvent::new("CodergenAdapter", "run-rollup-child");
+    codergen
+        .payload
+        .insert("node_id".to_string(), json!("work"));
+    codergen.payload.insert(
+        "adapter_event_type".to_string(),
+        json!("codex_app_server_request_completed"),
+    );
+    codergen.payload.insert(
+        "payload".to_string(),
+        json!({"token_usage": {"input_tokens": 300, "output_tokens": 50}}),
+    );
+    store
+        .append_event(&child_paths, codergen)
+        .expect("append child usage");
+    store
+        .append_event(
+            &parent_paths,
+            attractor_runtime::log_event("run-rollup-parent", "log-1"),
+        )
+        .expect("log 1");
+    store
+        .append_event(
+            &parent_paths,
+            attractor_runtime::log_event("run-rollup-parent", "log-2"),
+        )
+        .expect("log 2");
+
+    // Paginated journal and events return exact slices and 404 on unknown pipeline.
+    let page1 = service.get_pipeline_journal("run-rollup-parent", Some(2), None);
+    assert_eq!(page1.status_code, 200);
+    assert_eq!(page1.body["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(page1.body["has_older"], json!(true));
+    let oldest_seq = page1.body["oldest_sequence"].as_i64().unwrap();
+    let page2 = service.get_pipeline_journal("run-rollup-parent", Some(2), Some(oldest_seq));
+    assert_eq!(page2.status_code, 200);
+    assert!(page2.body["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["sequence"].as_i64().unwrap() < oldest_seq));
+    let unknown_journal = service.get_pipeline_journal("unknown-pipeline", Some(10), None);
+    assert_eq!(unknown_journal.status_code, 404);
+    assert_eq!(unknown_journal.body, json!({"detail": "Unknown pipeline"}));
+
+    let events = service.get_pipeline_events("run-rollup-parent", Some(oldest_seq - 1));
+    assert_eq!(events.status_code, 200);
+    let event_lines: Vec<&str> = events
+        .body
+        .as_str()
+        .unwrap()
+        .lines()
+        .filter(|line| line.starts_with("data: "))
+        .collect();
+    assert_eq!(event_lines.len(), 2);
+    let unknown_events = service.get_pipeline_events("unknown-pipeline", Some(0));
+    assert_eq!(unknown_events.status_code, 404);
+    assert_eq!(unknown_events.body, json!({"detail": "Unknown pipeline"}));
+
+    // list_runs_for_project matches both normalized project_path (including symlink)
+    // and working_directory, and omits launch_context.
+    #[cfg(unix)]
+    {
+        let symlink_project = temp.path().join("project-link");
+        std::os::unix::fs::symlink(&real_project, &symlink_project).expect("symlink");
+        let via_symlink = service.list_runs_for_project(Some(&symlink_project.to_string_lossy()));
+        assert_eq!(via_symlink.status_code, 200);
+        let listed = via_symlink.body["runs"].as_array().unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().all(|run| run.get("launch_context").is_none()));
+    }
+    let via_workdir = service.list_runs_for_project(Some(&work_dir.to_string_lossy()));
+    assert_eq!(via_workdir.status_code, 200);
+    assert_eq!(via_workdir.body["runs"].as_array().unwrap().len(), 2);
+
+    // Complete child and parent, verify COUNT(*) child counts + rehydrated launch_context +
+    // rolled-up usage even after deleting all run_events rows.
+    store
+        .update_run_record("run-rollup-child", |r| r.status = "completed".to_string())
+        .expect("complete child");
+    store
+        .update_run_record("run-rollup-parent", |r| r.status = "completed".to_string())
+        .expect("complete parent");
+
+    let detail_before_wipe = service.get_pipeline("run-rollup-parent");
+    assert_eq!(detail_before_wipe.status_code, 200);
+    assert_eq!(
+        detail_before_wipe.body["launch_context"]["context.user.goal"],
+        json!("ship slice 3")
+    );
+    assert_eq!(detail_before_wipe.body["token_usage"], json!(350));
+    assert_eq!(
+        detail_before_wipe.body["child_runs"][0]["event_count"],
+        json!(4)
+    );
+    assert_eq!(
+        detail_before_wipe.body["child_runs"][0]["journal_count"],
+        json!(4)
+    );
+
+    // Confirm stopped-tree reads serve persisted subtree_usage_json without scanning run_events.
+    let sentinel_usage = json!({
+        "token_usage": 8888,
+        "token_usage_breakdown": {"input_tokens": 8000, "cached_input_tokens": 0, "output_tokens": 888, "total_tokens": 8888, "by_model": {}},
+        "estimated_model_cost": null
+    });
+    store
+        .database()
+        .expect("db")
+        .write_run::<_, spark_storage::StorageError>(|tx| {
+            tx.set_subtree_usage("run-rollup-parent", Some(&sentinel_usage))?;
+            Ok(())
+        })
+        .expect("set sentinel");
+
+    let detail_after_sentinel = service.get_pipeline("run-rollup-parent");
+    assert_eq!(detail_after_sentinel.status_code, 200);
+    assert_eq!(detail_after_sentinel.body["token_usage"], json!(8888));
+    assert_eq!(
+        detail_after_sentinel.body["launch_context"]["context.user.goal"],
+        json!("ship slice 3")
+    );
+
+    let list_after_sentinel = service.list_runs();
+    let parent_row = list_after_sentinel.body["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|run| run["run_id"] == "run-rollup-parent")
+        .expect("parent in list");
+    assert_eq!(parent_row["token_usage"], json!(8888));
+    assert!(parent_row.get("launch_context").is_none());
+}
+
+#[test]
+fn pending_questions_excludes_interview_completed_and_answered_human_gate_rows() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let service = AttractorApiService::new(settings.clone());
+    let store = RunStore::for_settings(&settings);
+    let project = temp.path().join("project");
+    fs::create_dir_all(&project).expect("project dir");
+
+    let mut parent = attractor_core::RunRecord::new("run-q-root", project.to_string_lossy());
+    parent.status = "waiting".to_string();
+    let parent_paths = store
+        .create_run(CreateRunRequest {
+            record: parent,
+            ..Default::default()
+        })
+        .expect("create root");
+
+    let mut child = attractor_core::RunRecord::new("run-q-child", project.to_string_lossy());
+    child.status = "waiting".to_string();
+    child.parent_run_id = Some("run-q-root".to_string());
+    child.parent_node_id = Some("sub".to_string());
+    child.root_run_id = Some("run-q-root".to_string());
+    child.child_invocation_index = Some(1);
+    let child_paths = store
+        .create_run(CreateRunRequest {
+            record: child,
+            ..Default::default()
+        })
+        .expect("create child");
+
+    // 1. Pending root question (unanswered).
+    store
+        .append_event(
+            &parent_paths,
+            human_gate_pending_event(
+                "run-q-root",
+                "q-pending",
+                "gate",
+                "Flow",
+                "Still waiting?",
+                None,
+                vec![json!({"label": "Yes", "value": "yes"})],
+            ),
+        )
+        .expect("q-pending");
+    // 2. Root question answered via InterviewCompleted.
+    store
+        .append_event(
+            &parent_paths,
+            human_gate_pending_event(
+                "run-q-root",
+                "q-by-interview",
+                "gate",
+                "Flow",
+                "Answered by interview?",
+                None,
+                vec![],
+            ),
+        )
+        .expect("q-by-interview");
+    store
+        .append_event(
+            &parent_paths,
+            attractor_runtime::human_gate_answered_event(
+                "run-q-root",
+                "q-by-interview",
+                Some("gate".to_string()),
+                Some("Flow".to_string()),
+                None,
+                "approved".to_string(),
+                None,
+            ),
+        )
+        .expect("interview answer");
+    // 3. Root human_gate row carrying a non-null answer inline.
+    let mut inline_answered = human_gate_pending_event(
+        "run-q-root",
+        "q-inline-answer",
+        "gate",
+        "Flow",
+        "Already answered inline?",
+        None,
+        vec![],
+    );
+    inline_answered
+        .payload
+        .insert("answer".to_string(), json!("yes"));
+    store
+        .append_event(&parent_paths, inline_answered)
+        .expect("inline answered");
+    // 4. Pending human_gate followed by a second human_gate row carrying a non-null answer.
+    store
+        .append_event(
+            &parent_paths,
+            human_gate_pending_event(
+                "run-q-root",
+                "q-followup-gate-answer",
+                "gate",
+                "Flow",
+                "Answered by followup human_gate?",
+                None,
+                vec![],
+            ),
+        )
+        .expect("followup pending");
+    let mut followup_answer = human_gate_pending_event(
+        "run-q-root",
+        "q-followup-gate-answer",
+        "gate",
+        "Flow",
+        "Answered by followup human_gate?",
+        None,
+        vec![],
+    );
+    followup_answer
+        .payload
+        .insert("answer".to_string(), json!("no"));
+    store
+        .append_event(&parent_paths, followup_answer)
+        .expect("followup answer");
+    // 5. Child pending question + child inline-answered question.
+    store
+        .append_event(
+            &child_paths,
+            human_gate_pending_event(
+                "run-q-child",
+                "q-child-pending",
+                "child_gate",
+                "ChildFlow",
+                "Child waiting?",
+                None,
+                vec![],
+            ),
+        )
+        .expect("child pending");
+    let mut child_answered = human_gate_pending_event(
+        "run-q-child",
+        "q-child-inline",
+        "child_gate",
+        "ChildFlow",
+        "Child answered?",
+        None,
+        vec![],
+    );
+    child_answered
+        .payload
+        .insert("answer".to_string(), json!("done"));
+    store
+        .append_event(&child_paths, child_answered)
+        .expect("child answered");
+
+    let listed = service.list_pipeline_questions("run-q-root");
+    assert_eq!(listed.status_code, 200);
+    let ids: Vec<&str> = listed.body["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|q| q["question_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["q-pending", "q-child-pending"]);
 }

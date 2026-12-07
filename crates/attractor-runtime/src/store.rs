@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -7,11 +7,11 @@ use attractor_core::{
     CheckpointState, FlowDefinition, RawRuntimeEvent, RunManifest, RunRecord, RunResult,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use spark_common::project::{normalize_project_path, RunsRoot};
 use spark_common::settings::SparkSettings;
-use spark_storage::conversation::STATE_DATABASE_FILE_NAME;
+use spark_storage::conversation::{ReadTransaction, STATE_DATABASE_FILE_NAME};
 use spark_storage::{
     write_json_atomic, write_text_atomic, JsonWriteOptions, RunWriteTransaction, StateDatabase,
     StoredRunEventRow, StoredRunOwner, StoredRunRow,
@@ -24,7 +24,7 @@ use crate::events::{
     cancel_requested_event, lifecycle_event, normalize_event_for_write,
     run_metadata_event_with_graph_paths, runtime_status_event,
 };
-use crate::journals::journal_entries_from_events;
+use crate::journals::{journal_entries_from_events, journal_entry_from_event};
 use crate::paths::{validate_relative_path, validate_run_id, RunRootPaths};
 use crate::records::{
     mark_record_cancel_requested, mark_record_canceled, mark_record_running_after_wait,
@@ -33,6 +33,7 @@ use crate::records::{
 use crate::results::{
     build_run_result, read_materialized_run_result, write_run_result, ResultSummaryAttempt,
 };
+use crate::usage::{estimate_model_cost, RunUsageAccumulator, TokenUsageBreakdown};
 
 /// Notified with the run id after every durable run mutation (journal append,
 /// checkpoint save, record write) so a live layer can publish incrementally.
@@ -89,6 +90,31 @@ pub struct RunMeta {
     pub paths: RunRootPaths,
     pub record: Option<RunRecord>,
     pub checkpoint: Option<CheckpointState>,
+}
+
+/// Direct child metadata for pipeline detail responses without loading child
+/// event payloads.
+#[derive(Debug, Clone)]
+pub struct ChildRunMeta {
+    pub paths: RunRootPaths,
+    pub record: Option<RunRecord>,
+    pub checkpoint: Option<CheckpointState>,
+    pub event_count: usize,
+}
+
+/// One newest-first page of journal entries from `run_events`.
+#[derive(Debug, Clone)]
+pub struct JournalPage {
+    pub entries: Vec<attractor_core::JournalEntry>,
+    pub has_older: bool,
+}
+
+/// Pending `human_gate` events for one non-terminal run in a subtree.
+#[derive(Debug, Clone)]
+pub struct PendingSubtreeGates {
+    pub paths: RunRootPaths,
+    pub status: String,
+    pub events: Vec<RawRuntimeEvent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -424,11 +450,11 @@ impl RunStore {
         let database = self.database()?;
         database.write_run::<_, RuntimeStorageError>(|tx| {
             tx.insert_run(&row)?;
-            apply_run_write_notice_hook(tx, None, &record, &row)?;
             tx.put_checkpoint(&record.run_id, &checkpoint_value)?;
             for event in init_events {
                 append_event_in_tx(tx, &paths.run_id, event)?;
             }
+            apply_run_write_notice_hook(tx, None, &record, &row)?;
             Ok(())
         })?;
         self.notify_run_event(&record.run_id);
@@ -442,6 +468,12 @@ impl RunStore {
         row.as_ref()
             .map(|row| self.paths_from_stored_row(row))
             .transpose()
+    }
+
+    pub fn run_exists(&self, run_id: &str) -> Result<bool> {
+        let run_id = validate_run_id(run_id)?;
+        let database = self.database()?;
+        Ok(database.read(|tx| tx.run_exists(&run_id))?)
     }
 
     pub fn run_status(&self, run_id: &str) -> Result<Option<String>> {
@@ -533,6 +565,53 @@ impl RunStore {
         }))
     }
 
+    /// Point read of `run_id` (rehydrating `launch_context` and checkpoint)
+    /// with rolled-up parent usage overlaid. Stopped trees never scan
+    /// `run_events`.
+    pub fn read_run_meta_with_usage(&self, run_id: &str) -> Result<Option<RunMeta>> {
+        let run_id = validate_run_id(run_id)?;
+        let database = self.database()?;
+        let data = database.read(|tx| {
+            let Some(row) = tx.get_run(&run_id)? else {
+                return Ok(None);
+            };
+            let checkpoint = tx.run_checkpoint(&run_id)?;
+            let active_roots = active_root_set(tx)?;
+            let mut cache = HashMap::new();
+            let usage = resolve_row_usage_in_tx(tx, &row, &active_roots, &mut cache)?;
+            Ok(Some((row, checkpoint, usage)))
+        })?;
+        let Some((row, checkpoint, usage)) = data else {
+            return Ok(None);
+        };
+        let paths = self.paths_from_stored_row(&row)?;
+        let record = record_with_resolved_usage(&row, usage)?;
+        let checkpoint = checkpoint.map(checkpoint_from_value).transpose()?;
+        Ok(Some(RunMeta {
+            paths,
+            record: Some(record),
+            checkpoint,
+        }))
+    }
+
+    /// Point read of `run_id`'s record with rolled-up parent usage overlaid.
+    /// Stopped trees never scan `run_events`.
+    pub fn read_run_record_with_usage(&self, run_id: &str) -> Result<Option<RunRecord>> {
+        let run_id = validate_run_id(run_id)?;
+        let database = self.database()?;
+        let data = database.read(|tx| {
+            let Some(row) = tx.get_run(&run_id)? else {
+                return Ok(None);
+            };
+            let active_roots = active_root_set(tx)?;
+            let mut cache = HashMap::new();
+            let usage = resolve_row_usage_in_tx(tx, &row, &active_roots, &mut cache)?;
+            Ok(Some((row, usage)))
+        })?;
+        data.map(|(row, usage)| record_with_resolved_usage(&row, usage))
+            .transpose()
+    }
+
     pub fn list_run_bundles(&self) -> Result<Vec<RunBundle>> {
         let database = self.database()?;
         let items = database.read(|tx| {
@@ -603,10 +682,135 @@ impl RunStore {
         rows.iter().map(record_from_stored_row).collect()
     }
 
+    /// Lists run records with rolled-up parent usage overlaid, ordered by
+    /// `(sort_key DESC, run_id ASC)`, optionally filtered by normalized
+    /// `project_path` or `working_directory`. Omits `launch_context` and
+    /// performs zero `run_events` scans on stopped trees.
+    pub fn list_run_records_with_usage_for_project(
+        &self,
+        normalized_project_path: Option<&str>,
+    ) -> Result<Vec<RunRecord>> {
+        let database = self.database()?;
+        let items = database.read(|tx| {
+            let rows = match normalized_project_path {
+                Some(project_path) => tx.list_runs_for_project(project_path)?,
+                None => tx.list_runs()?,
+            };
+            let active_roots = active_root_set(tx)?;
+            let mut cache = HashMap::new();
+            let mut resolved = Vec::with_capacity(rows.len());
+            for row in rows {
+                let usage = resolve_row_usage_in_tx(tx, &row, &active_roots, &mut cache)?;
+                resolved.push((row, usage));
+            }
+            Ok(resolved)
+        })?;
+        items
+            .into_iter()
+            .map(|(row, usage)| record_with_resolved_usage(&row, usage))
+            .collect()
+    }
+
+    /// Currently waiting runs (`status = 'waiting'`) via `runs_active`,
+    /// omitting `launch_context`.
+    pub fn list_waiting_run_records(&self) -> Result<Vec<RunRecord>> {
+        let database = self.database()?;
+        let rows = database.read(|tx| tx.list_waiting_runs())?;
+        rows.iter().map(record_from_stored_row).collect()
+    }
+
+    /// Every run sharing `root_run_id` via `runs_root`, omitting `launch_context`.
+    pub fn list_runs_by_root(&self, root_run_id: &str) -> Result<Vec<RunRecord>> {
+        let database = self.database()?;
+        let rows = database.read(|tx| tx.list_runs_by_root(root_run_id))?;
+        rows.iter().map(record_from_stored_row).collect()
+    }
+
+    /// Run IDs in the full run tree containing `run_id` (via `runs_root`).
+    /// Returns an empty list when `run_id` does not exist.
+    pub fn list_tree_run_ids(&self, run_id: &str) -> Result<Vec<String>> {
+        let run_id = validate_run_id(run_id)?;
+        let database = self.database()?;
+        Ok(database.read(|tx| {
+            let Some(row) = tx.get_run(&run_id)? else {
+                return Ok(Vec::new());
+            };
+            let tree = tx.list_runs_by_root(&row.root_run_id)?;
+            Ok(tree.into_iter().map(|entry| entry.run_id).collect())
+        })?)
+    }
+
+    /// Run IDs in the subtree rooted at `run_id`, with `run_id` first when present.
+    pub fn list_subtree_run_ids(&self, run_id: &str) -> Result<Vec<String>> {
+        let run_id = validate_run_id(run_id)?;
+        let database = self.database()?;
+        let mut ids: Vec<String> = database.read(|tx| {
+            Ok(tx
+                .list_subtree_runs(&run_id)?
+                .into_iter()
+                .map(|row| row.run_id)
+                .collect())
+        })?;
+        if let Some(pos) = ids.iter().position(|id| id == &run_id) {
+            if pos != 0 {
+                let root = ids.remove(pos);
+                ids.insert(0, root);
+            }
+        }
+        Ok(ids)
+    }
+
     pub fn list_direct_children(&self, parent_run_id: &str) -> Result<Vec<RunRecord>> {
         let database = self.database()?;
         let rows = database.read(|tx| tx.list_direct_children(parent_run_id))?;
         rows.iter().map(record_from_stored_row).collect()
+    }
+
+    /// Direct children of `parent_run_id` with checkpoints, `COUNT(*)` event
+    /// counts, and rolled-up usage, without loading full child event logs.
+    pub fn list_child_run_metas(&self, parent_run_id: &str) -> Result<Vec<ChildRunMeta>> {
+        let database = self.database()?;
+        let items = database.read(|tx| {
+            let rows = tx.list_direct_children(parent_run_id)?;
+            let active_roots = active_root_set(tx)?;
+            let mut cache = HashMap::new();
+            let mut result = Vec::with_capacity(rows.len());
+            for row in rows {
+                let checkpoint = tx.run_checkpoint(&row.run_id)?;
+                let event_count = tx.count_run_events(&row.run_id)?;
+                let usage = resolve_row_usage_in_tx(tx, &row, &active_roots, &mut cache)?;
+                result.push((row, checkpoint, event_count, usage));
+            }
+            Ok(result)
+        })?;
+        let mut children = Vec::with_capacity(items.len());
+        for (row, checkpoint, event_count, usage) in items {
+            let paths = self.paths_from_stored_row(&row)?;
+            let record = record_with_resolved_usage(&row, usage)?;
+            let checkpoint = checkpoint.map(checkpoint_from_value).transpose()?;
+            children.push(ChildRunMeta {
+                paths,
+                record: Some(record),
+                checkpoint,
+                event_count: usize::try_from(event_count).unwrap_or(0),
+            });
+        }
+        children.sort_by(|left, right| {
+            let left_index = left
+                .record
+                .as_ref()
+                .and_then(|record| record.child_invocation_index)
+                .unwrap_or(0);
+            let right_index = right
+                .record
+                .as_ref()
+                .and_then(|record| record.child_invocation_index)
+                .unwrap_or(0);
+            left_index
+                .cmp(&right_index)
+                .then_with(|| left.paths.run_id.cmp(&right.paths.run_id))
+        });
+        Ok(children)
     }
 
     pub fn list_child_run_bundles(&self, parent_run_id: &str) -> Result<Vec<RunBundle>> {
@@ -783,10 +987,10 @@ impl RunStore {
             } else {
                 tx.insert_run(&row)?;
             }
-            apply_run_write_notice_hook(tx, prev_status.as_deref(), &normalized, &row)?;
             for event in events {
                 append_event_in_tx(tx, &paths.run_id, event)?;
             }
+            apply_run_write_notice_hook(tx, prev_status.as_deref(), &normalized, &row)?;
             Ok(FinalizeRunResult::Finalized)
         })?;
         if outcome == FinalizeRunResult::Finalized {
@@ -882,7 +1086,6 @@ impl RunStore {
             normalize_record_for_write(&mut record);
             let row = stored_run_row_for_write(&paths, &record)?;
             tx.write_run_record(&row)?;
-            apply_run_write_notice_hook(tx, Some(&prev_status), &record, &row)?;
             append_event_in_tx(
                 tx,
                 &run_id,
@@ -895,6 +1098,7 @@ impl RunStore {
                     Some(last_error.to_string()),
                 ),
             )?;
+            apply_run_write_notice_hook(tx, Some(&prev_status), &record, &row)?;
             Ok(Some(paths))
         })?;
         if paths.is_some() {
@@ -984,6 +1188,161 @@ impl RunStore {
 
     pub fn read_journal(&self, paths: &RunRootPaths) -> Result<Vec<attractor_core::JournalEntry>> {
         Ok(journal_entries_from_events(&self.read_raw_events(paths)?))
+    }
+
+    /// Paginated newest-first journal slice for `run_id`, checking `runs`
+    /// existence first (`Ok(None)` when unknown).
+    pub fn read_journal_page(
+        &self,
+        run_id: &str,
+        before_sequence: Option<u64>,
+        limit: usize,
+    ) -> Result<Option<JournalPage>> {
+        let run_id = validate_run_id(run_id)?;
+        let before_seq = before_sequence.map(|seq| i64::try_from(seq).unwrap_or(i64::MAX));
+        let fetch_limit = limit.saturating_add(1);
+        let database = self.database()?;
+        let rows = database.read(|tx| {
+            if !tx.run_exists(&run_id)? {
+                return Ok(None);
+            }
+            Ok(Some(tx.events_before(&run_id, before_seq, fetch_limit)?))
+        })?;
+        let Some(mut rows) = rows else {
+            return Ok(None);
+        };
+        let has_older = rows.len() > limit;
+        rows.truncate(limit);
+        let entries = rows
+            .into_iter()
+            .filter_map(|row| journal_entry_from_event(&stored_event_to_raw(row)))
+            .collect();
+        Ok(Some(JournalPage { entries, has_older }))
+    }
+
+    /// Ascending journal entries strictly after `after_sequence`, checking
+    /// `runs` existence first (`Ok(None)` when unknown).
+    pub fn read_journal_after(
+        &self,
+        run_id: &str,
+        after_sequence: u64,
+    ) -> Result<Option<Vec<attractor_core::JournalEntry>>> {
+        let run_id = validate_run_id(run_id)?;
+        let after_seq = i64::try_from(after_sequence).unwrap_or(i64::MAX);
+        let database = self.database()?;
+        let rows = database.read(|tx| {
+            if !tx.run_exists(&run_id)? {
+                return Ok(None);
+            }
+            Ok(Some(tx.events_after(&run_id, after_seq)?))
+        })?;
+        let Some(rows) = rows else {
+            return Ok(None);
+        };
+        Ok(Some(
+            rows.into_iter()
+                .filter_map(|row| journal_entry_from_event(&stored_event_to_raw(row)))
+                .collect(),
+        ))
+    }
+
+    /// `CodergenAdapter` journal entries for `run_id`, in ascending sequence order.
+    pub fn read_codergen_journal_entries(
+        &self,
+        run_id: &str,
+    ) -> Result<Vec<attractor_core::JournalEntry>> {
+        let run_id = validate_run_id(run_id)?;
+        let database = self.database()?;
+        let rows = database.read(|tx| tx.codergen_adapter_events(&run_id))?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| journal_entry_from_event(&stored_event_to_raw(row)))
+            .collect())
+    }
+
+    /// Pending `human_gate` events across `run_id`'s subtree (ordered with
+    /// `run_id` first), skipping terminal runs and returning `Ok(None)` when
+    /// `run_id` does not exist.
+    pub fn read_subtree_pending_gates(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<Vec<PendingSubtreeGates>>> {
+        let run_id = validate_run_id(run_id)?;
+        let database = self.database()?;
+        let data = database.read(|tx| {
+            let mut subtree = tx.list_subtree_runs(&run_id)?;
+            if subtree.is_empty() {
+                return Ok(None);
+            }
+            if let Some(pos) = subtree.iter().position(|row| row.run_id == run_id) {
+                if pos != 0 {
+                    let root = subtree.remove(pos);
+                    subtree.insert(0, root);
+                }
+            }
+            let mut pending = Vec::new();
+            for row in subtree {
+                let status = normalize_run_status(&row.status);
+                if is_terminal_status(&status) {
+                    continue;
+                }
+                let events = tx.pending_human_gates(&row.run_id)?;
+                if !events.is_empty() {
+                    pending.push((row, status, events));
+                }
+            }
+            Ok(Some(pending))
+        })?;
+        let Some(items) = data else {
+            return Ok(None);
+        };
+        items
+            .into_iter()
+            .map(|(row, status, events)| {
+                let paths = self.paths_from_stored_row(&row)?;
+                let events = events.into_iter().map(stored_event_to_raw).collect();
+                Ok(PendingSubtreeGates {
+                    paths,
+                    status,
+                    events,
+                })
+            })
+            .collect::<Result<Vec<_>>>()
+            .map(Some)
+    }
+
+    /// Chronologically ordered (`ORDER BY seq ASC`) stage lifecycle events for
+    /// each run in `run_ids` whose persisted status is `"running"`.
+    pub fn running_stage_events(
+        &self,
+        run_ids: &[String],
+    ) -> Result<Vec<(RunRootPaths, Vec<RawRuntimeEvent>)>> {
+        let database = self.database()?;
+        let items = database.read(|tx| {
+            let mut active = Vec::new();
+            for run_id in run_ids {
+                let Some(status) = tx.run_status(run_id)? else {
+                    continue;
+                };
+                if normalize_run_status(&status) != "running" {
+                    continue;
+                }
+                let Some(row) = tx.get_run(run_id)? else {
+                    continue;
+                };
+                let events = tx.stage_events(run_id)?;
+                active.push((row, events));
+            }
+            Ok(active)
+        })?;
+        items
+            .into_iter()
+            .map(|(row, events)| {
+                let paths = self.paths_from_stored_row(&row)?;
+                let events = events.into_iter().map(stored_event_to_raw).collect();
+                Ok((paths, events))
+            })
+            .collect()
     }
 
     pub fn save_checkpoint(
@@ -1154,8 +1513,25 @@ fn apply_run_write_notice_hook(
     let entered_stopped =
         is_stopped_status(new_status) && prev_normalized.as_deref() != Some(new_status);
     if entered_stopped {
-        if let Some(parent_run_id) = row.parent_run_id.as_deref() {
-            tx.bump_run_and_ancestors_revision(parent_run_id)?;
+        let mut usage_cache = HashMap::new();
+        let own_subtree = tx.list_subtree_runs(&row.run_id)?;
+        if own_subtree.len() > 1 {
+            let usage = compute_subtree_breakdown_cached(&own_subtree, &mut usage_cache, |id| {
+                tx.codergen_adapter_events(id)
+            })?
+            .map(|breakdown| subtree_usage_value(&breakdown));
+            tx.set_subtree_usage(&row.run_id, usage.as_ref())?;
+        }
+        if row.parent_run_id.is_some() {
+            for ancestor_id in tx.ancestor_run_ids(&row.run_id)? {
+                let ancestor_subtree = tx.list_subtree_runs(&ancestor_id)?;
+                let usage =
+                    compute_subtree_breakdown_cached(&ancestor_subtree, &mut usage_cache, |id| {
+                        tx.codergen_adapter_events(id)
+                    })?
+                    .map(|breakdown| subtree_usage_value(&breakdown));
+                tx.set_subtree_usage(&ancestor_id, usage.as_ref())?;
+            }
         }
         if let Some(owner) = tx.run_owner(&row.run_id)? {
             if owner.owner_conversation_id.is_some() {
@@ -1273,6 +1649,112 @@ fn record_from_stored_row(row: &StoredRunRow) -> Result<RunRecord> {
             RuntimeStorageError::json(PathBuf::from(STATE_DATABASE_FILE_NAME), source)
         })?;
     normalize_record(&mut record);
+    Ok(record)
+}
+
+enum ResolvedUsage {
+    None,
+    Persisted(Value),
+    Live(TokenUsageBreakdown),
+}
+
+fn active_root_set(tx: &ReadTransaction<'_>) -> spark_storage::Result<HashSet<String>> {
+    Ok(tx.active_root_run_ids()?.into_iter().collect())
+}
+
+fn resolve_row_usage_in_tx(
+    tx: &ReadTransaction<'_>,
+    row: &StoredRunRow,
+    active_roots: &HashSet<String>,
+    per_run_cache: &mut HashMap<String, Option<TokenUsageBreakdown>>,
+) -> spark_storage::Result<ResolvedUsage> {
+    if active_roots.contains(&row.root_run_id) {
+        let subtree = tx.list_subtree_runs(&row.run_id)?;
+        let breakdown = compute_subtree_breakdown_cached(&subtree, per_run_cache, |id| {
+            tx.codergen_adapter_events(id)
+        })?;
+        Ok(breakdown.map_or(ResolvedUsage::None, ResolvedUsage::Live))
+    } else if let Some(subtree_usage) = row.subtree_usage_json.clone() {
+        Ok(ResolvedUsage::Persisted(subtree_usage))
+    } else {
+        Ok(ResolvedUsage::None)
+    }
+}
+
+fn compute_subtree_breakdown_cached(
+    subtree: &[StoredRunRow],
+    cache: &mut HashMap<String, Option<TokenUsageBreakdown>>,
+    mut load_codergen_events: impl FnMut(&str) -> spark_storage::Result<Vec<StoredRunEventRow>>,
+) -> spark_storage::Result<Option<TokenUsageBreakdown>> {
+    let mut combined = TokenUsageBreakdown::default();
+    for row in subtree {
+        let breakdown = if let Some(cached) = cache.get(&row.run_id) {
+            cached.clone()
+        } else {
+            let events = load_codergen_events(&row.run_id)?;
+            let computed = if events.is_empty() {
+                None
+            } else {
+                let fallback_model = row
+                    .record_json
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let entries = events
+                    .into_iter()
+                    .filter_map(|event| journal_entry_from_event(&stored_event_to_raw(event)))
+                    .collect::<Vec<_>>();
+                RunUsageAccumulator::from_entries(&entries, fallback_model).breakdown()
+            };
+            cache.insert(row.run_id.clone(), computed.clone());
+            computed
+        };
+        if let Some(breakdown) = breakdown {
+            combined.merge(&breakdown);
+        }
+    }
+    Ok(combined.has_any_usage().then_some(combined))
+}
+
+fn subtree_usage_value(breakdown: &TokenUsageBreakdown) -> Value {
+    json!({
+        "token_usage": breakdown.totals.total_tokens,
+        "token_usage_breakdown": breakdown.to_value(),
+        "estimated_model_cost": estimate_model_cost(breakdown),
+    })
+}
+
+fn apply_usage_breakdown(record: &mut RunRecord, breakdown: &TokenUsageBreakdown) {
+    record.token_usage = Some(breakdown.totals.total_tokens);
+    record.token_usage_breakdown = Some(breakdown.to_value());
+    record.estimated_model_cost = estimate_model_cost(breakdown);
+}
+
+fn overlay_subtree_usage(record: &mut RunRecord, subtree_usage: &Value) {
+    if let Some(tokens) = subtree_usage.get("token_usage").and_then(Value::as_u64) {
+        record.token_usage = Some(tokens);
+    }
+    if let Some(breakdown) = subtree_usage
+        .get("token_usage_breakdown")
+        .filter(|value| !value.is_null())
+    {
+        record.token_usage_breakdown = Some(breakdown.clone());
+    }
+    if let Some(cost) = subtree_usage
+        .get("estimated_model_cost")
+        .filter(|value| !value.is_null())
+    {
+        record.estimated_model_cost = Some(cost.clone());
+    }
+}
+
+fn record_with_resolved_usage(row: &StoredRunRow, usage: ResolvedUsage) -> Result<RunRecord> {
+    let mut record = record_from_stored_row(row)?;
+    match usage {
+        ResolvedUsage::None => {}
+        ResolvedUsage::Persisted(value) => overlay_subtree_usage(&mut record, &value),
+        ResolvedUsage::Live(breakdown) => apply_usage_breakdown(&mut record, &breakdown),
+    }
     Ok(record)
 }
 
