@@ -249,6 +249,38 @@ impl RuntimeHandlerRunner {
             ));
         };
         let execution_settings = serde_json::to_value(&settings).unwrap_or_else(|_| json!({}));
+        let conversation_id = crate::store::execution_conversation_id(
+            &runtime.run_id,
+            &runtime.node_id,
+            runtime.stage_index,
+            runtime.attempt,
+        );
+        let (transcript, conversation_store, storage_project_path) =
+            if let Some(store) = self.conversation_store.clone() {
+                let project_path = if runtime.project_path.trim().is_empty() {
+                    runtime.run_workdir.to_string_lossy().into_owned()
+                } else {
+                    runtime.project_path.clone()
+                };
+                let driver = ExecutionTranscriptDriver::new(
+                    store.clone(),
+                    runtime.run_id.clone(),
+                    &project_path,
+                    self.transient_event_publisher.clone(),
+                );
+                let storage_project_path =
+                    (!driver.project_path().is_empty()).then(|| driver.project_path().to_string());
+                (
+                    TranscriptTarget::Local(Arc::new(Mutex::new(driver))),
+                    Some(store),
+                    storage_project_path,
+                )
+            } else if let Some(sink) = self.external_event_sink.clone() {
+                (TranscriptTarget::External(sink), None, None)
+            } else {
+                (TranscriptTarget::None, None, None)
+            };
+
         let clarification_interrupted = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut codergen = if let Some(factory) = self.codergen_backend_factory.as_ref() {
             RuntimeCodergen::with_boxed_backend(
@@ -304,6 +336,10 @@ impl RuntimeHandlerRunner {
                 ),
                 ("spark.runtime.root_run_id".to_string(), json!(root_run_id)),
                 (
+                    "spark.runtime.conversation_id".to_string(),
+                    json!(conversation_id),
+                ),
+                (
                     "spark.runtime.run_workdir".to_string(),
                     json!(run_workdir.clone()),
                 ),
@@ -335,25 +371,8 @@ impl RuntimeHandlerRunner {
             metadata
         })
         .with_session(session)
-        .with_owner_clarifications(owner_clarifications);
-
-        let transcript = if let Some(store) = self.conversation_store.clone() {
-            let project_path = if runtime.project_path.trim().is_empty() {
-                runtime.run_workdir.to_string_lossy().into_owned()
-            } else {
-                runtime.project_path.clone()
-            };
-            TranscriptTarget::Local(Arc::new(Mutex::new(ExecutionTranscriptDriver::new(
-                store,
-                runtime.run_id.clone(),
-                &project_path,
-                self.transient_event_publisher.clone(),
-            ))))
-        } else if let Some(sink) = self.external_event_sink.clone() {
-            TranscriptTarget::External(sink)
-        } else {
-            TranscriptTarget::None
-        };
+        .with_owner_clarifications(owner_clarifications)
+        .with_conversation_store(conversation_store, storage_project_path);
 
         let live_sink_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         transcript.emit(

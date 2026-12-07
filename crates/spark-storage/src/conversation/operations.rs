@@ -135,6 +135,8 @@ pub enum Accepted {
 pub enum Delivery {
     Accepted,
     Queued,
+    /// Not delivered and not queued (`run_node` steering): the pending segment was removed.
+    Rejected,
     /// Already resolved: nothing changed.
     Unchanged,
 }
@@ -506,8 +508,56 @@ impl ConversationRepository {
         )
     }
 
+    /// Accept a live steering message into an unsettled running assistant turn
+    /// (`pending` or `streaming`), inserting a `delivery_pending` user-message
+    /// segment before attempting live delivery. Rejects when the conversation
+    /// does not exist or has no unsettled running assistant turn.
+    pub fn accept_live_steer(
+        &self,
+        conversation_id: &str,
+        project_path: &str,
+        message_id: &str,
+        message: &str,
+    ) -> Result<ConversationCommit> {
+        if message_id.trim().is_empty() {
+            return Err(invalid("message_id is required."));
+        }
+        let (commit, ()) = self.operate(
+            conversation_id,
+            Some(project_path),
+            Open::AnyExisting,
+            |op| {
+                let Some(running_turn_id) = op
+                    .active_assistant_turn()?
+                    .filter(|turn| matches!(turn["status"].as_str(), Some("pending" | "streaming")))
+                    .and_then(|turn| text(&turn, "id"))
+                else {
+                    return Err(commit_rejected(
+                        conversation_id,
+                        "No running assistant turn is available for live steering.",
+                    ));
+                };
+                op.put_segment(json!({
+                    "id": format!("segment-user-message-{message_id}"),
+                    "turn_id": running_turn_id,
+                    "order": super::records::ORDER_UNASSIGNED,
+                    "kind": "user_message",
+                    "role": "user",
+                    "status": "delivery_pending",
+                    "timestamp": op.now.clone(),
+                    "updated_at": op.now.clone(),
+                    "content": message,
+                }))?;
+                Ok(())
+            },
+        )?;
+        commit.ok_or_else(|| invalid("Live steer acceptance produced no commit."))
+    }
+
     /// Record whether a message accepted into a running turn reached it.
-    /// A message that did not queues behind the turn instead.
+    /// For workspace conversations, a message that did not queues behind the
+    /// turn; for `run_node` conversations, its pending segment is removed
+    /// without queueing a follow-up turn.
     pub fn record_message_delivery(
         &self,
         conversation_id: &str,
@@ -518,7 +568,7 @@ impl ConversationRepository {
         self.operate(
             conversation_id,
             Some(project_path),
-            Open::WorkspaceExisting,
+            Open::AnyExisting,
             |op| {
                 let segment_id = format!("segment-user-message-{message_id}");
                 let Some(mut segment) = op.segment(&segment_id)? else {
@@ -539,6 +589,13 @@ impl ConversationRepository {
                 // A message the running turn reported delivered stays delivered.
                 if segment.get("delivered_at").is_some() {
                     return Ok(Delivery::Unchanged);
+                }
+                if op.scope == ConversationScope::RunNode {
+                    if segment["status"] != "delivery_pending" {
+                        return Ok(Delivery::Unchanged);
+                    }
+                    op.delete_segment(&segment_id)?;
+                    return Ok(Delivery::Rejected);
                 }
                 let mut turn = json!({
                     "id": message_id,
@@ -1482,15 +1539,13 @@ impl Op<'_> {
     }
 
     /// A provider's report that a message was delivered or not delivered into
-    /// the execution `turn_id`. For workspace conversations, this changes only
-    /// the accepted message's delivery fields (rejecting unknown messages and
-    /// deliveries after a final not-delivered); a delivered message takes its
-    /// place after the output so far, whose open text `held` ends before it.
-    /// For `run_node` transcripts (which have no pre-accepted `delivery_pending`
-    /// row), a delivered report flushes held prose and materializes the
-    /// `user_message` segment, while a not-delivered report with no prior
-    /// segment is a no-op. A turn that took a message can still end without
-    /// reading it, as Claude Code reports, so only not delivered is final.
+    /// the execution `turn_id`. Both workspace and `run_node` conversations
+    /// share this state machine: it changes only the pre-accepted message's
+    /// delivery fields (rejecting unknown messages and deliveries after a
+    /// final not-delivered); a delivered message takes its place after the
+    /// output so far, whose open text `held` ends before it. A turn that took
+    /// a message can still end without reading it, as Claude Code reports, so
+    /// only not delivered is final.
     fn record_delivery(
         &mut self,
         turn_id: &str,
@@ -1506,18 +1561,6 @@ impl Op<'_> {
             .segment(&segment_id)?
             .filter(|segment| segment["kind"] == "user_message" && segment["turn_id"] == turn_id)
         else {
-            if self.scope == ConversationScope::RunNode {
-                if delivered {
-                    self.flush_held_prose(held)?;
-                    self.materialize(turn_id, event, None)?;
-                    if let Some(mut materialized) = self.segment(&segment_id)? {
-                        set(&mut materialized, "delivered_at", self.now.clone());
-                        set(&mut materialized, "updated_at", self.now.clone());
-                        self.put_segment(materialized)?;
-                    }
-                }
-                return Ok(());
-            }
             return Err(commit_rejected(
                 &self.conversation_id,
                 "The delivery report names no message accepted into this turn.",

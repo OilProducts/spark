@@ -426,7 +426,7 @@ impl WorkspaceConversationService {
                 }
                 acceptance.status = match delivery {
                     Delivery::Queued => "queued",
-                    Delivery::Accepted | Delivery::Unchanged => "accepted",
+                    Delivery::Accepted | Delivery::Unchanged | Delivery::Rejected => "accepted",
                 };
                 Ok((None, acceptance))
             }

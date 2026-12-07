@@ -18,7 +18,10 @@ use attractor_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use spark_common::debug::{CODEX_JSONRPC_TRACE_FILE_NAME, CODEX_JSONRPC_TRACE_PATH_METADATA_KEY};
-use spark_storage::{write_json_atomic, write_text_atomic, JsonWriteOptions};
+use spark_storage::{
+    write_json_atomic, write_text_atomic, ConversationRepository, ConversationStore,
+    JsonWriteOptions, StorageError,
+};
 use thiserror::Error;
 
 pub const DECLARED_CONTEXT_MISSING_SENTINEL: &str = "<missing>";
@@ -68,7 +71,15 @@ pub enum CodergenError {
     Artifact(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+fn option_store_eq(a: &Option<Arc<ConversationStore>>, b: &Option<Arc<ConversationStore>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CodergenRequest {
     pub node_id: String,
     pub node: DotNode,
@@ -89,6 +100,29 @@ pub struct CodergenRequest {
     /// The run owner's answered clarifications, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owner_clarifications: Vec<OwnerClarification>,
+    /// Optional SQLite conversation store for recording live steers on `run_node` transcripts.
+    #[serde(skip)]
+    pub conversation_store: Option<Arc<ConversationStore>>,
+    /// Normalized project path matching the SQLite `run_node` conversation row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_project_path: Option<String>,
+}
+
+impl PartialEq for CodergenRequest {
+    fn eq(&self, other: &Self) -> bool {
+        self.node_id == other.node_id
+            && self.node == other.node
+            && self.graph == other.graph
+            && self.context == other.context
+            && self.logs_root == other.logs_root
+            && self.settings == other.settings
+            && self.project_path == other.project_path
+            && self.metadata == other.metadata
+            && self.session == other.session
+            && self.owner_clarifications == other.owner_clarifications
+            && option_store_eq(&self.conversation_store, &other.conversation_store)
+            && self.storage_project_path == other.storage_project_path
+    }
 }
 
 /// A question an agent asked the run's owner and the owner's answer: an
@@ -170,7 +204,7 @@ impl CodergenRuntimeMode {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CodergenBackendRequest {
     pub node_id: String,
     pub prompt: String,
@@ -198,6 +232,31 @@ pub struct CodergenBackendRequest {
     pub project_path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, Value>,
+    #[serde(skip)]
+    pub conversation_store: Option<Arc<ConversationStore>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_project_path: Option<String>,
+}
+
+impl PartialEq for CodergenBackendRequest {
+    fn eq(&self, other: &Self) -> bool {
+        self.node_id == other.node_id
+            && self.prompt == other.prompt
+            && self.context == other.context
+            && self.response_contract == other.response_contract
+            && self.contract_repair_attempts == other.contract_repair_attempts
+            && self.timeout_seconds == other.timeout_seconds
+            && self.write_contract == other.write_contract
+            && self.provider == other.provider
+            && self.model == other.model
+            && self.reasoning_effort == other.reasoning_effort
+            && self.repair_attempt == other.repair_attempt
+            && self.runtime_mode == other.runtime_mode
+            && self.project_path == other.project_path
+            && self.metadata == other.metadata
+            && option_store_eq(&self.conversation_store, &other.conversation_store)
+            && self.storage_project_path == other.storage_project_path
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -237,7 +296,7 @@ pub struct CodergenChildInterventionResult {
     pub target_node_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct ActiveCodergenSession {
     pub node_id: String,
     pub child_run_id: Option<String>,
@@ -250,6 +309,26 @@ pub struct ActiveCodergenSession {
     /// `(project_path, conversation_id)` of the node's live harness turn, which
     /// takes steering as a live message.
     pub live_turn: Option<(String, String)>,
+    /// Optional SQLite conversation store owning the node's `run_node` transcript.
+    pub conversation_store: Option<Arc<ConversationStore>>,
+    /// Normalized project path matching the SQLite `run_node` conversation row.
+    pub storage_project_path: Option<String>,
+}
+
+impl PartialEq for ActiveCodergenSession {
+    fn eq(&self, other: &Self) -> bool {
+        self.node_id == other.node_id
+            && self.child_run_id == other.child_run_id
+            && self.root_run_id == other.root_run_id
+            && self.provider == other.provider
+            && self.model == other.model
+            && self.reasoning_effort == other.reasoning_effort
+            && self.project_path == other.project_path
+            && self.metadata == other.metadata
+            && self.live_turn == other.live_turn
+            && option_store_eq(&self.conversation_store, &other.conversation_store)
+            && self.storage_project_path == other.storage_project_path
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -501,12 +580,53 @@ impl CodergenSessionInterventionBroker {
             "codex" => "Codex app-server",
             _ => "agent",
         };
-        if !crate::llm_backend::RustLlmAgentTurnBackend::send_live_message(
+        let message_id = uuid::Uuid::new_v4().to_string();
+        let storage = active
+            .conversation_store
+            .as_ref()
+            .zip(active.storage_project_path.as_deref());
+        if let Some((store, storage_project_path)) = storage {
+            let repository = ConversationRepository::new(Arc::clone(store));
+            if let Err(error) = repository.accept_live_steer(
+                conversation_id,
+                storage_project_path,
+                &message_id,
+                &request.message,
+            ) {
+                return match error {
+                    StorageError::ConversationCommitRejected { .. } => rejected_intervention(
+                        &request,
+                        "no_live_session",
+                        "live_turn",
+                        format!("The {provider} turn for this node is not running or is stopping."),
+                    ),
+                    other => rejected_intervention(
+                        &request,
+                        "storage_error",
+                        "live_turn",
+                        format!("Failed to record steering message: {other}"),
+                    ),
+                };
+            }
+        }
+        let delivered = crate::llm_backend::RustLlmAgentTurnBackend::send_live_message(
             project_path,
             conversation_id,
-            &uuid::Uuid::new_v4().to_string(),
+            &message_id,
             &request.message,
-        ) {
+        );
+        if let Some((store, storage_project_path)) = storage {
+            let repository = ConversationRepository::new(Arc::clone(store));
+            if let Err(error) = repository.record_message_delivery(
+                conversation_id,
+                storage_project_path,
+                &message_id,
+                delivered,
+            ) {
+                eprintln!("failed to record live steer delivery for {conversation_id}: {error}");
+            }
+        }
+        if !delivered {
             return rejected_intervention(
                 &request,
                 "no_live_session",
@@ -913,6 +1033,8 @@ impl CodergenHandler {
             runtime_mode,
             project_path: request.project_path.clone(),
             metadata,
+            conversation_store: request.conversation_store.clone(),
+            storage_project_path: request.storage_project_path.clone(),
         };
 
         let mut events = CodergenEventLog::new(event_sink);

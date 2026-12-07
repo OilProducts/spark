@@ -64,6 +64,14 @@ pub struct ConversationStore {
     _home_lock: fs::File,
 }
 
+impl std::fmt::Debug for ConversationStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConversationStore")
+            .field("home_dir", &self.home_dir)
+            .finish()
+    }
+}
+
 impl ConversationStore {
     /// Lock the home, open its database, and finish startup work before the
     /// app accepts requests: the one-time wipe of pre-SQLite conversations

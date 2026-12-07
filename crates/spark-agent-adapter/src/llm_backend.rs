@@ -168,6 +168,8 @@ impl RustLlmCodergenBackend {
                     agent_request.project_path.clone(),
                     agent_request.conversation_id.clone(),
                 )),
+                conversation_store: request.conversation_store.clone(),
+                storage_project_path: request.storage_project_path.clone(),
             })
         })
     }

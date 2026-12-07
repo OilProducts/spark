@@ -65,6 +65,7 @@ fn codex_codergen_request(
             "spark.runtime.initial_context_path".to_string(),
             json!(capture_path.to_string_lossy().to_string()),
         )]),
+        ..CodergenBackendRequest::default()
     }
 }
 
@@ -275,6 +276,7 @@ fn codergen_backend_routes_codex_selector_through_app_server() {
                     json!(capture_path.to_string_lossy().to_string()),
                 ),
             ]),
+            ..CodergenBackendRequest::default()
         })
         .expect("codergen output");
 
@@ -595,6 +597,7 @@ fn codergen_backend_delivers_child_intervention_to_codex_app_server_turn() {
                 ("spark.runtime.run_id".to_string(), json!("child-1")),
                 ("spark.runtime.root_run_id".to_string(), json!("root-1")),
             ]),
+            ..CodergenBackendRequest::default()
         })
     });
 

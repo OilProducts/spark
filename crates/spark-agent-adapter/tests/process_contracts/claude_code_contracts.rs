@@ -2278,6 +2278,8 @@ fn envelope_node_request(
         metadata: BTreeMap::new(),
         session: None,
         owner_clarifications: Vec::new(),
+        conversation_store: None,
+        storage_project_path: None,
     }
 }
 

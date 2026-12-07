@@ -136,6 +136,10 @@ impl ExecutionTranscriptDriver {
         }
     }
 
+    pub(crate) fn project_path(&self) -> &str {
+        &self.project_path
+    }
+
     pub fn handle_event(&mut self, event: &RawRuntimeEvent) {
         if event.event_type != EXEC_TRANSCRIPT_EVENT_TYPE || self.error.is_some() {
             return;

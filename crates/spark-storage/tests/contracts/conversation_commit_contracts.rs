@@ -2705,10 +2705,14 @@ fn run_node_transcript_lifecycle_reopen_delivery_settlement_and_serde() {
         json!({"model": "m1"})
     );
 
-    // 2. record_delivery on RunNode:
-    //    - delivered == false on non-existent segment is a no-op (not an error).
-    //    - delivered == true materializes user_message after flushing held assistant/reasoning prose.
-    //    - delivered == false on existing segment marks it failed.
+    // 2. Unified steering & record_delivery on RunNode:
+    //    - Unaccepted delivery reports (delivered true or false) are rejected uniformly,
+    //      matching workspace conversations.
+    //    - accept_live_steer writes delivery_pending; record_message_delivery(..., false)
+    //      removes the pending segment without queueing a follow-up user turn.
+    //    - accept_live_steer -> record_message_delivery(..., true) -> user_message_delivered
+    //      transitions delivery_pending -> complete -> delivered_at (flushing held prose),
+    //      duplicate delivered is idempotent, and user_message_not_delivered marks it failed.
     let mut exec = ExecutionState::new(repo.clone(), conv_id, project_path, "response", None);
     exec.set_base_revision(rev1);
     exec.ingest(
@@ -2726,21 +2730,72 @@ fn run_node_transcript_lifecycle_reopen_delivery_settlement_and_serde() {
         .read_runtime_session(conv_id, Some(project_path))
         .unwrap()
         .is_some());
-    // delivered == false for unknown item is a no-op on RunNode.
-    exec.ingest(
-        serde_json::from_value(json!({
-            "kind": "user_message_not_delivered",
-            "message": "not accepted",
-            "source": {"item_id": "missing-msg"},
-        }))
-        .unwrap(),
-    )
-    .expect("not delivered unknown no-op");
+    // Unaccepted delivery reports (both delivered and not delivered) are rejected on RunNode.
+    for kind in ["user_message_not_delivered", "user_message_delivered"] {
+        let error = exec
+            .ingest(
+                serde_json::from_value(json!({
+                    "kind": kind,
+                    "message": "unaccepted",
+                    "source": {"item_id": "missing-msg"},
+                }))
+                .unwrap(),
+            )
+            .expect_err("unaccepted delivery report must be rejected on run_node");
+        assert!(
+            matches!(error, StorageError::ConversationCommitRejected { .. }),
+            "{kind}: {error:?}"
+        );
+    }
     assert!(repo
         .read_segment(conv_id, "segment-user-message-missing-msg")
         .unwrap()
         .is_none());
-    // delivered == true flushes held assistant prose and materializes the user_message segment.
+
+    // Live steer whose send fails cleans up delivery_pending without queueing a follow-up turn.
+    repo.accept_live_steer(conv_id, project_path, "steer-dropped", "Missed window")
+        .expect("accept dropped steer");
+    let pending_dropped = repo
+        .read_segment(conv_id, "segment-user-message-steer-dropped")
+        .unwrap()
+        .expect("pending steer segment");
+    assert_eq!(pending_dropped["status"], "delivery_pending");
+    assert_eq!(pending_dropped["turn_id"], "response");
+    assert_eq!(pending_dropped["content"], "Missed window");
+    let (drop_commit, drop_delivery) = repo
+        .record_message_delivery(conv_id, project_path, "steer-dropped", false)
+        .expect("record failed live steer");
+    assert!(drop_commit.is_some());
+    assert_eq!(drop_delivery, Delivery::Rejected);
+    assert!(repo
+        .read_segment(conv_id, "segment-user-message-steer-dropped")
+        .unwrap()
+        .is_none());
+    assert!(
+        repo.read_turn(conv_id, "steer-dropped").unwrap().is_none(),
+        "run_node failed steer must not queue a follow-up user turn"
+    );
+
+    // Accepted live steer transitions delivery_pending -> complete -> delivered_at and flushes prose.
+    repo.accept_live_steer(conv_id, project_path, "steer-1", "Steer this way")
+        .expect("accept steer-1");
+    let pending_seg = repo
+        .read_segment(conv_id, "segment-user-message-steer-1")
+        .unwrap()
+        .expect("pending steer-1");
+    assert_eq!(pending_seg["status"], "delivery_pending");
+    assert!(pending_seg.get("delivered_at").is_none());
+    let (_, delivery) = repo
+        .record_message_delivery(conv_id, project_path, "steer-1", true)
+        .expect("handed to provider");
+    assert_eq!(delivery, Delivery::Accepted);
+    let handed_seg = repo
+        .read_segment(conv_id, "segment-user-message-steer-1")
+        .unwrap()
+        .expect("handed steer-1");
+    assert_eq!(handed_seg["status"], "complete");
+    assert!(handed_seg.get("delivered_at").is_none());
+
     exec.ingest(
         serde_json::from_value(json!({
             "kind": "user_message_delivered",
@@ -2749,7 +2804,7 @@ fn run_node_transcript_lifecycle_reopen_delivery_settlement_and_serde() {
         }))
         .unwrap(),
     )
-    .expect("delivered materializes segment");
+    .expect("delivered updates accepted segment");
     let flushed = repo
         .read_segment(conv_id, "segment-assistant-at-1-item-a1")
         .unwrap()
@@ -2759,10 +2814,11 @@ fn run_node_transcript_lifecycle_reopen_delivery_settlement_and_serde() {
     let delivered_seg = repo
         .read_segment(conv_id, "segment-user-message-steer-1")
         .unwrap()
-        .expect("materialized user message");
+        .expect("delivered user message");
     assert_eq!(delivered_seg["kind"], "user_message");
     assert_eq!(delivered_seg["status"], "complete");
     assert_eq!(delivered_seg["content"], "Steer this way");
+    assert!(delivered_seg["delivered_at"].is_string(), "{delivered_seg}");
     assert!(delivered_seg["order"].as_i64().unwrap() > flushed["order"].as_i64().unwrap());
     // Duplicate delivered is idempotent.
     exec.ingest(
@@ -2790,6 +2846,21 @@ fn run_node_transcript_lifecycle_reopen_delivery_settlement_and_serde() {
         .expect("failed user message");
     assert_eq!(failed_seg["status"], "failed");
     assert_eq!(failed_seg["error"], "Turn ended before reading");
+    // Delivered after not-delivered is rejected.
+    let late_error = exec
+        .ingest(
+            serde_json::from_value(json!({
+                "kind": "user_message_delivered",
+                "message": "Steer this way",
+                "source": {"item_id": "steer-1"},
+            }))
+            .unwrap(),
+        )
+        .expect_err("delivered after not-delivered must reject");
+    assert!(matches!(
+        late_error,
+        StorageError::ConversationCommitRejected { .. }
+    ));
 
     // 3. Simulate crash recovery: leaves open assistant segment failed and response turn failed+settled.
     exec.ingest(
@@ -2876,6 +2947,20 @@ fn run_node_transcript_lifecycle_reopen_delivery_settlement_and_serde() {
     assert!(settlement.settled, "run_node settlement is always terminal");
     let completed = repo.read_turn(conv_id, "response").unwrap().unwrap();
     assert_eq!(completed["status"], "complete");
+    let settled_steer_err = repo
+        .accept_live_steer(conv_id, project_path, "steer-after-settle", "Too late")
+        .expect_err("accept_live_steer must reject after settlement");
+    assert!(
+        matches!(
+            settled_steer_err,
+            StorageError::ConversationCommitRejected { .. }
+        ),
+        "{settled_steer_err:?}"
+    );
+    assert!(repo
+        .read_segment(conv_id, "segment-user-message-steer-after-settle")
+        .unwrap()
+        .is_none());
 
     // 6. Empty-text execution also settles as complete, while provider Error still fails the turn.
     let empty_id = "run-1:empty-node";

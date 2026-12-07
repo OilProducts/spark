@@ -319,6 +319,7 @@ fn steer_delivers_to_active_codex_agent_node() {
     ));
     let sent = sent_message(&conv_store, "steer-codex", "work", "Also update the docs.");
     assert_eq!(sent["status"], "complete", "{sent}");
+    assert!(sent["delivered_at"].is_string(), "{sent}");
 }
 
 #[test]
@@ -390,6 +391,7 @@ fn steer_delivers_to_active_claude_code_agent_node() {
     ));
     let sent = sent_message(&conv_store, "steer-claude", "work", "Also update the docs.");
     assert_eq!(sent["status"], "complete", "{sent}");
+    assert!(sent["delivered_at"].is_string(), "{sent}");
 }
 
 /// A steer the Claude Code turn never read stays in the node's transcript,
@@ -541,6 +543,9 @@ fn steer_targets_agent_node_of_child_run() {
         "work",
         "Child, keep it small."
     ));
+    let sent = sent_message(&conv_store, &child_run_id, "work", "Child, keep it small.");
+    assert_eq!(sent["status"], "complete", "{sent}");
+    assert!(sent["delivered_at"].is_string(), "{sent}");
 }
 
 #[test]

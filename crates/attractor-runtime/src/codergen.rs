@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use attractor_core::{AgentSettings, ContextMap, DotGraph, Outcome};
 use serde_json::Value;
@@ -7,6 +8,7 @@ use spark_agent_adapter::{
     CodergenBackend, CodergenError, CodergenExecution, CodergenHandler, CodergenRequest,
     CodergenSession, OwnerClarification,
 };
+use spark_storage::ConversationStore;
 
 pub struct RuntimeCodergen {
     graph: DotGraph,
@@ -17,6 +19,8 @@ pub struct RuntimeCodergen {
     metadata: BTreeMap<String, Value>,
     session: Option<CodergenSession>,
     owner_clarifications: Vec<OwnerClarification>,
+    conversation_store: Option<Arc<ConversationStore>>,
+    storage_project_path: Option<String>,
 }
 
 impl RuntimeCodergen {
@@ -30,6 +34,8 @@ impl RuntimeCodergen {
             metadata: BTreeMap::new(),
             session: None,
             owner_clarifications: Vec::new(),
+            conversation_store: None,
+            storage_project_path: None,
         }
     }
 
@@ -47,6 +53,8 @@ impl RuntimeCodergen {
             metadata: BTreeMap::new(),
             session: None,
             owner_clarifications: Vec::new(),
+            conversation_store: None,
+            storage_project_path: None,
         }
     }
 
@@ -64,6 +72,8 @@ impl RuntimeCodergen {
             metadata: BTreeMap::new(),
             session: None,
             owner_clarifications: Vec::new(),
+            conversation_store: None,
+            storage_project_path: None,
         }
     }
 
@@ -92,6 +102,18 @@ impl RuntimeCodergen {
     /// The run owner's answered clarifications every prompt carries.
     pub fn with_owner_clarifications(mut self, clarifications: Vec<OwnerClarification>) -> Self {
         self.owner_clarifications = clarifications;
+        self
+    }
+
+    /// Optional SQLite conversation store and normalized project path for live
+    /// steering against the execution's `run_node` transcript.
+    pub fn with_conversation_store(
+        mut self,
+        store: Option<Arc<ConversationStore>>,
+        storage_project_path: Option<String>,
+    ) -> Self {
+        self.conversation_store = store;
+        self.storage_project_path = storage_project_path;
         self
     }
 
@@ -125,6 +147,8 @@ impl RuntimeCodergen {
                 metadata: self.metadata.clone(),
                 session: self.session.clone(),
                 owner_clarifications: self.owner_clarifications.clone(),
+                conversation_store: self.conversation_store.clone(),
+                storage_project_path: self.storage_project_path.clone(),
             },
             event_sink,
         )
