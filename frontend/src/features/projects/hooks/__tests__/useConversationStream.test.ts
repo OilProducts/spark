@@ -190,3 +190,66 @@ it('shows live thinking from a transient delta and clears it when thinking ends 
     live('conversation.stream_delta', { type: 'stream_delta', conversation_id: 'chat', turn_id: 'turn-1', stream_sequence: 5, base_revision: 3, delta_kind: 'segment_text', segment_id: 'segment-1', text: 'Late' })
     expect(thinking()).toBeUndefined()
 })
+
+it('allows direct useProjectConversationCache({ scope: "run_node" }) reuse without project session callbacks and keeps run_node rows isolated', () => {
+    const hook = renderHook(() => useProjectConversationCache({ scope: 'run_node' }))
+    const conversationId = 'exec-run-node-1'
+    const projectPath = '/tmp/unregistered-run-project'
+
+    act(() => {
+        hook.result.current.applyConversationPage(
+            projectPath,
+            {
+                generation: TEST_GENERATION,
+                watermark: '1',
+                conversation_id: conversationId,
+                rows: [],
+                turn_ids: [],
+                pinned_turn_ids: [],
+                pinned_artifact_ids: [],
+                older_cursor: null,
+            },
+            'window',
+            'test-empty-window',
+        )
+    })
+
+    // Even an empty window keeps scope: 'run_node' and never populates workspace summaries.
+    expect(cache().conversationsById[conversationId]?.scope).toBe('run_node')
+    expect(cache().summariesByProjectPath).toEqual({})
+
+    act(() => {
+        hook.result.current.applyConversationBatch(
+            projectPath,
+            conversationId,
+            {
+                generation: TEST_GENERATION,
+                from_revision: '1',
+                watermark: '2',
+                rows: [{
+                    kind: 'turn',
+                    conversation_id: conversationId,
+                    id: 'prompt',
+                    position: '0',
+                    revision: '2',
+                    deleted: false,
+                    payload: {
+                        id: 'prompt',
+                        role: 'user',
+                        content: 'Run the check.',
+                        status: 'complete',
+                        kind: 'message',
+                        timestamp: '2026-11-01T00:00:00Z',
+                    },
+                }],
+            },
+            'live',
+            'test-live-batch',
+            { forceWorkspaceSync: true },
+        )
+    })
+
+    expect(cache().conversationsById[conversationId]?.scope).toBe('run_node')
+    expect(cache().conversationsById[conversationId]?.turnsById['prompt']?.content).toBe('Run the check.')
+    expect(cache().summariesByProjectPath).toEqual({})
+})

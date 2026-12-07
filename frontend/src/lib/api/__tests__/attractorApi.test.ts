@@ -128,4 +128,71 @@ describe('attractorApi parsing', () => {
         const partial = { ...run.token_usage_breakdown, coverage: 'partial', requests_without_usage: 2 }
         expect(parseRunRecordPayload({ ...run, token_usage_breakdown: partial })?.token_usage_breakdown).toEqual(partial)
     })
+
+    it('parses execution conversation_id and normalized project_path on root and child runs', () => {
+        const parsed = parsePipelineStatusResponse({
+            pipeline_id: 'run-root',
+            run_id: 'run-root',
+            flow_name: 'parent.yaml',
+            status: 'running',
+            working_directory: '/tmp/repo',
+            project_path: '/tmp/repo',
+            model: 'gpt-5.4',
+            started_at: '2026-04-24T12:00:00Z',
+            executions: [
+                {
+                    run_id: 'run-root',
+                    node_id: 'implement',
+                    stage_index: 1,
+                    attempt: 0,
+                    conversation_id: 'exec-0123456789abcdef0123456789abcdef',
+                    status: { status: 'completed' },
+                },
+            ],
+            child_runs: [
+                {
+                    run_id: 'run-child',
+                    project_path: '/tmp/repo',
+                    executions: [
+                        {
+                            run_id: 'run-child',
+                            node_id: 'sub',
+                            stage_index: 1,
+                            attempt: 0,
+                            conversation_id: 'exec-fedcba9876543210fedcba9876543210',
+                            status: null,
+                        },
+                    ],
+                },
+            ],
+        })
+
+        expect(parsed.project_path).toBe('/tmp/repo')
+        expect(parsed.executions).toEqual([
+            {
+                run_id: 'run-root',
+                node_id: 'implement',
+                stage_index: 1,
+                attempt: 0,
+                conversation_id: 'exec-0123456789abcdef0123456789abcdef',
+                status: { status: 'completed' },
+            },
+        ])
+        expect(parsed.child_runs).toEqual([
+            {
+                run_id: 'run-child',
+                project_path: '/tmp/repo',
+                executions: [
+                    {
+                        run_id: 'run-child',
+                        node_id: 'sub',
+                        stage_index: 1,
+                        attempt: 0,
+                        conversation_id: 'exec-fedcba9876543210fedcba9876543210',
+                        status: null,
+                    },
+                ],
+            },
+        ])
+    })
 })

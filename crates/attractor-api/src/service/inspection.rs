@@ -246,6 +246,9 @@ fn pipeline_detail_payload(bundle: &RunBundle, children: &[RunBundle]) -> Value 
         .map(|checkpoint| checkpoint.completed_nodes.clone())
         .unwrap_or_default();
     payload.insert("pipeline_id".to_string(), json!(bundle.paths.run_id));
+    if let Some(project_path) = normalized_run_project_path(bundle.record.as_ref()) {
+        payload.insert("project_path".to_string(), json!(project_path));
+    }
     payload.insert(
         "run_id".to_string(),
         payload
@@ -314,17 +317,38 @@ fn normalize_after_sequence(value: Option<i64>) -> Result<Option<u64>, String> {
     }
 }
 
+fn normalized_run_project_path(record: Option<&attractor_core::RunRecord>) -> Option<String> {
+    let record = record?;
+    let raw = if record.project_path.trim().is_empty() {
+        record.working_directory.as_str()
+    } else {
+        record.project_path.as_str()
+    };
+    spark_common::project::normalize_project_path(raw)
+        .ok()
+        .flatten()
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
 fn child_run_summaries(children: &[RunBundle]) -> Vec<Value> {
     children
         .iter()
         .map(|child| {
             let record = child.record.as_ref();
+            let normalized_project_path = normalized_run_project_path(record);
+            let mut child_record = child.record.clone();
+            if let (Some(record), Some(project_path)) =
+                (child_record.as_mut(), normalized_project_path.as_ref())
+            {
+                record.project_path = project_path.clone();
+            }
             let executions = RunStore::for_runs_root(child.paths.runs_root.clone())
                 .list_node_executions(&child.paths)
                 .unwrap_or_default();
             json!({
                 "run_id": record.map(|record| record.run_id.clone()).unwrap_or_else(|| child.paths.run_id.clone()),
-                "record": child.record,
+                "project_path": normalized_project_path,
+                "record": child_record,
                 "checkpoint": child.checkpoint,
                 "journal_count": child.journal.len(),
                 "event_count": child.raw_events.len(),

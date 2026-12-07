@@ -112,6 +112,7 @@ pub struct NodeExecution {
     pub node_id: String,
     pub stage_index: u64,
     pub attempt: u64,
+    pub conversation_id: String,
     pub status: Value,
 }
 
@@ -221,6 +222,12 @@ impl RunStore {
                     node_id: node_id.clone(),
                     stage_index,
                     attempt,
+                    conversation_id: execution_conversation_id(
+                        &paths.run_id,
+                        &node_id,
+                        stage_index,
+                        attempt,
+                    ),
                     status,
                 });
             }

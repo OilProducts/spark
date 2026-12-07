@@ -5,6 +5,7 @@ import { useStore } from '@/store'
 import type {
     ConversationBatch,
     ConversationPage,
+    ConversationScope,
     ConversationStreamDeltaEventResponse,
 } from '@/lib/api/workspaceApi'
 import { fetchProjectConversationListValidated } from '@/lib/api/workspaceApi'
@@ -33,9 +34,10 @@ type UpdateProjectSessionState = (
 ) => void
 
 type UseProjectConversationCacheArgs = {
-    persistProjectState: PersistProjectState
-    projectSessionsByPath: Record<string, { conversationId: string | null }>
-    updateProjectSessionState: UpdateProjectSessionState
+    persistProjectState?: PersistProjectState
+    projectSessionsByPath?: Record<string, { conversationId: string | null }>
+    updateProjectSessionState?: UpdateProjectSessionState
+    scope?: ConversationScope
 }
 
 // Every caller commits to the store, so it, not a render's snapshot, is current.
@@ -45,7 +47,8 @@ export function useProjectConversationCache({
     persistProjectState,
     projectSessionsByPath,
     updateProjectSessionState,
-}: UseProjectConversationCacheArgs) {
+    scope,
+}: UseProjectConversationCacheArgs = {}) {
     const conversationCache = useStore((state) => state.homeConversationCache)
     const commitHomeConversationCache = useStore((state) => state.commitHomeConversationCache)
     const setHomeThreadSummariesStatus = useStore((state) => state.setHomeThreadSummariesStatus)
@@ -92,8 +95,8 @@ export function useProjectConversationCache({
 
     // A response that answers the open chat keeps it open in its project.
     const syncActiveConversation = useCallback((projectPath: string, conversationId: string) => {
-        if (!shown()) return
-        const latestProjectScope = projectSessionsRef.current[projectPath]
+        if (!shown() || !updateProjectSessionState || !persistProjectState) return
+        const latestProjectScope = projectSessionsRef.current?.[projectPath]
         updateProjectSessionState(projectPath, { conversationId })
         if (latestProjectScope?.conversationId !== conversationId) {
             void persistProjectState(projectPath, {
@@ -110,7 +113,7 @@ export function useProjectConversationCache({
         mode: 'window' | 'older',
         source = 'unknown',
     ) => {
-        commitConversationCache((current) => applyConversationPageToCache(current, page, mode, projectPath))
+        commitConversationCache((current) => applyConversationPageToCache(current, page, mode, projectPath, scope))
         const record = currentCache().conversationsById[page.conversation_id]
         debugProjectChat('apply conversation page', {
             source,
@@ -120,7 +123,7 @@ export function useProjectConversationCache({
             watermark: page.watermark,
             turns: record ? summarizeConversationTurnsForDebug(record.orderedTurnIds.map((turnId) => record.turnsById[turnId])) : [],
         })
-    }, [commitConversationCache])
+    }, [commitConversationCache, scope])
 
     /**
      * Merges a batch's rows by revision. `live` batches come from the conversation feed and move
@@ -134,7 +137,7 @@ export function useProjectConversationCache({
         source = 'unknown',
         options?: { forceWorkspaceSync?: boolean },
     ) => {
-        commitConversationCache((current) => applyConversationBatchToCache(current, conversationId, batch, kind, projectPath))
+        commitConversationCache((current) => applyConversationBatchToCache(current, conversationId, batch, kind, projectPath, scope))
         debugProjectChat('apply conversation batch', {
             source,
             projectPath,
@@ -147,7 +150,7 @@ export function useProjectConversationCache({
         if (options?.forceWorkspaceSync && currentCache().conversationsById[conversationId]) {
             syncActiveConversation(projectPath, conversationId)
         }
-    }, [commitConversationCache, syncActiveConversation])
+    }, [commitConversationCache, scope, syncActiveConversation])
 
     const resetConversation = useCallback((conversationId: string) => {
         commitConversationCache((current) => resetConversationInCache(current, conversationId))

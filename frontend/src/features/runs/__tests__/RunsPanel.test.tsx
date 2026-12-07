@@ -754,24 +754,11 @@ describe('RunsPanel', () => {
           completed_nodes: ['prepare'],
           progress: { current_node: 'validate', completed_count: 1 },
           executions: [
-            { run_id: 'run-selected', node_id: 'validate', stage_index: 1, attempt: 0, status: {} },
-            { run_id: 'run-selected', node_id: 'draft', stage_index: 2, attempt: 0, status: {} },
+            { run_id: 'run-selected', node_id: 'validate', stage_index: 1, attempt: 0, conversation_id: 'exec:run-selected:validate:1:0', status: {} },
+            { run_id: 'run-selected', node_id: 'draft', stage_index: 2, attempt: 0, conversation_id: 'exec:run-selected:draft:2:0', status: {} },
           ],
           child_runs: [],
         })
-      }
-      const executionMatch = url.match(/\/attractor\/pipelines\/run-selected\/executions\/(validate|draft)\/(1|2)-0\/transcript$/)
-      if (executionMatch) {
-        const nodeId = executionMatch[1]
-        const stageIndex = Number(executionMatch[2])
-        const isValidate = nodeId === 'validate'
-        return jsonResponse(makeExecutionTranscriptPage({
-          runId: 'run-selected',
-          nodeId,
-          stageIndex,
-          segments: [{ id: `segment-assistant-${nodeId}`, content: isValidate ? 'Validation **passed**.' : 'Draft archive output.' }],
-          revision: isValidate ? 2 : 3,
-        }))
       }
       if (url.includes('/workspace/api/conversations/')) {
         const isValidate = decodeURIComponent(url).includes(':validate:')
@@ -977,15 +964,16 @@ describe('RunsPanel', () => {
           completed_nodes: ['audit', 'report'],
           progress: { current_node: 'report', completed_count: 2 },
           executions: [
-            { run_id: runId, node_id: 'audit', stage_index: 1, attempt: 0, status: { status: 'completed', decision: 'next' } },
+            { run_id: runId, node_id: 'audit', stage_index: 1, attempt: 0, conversation_id: `exec:${runId}:audit:1:0`, status: { status: 'completed', decision: 'next' } },
             {
               run_id: runId,
               node_id: 'lens',
               stage_index: 1,
               attempt: 0,
+              conversation_id: `exec:${runId}:lens:1:0`,
               status: { status: 'completed', decision: 'clean', notes: 'Lens is clean.', context_updates: { 'context.lens.result': 'clean' } },
             },
-            { run_id: runId, node_id: 'report', stage_index: 2, attempt: 0, status: { status: 'completed', decision: 'done' } },
+            { run_id: runId, node_id: 'report', stage_index: 2, attempt: 0, conversation_id: `exec:${runId}:report:2:0`, status: { status: 'completed', decision: 'done' } },
           ],
           child_runs: [],
         })
@@ -1023,18 +1011,6 @@ describe('RunsPanel', () => {
       }
       if (resource === 'journal') {
         return jsonResponse(makeJournalPage(runId, [...journal].reverse()))
-      }
-      if (resource === 'executions') {
-        if (url.includes('/executions/lens/1-0/transcript')) {
-          return jsonResponse(lensPage)
-        }
-        const match = url.match(/\/executions\/([^/]+)\/(\d+)-(\d+)\/transcript$/)
-        return jsonResponse(makeExecutionTranscriptPage({
-          runId,
-          nodeId: match?.[1] ?? 'audit',
-          stageIndex: Number(match?.[2] ?? 1),
-          attempt: Number(match?.[3] ?? 0),
-        }))
       }
       if (url.includes('/workspace/api/conversations/')) {
         return jsonResponse(lensPage)

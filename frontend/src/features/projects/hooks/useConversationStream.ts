@@ -36,6 +36,7 @@ type UseConversationStreamArgs = {
     markConversationUnavailable: (conversationId: string) => void
     formatErrorMessage: (error: unknown, fallback: string) => string
     setPanelError: (message: string | null) => void
+    onLoadStateChange?: (loading: boolean) => void
 }
 
 /**
@@ -53,6 +54,7 @@ export function useConversationStream(args: UseConversationStreamArgs) {
 
     useEffect(() => {
         if (!activeProjectPath || !activeConversationId) {
+            argsRef.current.onLoadStateChange?.(false)
             return
         }
 
@@ -64,16 +66,19 @@ export function useConversationStream(args: UseConversationStreamArgs) {
 
         const loadWindow = async () => {
             const sequence = ++issued
+            argsRef.current.onLoadStateChange?.(true)
             try {
                 const page = await fetchConversationPageValidated(activeConversationId, activeProjectPath)
                 if (!isCancelled && sequence === issued) {
                     afterReset = false
                     argsRef.current.applyConversationPage(activeProjectPath, page, 'window', 'page-fetch')
+                    argsRef.current.onLoadStateChange?.(false)
                 }
             } catch (error) {
                 if (isCancelled || sequence !== issued) {
                     return
                 }
+                argsRef.current.onLoadStateChange?.(false)
                 if (error instanceof ApiHttpError && error.status === 404) {
                     if (afterReset) {
                         argsRef.current.markConversationUnavailable(activeConversationId)
@@ -114,6 +119,7 @@ export function useConversationStream(args: UseConversationStreamArgs) {
                     // an empty window still waits for the reload to say whether the chat is gone.
                     if (!afterReset) {
                         issued += 1
+                        argsRef.current.onLoadStateChange?.(false)
                     }
                     argsRef.current.applyConversationPage(activeProjectPath, page, 'window', 'event-stream-window')
                 } else if (detail.type === 'conversation.changes') {
@@ -149,6 +155,7 @@ export function useConversationStream(args: UseConversationStreamArgs) {
 
         return () => {
             isCancelled = true
+            argsRef.current.onLoadStateChange?.(false)
             window.removeEventListener('spark:conversation-live-event', handleLiveEvent)
         }
     }, [activeConversationId, activeProjectPath])

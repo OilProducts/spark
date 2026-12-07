@@ -87,10 +87,16 @@ export interface RunVisit {
      * concurrent branches share the identity. Root visits use their stage and attempt.
      */
     executionIdentity?: { stageIndex: number; attempt: number } | null
+    /**
+     * The `run_node` conversation for this execution, present when `executionIdentity !== null`
+     * and both the execution's `conversationId` and the run's normalized `projectPath` are known.
+     */
+    conversation?: { conversationId: string; projectPath: string } | null
 }
 
 export interface VisitModelInput {
     runId: string
+    runProjectPath?: string | null
     runStatus: string | null
     journal: TimelineEventEntry[]
     executions: NodeExecutionResponse[]
@@ -133,6 +139,7 @@ interface BranchInvocation {
     nodeId: string
     stageIndex: number
     attempt: number
+    conversationId: string | null
 }
 
 // The node invocation a branch node event names.
@@ -140,12 +147,13 @@ const invocationOf = ({ payload }: TimelineEventEntry): BranchInvocation | null 
     const nodeId = asString(payload.branch_node_id)
     const { stage_index: stageIndex, attempt } = payload
     return nodeId && typeof stageIndex === 'number' && typeof attempt === 'number'
-        ? { nodeId, stageIndex, attempt }
+        ? { nodeId, stageIndex, attempt, conversationId: asString(payload.conversation_id) }
         : null
 }
 
 export function buildRunVisits({
     runId,
+    runProjectPath = null,
     runStatus,
     journal,
     executions,
@@ -153,6 +161,10 @@ export function buildRunVisits({
     flowNodes,
     waitingNodeIds,
 }: VisitModelInput): RunVisit[] {
+    const projectPath = asString(runProjectPath)
+    const conversationFor = (conversationId: string | null): NonNullable<RunVisit['conversation']> | null => (
+        conversationId && projectPath ? { conversationId, projectPath } : null
+    )
     const events = [...journal]
         .filter((event) => event.sourceScope === 'root')
         .sort((left, right) => left.sequence - right.sequence)
@@ -186,6 +198,7 @@ export function buildRunVisits({
                     childRun: null,
                     childRuns: [],
                     parentKey: null,
+                    conversation: null,
                 },
                 startSequence,
                 terminal: null,
@@ -214,14 +227,17 @@ export function buildRunVisits({
             && nodeId && stageIndex !== null) {
             const stageKey = JSON.stringify([nodeId, stageIndex])
             if (event.type === 'StageStarted') {
+                const conversation = conversationFor(asString(event.payload.conversation_id))
                 // A resume starts the stage it interrupted again: the same attempt and visit.
                 if (openByStage.has(stageKey)) {
+                    if (conversation) openByStage.get(stageKey)!.visit.conversation ??= conversation
                     continue
                 }
                 const attempt = startsByStage.get(stageKey) ?? 0
                 startsByStage.set(stageKey, attempt + 1)
                 const draft = draftFor(nodeId, stageIndex, attempt, event.sequence)
                 draft.visit.startedAt = event.receivedAt
+                if (conversation) draft.visit.conversation = conversation
                 draft.retryStart = retryPending
                 retryPending = false
                 openByStage.set(stageKey, draft)
@@ -270,6 +286,7 @@ export function buildRunVisits({
             childRuns: [],
             parentKey: parent.visit.key,
             executionIdentity: null,
+            conversation: null,
         },
         startSequence: event.sequence,
         terminal: null,
@@ -286,8 +303,13 @@ export function buildRunVisits({
         const parent = latestRootVisitBefore(event.nodeId, event.sequence)
         return parent ? branchVisits.get(branchVisitsKey(parent, event.payload.index)) : undefined
     }
-    const identifyBranchDraft = ({ visit }: BranchDraft, { nodeId, stageIndex, attempt }: BranchInvocation) => {
-        Object.assign(visit, nodeFields(nodeId), { stageIndex, attempt, executionIdentity: { stageIndex, attempt } })
+    const identifyBranchDraft = ({ visit }: BranchDraft, { nodeId, stageIndex, attempt, conversationId }: BranchInvocation) => {
+        Object.assign(visit, nodeFields(nodeId), {
+            stageIndex,
+            attempt,
+            executionIdentity: { stageIndex, attempt },
+            conversation: conversationFor(conversationId),
+        })
     }
     const isInvocation = ({ visit }: BranchDraft, { nodeId, stageIndex, attempt }: BranchInvocation) => (
         Boolean(visit.executionIdentity) && visit.nodeId === nodeId && visit.stageIndex === stageIndex && visit.attempt === attempt
@@ -392,7 +414,10 @@ export function buildRunVisits({
     }
     for (const sharing of branchesByExecution.values()) {
         if (sharing.length > 1) {
-            sharing.forEach((draft) => { draft.visit.executionIdentity = null })
+            sharing.forEach((draft) => {
+                draft.visit.executionIdentity = null
+                draft.visit.conversation = null
+            })
         }
     }
 
@@ -400,10 +425,14 @@ export function buildRunVisits({
         if (execution.run_id !== runId) {
             continue
         }
+        const executionConversation = conversationFor(asString(execution.conversation_id))
         const key = visitKey(runId, execution.node_id, execution.stage_index, execution.attempt)
         const branches = branchesByExecution.get(key)
         if (branches?.length === 1) {
             branches[0].visit.status = execution.status
+            if (executionConversation) {
+                branches[0].visit.conversation = executionConversation
+            }
             continue
         }
         // An execution the journal never started is a visit only when its node is
@@ -414,6 +443,9 @@ export function buildRunVisits({
         }
         const draft = draftFor(execution.node_id, execution.stage_index, execution.attempt, Number.POSITIVE_INFINITY)
         draft.visit.status = execution.status
+        if (executionConversation) {
+            draft.visit.conversation = executionConversation
+        }
     }
     const rootDrafts = [...drafts.values()].sort(byStageAndAttempt)
 

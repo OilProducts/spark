@@ -560,13 +560,65 @@ fn repeated_visits_and_retries_preserve_separate_execution_attempts() {
             )
             .expect("execution artifacts");
     }
-    let identities = store
-        .list_node_executions(&paths)
-        .expect("executions")
-        .into_iter()
-        .map(|execution| (execution.stage_index, execution.attempt))
+    let executions = store.list_node_executions(&paths).expect("executions");
+    let identities = executions
+        .iter()
+        .map(|execution| {
+            (
+                execution.stage_index,
+                execution.attempt,
+                execution.conversation_id.clone(),
+            )
+        })
         .collect::<Vec<_>>();
-    assert_eq!(identities, vec![(1, 0), (2, 0), (2, 1)]);
+    assert_eq!(
+        identities,
+        vec![
+            (
+                1,
+                0,
+                attractor_runtime::execution_conversation_id("run-repeated", "work", 1, 0),
+            ),
+            (
+                2,
+                0,
+                attractor_runtime::execution_conversation_id("run-repeated", "work", 2, 0),
+            ),
+            (
+                2,
+                1,
+                attractor_runtime::execution_conversation_id("run-repeated", "work", 2, 1),
+            ),
+        ]
+    );
+    assert_eq!(
+        attractor_runtime::stage_started_event_for_attempt("run-repeated", 2, 1, "work").payload
+            ["conversation_id"],
+        json!(attractor_runtime::execution_conversation_id(
+            "run-repeated",
+            "work",
+            2,
+            1
+        ))
+    );
+    assert_eq!(
+        attractor_runtime::parallel_branch_node_started_event(
+            "run-repeated",
+            "fork",
+            "lens",
+            0,
+            "work",
+            2,
+            1,
+        )
+        .payload["conversation_id"],
+        json!(attractor_runtime::execution_conversation_id(
+            "run-repeated",
+            "work",
+            2,
+            1
+        ))
+    );
     assert_eq!(
         std::fs::read_to_string(paths.logs_dir().join("work/executions/2-0/response.md"))
             .expect("failed response"),
