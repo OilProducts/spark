@@ -71,7 +71,6 @@ export interface RegisteredProject {
     folderExists?: boolean
     isFavorite: boolean
     lastAccessedAt: string | null
-    executionProfileId?: string | null
 }
 
 export interface ProjectRegistrationResult {
@@ -144,7 +143,6 @@ export interface HydratedProjectRecord {
     isFavorite: boolean
     lastAccessedAt: string | null
     activeConversationId?: string | null
-    executionProfileId?: string | null
 }
 
 export interface WorkspaceSlice {

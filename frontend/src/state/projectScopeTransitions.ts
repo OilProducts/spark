@@ -212,7 +212,6 @@ export const buildRegisteredProject = (project: HydratedProjectRecord): Register
         ...(project.folderExists === false ? { folderExists: false } : {}),
         isFavorite: project.isFavorite === true,
         lastAccessedAt: typeof project.lastAccessedAt === 'string' ? project.lastAccessedAt : null,
-        ...(typeof project.executionProfileId === 'string' ? { executionProfileId: project.executionProfileId } : {}),
     }
 }
 

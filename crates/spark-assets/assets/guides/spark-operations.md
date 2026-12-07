@@ -130,7 +130,7 @@ Notes:
 - Give `--conversation` or `--project`, not both (`--detached` also conflicts with `--conversation`): a conversation's runs use its project. Pass `--conversation <handle>` explicitly from outside a session.
 - Before launching, read the flow's inputs with `spark flow get <name> --inputs` and supply the required ones with repeatable `--input key=value` (use `key=-` to read a value from stdin) or `--context` (inline JSON, file path, or `-` for stdin), keyed by input key (for example `context.request.objective`). `--summary` describes the request; it does not populate workflow inputs.
 - Every JSON flag takes inline JSON, a file path, or `-` for stdin; `--goal -` reads the goal from stdin.
-- Leave the model and execution flags out unless you need a launch-time override; the flow defaults and project settings then apply. They apply run-wide but do not change nodes whose own or role execution sets those fields. `--node-overrides` changes specific `agent_task` nodes, keyed by node id from `spark flow get <name>`; every member of a shared `runtime.session` must end up on the same provider, profile and model. Run `spark run start --help` for flags and JSON examples.
+- Leave the model flags out unless you need a launch-time override; the flow defaults then apply. They apply run-wide but do not change nodes whose own or role execution sets those fields. `--node-overrides` changes specific `agent_task` nodes, keyed by node id from `spark flow get <name>`; every member of a shared `runtime.session` must end up on the same provider and model. Run `spark run start --help` for flags and JSON examples.
 - A launch over its mission's or role's budget is refused with the limit named.
 
 ## Recover Runs
@@ -155,7 +155,7 @@ Notes:
 - Continue runs the source run's flow snapshot; `--flow` runs that flow's current definition instead.
 - Inside a conversation, `--conversation` defaults to `SPARK_CONVERSATION_HANDLE` on `retry`, and on `continue` when neither `--detached` nor `--project` is given. Pass `--conversation <handle>` explicitly from outside a session.
 - When scoped to a conversation, Spark resolves the handle, validates that any explicit `--project` matches the conversation project, creates a conversation-visible `run_recovery` artifact, and publishes the updated conversation snapshot.
-- The recovery artifact records the operation, source run, result run, status, project path, conversation context, continuation node and flow source, optional model/provider/profile/reasoning overrides, and any recovery error.
+- The recovery artifact records the operation, source run, result run, status, project path, conversation context, continuation node and flow source, optional model/provider/reasoning overrides, and any recovery error.
 - Retry records the same source and result run id. Continue records the original run as `source_run_id` and the newly created run as `result_run_id`.
 - For detached continue, pass `--detached` (and omit `--project` to inherit the source run working directory, or pass `--project /absolute/path/to/project` to override it).
 
@@ -274,18 +274,15 @@ Register, change and remove projects:
 
 ```bash
 spark project register /absolute/path/to/project
-spark project register /absolute/path/to/project --execution-profile <profile_id>
 spark project state /absolute/path/to/project --favorite true
-spark project state /absolute/path/to/project --execution-profile <profile_id> --expected-revision <revision>
-spark project state /absolute/path/to/project --clear-execution-profile --expected-revision <revision>
 spark project delete /absolute/path/to/project
 ```
 
 - Pass the project's absolute path on the server, as `spark project list` shows it, in the server's syntax (`/srv/app` or `C:\Work\app`), because the server resolves any relative path against its own working directory.
-- `spark project register` registers an existing directory; `--execution-profile` applies only to a project not yet registered.
-- `spark project state` changes a registered project's favorite flag or execution profile. Changing the profile needs `--expected-revision`, the `execution.revision` from `spark settings get --project <path>`.
+- `spark project register` registers an existing directory.
+- `spark project state` changes a registered project's favorite flag.
 - `spark project delete` removes the project and its conversations from Spark, interrupting their running turns. Its directory, role memory, work area and runs stay. The Home project cannot be removed.
-- `spark settings get` prints a project's effective settings when `--project` or `SPARK_PROJECT_PATH` names one, and otherwise the workspace settings (runtime, models, agents, connections, `execution_profiles`). Pass `--workspace` to read workspace settings even when `SPARK_PROJECT_PATH` is set. `--conversation <handle>` or `--client <id>` reads that conversation's or client's settings and ignores `SPARK_PROJECT_PATH`; `--conversation-id <id>` takes the conversation's project from `--project` or `SPARK_PROJECT_PATH`, which the server requires. `settings get` never reads `SPARK_CONVERSATION_HANDLE`. To update a setting, pass as `expected_revision` the `revision` of its section read at the same scope: `runtime.revision` from `--workspace` for `runtime`, or `execution.revision` from `--project` for `project_execution`. Run `spark settings validate --help` and `spark settings set --help` for JSON payload examples.
+- `spark settings get` prints a project's effective settings when `--project` or `SPARK_PROJECT_PATH` names one, and otherwise the workspace settings (runtime, models, agents, connections). Pass `--workspace` to read workspace settings even when `SPARK_PROJECT_PATH` is set. `--conversation <handle>` or `--client <id>` reads that conversation's or client's settings and ignores `SPARK_PROJECT_PATH`; `--conversation-id <id>` takes the conversation's project from `--project` or `SPARK_PROJECT_PATH`, which the server requires. `settings get` never reads `SPARK_CONVERSATION_HANDLE`. To update a setting, pass as `expected_revision` the `revision` of its section read at the same scope (for example `runtime.revision` from `--workspace` for `runtime`). Run `spark settings validate --help` and `spark settings set --help` for JSON payload examples.
 
 ## Manage Triggers
 
@@ -306,8 +303,8 @@ spark trigger delete <trigger_id> --expected-revision <revision>
 Trigger operation notes:
 
 - Every create, update and delete writes the trigger's file in the project's definitions and Spark makes no Git commit. A definition edited by hand is picked up on the next tick.
-- A definition makes a trigger available; it fires only once this installation activates it. Creating or updating with `enabled: true` validates the action's target and execution profile, then activates; a failed activation leaves the trigger inactive with `state.activation_error`. Activation is private state and writes no definition. A definition added by hand or arriving with a clone starts inactive.
-- Changing a trigger's source or action, including its execution profile, deactivates it until it is activated again; descriptive edits do not. Deleting a definition, through Spark or on disk, removes its activation and secrets, and recreating it restores neither. An unreadable or invalid definition is reported by `spark trigger issues` (which takes `--project` and `--all-projects` like `trigger list`), never treated as deleted, and never fires.
+- A definition makes a trigger available; it fires only once this installation activates it. Creating or updating with `enabled: true` validates the action's target, then activates; a failed activation leaves the trigger inactive with `state.activation_error`. Activation is private state and writes no definition. A definition added by hand or arriving with a clone starts inactive.
+- Changing a trigger's source or action deactivates it until it is activated again; descriptive edits do not. Deleting a definition, through Spark or on disk, removes its activation and secrets, and recreating it restores neither. An unreadable or invalid definition is reported by `spark trigger issues` (which takes `--project` and `--all-projects` like `trigger list`), never treated as deleted, and never fires.
 - A `mission` action's `mission_id` and a poll source's headers are private bindings: Spark keeps them with the activation, not in the definition.
 - Protected triggers reject edits and deletes through the same CLI and HTTP surfaces.
 - Webhook triggers use the shared Workspace webhook ingress route and validate their secret before dispatch. Their key and secret hash live only in Spark's runtime state, never in the project's definitions; a webhook definition copied from another project has no key until its secret is regenerated.
@@ -348,7 +345,7 @@ private history.
 ```text
 P/definitions/{flows,roles,playbooks,triggers}/   authored; shareable, normally committed
 H/definitions/{flows,roles,playbooks}/            user definitions; shared across projects, never rewritten on start
-H/config/spark.toml                              installation settings and profiles
+H/config/spark.toml                              installation settings
 H/config/provider.env                            provider secrets, operator-managed
 H/state.sqlite3                                  private records (SQLite files beside it)
 H/projects/<project-id>/
@@ -360,10 +357,10 @@ H/runtime/{codex,claude}/                        agent homes
 H/bundled/                                       rewritten on every start
 ```
 
-- `config/spark.toml` holds the core settings and execution profiles: `[execution_profiles.<name>]` and `[execution_defaults]` (`execution_profile_id`). A settings edit replaces its own section and keeps the others. Host or container details belong here, never in a project.
-- `state.sqlite3` holds the project registry, with each project's private model and execution-profile defaults, plus conversations, standing roles, missions, trigger activations and secrets, and the workflow milestones. Runs have no index there: run files are the record, and run listings read their directories.
+- `config/spark.toml` holds the core settings. A settings edit replaces its own section and keeps the others.
+- `state.sqlite3` holds the project registry, conversations, standing roles, missions, trigger activations and secrets, and the workflow milestones. Runs have no index there: run files are the record, and run listings read their directories.
 - Runs live in `G/runs/<run-id>/` unless `[runtime] runs_dir` in `spark.toml` names an external root, which holds `<runs_dir>/<project-id>/<run-id>/`.
-- Every run of a project, root and child alike, gets `G/work` as `internal.project_work_dir` and as `SPARK_PROJECT_WORK_DIR`; a local container mounts it at the same path. Flows keep checkouts and ledgers there, each in its own subdirectory. A Git worktree there still depends on its source repository.
+- Every run of a project, root and child alike, gets `G/work` as `internal.project_work_dir` and as `SPARK_PROJECT_WORK_DIR`. Flows keep checkouts and ledgers there, each in its own subdirectory. A Git worktree there still depends on its source repository.
 - Temporary `.spark-storage-*` and `.spark-deleting-*` entries appear beside definitions while Spark replaces or deletes them; definition listings skip them.
 
 Removing a project (the Projects page, or `DELETE /workspace/api/projects?project_path=...`) interrupts its conversation turns, then deletes its registration and private defaults, its conversations and `G/conversations/`, its standing roles and missions, and its trigger activations and secrets. It keeps the project's files, `G/memory`, `G/work`, every run in either runs root, the milestones and anything else under `G`. Pipelines already running continue and keep writing their run files. Registering the same path again reuses the retained memory, work and runs; it restores no conversation, role, mission or activation. A standing role restarts only when started, in a new conversation with its retained memory; its removed conversation stays deleted.

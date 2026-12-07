@@ -40,8 +40,7 @@ definitions falls back to the bundled library. Every flow can be launched, by pe
 
 To choose models for one project's flow or nodes, copy the flow into the
 project's definitions and set `defaults` or the nodes' `execution` there. No
-project settings file adds another layer: a project's own default model and
-execution profile are private to the installation, and launch-time choices
+project settings file adds another layer: launch-time choices
 apply as usual. The operations guide's storage section lists where Spark keeps
 everything else.
 

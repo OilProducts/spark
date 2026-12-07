@@ -8,7 +8,6 @@ export interface RunInitiationFormState {
     llmProvider?: string | null
     reasoningEffort?: string | null
     launchContext?: Record<string, unknown> | null
-    executionProfileId?: string | null
     /** A name for the run, shown in place of the flow's. */
     title?: string | null
 }
@@ -19,7 +18,6 @@ export interface PipelineStartPayload {
     model: string | null
     llm_provider?: string | null
     reasoning_effort?: string | null
-    execution_profile_id?: string | null
     launch_context?: Record<string, unknown> | null
     flow_name: string
     title?: string
@@ -81,10 +79,6 @@ export function buildPipelineStartPayload(
     const reasoningEffort = form.reasoningEffort?.trim()
     if (reasoningEffort) {
         payload.reasoning_effort = reasoningEffort
-    }
-    const executionProfileId = form.executionProfileId?.trim()
-    if (executionProfileId) {
-        payload.execution_profile_id = executionProfileId
     }
     const title = form.title?.trim()
     if (title) {

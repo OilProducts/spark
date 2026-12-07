@@ -173,41 +173,6 @@ test('client preferences save explicitly, survive reload, and stay isolated betw
     } finally { await otherContext.close() }
 })
 
-test('execution profile CRUD saves explicitly, validates mounts, and survives reload', async ({ page }) => {
-    const read = async () => (await page.request.get('/workspace/api/settings')).json()
-    const initial = await read()
-    const id = `settings-e2e-${Date.now()}`
-    await page.goto('/')
-    await page.getByTestId('activity-settings').click()
-    try {
-        await page.getByRole('tab', { name: 'Execution', exact: true }).click()
-        await page.getByRole('button', { name: 'Add execution profile', exact: true }).click()
-        const execution = page.locator('[data-slot=card]').filter({ has: page.getByRole('heading', { name: 'Execution profiles', exact: true }) }).locator(':scope > [data-slot=card-content] > fieldset > details').nth(initial.execution_profiles.stored.profiles.length)
-        await execution.getByLabel('Profile ID', { exact: true }).fill(id)
-        await execution.getByLabel('Label', { exact: true }).fill('E2E container')
-        await execution.getByLabel('Mode', { exact: true }).selectOption('local_container')
-        await expect(card(page, 'Execution profiles').getByRole('button', { name: /^Save\b/ })).toBeDisabled()
-        await execution.getByLabel('Container image').fill('worker:test')
-        await execution.getByText('Advanced', { exact: true }).click()
-        await execution.getByLabel('Capabilities (one per line)').fill('shell\nnetwork')
-        await execution.getByLabel('Mounts (host:container[:options], one per line)').fill('invalid-mount')
-        await card(page, 'Execution profiles').getByRole('button', { name: /^Save\b/ }).click()
-        await expect(page.getByText('Mounts must be an array of nonempty host:container[:options] strings.', { exact: false })).toBeVisible()
-        await execution.getByLabel('Mounts (host:container[:options], one per line)').fill('/tmp:/workspace:ro')
-        await card(page, 'Execution profiles').getByRole('button', { name: /^Save\b/ }).click()
-        await expect.poll(async () => (await read()).execution_profiles.stored.profiles.some((entry: { id: string }) => entry.id === id)).toBe(true)
-        await page.reload()
-        await page.getByRole('tab', { name: 'Execution', exact: true }).click()
-        await execution.locator(':scope > summary').click()
-        await expect(execution.getByLabel('Container image')).toHaveValue('worker:test')
-        const latest = await read()
-        expect(latest.execution_profiles.stored.profiles.find((entry: { id: string }) => entry.id === id).metadata['container.mounts']).toEqual(['/tmp:/workspace:ro'])
-    } finally {
-        const latest = await read()
-        expect((await page.request.patch('/workspace/api/settings', { data: { section: 'execution_profiles', expected_revision: latest.execution_profiles.revision, value: initial.execution_profiles.stored } })).ok()).toBeTruthy()
-    }
-})
-
 test('connection settings validate, save, preserve running binding, and reload', async ({ page }) => {
     const read = async () => (await page.request.get('/workspace/api/settings')).json()
     const original = (await read()).connections
@@ -368,97 +333,6 @@ const openChat = async (page: Page, project: string, title: string) => {
     if (await group.getByTestId('chats-project-toggle').getAttribute('aria-expanded') !== 'true') await group.getByTestId('chats-project-toggle').click()
     await group.getByRole('button', { name: title, exact: true }).click()
 }
-const openProjectPage = async (page: Page, project: string) => {
-    await page.getByTestId('activity-chats').click()
-    await chatsGroup(page, project).getByTestId('chats-project-settings').click()
-    await expect(page.getByTestId('project-page-path')).toHaveText(project)
-}
-
-for (const transition of ['switch', 'chat']) {
-    test(`leaving a project page by ${transition} confirms draft loss and cancellation preserves the editor`, async ({ page }, testInfo) => {
-        const projects = [testInfo.outputPath('project-one'), testInfo.outputPath('project-two')]
-        for (const project of projects) {
-            mkdirSync(project, { recursive: true })
-            expect((await page.request.post('/workspace/api/projects/register', { data: { project_path: project } })).ok()).toBeTruthy()
-        }
-        const chatId = `conversation-draft-guard-${Date.now()}`
-        expect((await page.request.put(`/workspace/api/conversations/${chatId}/settings`, { data: { project_path: projects[1], expected_revision: '0' } })).ok()).toBeTruthy()
-        await page.goto('/')
-        await openProjectPage(page, projects[0])
-        const executionSelect = page.getByTestId('project-default-execution-profile')
-        await expect(executionSelect).toBeEnabled()
-        await executionSelect.click()
-        await page.getByRole('option', { name: /native/i }).first().click()
-        const navigate = async () => {
-            if (transition === 'switch') {
-                await chatsGroup(page, projects[1]).getByTestId('chats-project-settings').click()
-                return
-            }
-            const group = chatsGroup(page, projects[1])
-            if (await group.getByTestId('chats-project-toggle').getAttribute('aria-expanded') !== 'true') await group.getByTestId('chats-project-toggle').click()
-            await group.locator('[data-testid="chats-chat-row"]:not([data-standing-role])').first().click()
-        }
-        await navigate()
-        await page.getByRole('button', { name: 'Keep editing', exact: true }).click()
-        await expect(executionSelect).toContainText(/native/i)
-        await expect(page.getByTestId('project-page-path')).toHaveText(projects[0])
-        // Other views keep the page mounted, so visiting them keeps the draft without asking.
-        await page.getByTestId('activity-runs').click()
-        await page.getByTestId('activity-chats').click()
-        await expect(executionSelect).toContainText(/native/i)
-        const read = async () => (await page.request.get(`/workspace/api/settings?project_path=${encodeURIComponent(projects[0])}`)).json()
-        expect((await read()).execution.stored).toBeNull()
-        await navigate()
-        await page.getByRole('button', { name: 'Discard and leave', exact: true }).click()
-        if (transition === 'switch') await expect(page.getByTestId('project-page-path')).toHaveText(projects[1])
-        else await expect(page.getByTestId('chat-project')).toContainText('project-two')
-        expect((await read()).models.stored).toBeNull()
-    })
-}
-
-test('project page execution settings protect leaving and handle clean and dirty external updates', async ({ page }, testInfo) => {
-    const defaults = (await (await page.request.get('/workspace/api/settings')).json()).execution_profiles
-    expect((await page.request.patch('/workspace/api/settings', { data: { section: 'execution_profiles', expected_revision: defaults.revision, value: defaults.stored } })).ok()).toBeTruthy()
-    const project = testInfo.outputPath('execution-project')
-    mkdirSync(project, { recursive: true })
-    expect((await page.request.post('/workspace/api/projects/register', { data: { project_path: project } })).ok()).toBeTruthy()
-    await page.goto('/')
-    await openProjectPage(page, project)
-    const section = page.getByTestId('project-settings-dialog')
-    const select = page.getByTestId('project-default-execution-profile')
-    await expect(select).toBeEnabled()
-    const read = async () => (await page.request.get(`/workspace/api/settings?project_path=${encodeURIComponent(project)}`)).json()
-    const external = async (value: string | null) => {
-        const current = await read()
-        expect((await page.request.patch('/workspace/api/projects/state', { data: {
-            project_path: project, expected_revision: current.execution.revision, execution_profile_id: value,
-        } })).ok()).toBeTruthy()
-    }
-    await external('native')
-    await expect(select).toContainText(/native/i)
-    await select.click()
-    await page.getByRole('option', { name: 'Use workspace default', exact: true }).click()
-    const home = (await (await page.request.get('/workspace/api/projects')).json()).find((entry: { is_default: boolean }) => entry.is_default)
-    await chatsGroup(page, home.project_path).getByTestId('chats-project-settings').click()
-    await page.getByRole('button', { name: 'Keep editing', exact: true }).click()
-    await expect(select).toContainText('Use workspace default')
-    await expect(section).toBeVisible()
-    await external(null)
-    await expect(page.getByText('Project execution settings changed elsewhere. Your draft is retained; Discard reloads the latest values.', { exact: true })).toBeVisible()
-    await expect(select).toContainText('Use workspace default')
-    await page.getByTestId('project-settings-save-button').click()
-    await expect(page.getByTestId('project-settings-save-error')).toContainText('Settings changed')
-    await expect(select).toContainText('Use workspace default')
-    await page.getByRole('button', { name: 'Discard project settings changes', exact: true }).click()
-    await expect(page.getByTestId('project-settings-save-error')).toHaveCount(0)
-    await expect(page.getByTestId('project-settings-save-button')).toBeDisabled()
-    await select.click()
-    await page.getByRole('option').filter({ hasText: /native/i }).click()
-    await chatsGroup(page, home.project_path).getByTestId('chats-project-settings').click()
-    await page.getByRole('button', { name: 'Discard and leave', exact: true }).click()
-    await expect(page.getByTestId('project-page-path')).toHaveText(home.project_path)
-    expect((await read()).execution.stored).toBeNull()
-})
 
 for (const width of [1440, 390]) {
     test(`Settings categories retain drafts and support keyboard access without overflow at ${width}px`, async ({ page }, testInfo) => {

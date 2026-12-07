@@ -144,51 +144,6 @@ const jsonResponse = (payload: unknown, init?: ResponseInit) =>
     ...init,
   })
 
-const buildWorkspaceSettingsPayload = (overrides: Record<string, unknown> = {}) => ({
-  execution_placement: {
-    execution_modes: ['native', 'local_container'],
-    config: {
-      filename: 'spark.toml',
-      path: '/tmp/spark/spark.toml',
-      exists: true,
-      loaded: true,
-      synthesized_native_default: false,
-    },
-    default_execution_profile_id: 'native',
-    profiles: [
-      {
-        id: 'native',
-        label: 'Native',
-        mode: 'native',
-        enabled: true,
-        image: null,
-        capabilities: {},
-        metadata: {},
-      },
-      {
-        id: 'local-dev',
-        label: 'Local Dev',
-        mode: 'local_container',
-        enabled: true,
-        image: 'spark-local:latest',
-        capabilities: {},
-        metadata: {},
-      },
-      {
-        id: 'disabled-local',
-        label: 'Disabled Local',
-        mode: 'local_container',
-        enabled: false,
-        image: 'spark-local:latest',
-        capabilities: {},
-        metadata: {},
-      },
-    ],
-    validation_errors: [],
-    ...overrides,
-  },
-})
-
 const createDeferred = <T,>() => {
   let resolve!: (value: T | PromiseLike<T>) => void
   let reject!: (reason?: unknown) => void
@@ -598,144 +553,7 @@ describe('App shell behavior', () => {
     expect(useStore.getState().viewMode).toBe('overview')
   })
 
-  it('opens the project page from the Chats panel and saves a project execution profile default', async () => {
-    const user = userEvent.setup()
-    act(() => {
-      useStore.getState().registerProject('/tmp/project-shell')
-      useStore.getState().setActiveProjectPath('/tmp/project-shell')
-    })
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = resolveRequestUrl(input)
-      if (url.includes('/workspace/api/settings?project_path=')) {
-        return jsonResponse({ execution: { revision: 'project-settings-1', stored: useStore.getState().projectRegistry['/tmp/project-shell']?.executionProfileId ?? null } })
-      }
-      if (url.endsWith('/workspace/api/settings')) {
-        return jsonResponse(buildWorkspaceSettingsPayload())
-      }
-      if (url.includes('/workspace/api/projects/state')) {
-        const payload = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {}
-        return jsonResponse({
-          ...buildProjectRecord(String(payload.project_path)),
-          execution_profile_id: payload.execution_profile_id,
-        })
-      }
-      if (url.includes('/workspace/api/projects/conversations')) {
-        return threadListResponse(url, [])
-      }
-      if (url.includes('/workspace/api/projects')) {
-        return jsonResponse([])
-      }
-      if (url.includes('/attractor/status')) {
-        return jsonResponse({ status: 'idle' })
-      }
-      if (String(url).includes('/workspace/api/definitions?')) {
-        return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-      }
-      if (url.includes('/attractor/api/flows')) {
-        return jsonResponse([])
-      }
-      if (url.includes('/attractor/runs')) {
-        return jsonResponse({ runs: [] })
-      }
-      return jsonResponse({})
-    })
-    vi.stubGlobal('fetch', fetchMock)
-
-    render(<App />)
-
-    await openProjectPage(user, '/tmp/project-shell')
-    expect(await screen.findByTestId('project-settings-dialog')).toBeVisible()
-    expect(screen.getByTestId('project-page-title')).toHaveTextContent('project-shell')
-    expect(screen.getByTestId('project-page-path')).toHaveTextContent('/tmp/project-shell')
-    await user.click(screen.getByTestId('project-default-execution-profile'))
-    expect((await screen.findAllByText('Use workspace default')).length).toBeGreaterThan(0)
-    expect(screen.getByText('Local Dev (local-dev)')).toBeVisible()
-    expect(screen.queryByText('Disabled Local (disabled-local)')).not.toBeInTheDocument()
-
-    await user.click(screen.getByText('Local Dev (local-dev)'))
-    await user.click(screen.getByTestId('project-settings-save-button'))
-
-    await waitFor(() => {
-      const stateRequest = fetchMock.mock.calls.find(([input]) => resolveRequestUrl(input).includes('/workspace/api/projects/state'))
-      expect(stateRequest).toBeDefined()
-      expect(JSON.parse(String(stateRequest?.[1]?.body))).toEqual({
-        project_path: '/tmp/project-shell',
-        expected_revision: 'project-settings-1',
-        execution_profile_id: 'local-dev',
-      })
-      expect(useStore.getState().projectRegistry['/tmp/project-shell']?.executionProfileId).toBe('local-dev')
-    })
-  })
-
-  it('saves workspace default from project settings as a null execution profile default', async () => {
-    const user = userEvent.setup()
-    act(() => {
-      useStore.getState().registerProject('/tmp/project-shell')
-      useStore.getState().upsertProjectRegistryEntry({
-        directoryPath: '/tmp/project-shell',
-        lastAccessedAt: null,
-        isFavorite: false,
-        activeConversationId: null,
-        executionProfileId: 'local-dev',
-      })
-      useStore.getState().setActiveProjectPath('/tmp/project-shell')
-    })
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = resolveRequestUrl(input)
-      if (url.includes('/workspace/api/settings?project_path=')) {
-        return jsonResponse({ execution: { revision: 'project-settings-1', stored: useStore.getState().projectRegistry['/tmp/project-shell']?.executionProfileId ?? null } })
-      }
-      if (url.endsWith('/workspace/api/settings')) {
-        return jsonResponse(buildWorkspaceSettingsPayload())
-      }
-      if (url.includes('/workspace/api/projects/state')) {
-        const payload = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {}
-        return jsonResponse({
-          ...buildProjectRecord(String(payload.project_path)),
-          execution_profile_id: payload.execution_profile_id,
-        })
-      }
-      if (url.includes('/workspace/api/projects/conversations')) {
-        return threadListResponse(url, [])
-      }
-      if (url.includes('/workspace/api/projects')) {
-        return jsonResponse([])
-      }
-      if (url.includes('/attractor/status')) {
-        return jsonResponse({ status: 'idle' })
-      }
-      if (String(url).includes('/workspace/api/definitions?')) {
-        return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
-      }
-      if (url.includes('/attractor/api/flows')) {
-        return jsonResponse([])
-      }
-      if (url.includes('/attractor/runs')) {
-        return jsonResponse({ runs: [] })
-      }
-      return jsonResponse({})
-    })
-    vi.stubGlobal('fetch', fetchMock)
-
-    render(<App />)
-
-    await openProjectPage(user, '/tmp/project-shell')
-    await user.click(await screen.findByTestId('project-default-execution-profile'))
-    await user.click(await screen.findByText('Use workspace default'))
-    await user.click(screen.getByTestId('project-settings-save-button'))
-
-    await waitFor(() => {
-      const stateRequest = fetchMock.mock.calls.find(([input]) => resolveRequestUrl(input).includes('/workspace/api/projects/state'))
-      expect(JSON.parse(String(stateRequest?.[1]?.body))).toEqual({
-        project_path: '/tmp/project-shell',
-        expected_revision: 'project-settings-1',
-        execution_profile_id: null,
-      })
-      expect(useStore.getState().projectRegistry['/tmp/project-shell']?.executionProfileId).toBeUndefined()
-    })
-  })
-
-  it('surfaces invalid workspace execution settings in project settings and blocks saving', async () => {
+  it('opens the project page from the Chats panel', async () => {
     const user = userEvent.setup()
     act(() => {
       useStore.getState().registerProject('/tmp/project-shell')
@@ -743,16 +561,6 @@ describe('App shell behavior', () => {
     })
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = resolveRequestUrl(input)
-      if (url.includes('/workspace/api/settings?project_path=')) {
-        return jsonResponse({ execution: { revision: 'project-settings-1', stored: useStore.getState().projectRegistry['/tmp/project-shell']?.executionProfileId ?? null } })
-      }
-      if (url.endsWith('/workspace/api/settings')) {
-        return jsonResponse(buildWorkspaceSettingsPayload({
-          validation_errors: [
-            { field: 'profiles.bad.mode', message: 'execution mode must be one of: native, local_container', profile_id: 'bad' },
-          ],
-        }))
-      }
       if (url.includes('/workspace/api/projects/conversations')) {
         return threadListResponse(url, [])
       }
@@ -778,10 +586,9 @@ describe('App shell behavior', () => {
     render(<App />)
 
     await openProjectPage(user, '/tmp/project-shell')
-
-    expect(await screen.findByTestId('project-settings-error')).toHaveTextContent('execution mode must be one of: native, local_container')
-    expect(screen.getByTestId('project-settings-save-button')).toBeDisabled()
-    expect(fetchMock.mock.calls.some(([input]) => resolveRequestUrl(input).includes('/workspace/api/projects/state'))).toBe(false)
+    expect(screen.getByTestId('project-page-title')).toHaveTextContent('project-shell')
+    expect(screen.getByTestId('project-page-path')).toHaveTextContent('/tmp/project-shell')
+    expect(screen.getByTestId('project-page-remove')).toBeEnabled()
   })
 
   it('opens the Flows view without a chat project and keeps the empty state visible', async () => {

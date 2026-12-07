@@ -38,7 +38,7 @@ test('Rust product shell serves the built SPA and owns core browser routes', asy
   const workspaceSettings = await page.request.get('/workspace/api/settings')
   expect(workspaceSettings.ok()).toBeTruthy()
   expect(workspaceSettings.headers()['content-type']).toContain('application/json')
-  await expect(workspaceSettings.json()).resolves.toHaveProperty('execution_placement')
+  await expect(workspaceSettings.json()).resolves.toHaveProperty('runtime')
 
   const missingApi = await page.request.get('/workspace/api/not-a-real-route')
   expect(missingApi.status()).toBe(404)

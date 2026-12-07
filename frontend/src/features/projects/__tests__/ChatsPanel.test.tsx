@@ -164,7 +164,6 @@ it('shows a project\'s recent chats with a "more" link to its project page', asy
     const [reply, typed] = within(page).getAllByTestId('project-page-chat-preview')
     expect(reply).toHaveTextContent(/^· Fix Run this: npm test then x\^2 and see the docs for __init__\.py and src\/\*\*\/\*\.ts\.$/)
     expect(typed).toHaveTextContent('· # of retries is wrong: arr[0](x) returns **kwargs, see ## notes const x = 1', { normalizeWhitespace: false })
-    expect(within(page).getByTestId('project-settings-dialog')).toBeInTheDocument()
     expect(within(page).queryByRole('heading', { name: 'Project model defaults' })).not.toBeInTheDocument()
     expect(within(page).getByTestId('project-page-remove')).toBeEnabled()
     expect(within(page).getByRole('heading', { name: 'Settings' })).not.toHaveFocus()

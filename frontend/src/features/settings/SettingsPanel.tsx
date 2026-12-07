@@ -4,7 +4,6 @@ import { useModelOptions } from '@/components/model-chooser/useModelOptions'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { HarnessSettings } from "./HarnessSettings"
 import { AgentSettingsEditor } from "./AgentSettingsEditor"
-import { ExecutionProfilesEditor } from "./ProfileSettingsEditors"
 import { ClientPreferencesEditor } from "./ClientPreferencesEditor"
 import { UtilityModelSettingsEditor } from "./UtilityModelSettingsEditor"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
@@ -55,7 +54,7 @@ function getTauriInvoke(): TauriInvoke | null {
 const categories = {
     models: { title: 'Models & accounts', intro: 'The agents that run chats and flows, provider sign-ins, and the models new work uses by default.' },
     preferences: { title: 'Preferences', intro: 'Appearance and editor defaults for this browser or desktop app.' },
-    execution: { title: 'Execution', intro: 'Where runs execute and the limits agent sessions work within.' },
+    execution: { title: 'Execution', intro: 'Environment inheritance and diagnostic logging for agent sessions.' },
     system: { title: 'System', intro: 'How the Spark server listens, connects and stores its files.' },
 }
 
@@ -204,7 +203,6 @@ export function SettingsPanel() {
                 </TabsContent>
                 <TabsContent value="preferences" forceMount hidden={category !== 'preferences'} className="space-y-6"><ClientPreferencesEditor /></TabsContent>
                 <TabsContent value="execution" forceMount hidden={category !== 'execution'} className="space-y-6">
-                <ExecutionProfilesEditor />
                 <AgentSettingsEditor />
                 </TabsContent>
                 <TabsContent value="system" forceMount hidden={category !== 'system'} className="space-y-6">

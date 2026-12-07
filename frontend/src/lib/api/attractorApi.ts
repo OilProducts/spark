@@ -91,9 +91,6 @@ export interface PipelineStartResponse {
     provider?: string | null
     llm_provider?: string | null
     reasoning_effort?: string | null
-    execution_mode?: string
-    execution_profile_id?: string
-    execution_container_image?: string | null
     execution_lock?: {
         scope: string
         key: string
@@ -178,10 +175,6 @@ export interface PipelineStatusResponse {
     parent_node_id?: string | null
     root_run_id?: string | null
     child_invocation_index?: number | null
-    execution_mode?: string
-    execution_profile_id?: string
-    execution_container_image?: string | null
-    execution_profile_capabilities?: unknown
     execution_lock?: {
         scope: string
         key: string
@@ -323,10 +316,6 @@ export interface RunRecordResponse {
     parent_node_id?: string | null
     root_run_id?: string | null
     child_invocation_index?: number | null
-    execution_mode?: string
-    execution_profile_id?: string
-    execution_container_image?: string | null
-    execution_profile_capabilities?: unknown
     execution_lock?: {
         scope: string
         key: string
@@ -502,9 +491,6 @@ export function parsePipelineStartResponse(payload: unknown, endpoint = '/attrac
         provider: asOptionalNullableString(record.provider),
         llm_provider: asOptionalNullableString(record.llm_provider),
         reasoning_effort: asOptionalNullableString(record.reasoning_effort),
-        execution_mode: asOptionalString(record.execution_mode),
-        execution_profile_id: asOptionalString(record.execution_profile_id),
-        execution_container_image: asOptionalNullableString(record.execution_container_image),
         execution_lock: executionLockRecord
             ? {
                 scope: expectString(executionLockRecord.scope, endpoint, 'execution_lock.scope'),
@@ -911,10 +897,6 @@ function parseRunRecord(
             : record.child_invocation_index === null
                 ? null
                 : undefined,
-        execution_mode: asOptionalString(record.execution_mode),
-        execution_profile_id: asOptionalString(record.execution_profile_id),
-        execution_container_image: asOptionalNullableString(record.execution_container_image),
-        execution_profile_capabilities: record.execution_profile_capabilities,
         execution_lock: asUnknownRecord(record.execution_lock)
             ? {
                 scope: asOptionalString(asUnknownRecord(record.execution_lock)?.scope) || '',

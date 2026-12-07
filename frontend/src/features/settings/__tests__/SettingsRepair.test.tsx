@@ -29,41 +29,6 @@ it('starts a replacement draft for invalid stored field types and requires expli
     expect(writes[0]).toEqual({expected_revision:'one',section:'runtime',value:{...defaults,runs_dir:'/replacement'}})
 })
 
-it.each([42, 'missing-profile'])('retains the revision and scoped error for stored execution selection %s until explicit repair', async (stored) => {
-    const { ProjectExecutionSettings } = await import('@/features/projects/components/ProjectExecutionSettings')
-    const writes: unknown[] = []
-    vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-        if (init?.method === 'PATCH') {
-            writes.push(JSON.parse(String(init.body)))
-            return new Response(JSON.stringify({ detail: 'Settings changed since this document was read. Reload before saving.' }), { status: 409 })
-        }
-        return new Response(JSON.stringify({
-            execution: { revision: 'invalid-selection-revision', stored, effective: null, validation_errors: ['Invalid project execution profile selection.'] },
-            execution_placement: {
-                config: { filename: 'settings.toml', path: '/settings.toml', loaded: true },
-                profiles: [{ id: 'native', enabled: true, mode: 'native' }], validation_errors: [],
-            },
-        }), { status: 200 })
-    }))
-    const user = userEvent.setup()
-    render(<DialogProvider><ProjectExecutionSettings projectPath="/project" /></DialogProvider>)
-    expect(await screen.findByTestId('project-settings-error')).toHaveTextContent('Invalid project execution profile selection.')
-    const select = screen.getByTestId('project-default-execution-profile')
-    expect(select).toBeEnabled()
-    expect(select).toHaveTextContent('Select a replacement or workspace default')
-    expect(screen.getByTestId('project-settings-save-button')).toBeDisabled()
-    await user.click(select)
-    await user.click(screen.getByRole('option', { name: 'native', exact: true }))
-    expect(writes).toHaveLength(0)
-    await user.click(select)
-    await user.click(screen.getByRole('option', { name: 'Use workspace default' }))
-    expect(writes).toHaveLength(0)
-    await user.click(screen.getByTestId('project-settings-save-button'))
-    expect(await screen.findByTestId('project-settings-save-error')).toHaveTextContent('Settings changed')
-    expect(writes).toEqual([{ project_path: '/project', expected_revision: 'invalid-selection-revision', execution_profile_id: null }])
-    expect(select).toHaveTextContent('Use workspace default')
-})
-
 it('treats unset workspace model defaults as valid without showing a repair error', async () => {
     const { ModelDefaultsController } = await import('../ModelDefaultsController')
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
