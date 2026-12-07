@@ -804,7 +804,26 @@ impl ConversationRepository {
         self.operate(
             conversation_id,
             Some(project_path),
-            Open::AnyExisting,
+            Open::WorkspaceExisting,
+            |op| op.answer_question(lookup_id, answers, form),
+        )
+    }
+
+    /// Record answers to a pending question on a workflow `run_node`
+    /// conversation; refuses workspace threads so workspace and workflow
+    /// question paths never cross scopes.
+    pub fn answer_run_node_question(
+        &self,
+        conversation_id: &str,
+        project_path: &str,
+        lookup_id: &str,
+        answers: &BTreeMap<String, String>,
+        form: Option<&FormReply>,
+    ) -> Result<(Option<ConversationCommit>, Answer)> {
+        self.operate(
+            conversation_id,
+            Some(project_path),
+            Open::RunNodeExisting,
             |op| op.answer_question(lookup_id, answers, form),
         )
     }

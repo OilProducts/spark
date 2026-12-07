@@ -377,7 +377,7 @@ pub fn accept_answer(
         ) {
             let repository =
                 spark_storage::ConversationRepository::new(Arc::clone(conversation_store));
-            if let Err(error) = repository.answer_question(
+            if let Err(error) = repository.answer_run_node_question(
                 &delivery.conversation_id,
                 storage_project_path,
                 &delivery.agent_request_id,

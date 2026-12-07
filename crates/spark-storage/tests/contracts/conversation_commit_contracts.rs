@@ -3165,6 +3165,16 @@ fn run_node_scope_isolation_and_unregistered_or_deleting_projects() {
         repo.create_attachment(rn_reg, registered, "file.txt", b"hello"),
         Err(StorageError::ConversationCommitRejected { .. })
     ));
+    assert!(matches!(
+        repo.answer_question(
+            rn_reg,
+            registered,
+            "req-1",
+            &BTreeMap::from([("q1".to_string(), "yes".to_string())]),
+            None,
+        ),
+        Err(StorageError::ConversationCommitRejected { .. })
+    ));
     // delete_conversation skips run_node rows.
     repo.delete_conversation(rn_reg, registered).unwrap();
     assert!(repo.read_turn(rn_reg, "response").unwrap().is_some());
@@ -3172,6 +3182,16 @@ fn run_node_scope_isolation_and_unregistered_or_deleting_projects() {
     // RunNode mutation against a workspace row fails closed.
     assert!(matches!(
         repo.start_execution_transcript("ws-chat", registered, "Prompt", json!({})),
+        Err(StorageError::ConversationCommitRejected { .. })
+    ));
+    assert!(matches!(
+        repo.answer_run_node_question(
+            "ws-chat",
+            registered,
+            "req-1",
+            &BTreeMap::from([("q1".to_string(), "yes".to_string())]),
+            None,
+        ),
         Err(StorageError::ConversationCommitRejected { .. })
     ));
 
