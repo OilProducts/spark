@@ -33,9 +33,9 @@ pub use attachments::{turn_attachment_ids, ConversationAttachment, ATTACHMENTS_D
 pub use commit::{title_from_first_message, ConversationCommit};
 pub(crate) use database::open_state_database;
 pub use database::{
-    CatchUp, ChangeBatch, ChangeScope, CheckpointFault, CheckpointedView, ConversationDatabase,
-    ConversationScope, EntityKind, EntityRow, PageCursor, PageRead, ProjectDeletionMarker,
-    ReadTransaction, ResetReason, StoredConversation, TurnPage, CATCH_UP_MAX_BYTES,
+    CatchUp, ChangeBatch, ChangeScope, CheckpointFault, CheckpointedView, ConversationScope,
+    EntityKind, EntityRow, PageCursor, PageRead, ProjectDeletionMarker, ReadTransaction,
+    ResetReason, StateDatabase, StoredConversation, TurnPage, CATCH_UP_MAX_BYTES,
     CATCH_UP_MAX_ROWS, STATE_DATABASE_FILE_NAME, STATE_DATABASE_SCHEMA_VERSION,
 };
 pub use execution::ExecutionState;

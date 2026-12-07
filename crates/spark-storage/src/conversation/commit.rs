@@ -112,6 +112,7 @@ impl ConversationRepository {
                         .map(|turn_id| (conversation_id.to_string(), turn_id.clone()))
                         .collect(),
                     projects_changed: finished.project_created,
+                    ..CommitNotice::default()
                 });
             },
         )?;
