@@ -207,24 +207,6 @@ impl RuntimeHandlerRunner {
             .enumerate()
             .map(|(index, record)| {
                 record.unwrap_or_else(|| {
-                    // An unstarted branch on resume may still have a child left
-                    // running from before the interruption; cancel it before
-                    // recording the branch as canceled.
-                    if let Some(saved) = state_dir
-                        .as_ref()
-                        .and_then(|dir| read_branch_progress(&branch_progress_path(dir, index)))
-                    {
-                        if let Some(paths) = runtime.run_paths.as_ref() {
-                            let _ = crate::controls::RuntimeControls::new(
-                                crate::RunStore::for_runs_root(paths.runs_root.clone()),
-                            )
-                            .cancel_orphaned_children(
-                                &runtime.run_id,
-                                Some(&saved.current),
-                                "aborted_by_user",
-                            );
-                        }
-                    }
                     json!({
                         "id": branches[index],
                         "index": index,

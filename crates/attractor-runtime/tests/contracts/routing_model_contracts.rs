@@ -3173,110 +3173,68 @@ fn an_independent_child_failure_after_sibling_cancellation_stays_an_error() {
 }
 
 const GATED_CHILD_ENV: &str = "SPARK_GATED_CHILD_INTERRUPT_DIR";
-const GATED_CHILD_HOLD_SUB_ENV: &str = "SPARK_GATED_CHILD_HOLD_SUB";
 
-/// On resume the sibling blocks at once: either `sub` adopts its waiting child
-/// first, or, held back here until the sibling settled, it is canceled before
-/// it can. Either way the child ends canceled.
+/// On resume the sibling blocks at once; `sub`'s waiting child ends canceled.
 #[test]
 fn a_recovered_fork_cancels_its_waiting_child_when_a_sibling_blocks() {
-    let fork_flow = |hold_sub: bool, serialize_resume: bool| {
-        let mut flow = gated_child_fork(false);
-        if hold_sub {
-            if let Some(attractor_core::NodeConfig::Parallel {
-                branches,
-                max_parallel,
-                ..
-            }) = flow
-                .nodes
-                .get_mut("fork")
-                .and_then(|node| node.config.as_mut())
-            {
-                *branches = vec!["b".to_string(), "sub".to_string()];
-                if serialize_resume {
-                    *max_parallel = Some(1);
-                }
-            }
-        }
-        flow
-    };
     if let Ok(dir) = std::env::var(GATED_CHILD_ENV).map(PathBuf::from) {
         // The process dies while the child waits on its gate.
-        let hold_sub = std::env::var(GATED_CHILD_HOLD_SUB_ENV).as_deref() == Ok("1");
         let (runner, _) = gated_runner(dir.join("runs"), completed("blocked"), true);
-        run_parent(&dir, fork_flow(hold_sub, false), runner, ContextMap::new());
+        run_parent(&dir, gated_child_fork(false), runner, ContextMap::new());
         panic!("the parent should have been interrupted");
     }
-    for hold_sub in [false, true] {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path();
-        let runs = dir.join("runs");
-        write_gate_child(dir);
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "routing_model_contracts::a_recovered_fork_cancels_its_waiting_child_when_a_sibling_blocks",
-                "--nocapture",
-            ])
-            .env(GATED_CHILD_ENV, dir)
-            .env(GATED_CHILD_HOLD_SUB_ENV, if hold_sub { "1" } else { "0" })
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        assert!(!status.success());
-        assert_eq!(gated_child_record(&runs).status, "waiting");
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let runs = dir.join("runs");
+    write_gate_child(dir);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "routing_model_contracts::a_recovered_fork_cancels_its_waiting_child_when_a_sibling_blocks",
+            "--nocapture",
+        ])
+        .env(GATED_CHILD_ENV, dir)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!status.success());
+    assert_eq!(gated_child_record(&runs).status, "waiting");
 
-        let store = RunStore::for_runs_dir(runs.clone());
-        let bundle = store.read_run_bundle("run-parent").unwrap().unwrap();
-        let checkpoint = bundle.checkpoint.unwrap();
-        assert_eq!(checkpoint.current_node, "fork");
-        let (runner, calls) = gated_runner(runs.clone(), completed("blocked"), false);
-        let result = PipelineExecutor::new(runner)
-            .execute(ExecuteRunRequest {
-                store,
-                record: bundle.record.unwrap(),
-                flow: fork_flow(hold_sub, true),
-                flow_definition_json: None,
-                launch_context: LaunchContext::empty(),
-                runtime_context: ContextMap::new(),
-                max_steps: None,
-                start: ExecutionStart::Resume {
-                    paths: bundle.paths,
-                    checkpoint,
-                },
-            })
-            .unwrap();
-        assert_eq!(result.status, "completed", "{}", result.failure_reason);
-        assert_eq!(result.outcome_reason_code.as_deref(), Some("blocked"));
-        assert!(!result.route_trace.contains(&"join".to_string()));
-        assert_eq!(count(&calls, "synth"), 0);
-        let sub = result.context["parallel.results"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|entry| entry["id"] == json!("sub"))
-            .expect("sub branch result");
-        assert_eq!(
-            sub["status"],
-            json!("canceled"),
-            "hold_sub={hold_sub}: {sub}"
-        );
-        if hold_sub {
-            assert!(
-                sub.get("interruption").is_none(),
-                "held back, it must not run: {sub}"
-            );
-        }
-        let children = RunStore::for_runs_dir(runs)
-            .list_run_records()
-            .unwrap()
-            .into_iter()
-            .filter(|record| record.parent_node_id.as_deref() == Some("sub"))
-            .collect::<Vec<_>>();
-        assert_eq!(children.len(), 1, "{children:?}");
-        assert_eq!(children[0].status, "canceled", "hold_sub={hold_sub}");
-    }
+    let store = RunStore::for_runs_dir(runs.clone());
+    let bundle = store.read_run_bundle("run-parent").unwrap().unwrap();
+    let checkpoint = bundle.checkpoint.unwrap();
+    assert_eq!(checkpoint.current_node, "fork");
+    let (runner, calls) = gated_runner(runs.clone(), completed("blocked"), false);
+    let result = PipelineExecutor::new(runner)
+        .execute(ExecuteRunRequest {
+            store,
+            record: bundle.record.unwrap(),
+            flow: gated_child_fork(false),
+            flow_definition_json: None,
+            launch_context: LaunchContext::empty(),
+            runtime_context: ContextMap::new(),
+            max_steps: None,
+            start: ExecutionStart::Resume {
+                paths: bundle.paths,
+                checkpoint,
+            },
+        })
+        .unwrap();
+    assert_eq!(result.status, "completed", "{}", result.failure_reason);
+    assert_eq!(result.outcome_reason_code.as_deref(), Some("blocked"));
+    assert!(!result.route_trace.contains(&"join".to_string()));
+    assert_eq!(count(&calls, "synth"), 0);
+    let sub = &result.context["parallel.results"][0];
+    assert_eq!(sub["status"], json!("canceled"), "{sub}");
+    let children = RunStore::for_runs_dir(runs)
+        .list_run_records()
+        .unwrap()
+        .into_iter()
+        .filter(|record| record.parent_node_id.as_deref() == Some("sub"))
+        .collect::<Vec<_>>();
+    assert_eq!(children.len(), 1, "{children:?}");
+    assert_eq!(children[0].status, "canceled");
 }
 
 #[test]
