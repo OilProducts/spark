@@ -42,6 +42,9 @@ const DEFAULT_RUN_DETAIL_SESSION_STATE: RunDetailSessionState = {
     statusError: null,
     completedNodesSnapshot: [],
     statusFetchedAtMs: null,
+    executions: [],
+    childRuns: [],
+    selectedVisitConversation: null,
     selectedNodeId: null,
     graphStatus: 'idle',
     graphError: null,
@@ -209,6 +212,7 @@ export const createRunsSessionSlice: StateCreator<AppState, [], [], RunsSessionS
                         questionsStatus: 'idle' as const,
                         // A run opens on its status item, not on a node picked last time.
                         selectedNodeId: null,
+                        selectedVisitConversation: null,
                     },
                 } } : {}),
                 runsListSession: { ...state.runsListSession, selectedRunId: runId, missingRunId: null, autoOpenedRunId: null, ...unfiltered },

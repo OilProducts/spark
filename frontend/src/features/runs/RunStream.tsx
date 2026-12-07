@@ -8,17 +8,14 @@ import { runHasEnded } from './model/shared'
 import { toTimelineEvent } from './model/timelineModel'
 import {
     ApiHttpError,
-    loadRunTranscript,
     loadSelectedRunJournal,
     loadSelectedRunStatus,
-    parseLiveRunTranscriptSegment,
 } from './services/runStreamTransport'
 import { RUNS_TRANSPORT_LOST_EVENT, useRunsTransportReconnectSignal } from './services/runsTransportReconnect'
 import {
     useRunJournalStore,
     type RunJournalStateEntry,
 } from './state/runJournalStore'
-import { useRunTranscriptStore } from './state/runTranscriptStore'
 
 const RUNTIME_STAGE_STATUS_MAP: Record<string, 'running' | 'success' | 'failed'> = {
     StageStarted: 'running',
@@ -170,14 +167,16 @@ export function RunStream() {
                 }
                 // Keep cached overlays during loading/failure, but only overlays
                 // received in this stream lifetime can outlive fresh hydration.
-                if (needsOverlayHydration) {
-                    const session = useStore.getState().runDetailSessionsByRunId[selectedRunId]
-                    updateRunDetailSession(selectedRunId, {
+                const session = useStore.getState().runDetailSessionsByRunId[selectedRunId]
+                updateRunDetailSession(selectedRunId, {
+                    executions: data.executions ?? [],
+                    childRuns: data.child_runs ?? [],
+                    ...(needsOverlayHydration ? {
                         nodeStatuses: Object.fromEntries(Object.entries(session.nodeStatuses).filter(([nodeId]) => liveNodeIds.has(nodeId))),
                         humanGate: liveGateReceived ? session.humanGate : null,
-                    })
-                    needsOverlayHydration = false
-                }
+                    } : {}),
+                })
+                needsOverlayHydration = false
                 reconcileRunRecord(selectedRunId, 'status', toRunRecord(data), data.completed_nodes ?? [], requestUpdates)
                 return {
                     payload: data,
@@ -254,10 +253,17 @@ export function RunStream() {
                 const timelineEvent = toTimelineEvent(data)
                 if (timelineEvent) {
                     useRunJournalStore.getState().appendLiveEntry(selectedRunId, timelineEvent)
-                    // A finished stage has written its status, prompt and
-                    // context updates; reload the executions whose status changed.
-                    if (timelineEvent.sourceScope === 'root' && (timelineEvent.type === 'StageCompleted' || timelineEvent.type === 'StageFailed')) {
-                        void refreshRunTranscript()
+                    // A finished stage or branch node has written its status.json;
+                    // refresh the run status so executions and childRuns stay current.
+                    if (
+                        timelineEvent.sourceScope === 'root'
+                        && (
+                            timelineEvent.type === 'StageCompleted'
+                            || timelineEvent.type === 'StageFailed'
+                            || timelineEvent.type === 'ParallelBranchNodeCompleted'
+                        )
+                    ) {
+                        void refreshSelectedRunStatus()
                     }
                 }
                 const payload = (
@@ -439,53 +445,6 @@ export function RunStream() {
             handleMessage({ data: JSON.stringify(detail.entry) })
         }
 
-        let transcriptRequestId = 0
-        const refreshRunTranscript = async () => {
-            const requestId = ++transcriptRequestId
-            const transcript = useRunTranscriptStore.getState()
-            if (transcript.byRunId[selectedRunId]?.status !== 'ready') {
-                transcript.patchRun(selectedRunId, { status: 'loading', error: null })
-            }
-            try {
-                const loaded = useRunTranscriptStore.getState().byRunId[selectedRunId]
-                const response = await loadRunTranscript(selectedRunId, loaded?.status === 'ready'
-                    ? { run_id: selectedRunId, segments: loaded.segments, newest_sequence: loaded.newestSequence, executions: loaded.executions, child_runs: loaded.childRuns, prompts: loaded.prompts }
-                    : undefined)
-                if (!isCurrent() || requestId !== transcriptRequestId) {
-                    return
-                }
-                useRunTranscriptStore.getState().setSegments(
-                    selectedRunId,
-                    response.segments,
-                    response.newest_sequence,
-                    {
-                        executions: response.executions ?? [],
-                        childRuns: response.child_runs ?? [],
-                        prompts: response.prompts ?? [],
-                    },
-                )
-            } catch (error) {
-                if (!isCurrent() || requestId !== transcriptRequestId) {
-                    return
-                }
-                useRunTranscriptStore.getState().patchRun(selectedRunId, {
-                    status: 'error',
-                    error: error instanceof Error ? error.message : 'Unable to load run transcript.',
-                })
-            }
-        }
-
-        const handleRunSegmentUpsert = (event: Event) => {
-            const detail = event instanceof CustomEvent ? event.detail : null
-            if (!isCurrent() || detail?.runId !== selectedRunId || !detail.segment) {
-                return
-            }
-            const segment = parseLiveRunTranscriptSegment(detail.segment)
-            if (segment) {
-                useRunTranscriptStore.getState().applySegmentUpsert(selectedRunId, segment)
-            }
-        }
-
         // Live-derived node state may be built on dropped frames: clear the
         // overlay and rebuild everything from durable state. Deduped so a
         // burst of gap signals triggers one refetch cycle.
@@ -503,7 +462,6 @@ export function RunStream() {
             void Promise.allSettled([
                 refreshSelectedRunStatus(),
                 refreshSelectedRunJournal(),
-                refreshRunTranscript(),
             ]).finally(() => {
                 resyncInFlightRef.current = false
                 if (pendingTerminalRefresh && isCurrent()) {
@@ -543,10 +501,8 @@ export function RunStream() {
         }
 
         void startScopedStream()
-        void refreshRunTranscript()
         window.addEventListener(RUNS_TRANSPORT_LOST_EVENT, handleTransportLost)
         window.addEventListener('spark:run-journal-entry', handleLiveRunJournalEntry)
-        window.addEventListener('spark:run-segment-upsert', handleRunSegmentUpsert)
         window.addEventListener('spark:run-resync-required', handleRunResyncRequired)
         window.addEventListener('spark:run-upsert', handleRunUpsert)
 
@@ -555,7 +511,6 @@ export function RunStream() {
             window.removeEventListener(RUNS_TRANSPORT_LOST_EVENT, handleTransportLost)
             window.removeEventListener('spark:run-upsert', handleRunUpsert)
             window.removeEventListener('spark:run-journal-entry', handleLiveRunJournalEntry)
-            window.removeEventListener('spark:run-segment-upsert', handleRunSegmentUpsert)
             window.removeEventListener('spark:run-resync-required', handleRunResyncRequired)
             patchRunJournal({
                 liveStatus: 'idle',

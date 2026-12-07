@@ -12,6 +12,7 @@ import {
 } from '@/features/runs/state/runJournalStore'
 import { useStore } from '@/store'
 import { saveFlowContent } from '@/lib/flowPersistence'
+import { conversationPage } from '@/test/conversationWire'
 import { DialogProvider } from '@/components/app/dialog-controller'
 import { act, render, screen, waitFor, within, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -45,6 +46,7 @@ workingDir: '',
 model: '',
 projectRegistry: {},
 projectSessionsByPath: {},
+homeConversationCache: { conversationsById: {}, summariesByProjectPath: {} },
 runsListSession: {
       selectedRunId: null,
       projectFilter: null,
@@ -147,31 +149,57 @@ const makeJournalEntry = (
   }
 }
 
-const makeRunSegment = (overrides: {
-  id: string
-  turn_id: string
-  node_id: string
-  content: string
-  latest_sequence: number
-}) => ({
-  id: overrides.id,
-  turn_id: overrides.turn_id,
-  order: 1,
-  kind: 'assistant_message',
-  role: 'assistant',
-  status: 'complete',
-  timestamp: '2026-07-08T10:00:00Z',
-  updated_at: '2026-07-08T10:00:00Z',
-  content: overrides.content,
-  source: {},
-  node_id: overrides.node_id,
-  attempt: 0,
-  latest_sequence: overrides.latest_sequence,
-  source_scope: 'root',
-  source_flow_name: null,
-  source_parent_node_id: null,
-  source_run_id: null,
-})
+const makeExecutionTranscriptPage = ({
+  runId,
+  nodeId,
+  stageIndex,
+  attempt = 0,
+  projectPath = '/tmp/project-one',
+  prompt,
+  segments = [],
+  revision = 1,
+}: {
+  runId: string
+  nodeId: string
+  stageIndex: number
+  attempt?: number
+  projectPath?: string
+  prompt?: string
+  segments?: Array<{ id: string; content: string; order?: number }>
+  revision?: number
+}) => {
+  const conversationId = `exec:${runId}:${nodeId}:${stageIndex}:${attempt}`
+  return {
+    ...conversationPage({
+      conversation_id: conversationId,
+      project_path: projectPath,
+      scope: 'run_node',
+      revision,
+      turns: [
+        ...(prompt !== undefined
+          ? [{ id: 'prompt', role: 'user', content: prompt, timestamp: '2026-07-08T09:59:59Z', status: 'complete', kind: 'message', position: 0 }]
+          : []),
+        { id: 'response', role: 'assistant', content: '', timestamp: '2026-07-08T10:00:00Z', status: 'complete', kind: 'message', position: 1 },
+      ],
+      segments: segments.map((segment, index) => ({
+        id: segment.id,
+        turn_id: 'response',
+        order: segment.order ?? index + 1,
+        kind: 'assistant_message',
+        role: 'assistant',
+        status: 'complete',
+        timestamp: '2026-07-08T10:00:00Z',
+        updated_at: '2026-07-08T10:00:00Z',
+        content: segment.content,
+      })),
+    }),
+    run_id: runId,
+    node_id: nodeId,
+    stage_index: stageIndex,
+    attempt,
+    project_path: projectPath,
+  }
+}
 
 const makeJournalPage = (
   pipelineId: string,
@@ -735,15 +763,25 @@ describe('RunsPanel', () => {
       const executionMatch = url.match(/\/attractor\/pipelines\/run-selected\/executions\/(validate|draft)\/(1|2)-0\/transcript$/)
       if (executionMatch) {
         const nodeId = executionMatch[1]
+        const stageIndex = Number(executionMatch[2])
         const isValidate = nodeId === 'validate'
-        const segment = makeRunSegment({
-          id: `segment-assistant-${nodeId}`,
-          turn_id: `${nodeId}-turn`,
-          node_id: nodeId,
-          content: isValidate ? 'Validation **passed**.' : 'Draft archive output.',
-          latest_sequence: isValidate ? 2 : 3,
-        })
-        return jsonResponse({ records: [{ type: 'segment_upsert', source_event_sequence: segment.latest_sequence, segment }] })
+        return jsonResponse(makeExecutionTranscriptPage({
+          runId: 'run-selected',
+          nodeId,
+          stageIndex,
+          segments: [{ id: `segment-assistant-${nodeId}`, content: isValidate ? 'Validation **passed**.' : 'Draft archive output.' }],
+          revision: isValidate ? 2 : 3,
+        }))
+      }
+      if (url.includes('/workspace/api/conversations/')) {
+        const isValidate = decodeURIComponent(url).includes(':validate:')
+        return jsonResponse(makeExecutionTranscriptPage({
+          runId: 'run-selected',
+          nodeId: isValidate ? 'validate' : 'draft',
+          stageIndex: isValidate ? 1 : 2,
+          segments: [{ id: `segment-assistant-${isValidate ? 'validate' : 'draft'}`, content: isValidate ? 'Validation **passed**.' : 'Draft archive output.' }],
+          revision: isValidate ? 2 : 3,
+        }))
       }
       if (url.includes('/attractor/pipelines/run-selected/result')) {
         return jsonResponse({ pipeline_id: 'run-selected', state: 'pending', markdown: null, source_path: null, updated_at: null })
@@ -826,7 +864,9 @@ describe('RunsPanel', () => {
       useStore.getState().updateRunDetailSession('run-selected', { selectedNodeId: 'draft' })
     })
     expect(screen.getByTestId('run-visit-view-title')).toHaveTextContent('Draft')
-    expect(visitView().getByText('Draft archive output.')).toBeVisible()
+    await waitFor(() => {
+      expect(visitView().getByText('Draft archive output.')).toBeVisible()
+    })
     expect(visitView().queryByText('passed', { selector: 'strong' })).not.toBeInTheDocument()
     await user.click(screen.getAllByTestId('run-visit-row')[0])
     expect(screen.getByTestId('run-visit-view-title')).toHaveTextContent('Validate')
@@ -912,12 +952,13 @@ describe('RunsPanel', () => {
       emitted_at: `2026-03-22T00:00:${String(position * 10).padStart(2, '0')}Z`,
     }))
     const lensFile = 'logs/lens/executions/1-0/status.json'
-    const segment = makeRunSegment({
-      id: 'segment-lens',
-      turn_id: 'lens-turn',
-      node_id: 'lens',
-      content: 'Lens findings recorded.',
-      latest_sequence: 3,
+    const lensPage = makeExecutionTranscriptPage({
+      runId,
+      nodeId: 'lens',
+      stageIndex: 1,
+      prompt: 'Audit through this lens.',
+      segments: [{ id: 'segment-lens', content: 'Lens findings recorded.' }],
+      revision: 3,
     })
 
     vi.mocked(global.fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -984,14 +1025,19 @@ describe('RunsPanel', () => {
         return jsonResponse(makeJournalPage(runId, [...journal].reverse()))
       }
       if (resource === 'executions') {
-        return jsonResponse({
-          records: url.includes('/executions/lens/1-0/transcript')
-            ? [
-              { type: 'turn_upsert', turn: { id: 'prompt', content: 'Audit through this lens.' } },
-              { type: 'segment_upsert', source_event_sequence: 3, segment },
-            ]
-            : [],
-        })
+        if (url.includes('/executions/lens/1-0/transcript')) {
+          return jsonResponse(lensPage)
+        }
+        const match = url.match(/\/executions\/([^/]+)\/(\d+)-(\d+)\/transcript$/)
+        return jsonResponse(makeExecutionTranscriptPage({
+          runId,
+          nodeId: match?.[1] ?? 'audit',
+          stageIndex: Number(match?.[2] ?? 1),
+          attempt: Number(match?.[3] ?? 0),
+        }))
+      }
+      if (url.includes('/workspace/api/conversations/')) {
+        return jsonResponse(lensPage)
       }
       if (resource === 'result') {
         return jsonResponse({ pipeline_id: runId, state: 'pending', markdown: null, source_path: null, updated_at: null })
@@ -2955,7 +3001,7 @@ describe('RunsPanel', () => {
 
     await waitFor(() => {
       expect(countGetRequests((url) => url.includes(scopedRunsUrl))).toBe(initialRunsFetchCount + 1)
-      expect(countGetRequests((url) => url.endsWith(pipelineStatusUrl))).toBe(initialPipelineFetchCount + 2)
+      expect(countGetRequests((url) => url.endsWith(pipelineStatusUrl))).toBe(initialPipelineFetchCount + 1)
       expect(sourcesMatching(liveEventsUrl).length).toBeGreaterThan(initialLiveSourceCount)
       expect(latestSourceMatching(liveEventsUrl)).not.toBe(initialPipelineSource)
       expect(latestSourceMatching(liveEventsUrl)?.url).toContain('run_id=run-reconnect')

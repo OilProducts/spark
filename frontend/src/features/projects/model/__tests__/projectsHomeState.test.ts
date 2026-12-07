@@ -1129,3 +1129,111 @@ describe('a new thread', () => {
     expect(applyConversationPageToCache(gone, emptyWindow('7'), 'window', PROJECT)).toBe(gone)
   })
 })
+
+describe('run_node conversation cache isolation', () => {
+  const RUN_NODE_ID = 'exec:run-1:implement:1:0'
+  const UNREGISTERED = '/tmp/unregistered-run-dir'
+
+  it('stores run_node conversations in conversationsById without leaking into summariesByProjectPath or project removal', () => {
+    const emptyPage = parseConversationPageResponse({
+      generation: 'generation-test',
+      watermark: '3',
+      conversation_id: RUN_NODE_ID,
+      rows: [],
+      turn_ids: [],
+      pinned_turn_ids: [],
+      pinned_artifact_ids: [],
+      older_cursor: null,
+    })
+
+    // An empty initial page still tags the record as run_node.
+    let cache = applyConversationPageToCache(EMPTY_PROJECT_CONVERSATION_CACHE_STATE, emptyPage, 'window', UNREGISTERED, 'run_node')
+    expect(cache.conversationsById[RUN_NODE_ID]).toMatchObject({ scope: 'run_node', project_path: UNREGISTERED, watermark: '3' })
+    expect(cache.summariesByProjectPath).toEqual({})
+
+    // Live batch carrying a run_node conversation row, turn, and segment stays out of summaries.
+    cache = applyConversationBatchToCache(
+      cache,
+      RUN_NODE_ID,
+      parseConversationBatchResponse(conversationBatch([
+        conversationRow({
+          conversation_id: RUN_NODE_ID,
+          project_path: UNREGISTERED,
+          scope: 'run_node',
+          title: 'Execution',
+          created_at: '2026-09-29T10:00:00Z',
+          updated_at: '2026-09-29T10:00:00Z',
+          running: true,
+          needs_attention: true,
+        }, '4'),
+        turn(buildTurn({ id: 'prompt', role: 'user', content: 'Implement.' }), 4),
+        turn(buildTurn({ id: 'response', role: 'assistant', content: '', status: 'streaming' }), 4),
+        segmentRow(RUN_NODE_ID, {
+          id: 'seg-1',
+          turn_id: 'response',
+          order: 1,
+          kind: 'assistant_message',
+          role: 'assistant',
+          status: 'streaming',
+          timestamp: '2026-09-29T10:00:01Z',
+          updated_at: '2026-09-29T10:00:01Z',
+          content: 'Working',
+        }, '4'),
+      ], { from_revision: '3', watermark: '4' })),
+      'live',
+      UNREGISTERED,
+      'run_node',
+    )
+    expect(cache.conversationsById[RUN_NODE_ID]?.scope).toBe('run_node')
+    expect(cache.conversationsById[RUN_NODE_ID]?.segmentsById['seg-1']?.content).toBe('Working')
+    expect(cache.summariesByProjectPath).toEqual({})
+
+    // Transient stream deltas update open segment text while keeping run_node isolation intact.
+    const streamed = applyTransientConversationEventToCache(cache, {
+      type: 'stream_delta',
+      conversation_id: RUN_NODE_ID,
+      turn_id: 'response',
+      stream_sequence: 1,
+      base_revision: 4,
+      delta_kind: 'segment_text',
+      segment_id: 'seg-1',
+      text: 'Working on tests...',
+    })
+    expect(streamed.status).toBe('applied')
+    cache = streamed.cache
+    expect(cache.conversationsById[RUN_NODE_ID]?.segmentsById['seg-1']?.content).toBe('Working on tests...')
+    expect(cache.summariesByProjectPath).toEqual({})
+
+    // Reset preserves run_node scope.
+    const reset = resetConversationInCache(cache, RUN_NODE_ID)
+    expect(reset.conversationsById[RUN_NODE_ID]).toMatchObject({ scope: 'run_node', resetting: true })
+
+    // Project removal drops workspace conversations for that path but leaves run_node conversations intact.
+    const withWorkspaceChat = applyConversationPageToCache(cache, page(buildSnapshot({
+      conversation_id: 'workspace-chat',
+      project_path: UNREGISTERED,
+      revision: 5,
+    })), 'window', UNREGISTERED)
+    const pruned = removeProjectFromCache(withWorkspaceChat, UNREGISTERED)
+    expect(pruned.conversationsById['workspace-chat']).toBeUndefined()
+    expect(pruned.summariesByProjectPath[UNREGISTERED]).toBeUndefined()
+    expect(pruned.conversationsById[RUN_NODE_ID]).toBeDefined()
+    expect(pruned.conversationsById[RUN_NODE_ID]?.scope).toBe('run_node')
+  })
+
+  it('never leaks a run_node conversation row into summaries even when scope is inferred solely from the wire payload', () => {
+    const wirePage = parseConversationPageResponse(conversationPage({
+      conversation_id: RUN_NODE_ID,
+      project_path: PROJECT,
+      scope: 'run_node',
+      revision: 2,
+      title: 'Agent node',
+      needs_attention: true,
+      turns: [],
+      segments: [],
+    }))
+    const cache = applyConversationPageToCache(EMPTY_PROJECT_CONVERSATION_CACHE_STATE, wirePage, 'window', PROJECT)
+    expect(cache.conversationsById[RUN_NODE_ID]?.scope).toBe('run_node')
+    expect(cache.summariesByProjectPath).toEqual({})
+  })
+})

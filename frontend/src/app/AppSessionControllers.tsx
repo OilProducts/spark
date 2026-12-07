@@ -1,5 +1,4 @@
 import { useLiveThinkingStore } from '@/components/app/transcript/liveThinking'
-import { visitKey } from '@/features/runs/model/visitModel'
 import { ClientPreferencesController } from '@/features/settings/ClientPreferencesController'
 import { ModelDefaultsController } from '@/features/settings/ModelDefaultsController'
 import { selectSelectedRunId } from '@/state/runsSessionSelectors'
@@ -198,7 +197,9 @@ export function HomeSessionController() {
             knownHomeProjectPaths.add(projectPath)
         })
         Object.values(homeConversationCache.conversationsById).forEach((conversation) => {
-            knownHomeProjectPaths.add(conversation.project_path)
+            if (conversation.scope !== 'run_node') {
+                knownHomeProjectPaths.add(conversation.project_path)
+            }
         })
 
         knownHomeProjectPaths.forEach((projectPath) => {
@@ -265,21 +266,31 @@ export function WorkspaceLiveEventsController() {
     const reconnectSignal = useRunsTransportReconnectSignal(true)
     // The live connection failed since one last opened and passed its check; it outlasts restarts, such as Try again's.
     const unverified = useRef(false)
+    const viewMode = useStore((state) => state.viewMode)
     const activeProjectPath = useStore((state) => state.activeProjectPath)
     const projectSessionsByPath = useStore((state) => state.projectSessionsByPath)
     const selectedRunId = useStore(selectSelectedRunId)
     const selectedRunLifetime = useStore((state) => (
         selectedRunId ? state.runDetailSessionsByRunId[selectedRunId]?.lifetime : undefined
     ))
+    const selectedVisitConversation = useStore((state) => (
+        selectedRunId ? state.runDetailSessionsByRunId[selectedRunId]?.selectedVisitConversation ?? null : null
+    ))
     const selectedRunLiveCursor = useRunJournalStore((state) => (
         selectedRunId ? resolveRunJournalLiveCursor(state.byRunId[selectedRunId]) : null
     ))
     const selectedRunLiveReady = selectedRunLiveCursor !== null
-    const activeConversationId = activeProjectPath
+    const homeConversationId = activeProjectPath
         ? projectSessionsByPath[activeProjectPath]?.conversationId ?? null
         : null
+    const useVisitConversation = viewMode === 'runs' && selectedVisitConversation !== null
+    const activeConversationId = useVisitConversation
+        ? selectedVisitConversation.conversationId
+        : homeConversationId
     const latestRunSequenceById = useRef<Record<string, number>>({})
-    const conversationProjectPath = activeConversationId ? activeProjectPath : null
+    const conversationProjectPath = useVisitConversation
+        ? selectedVisitConversation.projectPath
+        : (homeConversationId ? activeProjectPath : null)
 
     useEffect(() => {
         if (
@@ -480,41 +491,6 @@ export function WorkspaceLiveEventsController() {
                     window.dispatchEvent(new CustomEvent('spark:run-upsert', {
                         detail: { run: payload.run },
                     }))
-                    return
-                }
-                if (envelope.type === 'run.thinking') {
-                    if (
-                        typeof payload.run_id === 'string' && typeof payload.node_id === 'string'
-                        && typeof payload.stage_index === 'number' && typeof payload.attempt === 'number'
-                    ) {
-                        useLiveThinkingStore.getState().report(
-                            visitKey(payload.run_id, payload.node_id, payload.stage_index, payload.attempt),
-                            payload.active === true,
-                            typeof payload.estimated_tokens === 'number' ? payload.estimated_tokens : null,
-                            null,
-                            typeof payload.elapsed_ms === 'number' ? payload.elapsed_ms : null,
-                        )
-                    }
-                    return
-                }
-                if (envelope.type === 'conversation.segment_upsert' && envelope.resource?.kind === 'node_execution') {
-                    const record = payload.record && typeof payload.record === 'object' && !Array.isArray(payload.record)
-                        ? payload.record as Record<string, unknown> : null
-                    for (const runId of new Set([payload.run_id, payload.presentation_run_id])) {
-                        if (typeof runId !== 'string' || !runId) continue
-                        window.dispatchEvent(new CustomEvent('spark:run-segment-upsert', {
-                            detail: {
-                                runId,
-                                segment: record?.segment && typeof record.segment === 'object'
-                                    ? { ...(record.segment as Record<string, unknown>), node_id: payload.node_id,
-                                        stage_index: payload.stage_index, attempt: payload.attempt,
-                                        latest_sequence: record.source_event_sequence,
-                                        source_scope: runId === payload.run_id ? 'root' : payload.source_scope,
-                                        source_run_id: payload.run_id }
-                                    : null,
-                            },
-                        }))
-                    }
                     return
                 }
                 if (
