@@ -138,6 +138,25 @@ describe('timelineModel', () => {
     expect(journalEntriesShown([started, completed])).toEqual([started, completed])
   })
 
+  it('hides internal CodergenAdapter usage entries from the journal view without disrupting adjacent dedup', () => {
+    const entry = (sequence: number, rawType: string, node: string, payload: Record<string, unknown> = {}) => toTimelineEvent({
+      id: `journal-${sequence}`, sequence, emitted_at: '2026-07-08T10:00:00Z', kind: rawType === 'CodergenAdapter' ? 'other' : 'stage', raw_type: rawType,
+      summary: rawType, severity: 'info', source_scope: 'root', node_id: node, payload: { node_id: node, ...payload },
+    })!
+    const started = entry(1, 'StageStarted', 'work')
+    const sessionUsage = entry(2, 'CodergenAdapter', 'work', {
+      adapter_event_type: 'codex_app_server_session_event',
+      payload: { node_id: 'work', model: 'gpt-5', provider: 'codex', token_usage: { input_tokens: 10 } },
+    })
+    const completedUsage = entry(3, 'CodergenAdapter', 'work', {
+      adapter_event_type: 'codex_app_server_request_completed',
+      payload: { node_id: 'work', model: 'gpt-5', provider: 'codex', token_usage: { input_tokens: 10 } },
+    })
+    const completed = entry(4, 'StageCompleted', 'work', { outcome: 'completed' })
+    const routed = entry(5, 'StageTransition', 'work', { target: 'done', decision: 'done' })
+    expect(journalEntriesShown([started, sessionUsage, completedUsage, completed, routed])).toEqual([started, routed])
+  })
+
   it('tells a canceled run as canceled: its stopped branches, its end, and no status echoes', () => {
     const entry = (sequence: number, rawType: string, payload: Record<string, unknown>, severity = 'info') => toTimelineEvent({
       id: `journal-${sequence}`, sequence, emitted_at: '2026-07-08T10:00:00Z', kind: 'other', raw_type: rawType,

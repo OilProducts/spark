@@ -588,7 +588,7 @@ pub fn run_live_publication(
     }))
 }
 
-/// The run's token usage, projected from every node execution's activity.
+/// The run's token usage, projected from its journal.
 pub fn full_run_usage_accumulator(
     settings: &SparkSettings,
     run_id: &str,
@@ -605,24 +605,10 @@ pub fn full_run_usage_accumulator(
         .as_ref()
         .map(|record| record.model.as_str())
         .unwrap_or_default();
-    let mut usage = RunUsageAccumulator::new(fallback_model);
-    for execution in store
-        .list_node_executions(&meta.paths)
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
-    {
-        if let Some(events) = store
-            .read_node_execution_events(
-                &meta.paths,
-                &execution.node_id,
-                execution.stage_index,
-                execution.attempt,
-            )
-            .map_err(|error| WorkspaceError::Internal(error.to_string()))?
-        {
-            usage.apply_activity_events(&events);
-        }
-    }
-    Ok(usage)
+    let entries = store
+        .read_journal(&meta.paths)
+        .map_err(|error| WorkspaceError::Internal(error.to_string()))?;
+    Ok(RunUsageAccumulator::from_entries(&entries, fallback_model))
 }
 
 fn run_journal_entries(

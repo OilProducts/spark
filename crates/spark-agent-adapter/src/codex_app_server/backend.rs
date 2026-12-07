@@ -44,14 +44,13 @@ impl CodexAppServerBackend {
         request: AgentTurnRequest,
         event_sink: Option<AgentTurnEventSink>,
     ) -> Result<AgentTurnOutput, CodexAppServerError> {
-        self.run_agent_turn_with_capture_observer(request, event_sink, None, None)
+        self.run_codergen_turn(request, event_sink, None)
     }
 
-    pub(crate) fn run_agent_turn_with_capture_observer(
+    pub(crate) fn run_codergen_turn(
         &self,
         request: AgentTurnRequest,
         event_sink: Option<AgentTurnEventSink>,
-        capture_observer: Option<Arc<dyn Fn() + Send + Sync>>,
         clarification_handler: Option<crate::codergen::ClarificationHandler>,
     ) -> Result<AgentTurnOutput, CodexAppServerError> {
         let configuration = crate::config::captured_session_config(&request.metadata)
@@ -168,7 +167,6 @@ impl CodexAppServerBackend {
             Some(&request.project_path),
             event_sink.clone(),
             capture_path.as_deref(),
-            capture_observer,
         );
         match result {
             Ok(result) => Ok(agent_output_from_app_server_result(result)),

@@ -430,12 +430,16 @@ impl ClaudeCodeBackend {
             None => {
                 let (prompt_text, content) =
                     user_message_content(request, resume_session_id.is_none())?;
-                crate::initial_context::capture_if_configured(&request.metadata, &prompt_text)
-                    .map_err(|error| {
-                        ClaudeCodeError::configuration(format!(
-                            "initial context capture failed: {error}"
-                        ))
-                    })?;
+                crate::initial_context::capture_if_configured(
+                    &request.metadata,
+                    &prompt_text,
+                    "claude_code_turn_input",
+                )
+                .map_err(|error| {
+                    ClaudeCodeError::configuration(format!(
+                        "initial context capture failed: {error}"
+                    ))
+                })?;
                 content
             }
         };

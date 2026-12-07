@@ -935,8 +935,12 @@ impl CodergenHandler {
         let session_provider = backend_request.provider.clone();
         let (outcome, response_text, repair_attempts, violations, usage, resume_metadata) =
             if self.backend.is_none() {
-                crate::initial_context::capture_if_configured(&backend_request.metadata, &prompt)
-                    .map_err(|source| CodergenError::Artifact(source.to_string()))?;
+                crate::initial_context::capture_if_configured(
+                    &backend_request.metadata,
+                    &prompt,
+                    "assembled_messages",
+                )
+                .map_err(|source| CodergenError::Artifact(source.to_string()))?;
                 let response_text = format!("[Simulated] Response for stage: {}", request.node_id);
                 // Simulation never guesses among several decisions.
                 let outcome = match decisions.as_slice() {
@@ -959,10 +963,7 @@ impl CodergenHandler {
                 };
                 events.push(event(
                     "simulated_llm_request_completed",
-                    [
-                        ("node_id", json!(request.node_id.clone())),
-                        ("context_capture_kind", json!("assembled_messages")),
-                    ],
+                    [("node_id", json!(request.node_id.clone()))],
                 ));
                 (outcome, response_text, 0, Vec::new(), None, BTreeMap::new())
             } else {

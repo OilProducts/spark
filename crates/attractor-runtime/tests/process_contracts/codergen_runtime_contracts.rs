@@ -54,6 +54,10 @@ fn runtime_codergen_wrapper_writes_stage_artifacts_and_maps_events() {
         "Plan for docs"
     );
     assert_eq!(
+        std::fs::read_to_string(logs_root.path().join("task/initial-context.kind")).unwrap(),
+        "assembled_messages"
+    );
+    assert_eq!(
         std::fs::read_to_string(logs_root.path().join("task/prompt.md")).unwrap(),
         "Plan for docs\n"
     );

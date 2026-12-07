@@ -1198,26 +1198,16 @@ fn ensure_run_record_defaults(record: &mut RunRecord) -> String {
     record.run_id.clone()
 }
 
-/// Refresh usage from independently owned execution activity.
+/// Refresh usage from the run's journal.
 fn refresh_record_usage(
     store: &RunStore,
     paths: &crate::paths::RunRootPaths,
     record: &mut RunRecord,
 ) {
-    let Ok(executions) = store.list_node_executions(paths) else {
+    let Ok(entries) = store.read_journal(paths) else {
         return;
     };
-    let mut usage = crate::usage::RunUsageAccumulator::new(&record.model);
-    for execution in executions {
-        if let Ok(Some(events)) = store.read_node_execution_events(
-            paths,
-            &execution.node_id,
-            execution.stage_index,
-            execution.attempt,
-        ) {
-            usage.apply_activity_events(&events);
-        }
-    }
+    let usage = crate::usage::RunUsageAccumulator::from_entries(&entries, &record.model);
     if let Some(breakdown) = usage.breakdown() {
         record.token_usage = Some(breakdown.totals.total_tokens);
         record.estimated_model_cost = crate::usage::estimate_model_cost(&breakdown);

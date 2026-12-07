@@ -152,8 +152,8 @@ fn publish_live_run_after_with_observer(
     for envelope in spark_workspace::live::node_thinking_envelopes(settings, run_id) {
         live_hub.publish(envelope);
     }
-    // ponytail: re-projects every execution's usage per publish; accumulate
-    // incrementally per execution cursor if long runs make this slow.
+    // ponytail: re-projects the run journal's usage per publish; accumulate
+    // incrementally if long runs make this slow.
     let breakdown = full_run_usage_accumulator(settings, run_id)
         .ok()
         .and_then(|usage| usage.breakdown());
@@ -291,18 +291,6 @@ mod incremental_usage_tests {
         }
     }
 
-    fn append_execution_usage(paths: &attractor_runtime::RunRootPaths, event: RawRuntimeEvent) {
-        let root = paths.logs_dir().join("work/executions/1-0");
-        fs::create_dir_all(&root).expect("execution root");
-        fs::write(root.join("status.json"), r#"{"outcome":"running"}"#).expect("status");
-        let event_type = event.payload["adapter_event_type"].clone();
-        let mut payload = event.payload["payload"].clone();
-        payload["node_id"] = event.payload["node_id"].clone();
-        spark_storage::ActivityRepository::new(root)
-            .append_event(json!({"event_type": event_type, "payload": payload}), "now")
-            .expect("execution usage");
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn failed_run_notifications_do_not_replay_history() {
         let temp = tempfile::tempdir().unwrap();
@@ -419,10 +407,12 @@ mod incremental_usage_tests {
         );
         let receiver = hub.subscribe();
 
-        append_execution_usage(
-            &paths,
-            event("live-usage", "work", "codex_app_server_session_event", 10),
-        );
+        store
+            .append_event(
+                &paths,
+                event("live-usage", "work", "codex_app_server_session_event", 10),
+            )
+            .expect("usage event");
         let cursor = publish_live_run_after(&settings, &hub, "live-usage", None);
         let first = upsert(&receiver);
         assert_eq!(first["token_usage"], 10);
@@ -440,10 +430,12 @@ mod incremental_usage_tests {
         // Re-publishing the same cursor counts no usage twice.
         publish_live_run_after(&settings, &hub, "live-usage", cursor);
         assert_eq!(upsert(&receiver)["token_usage"], 10);
-        append_execution_usage(
-            &paths,
-            event("live-usage", "work", "codex_app_server_session_event", 20),
-        );
+        store
+            .append_event(
+                &paths,
+                event("live-usage", "work", "codex_app_server_session_event", 20),
+            )
+            .expect("usage event");
         let cursor = publish_live_run_after(&settings, &hub, "live-usage", cursor);
         assert_eq!(upsert(&receiver)["token_usage"], 20);
 

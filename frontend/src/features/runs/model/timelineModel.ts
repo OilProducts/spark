@@ -371,28 +371,29 @@ const lifecycleStatus = (event: TimelineEventEntry): string | null => {
  * label); the list keeps the latter once it is there.
  */
 const journalEntriesShown = (journal: TimelineEventEntry[]): TimelineEventEntry[] => {
+    const visible = journal.filter((event) => event.type !== 'CodergenAdapter')
     const isDelivery = (event: TimelineEventEntry) => event.type === 'InterviewCompleted' && Boolean(event.questionId ?? event.payload.question_id)
     const sameSource = (left: TimelineEventEntry, right: TimelineEventEntry) => (
         left.sourceScope === right.sourceScope && left.sourceParentNodeId === right.sourceParentNodeId
     )
-    return journal.filter((event, index) => {
+    return visible.filter((event, index) => {
         // A status change of the run record ("Run status: canceled") echoes the lifecycle event
         // written with it; it shows only when no such event is beside it.
         if (event.type === 'runtime') {
-            return !journal.slice(Math.max(0, index - 3), index + 4).some((other) => (
+            return !visible.slice(Math.max(0, index - 3), index + 4).some((other) => (
                 sameSource(other, event) && lifecycleStatus(other) === event.payload.status
             ))
         }
         // A run ending at an exit saves the checkpoint it saved on arriving there again; one line says it.
         if (event.type === 'CheckpointSaved') {
-            const previous = journal.slice(0, index).reverse().find((other) => sameSource(other, event) && other.type !== 'runtime')
+            const previous = visible.slice(0, index).reverse().find((other) => sameSource(other, event) && other.type !== 'runtime')
             return !(previous?.type === 'CheckpointSaved' && previous.payload.current_node === event.payload.current_node)
         }
         // A step that simply completed says so with the route it took next, a moment later: "Tally → Climb".
         if (event.type === 'StageCompleted') {
             const outcome = asTrimmedString(event.payload.outcome)
             if (outcome && outcome !== 'completed' && outcome !== 'success') return true
-            const next = journal.slice(index + 1).find((other) => sameSource(other, event) && other.type !== 'runtime' && other.type !== 'CheckpointSaved')
+            const next = visible.slice(index + 1).find((other) => sameSource(other, event) && other.type !== 'runtime' && other.type !== 'CheckpointSaved')
             return !(next?.type === 'StageTransition' && next.nodeId === event.nodeId)
         }
         // A branch whose only step is its first node says so already as the branch.
@@ -400,7 +401,7 @@ const journalEntriesShown = (journal: TimelineEventEntry[]): TimelineEventEntry[
             return event.payload.branch_node_id !== event.payload.branch
         }
         if (!isDelivery(event)) return true
-        const next = journal.slice(index + 1).find((later) => (
+        const next = visible.slice(index + 1).find((later) => (
             later.nodeId === event.nodeId
             && later.sourceScope === event.sourceScope
             && (later.type === 'InterviewCompleted' || later.type === 'InterviewStarted')

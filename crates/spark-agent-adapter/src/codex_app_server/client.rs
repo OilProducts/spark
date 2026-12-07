@@ -335,7 +335,6 @@ impl CodexAppServerClient {
             cwd,
             event_sink,
             None,
-            None,
         )
     }
 
@@ -352,7 +351,6 @@ impl CodexAppServerClient {
         cwd: Option<&str>,
         event_sink: Option<AgentTurnEventSink>,
         capture_path: Option<&Path>,
-        capture_observer: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<CodexAppServerTurnResult, CodexAppServerError> {
         // An image-only turn sends no empty text item.
         let mut input = Vec::new();
@@ -399,15 +397,13 @@ impl CodexAppServerClient {
         params["summary"] = json!(reasoning_summary.unwrap_or(DEFAULT_REASONING_SUMMARY));
         params["serviceTier"] = json!(self.service_tier);
         if let Some(path) = capture_path {
-            crate::initial_context::write_if_absent(path, prompt).map_err(|error| {
-                CodexAppServerError::artifact(format!(
-                    "persist initial LLM context at {}: {error}",
-                    path.display()
-                ))
-            })?;
-            if let Some(observer) = capture_observer {
-                observer();
-            }
+            crate::initial_context::write_capture_if_absent(path, prompt, "codex_turn_input")
+                .map_err(|error| {
+                    CodexAppServerError::artifact(format!(
+                        "persist initial LLM context at {}: {error}",
+                        path.display()
+                    ))
+                })?;
         }
         let (messages, received) = mpsc::channel();
         let bytes = json_len(&params);

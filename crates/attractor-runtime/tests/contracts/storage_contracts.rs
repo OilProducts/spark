@@ -587,7 +587,7 @@ fn artifact_listing_is_relative_viewable_and_excludes_internal_state() {
             },
         )
         .expect("node artifacts");
-    // Each execution's capture kind comes from its own activity; 3-0 recorded none.
+    // Each execution's capture kind comes from its sibling initial-context.kind; 3-0 recorded none.
     for (execution, kind) in [
         ("1-0", Some("codex_turn_input")),
         ("2-0", Some("assembled_messages")),
@@ -599,43 +599,28 @@ fn artifact_listing_is_relative_viewable_and_excludes_internal_state() {
         std::fs::write(root.join("initial-context.txt"), "captured request")
             .expect("initial context");
         if let Some(kind) = kind {
-            spark_storage::ActivityRepository::new(&root)
-                .append_event(
-                    json!({"event_type": "initial_context_captured",
-                        "payload": {"node_id": "work", "context_capture_kind": kind}}),
-                    "2026-01-01T00:00:00Z".to_string(),
-                )
-                .expect("capture event");
+            std::fs::write(root.join("initial-context.kind"), kind).expect("capture kind");
         }
     }
-    // 6-0 ends mid-UTF-8 character from an interrupted append: listing still succeeds with no label.
+    // 6-0 has invalid UTF-8 in initial-context.kind: listing still succeeds with no label.
     let truncated = paths.logs_dir().join("work/executions/6-0");
     std::fs::create_dir_all(&truncated).expect("truncated execution dir");
     std::fs::write(truncated.join("initial-context.txt"), "captured request")
         .expect("initial context");
-    std::fs::write(
-        truncated.join("events.jsonl"),
-        b"{\"event_type\":\"note\"}\n{\"payload\":\"partial \xE2\x82",
-    )
-    .expect("truncated activity");
+    std::fs::write(truncated.join("initial-context.kind"), b"partial \xE2\x82")
+        .expect("invalid kind");
     std::fs::write(paths.logs_dir().join("work/notes.yaml"), "a: 1\n").expect("yaml artifact");
-    // 4-0's activity links outside the run root: never read, so it labels nothing.
+    // 4-0's kind file links outside the run root: never read, so it labels nothing.
     let outside = tempfile::tempdir().expect("outside dir");
-    let outside_activity = outside.path().join("events.jsonl");
-    spark_storage::ActivityRepository::new(outside.path())
-        .append_event(
-            json!({"event_type": "initial_context_captured",
-                "payload": {"node_id": "work", "context_capture_kind": "codex_turn_input"}}),
-            "2026-01-01T00:00:00Z".to_string(),
-        )
-        .expect("outside capture event");
+    let outside_kind = outside.path().join("initial-context.kind");
+    std::fs::write(&outside_kind, "codex_turn_input").expect("outside capture kind");
     let linked = paths.logs_dir().join("work/executions/4-0");
     std::fs::create_dir_all(&linked).expect("linked execution dir");
     std::fs::write(linked.join("initial-context.txt"), "captured request")
         .expect("initial context");
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&outside_activity, linked.join("events.jsonl"))
-        .expect("activity symlink");
+    std::os::unix::fs::symlink(&outside_kind, linked.join("initial-context.kind"))
+        .expect("kind symlink");
 
     let artifacts = store.list_artifacts(&paths).expect("artifacts");
     let paths_only = artifacts
@@ -644,7 +629,9 @@ fn artifact_listing_is_relative_viewable_and_excludes_internal_state() {
         .collect::<Vec<_>>();
     assert!(paths_only.contains(&"artifacts/flow/flow-definition.json"));
     assert!(paths_only.contains(&"logs/work/executions/1-0/response.md"));
-    assert!(!paths_only.contains(&"logs/work/executions/4-0/events.jsonl"));
+    assert!(paths_only
+        .iter()
+        .all(|path| !path.ends_with("/initial-context.kind")));
     for (execution, kind) in [
         ("1-0", Some("codex_turn_input")),
         ("2-0", Some("assembled_messages")),
