@@ -11,9 +11,15 @@ fn execution_inventory_and_scoped_activity_routes_keep_resources_independent() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let project = temp.path().join("Project Executions");
-    fs::create_dir_all(&project).expect("project");
+    let nested = project.join("nested");
+    fs::create_dir_all(&nested).expect("project");
+    let unnormalized_project = nested.join("..").to_string_lossy().into_owned();
+    let expected_project_path = spark_storage::ProjectRegistry::new(&settings.data_dir)
+        .project_paths(&unnormalized_project)
+        .expect("normalized project paths")
+        .project_path;
     let store = RunStore::for_settings(&settings);
-    let mut record = attractor_core::RunRecord::new("run-executions", project.to_string_lossy());
+    let mut record = attractor_core::RunRecord::new("run-executions", &unnormalized_project);
     record.status = "running".to_string();
     let paths = store
         .create_run(CreateRunRequest {
@@ -25,6 +31,22 @@ fn execution_inventory_and_scoped_activity_routes_keep_resources_independent() {
     fs::create_dir_all(&root).expect("execution root");
     fs::write(root.join("status.json"), r#"{"outcome":"success"}"#).expect("status");
 
+    let mut child_record =
+        attractor_core::RunRecord::new("run-executions-child", &unnormalized_project);
+    child_record.parent_run_id = Some("run-executions".to_string());
+    child_record.parent_node_id = Some("work".to_string());
+    child_record.root_run_id = Some("run-executions".to_string());
+    child_record.child_invocation_index = Some(1);
+    let child_paths = store
+        .create_run(CreateRunRequest {
+            record: child_record,
+            ..Default::default()
+        })
+        .expect("child run");
+    let child_exec = child_paths.logs_dir().join("sub_step/executions/1-0");
+    fs::create_dir_all(&child_exec).expect("child execution root");
+    fs::write(child_exec.join("status.json"), r#"{"outcome":"success"}"#).expect("child status");
+
     let detail = handle_attractor_request(
         "GET",
         "/attractor/pipelines/run-executions",
@@ -32,9 +54,40 @@ fn execution_inventory_and_scoped_activity_routes_keep_resources_independent() {
         settings.clone(),
     );
     assert_eq!(detail.status_code, 200);
+    assert_eq!(detail.body["project_path"], json!(expected_project_path));
     assert_eq!(detail.body["executions"][0]["node_id"], "work");
     assert_eq!(detail.body["executions"][0]["stage_index"], 2);
     assert_eq!(detail.body["executions"][0]["attempt"], 1);
+    assert_eq!(
+        detail.body["executions"][0]["conversation_id"],
+        json!(attractor_runtime::execution_conversation_id(
+            "run-executions",
+            "work",
+            2,
+            1
+        ))
+    );
+    assert_eq!(
+        detail.body["child_runs"][0]["run_id"],
+        "run-executions-child"
+    );
+    assert_eq!(
+        detail.body["child_runs"][0]["project_path"],
+        json!(expected_project_path)
+    );
+    assert_eq!(
+        detail.body["child_runs"][0]["record"]["project_path"],
+        json!(expected_project_path)
+    );
+    assert_eq!(
+        detail.body["child_runs"][0]["executions"][0]["conversation_id"],
+        json!(attractor_runtime::execution_conversation_id(
+            "run-executions-child",
+            "sub_step",
+            1,
+            0
+        ))
+    );
 
     // Per-execution transcripts are served by spark-http from SQLite, and
     // per-execution /events is retired.

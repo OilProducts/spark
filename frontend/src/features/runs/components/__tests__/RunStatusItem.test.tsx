@@ -94,6 +94,9 @@ const visit = (nodeId: string, number: number, outcome: VisitOutcome, extra: Par
   childRun: null,
   childRuns: [],
   parentKey: null,
+  conversation: extra.executionIdentity === null
+    ? null
+    : { conversationId: `exec:run-1:${nodeId}:${number}:0`, projectPath: '/tmp/project' },
   ...extra,
 })
 
@@ -476,15 +479,6 @@ describe('RunVisitsCard', () => {
     useLiveThinkingStore.getState().clear()
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-      const match = url.match(/\/attractor\/pipelines\/([^/]+)\/executions\/([^/]+)\/(\d+)-(\d+)\/transcript/)
-      if (match) {
-        return jsonResponse(executionTranscriptWire({
-          runId: decodeURIComponent(match[1]),
-          nodeId: decodeURIComponent(match[2]),
-          stageIndex: Number(match[3]),
-          attempt: Number(match[4]),
-        }))
-      }
       if (url.includes('/workspace/api/conversations/')) {
         return jsonResponse({ detail: 'Not found' }, 404)
       }
@@ -501,6 +495,7 @@ describe('RunVisitsCard', () => {
     const onViewArtifact = vi.fn()
     render(
       <SelectingVisitsCard
+        runId="run-1"
         visits={[review]}
         flowNodes={{}}
         journal={[]}
@@ -556,6 +551,7 @@ describe('RunVisitsCard', () => {
     const onToggleGraph = vi.fn()
     render(
       <SelectingVisitsCard
+        runId="run-1"
         visits={[evaluate1, implement2, evaluate2]}
         flowNodes={{}}
         journal={[]}
@@ -652,12 +648,12 @@ describe('RunVisitsCard', () => {
     })
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-      if (url.includes('/executions/review/1-0/transcript')) return jsonResponse(pageWire)
       if (url.includes(`/workspace/api/conversations/${encodeURIComponent(conversationId)}`)) return jsonResponse(pageWire)
       return jsonResponse({}, 404)
     }))
     render(
       <SelectingVisitsCard
+        runId="run-1"
         visits={[visit('review', 1, 'running')]}
         flowNodes={{}}
         journal={[]}
@@ -727,12 +723,12 @@ describe('RunVisitsCard', () => {
     })
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-      if (url.includes('/executions/review/1-0/transcript')) return jsonResponse(pageWire)
       if (url.includes(`/workspace/api/conversations/${encodeURIComponent(conversationId)}`)) return jsonResponse(pageWire)
       return jsonResponse({}, 404)
     }))
     render(
       <SelectingVisitsCard
+        runId="run-1"
         visits={[visit('review', 1, 'running')]}
         flowNodes={{}}
         journal={[]}
@@ -772,6 +768,7 @@ describe('RunVisitsCard', () => {
     useLiveThinkingStore.getState().report(conversationThinkingKey(conversationId), true, 5)
     render(
       <SelectingVisitsCard
+        runId="run-1"
         visits={[visit('review', 1, 'completed')]}
         flowNodes={{}}
         journal={[]}
@@ -794,8 +791,9 @@ describe('RunVisitsCard', () => {
     act(() => useLiveThinkingStore.getState().report(conversationThinkingKey(conversationId), false))
   })
 
-  it('streams live visit conversation deltas, loads full tool outputs via conversationToolOutput, and clears selectedVisitConversation off visits', async () => {
+  it('binds visit conversations synchronously without a /transcript round-trip, avoids null churn when switching visits, streams deltas, and clears off visits', async () => {
     const conversationId = 'exec:run-1:review:1:0'
+    const secondConversationId = 'exec:run-1:implement:2:0'
     const projectPath = '/tmp/unregistered-work'
     const initialSegment: ConversationSegmentResponse = {
       id: 'seg-stream',
@@ -839,15 +837,37 @@ describe('RunVisitsCard', () => {
       revision: 1,
       segments: [initialSegment, truncatedTool],
     })
+    const secondPageWire = executionTranscriptWire({
+      nodeId: 'implement',
+      stageIndex: 2,
+      conversationId: secondConversationId,
+      projectPath,
+      prompt: 'Write the fix.',
+      turnStatus: 'complete',
+      revision: 1,
+      segments: [{
+        id: 'seg-second',
+        turn_id: 'response',
+        order: 1,
+        kind: 'assistant_message',
+        role: 'assistant',
+        status: 'complete',
+        timestamp: '2026-09-29T10:01:00Z',
+        updated_at: '2026-09-29T10:01:00Z',
+        content: 'Second visit output.',
+      }],
+    })
+    const requestedUrls: string[] = []
     const toolOutputRequests: string[] = []
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-      if (url.includes('/executions/review/1-0/transcript')) return jsonResponse(pageWire)
+      requestedUrls.push(url)
       if (url.includes(`/workspace/api/conversations/${encodeURIComponent(conversationId)}/tool-output/seg-tool`)) {
         toolOutputRequests.push(url)
         return jsonResponse({ output: 'full output from sqlite', output_size: 23 })
       }
       if (url.includes(`/workspace/api/conversations/${encodeURIComponent(conversationId)}`)) return jsonResponse(pageWire)
+      if (url.includes(`/workspace/api/conversations/${encodeURIComponent(secondConversationId)}`)) return jsonResponse(secondPageWire)
       return jsonResponse({}, 404)
     }))
 
@@ -855,8 +875,9 @@ describe('RunVisitsCard', () => {
       useStore.getState().setRunsSelectedRunId('run-1')
     })
     const visits = [
-      visit('review', 1, 'running'),
-      visit('branch_pending', 2, 'running', { key: 'branch-pending', executionIdentity: null }),
+      visit('review', 1, 'running', { conversation: { conversationId, projectPath } }),
+      visit('implement', 2, 'completed', { conversation: { conversationId: secondConversationId, projectPath } }),
+      visit('branch_pending', 3, 'running', { key: 'branch-pending', executionIdentity: null }),
     ]
     render(
       <SelectingVisitsCard
@@ -879,16 +900,37 @@ describe('RunVisitsCard', () => {
     )
 
     fireEvent.click(screen.getAllByTestId('run-visit-row')[0])
+    // Bound synchronously on click without waiting for any /transcript identity request.
+    expect(useStore.getState().runDetailSessionsByRunId['run-1']?.selectedVisitConversation).toEqual({
+      conversationId,
+      projectPath,
+    })
     await waitFor(() => {
-      expect(useStore.getState().runDetailSessionsByRunId['run-1']?.selectedVisitConversation).toEqual({
-        conversationId,
-        projectPath,
-      })
+      expect(screen.getByTestId('run-visit-transcript')).toHaveTextContent('Initial')
     })
     expect(screen.getByTestId('run-visit-instructions-preview')).toHaveTextContent('Audit the diff.')
-    expect(screen.getByTestId('run-visit-transcript')).toHaveTextContent('Initial')
-    // Never leaks into sidebar summaries.
+    // Zero /transcript round-trips and only a single conversation page fetch (no double-fetch).
+    expect(requestedUrls.filter((url) => url.includes('/transcript'))).toEqual([])
+    expect(requestedUrls.filter((url) => url.includes(`/workspace/api/conversations/${encodeURIComponent(conversationId)}`))).toHaveLength(1)
+    // Never leaks into sidebar summaries and keeps run_node scope.
+    expect(useStore.getState().homeConversationCache.conversationsById[conversationId]?.scope).toBe('run_node')
     expect(useStore.getState().homeConversationCache.summariesByProjectPath).toEqual({})
+
+    // Switching directly between two visits with conversations never clears selectedVisitConversation to null.
+    const transitions: Array<string | null> = []
+    const unsubscribe = useStore.subscribe((state, previous) => {
+      const nextId = state.runDetailSessionsByRunId['run-1']?.selectedVisitConversation?.conversationId ?? null
+      const prevId = previous.runDetailSessionsByRunId['run-1']?.selectedVisitConversation?.conversationId ?? null
+      if (nextId !== prevId) transitions.push(nextId)
+    })
+    fireEvent.click(screen.getAllByTestId('run-visit-row')[1])
+    expect(transitions).toEqual([secondConversationId])
+    await waitFor(() => {
+      expect(screen.getByTestId('run-visit-transcript')).toHaveTextContent('Second visit output.')
+    })
+    fireEvent.click(screen.getAllByTestId('run-visit-row')[0])
+    expect(transitions).toEqual([secondConversationId, conversationId])
+    unsubscribe()
 
     // Live stream delta updates the open segment text without committing.
     act(() => {
@@ -951,24 +993,18 @@ describe('RunVisitsCard', () => {
     expect(useStore.getState().runDetailSessionsByRunId['run-1']?.selectedVisitConversation).toBeNull()
 
     fireEvent.click(screen.getAllByTestId('run-visit-row')[0])
-    await waitFor(() => {
-      expect(useStore.getState().runDetailSessionsByRunId['run-1']?.selectedVisitConversation?.conversationId).toBe(conversationId)
-    })
+    expect(useStore.getState().runDetailSessionsByRunId['run-1']?.selectedVisitConversation?.conversationId).toBe(conversationId)
     fireEvent.click(screen.getByTestId('run-visit-item-context'))
     expect(useStore.getState().runDetailSessionsByRunId['run-1']?.selectedVisitConversation).toBeNull()
 
     fireEvent.click(screen.getAllByTestId('run-visit-row')[0])
-    await waitFor(() => {
-      expect(useStore.getState().runDetailSessionsByRunId['run-1']?.selectedVisitConversation?.conversationId).toBe(conversationId)
-    })
+    expect(useStore.getState().runDetailSessionsByRunId['run-1']?.selectedVisitConversation?.conversationId).toBe(conversationId)
     fireEvent.click(screen.getByTestId('run-journal-toggle'))
     expect(useStore.getState().runDetailSessionsByRunId['run-1']?.selectedVisitConversation).toBeNull()
 
     fireEvent.click(screen.getAllByTestId('run-visit-row')[0])
-    await waitFor(() => {
-      expect(useStore.getState().runDetailSessionsByRunId['run-1']?.selectedVisitConversation?.conversationId).toBe(conversationId)
-    })
-    fireEvent.click(screen.getAllByTestId('run-visit-row')[1])
+    expect(useStore.getState().runDetailSessionsByRunId['run-1']?.selectedVisitConversation?.conversationId).toBe(conversationId)
+    fireEvent.click(screen.getAllByTestId('run-visit-row')[2])
     expect(useStore.getState().runDetailSessionsByRunId['run-1']?.selectedVisitConversation).toBeNull()
   })
 
@@ -983,6 +1019,7 @@ describe('RunVisitsCard', () => {
       const [query, setQuery] = useState('')
       return (
         <SelectingVisitsCard
+          runId="run-1"
           visits={[review]}
           flowNodes={{}}
           journal={[]}
@@ -1069,6 +1106,7 @@ describe('RunVisitsCard', () => {
     })
     render(
       <SelectingVisitsCard
+        runId="run-1"
         visits={[mapVisit, emptyMapVisit]}
         flowNodes={{}}
         journal={[]}
@@ -1112,25 +1150,14 @@ describe('RunVisitsCard', () => {
 describe('RunVisitsCard returned evidence', () => {
   beforeEach(() => {
     useStore.setState(useStore.getInitialState(), true)
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-      const match = url.match(/\/attractor\/pipelines\/([^/]+)\/executions\/([^/]+)\/(\d+)-(\d+)\/transcript/)
-      if (match) {
-        return jsonResponse(executionTranscriptWire({
-          runId: decodeURIComponent(match[1]),
-          nodeId: decodeURIComponent(match[2]),
-          stageIndex: Number(match[3]),
-          attempt: Number(match[4]),
-        }))
-      }
-      return jsonResponse({}, 404)
-    }))
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({}, 404)))
   })
   afterEach(() => vi.unstubAllGlobals())
 
   const openOnly = (visits: RunVisit[], flowNodes: Record<string, VisitFlowNode> = {}) => {
     render(
       <SelectingVisitsCard
+        runId="run-1"
         visits={visits}
         flowNodes={flowNodes}
         journal={[]}
@@ -1224,6 +1251,7 @@ describe('RunVisitsCard returned evidence', () => {
     })
     render(
       <SelectingVisitsCard
+        runId="run-1"
         visits={[]}
         flowNodes={{ validate: { label: 'Validate', kind: 'tool', readsContext: [], command: null } }}
         journal={[entry(1, 'StageFailed', { error }), entry(2, 'PipelineFailed', { error })]}
@@ -1309,6 +1337,7 @@ describe('RunVisitsCard steering', () => {
 
   const visitsCard = (visits: RunVisit[]) => (
     <SelectingVisitsCard
+      runId="run-1"
       visits={visits}
       flowNodes={{}}
       journal={[]}
@@ -1329,7 +1358,6 @@ describe('RunVisitsCard steering', () => {
   const openVisit = (index: number) => fireEvent.click(screen.getAllByTestId('run-visit-row')[index])
   const steerResponse = (body: Record<string, unknown>) => vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-    if (url.includes('/transcript')) return jsonResponse(executionTranscriptWire({ nodeId: 'implement' }))
     if (url.includes('/workspace/api/conversations/')) return jsonResponse({}, 404)
     return new Response(JSON.stringify(body), { status: 200 })
   })
@@ -1390,7 +1418,6 @@ describe('RunVisitsCard steering', () => {
   it('shows an HTTP error', async () => {
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-      if (url.includes('/transcript')) return jsonResponse(executionTranscriptWire({ nodeId: 'implement' }))
       if (url.includes('/workspace/api/conversations/')) return jsonResponse({}, 404)
       return new Response(JSON.stringify({ detail: 'Unknown pipeline' }), { status: 404 })
     }))
@@ -1411,7 +1438,6 @@ describe('RunVisitsCard steering', () => {
     let respond = (_: Response) => {}
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-      if (url.includes('/transcript')) return Promise.resolve(jsonResponse(executionTranscriptWire({ nodeId: 'implement' })))
       if (url.includes('/workspace/api/conversations/')) return Promise.resolve(jsonResponse({}, 404))
       return new Promise<Response>((resolve) => { respond = resolve })
     }))

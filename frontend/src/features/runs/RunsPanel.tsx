@@ -317,13 +317,14 @@ export function RunsPanel() {
     const selectedRunChildRuns = selectedRunSessionState?.childRuns
     const visits = useMemo(() => (selectedRunTimelineId ? buildRunVisits({
         runId: selectedRunTimelineId,
+        runProjectPath: selectedRun?.project_path || selectedRun?.working_directory || null,
         runStatus: selectedRunStatus,
         journal,
         executions: selectedRunExecutions ?? [],
         childRuns: selectedRunChildRuns ?? [],
         flowNodes,
         waitingNodeIds,
-    }) : []), [flowNodes, journal, selectedRunChildRuns, selectedRunExecutions, selectedRunStatus, selectedRunTimelineId, waitingNodeIds])
+    }) : []), [flowNodes, journal, selectedRun?.project_path, selectedRun?.working_directory, selectedRunChildRuns, selectedRunExecutions, selectedRunStatus, selectedRunTimelineId, waitingNodeIds])
     const finalContext = contextData?.context ?? null
     const launchContext = selectedRun?.launch_context
     const contextOverview = useMemo(

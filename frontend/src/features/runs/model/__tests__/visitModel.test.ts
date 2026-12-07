@@ -809,6 +809,69 @@ describe('buildRunVisits', () => {
     expect(summarize(visits)).toEqual(['Done 1/1 completed done'])
     expect(visits[0].startedAt).toBeNull()
   })
+
+  it('carries conversationId and normalized projectPath onto visits only when executionIdentity is known', () => {
+    const journal = [
+      event('StageStarted', { node_id: 'evaluate', index: 1, conversation_id: 'exec-live-eval' }),
+      started('fan_out', 2),
+      branchStarted('lint', 0),
+      branchStarted('typecheck', 1),
+      branchStarted('typecheck', 2),
+      event('ParallelBranchNodeStarted', {
+        node_id: 'fan_out', branch: 'lint', index: 0, branch_node_id: 'lint', stage_index: 2, attempt: 0,
+        conversation_id: 'exec-branch-lint',
+      }),
+      event('ParallelBranchNodeStarted', {
+        node_id: 'fan_out', branch: 'typecheck', index: 1, branch_node_id: 'typecheck', stage_index: 2, attempt: 0,
+        conversation_id: 'exec-shared-tc',
+      }),
+      event('ParallelBranchNodeStarted', {
+        node_id: 'fan_out', branch: 'typecheck', index: 2, branch_node_id: 'typecheck', stage_index: 2, attempt: 0,
+        conversation_id: 'exec-shared-tc',
+      }),
+      branchStarted('diagnose', 3),
+    ]
+    const visits = build({
+      runProjectPath: '/canonical/repo',
+      runStatus: 'running',
+      journal,
+      executions: [
+        {
+          ...execution('fan_out', 2, { status: 'running' }),
+          conversation_id: 'exec-fan-out',
+        },
+        {
+          ...execution('lint', 2, { status: 'completed', decision: 'clean' }),
+          conversation_id: 'exec-branch-lint-from-exec',
+        },
+      ],
+    })
+
+    const byKey = (nodeId: string, parentKeyNull: boolean) => visits.filter((visit) => (
+      visit.nodeId === nodeId && (visit.parentKey === null) === parentKeyNull
+    ))
+    // Live StageStarted carries conversation before executions lists it.
+    expect(byKey('evaluate', true)[0].conversation).toEqual({
+      conversationId: 'exec-live-eval',
+      projectPath: '/canonical/repo',
+    })
+    // Execution conversation_id binds root and single-branch visits.
+    expect(byKey('fan_out', true)[0].conversation).toEqual({
+      conversationId: 'exec-fan-out',
+      projectPath: '/canonical/repo',
+    })
+    expect(byKey('lint', false)[0].conversation).toEqual({
+      conversationId: 'exec-branch-lint-from-exec',
+      projectPath: '/canonical/repo',
+    })
+    // Pending branch and concurrent branches sharing an execution have executionIdentity === null and no conversation.
+    expect(byKey('diagnose', false)[0].executionIdentity).toBeNull()
+    expect(byKey('diagnose', false)[0].conversation).toBeNull()
+    for (const shared of byKey('typecheck', false)) {
+      expect(shared.executionIdentity).toBeNull()
+      expect(shared.conversation).toBeNull()
+    }
+  })
 })
 
 describe('visit transcript', () => {

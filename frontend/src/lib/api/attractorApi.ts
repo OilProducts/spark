@@ -1,5 +1,4 @@
 import type { CanonicalPreviewGraphPayload } from '@/lib/canonicalFlowModel'
-import { parseConversationPageResponse, type ConversationPage } from './conversationsApi'
 import { encodeFlowPath } from '@/lib/flowPaths'
 import type { PipelineContinuePayload, PipelineStartPayload } from '@/lib/pipelineStartPayload'
 import type { FormReply } from '@/lib/forms'
@@ -203,11 +202,13 @@ export interface NodeExecutionResponse {
     node_id: string
     stage_index: number
     attempt: number
+    conversation_id?: string
     status: Record<string, unknown> | null
 }
 
 export interface ChildRunActivityResponse {
     run_id: string
+    project_path?: string | null
     executions: NodeExecutionResponse[]
 }
 
@@ -558,9 +559,15 @@ export function parsePipelineStatusResponse(payload: unknown, endpoint = '/attra
         executions: parseNodeExecutions(record.executions),
         child_runs: Array.isArray(record.child_runs) ? record.child_runs.map((value) => {
             const child = asUnknownRecord(value)
-            return child && typeof child.run_id === 'string'
-                ? { run_id: child.run_id, executions: parseNodeExecutions(child.executions) }
-                : null
+            if (!child || typeof child.run_id !== 'string') return null
+            const childRecord = asUnknownRecord(child.record)
+            const projectPath = asOptionalNullableString(child.project_path)
+                ?? asOptionalNullableString(childRecord?.project_path)
+            return {
+                run_id: child.run_id,
+                ...(projectPath !== undefined ? { project_path: projectPath } : {}),
+                executions: parseNodeExecutions(child.executions),
+            }
         }).filter((value): value is ChildRunActivityResponse => value !== null) : [],
     }
 }
@@ -571,8 +578,16 @@ function parseNodeExecutions(value: unknown): NodeExecutionResponse[] {
         const record = asUnknownRecord(item)
         if (!record || typeof record.run_id !== 'string' || typeof record.node_id !== 'string'
             || typeof record.stage_index !== 'number' || typeof record.attempt !== 'number') return null
-        return { run_id: record.run_id, node_id: record.node_id, stage_index: record.stage_index,
-            attempt: record.attempt, status: asUnknownRecord(record.status) }
+        return {
+            run_id: record.run_id,
+            node_id: record.node_id,
+            stage_index: record.stage_index,
+            attempt: record.attempt,
+            ...(typeof record.conversation_id === 'string' && record.conversation_id.trim().length > 0
+                ? { conversation_id: record.conversation_id }
+                : {}),
+            status: asUnknownRecord(record.status),
+        }
     }).filter((item): item is NodeExecutionResponse => item !== null)
 }
 
@@ -1245,51 +1260,4 @@ export function pipelineArtifactHref(pipelineId: string, artifactPath: string, d
     const encodedPath = encodeArtifactPathSegments(artifactPath)
     const query = download ? '?download=1' : ''
     return attractorUrl(`/pipelines/${encodeURIComponent(pipelineId)}/artifacts/${encodedPath}${query}`)
-}
-
-export interface ExecutionTranscriptPage {
-    page: ConversationPage
-    runId: string
-    nodeId: string
-    stageIndex: number
-    attempt: number
-    projectPath: string
-}
-
-export function parseExecutionTranscriptPageResponse(
-    payload: unknown,
-    endpoint = '/attractor/pipelines/{id}/executions/{node}/{identity}/transcript',
-): ExecutionTranscriptPage {
-    const record = expectObjectRecord(payload, endpoint)
-    const page = parseConversationPageResponse(record, endpoint)
-    const projectPath = expectString(record.project_path, endpoint, 'project_path')
-    const runId = expectString(record.run_id, endpoint, 'run_id')
-    const nodeId = expectString(record.node_id, endpoint, 'node_id')
-    if (typeof record.stage_index !== 'number' || !Number.isFinite(record.stage_index)) {
-        throw new ApiSchemaError(endpoint, 'Expected "stage_index" to be a number.')
-    }
-    if (typeof record.attempt !== 'number' || !Number.isFinite(record.attempt)) {
-        throw new ApiSchemaError(endpoint, 'Expected "attempt" to be a number.')
-    }
-    return {
-        page,
-        runId,
-        nodeId,
-        stageIndex: record.stage_index,
-        attempt: record.attempt,
-        projectPath,
-    }
-}
-
-/** Resolves one execution's `run_node` conversation id, project path, and newest transcript page. */
-export async function fetchExecutionTranscriptPageValidated(
-    runId: string,
-    nodeId: string,
-    stageIndex: number,
-    attempt: number,
-    init?: RequestInit,
-): Promise<ExecutionTranscriptPage> {
-    const endpoint = '/attractor/pipelines/{id}/executions/{node}/{identity}/transcript'
-    const url = attractorUrl(`/pipelines/${encodeURIComponent(runId)}/executions/${encodeURIComponent(nodeId)}/${stageIndex}-${attempt}/transcript`)
-    return fetchJsonWithValidation(url, init, endpoint, parseExecutionTranscriptPageResponse)
 }

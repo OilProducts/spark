@@ -20,7 +20,7 @@ use crate::events::{
     checkpoint_saved_event, cleanup_error_event, pipeline_completed_event_with_reasons,
     pipeline_failed_event, pipeline_paused_event, pipeline_started_event, runtime_status_event,
     stage_completed_event_with_notes, stage_failed_event, stage_retrying_event,
-    stage_started_event, stage_transition_event,
+    stage_started_event_for_attempt, stage_transition_event,
 };
 use crate::records::{mark_record_canceled, mark_record_paused, write_run_record};
 use crate::results::{
@@ -579,7 +579,7 @@ where
             let prompt = crate::flow_runtime::node_prompt(node);
             store.append_event(
                 &paths,
-                stage_started_event(&run_id, stage_index, &current_node),
+                stage_started_event_for_attempt(&run_id, stage_index, attempt, &current_node),
             )?;
             let outgoing_edges = outgoing_routing_edges(&flow, &current_node)?;
             let mut request_context = context.snapshot();

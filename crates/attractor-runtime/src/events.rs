@@ -554,7 +554,19 @@ pub fn stage_started_event(
     index: u64,
     node_id: impl Into<String>,
 ) -> RawRuntimeEvent {
+    stage_started_event_for_attempt(run_id, index, 0, node_id)
+}
+
+pub fn stage_started_event_for_attempt(
+    run_id: impl Into<String>,
+    index: u64,
+    attempt: u64,
+    node_id: impl Into<String>,
+) -> RawRuntimeEvent {
+    let run_id = run_id.into();
     let node_id = node_id.into();
+    let conversation_id =
+        crate::store::execution_conversation_id(&run_id, &node_id, index, attempt);
     event_with_payload(
         run_id,
         "StageStarted",
@@ -562,6 +574,7 @@ pub fn stage_started_event(
             ("index", json!(index)),
             ("name", json!(node_id.clone())),
             ("node_id", json!(node_id)),
+            ("conversation_id", json!(conversation_id)),
         ],
     )
 }
@@ -814,7 +827,11 @@ pub fn parallel_branch_node_started_event(
     stage_index: u64,
     attempt: u64,
 ) -> RawRuntimeEvent {
+    let run_id = run_id.into();
     let node_id = node_id.into();
+    let branch_node_id = branch_node_id.into();
+    let conversation_id =
+        crate::store::execution_conversation_id(&run_id, &branch_node_id, stage_index, attempt);
     event_with_payload(
         run_id,
         "ParallelBranchNodeStarted",
@@ -822,9 +839,10 @@ pub fn parallel_branch_node_started_event(
             ("node_id", json!(node_id)),
             ("branch", json!(branch.into())),
             ("index", json!(index)),
-            ("branch_node_id", json!(branch_node_id.into())),
+            ("branch_node_id", json!(branch_node_id)),
             ("stage_index", json!(stage_index)),
             ("attempt", json!(attempt)),
+            ("conversation_id", json!(conversation_id)),
         ],
     )
 }
