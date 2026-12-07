@@ -218,6 +218,37 @@ fn run_read_query_plans_use_expected_indexes_without_unintended_table_scans() {
         false,
         false,
     );
+    {
+        let details = by_name
+            .get("subtree_runs")
+            .expect("missing named query plan: subtree_runs");
+        for detail in *details {
+            // Recursive CTE worktable scans (`SCAN s` / `SCAN subtree`) are expected;
+            // `runs` (aliased `r` or `c` or unaliased) must never be scanned.
+            assert!(
+                !detail.starts_with("SCAN runs")
+                    && detail != "SCAN r"
+                    && !detail.starts_with("SCAN r ")
+                    && detail != "SCAN c"
+                    && !detail.starts_with("SCAN c "),
+                "subtree_runs must never scan runs: {details:?}"
+            );
+            assert!(
+                !detail.contains("TEMP B-TREE"),
+                "subtree_runs must not build a TEMP B-TREE: {details:?}"
+            );
+        }
+        for fragment in [
+            "SEARCH r USING INDEX sqlite_autoindex_runs_1 (run_id=?)",
+            "SEARCH runs USING COVERING INDEX sqlite_autoindex_runs_1 (run_id=?)",
+            "SEARCH c USING INDEX runs_child_invocation (parent_run_id=?)",
+        ] {
+            assert!(
+                details.iter().any(|detail| detail.contains(fragment)),
+                "subtree_runs plan should contain {fragment:?}: {details:?}"
+            );
+        }
+    }
     assert_plan(
         "active_roots",
         &["USING INDEX runs_active (status=?)"],

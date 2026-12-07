@@ -79,7 +79,8 @@ const SUBTREE_RUNS_SQL: &str = "WITH RECURSIVE subtree(run_id) AS ( \
     SELECT r.run_id, r.project_id, r.project_path, r.working_directory, r.owner_conversation_id, \
            r.title, r.status, r.parent_run_id, r.parent_node_id, r.root_run_id, \
            r.child_invocation_index, r.sort_key, r.revision, r.record_json, r.subtree_usage_json \
-    FROM runs r JOIN subtree s ON r.run_id = s.run_id \
+    FROM runs r \
+    WHERE r.run_id IN (SELECT run_id FROM subtree) \
     ORDER BY r.run_id ASC";
 
 const ACTIVE_ROOTS_SQL: &str = "SELECT DISTINCT root_run_id FROM runs \
@@ -155,6 +156,7 @@ const RUN_READ_STATEMENTS: &[(&str, &str)] = &[
         NEXT_CHILD_INVOCATION_INDEX_SQL,
     ),
     ("runs_by_root", RUNS_BY_ROOT_SQL),
+    ("subtree_runs", SUBTREE_RUNS_SQL),
     ("active_roots", ACTIVE_ROOTS_SQL),
     ("active_waiting", ACTIVE_WAITING_SQL),
     ("owned_root_runs", OWNED_ROOT_RUNS_SQL),
