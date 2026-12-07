@@ -961,3 +961,361 @@ fn contract_repair_retry_counts_each_attempt_once_without_double_counting() {
     assert_eq!(breakdown["input_tokens"], 140);
     assert_eq!(breakdown["output_tokens"], 30);
 }
+
+#[test]
+fn token_usage_breakdown_merge_preserves_models_partial_requests_and_acp_cost_usd() {
+    use attractor_runtime::usage::{TokenUsageBreakdown, TokenUsageBucket};
+
+    let mut left = TokenUsageBreakdown::default();
+    left.add_for_model(
+        "gpt-5",
+        &TokenUsageBucket {
+            input_tokens: 1_000,
+            cached_input_tokens: 200,
+            output_tokens: 100,
+            total_tokens: 1_100,
+            cost_usd: None,
+        },
+    );
+    left.requests_without_usage = 1;
+
+    let mut right = TokenUsageBreakdown::default();
+    right.add_for_model(
+        "gpt-5",
+        &TokenUsageBucket {
+            input_tokens: 500,
+            cached_input_tokens: 100,
+            output_tokens: 50,
+            total_tokens: 550,
+            cost_usd: None,
+        },
+    );
+    right.add_for_model(
+        "acp:fake/custom-model",
+        &TokenUsageBucket {
+            input_tokens: 400,
+            cached_input_tokens: 0,
+            output_tokens: 100,
+            total_tokens: 500,
+            cost_usd: Some(0.35),
+        },
+    );
+    right.requests_without_usage = 2;
+
+    left.merge(&right);
+    assert_eq!(left.totals.input_tokens, 1_900);
+    assert_eq!(left.totals.cached_input_tokens, 300);
+    assert_eq!(left.totals.output_tokens, 250);
+    assert_eq!(left.totals.total_tokens, 2_150);
+    assert_eq!(left.totals.cost_usd, Some(0.35));
+    assert_eq!(left.requests_without_usage, 3);
+    assert_eq!(left.by_model["gpt-5"].total_tokens, 1_650);
+    assert_eq!(left.by_model["acp:fake/custom-model"].cost_usd, Some(0.35));
+
+    let cost = estimate_model_cost(&left).expect("cost");
+    assert_eq!(cost["status"], "estimated");
+    assert_eq!(
+        cost["by_model"]["acp:fake/custom-model"]["amount"],
+        json!(0.35)
+    );
+}
+
+#[test]
+fn parent_run_usage_rollup_isolates_models_and_persists_subtree_usage_on_stopped_and_paused_trees()
+{
+    use attractor_core::RawRuntimeEvent;
+    use attractor_runtime::CreateRunRequest;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let store = RunStore::for_home(temp.path().join("spark-home"));
+    let project_path = temp.path().join("project");
+    std::fs::create_dir_all(&project_path).expect("project dir");
+
+    let codergen = |run_id: &str, node_id: &str, event_type: &str, payload: Value| {
+        let mut event = RawRuntimeEvent::new("CodergenAdapter", run_id);
+        event.payload.insert("node_id".to_string(), json!(node_id));
+        event
+            .payload
+            .insert("adapter_event_type".to_string(), json!(event_type));
+        event.payload.insert("payload".to_string(), payload);
+        event
+    };
+
+    let mut parent = record("run-parent", &project_path);
+    parent.model = "gpt-5.5".to_string();
+    parent.status = "running".to_string();
+    let parent_paths = store
+        .create_run(CreateRunRequest {
+            record: parent,
+            ..Default::default()
+        })
+        .expect("create parent");
+
+    // Two sibling children with identical node_id ("work") and DIFFERENT record.model
+    // values (no explicit model on the event payload, exercising per-child fallback_model).
+    let mut child_a = record("run-child-a", &project_path);
+    child_a.model = "gpt-5".to_string();
+    child_a.status = "running".to_string();
+    child_a.parent_run_id = Some("run-parent".to_string());
+    child_a.parent_node_id = Some("sub".to_string());
+    child_a.root_run_id = Some("run-parent".to_string());
+    child_a.child_invocation_index = Some(1);
+    let child_a_paths = store
+        .create_run(CreateRunRequest {
+            record: child_a,
+            ..Default::default()
+        })
+        .expect("create child-a");
+
+    let mut child_b = record("run-child-b", &project_path);
+    child_b.model = "gpt-5.4".to_string();
+    child_b.status = "running".to_string();
+    child_b.parent_run_id = Some("run-parent".to_string());
+    child_b.parent_node_id = Some("sub".to_string());
+    child_b.root_run_id = Some("run-parent".to_string());
+    child_b.child_invocation_index = Some(2);
+    let child_b_paths = store
+        .create_run(CreateRunRequest {
+            record: child_b,
+            ..Default::default()
+        })
+        .expect("create child-b");
+
+    // Nested grandchild under child-a reporting ACP harness cost_usd.
+    let mut grandchild = record("run-grandchild", &project_path);
+    grandchild.model = "acp-default".to_string();
+    grandchild.status = "running".to_string();
+    grandchild.parent_run_id = Some("run-child-a".to_string());
+    grandchild.parent_node_id = Some("nested".to_string());
+    grandchild.root_run_id = Some("run-parent".to_string());
+    grandchild.child_invocation_index = Some(1);
+    let grandchild_paths = store
+        .create_run(CreateRunRequest {
+            record: grandchild,
+            ..Default::default()
+        })
+        .expect("create grandchild");
+
+    // Live mid-stage session events on identical node_id "work" across sibling children.
+    store
+        .append_event(
+            &child_a_paths,
+            codergen(
+                "run-child-a",
+                "work",
+                "codex_app_server_session_event",
+                json!({"token_usage": {"input_tokens": 100, "output_tokens": 20}}),
+            ),
+        )
+        .expect("child-a live event");
+    store
+        .append_event(
+            &child_b_paths,
+            codergen(
+                "run-child-b",
+                "work",
+                "codex_app_server_session_event",
+                json!({"token_usage": {"input_tokens": 200, "output_tokens": 30}}),
+            ),
+        )
+        .expect("child-b live event");
+    store
+        .append_event(
+            &grandchild_paths,
+            codergen(
+                "run-grandchild",
+                "work",
+                "agent_harness_request_completed",
+                json!({
+                    "provider": "acp:fake",
+                    "model": "fake-m1",
+                    "token_usage": {"input_tokens": 40, "output_tokens": 10, "cost_usd": 0.42},
+                }),
+            ),
+        )
+        .expect("grandchild acp event");
+
+    // Live overlay sums all active descendants without colliding on node_id "work",
+    // attributes each child under its own fallback_model, preserves ACP cost_usd,
+    // and never mutates parent's stored record_json.
+    let live_parent = store
+        .read_run_record_with_usage("run-parent")
+        .expect("read parent with usage")
+        .expect("parent");
+    assert_eq!(live_parent.token_usage, Some(400));
+    let live_breakdown = live_parent.token_usage_breakdown.expect("live breakdown");
+    assert_eq!(live_breakdown["by_model"]["gpt-5"]["total_tokens"], 120);
+    assert_eq!(live_breakdown["by_model"]["gpt-5.4"]["total_tokens"], 230);
+    assert_eq!(
+        live_breakdown["by_model"]["acp:fake/fake-m1"]["total_tokens"],
+        50
+    );
+    let live_cost = live_parent.estimated_model_cost.expect("live cost");
+    assert_eq!(live_cost["status"], "estimated");
+    assert_eq!(
+        live_cost["by_model"]["acp:fake/fake-m1"]["amount"],
+        json!(0.42)
+    );
+    assert_eq!(
+        store
+            .read_run_record(&parent_paths)
+            .expect("raw parent")
+            .expect("parent")
+            .token_usage,
+        None,
+        "live mid-stage overlay must not mutate record_json"
+    );
+
+    // Complete all children; grandchild and child-b are leaves, child-a is a mid-level parent.
+    store
+        .update_run_record("run-grandchild", |r| r.status = "completed".to_string())
+        .expect("complete grandchild");
+    store
+        .append_event(
+            &child_a_paths,
+            codergen(
+                "run-child-a",
+                "work",
+                "codex_app_server_request_completed",
+                json!({"token_usage": {"input_tokens": 100, "output_tokens": 20}}),
+            ),
+        )
+        .expect("child-a completed");
+    store
+        .update_run_record("run-child-a", |r| r.status = "completed".to_string())
+        .expect("complete child-a");
+    store
+        .append_event(
+            &child_b_paths,
+            codergen(
+                "run-child-b",
+                "work",
+                "codex_app_server_request_completed",
+                json!({"token_usage": {"input_tokens": 200, "output_tokens": 30}}),
+            ),
+        )
+        .expect("child-b completed");
+    store
+        .update_run_record("run-child-b", |r| r.status = "completed".to_string())
+        .expect("complete child-b");
+
+    // Parent runs a post-child stage and pauses (e.g., max_steps).
+    store
+        .append_event(
+            &parent_paths,
+            codergen(
+                "run-parent",
+                "post_child",
+                "codex_app_server_request_completed",
+                json!({"token_usage": {"input_tokens": 80, "output_tokens": 20}}),
+            ),
+        )
+        .expect("parent post-child event");
+    store
+        .update_run_record("run-parent", |r| {
+            r.status = "paused".to_string();
+            r.token_usage = Some(100);
+        })
+        .expect("pause parent");
+
+    // Verify storage invariants directly in SQLite:
+    // - leaf runs (grandchild, child-b) have subtree_usage_json = NULL
+    // - parents (child-a, parent) have persisted subtree_usage_json
+    // - parent's record_json still stores ONLY parent's own usage (100), not rolled-up (500)
+    let db = store.database().expect("db");
+    db.read(|tx| {
+        assert!(tx
+            .get_run("run-grandchild")?
+            .unwrap()
+            .subtree_usage_json
+            .is_none());
+        assert!(tx
+            .get_run("run-child-b")?
+            .unwrap()
+            .subtree_usage_json
+            .is_none());
+        let child_a_row = tx.get_run("run-child-a")?.unwrap();
+        assert_eq!(
+            child_a_row.subtree_usage_json.as_ref().unwrap()["token_usage"],
+            json!(170)
+        );
+        let parent_row = tx.get_run("run-parent")?.unwrap();
+        assert_eq!(parent_row.record_json["token_usage"], json!(100));
+        assert_eq!(
+            parent_row.subtree_usage_json.as_ref().unwrap()["token_usage"],
+            json!(500)
+        );
+        assert_eq!(
+            parent_row.subtree_usage_json.as_ref().unwrap()["estimated_model_cost"]["by_model"]
+                ["acp:fake/fake-m1"]["amount"],
+            json!(0.42)
+        );
+        Ok(())
+    })
+    .expect("inspect sqlite");
+
+    // Prove stopped-tree reads serve persisted subtree_usage_json without scanning run_events:
+    // replace subtree_usage_json with a sentinel and verify reads return the sentinel instead
+    // of recomputing from run_events.
+    let sentinel_usage = json!({
+        "token_usage": 7777,
+        "token_usage_breakdown": {
+            "input_tokens": 7000,
+            "cached_input_tokens": 0,
+            "output_tokens": 777,
+            "total_tokens": 7777,
+            "by_model": {
+                "gpt-5.5": {"input_tokens": 7000, "cached_input_tokens": 0, "output_tokens": 777, "total_tokens": 7777}
+            }
+        },
+        "estimated_model_cost": {
+            "currency": "USD",
+            "amount": 0.42,
+            "status": "estimated",
+            "unpriced_models": [],
+            "by_model": {"acp:fake/fake-m1": {"currency": "USD", "amount": 0.42, "status": "estimated"}}
+        }
+    });
+    db.write_run::<_, spark_storage::StorageError>(|tx| {
+        tx.set_subtree_usage("run-parent", Some(&sentinel_usage))?;
+        Ok(())
+    })
+    .expect("set sentinel subtree usage");
+
+    let paused_parent = store
+        .read_run_meta_with_usage("run-parent")
+        .expect("read paused parent")
+        .expect("meta")
+        .record
+        .expect("record");
+    assert_eq!(paused_parent.token_usage, Some(7777));
+    assert_eq!(
+        paused_parent.estimated_model_cost.expect("cost")["by_model"]["acp:fake/fake-m1"]["amount"],
+        json!(0.42)
+    );
+
+    let listed = store
+        .list_run_records_with_usage_for_project(None)
+        .expect("list runs");
+    let listed_parent = listed
+        .iter()
+        .find(|r| r.run_id == "run-parent")
+        .expect("listed parent");
+    assert_eq!(listed_parent.token_usage, Some(7777));
+    let listed_child_a = listed
+        .iter()
+        .find(|r| r.run_id == "run-child-a")
+        .expect("listed child-a");
+    assert_eq!(listed_child_a.token_usage, Some(170));
+}
+
+#[test]
+fn mark_record_canceled_clears_stale_failure_kind() {
+    let mut record = RunRecord::new("run-cancel-race", "/tmp/project");
+    record.failure_kind = Some(attractor_core::FailureKind::Runtime);
+    attractor_runtime::mark_record_canceled(&mut record, "aborted_by_user");
+    assert_eq!(record.status, "canceled");
+    assert_eq!(record.failure_kind, None);
+    assert_eq!(record.outcome, None);
+    assert_eq!(record.outcome_reason_code, None);
+}

@@ -97,6 +97,7 @@ pub fn mark_record_canceled(record: &mut RunRecord, last_error: impl Into<String
     record.outcome = None;
     record.outcome_reason_code = None;
     record.outcome_reason_message = None;
+    record.failure_kind = None;
     record.ended_at = Some(crate::events::utc_timestamp());
     record.last_error = last_error.into();
 }

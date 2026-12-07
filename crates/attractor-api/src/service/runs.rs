@@ -65,7 +65,7 @@ fn list_run_records(
     };
     let store = RunStore::for_settings(settings);
     let records = store
-        .list_run_records_for_project(normalized_filter.as_deref())
+        .list_run_records_with_usage_for_project(normalized_filter.as_deref())
         .map_err(|error| error.to_string())?;
     records
         .into_iter()

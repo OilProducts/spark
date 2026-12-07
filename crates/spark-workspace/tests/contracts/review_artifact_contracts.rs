@@ -1115,3 +1115,178 @@ fn resumed_thread_turns_keep_the_pinned_frame_out_of_the_prompt() {
         .metadata
         .contains_key(spark_agent_adapter::AGENT_INSTRUCTIONS_METADATA_KEY));
 }
+
+#[test]
+fn pending_attention_returns_only_waiting_runs_via_runs_active_index() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_path = temp.path().join("project");
+    fs::create_dir_all(&project_path).expect("project dir");
+    let service = crate::conversations(settings.clone());
+    let store = attractor_runtime::RunStore::for_settings(&settings);
+
+    for (run_id, status) in [
+        ("run-waiting", "waiting"),
+        ("run-running", "running"),
+        ("run-paused", "paused"),
+        ("run-completed", "completed"),
+        ("run-failed", "failed"),
+        ("run-canceled", "canceled"),
+    ] {
+        let mut record = attractor_core::RunRecord::new(run_id, project_path.to_string_lossy());
+        record.status = status.to_string();
+        record.flow_name = "attention-flow".to_string();
+        let paths = store
+            .create_run(attractor_runtime::CreateRunRequest {
+                record,
+                ..Default::default()
+            })
+            .expect("create run");
+        store
+            .append_event(
+                &paths,
+                attractor_runtime::human_gate_pending_event(
+                    run_id,
+                    "gate-1",
+                    "gate",
+                    "attention-flow",
+                    "Need input?",
+                    None,
+                    Vec::new(),
+                ),
+            )
+            .expect("append gate");
+    }
+
+    let items = service.pending_attention().expect("pending attention");
+    let gate_run_ids: Vec<&str> = items
+        .iter()
+        .filter(|item| item["kind"] == "run_gate")
+        .map(|item| item["run_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(gate_run_ids, vec!["run-waiting"]);
+}
+
+#[test]
+fn runs_overview_and_run_upsert_serve_rolled_up_parent_usage_live_and_stopped() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_path = temp.path().join("project");
+    fs::create_dir_all(&project_path).expect("project dir");
+    let conv_store = crate::shared_store(&settings.data_dir);
+    let store = attractor_runtime::RunStore::for_settings(&settings);
+
+    let mut parent = attractor_core::RunRecord::new("ov-parent", project_path.to_string_lossy());
+    parent.model = "gpt-5".to_string();
+    parent.status = "running".to_string();
+    let parent_paths = store
+        .create_run(attractor_runtime::CreateRunRequest {
+            record: parent,
+            ..Default::default()
+        })
+        .expect("create parent");
+
+    let mut child = attractor_core::RunRecord::new("ov-child", project_path.to_string_lossy());
+    child.model = "gpt-5.4".to_string();
+    child.status = "running".to_string();
+    child.parent_run_id = Some("ov-parent".to_string());
+    child.parent_node_id = Some("sub".to_string());
+    child.root_run_id = Some("ov-parent".to_string());
+    child.child_invocation_index = Some(1);
+    let child_paths = store
+        .create_run(attractor_runtime::CreateRunRequest {
+            record: child,
+            ..Default::default()
+        })
+        .expect("create child");
+
+    let mut parent_usage = attractor_core::RawRuntimeEvent::new("CodergenAdapter", "ov-parent");
+    parent_usage
+        .payload
+        .insert("node_id".to_string(), json!("plan"));
+    parent_usage.payload.insert(
+        "adapter_event_type".to_string(),
+        json!("codex_app_server_request_completed"),
+    );
+    parent_usage.payload.insert(
+        "payload".to_string(),
+        json!({"token_usage": {"input_tokens": 40, "output_tokens": 10}}),
+    );
+    store
+        .append_event(&parent_paths, parent_usage)
+        .expect("append parent usage");
+
+    let mut session = attractor_core::RawRuntimeEvent::new("CodergenAdapter", "ov-child");
+    session.payload.insert("node_id".to_string(), json!("work"));
+    session.payload.insert(
+        "adapter_event_type".to_string(),
+        json!("codex_app_server_session_event"),
+    );
+    session.payload.insert(
+        "payload".to_string(),
+        json!({"token_usage": {"input_tokens": 120, "output_tokens": 30}}),
+    );
+    store
+        .append_event(&child_paths, session)
+        .expect("append live usage");
+
+    let query = spark_workspace::live::validate_live_query(spark_workspace::live::RawLiveQuery {
+        include_runs_overview: Some("true".to_string()),
+        runs_project_path: Some(project_path.to_string_lossy().into_owned()),
+        ..Default::default()
+    })
+    .expect("live query");
+    let live_envelopes =
+        spark_workspace::live::initial_live_envelopes(&settings, &conv_store, &query)
+            .expect("live envelopes");
+    let live_parent = live_envelopes
+        .iter()
+        .find(|env| env.payload["run"]["run_id"] == "ov-parent")
+        .expect("parent envelope");
+    assert_eq!(live_parent.payload["run"]["token_usage"], json!(200));
+    assert_eq!(
+        store
+            .read_run_record(&parent_paths)
+            .expect("raw parent")
+            .expect("record")
+            .token_usage,
+        None,
+        "live runs_overview overlay must not mutate record_json"
+    );
+
+    // Finalize child & parent, wipe run_events, and confirm stopped overview & upsert
+    // still serve persisted subtree_usage_json with zero run_events scans.
+    store
+        .update_run_record("ov-child", |r| r.status = "completed".to_string())
+        .expect("complete child");
+    store
+        .update_run_record("ov-parent", |r| {
+            r.status = "completed".to_string();
+            r.token_usage = Some(50);
+        })
+        .expect("complete parent");
+
+    let conn = rusqlite::Connection::open(
+        settings
+            .data_dir
+            .join(spark_storage::conversation::STATE_DATABASE_FILE_NAME),
+    )
+    .expect("open sqlite");
+    conn.execute("DELETE FROM run_events", [])
+        .expect("wipe run_events");
+    drop(conn);
+
+    let stopped_envelopes =
+        spark_workspace::live::initial_live_envelopes(&settings, &conv_store, &query)
+            .expect("stopped envelopes");
+    let stopped_parent = stopped_envelopes
+        .iter()
+        .find(|env| env.payload["run"]["run_id"] == "ov-parent")
+        .expect("stopped parent envelope");
+    assert_eq!(stopped_parent.payload["run"]["token_usage"], json!(200));
+
+    let upsert = spark_workspace::live::run_upsert_envelope(&settings, "ov-parent")
+        .expect("upsert")
+        .expect("envelope");
+    assert_eq!(upsert.payload["run"]["token_usage"], json!(200));
+}

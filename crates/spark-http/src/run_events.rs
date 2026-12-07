@@ -7,10 +7,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use spark_common::settings::SparkSettings;
-use spark_workspace::live::{
-    full_run_usage_accumulator, run_live_publication, run_upsert_envelope_with_usage,
-    trigger_upsert_envelope,
-};
+use spark_workspace::live::{run_live_publication, run_upsert_envelope, trigger_upsert_envelope};
 use spark_workspace::WorkspaceTriggerService;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -148,13 +145,7 @@ fn publish_live_run_after_with_observer(
     for envelope in &new_run_envelopes {
         live_hub.publish(envelope.clone());
     }
-    // ponytail: re-projects the run journal's usage per publish; accumulate
-    // incrementally if long runs make this slow.
-    let breakdown = full_run_usage_accumulator(settings, run_id)
-        .ok()
-        .and_then(|usage| usage.breakdown());
-    if let Ok(Some(envelope)) = run_upsert_envelope_with_usage(settings, run_id, breakdown.as_ref())
-    {
+    if let Ok(Some(envelope)) = run_upsert_envelope(settings, run_id) {
         live_hub.publish(envelope);
     }
     // Best-effort: workflow log projection must never fail the publish path.
@@ -470,6 +461,142 @@ mod incremental_usage_tests {
         assert_eq!(
             store.read_run_record(&paths).unwrap().unwrap().token_usage,
             Some(20)
+        );
+    }
+
+    #[test]
+    fn real_publisher_preserves_parent_rollup_usage_live_and_stopped_without_scanning_stopped_events(
+    ) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let settings = test_settings(temp.path());
+        let project = temp.path().join("project");
+        fs::create_dir_all(&project).expect("project");
+        let store = RunStore::for_settings(&settings);
+
+        let mut parent = RunRecord::new("parent-live", project.to_string_lossy().into_owned());
+        parent.model = "gpt-5".into();
+        parent.status = "running".into();
+        let parent_paths = store
+            .create_run(CreateRunRequest {
+                record: parent,
+                ..Default::default()
+            })
+            .expect("parent run");
+
+        let mut child = RunRecord::new("child-live", project.to_string_lossy().into_owned());
+        child.model = "gpt-5.4".into();
+        child.status = "running".into();
+        child.parent_run_id = Some("parent-live".into());
+        child.parent_node_id = Some("delegate".into());
+        child.root_run_id = Some("parent-live".into());
+        child.child_invocation_index = Some(1);
+        let child_paths = store
+            .create_run(CreateRunRequest {
+                record: child,
+                ..Default::default()
+            })
+            .expect("child run");
+
+        let hub = WorkspaceLiveHub::new(
+            &spark_storage::ConversationStore::open(&settings.data_dir).unwrap(),
+        );
+        let receiver = hub.subscribe();
+
+        // Both parent and child emit CodergenAdapter events (omitting model on payload so
+        // each run uses its own fallback_model).
+        let mut parent_event = RawRuntimeEvent::new("CodergenAdapter", "parent-live");
+        parent_event.payload = serde_json::from_value(json!({
+            "node_id": "plan",
+            "adapter_event_type": "codex_app_server_request_completed",
+            "payload": {"token_usage": {"input_tokens": 80, "output_tokens": 20}}
+        }))
+        .expect("parent payload");
+        store
+            .append_event(&parent_paths, parent_event)
+            .expect("parent usage");
+
+        let mut child_event = RawRuntimeEvent::new("CodergenAdapter", "child-live");
+        child_event.payload = serde_json::from_value(json!({
+            "node_id": "plan",
+            "adapter_event_type": "codex_app_server_session_event",
+            "payload": {"token_usage": {"input_tokens": 200, "output_tokens": 50}}
+        }))
+        .expect("child payload");
+        store
+            .append_event(&child_paths, child_event)
+            .expect("child usage");
+
+        // Active tree: publish_live_run_after on parent must emit rolled-up parent + child usage
+        // (100 + 250 = 350), not parent-only (100), without mutating parent's record_json.
+        let cursor = publish_live_run_after(&settings, &hub, "parent-live", None);
+        let active_upsert = upsert(&receiver);
+        assert_eq!(active_upsert["run_id"], "parent-live");
+        assert_eq!(active_upsert["token_usage"], 350);
+        assert_eq!(
+            active_upsert["token_usage_breakdown"]["by_model"]["gpt-5"]["total_tokens"],
+            100
+        );
+        assert_eq!(
+            active_upsert["token_usage_breakdown"]["by_model"]["gpt-5.4"]["total_tokens"],
+            250
+        );
+        assert_eq!(
+            store
+                .read_run_record(&parent_paths)
+                .unwrap()
+                .unwrap()
+                .token_usage,
+            None,
+            "live overlay must not mutate parent record_json"
+        );
+
+        // Stop child and parent (parent's record_json stores only its own 100 tokens while
+        // subtree_usage_json persists rolled-up 350 tokens).
+        store
+            .update_run_record("child-live", |record| {
+                record.status = "completed".into();
+                record.token_usage = Some(250);
+            })
+            .expect("complete child");
+        store
+            .update_run_record("parent-live", |record| {
+                record.status = "completed".into();
+                record.token_usage = Some(100);
+            })
+            .expect("complete parent");
+
+        // Wipe run_events to prove stopped run.upsert serves persisted subtree_usage_json
+        // with zero run_events scans (and does not clobber with parent-only usage).
+        let conn = rusqlite::Connection::open(
+            settings
+                .data_dir
+                .join(spark_storage::conversation::STATE_DATABASE_FILE_NAME),
+        )
+        .expect("open sqlite");
+        conn.execute("DELETE FROM run_events", [])
+            .expect("wipe run_events");
+        drop(conn);
+
+        publish_live_run_after(&settings, &hub, "parent-live", cursor);
+        let stopped_upsert = upsert(&receiver);
+        assert_eq!(stopped_upsert["run_id"], "parent-live");
+        assert_eq!(stopped_upsert["token_usage"], 350);
+        assert_eq!(
+            stopped_upsert["token_usage_breakdown"]["by_model"]["gpt-5"]["total_tokens"],
+            100
+        );
+        assert_eq!(
+            stopped_upsert["token_usage_breakdown"]["by_model"]["gpt-5.4"]["total_tokens"],
+            250
+        );
+        assert_eq!(
+            store
+                .read_run_record(&parent_paths)
+                .unwrap()
+                .unwrap()
+                .token_usage,
+            Some(100),
+            "parent record_json must keep only parent own usage"
         );
     }
 }

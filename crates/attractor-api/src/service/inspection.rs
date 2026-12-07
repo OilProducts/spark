@@ -1,7 +1,7 @@
 //! Read-only pipeline routes: detail, checkpoint, context, result,
 //! journal, events, executions and graph preview.
 
-use attractor_runtime::{RunBundle, RunStore, RuntimeControls};
+use attractor_runtime::{ChildRunMeta, RunMeta, RunStore, RuntimeControls};
 use serde_json::{json, Value};
 
 use super::{run_flow_project, AttractorApiService};
@@ -12,12 +12,12 @@ use crate::types::RuntimeRouteResponse;
 impl AttractorApiService {
     pub fn get_pipeline(&self, pipeline_id: &str) -> RuntimeRouteResponse {
         let store = RunStore::for_settings(&self.settings);
-        match store.read_run_bundle(pipeline_id) {
-            Ok(Some(bundle)) => {
+        match store.read_run_meta_with_usage(pipeline_id) {
+            Ok(Some(meta)) => {
                 let children = store
-                    .list_child_run_bundles(pipeline_id)
+                    .list_child_run_metas(pipeline_id)
                     .unwrap_or_else(|_| Vec::new());
-                RuntimeRouteResponse::json(200, pipeline_detail_payload(&bundle, &children))
+                RuntimeRouteResponse::json(200, pipeline_detail_payload(&meta, &children))
             }
             Ok(None) => RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"})),
             Err(error) => RuntimeRouteResponse::json(500, json!({"detail": error.to_string()})),
@@ -94,8 +94,8 @@ impl AttractorApiService {
             Err(detail) => return RuntimeRouteResponse::json(400, json!({"detail": detail})),
         };
         let store = RunStore::for_settings(&self.settings);
-        let mut entries = match store.read_run_bundle(pipeline_id) {
-            Ok(Some(bundle)) => bundle.journal,
+        let page = match store.read_journal_page(pipeline_id, before_sequence, limit) {
+            Ok(Some(page)) => page,
             Ok(None) => {
                 return RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"}))
             }
@@ -103,22 +103,16 @@ impl AttractorApiService {
                 return RuntimeRouteResponse::json(500, json!({"detail": error.to_string()}))
             }
         };
-        entries.sort_by(|left, right| right.sequence.cmp(&left.sequence));
-        if let Some(before_sequence) = before_sequence {
-            entries.retain(|entry| entry.sequence < before_sequence);
-        }
-        let has_older = entries.len() > limit;
-        entries.truncate(limit);
-        let oldest_sequence = entries.last().map(|entry| entry.sequence);
-        let newest_sequence = entries.first().map(|entry| entry.sequence);
+        let oldest_sequence = page.entries.last().map(|entry| entry.sequence);
+        let newest_sequence = page.entries.first().map(|entry| entry.sequence);
         RuntimeRouteResponse::json(
             200,
             json!({
                 "pipeline_id": pipeline_id,
-                "entries": entries,
+                "entries": page.entries,
                 "oldest_sequence": oldest_sequence,
                 "newest_sequence": newest_sequence,
-                "has_older": has_older,
+                "has_older": page.has_older,
             }),
         )
     }
@@ -134,14 +128,14 @@ impl AttractorApiService {
         };
         let store = RunStore::for_settings(&self.settings);
         let Some(after_sequence) = after_sequence else {
-            return match store.read_run_meta(pipeline_id) {
-                Ok(Some(_)) => RuntimeRouteResponse::event_stream(200, ""),
-                Ok(None) => RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"})),
+            return match store.run_exists(pipeline_id) {
+                Ok(true) => RuntimeRouteResponse::event_stream(200, ""),
+                Ok(false) => RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"})),
                 Err(error) => RuntimeRouteResponse::json(500, json!({"detail": error.to_string()})),
             };
         };
-        let bundle = match store.read_run_bundle(pipeline_id) {
-            Ok(Some(bundle)) => bundle,
+        let entries = match store.read_journal_after(pipeline_id, after_sequence) {
+            Ok(Some(entries)) => entries,
             Ok(None) => {
                 return RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"}))
             }
@@ -149,12 +143,6 @@ impl AttractorApiService {
                 return RuntimeRouteResponse::json(500, json!({"detail": error.to_string()}))
             }
         };
-        let mut entries = bundle
-            .journal
-            .into_iter()
-            .filter(|entry| entry.sequence > after_sequence)
-            .collect::<Vec<_>>();
-        entries.sort_by_key(|entry| entry.sequence);
         let mut stream = String::new();
         for entry in entries {
             let payload = serde_json::to_string(&entry)
@@ -212,7 +200,7 @@ impl AttractorApiService {
     }
 }
 
-fn pipeline_detail_payload(bundle: &RunBundle, children: &[RunBundle]) -> Value {
+fn pipeline_detail_payload(bundle: &RunMeta, children: &[ChildRunMeta]) -> Value {
     let mut payload = bundle
         .record
         .as_ref()
@@ -330,7 +318,7 @@ fn normalized_run_project_path(record: Option<&attractor_core::RunRecord>) -> Op
         .map(|path| path.to_string_lossy().into_owned())
 }
 
-fn child_run_summaries(children: &[RunBundle]) -> Vec<Value> {
+fn child_run_summaries(children: &[ChildRunMeta]) -> Vec<Value> {
     children
         .iter()
         .map(|child| {
@@ -350,8 +338,8 @@ fn child_run_summaries(children: &[RunBundle]) -> Vec<Value> {
                 "project_path": normalized_project_path,
                 "record": child_record,
                 "checkpoint": child.checkpoint,
-                "journal_count": child.journal.len(),
-                "event_count": child.raw_events.len(),
+                "journal_count": child.event_count,
+                "event_count": child.event_count,
                 "executions": executions,
             })
         })
