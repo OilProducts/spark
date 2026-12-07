@@ -1101,6 +1101,7 @@ fn flow_question_is_answered_from_state_the_turn_is_not_woken_for() {
         runtime_mode: Default::default(),
         project_path: Some(temp.path().to_path_buf()),
         metadata: BTreeMap::new(),
+        ..CodergenBackendRequest::default()
     };
 
     // Another process records the answer; only the flow's poll can see it.

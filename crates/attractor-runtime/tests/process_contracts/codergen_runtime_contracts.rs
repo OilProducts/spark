@@ -640,10 +640,20 @@ impl spark_agent_adapter::CodergenBackend for StatusEventsBackend {
 
     fn run_with_event_sink(
         &mut self,
-        _request: spark_agent_adapter::CodergenBackendRequest,
+        request: spark_agent_adapter::CodergenBackendRequest,
         event_sink: Option<spark_agent_adapter::CodergenEventSink>,
     ) -> Result<spark_agent_adapter::CodergenBackendOutput, spark_agent_adapter::CodergenError>
     {
+        let conv_id = request
+            .metadata
+            .get("spark.runtime.conversation_id")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let storage = request
+            .conversation_store
+            .as_ref()
+            .zip(request.storage_project_path.as_deref())
+            .zip(conv_id.as_deref());
         let events = self
             .0
             .clone()
@@ -656,7 +666,23 @@ impl spark_agent_adapter::CodergenBackend for StatusEventsBackend {
             })
             .collect::<Vec<_>>();
         if let Some(sink) = &event_sink {
-            events.iter().cloned().for_each(|event| sink(event));
+            for event in &events {
+                if let Some(((store, project_path), conv_id)) = storage {
+                    let raw = &event.payload["turn_stream_event"];
+                    if raw["kind"] == "user_message_delivered" {
+                        if let Some(item_id) = raw["source"]["item_id"].as_str() {
+                            let repo =
+                                spark_storage::ConversationRepository::new(Arc::clone(store));
+                            let message = raw["message"].as_str().unwrap_or_default();
+                            repo.accept_live_steer(conv_id, project_path, item_id, message)
+                                .expect("accept live steer");
+                            repo.record_message_delivery(conv_id, project_path, item_id, true)
+                                .expect("record message delivery");
+                        }
+                    }
+                }
+                sink(event.clone());
+            }
         }
         Ok(spark_agent_adapter::CodergenBackendOutput {
             response: spark_agent_adapter::CodergenBackendResponse::Text("done".to_string()),
@@ -879,6 +905,7 @@ fn node_transcripts_keep_agent_events_and_messages_sent_into_the_turn() {
         ),
         (Some("user"), Some("complete"), Some("Use the docs."))
     );
+    assert!(read["delivered_at"].is_string(), "{read}");
     let unread = messages["segment-user-message-steer-2"];
     assert_eq!(
         (unread["status"].as_str(), unread["content"].as_str()),
@@ -889,6 +916,178 @@ fn node_transcripts_keep_agent_events_and_messages_sent_into_the_turn() {
         Some("Not sent: the turn ended before the agent read it.")
     );
     assert!(read["order"].as_i64().unwrap() < unread["order"].as_i64().unwrap());
+}
+
+/// `execute_codergen` aligns `spark.runtime.conversation_id` with SQLite's
+/// `execution_conversation_id` and carries the store + normalized project path;
+/// when `send_live_message` returns `false`, the broker cleans up the
+/// `delivery_pending` segment without queueing a follow-up turn, and rejects
+/// with `no_live_session` once the execution settles.
+#[test]
+fn codergen_steer_broker_uses_execution_conversation_id_and_cleans_up_failed_send() {
+    struct SteerProbeBackend {
+        broker: spark_agent_adapter::CodergenSessionInterventionBroker,
+        observed: Arc<
+            Mutex<
+                Option<(
+                    String,
+                    String,
+                    spark_agent_adapter::CodergenChildInterventionResult,
+                )>,
+            >,
+        >,
+        post_request: Arc<Mutex<Option<spark_agent_adapter::ActiveCodergenSession>>>,
+    }
+
+    impl spark_agent_adapter::CodergenBackend for SteerProbeBackend {
+        fn run(
+            &mut self,
+            request: spark_agent_adapter::CodergenBackendRequest,
+        ) -> Result<spark_agent_adapter::CodergenBackendOutput, spark_agent_adapter::CodergenError>
+        {
+            self.run_with_event_sink(request, None)
+        }
+
+        fn run_with_event_sink(
+            &mut self,
+            request: spark_agent_adapter::CodergenBackendRequest,
+            _event_sink: Option<spark_agent_adapter::CodergenEventSink>,
+        ) -> Result<spark_agent_adapter::CodergenBackendOutput, spark_agent_adapter::CodergenError>
+        {
+            let conv_id = request
+                .metadata
+                .get("spark.runtime.conversation_id")
+                .and_then(Value::as_str)
+                .expect("spark.runtime.conversation_id")
+                .to_string();
+            let storage_project_path = request
+                .storage_project_path
+                .clone()
+                .expect("storage_project_path");
+            let session = spark_agent_adapter::ActiveCodergenSession {
+                node_id: request.node_id.clone(),
+                child_run_id: Some("run-1".to_string()),
+                root_run_id: Some("run-1".to_string()),
+                provider: "codex".to_string(),
+                model: request.model.clone(),
+                reasoning_effort: request.reasoning_effort.clone(),
+                project_path: request.project_path.clone(),
+                metadata: request.metadata.clone(),
+                live_turn: Some((
+                    request
+                        .project_path
+                        .as_ref()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                    conv_id.clone(),
+                )),
+                conversation_store: request.conversation_store.clone(),
+                storage_project_path: Some(storage_project_path.clone()),
+            };
+            *self.post_request.lock().unwrap() = Some(session.clone());
+            let _guard = self.broker.register(session);
+            let watermark = || {
+                request
+                    .conversation_store
+                    .as_ref()
+                    .unwrap()
+                    .database()
+                    .read(|read| Ok(read.watermark()))
+                    .unwrap()
+            };
+            let rev_before = watermark();
+            // No harness registered an Owner for this live turn, so send_live_message returns false.
+            let result = self.broker.request_child_intervention(
+                spark_agent_adapter::CodergenChildInterventionRequest {
+                    child_run_id: "run-1".to_string(),
+                    message: "Do not queue me".to_string(),
+                    parent_run_id: "run-1".to_string(),
+                    parent_node_id: String::new(),
+                    root_run_id: "run-1".to_string(),
+                    reason: String::new(),
+                    source: "human".to_string(),
+                    cycle: None,
+                    target_node_id: Some("task".to_string()),
+                    provider: None,
+                    model: None,
+                    reasoning_effort: None,
+                },
+            );
+            // Two commits: accept_live_steer (delivery_pending) then record_message_delivery(false) (deleted).
+            assert_eq!(watermark(), rev_before + 2);
+            *self.observed.lock().unwrap() = Some((conv_id, storage_project_path, result));
+            Ok(spark_agent_adapter::CodergenBackendOutput::text("done"))
+        }
+    }
+
+    let temp = tempdir().unwrap();
+    let paths = run_paths(&temp);
+    let store = spark_storage::ConversationStore::open(temp.path().join("spark-home")).unwrap();
+    let broker = spark_agent_adapter::CodergenSessionInterventionBroker::default();
+    let observed = Arc::new(Mutex::new(None));
+    let post_session = Arc::new(Mutex::new(None));
+
+    let broker_for_factory = broker.clone();
+    let observed_for_factory = Arc::clone(&observed);
+    let post_for_factory = Arc::clone(&post_session);
+    let outcome = run_task_node(&paths, &store, None, move || {
+        Box::new(SteerProbeBackend {
+            broker: broker_for_factory.clone(),
+            observed: Arc::clone(&observed_for_factory),
+            post_request: Arc::clone(&post_for_factory),
+        })
+    })
+    .expect("node executes");
+    assert!(!outcome.is_error(), "{outcome:?}");
+
+    let (conv_id, storage_project_path, result) = observed.lock().unwrap().take().unwrap();
+    assert_eq!(conv_id, task_conversation_id());
+    assert!(!storage_project_path.is_empty());
+    assert_eq!(result.status, "rejected", "{result:?}");
+    assert_eq!(result.reason, "no_live_session", "{result:?}");
+
+    let stored = task_stored(&store);
+    assert!(
+        stored
+            .segments
+            .iter()
+            .all(|seg| seg["kind"] != "user_message"),
+        "failed send must clean up delivery_pending segment: {:?}",
+        stored.segments
+    );
+    assert_eq!(
+        stored.turns.len(),
+        2,
+        "failed run_node steer must not queue a follow-up user turn: {:?}",
+        stored.turns
+    );
+
+    // Once the execution settled, accept_live_steer rejects with no_live_session.
+    let rev_settled = store.database().read(|read| Ok(read.watermark())).unwrap();
+    let stale_session = post_session.lock().unwrap().take().unwrap();
+    let _guard = broker.register(stale_session);
+    let after_settle =
+        broker.request_child_intervention(spark_agent_adapter::CodergenChildInterventionRequest {
+            child_run_id: "run-1".to_string(),
+            message: "After settle".to_string(),
+            parent_run_id: "run-1".to_string(),
+            parent_node_id: String::new(),
+            root_run_id: "run-1".to_string(),
+            reason: String::new(),
+            source: "human".to_string(),
+            cycle: None,
+            target_node_id: Some("task".to_string()),
+            provider: None,
+            model: None,
+            reasoning_effort: None,
+        });
+    assert_eq!(after_settle.status, "rejected", "{after_settle:?}");
+    assert_eq!(after_settle.reason, "no_live_session", "{after_settle:?}");
+    assert_eq!(
+        store.database().read(|read| Ok(read.watermark())).unwrap(),
+        rev_settled
+    );
 }
 
 /// A running subagent shows live and updates in place where it started; its
