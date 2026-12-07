@@ -168,8 +168,6 @@ impl WorkspaceConversationService {
         request: ConversationTurnRequest,
         mode: TurnStart,
     ) -> WorkspaceResult<(Option<PreparedConversationTurn>, TurnAcceptance)> {
-        let _references =
-            spark_storage::settings::lock_profile_references(&self.settings.config_dir)?;
         let project_path = self.chat_project_path(conversation_id, &request.project_path)?;
         let (message, attachment_ids) = match mode {
             TurnStart::Queued(turn) => (

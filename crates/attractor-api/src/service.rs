@@ -10,7 +10,6 @@ use serde_json::json;
 use spark_common::settings::SparkSettings;
 
 use crate::router::dispatch_attractor_route;
-use crate::runtime_control::execution_placement_settings;
 use crate::types::RuntimeRouteResponse;
 
 mod artifacts;
@@ -25,14 +24,11 @@ mod runs;
 mod steer;
 
 pub type RuntimeHandlerRunnerFactory = Arc<dyn Fn() -> RuntimeHandlerRunner + Send + Sync>;
-pub type ContainerCommandRunnerFactory =
-    Arc<dyn Fn() -> Box<dyn attractor_execution::ContainerCommandRunner> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct AttractorApiService {
     settings: SparkSettings,
     runtime_handler_runner_factory: RuntimeHandlerRunnerFactory,
-    container_command_runner_factory: Option<ContainerCommandRunnerFactory>,
     run_event_observer: Option<attractor_runtime::RunEventObserver>,
 }
 
@@ -51,17 +47,8 @@ impl AttractorApiService {
         Self {
             settings,
             runtime_handler_runner_factory,
-            container_command_runner_factory: None,
             run_event_observer: None,
         }
-    }
-
-    pub fn with_container_command_runner_factory(
-        mut self,
-        factory: ContainerCommandRunnerFactory,
-    ) -> Self {
-        self.container_command_runner_factory = Some(factory);
-        self
     }
 
     pub fn with_run_event_observer(
@@ -80,20 +67,11 @@ impl AttractorApiService {
         }
     }
 
-    fn observed_node_executor(
-        &self,
-        selection: attractor_execution::ExecutionProfileSelection,
-    ) -> attractor_execution::ContainerizedNodeExecutor {
+    fn observed_node_executor(&self) -> RuntimeHandlerRunner {
         let runner = (self.runtime_handler_runner_factory.as_ref())();
-        let runner = match &self.run_event_observer {
+        match &self.run_event_observer {
             Some(observer) => runner.with_run_event_observer(observer.clone()),
             None => runner,
-        };
-        let executor = attractor_execution::ContainerizedNodeExecutor::new(selection, runner)
-            .keep_container_open();
-        match &self.container_command_runner_factory {
-            Some(factory) => executor.with_boxed_command_runner(factory()),
-            None => executor,
         }
     }
 
@@ -118,10 +96,6 @@ impl AttractorApiService {
     /// then user definitions, then the bundled library.
     pub fn flow_roots(&self, project_path: Option<&str>) -> FlowRoots {
         flow_roots(&self.settings, project_path)
-    }
-
-    pub fn get_execution_placement_settings(&self) -> RuntimeRouteResponse {
-        execution_placement_settings(&self.settings)
     }
 
     /// Dispatches an in-process request, whose body is JSON.

@@ -151,22 +151,6 @@ impl AttractorApiService {
                 failed.push(json!({"run_id": record.run_id, "code": "recovery_corrupt_lineage"}));
                 continue;
             }
-            if record
-                .execution_profile_id
-                .as_deref()
-                .is_none_or(str::is_empty)
-            {
-                self.fail_recovery(
-                    &store,
-                    &record.run_id,
-                    "recovery_unrecoverable_placement",
-                    "child run record has no execution profile id",
-                );
-                lineage_failures.insert(record.run_id.clone());
-                failed.push(
-                    json!({"run_id": record.run_id, "code": "recovery_unrecoverable_placement"}),
-                );
-            }
         }
 
         for record in records {
@@ -287,12 +271,7 @@ impl AttractorApiService {
                     match self.recover_root(&store, run_id, recovery_live) {
                         Ok(()) => resumed.push(run_id.to_string()),
                         Err(error) => {
-                            self.fail_recovery(
-                                &store,
-                                run_id,
-                                "recovery_unrecoverable_placement",
-                                &error,
-                            );
+                            self.fail_recovery(&store, run_id, "recovery_unrecoverable", &error);
                             failed.push(json!({"run_id": run_id, "error": error}));
                             interrupted.push(run_id.to_string());
                         }

@@ -41,10 +41,6 @@ const RUN_RECORD_FIELDS: &[&str] = &[
     "parent_node_id",
     "root_run_id",
     "child_invocation_index",
-    "execution_mode",
-    "execution_profile_id",
-    "execution_container_image",
-    "execution_profile_capabilities",
     "execution_lock",
     "effective_flow_hash",
     "cleanup_error",
@@ -127,9 +123,6 @@ pub fn normalize_record(record: &mut RunRecord) {
                 lock.queue_position = None;
             }
         }
-    }
-    if record.execution_mode.trim().is_empty() {
-        record.execution_mode = "native".to_string();
     }
     if record.llm_provider.trim().is_empty() && !record.provider.trim().is_empty() {
         record.llm_provider = record.provider.trim().to_string();

@@ -748,7 +748,6 @@ fn definition_with_source(
             mode: "static".to_string(),
             flow_name: "ops/run.dot".to_string(),
             static_context: Map::from_iter([("origin".to_string(), json!("compat"))]),
-            execution_profile_id: None,
         },
         source,
         created_at: "2026-06-22T16:16:08Z".to_string(),

@@ -44,8 +44,6 @@ fn record(run_id: &str, project_path: &str) -> RunRecord {
     record.flow_name = "compat-flow".to_string();
     record.model = "compat-model".to_string();
     record.started_at = "2026-06-22T17:40:17Z".to_string();
-    record.execution_profile_id = Some("native".to_string());
-    record.execution_profile_capabilities = Some(json!({}));
     record
 }
 
@@ -854,9 +852,6 @@ fn fixture_derived_python_api_run_roots_read_without_additive_caches() {
             "continued_from_run_id": null,
             "ended_at": "2026-06-22T17:40:17Z",
             "estimated_model_cost": null,
-            "execution_mode": "native",
-            "execution_profile_capabilities": {},
-            "execution_profile_id": "native",
             "flow_name": "",
             "git_branch": null,
             "git_commit": null,
@@ -890,16 +885,10 @@ fn fixture_derived_python_api_run_roots_read_without_additive_caches() {
             "completed_nodes": ["start"],
             "context": {
                 "_attractor.node_outcomes": {"start": {"status": "completed", "decision": "next"}},
-                "_attractor.runtime.execution_mode": "native",
-                "_attractor.runtime.execution_profile_capabilities": {},
-                "_attractor.runtime.execution_profile_id": "native",
                 "_attractor.runtime.launch_model": "compat-model",
                 "_attractor.runtime.launch_provider": "codex",
                 "context.topic": "compat",
                 "current_node": "done",
-                "execution_mode": "native",
-                "execution_profile_capabilities": {},
-                "execution_profile_id": "native",
                 "graph.default_max_retries": 0,
                 "graph.goal": "Capture API runtime durability",
                 "graph.release": "compat",
@@ -927,7 +916,6 @@ fn fixture_derived_python_api_run_roots_read_without_additive_caches() {
         .expect("record");
     assert_eq!(record.run_id, "run-m0-i04-api");
     assert_eq!(record.status, "completed");
-    assert_eq!(record.execution_mode, "native");
 
     let checkpoint = attractor_runtime::read_checkpoint(&paths)
         .expect("read fixture checkpoint")

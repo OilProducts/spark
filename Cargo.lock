@@ -315,7 +315,6 @@ version = "0.1.0"
 dependencies = [
  "attractor-core",
  "attractor-dsl",
- "attractor-execution",
  "attractor-runtime",
  "serde",
  "serde_json",
@@ -349,23 +348,6 @@ dependencies = [
  "spark-common",
  "tempfile",
  "thiserror 1.0.69",
-]
-
-[[package]]
-name = "attractor-execution"
-version = "0.1.0"
-dependencies = [
- "attractor-core",
- "attractor-dsl",
- "attractor-runtime",
- "serde",
- "serde_json",
- "spark-agent-adapter",
- "spark-common",
- "spark-storage",
- "tempfile",
- "thiserror 1.0.69",
- "toml 0.8.23",
 ]
 
 [[package]]
@@ -4357,7 +4339,6 @@ name = "spark-server"
 version = "0.1.0"
 dependencies = [
  "attractor-dsl",
- "attractor-execution",
  "attractor-runtime",
  "reqwest 0.12.28",
  "rusqlite",
@@ -4416,7 +4397,6 @@ dependencies = [
  "attractor-api",
  "attractor-core",
  "attractor-dsl",
- "attractor-execution",
  "attractor-runtime",
  "fs2",
  "reqwest 0.12.28",

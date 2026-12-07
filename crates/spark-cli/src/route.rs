@@ -533,11 +533,6 @@ pub(crate) fn route(
         ["project", "register"] => {
             let mut project = Map::new();
             put(&mut project, "project_path", Some(id.clone()));
-            put(
-                &mut project,
-                "execution_profile_id",
-                value_of(m, "execution-profile"),
-            );
             ApiRequestPlan {
                 body: body(project),
                 ..request(Post, "/workspace/api/projects/register".to_string())
@@ -574,19 +569,6 @@ pub(crate) fn route(
             if let Some(favorite) = m.try_get_one::<bool>("favorite").ok().flatten() {
                 state.insert("is_favorite".to_string(), Value::Bool(*favorite));
             }
-            if switch_of(m, "clear-execution-profile") {
-                state.insert("execution_profile_id".to_string(), Value::Null);
-            }
-            put(
-                &mut state,
-                "execution_profile_id",
-                value_of(m, "execution-profile"),
-            );
-            put(
-                &mut state,
-                "expected_revision",
-                value_of(m, "expected-revision"),
-            );
             ApiRequestPlan {
                 body: body(state),
                 ..request(Patch, "/workspace/api/projects/state".to_string())
@@ -830,19 +812,17 @@ pub(crate) fn route(
         }
         ["settings", "get"] => {
             let conversation_handle = value_of(m, "conversation");
+            let conversation_id = value_of(m, "conversation-id");
             let client_id = value_of(m, "client");
-            let settings_project = if switch_of(m, "workspace")
-                || conversation_handle.is_some()
-                || client_id.is_some()
-            {
-                explicit_project.clone()
-            } else {
+            let settings_project = if conversation_id.is_some() {
                 defaulted_project.clone()
+            } else {
+                explicit_project.clone()
             };
             let query = query(&[
                 ("project_path", settings_project),
                 ("conversation_handle", conversation_handle),
-                ("conversation_id", value_of(m, "conversation-id")),
+                ("conversation_id", conversation_id),
                 ("client_id", client_id),
             ]);
             request(Get, format!("/workspace/api/settings{query}"))

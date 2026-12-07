@@ -185,7 +185,6 @@ fn manufacture_orphaned_waiting_run(
     let store = RunStore::for_settings(settings);
     let flow = flow(gate_flow_json());
     let mut record = attractor_core::RunRecord::new(run_id, workdir.to_string_lossy());
-    record.execution_profile_id = Some("native".to_string());
     record.flow_name = "recovery-gate".to_string();
     let launch_context = attractor_core::LaunchContext::empty();
     let runtime_context = attractor_core::ContextMap::from([(
@@ -263,8 +262,6 @@ fn startup_recovery_resumes_a_linked_orphaned_child_in_place() {
     let mut root = attractor_core::RunRecord::new("tree-root", workdir.to_string_lossy());
     root.flow_name = "tree-root".to_string();
     root.root_run_id = Some("tree-root".to_string());
-    root.execution_profile_id = Some("native".to_string());
-    root.execution_profile_capabilities = Some(json!({"network": false}));
     root.execution_lock = Some(attractor_core::RunExecutionLock {
         scope: "project".to_string(),
         key: "tree".to_string(),
@@ -314,8 +311,6 @@ fn startup_recovery_resumes_a_linked_orphaned_child_in_place() {
     child.parent_node_id = Some("branch".to_string());
     child.root_run_id = Some("tree-root".to_string());
     child.child_invocation_index = Some(1);
-    child.execution_profile_id = root.execution_profile_id.clone();
-    child.execution_profile_capabilities = root.execution_profile_capabilities.clone();
     child.execution_lock = root.execution_lock.clone().map(|mut lock| {
         lock.state = "inherited".to_string();
         lock
@@ -411,11 +406,6 @@ fn startup_recovery_resumes_a_linked_orphaned_child_in_place() {
     assert_eq!(child.parent_node_id.as_deref(), Some("branch"));
     assert_eq!(child.root_run_id.as_deref(), Some("tree-root"));
     assert_eq!(child.child_invocation_index, Some(1));
-    assert_eq!(child.execution_profile_id.as_deref(), Some("native"));
-    assert_eq!(
-        child.execution_profile_capabilities,
-        Some(json!({"network": false}))
-    );
     let lock = child.execution_lock.as_ref().expect("child lock metadata");
     assert_eq!(
         lock.identity,
@@ -438,8 +428,7 @@ fn recovery_pause_with_checkpoint_lag_consumes_the_durable_response() {
     std::fs::create_dir_all(&workdir).expect("workdir");
     let store = RunStore::for_settings(&settings);
     let flow = flow(paused_recovery_flow_json());
-    let mut record = attractor_core::RunRecord::new("pause-answered", workdir.to_string_lossy());
-    record.execution_profile_id = Some("native".to_string());
+    let record = attractor_core::RunRecord::new("pause-answered", workdir.to_string_lossy());
     let paths = prepare_fresh_run(
         &store,
         &record,
@@ -613,8 +602,7 @@ fn recovery_pause_survives_two_startups_without_retry_authorization() {
     std::fs::create_dir_all(&workdir).expect("workdir");
     let store = RunStore::for_settings(&settings);
     let flow = flow(paused_recovery_flow_json());
-    let mut record = attractor_core::RunRecord::new("paused-twice", workdir.to_string_lossy());
-    record.execution_profile_id = Some("native".to_string());
+    let record = attractor_core::RunRecord::new("paused-twice", workdir.to_string_lossy());
     let paths = prepare_fresh_run(
         &store,
         &record,
@@ -1629,7 +1617,8 @@ fn startup_recovery_marks_orphaned_running_runs_failed() {
     let launch_context = attractor_core::LaunchContext::empty();
     let runtime_context = attractor_core::ContextMap::default();
 
-    // A root and its child, both left in `running` by a dead process.
+    // A root without a captured flow and its child without parent_node_id, both
+    // left in `running` by a dead process, cannot resume and must be marked failed.
     for (run_id, parent) in [
         ("run-orphan-running-root", None),
         ("run-orphan-running-child", Some("run-orphan-running-root")),
@@ -1641,7 +1630,7 @@ fn startup_recovery_marks_orphaned_running_runs_failed() {
             &store,
             &record,
             &flow,
-            Some(definition_json(gate_flow_json())),
+            parent.map(|_| definition_json(gate_flow_json())),
             None,
             &launch_context,
             &runtime_context,
@@ -1706,7 +1695,6 @@ fn ambiguous_child_invocations_leave_parent_terminal_and_never_resume_it() {
     ] {
         let mut record = attractor_core::RunRecord::new(run_id, workdir.to_string_lossy());
         record.flow_name = "recovery-gate".to_string();
-        record.execution_profile_id = Some("native".to_string());
         record.root_run_id = Some("ambiguous-parent".to_string());
         if let Some(parent) = parent {
             record.parent_run_id = Some(parent.to_string());
@@ -1801,7 +1789,6 @@ fn seed_failed_retry_tree(settings: &SparkSettings) -> RunStore {
         record.parent_node_id = parent.map(|_| "branch".into());
         record.root_run_id = Some("retry-root".into());
         record.child_invocation_index = parent.map(|_| 1);
-        record.execution_profile_id = Some("native".into());
         let mut context = attractor_core::ContextMap::from([
             ("internal.run_id".into(), json!(id)),
             ("internal.root_run_id".into(), json!("retry-root")),

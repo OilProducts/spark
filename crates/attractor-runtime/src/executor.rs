@@ -1131,38 +1131,7 @@ pub fn prepare_fresh_run(
 }
 
 fn seed_execution_record_context(context: &mut AttractorContext, record: &RunRecord) -> Result<()> {
-    let execution_mode = if record.execution_mode.trim().is_empty() {
-        "native"
-    } else {
-        record.execution_mode.trim()
-    };
-    let profile_id = record
-        .execution_profile_id
-        .as_deref()
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    let container_image = record
-        .execution_container_image
-        .as_deref()
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    let capabilities = record
-        .execution_profile_capabilities
-        .clone()
-        .unwrap_or_else(|| json!([]));
     for (key, value) in [
-        ("_attractor.runtime.execution_mode", json!(execution_mode)),
-        ("_attractor.runtime.execution_profile_id", json!(profile_id)),
-        (
-            "_attractor.runtime.execution_container_image",
-            json!(container_image),
-        ),
-        (
-            "_attractor.runtime.execution_profile_capabilities",
-            capabilities,
-        ),
         ("internal.run_id", json!(record.run_id.clone())),
         (
             "internal.root_run_id",

@@ -37,8 +37,6 @@ fn start_pipeline_from_a_saved_flow_persists_run_and_returns_launch_metadata() {
     assert_eq!(response.body["pipeline_id"], json!("run-api-start"));
     assert_eq!(response.body["model"], json!("compat-model"));
     assert_eq!(response.body["llm_provider"], json!("codex"));
-    assert_eq!(response.body["execution_mode"], json!("native"));
-    assert_eq!(response.body["execution_profile_id"], json!("native"));
     assert_eq!(response.body["diagnostics"], json!([]));
     assert_eq!(response.body["errors"], json!([]));
 
@@ -100,7 +98,6 @@ fn start_pipeline_from_a_saved_flow_persists_run_and_returns_launch_metadata() {
     assert_eq!(record.status, "completed");
     assert_eq!(record.spec_id.as_deref(), Some("spec-1"));
     assert_eq!(record.plan_id.as_deref(), Some("plan-1"));
-    assert_eq!(record.execution_mode, "native");
     assert_eq!(
         record.launch_context,
         Some(
@@ -632,7 +629,6 @@ fn retry_route_executes_the_prepared_run() {
         "run-retry-exec",
         project_path.to_string_lossy().to_string(),
     );
-    record.execution_profile_id = Some("native".to_string());
     record.flow_name = "retry-exec".to_string();
     record.status = "failed".to_string();
     record.agent_settings = [("task".to_string(), Default::default())].into();
@@ -761,10 +757,6 @@ fn launch_defaults_follow_precedence_and_capture_profiles_without_mutating_histo
             context["internal.model_defaults_snapshot"]["source"],
             "workspace"
         );
-        assert_eq!(
-            context["internal.execution_profile_snapshot"]["profile"]["id"],
-            "native"
-        );
     }
     let previous = RunStore::for_settings(&settings)
         .read_run_bundle("workspace")
@@ -779,206 +771,6 @@ fn launch_defaults_follow_precedence_and_capture_profiles_without_mutating_histo
         ..Default::default()
     });
     assert_eq!(invalid.body["status"], "validation_error");
-}
-
-#[test]
-fn worktree_launch_takes_private_defaults_from_the_owning_project() {
-    let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
-    fs::create_dir_all(&settings.config_dir).unwrap();
-    fs::write(
-        settings.config_dir.join("spark.toml"),
-        "[models]\nprovider = 'codex'\nmodel = 'workspace-model'\n\
-         [execution_profiles.owner]\nlabel = 'Owner'\nmode = 'native'\n\
-         [execution_profiles.worktree]\nlabel = 'Worktree'\nmode = 'native'\n",
-    )
-    .unwrap();
-    let owner = temp.path().join("owner");
-    let worktree = temp.path().join("checkouts/run");
-    let registry = spark_storage::ProjectRegistry::new(&settings.data_dir);
-    for (path, name) in [(&owner, "owner"), (&worktree, "worktree")] {
-        let path = path.to_str().unwrap();
-        registry.ensure_project_paths(path).unwrap();
-        let revision = registry.project_settings(path).unwrap().revision;
-        registry
-            .update_project_record(
-                path,
-                spark_storage::ProjectRecordUpdate {
-                    expected_revision: Some(revision),
-                    execution_profile_id: Some(Some(name.into())),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-    }
-    let service = AttractorApiService::new(settings.clone());
-    let flow = crate::install_flow(
-        &settings,
-        json!({
-            "schema_version": "2",
-            "id": "owning_project",
-            "nodes": {
-                "start": {
-                    "kind": "start",
-                    "config": {"kind": "start"},
-                    "routes": {"next": {"to": "end", "description": "Enter the first workflow step."}}
-                },
-                "end": {
-                    "kind": "exit",
-                    "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}
-                }
-            }
-        }),
-    );
-    for (project_path, expected) in [(Some(&owner), "owner"), (None, "worktree")] {
-        let response = service.start_pipeline(PipelineStartRequest {
-            wait: Some(true),
-            flow_name: Some(flow.clone()),
-            working_directory: worktree.to_string_lossy().into_owned(),
-            project_path: project_path.map(|path| path.to_string_lossy().into_owned()),
-            ..Default::default()
-        });
-        assert_eq!(response.body["status"], "started", "{response:?}");
-        assert_eq!(response.body["model"], "workspace-model");
-        assert_eq!(response.body["execution_profile_id"], expected);
-    }
-}
-
-/// A launch that starts while a default writer holds the profile-reference
-/// lock observes that writer's whole result: never the old installation
-/// profiles with the project's reset execution profile.
-#[test]
-fn launch_reads_installation_and_project_defaults_as_one_state() {
-    let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
-    fs::create_dir_all(&settings.config_dir).unwrap();
-    let core = settings.config_dir.join("spark.toml");
-    fs::write(
-        &core,
-        "[models]\nprovider = 'codex'\nmodel = 'workspace-a'\n\
-         [execution_profiles.owner]\nlabel = 'Owner'\nmode = 'native'\n",
-    )
-    .unwrap();
-    let project = temp.path().join("project");
-    let project = project.to_str().unwrap();
-    let registry = spark_storage::ProjectRegistry::new(&settings.data_dir);
-    registry.ensure_project_paths(project).unwrap();
-    let revision = registry.project_settings(project).unwrap().revision;
-    registry
-        .update_project_record(
-            project,
-            spark_storage::ProjectRecordUpdate {
-                expected_revision: Some(revision),
-                execution_profile_id: Some(Some("owner".into())),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    let flow = crate::install_flow(
-        &settings,
-        json!({
-            "schema_version": "2",
-            "id": "coherent_defaults",
-            "nodes": {
-                "start": {
-                    "kind": "start",
-                    "config": {"kind": "start"},
-                    "routes": {"next": {"to": "end", "description": "Enter the first workflow step."}}
-                },
-                "end": {
-                    "kind": "exit",
-                    "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}
-                }
-            }
-        }),
-    );
-    let service = AttractorApiService::new(settings.clone());
-    let writer = spark_storage::settings::lock_profile_references(&settings.config_dir).unwrap();
-    let (started_tx, started_rx) = std::sync::mpsc::channel();
-    let response = std::thread::scope(|scope| {
-        let launch = scope.spawn(|| {
-            started_tx.send(()).unwrap();
-            service.start_pipeline(PipelineStartRequest {
-                wait: Some(true),
-                flow_name: Some(flow.clone()),
-                working_directory: project.into(),
-                project_path: Some(project.into()),
-                ..Default::default()
-            })
-        });
-        started_rx.recv().unwrap();
-        // Give the launch time to reach its reads before the writer finishes.
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        fs::write(
-            &core,
-            "[models]\nprovider = 'codex'\nmodel = 'workspace-b'\n",
-        )
-        .unwrap();
-        let revision = registry.project_settings(project).unwrap().revision;
-        registry
-            .update_project_record(
-                project,
-                spark_storage::ProjectRecordUpdate {
-                    expected_revision: Some(revision),
-                    execution_profile_id: Some(None),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        drop(writer);
-        launch.join().unwrap()
-    });
-    assert_eq!(response.body["status"], "started", "{response:?}");
-    assert_eq!(response.body["model"], "workspace-b");
-    assert_eq!(response.body["execution_profile_id"], "native");
-}
-
-#[test]
-fn retry_retains_captured_execution_profile_after_configuration_changes() {
-    let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
-    fs::create_dir_all(&settings.config_dir).unwrap();
-    let path = settings.config_dir.join("spark.toml");
-    fs::write(&path, "[models]\nprovider='codex'\nmodel='test-model'\n[execution_defaults]\nexecution_profile_id='stable'\n[execution_profiles.stable]\nmode='native'\nlabel='Captured'\ncapabilities=['filesystem']\n[execution_profiles.stable.metadata]\nmarker='original'\n").unwrap();
-    let service = AttractorApiService::new(settings.clone());
-    let response = service.start_pipeline(PipelineStartRequest {
-        wait: Some(true),
-        run_id: Some("captured-execution".into()),
-        flow_name: Some(crate::install_flow(&settings, simple_flow())),
-        working_directory: temp.path().join("project").to_string_lossy().into_owned(),
-        ..Default::default()
-    });
-    assert_eq!(response.body["status"], "started");
-    let store = RunStore::for_settings(&settings);
-    store
-        .update_run_record("captured-execution", |record| {
-            record.status = "failed".into()
-        })
-        .unwrap();
-    fs::write(&path, "invalid = [").unwrap();
-    let response = service.retry_pipeline_route("captured-execution");
-    assert_eq!(response.status_code, 200, "{response:?}");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let bundle = store
-            .read_run_bundle("captured-execution")
-            .unwrap()
-            .unwrap();
-        let record = bundle.record.unwrap();
-        if record.status == "completed" {
-            assert_eq!(
-                bundle.checkpoint.unwrap().context["internal.execution_profile_snapshot"]
-                    ["profile"]["metadata"]["marker"],
-                "original"
-            );
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "Retry did not complete: {record:?}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
 }
 
 /// `a` authors a model and effort, `b` and `c` share session `s`, and `r`

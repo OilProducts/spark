@@ -7,25 +7,9 @@ use spark_workspace::projects::{ProjectRegistrationRequest, ProjectStateUpdate};
 use spark_workspace::{WorkspaceError, WorkspaceProjectService};
 
 #[test]
-fn project_service_validates_execution_profile_selection() {
+fn project_service_registers_and_updates_project_state() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
-    fs::create_dir_all(&settings.config_dir).expect("config");
-    fs::write(
-        settings.config_dir.join("spark.toml"),
-        r#"
-[execution_profiles.native-dev]
-label = "Native Dev"
-mode = "native"
-
-[execution_profiles.disabled]
-label = "Disabled"
-mode = "native"
-enabled = false
-"#
-        .trim(),
-    )
-    .expect("profiles");
     let service = WorkspaceProjectService::new(settings.clone());
     let project_dir = temp.path().join("project");
     fs::create_dir_all(&project_dir).expect("project");
@@ -35,11 +19,9 @@ enabled = false
             &crate::shared_store(&settings.data_dir),
             ProjectRegistrationRequest {
                 project_path: project_dir.to_string_lossy().into_owned(),
-                execution_profile_id: Some("native-dev".to_string()),
             },
         )
         .expect("register");
-    assert_eq!(record.execution_profile_id.as_deref(), Some("native-dev"));
 
     rusqlite::Connection::open(
         settings
@@ -69,42 +51,13 @@ enabled = false
             &crate::shared_store(&settings.data_dir),
             ProjectRegistrationRequest {
                 project_path: record.project_path.clone(),
-                execution_profile_id: None,
             },
         )
         .unwrap();
     assert!(reopened.last_opened_at > updated.last_opened_at);
     assert_eq!(reopened.created_at, record.created_at);
-    assert_eq!(reopened.execution_profile_id, record.execution_profile_id);
     assert_eq!(reopened.last_accessed_at, updated.last_accessed_at);
     assert!(reopened.is_favorite);
-
-    let missing = service
-        .update_project_state(
-            &crate::shared_store(&settings.data_dir),
-            ProjectStateUpdate {
-                project_path: project_dir.to_string_lossy().into_owned(),
-                execution_profile_id: Some(Some("missing".to_string())),
-                ..ProjectStateUpdate::default()
-            },
-        )
-        .expect_err("missing profile");
-    assert_eq!(missing.to_string(), "Unknown execution profile: missing");
-
-    let disabled = service
-        .update_project_state(
-            &crate::shared_store(&settings.data_dir),
-            ProjectStateUpdate {
-                project_path: project_dir.to_string_lossy().into_owned(),
-                execution_profile_id: Some(Some("disabled".to_string())),
-                ..ProjectStateUpdate::default()
-            },
-        )
-        .expect_err("disabled profile");
-    assert_eq!(
-        disabled.to_string(),
-        "Execution profile is disabled: disabled"
-    );
 }
 
 #[test]
@@ -113,12 +66,11 @@ fn project_service_registers_without_writing_definitions() {
     let settings = settings(temp.path());
     let service = WorkspaceProjectService::new(settings.clone());
     let registry = spark_storage::ProjectRegistry::new(&settings.data_dir);
-    let register = |path: &Path, profile: Option<&str>| {
+    let register = |path: &Path| {
         service.register_project(
             &crate::shared_store(&settings.data_dir),
             ProjectRegistrationRequest {
                 project_path: path.to_string_lossy().into_owned(),
-                execution_profile_id: profile.map(str::to_string),
             },
         )
     };
@@ -131,7 +83,7 @@ fn project_service_registers_without_writing_definitions() {
 
     let project = temp.path().join("project");
     fs::create_dir_all(&project).unwrap();
-    register(&project, None).expect("register");
+    register(&project).expect("register");
     assert!(recorded(&project));
     assert!(!project.join(".spark").exists());
 
@@ -139,7 +91,7 @@ fn project_service_registers_without_writing_definitions() {
     let definitions = project.join(".spark/definitions");
     fs::create_dir_all(definitions.join("roles")).unwrap();
     fs::write(definitions.join("roles/coordinator.md"), "ours\n").unwrap();
-    register(&project, None).expect("register again");
+    register(&project).expect("register again");
     assert_eq!(
         fs::read_dir(&definitions).unwrap().count(),
         1,
@@ -151,13 +103,8 @@ fn project_service_registers_without_writing_definitions() {
     );
 
     let missing = temp.path().join("missing");
-    assert!(register(&missing, None).is_err());
+    assert!(register(&missing).is_err());
     assert!(!missing.exists() && !recorded(&missing));
-
-    let unprofiled = temp.path().join("unprofiled");
-    fs::create_dir_all(&unprofiled).unwrap();
-    assert!(register(&unprofiled, Some("missing")).is_err());
-    assert!(!unprofiled.join(".spark").exists() && !recorded(&unprofiled));
 }
 
 #[test]
@@ -284,7 +231,6 @@ fn project_service_lists_conversation_summaries_for_python_created_state() {
             &crate::shared_store(&settings.data_dir),
             ProjectRegistrationRequest {
                 project_path: project_dir.to_string_lossy().into_owned(),
-                execution_profile_id: None,
             },
         )
         .expect("register");
@@ -540,7 +486,6 @@ fn missing_project_profile_lookup_keeps_native_fallback_without_registration() {
         },
     );
     assert_eq!(response.body["status"], "started", "{:?}", response.body);
-    assert_eq!(response.body["execution_profile_id"], "native");
     // Launch creates the project's work area, never its registration.
     assert_eq!(
         registry
@@ -573,7 +518,6 @@ fn project_state_updates_never_resurrect_deleted_projects() {
                 &store,
                 ProjectRegistrationRequest {
                     project_path: path.to_string_lossy().into_owned(),
-                    execution_profile_id: None,
                 },
             )
             .expect("register")
@@ -675,7 +619,6 @@ fn project_removal_keeps_a_usable_worktree_memory_and_a_writable_run() {
             &store,
             ProjectRegistrationRequest {
                 project_path: project_dir.to_string_lossy().into_owned(),
-                execution_profile_id: None,
             },
         )
         .expect("register");

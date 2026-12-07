@@ -36,11 +36,6 @@ pub(crate) fn project_list_text(payload: &Value) -> String {
             .get("folder_exists")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let profile = project
-            .get("execution_profile_id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
 
         let mut flags = Vec::new();
         if is_default {
@@ -60,9 +55,6 @@ pub(crate) fn project_list_text(payload: &Value) -> String {
         }
         if !flags.is_empty() {
             write!(&mut text, " [{}]", flags.join(", ")).expect("writing to String cannot fail");
-        }
-        if let Some(profile) = profile {
-            write!(&mut text, " (profile: {profile})").expect("writing to String cannot fail");
         }
         text.push('\n');
     }

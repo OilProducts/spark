@@ -485,7 +485,6 @@ async fn typed_json_routes_need_a_json_media_type() {
         ("POST", "/workspace/api/projects/register"),
         ("PATCH", "/workspace/api/settings"),
         ("POST", "/workspace/api/settings/validate"),
-        ("PATCH", "/attractor/api/execution-placement-settings"),
     ] {
         for content_type in [None, Some("text/plain")] {
             let mut builder = Request::builder().method(method).uri(uri);

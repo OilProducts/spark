@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use spark_common::project::{build_project_id, normalize_project_path};
 use time::OffsetDateTime;
 
-use crate::conversation::{open_state_database, STATE_DATABASE_FILE_NAME};
+use crate::conversation::open_state_database;
 use crate::error::{Result, StorageError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,7 +28,6 @@ pub struct ProjectRecord {
     pub last_accessed_at: Option<String>,
     pub is_favorite: bool,
     pub active_conversation_id: Option<String>,
-    pub execution_profile_id: Option<String>,
     /// The Home project, rooted at the user's home folder; it can't be removed.
     #[serde(default)]
     pub is_default: bool,
@@ -48,26 +47,14 @@ pub struct DeletedProjectRecord {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProjectRecordUpdate {
-    pub expected_revision: Option<String>,
     pub display_name: Option<String>,
     pub last_accessed_at: Option<Option<String>>,
     pub is_favorite: Option<bool>,
     pub active_conversation_id: Option<Option<String>>,
-    pub execution_profile_id: Option<Option<String>>,
 }
 
-/// A project's private execution default, with the revision that
-/// guards its edits: `"absent"` for an unregistered project.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectSettings {
-    pub revision: String,
-    pub execution_profile_id: Option<String>,
-}
-
-const ABSENT_REVISION: &str = "absent";
 const PROJECT_COLUMNS: &str = "project_id, project_path, display_name, created_at, \
-    last_opened_at, last_accessed_at, is_favorite, active_conversation_id, \
-    execution_profile_id, is_default";
+    last_opened_at, last_accessed_at, is_favorite, active_conversation_id, is_default";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectRegistry {
@@ -87,10 +74,6 @@ impl ProjectRegistry {
 
     fn connection(&self) -> Result<Connection> {
         open_state_database(&self.home_dir)
-    }
-
-    fn database_path(&self) -> PathBuf {
-        self.home_dir.join(STATE_DATABASE_FILE_NAME)
     }
 
     /// Run `work` in one immediate transaction on a fresh connection.
@@ -145,28 +128,12 @@ impl ProjectRegistry {
     }
 
     pub fn register_project(&self, project_path: &str) -> Result<ProjectRecord> {
-        self.register_project_with_execution_profile(project_path, None)
-    }
-
-    pub fn register_project_with_execution_profile(
-        &self,
-        project_path: &str,
-        initial_profile: Option<&str>,
-    ) -> Result<ProjectRecord> {
         let project_paths = self.project_paths(project_path)?;
         self.write(|connection| {
-            if initial_profile.is_some()
-                && read_record(connection, &project_paths.project_id)?.is_some()
-            {
-                return Err(StorageError::SettingsConflict {
-                    path: self.database_path(),
-                });
-            }
             self.ensure_project_paths_in(connection, project_path)?;
             connection.execute(
-                "UPDATE projects SET last_opened_at = ?2, \
-                 execution_profile_id = coalesce(?3, execution_profile_id) WHERE project_id = ?1",
-                params![project_paths.project_id, iso_now(), initial_profile],
+                "UPDATE projects SET last_opened_at = ?2 WHERE project_id = ?1",
+                params![project_paths.project_id, iso_now()],
             )?;
             read_record(connection, &project_paths.project_id)?
                 .ok_or_else(|| invalid_project_path(project_path, "Unable to register project."))
@@ -198,23 +165,9 @@ impl ProjectRegistry {
         project_path: &str,
         update: ProjectRecordUpdate,
     ) -> Result<ProjectRecord> {
-        if update.execution_profile_id.is_some() && update.expected_revision.is_none() {
-            return Err(StorageError::SettingsValidation {
-                path: self.database_path(),
-                reason: "expected_revision is required to change project execution settings."
-                    .into(),
-            });
-        }
         let project_paths = self.project_paths(project_path)?;
         let id = project_paths.project_id.clone();
         self.write(|connection| {
-            if let Some(expected) = &update.expected_revision {
-                if *expected != settings_revision(connection, &id)? {
-                    return Err(StorageError::SettingsConflict {
-                        path: self.database_path(),
-                    });
-                }
-            }
             self.ensure_project_paths_in(connection, project_path)?;
             let mut changes: Vec<(&str, Option<String>)> = Vec::new();
             if let Some(name) = update.display_name.and_then(normalize_optional_string) {
@@ -232,17 +185,6 @@ impl ProjectRegistry {
                     value.and_then(normalize_optional_string),
                 ));
             }
-            if let Some(value) = update.execution_profile_id {
-                changes.push((
-                    "execution_profile_id",
-                    value.and_then(normalize_optional_string),
-                ));
-                connection.execute(
-                    "UPDATE projects SET settings_revision = settings_revision + 1 \
-                     WHERE project_id = ?1",
-                    [&id],
-                )?;
-            }
             for (column, value) in changes {
                 connection.execute(
                     &format!("UPDATE projects SET {column} = ?2 WHERE project_id = ?1"),
@@ -257,30 +199,6 @@ impl ProjectRegistry {
             }
             read_record(connection, &id)?
                 .ok_or_else(|| invalid_project_path(project_path, "Unable to register project."))
-        })
-    }
-
-    /// The project's stored execution default.
-    pub fn project_settings(&self, project_path: &str) -> Result<ProjectSettings> {
-        let id = self.project_paths(project_path)?.project_id;
-        let connection = self.connection()?;
-        let row = connection
-            .query_row(
-                "SELECT registration || '-' || settings_revision, \
-                 execution_profile_id FROM projects WHERE project_id = ?1",
-                [&id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
-            )
-            .optional()?;
-        let Some((revision, execution_profile_id)) = row else {
-            return Ok(ProjectSettings {
-                revision: ABSENT_REVISION.into(),
-                execution_profile_id: None,
-            });
-        };
-        Ok(ProjectSettings {
-            revision,
-            execution_profile_id,
         })
     }
 
@@ -373,8 +291,7 @@ fn project_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRecord> {
         last_accessed_at: row.get(5)?,
         is_favorite: row.get(6)?,
         active_conversation_id: row.get(7)?,
-        execution_profile_id: row.get(8)?,
-        is_default: row.get(9)?,
+        is_default: row.get(8)?,
     })
 }
 
@@ -394,18 +311,6 @@ pub(crate) fn require_registered(connection: &Connection, project_id: &str) -> R
             project_id: project_id.to_string(),
         })
     }
-}
-
-fn settings_revision(connection: &Connection, project_id: &str) -> Result<String> {
-    Ok(connection
-        .query_row(
-            "SELECT registration || '-' || settings_revision FROM projects \
-             WHERE project_id = ?1",
-            [project_id],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
-        .unwrap_or_else(|| ABSENT_REVISION.to_string()))
 }
 
 fn normalize_optional_string(value: String) -> Option<String> {

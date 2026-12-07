@@ -567,7 +567,6 @@ fn protected_definition(id: &str) -> TriggerDefinition {
             mode: "static".to_string(),
             flow_name: "ops/run".to_string(),
             static_context: Map::from_iter([("origin".to_string(), json!("compat"))]),
-            execution_profile_id: None,
         },
         source: Map::new(),
         created_at: "2026-06-22T16:16:08Z".to_string(),
@@ -2080,14 +2079,6 @@ async fn project_inbox_trigger_issue_and_role_cli_use_the_real_routes() {
         listed.contains(&format!("project: {project} [favorite]")),
         "{listed}"
     );
-    // The server requires the revision to change the execution profile.
-    let refused = spark(&["project", "state", project, "--clear-execution-profile"]);
-    assert_eq!(refused.status.code(), Some(1));
-    assert!(
-        stderr(&refused).contains("expected_revision"),
-        "{}",
-        stderr(&refused)
-    );
 
     // Without a registered harness, Antigravity's route answers at once.
     assert_eq!(
@@ -2172,29 +2163,10 @@ async fn project_inbox_trigger_issue_and_role_cli_use_the_real_routes() {
     );
 
     // Existing HTTP clients resolve relative project paths against the server's
-    // working directory; settings read and write both accept that same path.
+    // working directory.
     let relative = "src";
     assert!(std::env::current_dir().unwrap().join(relative).is_dir());
     let _ = json_of(spark(&["project", "register", relative]));
-    let fetched = json_of(spark(&["settings", "get", "--project", relative]));
-    let revision = fetched["execution"]["revision"].clone();
-    assert!(!revision.is_null(), "{fetched}");
-    let saved = json_of(spark(&[
-        "settings",
-        "set",
-        "--json",
-        &serde_json::json!({
-            "expected_revision": revision,
-            "section": "project_execution",
-            "value": {"project_path": relative, "execution_profile_id": null}
-        })
-        .to_string(),
-    ]));
-    assert!(
-        saved["project_execution"]["revision"].is_string()
-            || saved["execution"]["revision"].is_string(),
-        "{saved}"
-    );
     let _ = json_of(spark(&["project", "delete", relative]));
     let listed = ok(spark(&["project", "list", "--text"]));
     assert!(

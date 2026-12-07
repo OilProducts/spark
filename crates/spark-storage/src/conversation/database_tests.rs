@@ -322,7 +322,7 @@ fn tool_outputs_work_and_older_schema_versions_fail_closed() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("spark-home");
     let database = ConversationDatabase::open(&home).expect("open");
-    assert_eq!(STATE_DATABASE_SCHEMA_VERSION, 10);
+    assert_eq!(STATE_DATABASE_SCHEMA_VERSION, 11);
     database
         .write(|write| {
             write.put_conversation(&conversation("c1", "/p", "t1"))?;

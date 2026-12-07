@@ -51,39 +51,6 @@ fn project_registry_registers_lists_and_survives_restart_as_rows() {
             .expect("list"),
         vec![record.clone()]
     );
-
-    // Private execution defaults live on the project row.
-    let path = record.project_path.as_str();
-    let first = registry.project_settings(path).unwrap().revision;
-    registry
-        .update_project_record(
-            path,
-            ProjectRecordUpdate {
-                expected_revision: Some(first.clone()),
-                execution_profile_id: Some(Some("native-dev".into())),
-                ..ProjectRecordUpdate::default()
-            },
-        )
-        .unwrap();
-    let restarted = ProjectRegistry::new(&home);
-    let second = restarted.project_settings(path).unwrap().revision;
-    assert_ne!(second, first);
-    assert_eq!(
-        restarted.project_settings(path).unwrap(),
-        spark_storage::ProjectSettings {
-            revision: second,
-            execution_profile_id: Some("native-dev".into()),
-        }
-    );
-    assert_eq!(
-        restarted
-            .read_project_record(path)
-            .unwrap()
-            .unwrap()
-            .execution_profile_id
-            .as_deref(),
-        Some("native-dev")
-    );
     assert!(!project_root.join("project.toml").exists());
 }
 
@@ -110,9 +77,6 @@ fn project_registry_never_reads_project_toml() {
     assert!(registry.list_project_records().unwrap().is_empty());
     let record = registry.register_project(project_path).unwrap();
     assert_eq!(record.display_name, "file-created");
-    assert_eq!(record.execution_profile_id, None);
-    let settings = registry.project_settings(project_path).unwrap();
-    assert_eq!(settings.execution_profile_id, None);
     assert_eq!(
         fs::read_to_string(root.join("project.toml")).unwrap(),
         stray
@@ -132,15 +96,7 @@ fn project_registry_updates_optional_state_and_deletes_project_handles() {
             .expect("normalize")
             .to_string_lossy()
     );
-    assert_eq!(
-        registry
-            .project_settings("/projects/other")
-            .unwrap()
-            .revision,
-        "absent"
-    );
 
-    let revision = registry.project_settings(project_path).unwrap().revision;
     let updated = registry
         .update_project_record(
             project_path,
@@ -148,8 +104,6 @@ fn project_registry_updates_optional_state_and_deletes_project_handles() {
                 last_accessed_at: Some(Some("2026-02-03T04:05:06Z".to_string())),
                 is_favorite: Some(true),
                 active_conversation_id: Some(Some("conversation-1".to_string())),
-                execution_profile_id: Some(Some("native".to_string())),
-                expected_revision: Some(revision.clone()),
                 ..ProjectRecordUpdate::default()
             },
         )
@@ -159,24 +113,6 @@ fn project_registry_updates_optional_state_and_deletes_project_handles() {
         updated.active_conversation_id.as_deref(),
         Some("conversation-1")
     );
-    assert_eq!(updated.execution_profile_id.as_deref(), Some("native"));
-    // The settings revision moved, so the stale one conflicts.
-    assert!(matches!(
-        registry.update_project_record(
-            project_path,
-            ProjectRecordUpdate {
-                execution_profile_id: Some(None),
-                expected_revision: Some(revision.clone()),
-                ..ProjectRecordUpdate::default()
-            },
-        ),
-        Err(StorageError::SettingsConflict { .. })
-    ));
-    let stored = ProjectRegistry::new(&home)
-        .project_settings(project_path)
-        .unwrap();
-    assert_eq!(stored.execution_profile_id.as_deref(), Some("native"));
-    assert_ne!(stored.revision, revision);
 
     // Validation alone never removes anything; the store removes the
     // conversation files after tombstoning, then `G` once it is empty.
@@ -188,23 +124,6 @@ fn project_registry_updates_optional_state_and_deletes_project_handles() {
     store.delete_project(&deleted, &|_| {}).expect("delete");
     assert!(!project_root.exists());
     assert_eq!(registry.read_project_record(project_path).unwrap(), None);
-    assert_eq!(
-        registry.project_settings(project_path).unwrap().revision,
-        "absent"
-    );
-    // A revision read before the removal never matches the next registration.
-    registry.ensure_project_paths(project_path).unwrap();
-    assert!(matches!(
-        registry.update_project_record(
-            project_path,
-            ProjectRecordUpdate {
-                execution_profile_id: Some(Some("native".into())),
-                expected_revision: Some(stored.revision.clone()),
-                ..ProjectRecordUpdate::default()
-            },
-        ),
-        Err(StorageError::SettingsConflict { .. })
-    ));
 }
 
 /// A loaded record saves only over the payload it read: a change another
@@ -250,7 +169,7 @@ fn seed_historical_metadata(registry: &ProjectRegistry, path: &str) -> spark_sto
             "UPDATE projects SET display_name = 'Custom project name', \
              created_at = '2001-01-01T00:00:00Z', last_opened_at = '2002-01-01T00:00:00Z', \
              last_accessed_at = '2003-01-01T00:00:00Z', active_conversation_id = 'conversation-1', \
-             execution_profile_id = 'native', is_favorite = 1 WHERE project_id = ?1",
+             is_favorite = 1 WHERE project_id = ?1",
             [&paths.project_id],
         )
         .unwrap();

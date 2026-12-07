@@ -452,7 +452,6 @@ fn api_retry_and_recovery_work_cleanly_for_map_nodes() {
     crashed_record.flow_name = parent_name.clone();
     crashed_record.status = "running".to_string();
     crashed_record.root_run_id = Some(crashed_run_id.to_string());
-    crashed_record.execution_profile_id = Some("native".to_string());
     let crashed_paths = store
         .create_run(CreateRunRequest {
             record: crashed_record,

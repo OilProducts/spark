@@ -1,7 +1,5 @@
 use super::mission_contracts::{project, tool_flow, wait_for, wait_terminal, GatedAgent};
-use super::review_artifact_contracts::{
-    seed_conversation, settings, write_native_execution_profile,
-};
+use super::review_artifact_contracts::{seed_conversation, settings, write_default_model_settings};
 use serde_json::json;
 use spark_agent_adapter::{AgentTurnRequest, AGENT_INSTRUCTIONS_METADATA_KEY};
 use spark_common::settings::SparkSettings;
@@ -46,7 +44,7 @@ impl Harness {
         let temp = tempfile::tempdir().unwrap();
         let settings = settings(&temp.path().canonicalize().unwrap());
         let project = project(&settings);
-        write_native_execution_profile(&settings);
+        write_default_model_settings(&settings);
         seed_bundled_roles(&settings);
         seed_conversation(&settings, &project, "chat-sender");
         let agent = Arc::new(GatedAgent::default());
@@ -136,7 +134,6 @@ impl Harness {
                 FlowRunRequestCreateByHandleRequest {
                     flow_name: flow.into(),
                     summary: summary.into(),
-                    execution_profile_id: Some("native".into()),
                     ..Default::default()
                 },
             )

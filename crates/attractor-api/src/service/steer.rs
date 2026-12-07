@@ -143,23 +143,6 @@ impl AttractorApiService {
                         reasoning_effort: None,
                     })
                 }
-                // ponytail: a container node's session lives in its worker, which
-                // has no channel for live messages yet.
-                None if store
-                    .read_run_meta(run_id)
-                    .ok()
-                    .flatten()
-                    .and_then(|bundle| bundle.record)
-                    .is_some_and(|record| record.execution_mode != "native") =>
-                {
-                    rejected(
-                        run_id,
-                        Some(node_id.clone()),
-                        "container_execution_unsupported",
-                        "Steering cannot reach an agent running in a container execution profile."
-                            .to_string(),
-                    )
-                }
                 None => rejected(
                     run_id,
                     Some(node_id.clone()),

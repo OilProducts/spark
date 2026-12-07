@@ -4531,16 +4531,8 @@ fn assert_projects_changed(envelope: &Value) {
 async fn live_projects_invalidation_covers_register_state_updates_and_delete() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
-    fs::create_dir_all(&settings.config_dir).expect("config dir");
-    fs::write(
-        settings.config_dir.join("spark.toml"),
-        "[execution_profiles.dev]\nlabel = 'Development'\nmode = 'native'\n",
-    )
-    .expect("spark.toml");
     let project_a = temp.path().join("project-a");
-    let project_b = temp.path().join("project-b");
     fs::create_dir_all(&project_a).expect("project a");
-    fs::create_dir_all(&project_b).expect("project b");
 
     let app = crate::store_app_default(settings.clone());
 
@@ -4586,8 +4578,8 @@ async fn live_projects_invalidation_covers_register_state_updates_and_delete() {
         ": keepalive\n\n"
     );
 
-    // 1. Registering a project without an execution profile emits projects.changed,
-    //    not settings.changed, and is hidden when include_projects is omitted or false.
+    // 1. Registering a project emits projects.changed, not settings.changed,
+    //    and is hidden when include_projects is omitted or false.
     let registered = request(
         app.clone(),
         "POST",
@@ -4634,80 +4626,7 @@ async fn live_projects_invalidation_covers_register_state_updates_and_delete() {
     assert_no_live_frame(&mut settings_stream).await;
     assert_no_live_frame(&mut excluded_stream).await;
 
-    // 4. Changing execution_profile_id via PATCH /projects/state emits projects.changed
-    //    AND preserves existing settings.changed behavior.
-    let settings_view = json_body(
-        request(
-            app.clone(),
-            "GET",
-            &format!(
-                "/workspace/api/settings?project_path={}",
-                url_encode(path_a)
-            ),
-            None,
-        )
-        .await,
-    )
-    .await;
-    let rev = settings_view["execution"]["revision"]
-        .as_str()
-        .expect("revision");
-    let profiled = request(
-        app.clone(),
-        "PATCH",
-        "/workspace/api/projects/state",
-        Some(json!({
-            "project_path": path_a,
-            "execution_profile_id": "dev",
-            "expected_revision": rev
-        })),
-    )
-    .await;
-    assert_eq!(profiled.status(), StatusCode::OK);
-    assert_projects_changed(&next_envelope(&mut projects_stream).await);
-    let settings_event = next_envelope(&mut settings_stream).await;
-    assert_eq!(settings_event["type"], "settings.changed");
-    assert_eq!(settings_event["resource"]["kind"], "settings");
-    assert_eq!(settings_event["payload"]["scope"], "project");
-    assert_eq!(settings_event["payload"]["section"], "execution");
-    assert_no_live_frame(&mut excluded_stream).await;
-
-    // 5. Clearing execution_profile_id via PATCH /settings (project_execution) also
-    //    emits projects.changed and settings.changed.
-    let settings_view = json_body(
-        request(
-            app.clone(),
-            "GET",
-            &format!(
-                "/workspace/api/settings?project_path={}",
-                url_encode(path_a)
-            ),
-            None,
-        )
-        .await,
-    )
-    .await;
-    let rev = settings_view["execution"]["revision"]
-        .as_str()
-        .expect("revision");
-    let cleared = request(
-        app.clone(),
-        "PATCH",
-        "/workspace/api/settings",
-        Some(json!({
-            "section": "project_execution",
-            "expected_revision": rev,
-            "value": { "project_path": path_a, "execution_profile_id": null }
-        })),
-    )
-    .await;
-    assert_eq!(cleared.status(), StatusCode::OK);
-    assert_projects_changed(&next_envelope(&mut projects_stream).await);
-    let settings_event = next_envelope(&mut settings_stream).await;
-    assert_eq!(settings_event["type"], "settings.changed");
-    assert_eq!(settings_event["payload"]["section"], "execution");
-
-    // 6. Deleting a project emits projects.changed, not settings.changed.
+    // 4. Deleting a project emits projects.changed, not settings.changed.
     let deleted = request(
         app.clone(),
         "DELETE",
@@ -4721,26 +4640,6 @@ async fn live_projects_invalidation_covers_register_state_updates_and_delete() {
     assert_eq!(deleted.status(), StatusCode::OK);
     assert_projects_changed(&next_envelope(&mut projects_stream).await);
     assert_no_live_frame(&mut settings_stream).await;
-    assert_no_live_frame(&mut excluded_stream).await;
-
-    // 7. Registering with an initial execution_profile_id emits both projects.changed
-    //    and settings.changed.
-    let registered_b = request(
-        app.clone(),
-        "POST",
-        "/workspace/api/projects/register",
-        Some(json!({
-            "project_path": project_b,
-            "execution_profile_id": "dev"
-        })),
-    )
-    .await;
-    assert_eq!(registered_b.status(), StatusCode::OK);
-    assert_projects_changed(&next_envelope(&mut projects_stream).await);
-    let settings_event = next_envelope(&mut settings_stream).await;
-    assert_eq!(settings_event["type"], "settings.changed");
-    assert_eq!(settings_event["payload"]["scope"], "project");
-    assert_eq!(settings_event["payload"]["section"], "execution");
     assert_no_live_frame(&mut excluded_stream).await;
 }
 

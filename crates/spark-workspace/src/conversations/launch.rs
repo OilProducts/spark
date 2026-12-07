@@ -198,7 +198,6 @@ impl WorkspaceConversationService {
             "summary": summary,
             "project_path": working_directory.clone(),
             "launch_context": launch_context,
-            "execution_profile_id": request.action.execution_profile_id,
         });
         let response = self.start_workspace_flow_route_response(
             &working_directory,
@@ -325,10 +324,6 @@ impl WorkspaceConversationService {
                 .unwrap_or_default(),
             owner,
         );
-        let execution_profile_id = artifact
-            .get("execution_profile_id")
-            .and_then(Value::as_str)
-            .and_then(non_empty_string);
         // A malformed value fails the launch rather than dropping the overrides.
         let node_overrides = match serde_json::from_value(
             artifact.get("node_overrides").cloned().unwrap_or_default(),
@@ -363,7 +358,6 @@ impl WorkspaceConversationService {
                     .get("reasoning_effort")
                     .and_then(Value::as_str)
                     .and_then(non_empty_string),
-                execution_profile_id,
                 goal: artifact
                     .get("goal")
                     .and_then(Value::as_str)
@@ -436,7 +430,6 @@ struct NormalizedFlowRunRequestPayload {
     model: Option<String>,
     llm_provider: Option<String>,
     reasoning_effort: Option<String>,
-    execution_profile_id: Option<String>,
     node_overrides: Option<BTreeMap<String, NodeOverride>>,
 }
 
@@ -473,7 +466,6 @@ fn normalize_run_launch_request_payload(
         request.model.as_deref(),
         request.llm_provider.as_deref(),
         request.reasoning_effort.as_deref(),
-        request.execution_profile_id.as_deref(),
         request.node_overrides,
         "spark run start",
     )
@@ -487,7 +479,6 @@ fn normalize_flow_run_payload_fields(
     model: Option<&str>,
     llm_provider: Option<&str>,
     reasoning_effort: Option<&str>,
-    execution_profile_id: Option<&str>,
     node_overrides: Option<BTreeMap<String, NodeOverride>>,
     source_name: &str,
 ) -> WorkspaceResult<NormalizedFlowRunRequestPayload> {
@@ -509,7 +500,6 @@ fn normalize_flow_run_payload_fields(
         reasoning_effort: reasoning_effort
             .and_then(non_empty_string)
             .map(|value| launch_effort(llm_provider, value)),
-        execution_profile_id: execution_profile_id.and_then(non_empty_string),
         node_overrides: node_overrides.filter(|overrides| !overrides.is_empty()),
     })
 }
@@ -546,11 +536,6 @@ fn copy_payload_options_to_artifact(target: &mut Value, payload: &NormalizedFlow
         target,
         "reasoning_effort",
         payload.reasoning_effort.as_deref(),
-    );
-    set_optional_artifact_string(
-        target,
-        "execution_profile_id",
-        payload.execution_profile_id.as_deref(),
     );
     match payload.node_overrides.as_ref() {
         Some(node_overrides) => set_value(target, "node_overrides", json!(node_overrides)),

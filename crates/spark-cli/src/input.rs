@@ -94,11 +94,6 @@ pub(crate) fn launch_body(
         body.insert("node_overrides".to_string(), Value::Object(overrides));
     }
     model_fields(&mut body, m);
-    put(
-        &mut body,
-        "execution_profile_id",
-        value_of(m, "execution-profile"),
-    );
     Ok(body)
 }
 

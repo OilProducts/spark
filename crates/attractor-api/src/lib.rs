@@ -21,10 +21,10 @@ pub use router::{
     handle_attractor_request_with_runtime_handler_runner_factory, handle_preview_request,
 };
 pub use run_registry::run_has_live_executor;
-pub use runtime_control::{execution_placement_settings, RuntimeControlService};
+pub use runtime_control::RuntimeControlService;
 pub use service::{
     default_runtime_handler_runner_factory, flow_roots, harness_runtime_handler_runner_factory,
-    AttractorApiService, ContainerCommandRunnerFactory, RuntimeHandlerRunnerFactory,
+    AttractorApiService, RuntimeHandlerRunnerFactory,
 };
 pub use types::{
     ContinuePipelineRequest, HumanAnswerRequest, NodeOverride, PipelineMetadataUpdateRequest,

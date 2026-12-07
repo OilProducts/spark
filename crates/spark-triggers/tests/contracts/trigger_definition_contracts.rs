@@ -834,7 +834,6 @@ fn protected_definition(id: &str) -> TriggerDefinition {
             mode: "static".to_string(),
             flow_name: "ops/run.dot".to_string(),
             static_context: Map::from_iter([("origin".to_string(), json!("test"))]),
-            execution_profile_id: None,
         },
         source: Map::new(),
         created_at: "2026-06-22T16:16:08Z".to_string(),

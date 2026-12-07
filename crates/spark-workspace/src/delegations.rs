@@ -547,11 +547,6 @@ fn caller(
                     "Run {run_id} has ended ({status}); it cannot delegate."
                 )));
             }
-            if record.execution_mode != "native" {
-                return Err(WorkspaceError::Forbidden(format!(
-                    "Run {run_id} is not a native run; only native runs can delegate."
-                )));
-            }
             let owner = inbox::run_owner(settings, &run_id)?.map(|owner| owner.conversation_id);
             Ok((format!("run:{run_id}"), owner))
         }

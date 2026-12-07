@@ -14,18 +14,14 @@ use crate::errors::{WorkspaceError, WorkspaceResult};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectRegistrationRequest {
     pub project_path: String,
-    #[serde(default)]
-    pub execution_profile_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProjectStateUpdate {
-    pub expected_revision: Option<String>,
     pub project_path: String,
     pub last_accessed_at: Option<Option<String>>,
     pub is_favorite: Option<bool>,
     pub active_conversation_id: Option<Option<String>>,
-    pub execution_profile_id: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,29 +91,15 @@ impl WorkspaceProjectService {
         store: &spark_storage::ConversationStore,
         request: ProjectRegistrationRequest,
     ) -> WorkspaceResult<ProjectRecord> {
-        let _references =
-            spark_storage::settings::lock_profile_references(&self.settings.config_dir)?;
         let project_path = normalize_project_path_or_400(&request.project_path)?;
         store.register_project(&project_path, || {
             let registry = self.registry();
-            if request.execution_profile_id.is_some()
-                && registry.read_project_record(&project_path)?.is_some()
-            {
-                return Err(WorkspaceError::Validation("Use the project settings update with expected_revision to change an existing execution profile.".into()));
-            }
-            let execution_profile_id = self
-                .validate_project_execution_profile_id(request.execution_profile_id.as_deref())?;
             if !Path::new(&project_path).is_dir() {
                 return Err(WorkspaceError::Validation(format!(
                     "Project directory not found: {project_path}"
                 )));
             }
-            registry
-                .register_project_with_execution_profile(
-                    &project_path,
-                    execution_profile_id.as_deref(),
-                )
-                .map_err(Into::into)
+            registry.register_project(&project_path).map_err(Into::into)
         })
     }
 
@@ -129,28 +111,7 @@ impl WorkspaceProjectService {
         store: &spark_storage::ConversationStore,
         request: ProjectStateUpdate,
     ) -> WorkspaceResult<ProjectRecord> {
-        let _references =
-            spark_storage::settings::lock_profile_references(&self.settings.config_dir)?;
         let project_path = normalize_project_path_or_400(&request.project_path)?;
-        let execution_profile_id = match request.execution_profile_id {
-            Some(value) => Some(self.validate_project_execution_profile_id(value.as_deref())?),
-            None => None,
-        };
-        if execution_profile_id.is_some() && request.expected_revision.is_none() {
-            return Err(WorkspaceError::Validation(
-                "expected_revision is required to change project execution settings.".into(),
-            ));
-        }
-        if execution_profile_id.is_some()
-            && self
-                .registry()
-                .read_project_record(&project_path)?
-                .is_none()
-        {
-            return Err(WorkspaceError::NotFound(
-                "Register the project before editing its defaults.".into(),
-            ));
-        }
         store.update_project(&project_path, || {
             let Some(before) = self.registry().read_project_record(&project_path)? else {
                 return Err(WorkspaceError::NotFound(
@@ -160,17 +121,13 @@ impl WorkspaceProjectService {
             let after = self.registry().update_project_record(
                 &project_path,
                 ProjectRecordUpdate {
-                    expected_revision: request.expected_revision,
                     last_accessed_at: request.last_accessed_at,
                     is_favorite: request.is_favorite,
                     active_conversation_id: request.active_conversation_id,
-                    execution_profile_id,
                     ..ProjectRecordUpdate::default()
                 },
             )?;
-            if before.is_favorite != after.is_favorite
-                || before.execution_profile_id != after.execution_profile_id
-                || before.display_name != after.display_name
+            if before.is_favorite != after.is_favorite || before.display_name != after.display_name
             {
                 store.notify_projects_changed();
             }
@@ -390,54 +347,6 @@ impl WorkspaceProjectService {
             ));
         }
         Ok(normalized)
-    }
-
-    pub(crate) fn validate_project_execution_profile_id(
-        &self,
-        execution_profile_id: Option<&str>,
-    ) -> WorkspaceResult<Option<String>> {
-        let normalized_profile_id = execution_profile_id.unwrap_or("").trim().to_string();
-        if normalized_profile_id.is_empty() {
-            return Ok(None);
-        }
-        let execution_placement = attractor_api::execution_placement_settings(&self.settings).body;
-        if execution_placement
-            .get("validation_errors")
-            .and_then(Value::as_array)
-            .map(|errors| !errors.is_empty())
-            .unwrap_or(false)
-        {
-            return Err(WorkspaceError::Validation(
-                "Execution profile settings are invalid; fix [execution_profiles] in spark.toml before selecting a project default."
-                    .to_string(),
-            ));
-        }
-        let Some(profiles) = execution_placement
-            .get("profiles")
-            .and_then(Value::as_array)
-        else {
-            return Err(WorkspaceError::Validation(
-                "Execution profile settings did not return a profile list.".to_string(),
-            ));
-        };
-        let profile = profiles.iter().find(|profile| {
-            profile
-                .get("id")
-                .and_then(Value::as_str)
-                .map(|id| id.trim() == normalized_profile_id)
-                .unwrap_or(false)
-        });
-        let Some(profile) = profile else {
-            return Err(WorkspaceError::Validation(format!(
-                "Unknown execution profile: {normalized_profile_id}"
-            )));
-        };
-        if profile.get("enabled").and_then(Value::as_bool) != Some(true) {
-            return Err(WorkspaceError::Validation(format!(
-                "Execution profile is disabled: {normalized_profile_id}"
-            )));
-        }
-        Ok(Some(normalized_profile_id))
     }
 }
 

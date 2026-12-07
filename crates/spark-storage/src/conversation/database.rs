@@ -23,7 +23,7 @@ use crate::error::{Result, StorageError};
 /// File name of the state database inside the Spark home.
 pub const STATE_DATABASE_FILE_NAME: &str = "state.sqlite3";
 /// Schema version written to `store_meta`; any other stored version fails closed.
-pub const STATE_DATABASE_SCHEMA_VERSION: i64 = 10;
+pub const STATE_DATABASE_SCHEMA_VERSION: i64 = 11;
 /// Maximum rows returned by one catch-up before a resync is required.
 pub const CATCH_UP_MAX_ROWS: usize = 1000;
 /// Maximum payload bytes returned by one catch-up before a resync is required.
@@ -201,13 +201,7 @@ CREATE TABLE projects (
     last_accessed_at TEXT,
     is_favorite INTEGER NOT NULL DEFAULT 0 CHECK (is_favorite IN (0, 1)),
     is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
-    active_conversation_id TEXT,
-    execution_profile_id TEXT,
-    -- Bumped by every change to execution_profile_id.
-    settings_revision INTEGER NOT NULL DEFAULT 1 CHECK (settings_revision >= 1),
-    -- Fresh for each registration, so a revision read before a removal never
-    -- matches the re-registered project's settings.
-    registration TEXT NOT NULL DEFAULT (lower(hex(randomblob(8))))
+    active_conversation_id TEXT
 ) WITHOUT ROWID;
 CREATE TABLE standing_roles (
     project_id TEXT NOT NULL,

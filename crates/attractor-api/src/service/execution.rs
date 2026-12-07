@@ -1,6 +1,6 @@
 //! Executing prepared runs on detached threads, and recording launch failures.
 
-use attractor_core::{ContextMap, FlowDefinition, LaunchContext, RunRecord};
+use attractor_core::{ContextMap, FlowDefinition, LaunchContext};
 use attractor_runtime::{ExecuteRunRequest, ExecutionStart, PipelineExecutor, RunStore};
 use serde_json::Value;
 
@@ -9,49 +9,6 @@ use crate::run_registry::{acquire_execution_lock, release_execution_lock, LiveRu
 use crate::types::RuntimeRouteResponse;
 
 impl AttractorApiService {
-    fn recorded_execution_profile(
-        &self,
-        record: &RunRecord,
-    ) -> std::result::Result<attractor_execution::ExecutionProfileSelection, String> {
-        let profile_id = record
-            .execution_profile_id
-            .as_deref()
-            .filter(|id| !id.trim().is_empty())
-            .ok_or_else(|| "Run record has no execution profile id.".to_string())?;
-        let core = spark_storage::settings::read_settings_document(
-            &self
-                .settings
-                .config_dir
-                .join(attractor_execution::EXECUTION_PROFILES_FILENAME),
-        )
-        .map_err(|error| error.to_string())?;
-        let configured = spark_storage::settings::execution_profiles_configured(&core.values);
-        let selection = attractor_execution::resolve_execution_profile(
-            &core.values,
-            configured.then_some(profile_id),
-            None,
-            None,
-        )
-        .map_err(|error| error.to_string())?;
-        if selection.selected_profile_id != profile_id {
-            return Err(format!(
-                "Recorded execution profile '{profile_id}' does not exist."
-            ));
-        }
-        if selection.profile.mode.as_str() != record.execution_mode
-            || selection.profile.image != record.execution_container_image
-        {
-            return Err(format!(
-                "Execution profile '{profile_id}' no longer matches the run record (recorded mode '{}', image {:?}; configured mode '{}', image {:?}).",
-                record.execution_mode,
-                record.execution_container_image,
-                selection.profile.mode.as_str(),
-                selection.profile.image,
-            ));
-        }
-        Ok(selection)
-    }
-
     /// Resume a run in a detached thread from its persisted record and checkpoint.
     pub(super) fn spawn_prepared_resume(
         &self,
@@ -70,26 +27,6 @@ impl AttractorApiService {
         let checkpoint = bundle
             .checkpoint
             .ok_or_else(|| format!("Checkpoint unavailable: {run_id}"))?;
-        let execution_selection = match checkpoint
-            .context
-            .get("internal.execution_profile_snapshot")
-        {
-            Some(value) => {
-                let selection: attractor_execution::ExecutionProfileSelection =
-                    serde_json::from_value(value.clone())
-                        .map_err(|_| "Invalid captured execution profile.".to_string())?;
-                if Some(selection.selected_profile_id.as_str())
-                    != record.execution_profile_id.as_deref()
-                    || selection.profile.id != selection.selected_profile_id
-                    || selection.profile.mode.as_str() != record.execution_mode
-                    || selection.profile.image != record.execution_container_image
-                {
-                    return Err("Captured execution profile does not match the run record.".into());
-                }
-                selection
-            }
-            None => self.recorded_execution_profile(&record)?,
-        };
         let lock_identity = record
             .execution_lock
             .as_ref()
@@ -107,13 +44,7 @@ impl AttractorApiService {
                 checkpoint,
             },
         };
-        self.spawn_detached_execution(
-            bundle.paths,
-            execute_request,
-            lock_identity,
-            execution_selection,
-            live,
-        )
+        self.spawn_detached_execution(bundle.paths, execute_request, lock_identity, live)
     }
 
     /// If a continue/retry route prepared a run successfully, execute it
@@ -183,10 +114,9 @@ impl AttractorApiService {
         paths: attractor_runtime::paths::RunRootPaths,
         execute_request: ExecuteRunRequest,
         lock_identity: Option<String>,
-        execution_selection: attractor_execution::ExecutionProfileSelection,
         live: Option<LiveRunGuard>,
     ) -> std::result::Result<(), String> {
-        let node_executor = self.observed_node_executor(execution_selection);
+        let node_executor = self.observed_node_executor();
         let store = execute_request.store.clone();
         let run_id = paths.run_id.clone();
         let live = live.unwrap_or_else(|| LiveRunGuard::register(&run_id));

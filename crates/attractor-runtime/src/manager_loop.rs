@@ -994,10 +994,6 @@ pub(crate) fn launch_default_child_run(
     )
     .map_err(|error| format!("Child flow cannot launch: {error}"))?;
     if let Ok(Some(parent)) = store.read_run_record(parent_paths) {
-        record.execution_mode = parent.execution_mode;
-        record.execution_profile_id = parent.execution_profile_id;
-        record.execution_container_image = parent.execution_container_image;
-        record.execution_profile_capabilities = parent.execution_profile_capabilities;
         record.execution_lock = parent.execution_lock.map(|mut lock| {
             lock.state = "inherited".to_string();
             lock.queue_position = None;

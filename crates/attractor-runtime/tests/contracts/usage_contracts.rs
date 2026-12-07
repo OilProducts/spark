@@ -881,69 +881,6 @@ fn a_harness_nodes_live_usage_is_its_running_total_across_requests() {
 }
 
 #[test]
-fn container_worker_emits_usage_to_run_journal_and_external_sink_once() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let store = RunStore::for_runs_dir(temp.path().join("runs"));
-    let project_path = temp.path().join("project");
-    std::fs::create_dir_all(&project_path).expect("project dir");
-    let forwarded = Arc::new(Mutex::new(Vec::new()));
-    let forwarded_sink = Arc::clone(&forwarded);
-    let runner = RuntimeHandlerRunner::new()
-        .with_codergen_backend_factory(|| Box::new(MultiRequestUsageBackend))
-        .with_external_event_sink(move |event| {
-            forwarded_sink.lock().expect("sink").push(event);
-            Ok(())
-        });
-    let mut flow = agent_flow();
-    let build = flow.nodes.get_mut("build").expect("build node");
-    build.execution = Some(attractor_core::ExecutionConfig {
-        llm_provider: Some("codex".to_string()),
-        llm_model: Some("gpt-5.5".to_string()),
-        ..Default::default()
-    });
-    let result = PipelineExecutor::new(runner)
-        .execute(ExecuteRunRequest {
-            store: store.clone(),
-            record: record("run-container-usage", &project_path),
-            flow,
-            flow_definition_json: None,
-            launch_context: LaunchContext::empty(),
-            runtime_context: Default::default(),
-            max_steps: None,
-            start: ExecutionStart::Fresh,
-        })
-        .expect("execute");
-    assert_eq!(result.status, "completed");
-
-    let paths = store
-        .run_root(&project_path.to_string_lossy(), "run-container-usage")
-        .expect("run root");
-    let persisted = store
-        .read_run_record(&paths)
-        .expect("read record")
-        .expect("record");
-    assert_eq!(persisted.token_usage, Some(530));
-
-    // Each of the 4 usage events (3 session updates + 1 completion) is forwarded once.
-    let forwarded_usage_count = forwarded
-        .lock()
-        .expect("sink")
-        .iter()
-        .filter(|event| {
-            event.event_type == "CodergenAdapter"
-                && matches!(
-                    event
-                        .payload
-                        .get("adapter_event_type")
-                        .and_then(Value::as_str),
-                    Some("codex_app_server_request_completed")
-                )
-        })
-        .count();
-    assert_eq!(forwarded_usage_count, 1);
-}
-
-#[test]
 fn contract_repair_retry_counts_each_attempt_once_without_double_counting() {
     struct RepairingUsageBackend {
         attempt: usize,

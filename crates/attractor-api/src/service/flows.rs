@@ -81,13 +81,6 @@ impl AttractorApiService {
     }
 
     pub fn save_flow(&self, req: SaveFlowRequest) -> RuntimeRouteResponse {
-        let _references =
-            match spark_storage::settings::lock_profile_references(&self.settings.config_dir) {
-                Ok(lock) => lock,
-                Err(error) => {
-                    return RuntimeRouteResponse::json(500, json!({"detail": error.to_string()}))
-                }
-            };
         let Some(project_path) = trimmed_option(req.project_path.as_deref()) else {
             return RuntimeRouteResponse::json(
                 400,
@@ -115,19 +108,12 @@ impl AttractorApiService {
                 )
             }
         };
-        // Validate the resolved form, so role-provided profiles are checked too.
-        let resolved = match resolve_flow_roles(&flow, &roots) {
-            Ok(resolved) => resolved,
-            Err(error) => return flow_definition_error_response(error),
-        };
+        // Validate the resolved form, so role references are checked too.
+        if let Err(error) = resolve_flow_roles(&flow, &roots) {
+            return flow_definition_error_response(error);
+        }
         if let Err(error) = attractor_dsl::validate_flow_children(&roots, Some(&req.name), &flow) {
             return flow_definition_error_response(error.into());
-        }
-        if let Err(error) = spark_storage::settings::validate_profile_references(
-            &self.settings.config_dir,
-            &json!({"flow": resolved.0, "roles": resolved.1}),
-        ) {
-            return RuntimeRouteResponse::json(400, json!({"detail": error.to_string()}));
         }
         save_flow_request(&roots, req.name, |dir| match &files {
             Some(files) => write_flow_files(dir, files, &deleted),

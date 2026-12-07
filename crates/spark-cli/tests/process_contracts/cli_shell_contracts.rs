@@ -85,8 +85,6 @@ fn run_start_with_conversation_posts_by_handle_and_prints_response_json() {
             "FutureEffort",
             "--node-overrides",
             r#"{"verify":{"llm_model":"gpt-5.5","reasoning_effort":"high"}}"#,
-            "--execution-profile",
-            "local-dev",
             "--base-url",
             base_url.as_str(),
         ],
@@ -110,7 +108,6 @@ fn run_start_with_conversation_posts_by_handle_and_prints_response_json() {
     assert_eq!(
         serde_json::from_str::<Value>(&request.body).expect("request json"),
         serde_json::json!({
-            "execution_profile_id": "local-dev",
             "flow_name": "software-development/implement-change-request",
             "goal": "Implement it.",
             "launch_context": {"context.request.summary": "Run the approved scope"},
@@ -246,8 +243,6 @@ fn run_start_retry_and_continue_send_expected_json_bodies() {
             "Launch directly",
             "--project",
             "/tmp/project",
-            "--execution-profile",
-            "local-review",
             "--model",
             "gpt-5.3",
             "--provider",
@@ -267,7 +262,6 @@ fn run_start_retry_and_continue_send_expected_json_bodies() {
     assert_eq!(
         serde_json::from_str::<Value>(&launch_request.body).expect("launch body"),
         serde_json::json!({
-            "execution_profile_id": "local-review",
             "flow_name": "test",
             "llm_provider": "anthropic",
             "model": "gpt-5.3",
@@ -1913,7 +1907,11 @@ fn ambient_project_path_defaults_on_local_commands_and_skips_remote_or_all_proje
     );
     assert_eq!(
         plan(&["spark", "settings", "get"]).path,
-        format!("/workspace/api/settings?project_path={encoded}")
+        "/workspace/api/settings"
+    );
+    assert_eq!(
+        plan(&["spark", "settings", "get", "--conversation-id", "c-1"]).path,
+        format!("/workspace/api/settings?project_path={encoded}&conversation_id=c-1")
     );
 
     // Remote linked environments must not inherit local SPARK_PROJECT_PATH.
@@ -2691,8 +2689,7 @@ fn models_and_project_list_routes_and_text_rendering() {
                 "display_name": "Home",
                 "is_default": true,
                 "is_favorite": false,
-                "folder_exists": true,
-                "execution_profile_id": null
+                "folder_exists": true
             },
             {
                 "project_id": "p-app",
@@ -2700,8 +2697,7 @@ fn models_and_project_list_routes_and_text_rendering() {
                 "display_name": "app",
                 "is_default": false,
                 "is_favorite": true,
-                "folder_exists": true,
-                "execution_profile_id": "docker"
+                "folder_exists": true
             }
         ])
         .to_string(),
@@ -2717,9 +2713,7 @@ fn models_and_project_list_routes_and_text_rendering() {
         output.stdout
     );
     assert!(
-        output
-            .stdout
-            .contains("app: /repo/app [favorite] (profile: docker)"),
+        output.stdout.contains("app: /repo/app [favorite]"),
         "{}",
         output.stdout
     );
@@ -2742,13 +2736,10 @@ fn settings_get_accepts_conversation_handle_without_auto_defaulting_from_env() {
         ),
     ]);
 
-    // Without flags, settings get stays at project scope and does NOT use SPARK_CONVERSATION_HANDLE.
+    // Without flags, settings get reads workspace scope and does NOT use SPARK_CONVERSATION_HANDLE or SPARK_PROJECT_PATH.
     let default_plan =
         request_plan_with_args_env_and_stdin(["spark", "settings", "get"], &env, "").unwrap();
-    assert_eq!(
-        default_plan.path,
-        "/workspace/api/settings?project_path=%2Frepo%2Fambient"
-    );
+    assert_eq!(default_plan.path, "/workspace/api/settings");
 
     // Explicit --conversation sends conversation_handle without ambient project_path.
     let by_handle = request_plan_with_args_env_and_stdin(
@@ -4639,25 +4630,13 @@ fn inbox_trigger_issues_usage_connection_project_and_role_commands_plan_their_re
     usage_error(&["connection", "--provider", "antigravity"], &ambient);
 
     assert_eq!(
-        route(&[
-            "project",
-            "register",
-            "/repo/app",
-            "--execution-profile",
-            "docker"
-        ]),
+        route(&["project", "register", "/repo/app"]),
         (
             HttpMethod::Post,
             "/workspace/api/projects/register".to_string(),
-            Some(
-                serde_json::json!({"project_path": "/repo/app", "execution_profile_id": "docker"})
-            ),
+            Some(serde_json::json!({"project_path": "/repo/app"})),
             View::Json
         )
-    );
-    assert_eq!(
-        route(&["project", "register", "/repo/app"]).2,
-        Some(serde_json::json!({"project_path": "/repo/app"}))
     );
     // Deleting and registering never fall back to SPARK_PROJECT_PATH.
     usage_error(&["project", "delete"], &ambient);
@@ -4710,56 +4689,9 @@ fn inbox_trigger_issues_usage_connection_project_and_role_commands_plan_their_re
             View::Json
         )
     );
-    assert_eq!(
-        route(&[
-            "project",
-            "state",
-            "/repo/app",
-            "--clear-execution-profile",
-            "--expected-revision",
-            "r-1"
-        ])
-        .2,
-        Some(serde_json::json!({
-            "project_path": "/repo/app",
-            "execution_profile_id": null,
-            "expected_revision": "r-1"
-        }))
-    );
-    assert_eq!(
-        route(&[
-            "project",
-            "state",
-            "/repo/app",
-            "--favorite",
-            "true",
-            "--execution-profile",
-            "docker",
-            "--expected-revision",
-            "r-1"
-        ])
-        .2,
-        Some(serde_json::json!({
-            "project_path": "/repo/app",
-            "is_favorite": true,
-            "execution_profile_id": "docker",
-            "expected_revision": "r-1"
-        }))
-    );
     usage_error(&["project", "state", "/repo/app"], &ambient);
     usage_error(
         &["project", "state", "/repo/app", "--favorite", "maybe"],
-        &ambient,
-    );
-    usage_error(
-        &[
-            "project",
-            "state",
-            "/repo/app",
-            "--execution-profile",
-            "docker",
-            "--clear-execution-profile",
-        ],
         &ambient,
     );
 

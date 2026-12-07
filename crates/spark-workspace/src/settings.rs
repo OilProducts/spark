@@ -28,7 +28,6 @@ pub enum WorkspaceSettingsSection {
         id: String,
         registration: Option<spark_common::agent_settings::AcpHarness>,
     },
-    ExecutionProfiles(crate::profile_settings::ExecutionProfilesUpdate),
     ClientPreferences {
         client_id: String,
         preferences: spark_common::settings::ClientPreferences,
@@ -47,22 +46,13 @@ pub enum WorkspaceSettingsSection {
         )]
         model_settings: Option<Option<ModelSettings>>,
     },
-    ProjectExecution {
-        project_path: String,
-        #[serde(
-            default,
-            deserialize_with = "spark_common::settings::deserialize_nullable_patch"
-        )]
-        execution_profile_id: Option<Option<String>>,
-    },
 }
 
 pub fn workspace_settings(settings: &SparkSettings) -> WorkspaceResult<Value> {
-    let execution_placement = attractor_api::execution_placement_settings(settings);
     let path = settings.config_dir.join("spark.toml");
     let document = read_settings_document(&path)?;
     let env = spark_common::paths::ProcessEnvironment;
-    let mut result = json!({"execution_placement": execution_placement.body});
+    let mut result = json!({});
     for section in ["runtime", "models", "agents", "connections"] {
         let repair_defaults = match section {
             "runtime" => json!(RuntimeSettings::default()),
@@ -233,7 +223,6 @@ pub fn workspace_settings(settings: &SparkSettings) -> WorkspaceResult<Value> {
         }
     }
     result["utility_models"] = utility;
-    result["execution_profiles"] = crate::profile_settings::execution_profiles_view(&document);
     Ok(result)
 }
 
@@ -500,28 +489,12 @@ pub fn validate_workspace_settings_update(
         WorkspaceSettingsSection::Connections(value) => value
             .validate()
             .map_err(|error| WorkspaceError::Validation(error.to_string())),
-        WorkspaceSettingsSection::ExecutionProfiles(value) => {
-            crate::profile_settings::validate_profile_sections(
-                settings,
-                crate::profile_settings::execution_candidate(value)?,
-            )
-        }
         WorkspaceSettingsSection::ClientPreferences {
             client_id,
             preferences,
         } => spark_common::settings::validate_client_id(client_id)
             .and_then(|_| preferences.validate())
             .map_err(|error| WorkspaceError::Validation(error.to_string())),
-        WorkspaceSettingsSection::ProjectExecution {
-            execution_profile_id,
-            ..
-        } => {
-            if let Some(value) = execution_profile_id {
-                crate::WorkspaceProjectService::new(settings.clone())
-                    .validate_project_execution_profile_id(value.as_deref())?;
-            }
-            Ok(())
-        }
         WorkspaceSettingsSection::Models(value)
         | WorkspaceSettingsSection::UtilityModels(value) => value
             .as_ref()
@@ -556,17 +529,6 @@ pub fn update_workspace_settings(
     store: &std::sync::Arc<spark_storage::ConversationStore>,
     request: WorkspaceSettingsUpdate,
 ) -> WorkspaceResult<Value> {
-    // Delegated project/conversation/profile operations acquire this themselves.
-    let _references = if matches!(
-        &request.section,
-        WorkspaceSettingsSection::Models(_) | WorkspaceSettingsSection::UtilityModels(_)
-    ) {
-        Some(spark_storage::settings::lock_profile_references(
-            &settings.config_dir,
-        )?)
-    } else {
-        None
-    };
     validate_workspace_settings_update(settings, &request)?;
     let path = settings.config_dir.join("spark.toml");
     let (section, value) = match request.section {
@@ -620,13 +582,6 @@ pub fn update_workspace_settings(
         WorkspaceSettingsSection::Connections(value) => {
             ("connections", toml::Value::try_from(value))
         }
-        WorkspaceSettingsSection::ExecutionProfiles(value) => {
-            return crate::profile_settings::update_profiles(
-                settings,
-                &request.expected_revision,
-                crate::profile_settings::execution_candidate(&value)?,
-            )
-        }
         WorkspaceSettingsSection::ClientPreferences {
             client_id,
             preferences,
@@ -643,32 +598,6 @@ pub fn update_workspace_settings(
                 |values| validate_client_document(&path, values),
             )?;
             return client_preferences_view(&path, &client_id, &document);
-        }
-        WorkspaceSettingsSection::ProjectExecution {
-            project_path,
-            execution_profile_id,
-        } => {
-            if execution_profile_id.is_none() {
-                let view = project_settings_view(settings, &project_path)?;
-                if view["execution"]["revision"].as_str()
-                    != Some(request.expected_revision.as_str())
-                {
-                    return Err(WorkspaceError::Conflict(
-                        "Project settings changed; reload before saving.".into(),
-                    ));
-                }
-                return Ok(view);
-            }
-            crate::WorkspaceProjectService::new(settings.clone()).update_project_state(
-                store,
-                crate::ProjectStateUpdate {
-                    project_path: project_path.clone(),
-                    execution_profile_id,
-                    expected_revision: Some(request.expected_revision),
-                    ..Default::default()
-                },
-            )?;
-            return project_settings_view(settings, &project_path);
         }
         WorkspaceSettingsSection::Runtime(value) => ("runtime", toml::Value::try_from(value)),
         WorkspaceSettingsSection::Models(value) => {
@@ -824,32 +753,6 @@ fn utility_section(
         validate_model_settings(settings, group)?;
     }
     Ok(group)
-}
-
-pub fn project_settings_view(
-    settings: &SparkSettings,
-    project_path: &str,
-) -> WorkspaceResult<Value> {
-    let project_path = &crate::projects::normalize_project_path_or_400(project_path)?;
-    let stored =
-        spark_storage::ProjectRegistry::new(&settings.data_dir).project_settings(project_path)?;
-    let mut execution = json!({"scope":"project", "project_path":project_path, "revision":stored.revision,
-        "stored":stored.execution_profile_id, "effective":null, "source":if stored.execution_profile_id.is_some() { "project" } else { "workspace" }, "restart_fields":[], "validation_errors":[]});
-    let resolved = (|| -> WorkspaceResult<Value> {
-        let selection = attractor_execution::resolve_execution_profile_by_id(
-            settings,
-            None,
-            stored.execution_profile_id.as_deref(),
-            None,
-        )
-        .map_err(|error| WorkspaceError::Validation(error.to_string()))?;
-        Ok(json!(selection.selected_profile_id))
-    })();
-    match resolved {
-        Ok(effective) => execution["effective"] = effective,
-        Err(error) => execution["validation_errors"] = json!([error.to_string()]),
-    }
-    Ok(json!({"execution":execution}))
 }
 
 /// A conversation's own settings win, then its standing role's file

@@ -186,41 +186,6 @@ fn conversation_settings_reject_stale_or_missing_revisions_and_invalid_profiles(
 }
 
 #[test]
-fn project_operational_updates_preserve_execution_profile() {
-    let (_temp, settings) = fixture();
-    let registry = ProjectRegistry::new(&settings.data_dir);
-    registry
-        .ensure_project_paths("/projects/inheritance")
-        .unwrap();
-    let revision = registry
-        .project_settings("/projects/inheritance")
-        .unwrap()
-        .revision;
-    registry
-        .update_project_record(
-            "/projects/inheritance",
-            spark_storage::ProjectRecordUpdate {
-                expected_revision: Some(revision),
-                execution_profile_id: Some(Some("native".into())),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    registry
-        .update_project_record(
-            "/projects/inheritance",
-            spark_storage::ProjectRecordUpdate {
-                is_favorite: Some(true),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    registry.register_project("/projects/inheritance").unwrap();
-    let stored = registry.project_settings("/projects/inheritance").unwrap();
-    assert_eq!(stored.execution_profile_id.as_deref(), Some("native"));
-}
-
-#[test]
 fn saved_and_file_edited_session_settings_apply_only_to_new_messages() {
     let (_temp, settings) = fixture();
     let path = settings.config_dir.join("spark.toml");

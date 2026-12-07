@@ -12,7 +12,6 @@ members = [
     "crates/attractor-core",
     "crates/attractor-dsl",
     "crates/attractor-runtime",
-    "crates/attractor-execution",
     "crates/attractor-api",
     "crates/spark-agent-adapter",
 ]

@@ -1,5 +1,4 @@
-//! Settings routes: scoped reads, section updates and validation, and the
-//! Attractor profile resources that write through them.
+//! Settings routes: scoped reads, section updates and validation.
 
 use std::sync::Arc;
 
@@ -7,7 +6,6 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
 use serde_json::{json, Value};
 use spark_common::settings::SparkSettings;
 use spark_storage::ConversationStore;
@@ -80,7 +78,10 @@ async fn settings(
             WorkspaceConversationService::new((*settings).clone(), store.clone())
                 .conversation_settings_view(&id, project_path.as_deref().unwrap_or_default())
         }
-        (Some(path), None) => spark_workspace::settings::project_settings_view(&settings, &path),
+        (Some(_), None) => Err(WorkspaceError::Validation(
+            "project_path requires conversation_id; projects have no separate settings scope."
+                .into(),
+        )),
         (None, None) => workspace_settings(&settings),
     }
     .map(Json)
@@ -101,16 +102,9 @@ async fn patch_settings(
         spark_workspace::settings::WorkspaceSettingsSection::Connections(_) => {
             ("workspace", "connections", None)
         }
-        spark_workspace::settings::WorkspaceSettingsSection::ExecutionProfiles(_) => {
-            ("workspace", "execution_profiles", None)
-        }
         spark_workspace::settings::WorkspaceSettingsSection::ClientPreferences { .. } => {
             ("client", "preferences", None)
         }
-        spark_workspace::settings::WorkspaceSettingsSection::ProjectExecution {
-            project_path,
-            ..
-        } => ("project", "execution", Some(project_path.clone())),
         spark_workspace::settings::WorkspaceSettingsSection::Runtime(_) => {
             ("workspace", "runtime", None)
         }
@@ -158,24 +152,4 @@ fn settings_update_detail(rejection: &JsonRejection) -> String {
         Some(field) => format!("Invalid {field}; check its value and type."),
         None => "Invalid settings update; check section, revision, and field types.".into(),
     }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProfileResourceUpdate {
-    expected_revision: String,
-    value: Value,
-}
-
-pub(crate) async fn patch_execution_profiles(
-    settings: State<Arc<SparkSettings>>,
-    live_hub: State<Arc<WorkspaceLiveHub>>,
-    payload: Result<Json<ProfileResourceUpdate>, JsonRejection>,
-) -> ApiResult<Value> {
-    let payload = json_body(payload, |_| {
-        "Invalid profile update; supply expected_revision and a typed value.".into()
-    })?;
-    let request = serde_json::from_value(json!({"expected_revision": payload.expected_revision, "section": "execution_profiles", "value": payload.value}))
-        .map_err(|_| WorkspaceError::Validation("Invalid profile fields.".into()))?;
-    patch_settings(settings, live_hub, Ok(Json(request))).await
 }

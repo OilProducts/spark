@@ -12,7 +12,6 @@ path = "src/lib.rs"
 spark-agent-adapter = { path = "../spark-agent-adapter" }
 attractor-core = { path = "../attractor-core" }
 attractor-dsl = { path = "../attractor-dsl" }
-attractor-execution = { path = "../attractor-execution" }
 attractor-runtime = { path = "../attractor-runtime" }
 spark-common = { path = "../spark-common" }
 serde = { version = "1.0", features = ["derive"] }
