@@ -120,8 +120,8 @@ async fn run_event_publisher_loop(
     }
 }
 
-/// Publishes orchestration envelopes and independently owned execution
-/// transcript upserts. Returns the run journal's newest local sequence.
+/// Publishes orchestration envelopes for a run. Returns the run journal's
+/// newest local sequence.
 pub(crate) fn publish_live_run_after(
     settings: &SparkSettings,
     live_hub: &WorkspaceLiveHub,
@@ -148,10 +148,6 @@ fn publish_live_run_after_with_observer(
     for envelope in &new_run_envelopes {
         live_hub.publish(envelope.clone());
     }
-    live_hub.publish_execution_transcripts(settings, run_id);
-    for envelope in spark_workspace::live::node_thinking_envelopes(settings, run_id) {
-        live_hub.publish(envelope);
-    }
     // ponytail: re-projects the run journal's usage per publish; accumulate
     // incrementally if long runs make this slow.
     let breakdown = full_run_usage_accumulator(settings, run_id)
@@ -170,9 +166,6 @@ fn publish_live_run_after_with_observer(
         }
     }
     publish_terminal_run_trigger_events(settings, live_hub, run_id, run_event_observer);
-    if spark_workspace::live::run_is_terminal(settings, run_id) {
-        live_hub.forget_run_thinking(run_id);
-    }
     latest_sequence
 }
 

@@ -1467,14 +1467,6 @@ impl Op<'_> {
         self.store_held(&earlier, true)
     }
 
-    /// A provider's report that a message accepted into the execution
-    /// `turn_id` was delivered or not. It changes only the message's
-    /// delivery fields; a delivered message takes its place after the
-    /// output so far, whose open text `held` ends before it. A turn that
-    /// took a message can still end without reading it, as Claude Code
-    /// reports, so only not delivered is final. The same outcome again
-    /// changes nothing; a report on no message accepted into that
-    /// execution, or a delivery after a final not delivered, is rejected.
     /// Flush open held assistant/reasoning segments so a delivered user
     /// message splits subsequent output cleanly after them.
     fn flush_held_prose(&mut self, held: &BTreeMap<String, String>) -> Result<()> {
@@ -1489,6 +1481,16 @@ impl Op<'_> {
         self.store_held(&parts, true)
     }
 
+    /// A provider's report that a message was delivered or not delivered into
+    /// the execution `turn_id`. For workspace conversations, this changes only
+    /// the accepted message's delivery fields (rejecting unknown messages and
+    /// deliveries after a final not-delivered); a delivered message takes its
+    /// place after the output so far, whose open text `held` ends before it.
+    /// For `run_node` transcripts (which have no pre-accepted `delivery_pending`
+    /// row), a delivered report flushes held prose and materializes the
+    /// `user_message` segment, while a not-delivered report with no prior
+    /// segment is a no-op. A turn that took a message can still end without
+    /// reading it, as Claude Code reports, so only not delivered is final.
     fn record_delivery(
         &mut self,
         turn_id: &str,
@@ -1851,17 +1853,15 @@ impl Op<'_> {
         Ok(true)
     }
 
-    /// The existing finalization rules for a returned execution. Returns
-    /// false when it only waits for a question's answer (never when
-    /// `terminal`).
     /// The turn's own completed final answer and plan segments; a
-    /// subagent's are never the turn's.
+    /// subagent's are never the turn's. Picks the last match so a reopened
+    /// `run_node` transcript takes its latest attempt's answer.
     fn results(&self, turn_id: &str) -> Result<(Option<Value>, Option<Value>)> {
         let segments = self.turn_segments(turn_id, None)?;
         let complete = |kind: &str, accept: &dyn Fn(&Value) -> bool| {
             segments
                 .iter()
-                .find(|segment| {
+                .rfind(|segment| {
                     segment["kind"] == kind
                         && segment["status"] == "complete"
                         && !is_subagent_segment(segment)
@@ -1877,6 +1877,9 @@ impl Op<'_> {
         ))
     }
 
+    /// The existing finalization rules for a returned execution. Returns
+    /// false when it only waits for a question's answer (never when
+    /// `terminal`).
     fn complete_returned(
         &mut self,
         turn_id: &str,

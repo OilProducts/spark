@@ -2928,6 +2928,90 @@ fn run_node_transcript_lifecycle_reopen_delivery_settlement_and_serde() {
     let failed_turn = repo.read_turn(failed_id, "response").unwrap().unwrap();
     assert_eq!(failed_turn["status"], "failed");
     assert_eq!(failed_turn["error"], "Provider crashed");
+
+    // 7. Reopening a run_node transcript that already has a completed final_answer
+    //    segment picks the LAST (newest) completed non-subagent final_answer on settle.
+    let reopen_id = "run-1:reopen-final";
+    let r1 = repo
+        .start_execution_transcript(reopen_id, project_path, "Try again", json!({}))
+        .unwrap();
+    let mut first_exec =
+        ExecutionState::new(repo.clone(), reopen_id, project_path, "response", None);
+    first_exec.set_base_revision(r1);
+    first_exec
+        .ingest(
+            serde_json::from_value(json!({
+                "kind": "content_completed",
+                "channel": "assistant",
+                "phase": "final_answer",
+                "message": "First attempt answer",
+                "source": {"app_turn_id": "attempt-1", "item_id": "final-response"},
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    first_exec
+        .settle(ExecutionOutcome::Returned {
+            final_text: Some("First attempt answer".to_string()),
+            token_usage: None,
+            token_usage_breakdown: None,
+            app_thread_id: None,
+            app_turn_id: None,
+            thread_resume_failure: None,
+            continued_question: None,
+        })
+        .unwrap();
+    assert_eq!(
+        repo.read_turn(reopen_id, "response").unwrap().unwrap()["content"],
+        "First attempt answer"
+    );
+
+    let r2 = repo
+        .start_execution_transcript(reopen_id, project_path, "Try again", json!({}))
+        .unwrap();
+    let mut second_exec =
+        ExecutionState::new(repo.clone(), reopen_id, project_path, "response", None);
+    second_exec.set_base_revision(r2);
+    second_exec
+        .ingest(
+            serde_json::from_value(json!({
+                "kind": "content_completed",
+                "channel": "assistant",
+                "phase": "final_answer",
+                "message": "Second attempt answer",
+                "source": {"app_turn_id": "attempt-2", "item_id": "final-response"},
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    // A subagent's final_answer after the node's own must never win.
+    second_exec
+        .ingest(
+            serde_json::from_value(json!({
+                "kind": "content_completed",
+                "channel": "assistant",
+                "phase": "final_answer",
+                "message": "Subagent answer",
+                "source": {"app_turn_id": "attempt-2", "item_id": "sub-1", "parent_call_id": "call-sub"},
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    second_exec
+        .settle(ExecutionOutcome::Returned {
+            final_text: Some("Second attempt answer".to_string()),
+            token_usage: None,
+            token_usage_breakdown: None,
+            app_thread_id: None,
+            app_turn_id: None,
+            thread_resume_failure: None,
+            continued_question: None,
+        })
+        .unwrap();
+    assert_eq!(
+        repo.read_turn(reopen_id, "response").unwrap().unwrap()["content"],
+        "Second attempt answer"
+    );
 }
 
 #[test]

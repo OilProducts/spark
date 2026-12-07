@@ -24,16 +24,6 @@ fn execution_inventory_and_scoped_activity_routes_keep_resources_independent() {
     let root = paths.logs_dir().join("work/executions/2-1");
     fs::create_dir_all(&root).expect("execution root");
     fs::write(root.join("status.json"), r#"{"outcome":"success"}"#).expect("status");
-    let activity = spark_storage::ActivityRepository::new(&root);
-    let event = activity
-        .append_event(json!({"type":"completed"}), "2026-08-09T00:00:00Z")
-        .expect("event");
-    activity.append_transcript(&spark_storage::TranscriptRecord::TurnUpsert {
-        revision: 1,
-        committed_at: event.committed_at,
-        source_event_sequence: event.sequence,
-        turn: serde_json::from_value(json!({"id":"prompt","role":"user","kind":"message","content":"Ship it","status":"complete"})).expect("turn"),
-    }).expect("transcript");
 
     let detail = handle_attractor_request(
         "GET",
@@ -46,22 +36,22 @@ fn execution_inventory_and_scoped_activity_routes_keep_resources_independent() {
     assert_eq!(detail.body["executions"][0]["stage_index"], 2);
     assert_eq!(detail.body["executions"][0]["attempt"], 1);
 
+    // Per-execution transcripts are served by spark-http from SQLite, and
+    // per-execution /events is retired.
     let transcript = handle_attractor_request(
         "GET",
         "/attractor/pipelines/run-executions/executions/work/2-1/transcript",
         "",
         settings.clone(),
     );
-    assert_eq!(transcript.status_code, 200);
-    assert_eq!(transcript.body["records"][0]["turn"]["content"], "Ship it");
+    assert_eq!(transcript.status_code, 404);
     let events = handle_attractor_request(
         "GET",
         "/attractor/pipelines/run-executions/executions/work/2-1/events",
         "",
         settings,
     );
-    assert_eq!(events.status_code, 200);
-    assert_eq!(events.body["events"][0]["sequence"], 1);
+    assert_eq!(events.status_code, 404);
 }
 
 #[test]
@@ -981,29 +971,10 @@ fn journal_page_keeps_parent_and_child_sequence_spaces_independent() {
     let parent_paths = store
         .run_root(&project_path.to_string_lossy(), "run-combined-parent")
         .expect("parent paths");
-    for (paths, node, content) in [
-        (&parent_paths, "parent-task", "parent output"),
-        (&child_paths, "child-task", "child output"),
-    ] {
+    for (paths, node) in [(&parent_paths, "parent-task"), (&child_paths, "child-task")] {
         let root = paths.logs_dir().join(node).join("executions/1-0");
         fs::create_dir_all(&root).expect("execution root");
         fs::write(root.join("status.json"), r#"{"outcome":"success"}"#).expect("status");
-        let activity = spark_storage::ActivityRepository::new(root);
-        let event = activity
-            .append_event(json!({"type": "content_completed"}), "now")
-            .expect("execution event");
-        activity
-            .append_transcript(&spark_storage::TranscriptRecord::SegmentUpsert {
-                revision: 1,
-                committed_at: "now".to_string(),
-                source_event_sequence: event.sequence,
-                segment: serde_json::from_value(json!({
-                    "id": "answer", "turn_id": "turn", "kind": "assistant_message",
-                    "status": "complete", "content": content
-                }))
-                .expect("segment"),
-            })
-            .expect("transcript");
     }
 
     let parent_detail = service.get_pipeline("run-combined-parent");

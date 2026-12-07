@@ -18,7 +18,7 @@ use spark_common::events::{
     TurnStreamChannel, TurnStreamEvent, TurnStreamEventKind, TurnStreamSource,
 };
 use spark_common::settings::SparkSettings;
-use spark_storage::conversation::{Accepted, Admission, MessageInput, TranscriptSegment};
+use spark_storage::conversation::{Accepted, Admission, MessageInput};
 use spark_storage::ConversationRepository;
 use spark_workspace::{
     project_run_milestones, ConversationTurnRequest, TriggerCreateRequest, WorkspaceTriggerService,
@@ -3353,136 +3353,139 @@ async fn live_route_streams_gate_lifecycle_from_waiting_to_answered() {
 }
 
 #[tokio::test]
-async fn live_route_streams_execution_transcript_upserts_through_the_publisher() {
+async fn execution_transcript_route_serves_sqlite_pages_empty_pages_and_404s() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path().canonicalize().expect("canonical tempdir");
     let settings = settings(&root);
     let project_path = root.join("segment-project");
     fs::create_dir_all(&project_path).expect("project");
-    let store = RunStore::for_settings(&settings);
+    let run_store = RunStore::for_settings(&settings);
 
-    // A failed run with a stored flow snapshot, checkpoint, and journaled
-    // agent stream events: retrying it flows through the observed store, so
-    // the coalescing publisher must emit run.segment_upsert envelopes.
     let mut record = attractor_core::RunRecord::new(
         "run-segment-live",
         project_path.to_string_lossy().to_string(),
     );
     record.flow_name = "segment-live".to_string();
-    record.status = "failed".to_string();
-    let flow = json!({
-        "schema_version": "2",
-        "id": "seg_live",
-        "title": "Seg Live",
-        "nodes": {
-            "start": {
-                "kind": "start",
-                "config": {"kind": "start"},
-                "routes": {
-                    "next": {"to": "done", "description": "Enter the first workflow step."}
-                }
-            },
-            "done": {
-                "kind": "exit",
-                "config": {
-                    "kind": "exit",
-                    "result": {"name": "completed", "outcome": "success"}
-                }
-            }
-        }
-    });
-    let checkpoint = attractor_core::CheckpointState {
-        timestamp: "2026-07-08T12:00:00Z".to_string(),
-        current_node: "start".to_string(),
-        completed_nodes: Vec::new(),
-        context: Default::default(),
-        retry_counts: Default::default(),
-        visit_counts: Default::default(),
-        logs: Vec::new(),
-    };
-    let paths = store
+    record.status = "running".to_string();
+    let paths = run_store
         .create_run(CreateRunRequest {
             record,
-            checkpoint: Some(checkpoint),
-            flow_definition_json: Some(flow.to_string()),
             ..CreateRunRequest::default()
         })
         .expect("seed run");
-    let execution_root = store
-        .node_execution_root(&paths, "implement", 1, 0)
-        .expect("execution root");
-    fs::create_dir_all(&execution_root).expect("execution directory");
-    let activity = spark_storage::ActivityRepository::new(execution_root);
-    let event = activity
-        .append_event(json!({"type": "content_completed"}), "2026-07-08T12:00:01Z")
-        .expect("execution event");
-    let segment: TranscriptSegment = serde_json::from_value(json!({
-        "id": "assistant-1", "turn_id": "response", "order": 1,
-        "kind": "assistant_message", "role": "assistant", "status": "complete",
-        "timestamp": "2026-07-08T12:00:01Z", "content": "Streamed answer."
-    }))
-    .expect("segment");
-    activity
-        .append_transcript(&spark_storage::TranscriptRecord::SegmentUpsert {
-            revision: 1,
-            committed_at: "2026-07-08T12:00:01Z".to_string(),
-            source_event_sequence: event.sequence,
-            segment,
-        })
-        .expect("execution transcript");
 
-    let app = crate::store_app_default(settings.clone());
-    let before_sequence = latest_journal_sequence(&settings, "run-segment-live");
-    let live = request(
+    let conv_store = spark_storage::ConversationStore::open(&settings.data_dir).expect("store");
+    let repo = ConversationRepository::new(conv_store.clone());
+    let expected_project = repo
+        .project_paths(&project_path.to_string_lossy())
+        .expect("normalize")
+        .project_path;
+    let conv_id =
+        attractor_runtime::execution_conversation_id("run-segment-live", "implement", 1, 0);
+
+    let app = spark_http::build_app_with_conversation_store(
+        settings.clone(),
+        conv_store.clone(),
+        spark_workspace::WorkspaceConversationService::default_agent_turn_backend(&settings),
+    )
+    .expect("app");
+
+    // 1. Existing run with no transcript rows yet returns 200 with an empty page
+    //    carrying conversation_id and normalized project_path for live subscription.
+    let empty_resp = request(
         app.clone(),
         "GET",
-        &format!(
-            "/workspace/api/live/events?run_id=run-segment-live&run_sequence={before_sequence}"
-        ),
+        "/attractor/pipelines/run-segment-live/executions/implement/1-0/transcript",
         None,
     )
     .await;
-    assert_eq!(live.status(), StatusCode::OK);
-    let mut stream = live.into_body().into_data_stream();
-    assert_eq!(next_sse_chunk(&mut stream).await, ": keepalive\n\n");
+    assert_eq!(empty_resp.status(), StatusCode::OK);
+    let empty_body = json_body(empty_resp).await;
+    assert_eq!(empty_body["run_id"], "run-segment-live");
+    assert_eq!(empty_body["node_id"], "implement");
+    assert_eq!(empty_body["stage_index"], 1);
+    assert_eq!(empty_body["attempt"], 0);
+    assert_eq!(empty_body["project_path"], expected_project);
+    assert_eq!(empty_body["conversation_id"], conv_id);
+    assert_eq!(empty_body["rows"], json!([]));
 
-    let retried = request(
+    // 2. Once written to SQLite, the route returns the conversation page with rows.
+    let rev = repo
+        .start_execution_transcript(&conv_id, &expected_project, "Implement feature", json!({}))
+        .expect("start transcript");
+    let mut exec = spark_storage::conversation::ExecutionState::new(
+        repo.clone(),
+        &conv_id,
+        &expected_project,
+        "response",
+        None,
+    );
+    exec.set_base_revision(rev);
+    exec.ingest(
+        serde_json::from_value(json!({
+            "kind": "content_completed",
+            "channel": "assistant",
+            "phase": "final_answer",
+            "message": "Streamed answer.",
+            "source": {"app_turn_id": "t1", "item_id": "final-response"},
+        }))
+        .unwrap(),
+    )
+    .expect("ingest");
+    exec.settle(spark_storage::conversation::ExecutionOutcome::Returned {
+        final_text: Some("Streamed answer.".to_string()),
+        token_usage: None,
+        token_usage_breakdown: None,
+        app_thread_id: None,
+        app_turn_id: None,
+        thread_resume_failure: None,
+        continued_question: None,
+    })
+    .expect("settle");
+
+    let filled_resp = request(
         app.clone(),
-        "POST",
-        "/workspace/api/runs/run-segment-live/retry",
-        Some(json!({})),
+        "GET",
+        "/attractor/pipelines/run-segment-live/executions/implement/1-0/transcript",
+        None,
     )
     .await;
-    assert_eq!(retried.status(), StatusCode::OK);
+    assert_eq!(filled_resp.status(), StatusCode::OK);
+    let filled_body = json_body(filled_resp).await;
+    assert_eq!(filled_body["run_id"], "run-segment-live");
+    assert_eq!(filled_body["node_id"], "implement");
+    assert_eq!(filled_body["stage_index"], 1);
+    assert_eq!(filled_body["attempt"], 0);
+    assert_eq!(filled_body["project_path"], expected_project);
+    assert_eq!(filled_body["conversation_id"], conv_id);
+    let rows = filled_body["rows"].as_array().expect("rows");
+    assert!(rows.iter().any(|row| row["kind"] == "turn"
+        && row["id"] == "prompt"
+        && row["payload"]["content"] == "Implement feature"));
+    assert!(rows
+        .iter()
+        .any(|row| row["kind"] == "segment" && row["payload"]["content"] == "Streamed answer."));
 
-    // The publisher coalesces observer notifications and must deliver the
-    // projected segment while the retried run progresses.
-    let mut saw_segment_upsert = false;
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while !saw_segment_upsert {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "never received run.segment_upsert",
-        );
-        let frame = next_sse_chunk(&mut stream).await;
-        if frame.starts_with(": keepalive") {
-            continue;
-        }
-        let envelope = sse_data_json(&frame);
-        if envelope["type"] == "conversation.segment_upsert" {
-            assert_eq!(envelope["resource"]["kind"], "node_execution");
-            assert_eq!(envelope["resource"]["id"], "run-segment-live:implement:1:0");
-            assert_eq!(
-                envelope["cursor"],
-                json!({"kind": "transcript_revision", "value": 1})
-            );
-            let segment = &envelope["payload"]["record"]["segment"];
-            assert_eq!(segment["kind"], "assistant_message");
-            assert_eq!(segment["content"], "Streamed answer.");
-            assert_eq!(envelope["payload"]["node_id"], "implement");
-            saw_segment_upsert = true;
-        }
+    // 3. 404 for unknown pipeline, malformed <stage>-<attempt>, retired /events,
+    //    and missing run.json.
+    for path in [
+        "/attractor/pipelines/unknown-run/executions/implement/1-0/transcript",
+        "/attractor/pipelines/run-segment-live/executions/implement/not-an-id/transcript",
+        "/attractor/pipelines/run-segment-live/executions/implement/1-0-extra/transcript",
+        "/attractor/pipelines/run-segment-live/executions/implement/1-0/events",
+    ] {
+        let resp = request(app.clone(), "GET", path, None).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{path}");
     }
+    fs::remove_file(paths.run_json()).expect("remove run.json");
+    let missing_record = request(
+        app.clone(),
+        "GET",
+        "/attractor/pipelines/run-segment-live/executions/implement/1-0/transcript",
+        None,
+    )
+    .await;
+    assert_eq!(missing_record.status(), StatusCode::NOT_FOUND);
     drop(app);
 }
 
@@ -3581,10 +3584,35 @@ async fn live_route_streams_codergen_segments_while_the_node_executes() {
     .await;
     assert_eq!(launched.status(), StatusCode::OK);
 
+    // Fetch the transcript route to obtain the deterministic conversation_id
+    // and normalized project_path, then follow it on the unified conversation
+    // SSE channel.
+    let transcript_resp = request(
+        app.clone(),
+        "GET",
+        "/attractor/pipelines/run-mid-node/executions/work/1-0/transcript",
+        None,
+    )
+    .await;
+    assert_eq!(transcript_resp.status(), StatusCode::OK);
+    let transcript_page = json_body(transcript_resp).await;
+    let conv_id = transcript_page["conversation_id"]
+        .as_str()
+        .expect("conversation_id")
+        .to_string();
+    let normalized_project = transcript_page["project_path"]
+        .as_str()
+        .expect("project_path")
+        .to_string();
+
     let live = request(
         app.clone(),
         "GET",
-        "/workspace/api/live/events?run_id=run-mid-node&run_sequence=0",
+        &format!(
+            "/workspace/api/live/events?conversation_id={}&conversation_project_path={}",
+            url_encode(&conv_id),
+            url_encode(&normalized_project),
+        ),
         None,
     )
     .await;
@@ -3598,23 +3626,30 @@ async fn live_route_streams_codergen_segments_while_the_node_executes() {
     loop {
         assert!(
             std::time::Instant::now() < deadline,
-            "never received a mid-node run.segment_upsert",
+            "never received a mid-node conversation segment row",
         );
         let frame = next_sse_chunk(&mut stream).await;
         if frame.starts_with(": keepalive") {
             continue;
         }
         let envelope = sse_data_json(&frame);
-        if envelope["type"] != "conversation.segment_upsert" {
+        if !matches!(
+            envelope["type"].as_str(),
+            Some("conversation.window" | "conversation.changes")
+        ) {
             continue;
         }
-        let segment = &envelope["payload"]["record"]["segment"];
-        if segment["content"] != "Mid-node text" {
+        let Some(segment_row) = envelope["payload"]["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["kind"] == "segment" && row["payload"]["content"] == "Mid-node text")
+        else {
             continue;
-        }
-        assert_eq!(envelope["resource"]["kind"], "node_execution");
-        assert_eq!(envelope["payload"]["node_id"], "work");
-        assert_eq!(segment["status"], "complete");
+        };
+        assert_eq!(envelope["resource"]["kind"], "conversation");
+        assert_eq!(envelope["resource"]["id"], conv_id);
+        assert_eq!(segment_row["payload"]["status"], "complete");
         // Proof of mid-node delivery: the run record on disk is still running
         // and the stage has not completed.
         let bundle = store

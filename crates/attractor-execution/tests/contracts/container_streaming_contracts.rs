@@ -187,6 +187,7 @@ fn fixture(
         outgoing_edges: vec![],
         run_paths: Some(paths),
         run_workdir: temp.path().into(),
+        project_path: temp.path().to_string_lossy().into_owned(),
         run_id: run_id.into(),
         agent_settings: [("task".to_string(), Default::default())].into(),
     };
@@ -859,4 +860,364 @@ impl io::Write for SharedFrames {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+struct ContainerTranscriptBackend;
+
+impl spark_agent_adapter::CodergenBackend for ContainerTranscriptBackend {
+    fn run(
+        &mut self,
+        request: spark_agent_adapter::CodergenBackendRequest,
+    ) -> Result<spark_agent_adapter::CodergenBackendOutput, spark_agent_adapter::CodergenError>
+    {
+        self.run_with_event_sink(request, None)
+    }
+
+    fn run_with_event_sink(
+        &mut self,
+        _request: spark_agent_adapter::CodergenBackendRequest,
+        event_sink: Option<spark_agent_adapter::CodergenEventSink>,
+    ) -> Result<spark_agent_adapter::CodergenBackendOutput, spark_agent_adapter::CodergenError>
+    {
+        let sink = event_sink.expect("worker event sink");
+        let send = |unit: serde_json::Value| {
+            let ev = spark_agent_adapter::CodergenEvent::new(
+                "turn_stream_event",
+                BTreeMap::from([("turn_stream_event".to_string(), unit)]),
+            );
+            sink(ev.clone());
+            ev
+        };
+        send(json!(
+            spark_common::events::TurnStreamEvent::thinking_progress(true, Some(33))
+        ));
+        let tool = send(json!({
+            "kind": "tool_call_completed",
+            "tool_call": {
+                "id": "call-container-1",
+                "kind": "command_execution",
+                "title": "Run check",
+                "command": "cargo test",
+                "status": "completed",
+                "output": "ok",
+            }
+        }));
+        Ok(spark_agent_adapter::CodergenBackendOutput {
+            response: spark_agent_adapter::CodergenBackendResponse::Text(
+                r#"{"decision":"done"}"#.to_string(),
+            ),
+            events: vec![tool],
+            usage: None,
+            resume_metadata: Default::default(),
+        })
+    }
+}
+
+#[test]
+fn container_worker_streams_execution_transcript_to_host_sqlite_without_mounting_db() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let run_id = "container-transcript";
+    let run_store = RunStore::for_runs_dir(temp.path().join("runs"));
+    let paths = run_store
+        .create_run(CreateRunRequest {
+            record: RunRecord::new(run_id, project.to_string_lossy()),
+            ..Default::default()
+        })
+        .unwrap();
+    let flow = attractor_dsl::validated_flow(
+        serde_json::from_value(json!({
+            "schema_version": "2",
+            "id": "container_transcript",
+            "nodes": {
+                "start": {
+                    "kind": "start",
+                    "config": { "kind": "start" },
+                    "routes": { "next": { "to": "task", "description": "Enter." } }
+                },
+                "task": {
+                    "kind": "agent_task",
+                    "config": { "kind": "agent_task", "prompt": "Check the build" },
+                    "contracts": { "response": "decision_envelope" },
+                    "routes": { "done": { "to": "done", "description": "Done." } }
+                },
+                "done": {
+                    "kind": "exit",
+                    "config": { "kind": "exit", "result": { "name": "completed", "outcome": "success" } }
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Run the container worker in-process (no ConversationStore attached, only
+    // external_event_sink -> stdout JSON frames).
+    let worker_req = WorkerNodeRequest {
+        run_id: run_id.into(),
+        flow: flow.clone(),
+        node_id: "task".into(),
+        stage_index: 1,
+        attempt: 0,
+        prompt: "Check the build".into(),
+        context: Default::default(),
+        working_dir: project.clone(),
+        agent_settings: [("task".to_string(), Default::default())].into(),
+        run_root: Some(RunRootMetadata {
+            runs_root: paths.runs_root.clone(),
+            project_id: paths.project_id.clone(),
+            root: paths.root.clone(),
+        }),
+    };
+    let worker_input = serde_json::to_vec(&worker_req).unwrap();
+    let worker_out = SharedFrames::default();
+    let worker_runner = RuntimeHandlerRunner::new()
+        .with_codergen_backend_factory(|| Box::new(ContainerTranscriptBackend));
+    assert_eq!(
+        run_worker_node_from_reader_writer(
+            worker_input.as_slice(),
+            worker_out.clone(),
+            worker_runner
+        ),
+        0
+    );
+    let frames: Vec<String> = String::from_utf8(worker_out.0.lock().unwrap().clone())
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+
+    // Pipe the worker's stdout frames through the host ContainerizedNodeExecutor.
+    let conv_store =
+        spark_storage::ConversationStore::open(temp.path().join("spark-home")).unwrap();
+    let transient = Arc::new(Mutex::new(Vec::<(String, String, serde_json::Value)>::new()));
+    let transient_for_pub = transient.clone();
+    let host_runner = RuntimeHandlerRunner::new()
+        .with_conversation_store(conv_store.clone())
+        .with_transient_event_publisher(Arc::new(move |conv_id, project_path, payload| {
+            transient_for_pub.lock().unwrap().push((
+                conv_id.to_string(),
+                project_path.to_string(),
+                payload,
+            ));
+        }));
+    let profile = ExecutionProfile {
+        id: "container".into(),
+        label: "Container".into(),
+        mode: ExecutionMode::LocalContainer,
+        enabled: true,
+        image: Some("worker:test".into()),
+        capabilities: vec![],
+        metadata: BTreeMap::new(),
+    };
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let mut executor = ContainerizedNodeExecutor::new(
+        ExecutionProfileSelection {
+            profile,
+            selected_profile_id: "container".into(),
+            selection_source: "test".into(),
+        },
+        host_runner,
+    )
+    .with_command_runner(Recording(
+        StreamingFake {
+            frames,
+            exit_code: 0,
+            stderr: String::new(),
+            io_failure: false,
+            delivered: Arc::new(Mutex::new(0)),
+            after_first_line: None,
+            expected_identity: Some((1, 0)),
+        },
+        recorded.clone(),
+    ));
+    let node = flow.nodes["task"].clone();
+    let outcome = executor
+        .execute(NodeExecutionRequest {
+            node_id: "task".into(),
+            stage_index: 1,
+            attempt: 0,
+            context: Default::default(),
+            prompt: "Check the build".into(),
+            node_attrs: attractor_runtime::flow_runtime::node_attrs_for_handler("task", &node),
+            node,
+            flow,
+            outgoing_edges: vec![],
+            run_paths: Some(paths.clone()),
+            run_workdir: project.clone(),
+            project_path: project.to_string_lossy().into_owned(),
+            run_id: run_id.into(),
+            agent_settings: [("task".to_string(), Default::default())].into(),
+        })
+        .expect("container node executes");
+    assert_eq!(outcome.status, OutcomeStatus::Completed);
+
+    // Container run args never mount state.sqlite3 or spark-home.
+    let run_spec = recorded
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|spec| spec.args.first().map(String::as_str) == Some("run"))
+        .cloned()
+        .expect("docker run");
+    assert!(
+        run_spec
+            .args
+            .iter()
+            .all(|arg| !arg.contains("state.sqlite3") && !arg.contains("spark-home")),
+        "{:?}",
+        run_spec.args
+    );
+    // No legacy per-execution activity files exist on disk.
+    let exec_dir = paths.logs_dir().join("task/executions/1-0");
+    assert!(!exec_dir.join("transcript.jsonl").exists());
+    assert!(!exec_dir.join("events.jsonl").exists());
+
+    // Host SQLite holds the full run_node transcript.
+    let conv_id = attractor_runtime::execution_conversation_id(run_id, "task", 1, 0);
+    let stored = conv_store
+        .database()
+        .read(|read| read.conversation(&conv_id))
+        .unwrap()
+        .expect("host SQLite transcript");
+    assert_eq!(stored.turns.len(), 2);
+    assert_eq!(stored.turns[0].2["content"], "Check the build");
+    assert_eq!(stored.turns[1].2["status"], "complete");
+    assert!(stored
+        .segments
+        .iter()
+        .any(|seg| seg["id"] == "segment-tool-response-call-container-1"));
+    assert!(stored.segments.iter().any(|seg| {
+        seg["id"]
+            .as_str()
+            .is_some_and(|id| id.ends_with("-final-response"))
+            && seg["content"] == r#"{"decision":"done"}"#
+    }));
+
+    // Thinking started and ended on the host publisher.
+    let thinking: Vec<_> = transient
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, _, p)| p["delta_kind"] == "thinking")
+        .cloned()
+        .collect();
+    assert_eq!(thinking.len(), 2, "{thinking:?}");
+    assert_eq!(thinking[0].0, conv_id);
+    assert_eq!(thinking[0].2["active"], true);
+    assert_eq!(thinking[1].2["active"], false);
+}
+
+#[test]
+fn container_worker_crash_fails_remaining_open_transcript_and_clears_thinking() {
+    let (temp, _, mut request, delivered, _) = fixture(vec![]);
+    let conv_store =
+        spark_storage::ConversationStore::open(temp.path().join("spark-home")).unwrap();
+    let transient = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+    let transient_for_pub = transient.clone();
+    let runner = RuntimeHandlerRunner::new()
+        .with_conversation_store(conv_store.clone())
+        .with_transient_event_publisher(Arc::new(move |_, _, payload| {
+            transient_for_pub.lock().unwrap().push(payload);
+        }));
+    let started_frame = serde_json::to_string(&WorkerFrame::Event(EventFrame {
+        event: attractor_runtime::execution_transcript_started_event(
+            &request.run_id,
+            "task",
+            2,
+            1,
+            "Do risky work",
+            json!({}),
+        ),
+    }))
+    .unwrap();
+    let thinking_frame = serde_json::to_string(&WorkerFrame::Event(EventFrame {
+        event: attractor_runtime::execution_transcript_stream_event(
+            &request.run_id,
+            "task",
+            2,
+            1,
+            &spark_common::events::TurnStreamEvent::thinking_progress(true, Some(12)),
+        ),
+    }))
+    .unwrap();
+    let delta_frame = serde_json::to_string(&WorkerFrame::Event(EventFrame {
+        event: attractor_runtime::execution_transcript_stream_event(
+            &request.run_id,
+            "task",
+            2,
+            1,
+            &serde_json::from_value(json!({
+                "kind": "content_delta",
+                "channel": "assistant",
+                "content_delta": "Halfway done...",
+                "source": {"app_turn_id": "t1", "item_id": "i1"},
+            }))
+            .unwrap(),
+        ),
+    }))
+    .unwrap();
+    let profile = ExecutionProfile {
+        id: "container".into(),
+        label: "Container".into(),
+        mode: ExecutionMode::LocalContainer,
+        enabled: true,
+        image: Some("worker:test".into()),
+        capabilities: vec![],
+        metadata: BTreeMap::new(),
+    };
+    let mut executor = ContainerizedNodeExecutor::new(
+        ExecutionProfileSelection {
+            profile,
+            selected_profile_id: "container".into(),
+            selection_source: "test".into(),
+        },
+        runner,
+    )
+    .with_command_runner(StreamingFake {
+        frames: vec![started_frame, thinking_frame, delta_frame],
+        exit_code: 137,
+        stderr: "killed by OOM".into(),
+        io_failure: false,
+        delivered,
+        after_first_line: None,
+        expected_identity: None,
+    });
+    request.stage_index = 2;
+    request.attempt = 1;
+    let err = executor.execute(request.clone()).unwrap_err();
+    assert!(err.message.contains("exit code 137"), "{}", err.message);
+
+    // Host driver settled the open execution as failed and flushed held text.
+    let conv_id = attractor_runtime::execution_conversation_id(&request.run_id, "task", 2, 1);
+    let stored = conv_store
+        .database()
+        .read(|read| read.conversation(&conv_id))
+        .unwrap()
+        .expect("stored transcript");
+    assert_eq!(stored.turns[1].2["status"], "failed");
+    assert!(
+        stored.turns[1].2["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("exit code 137"),
+        "{}",
+        stored.turns[1].2
+    );
+    assert!(stored
+        .segments
+        .iter()
+        .any(|seg| seg["content"] == "Halfway done..."));
+    // Thinking was cleared with active = false.
+    let thinking: Vec<_> = transient
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|p| p["delta_kind"] == "thinking")
+        .cloned()
+        .collect();
+    assert_eq!(thinking.len(), 2, "{thinking:?}");
+    assert_eq!(thinking[0]["active"], true);
+    assert_eq!(thinking[1]["active"], false);
 }

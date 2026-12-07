@@ -175,6 +175,7 @@ fn node_request(
             .expect("edges"),
         run_paths,
         run_workdir: run_workdir.to_path_buf(),
+        project_path: run_workdir.to_string_lossy().into_owned(),
         run_id: run_id.to_string(),
         agent_settings: BTreeMap::new(),
     }

@@ -384,6 +384,29 @@ fn raw_event_append_does_not_update_render_transcript() {
 }
 
 #[test]
+fn execution_conversation_id_is_deterministic_hex_and_delimited() {
+    let id = attractor_runtime::execution_conversation_id("run-1", "implement", 3, 2);
+    assert_eq!(id.len(), 5 + 32);
+    assert!(id.starts_with("exec-"));
+    assert!(id[5..]
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    assert_eq!(
+        id,
+        attractor_runtime::execution_conversation_id("run-1", "implement", 3, 2)
+    );
+    // Null delimiters prevent boundary collisions between run_id and node_id.
+    assert_ne!(
+        attractor_runtime::execution_conversation_id("a", "bc", 1, 2),
+        attractor_runtime::execution_conversation_id("ab", "c", 1, 2)
+    );
+    assert_ne!(
+        attractor_runtime::execution_conversation_id("run-1", "implement", 12, 3),
+        attractor_runtime::execution_conversation_id("run-1", "implement", 1, 23)
+    );
+}
+
+#[test]
 fn checkpoint_is_written_and_read_only_at_the_run_root() {
     let temp = tempfile::tempdir().expect("tempdir");
     let store = store(&temp);

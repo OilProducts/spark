@@ -123,60 +123,6 @@ impl AttractorApiService {
         )
     }
 
-    pub fn get_pipeline_execution_transcript(
-        &self,
-        pipeline_id: &str,
-        node_id: &str,
-        stage_index: u64,
-        attempt: u64,
-    ) -> RuntimeRouteResponse {
-        let store = RunStore::for_settings(&self.settings);
-        let bundle = match store.read_run_meta(pipeline_id) {
-            Ok(Some(bundle)) => bundle,
-            Ok(None) => {
-                return RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"}))
-            }
-            Err(error) => {
-                return RuntimeRouteResponse::json(500, json!({"detail": error.to_string()}))
-            }
-        };
-        match store.read_node_execution_transcript(&bundle.paths, node_id, stage_index, attempt) {
-            Ok(Some(records)) => RuntimeRouteResponse::json(
-                200,
-                json!({"run_id": pipeline_id, "node_id": node_id, "stage_index": stage_index, "attempt": attempt, "records": records}),
-            ),
-            Ok(None) => RuntimeRouteResponse::json(404, json!({"detail": "Unknown execution"})),
-            Err(error) => RuntimeRouteResponse::json(500, json!({"detail": error.to_string()})),
-        }
-    }
-
-    pub fn get_pipeline_execution_events(
-        &self,
-        pipeline_id: &str,
-        node_id: &str,
-        stage_index: u64,
-        attempt: u64,
-    ) -> RuntimeRouteResponse {
-        let store = RunStore::for_settings(&self.settings);
-        let bundle = match store.read_run_meta(pipeline_id) {
-            Ok(Some(bundle)) => bundle,
-            Ok(None) => {
-                return RuntimeRouteResponse::json(404, json!({"detail": "Unknown pipeline"}))
-            }
-            Err(error) => {
-                return RuntimeRouteResponse::json(500, json!({"detail": error.to_string()}))
-            }
-        };
-        match store.read_node_execution_events(&bundle.paths, node_id, stage_index, attempt) {
-            Ok(Some(events)) => RuntimeRouteResponse::json(
-                200,
-                json!({"run_id": pipeline_id, "node_id": node_id, "stage_index": stage_index, "attempt": attempt, "events": events}),
-            ),
-            Ok(None) => RuntimeRouteResponse::json(404, json!({"detail": "Unknown execution"})),
-            Err(error) => RuntimeRouteResponse::json(500, json!({"detail": error.to_string()})),
-        }
-    }
-
     pub fn get_pipeline_events(
         &self,
         pipeline_id: &str,

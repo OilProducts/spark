@@ -121,6 +121,23 @@ fn service(settings: &SparkSettings) -> AttractorApiService {
     )
 }
 
+fn service_with_store(
+    settings: &SparkSettings,
+) -> (
+    AttractorApiService,
+    std::sync::Arc<spark_storage::ConversationStore>,
+) {
+    let store = spark_storage::ConversationStore::open(&settings.data_dir).unwrap();
+    let runner_store = store.clone();
+    let base_factory = attractor_api::harness_runtime_handler_runner_factory();
+    let factory: attractor_api::RuntimeHandlerRunnerFactory =
+        std::sync::Arc::new(move || base_factory().with_conversation_store(runner_store.clone()));
+    (
+        AttractorApiService::new_with_runtime_handler_runner_factory(settings.clone(), factory),
+        store,
+    )
+}
+
 fn start(
     service: &AttractorApiService,
     settings: &SparkSettings,
@@ -170,51 +187,48 @@ fn intervention_events(settings: &SparkSettings, run_id: &str) -> Vec<Value> {
         .collect()
 }
 
-/// Whether the node's durable turn log under the run's `logs/` records `text`.
-fn node_log_contains(settings: &SparkSettings, run_id: &str, node_id: &str, text: &str) -> bool {
-    let bundle = RunStore::for_settings(settings)
-        .read_run_bundle(run_id)
-        .unwrap()
-        .unwrap();
-    let mut dirs = vec![bundle.paths.root.join("logs").join(node_id)];
-    while let Some(dir) = dirs.pop() {
-        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                dirs.push(path);
-            } else if fs::read_to_string(&path).is_ok_and(|body| body.contains(text)) {
-                return true;
+/// Every segment persisted in SQLite for `(run_id, node_id)` across its executions.
+fn node_transcript_segments(
+    store: &spark_storage::ConversationStore,
+    run_id: &str,
+    node_id: &str,
+) -> Vec<Value> {
+    let mut segments = Vec::new();
+    for stage_index in 0..=4 {
+        for attempt in 0..=2 {
+            let conv_id =
+                attractor_runtime::execution_conversation_id(run_id, node_id, stage_index, attempt);
+            if let Ok(Some(stored)) = store.database().read(|read| read.conversation(&conv_id)) {
+                segments.extend(stored.segments);
             }
         }
     }
-    false
+    segments
+}
+
+/// Whether the node's durable SQLite transcript records `text`.
+fn node_log_contains(
+    store: &spark_storage::ConversationStore,
+    run_id: &str,
+    node_id: &str,
+    text: &str,
+) -> bool {
+    node_transcript_segments(store, run_id, node_id)
+        .iter()
+        .any(|segment| segment.to_string().contains(text))
 }
 
 /// The latest transcript segment for the message `text` sent into `node_id`'s turn.
-fn sent_message(settings: &SparkSettings, run_id: &str, node_id: &str, text: &str) -> Value {
-    let bundle = RunStore::for_settings(settings)
-        .read_run_bundle(run_id)
-        .unwrap()
-        .unwrap();
+fn sent_message(
+    store: &spark_storage::ConversationStore,
+    run_id: &str,
+    node_id: &str,
+    text: &str,
+) -> Value {
     let mut latest = Value::Null;
-    let mut dirs = vec![bundle.paths.root.join("logs").join(node_id)];
-    while let Some(dir) = dirs.pop() {
-        for path in fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-        {
-            if path.is_dir() {
-                dirs.push(path);
-            } else if path.ends_with("transcript.jsonl") {
-                for record in fs::read_to_string(&path).unwrap().lines() {
-                    let segment = &serde_json::from_str::<Value>(record).unwrap()["segment"];
-                    if segment["kind"] == "user_message" && segment["content"] == text {
-                        latest = segment.clone();
-                    }
-                }
-            }
+    for segment in node_transcript_segments(store, run_id, node_id) {
+        if segment["kind"] == "user_message" && segment["content"] == text {
+            latest = segment;
         }
     }
     latest
@@ -265,7 +279,7 @@ fn steer_delivers_to_active_codex_agent_node() {
     }
     let temp = tempfile::tempdir().unwrap();
     let settings = settings(temp.path());
-    let service = service(&settings);
+    let (service, conv_store) = service_with_store(&settings);
     let log = log_path("SPARK_FAKE_CODEX_APP_SERVER_LOG");
     start(
         &service,
@@ -298,12 +312,12 @@ fn steer_delivers_to_active_codex_agent_node() {
     assert_eq!(events[0]["intervention_status"], "delivered");
     assert_eq!(events[0]["target_node_id"], "work");
     assert!(node_log_contains(
-        &settings,
+        &conv_store,
         "steer-codex",
         "work",
         "Also update the docs."
     ));
-    let sent = sent_message(&settings, "steer-codex", "work", "Also update the docs.");
+    let sent = sent_message(&conv_store, "steer-codex", "work", "Also update the docs.");
     assert_eq!(sent["status"], "complete", "{sent}");
 }
 
@@ -339,7 +353,7 @@ fn steer_delivers_to_active_claude_code_agent_node() {
     }
     let temp = tempfile::tempdir().unwrap();
     let settings = settings(temp.path());
-    let service = service(&settings);
+    let (service, conv_store) = service_with_store(&settings);
     let log = log_path("SPARK_FAKE_CLAUDE_CODE_LOG");
     start(
         &service,
@@ -350,7 +364,7 @@ fn steer_delivers_to_active_claude_code_agent_node() {
     );
     // The CLI logs the prompt before it sends system/init, and the session
     // takes messages only after init; its reply follows init on the stream.
-    wait(|| node_log_contains(&settings, "steer-claude", "work", "Working."));
+    wait(|| node_log_contains(&conv_store, "steer-claude", "work", "Working."));
 
     let result = steer(
         &service,
@@ -369,12 +383,12 @@ fn steer_delivers_to_active_claude_code_agent_node() {
         "delivered"
     );
     assert!(node_log_contains(
-        &settings,
+        &conv_store,
         "steer-claude",
         "work",
         "Also update the docs."
     ));
-    let sent = sent_message(&settings, "steer-claude", "work", "Also update the docs.");
+    let sent = sent_message(&conv_store, "steer-claude", "work", "Also update the docs.");
     assert_eq!(sent["status"], "complete", "{sent}");
 }
 
@@ -402,7 +416,7 @@ fn steer_a_claude_code_turn_never_reads_shows_as_not_sent() {
     }
     let temp = tempfile::tempdir().unwrap();
     let settings = settings(temp.path());
-    let service = service(&settings);
+    let (service, conv_store) = service_with_store(&settings);
     let log = log_path("SPARK_FAKE_CLAUDE_CODE_LOG");
     start(
         &service,
@@ -413,7 +427,7 @@ fn steer_a_claude_code_turn_never_reads_shows_as_not_sent() {
     );
     // The CLI logs the prompt before it sends system/init, and the session
     // takes messages only after init; its reply follows init on the stream.
-    wait(|| node_log_contains(&settings, "steer-claude-unread", "work", "Working."));
+    wait(|| node_log_contains(&conv_store, "steer-claude-unread", "work", "Working."));
 
     let result = steer(
         &service,
@@ -433,7 +447,7 @@ fn steer_a_claude_code_turn_never_reads_shows_as_not_sent() {
     wait_for_status(&settings, "steer-claude-unread", "canceled");
 
     let unread = sent_message(
-        &settings,
+        &conv_store,
         "steer-claude-unread",
         "work",
         "Too late for this turn.",
@@ -493,7 +507,7 @@ fn steer_targets_agent_node_of_child_run() {
             }
         }),
     );
-    let service = service(&settings);
+    let (service, conv_store) = service_with_store(&settings);
     let log = log_path("SPARK_FAKE_CODEX_APP_SERVER_LOG");
     start(
         &service,
@@ -522,7 +536,7 @@ fn steer_targets_agent_node_of_child_run() {
     assert_eq!(events[0]["target_run_id"], json!(child_run_id));
     assert_eq!(events[0]["intervention_status"], "delivered");
     assert!(node_log_contains(
-        &settings,
+        &conv_store,
         &child_run_id,
         "work",
         "Child, keep it small."

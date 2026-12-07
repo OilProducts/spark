@@ -320,40 +320,8 @@ fn user_input_request(
     }
 }
 
-/// A node execution's transcript: its turn and segment upserts, latest
-/// first-seen order kept, rendered as a conversation's turns.
+/// A node execution's transcript, rendered as a conversation's turns.
 pub(crate) fn transcript_text(payload: &Value) -> String {
-    let mut rows: Vec<Value> = Vec::new();
-    let mut seen = HashMap::new();
-    for record in payload["records"].as_array().into_iter().flatten() {
-        let (kind, item) = match record["type"].as_str() {
-            Some("turn_upsert") => ("turn", &record["turn"]),
-            Some("segment_upsert") => ("segment", &record["segment"]),
-            _ => continue,
-        };
-        // The runtime records the prompt as a turn but not the response its
-        // segments belong to; that turn starts at its first segment.
-        if let Some(turn_id) = item["turn_id"].as_str().filter(|_| kind == "segment") {
-            seen.entry(("turn", json!(turn_id).to_string()))
-                .or_insert_with(|| {
-                    let role = match item["role"].as_str() {
-                        Some("user") => "user",
-                        _ => "assistant",
-                    };
-                    rows.push(json!({"kind": "turn", "id": turn_id,
-                        "payload": {"id": turn_id, "role": role}}));
-                    rows.len() - 1
-                });
-        }
-        let row = json!({"kind": kind, "id": item["id"], "payload": item});
-        match seen.get(&(kind, item["id"].to_string())) {
-            Some(&index) => rows[index] = row,
-            None => {
-                seen.insert((kind, item["id"].to_string()), rows.len());
-                rows.push(row);
-            }
-        }
-    }
     let mut text = format!(
         "Run {} node {} (stage {}, attempt {})\n\n",
         payload["run_id"].as_str().unwrap_or("?"),
@@ -361,7 +329,7 @@ pub(crate) fn transcript_text(payload: &Value) -> String {
         payload["stage_index"],
         payload["attempt"]
     );
-    text.push_str(&conversation_read_text(&json!({ "rows": rows })));
+    text.push_str(&conversation_read_text(payload));
     text
 }
 

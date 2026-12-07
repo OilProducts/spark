@@ -351,6 +351,7 @@ fn codergen_external_sink_wins_over_reconstructed_run_paths() {
             outgoing_edges: outgoing_routing_edges(&flow, "task").unwrap(),
             run_paths: Some(paths.clone()),
             run_workdir: temp.path().to_path_buf(),
+            project_path: temp.path().to_string_lossy().into_owned(),
             run_id: "run-1".to_string(),
             agent_settings: launch_settings(&flow),
         })
@@ -438,15 +439,17 @@ fn node_thinking_reaches_the_publisher_without_touching_the_run_record() {
     )
     .unwrap();
     std::fs::create_dir_all(paths.logs_dir()).unwrap();
-    let seen_at_notice = Arc::new(Mutex::new(Vec::new()));
-    let observed = Arc::clone(&seen_at_notice);
+    let store = spark_storage::ConversationStore::open(temp.path().join("spark-home")).unwrap();
+    let seen_transient = Arc::new(Mutex::new(Vec::<(String, String, Value)>::new()));
+    let observed = Arc::clone(&seen_transient);
     let mut runner = RuntimeHandlerRunner::new()
         .with_codergen_backend_factory(|| Box::new(ThinkingBackend))
-        .with_run_event_observer(Arc::new(move |run_id: &str| {
+        .with_conversation_store(store.clone())
+        .with_transient_event_publisher(Arc::new(move |conv_id, project_path, payload| {
             observed
                 .lock()
                 .unwrap()
-                .extend(attractor_runtime::events::take_node_thinking(run_id));
+                .push((conv_id.to_string(), project_path.to_string(), payload));
         }));
 
     runner
@@ -462,41 +465,50 @@ fn node_thinking_reaches_the_publisher_without_touching_the_run_record() {
             outgoing_edges: outgoing_routing_edges(&flow, "task").unwrap(),
             run_paths: Some(paths.clone()),
             run_workdir: temp.path().to_path_buf(),
+            project_path: temp.path().to_string_lossy().into_owned(),
             run_id: "run-thinking".to_string(),
             agent_settings: launch_settings(&flow),
         })
         .expect("codergen executes");
 
-    let thinking = seen_at_notice.lock().unwrap();
-    assert_eq!(thinking.len(), 2);
-    assert!(thinking[0].active);
-    assert_eq!(
-        (
-            thinking[0].node_id.as_str(),
-            thinking[0].stage_index,
-            thinking[0].attempt,
-            thinking[0].estimated_tokens
-        ),
-        ("task", 3, 1, Some(50))
-    );
-    assert!(!thinking[1].active);
-    assert_eq!(thinking[1].estimated_tokens, Some(186));
+    let expected_conv = attractor_runtime::execution_conversation_id("run-thinking", "task", 3, 1);
+    let thinking: Vec<_> = seen_transient
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, _, payload)| payload["delta_kind"] == "thinking")
+        .cloned()
+        .collect();
+    assert_eq!(thinking.len(), 2, "{thinking:?}");
+    assert_eq!(thinking[0].0, expected_conv);
+    assert_eq!(thinking[0].2["active"], true);
+    assert_eq!(thinking[0].2["estimated_tokens"], 50);
+    assert_eq!(thinking[1].0, expected_conv);
+    assert_eq!(thinking[1].2["active"], false);
+    assert_eq!(thinking[1].2["estimated_tokens"], 186);
 
-    // Nothing about thinking was recorded for the run, and the backend's
-    // batch-only event was still delivered after the live-only ones.
-    let mut recorded = String::new();
-    let mut pending = vec![paths.root.clone()];
-    while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(dir).unwrap().flatten() {
-            if entry.path().is_dir() {
-                pending.push(entry.path());
-            } else if entry.path().extension().is_some_and(|ext| ext == "jsonl") {
-                recorded.push_str(&std::fs::read_to_string(entry.path()).unwrap_or_default());
-            }
-        }
-    }
-    assert!(!recorded.contains("thinking_progress"), "{recorded}");
-    assert!(recorded.contains("batch_only"), "{recorded}");
+    // Nothing about thinking was recorded on disk or in SQLite, and no
+    // per-execution JSONL activity files are written.
+    let exec_dir = paths.logs_dir().join("task/executions/3-1");
+    assert!(!exec_dir.join("events.jsonl").exists());
+    assert!(!exec_dir.join("transcript.jsonl").exists());
+    let stored = store
+        .database()
+        .read(|read| read.conversation(&expected_conv))
+        .unwrap()
+        .expect("run_node transcript persisted");
+    assert!(
+        stored
+            .segments
+            .iter()
+            .all(|seg| !seg.to_string().contains("thinking_progress")),
+        "{:?}",
+        stored.segments
+    );
+    assert!(stored
+        .segments
+        .iter()
+        .any(|seg| seg["kind"] == "assistant_message" && seg["content"] == "Done"));
 }
 
 /// The manager loop's intervention path reaches a running Claude Code node
@@ -655,37 +667,48 @@ impl spark_agent_adapter::CodergenBackend for StatusEventsBackend {
     }
 }
 
-/// Runs one `task` node streaming [`status_events`] and returns its execution activity.
-fn run_status_events_node(paths: &RunRootPaths) -> spark_storage::ActivityRepository {
-    run_events_node(paths, status_events())
+/// Runs one `task` node streaming [`status_events`] into `store` and returns its stored conversation.
+fn run_status_events_node(
+    paths: &RunRootPaths,
+    store: &Arc<spark_storage::ConversationStore>,
+) -> spark_storage::conversation::StoredConversation {
+    run_events_node(paths, store, status_events())
 }
 
-/// Runs one `task` node streaming `events` and returns its execution activity.
-fn run_events_node(paths: &RunRootPaths, events: Vec<Value>) -> spark_storage::ActivityRepository {
-    run_task_node(paths, move || Box::new(StatusEventsBackend(events.clone())))
-        .expect("codergen executes");
-    task_activity(paths)
+/// Runs one `task` node streaming `events` into `store` and returns its stored conversation.
+fn run_events_node(
+    paths: &RunRootPaths,
+    store: &Arc<spark_storage::ConversationStore>,
+    events: Vec<Value>,
+) -> spark_storage::conversation::StoredConversation {
+    let outcome = run_task_node(paths, store, None, move || {
+        Box::new(StatusEventsBackend(events.clone()))
+    })
+    .expect("codergen executes");
+    assert!(!outcome.is_error(), "{outcome:?}");
+    task_stored(store)
 }
 
-fn task_activity(paths: &RunRootPaths) -> spark_storage::ActivityRepository {
-    spark_storage::ActivityRepository::new(paths.logs_dir().join("task/executions/0-0"))
+fn task_conversation_id() -> String {
+    attractor_runtime::execution_conversation_id("run-1", "task", 0, 0)
 }
 
-/// Runs one `task` node on the backend `factory` makes.
+fn task_stored(
+    store: &Arc<spark_storage::ConversationStore>,
+) -> spark_storage::conversation::StoredConversation {
+    store
+        .database()
+        .read(|read| read.conversation(&task_conversation_id()))
+        .unwrap()
+        .expect("task run_node conversation")
+}
+
+/// Runs one `task` node on the backend `factory` makes, persisting into `store`.
 fn run_task_node(
     paths: &RunRootPaths,
+    store: &Arc<spark_storage::ConversationStore>,
+    publisher: Option<attractor_runtime::TransientEventPublisher>,
     factory: impl Fn() -> Box<dyn spark_agent_adapter::CodergenBackend> + Send + Sync + 'static,
-) -> Result<attractor_core::Outcome, attractor_runtime::RuntimeNodeError> {
-    run_task_node_with_sink(paths, factory, |_| Ok(()))
-}
-
-fn run_task_node_with_sink(
-    paths: &RunRootPaths,
-    factory: impl Fn() -> Box<dyn spark_agent_adapter::CodergenBackend> + Send + Sync + 'static,
-    sink: impl Fn(attractor_core::RawRuntimeEvent) -> attractor_runtime::Result<()>
-        + Send
-        + Sync
-        + 'static,
 ) -> Result<attractor_core::Outcome, attractor_runtime::RuntimeNodeError> {
     let flow = serde_json::from_value::<FlowDefinition>(json!({
         "schema_version": "2",
@@ -699,192 +722,173 @@ fn run_task_node_with_sink(
     }))
     .expect("flow parses");
     let node = flow.nodes.get("task").expect("task").clone();
-    RuntimeHandlerRunner::new()
+    let mut runner = RuntimeHandlerRunner::new()
         .with_codergen_backend_factory(factory)
-        .with_external_event_sink(sink)
-        .execute(NodeExecutionRequest {
-            node_id: "task".to_string(),
-            stage_index: 0,
-            attempt: 0,
-            context: ContextMap::new(),
-            prompt: "Ship it".to_string(),
-            node_attrs: node_attrs_for_handler("task", &node),
-            node,
-            flow: flow.clone(),
-            outgoing_edges: outgoing_routing_edges(&flow, "task").unwrap(),
-            run_paths: Some(paths.clone()),
-            run_workdir: paths.logs_dir(),
-            run_id: "run-1".to_string(),
-            agent_settings: launch_settings(&flow),
-        })
+        .with_conversation_store(store.clone());
+    if let Some(publisher) = publisher {
+        runner = runner.with_transient_event_publisher(publisher);
+    }
+    runner.execute(NodeExecutionRequest {
+        node_id: "task".to_string(),
+        stage_index: 0,
+        attempt: 0,
+        context: ContextMap::new(),
+        prompt: "Ship it".to_string(),
+        node_attrs: node_attrs_for_handler("task", &node),
+        node,
+        flow: flow.clone(),
+        outgoing_edges: outgoing_routing_edges(&flow, "task").unwrap(),
+        run_paths: Some(paths.clone()),
+        run_workdir: paths.logs_dir(),
+        project_path: paths.logs_dir().to_string_lossy().into_owned(),
+        run_id: "run-1".to_string(),
+        agent_settings: launch_settings(&flow),
+    })
 }
 
-/// A completion persisted before a crash, but not yet in the transcript, is
-/// projected once when the node resumes, ahead of anything the new turn adds.
+/// Reopening a crash-recovered `run_node` transcript preserves earlier
+/// committed segments and records the new attempt's synthetic final response
+/// with a distinct segment id.
 #[test]
-fn resumed_node_projects_events_left_pending_by_a_crash_exactly_once() {
+fn resumed_node_reopens_run_node_transcript_preserving_prior_segments() {
     let temp = tempdir().unwrap();
-    let paths = RunRootPaths::new(
-        attractor_runtime::RunsRoot::External(temp.path().into()),
-        "project",
-        "run-1",
-    )
-    .unwrap();
-    let crashed =
-        spark_storage::ActivityRepository::new(paths.logs_dir().join("task/executions/0-0"));
-    crashed
-        .append_event(
-            json!({"type": "prompt_resolved", "prompt": "Ship it"}),
-            "t0",
-        )
+    let paths = run_paths(&temp);
+    let store = spark_storage::ConversationStore::open(temp.path().join("spark-home")).unwrap();
+    let repo = spark_storage::ConversationRepository::new(store.clone());
+    let conv_id = task_conversation_id();
+    let project_path = repo
+        .project_paths(&paths.logs_dir().to_string_lossy())
+        .unwrap()
+        .project_path;
+    let rev = repo
+        .start_execution_transcript(&conv_id, &project_path, "Ship it", json!({}))
         .unwrap();
-    crashed
-        .append_transcript(&spark_storage::TranscriptRecord::TurnUpsert {
-            revision: 1,
-            committed_at: "t0".to_string(),
-            source_event_sequence: 1,
-            turn: serde_json::from_value(json!({
-                "id": "prompt", "role": "user", "kind": "message", "content": "Ship it",
-                "status": "complete", "timestamp": "t0",
+    let mut prior = spark_storage::conversation::ExecutionState::new(
+        repo.clone(),
+        &conv_id,
+        &project_path,
+        "response",
+        None,
+    );
+    prior.set_base_revision(rev);
+    prior
+        .ingest(
+            serde_json::from_value(json!({
+                "kind": "content_completed",
+                "channel": "assistant",
+                "phase": "final_answer",
+                "message": "before crash",
+                "source": {"app_turn_id": "prior-turn", "item_id": "final-response"},
             }))
             .unwrap(),
-        })
+        )
         .unwrap();
-    for event in [
-        json!({"kind": "content_delta", "content_delta": "before"}),
-        json!({"kind": "content_completed", "message": "before crash"}),
-        json!({"kind": "content_delta", "content_delta": "lost"}),
-    ] {
-        crashed
-            .append_event(json!({"payload": {"turn_stream_event": event}}), "t1")
-            .unwrap();
-    }
+    drop(prior);
+    repo.recover_interrupted(&conv_id, &project_path, true)
+        .unwrap();
 
-    for _restart in 0..2 {
-        let contents = run_status_events_node(&paths)
-            .read_transcript_records()
-            .unwrap()
-            .into_iter()
-            .filter_map(|record| match record {
-                spark_storage::TranscriptRecord::SegmentUpsert { segment, .. } => {
-                    Some(segment.content)
+    for restart in 0..2 {
+        let stored = run_events_node(
+            &paths,
+            &store,
+            vec![json!({
+                "kind": "tool_call_completed",
+                "tool_call": {
+                    "id": format!("call-restart-{restart}"),
+                    "kind": "command_execution",
+                    "title": "Check",
+                    "status": "completed",
+                    "output": "ok",
                 }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(contents[0], "before crash");
-        assert_eq!(
-            contents
-                .iter()
-                .filter(|content| *content == "before crash")
-                .count(),
-            1
+            })],
         );
+        let contents: Vec<&str> = stored
+            .segments
+            .iter()
+            .filter_map(|seg| seg["content"].as_str())
+            .collect();
+        assert_eq!(
+            contents.iter().filter(|c| **c == "before crash").count(),
+            1,
+            "{contents:?}"
+        );
+        let response = repo.read_turn(&conv_id, "response").unwrap().unwrap();
+        assert_eq!(response["status"], "complete");
+        assert_eq!(response["content"], "done");
     }
 }
 
 #[test]
 fn node_transcripts_keep_agent_events_and_messages_sent_into_the_turn() {
     let temp = tempdir().unwrap();
-    let paths = RunRootPaths::new(
-        attractor_runtime::RunsRoot::External(temp.path().into()),
-        "project",
-        "run-1",
-    )
-    .unwrap();
-    std::fs::create_dir_all(paths.logs_dir()).unwrap();
-    let records = run_status_events_node(&paths)
-        .read_transcript_records()
-        .unwrap();
-    let segments = records
+    let paths = run_paths(&temp);
+    let store = spark_storage::ConversationStore::open(temp.path().join("spark-home")).unwrap();
+    let stored = run_status_events_node(&paths, &store);
+    let exec_dir = paths.logs_dir().join("task/executions/0-0");
+    assert!(!exec_dir.join("transcript.jsonl").exists());
+    assert!(!exec_dir.join("events.jsonl").exists());
+
+    let segments: Vec<(&str, &str, Option<&str>)> = stored
+        .segments
         .iter()
-        .filter_map(|record| match record {
-            spark_storage::TranscriptRecord::SegmentUpsert { segment, .. } => Some((
-                segment.kind.as_str(),
-                segment.content.as_str(),
-                segment
-                    .extra
-                    .get("category")
-                    .and_then(|value| value.as_str()),
-            )),
-            _ => None,
+        .map(|seg| {
+            (
+                seg["kind"].as_str().unwrap_or(""),
+                seg["content"].as_str().unwrap_or(""),
+                seg.get("category").and_then(Value::as_str),
+            )
         })
-        .collect::<Vec<_>>();
-    // Session start/end stay out of the transcript.
-    assert_eq!(
-        &segments[..2],
-        [
-            (
-                "agent_event",
-                "API error 529 (overloaded); retrying in 4s (attempt 2 of 10)",
-                Some("warning")
-            ),
-            (
-                "context_compaction",
-                "Context compacted (21.6k \u{2192} 1.9k tokens).",
-                None
-            ),
-        ]
+        .collect();
+    assert!(
+        segments.contains(&(
+            "agent_event",
+            "API error 529 (overloaded); retrying in 4s (attempt 2 of 10)",
+            Some("warning")
+        )),
+        "{segments:?}"
     );
-    assert!(!segments
-        .iter()
-        .any(|segment| segment.1 == "session started"));
+    assert!(
+        segments.contains(&(
+            "context_compaction",
+            "Context compacted (21.6k \u{2192} 1.9k tokens).",
+            None
+        )),
+        "{segments:?}"
+    );
     // A subagent's call keeps the call it nests under.
-    let nested = records
+    let nested = stored
+        .segments
         .iter()
-        .find_map(|record| match record {
-            spark_storage::TranscriptRecord::SegmentUpsert { segment, .. } => {
-                segment.tool_call.clone()
-            }
-            _ => None,
-        })
-        .unwrap();
+        .find_map(|seg| seg.get("tool_call").filter(|v| v.is_object()))
+        .expect("nested tool call");
     assert_eq!(nested["parent_call_id"], "toolu_agent");
     // A message sent into the turn shows as the user's; one the turn never
     // read is marked failed in place.
-    let messages = records
+    let messages: BTreeMap<&str, &Value> = stored
+        .segments
         .iter()
-        .filter_map(|record| match record {
-            spark_storage::TranscriptRecord::SegmentUpsert { segment, .. }
-                if segment.kind == "user_message" =>
-            {
-                Some((segment.id.as_str(), segment))
-            }
-            _ => None,
-        })
-        .collect::<BTreeMap<_, _>>();
+        .filter(|seg| seg["kind"] == "user_message")
+        .map(|seg| (seg["id"].as_str().unwrap_or(""), seg))
+        .collect();
     let read = messages["segment-user-message-steer-1"];
     assert_eq!(
         (
-            read.role.as_str(),
-            read.status.as_str(),
-            read.content.as_str()
+            read["role"].as_str(),
+            read["status"].as_str(),
+            read["content"].as_str()
         ),
-        ("user", "complete", "Use the docs.")
+        (Some("user"), Some("complete"), Some("Use the docs."))
     );
     let unread = messages["segment-user-message-steer-2"];
     assert_eq!(
-        (unread.status.as_str(), unread.content.as_str()),
-        ("failed", "Too late.")
+        (unread["status"].as_str(), unread["content"].as_str()),
+        (Some("failed"), Some("Too late."))
     );
     assert_eq!(
-        unread.error.as_deref(),
+        unread["error"].as_str(),
         Some("Not sent: the turn ended before the agent read it.")
     );
-    // It keeps the place it was sent.
-    let sent_order = records
-        .iter()
-        .find_map(|record| match record {
-            spark_storage::TranscriptRecord::SegmentUpsert { segment, .. }
-                if segment.id == "segment-user-message-steer-2" =>
-            {
-                Some(segment.order)
-            }
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(unread.order, sent_order);
-    assert!(read.order < unread.order);
+    assert!(read["order"].as_i64().unwrap() < unread["order"].as_i64().unwrap());
 }
 
 /// A running subagent shows live and updates in place where it started; its
@@ -892,13 +896,8 @@ fn node_transcripts_keep_agent_events_and_messages_sent_into_the_turn() {
 #[test]
 fn node_transcripts_show_running_subagents_live_and_nest_their_work() {
     let temp = tempdir().unwrap();
-    let paths = RunRootPaths::new(
-        attractor_runtime::RunsRoot::External(temp.path().into()),
-        "project",
-        "run-1",
-    )
-    .unwrap();
-    std::fs::create_dir_all(paths.logs_dir()).unwrap();
+    let paths = run_paths(&temp);
+    let store = spark_storage::ConversationStore::open(temp.path().join("spark-home")).unwrap();
     let agent = |status: &str, extra: Value| {
         let mut call = json!({"id": "toolu_agent", "kind": "subagent", "title": "Find the loader"});
         call.as_object_mut()
@@ -907,8 +906,9 @@ fn node_transcripts_show_running_subagents_live_and_nest_their_work() {
         json!({"kind": if status == "done" { "tool_call_completed" } else { "tool_call_started" },
             "status": if status == "done" { "completed" } else { status }, "tool_call": call})
     };
-    let activity = run_events_node(
+    let stored = run_events_node(
         &paths,
+        &store,
         vec![
             agent("started", json!({})),
             json!({"kind": "content_completed", "channel": "reasoning", "message": "Subagent thinking",
@@ -930,60 +930,35 @@ fn node_transcripts_show_running_subagents_live_and_nest_their_work() {
         ],
     );
 
-    // Each update of the running call is recorded as it happens.
-    let agent_records = activity
-        .read_transcript_records()
-        .unwrap()
-        .into_iter()
-        .filter_map(|record| match record {
-            spark_storage::TranscriptRecord::SegmentUpsert { segment, .. }
-                if segment.id == "segment-tool-toolu_agent" =>
-            {
-                Some((
-                    segment.status,
-                    segment.order,
-                    segment.completed_at.is_some(),
-                ))
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let first_order = agent_records[0].1;
-    assert_eq!(
-        agent_records,
-        [
-            ("running".to_string(), first_order, false),
-            ("running".to_string(), first_order, false),
-            ("complete".to_string(), first_order, true),
-            ("complete".to_string(), first_order, true),
-        ]
-    );
-
-    let transcript = activity.hydrate_transcript().unwrap();
-    let shown = transcript
+    let shown: Vec<(&str, &str, &str, Option<&str>)> = stored
         .segments
         .iter()
-        .map(|segment| {
+        .map(|seg| {
             (
-                segment.id.as_str(),
-                segment.kind.as_str(),
-                segment.status.as_str(),
-                segment.parent_call_id.as_deref(),
+                seg["id"].as_str().unwrap_or(""),
+                seg["kind"].as_str().unwrap_or(""),
+                seg["status"].as_str().unwrap_or(""),
+                seg.get("parent_call_id").and_then(Value::as_str),
             )
         })
-        .filter(|(id, ..)| !id.starts_with("final-response"))
-        .collect::<Vec<_>>();
+        .filter(|(id, ..)| !id.ends_with("-final-response"))
+        .collect();
     assert_eq!(shown.len(), 4, "{shown:?}");
     assert_eq!(
         shown[0],
-        ("segment-tool-toolu_agent", "tool_call", "complete", None)
+        (
+            "segment-tool-response-toolu_agent",
+            "tool_call",
+            "complete",
+            None
+        )
     );
     assert_eq!(shown[1].1, "reasoning");
     assert_eq!(shown[1].3, Some("toolu_agent"));
     assert_eq!(
         shown[2],
         (
-            "segment-tool-toolu_grep",
+            "segment-tool-response-toolu_grep",
             "tool_call",
             "complete",
             Some("toolu_agent")
@@ -991,16 +966,21 @@ fn node_transcripts_show_running_subagents_live_and_nest_their_work() {
     );
     assert_eq!(shown[3].1, "assistant_message");
     assert_eq!(shown[3].3, Some("toolu_agent"));
-    let reply = transcript.find_segment("segment-tool-toolu_agent").unwrap();
-    assert_eq!(
-        reply.tool_call.as_ref().unwrap()["output"],
-        "## Found\n\nsrc/config.rs"
-    );
-    // The subagent's text is not the node's reply.
-    assert!(transcript
+    let reply = stored
         .segments
         .iter()
-        .any(|segment| segment.id == "final-response" && segment.content == "done"));
+        .find(|seg| seg["id"] == "segment-tool-response-toolu_agent")
+        .unwrap();
+    assert_eq!(reply["tool_call"]["output"], "## Found\n\nsrc/config.rs");
+    // The subagent's text is not the node's reply: a synthetic final-response
+    // segment records the node's own text.
+    assert!(stored.segments.iter().any(|seg| {
+        seg["id"]
+            .as_str()
+            .is_some_and(|id| id.ends_with("-final-response"))
+            && seg["kind"] == "assistant_message"
+            && seg["content"] == "done"
+    }));
 }
 
 /// Streams `before`, runs `probe`, streams `after`, then fails without a
@@ -1044,25 +1024,6 @@ impl spark_agent_adapter::CodergenBackend for CutOffStreamBackend {
     }
 }
 
-fn cut_off_node(
-    paths: &RunRootPaths,
-    before: Vec<Value>,
-    after: Vec<Value>,
-    probe: Arc<dyn Fn() + Send + Sync>,
-) {
-    let result = run_task_node(paths, move || {
-        Box::new(CutOffStreamBackend {
-            before: before.clone(),
-            after: after.clone(),
-            probe: probe.clone(),
-        })
-    });
-    assert!(
-        result.is_err() || result.as_ref().is_ok_and(|outcome| outcome.is_error()),
-        "{result:?}"
-    );
-}
-
 fn run_paths(temp: &tempfile::TempDir) -> RunRootPaths {
     let paths = RunRootPaths::new(
         attractor_runtime::RunsRoot::External(temp.path().into()),
@@ -1080,15 +1041,20 @@ fn subagent_text(channel: &str, item: &str, text: &str) -> Value {
 }
 
 /// Each subagent text segment's kind and content, in transcript order.
-fn subagent_texts(activity: &spark_storage::ActivityRepository) -> Vec<(String, String)> {
-    activity
-        .hydrate_transcript()
-        .unwrap()
+fn subagent_texts(
+    stored: &spark_storage::conversation::StoredConversation,
+) -> Vec<(String, String)> {
+    stored
         .segments
         .iter()
-        .filter(|segment| segment.kind != "tool_call")
-        .filter(|segment| segment.parent_call_id.as_deref() == Some("toolu_agent"))
-        .map(|segment| (segment.kind.clone(), segment.content.clone()))
+        .filter(|seg| seg["kind"] != "tool_call")
+        .filter(|seg| seg.get("parent_call_id").and_then(Value::as_str) == Some("toolu_agent"))
+        .map(|seg| {
+            (
+                seg["kind"].as_str().unwrap_or("").to_string(),
+                seg["content"].as_str().unwrap_or("").to_string(),
+            )
+        })
         .collect()
 }
 
@@ -1096,19 +1062,21 @@ fn pair(kind: &str, text: &str) -> (String, String) {
     (kind.to_string(), text.to_string())
 }
 
-/// A harness's raw tool statuses show as running; a subagent's call keeps
-/// its parent in the call each record shows, and its message keeps the text
-/// it streamed when its completion carries none.
+/// A harness's raw tool statuses normalize on write; a subagent's call keeps
+/// its parent across updates, and its message keeps the text it streamed when
+/// its completion carries none.
 #[test]
 fn node_transcripts_normalize_acp_statuses_and_keep_subagent_parents_and_text() {
     let temp = tempdir().unwrap();
     let paths = run_paths(&temp);
+    let store = spark_storage::ConversationStore::open(temp.path().join("spark-home")).unwrap();
     let read = |kind: &str, status: &str, source: Value| {
         json!({"kind": kind, "status": status, "source": source,
             "tool_call": {"id": "read-1", "kind": "dynamic_tool", "title": "Read", "status": status}})
     };
-    let activity = run_events_node(
+    let stored = run_events_node(
         &paths,
+        &store,
         vec![
             json!({"kind": "tool_call_started", "status": "running",
                 "tool_call": {"id": "toolu_agent", "kind": "subagent", "title": "Find the loader"}}),
@@ -1143,35 +1111,17 @@ fn node_transcripts_normalize_acp_statuses_and_keep_subagent_parents_and_text() 
         ],
     );
 
-    let reads = activity
-        .read_transcript_records()
-        .unwrap()
-        .into_iter()
-        .filter_map(|record| match record {
-            spark_storage::TranscriptRecord::SegmentUpsert { segment, .. }
-                if segment.id == "segment-tool-read-1" =>
-            {
-                let call = segment.tool_call.unwrap();
-                Some((
-                    segment.status,
-                    call["status"].clone(),
-                    call["parent_call_id"].clone(),
-                ))
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
+    let read_seg = stored
+        .segments
+        .iter()
+        .find(|seg| seg["id"] == "segment-tool-response-read-1")
+        .expect("read-1 segment");
+    assert_eq!(read_seg["status"], "complete");
+    assert_eq!(read_seg["tool_call"]["status"], "completed");
+    assert_eq!(read_seg["parent_call_id"], "toolu_agent");
+    assert_eq!(read_seg["tool_call"]["parent_call_id"], "toolu_agent");
     assert_eq!(
-        reads,
-        [
-            ("running".into(), json!("running"), json!("toolu_agent")),
-            ("running".into(), json!("running"), json!("toolu_agent")),
-            ("complete".into(), json!("completed"), json!("toolu_agent")),
-            ("complete".into(), json!("completed"), json!("toolu_agent")),
-        ]
-    );
-    assert_eq!(
-        subagent_texts(&activity),
+        subagent_texts(&stored),
         [
             pair("assistant_message", "Checking the config."),
             pair("assistant_message", "Found it.")
@@ -1179,14 +1129,14 @@ fn node_transcripts_normalize_acp_statuses_and_keep_subagent_parents_and_text() 
     );
 }
 
-/// Streamed subagent text and tool output show while the backend still
-/// runs, even when only deltas were sent, and are kept when the stream ends
-/// without completing them.
+/// Streamed subagent text and tool output reach live clients via transient
+/// stream_delta frames while the backend runs, and held text is flushed into
+/// SQLite when the stream cuts off.
 #[test]
 fn node_transcripts_keep_streamed_subagent_text_and_tool_output() {
     let temp = tempdir().unwrap();
     let paths = run_paths(&temp);
-    // The call starts unparented; its output names the subagent it runs in.
+    let store = spark_storage::ConversationStore::open(temp.path().join("spark-home")).unwrap();
     let bash = json!({"id": "toolu_bash", "kind": "command_execution", "title": "Run command"});
     let output = |text: &str| {
         json!({"kind": "tool_call_updated", "content_delta": text,
@@ -1201,61 +1151,26 @@ fn node_transcripts_keep_streamed_subagent_text_and_tool_output() {
         subagent_text("assistant", "block-1", "Checking "),
     ];
     let after = vec![
-        // An update without output or parent keeps what the call has.
         json!({"kind": "tool_call_updated", "status": "running", "tool_call": bash}),
         output("line 2\n"),
         subagent_text("assistant", "block-1", "the config."),
     ];
-    let shown = |activity: &spark_storage::ActivityRepository| {
-        let transcript = activity.hydrate_transcript().unwrap();
-        let bash = transcript.find_segment("segment-tool-toolu_bash").cloned();
-        (
-            bash.as_ref().map(|bash| bash.status.clone()),
-            bash.as_ref()
-                .map(|bash| bash.tool_call.as_ref().unwrap()["output"].clone()),
-            // The segment and the call it shows both name the subagent.
-            bash.map(|bash| {
-                (
-                    bash.parent_call_id,
-                    bash.tool_call.unwrap()["parent_call_id"].clone(),
-                )
-            }),
-            subagent_texts(activity),
-        )
-    };
-    let expected_live = (
-        Some("running".to_string()),
-        Some(json!("line 1\n")),
-        Some((Some("toolu_agent".to_string()), json!("toolu_agent"))),
-        vec![
-            pair("reasoning", "Thinking"),
-            pair("assistant_message", "Checking "),
-        ],
-    );
-    let live = Arc::new(Mutex::new(None));
-    let flushed_to_sink = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let transient = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let transient_for_pub = Arc::clone(&transient);
+    let live_seen = Arc::new(Mutex::new(Vec::<Value>::new()));
     let probe = {
-        let live = live.clone();
-        let flushed_to_sink = flushed_to_sink.clone();
-        let paths = paths.clone();
-        let expected = expected_live.clone();
-        // The backend waits, sending nothing more, until its deltas show and
-        // the timed flush notifies the external event sink.
+        let transient = Arc::clone(&transient);
+        let live_seen = Arc::clone(&live_seen);
         Arc::new(move || {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            let mut seen = shown(&task_activity(&paths));
-            while (seen != expected || !flushed_to_sink.load(std::sync::atomic::Ordering::Relaxed))
-                && std::time::Instant::now() < deadline
-            {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-                seen = shown(&task_activity(&paths));
-            }
-            *live.lock().unwrap() = Some(seen);
+            *live_seen.lock().unwrap() = transient.lock().unwrap().clone();
         })
     };
-    let sink_flag = flushed_to_sink.clone();
-    let result = run_task_node_with_sink(
+    let result = run_task_node(
         &paths,
+        &store,
+        Some(Arc::new(move |_conv_id, _project_path, payload| {
+            transient_for_pub.lock().unwrap().push(payload);
+        })),
         move || {
             Box::new(CutOffStreamBackend {
                 before: before.clone(),
@@ -1263,154 +1178,123 @@ fn node_transcripts_keep_streamed_subagent_text_and_tool_output() {
                 probe: probe.clone(),
             })
         },
-        move |event| {
-            if event
-                .payload
-                .get("adapter_event_type")
-                .and_then(Value::as_str)
-                == Some("transcript_flushed")
-            {
-                sink_flag.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-            Ok(())
-        },
-    );
-    assert!(
-        result.is_err() || result.as_ref().is_ok_and(|outcome| outcome.is_error()),
-        "{result:?}"
-    );
-    assert!(
-        flushed_to_sink.load(std::sync::atomic::Ordering::Relaxed),
-        "timed flush must notify the external event sink while the backend is still running"
-    );
-
-    assert_eq!(
-        live.lock().unwrap().take().expect("probed while running"),
-        expected_live
-    );
-    assert_eq!(
-        shown(&task_activity(&paths)),
-        (
-            Some("running".to_string()),
-            Some(json!("line 1\nline 2\n")),
-            Some((Some("toolu_agent".to_string()), json!("toolu_agent"))),
-            vec![
-                pair("reasoning", "Thinking"),
-                pair("assistant_message", "Checking the config.")
-            ]
-        )
-    );
-}
-
-/// When the timed flush cannot record a streamed delta, the node fails and
-/// no later event or record moves the transcript's recovery point past the
-/// lost growth, so a resume replays it.
-#[test]
-fn a_failed_live_flush_keeps_the_recovery_point_before_the_lost_growth() {
-    let temp = tempdir().unwrap();
-    let paths = run_paths(&temp);
-    let transcript = task_activity(&paths).transcript_path();
-    let aside = transcript.with_extension("aside");
-    let unwritable = {
-        let (transcript, aside) = (transcript.clone(), aside.clone());
-        Arc::new(move || {
-            std::fs::rename(&transcript, &aside).unwrap();
-            std::fs::create_dir(&transcript).unwrap();
-        }) as Arc<dyn Fn() + Send + Sync>
-    };
-    let result = run_task_node_with_sink(
-        &paths,
-        move || {
-            Box::new(CutOffStreamBackend {
-                before: Vec::new(),
-                after: vec![
-                    subagent_text("assistant", "block-1", "Checking "),
-                    subagent_text("assistant", "block-2", "Done."),
-                ],
-                probe: unwritable.clone(),
-            })
-        },
-        move |event| {
-            if json!(event.payload).to_string().contains("Checking ") {
-                // ponytail: a fixed wait of several live flush intervals
-                // (250ms) for the timed flush to fail; the failure is not
-                // observable from here.
-                std::thread::sleep(std::time::Duration::from_millis(1500));
-                // Writable again before the next event, which must not record.
-                std::fs::remove_dir(&transcript).unwrap();
-                std::fs::rename(&aside, &transcript).unwrap();
-            }
-            Ok(())
-        },
     );
     assert!(
         result.is_err() || result.as_ref().is_ok_and(|outcome| outcome.is_error()),
         "{result:?}"
     );
 
-    let activity = task_activity(&paths);
-    let events = activity.read_events().unwrap();
-    let logged = |text: &str| {
-        events
+    // Live transient deltas arrived before the stream cut off.
+    let mid_run = live_seen.lock().unwrap();
+    assert!(
+        mid_run
             .iter()
-            .find(|stored| stored.event.to_string().contains(text))
-            .map(|stored| stored.sequence)
-    };
-    let lost = logged("Checking ").expect("the delta is logged");
-    assert_eq!(logged("Done."), None, "nothing is logged after the failure");
-    let recovery_point = activity
-        .read_transcript_records()
-        .unwrap()
-        .last()
-        .map_or(0, |record| record.source_event_sequence());
-    assert!(recovery_point < lost, "{recovery_point} < {lost}");
-}
+            .any(|frame| frame["delta_kind"] == "segment_text" && frame["text"] == "line 1\n"),
+        "{mid_run:?}"
+    );
+    assert!(
+        mid_run
+            .iter()
+            .any(|frame| frame["delta_kind"] == "segment_text" && frame["text"] == "Checking "),
+        "{mid_run:?}"
+    );
 
-/// A node restarted after any transcript record resumes interleaved
-/// subagent text exactly once.
-#[test]
-fn node_transcripts_resume_interleaved_subagent_text_exactly_once() {
-    let temp = tempdir().unwrap();
-    let paths = run_paths(&temp);
-    let noop: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
-    cut_off_node(
-        &paths,
+    // On failure settlement, all held growth is flushed durably into SQLite.
+    let stored = task_stored(&store);
+    let bash_seg = stored
+        .segments
+        .iter()
+        .find(|seg| seg["id"] == "segment-tool-response-toolu_bash")
+        .expect("bash segment");
+    assert_eq!(bash_seg["tool_call"]["output"], "line 1\nline 2\n");
+    assert_eq!(bash_seg["parent_call_id"], "toolu_agent");
+    assert_eq!(bash_seg["tool_call"]["parent_call_id"], "toolu_agent");
+    assert_eq!(
+        subagent_texts(&stored),
         vec![
-            subagent_text("assistant", "a", "A1 "),
-            subagent_text("assistant", "b", "B1"),
-            subagent_text("assistant", "a", "A2"),
-        ],
-        Vec::new(),
-        noop.clone(),
+            pair("reasoning", "Thinking"),
+            pair("assistant_message", "Checking the config.")
+        ]
     );
-    let expected = vec![
-        pair("assistant_message", "A1 A2"),
-        pair("assistant_message", "B1"),
-    ];
-    let activity = task_activity(&paths);
-    assert_eq!(subagent_texts(&activity), expected);
+}
 
-    let transcript = activity.transcript_path();
-    let events = activity.events_path();
-    let full_transcript = std::fs::read_to_string(&transcript).unwrap();
-    let full_events = std::fs::read_to_string(&events).unwrap();
-    let lines = full_transcript.lines().collect::<Vec<_>>();
-    assert!(lines.len() >= 3, "{full_transcript}");
-    for kept in 0..=lines.len() {
-        // A crash after `kept` records: the events are all there.
-        std::fs::write(&events, &full_events).unwrap();
-        let text = lines[..kept]
-            .iter()
-            .map(|line| format!("{line}\n"))
-            .collect::<String>();
-        std::fs::write(&transcript, text).unwrap();
-        cut_off_node(&paths, Vec::new(), Vec::new(), noop.clone());
-        assert_eq!(
-            subagent_texts(&task_activity(&paths)),
-            expected,
-            "resumed after {kept} records"
-        );
-    }
+/// Overlapping parallel branches sharing a `(node_id, stage_index, attempt)`
+/// key do not fail the node when fed through `ExecutionTranscriptDriver`.
+#[test]
+fn execution_transcript_driver_tolerates_colliding_parallel_branch_keys() {
+    let temp = tempdir().unwrap();
+    let store = spark_storage::ConversationStore::open(temp.path().join("spark-home")).unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let mut driver = attractor_runtime::ExecutionTranscriptDriver::new(
+        store.clone(),
+        "run-collide",
+        project.to_string_lossy(),
+        None,
+    );
+    driver.handle_event(&attractor_runtime::execution_transcript_started_event(
+        "run-collide",
+        "shared",
+        1,
+        0,
+        "Branch 0",
+        json!({}),
+    ));
+    driver.handle_event(&attractor_runtime::execution_transcript_started_event(
+        "run-collide",
+        "shared",
+        1,
+        0,
+        "Branch 1",
+        json!({}),
+    ));
+    let delta: spark_common::events::TurnStreamEvent = serde_json::from_value(json!({
+        "kind": "content_completed",
+        "channel": "assistant",
+        "phase": "final_answer",
+        "message": "Shared output",
+        "source": {"app_turn_id": "t1", "item_id": "final-response"},
+    }))
+    .unwrap();
+    driver.handle_event(&attractor_runtime::execution_transcript_stream_event(
+        "run-collide",
+        "shared",
+        1,
+        0,
+        &delta,
+    ));
+    let returned = spark_storage::conversation::ExecutionOutcome::Returned {
+        final_text: Some("Shared output".to_string()),
+        token_usage: None,
+        token_usage_breakdown: None,
+        app_thread_id: None,
+        app_turn_id: None,
+        thread_resume_failure: None,
+        continued_question: None,
+    };
+    driver.handle_event(&attractor_runtime::execution_transcript_finished_event(
+        "run-collide",
+        "shared",
+        1,
+        0,
+        &returned,
+    ));
+    driver.handle_event(&attractor_runtime::execution_transcript_finished_event(
+        "run-collide",
+        "shared",
+        1,
+        0,
+        &returned,
+    ));
+    assert_eq!(driver.take_error(), None);
+    let conv_id = attractor_runtime::execution_conversation_id("run-collide", "shared", 1, 0);
+    let stored = store
+        .database()
+        .read(|read| read.conversation(&conv_id))
+        .unwrap()
+        .expect("stored");
+    assert_eq!(stored.turns[1].2["status"], "complete");
+    assert_eq!(stored.turns[1].2["content"], "Shared output");
 }
 
 #[test]
@@ -2735,6 +2619,7 @@ fn agent_prompt_after(events: Vec<attractor_core::RawRuntimeEvent>) -> String {
             outgoing_edges: outgoing_routing_edges(&flow, "task").unwrap(),
             run_paths: Some(paths.clone()),
             run_workdir: temp.path().to_path_buf(),
+            project_path: temp.path().to_string_lossy().into_owned(),
             run_id: "run-1".to_string(),
             agent_settings: launch_settings(&flow),
         })

@@ -219,161 +219,12 @@ pub fn initial_live_envelopes(
     Ok(envelopes)
 }
 
-/// Whether the run's record has reached a terminal status.
-pub fn run_is_terminal(settings: &SparkSettings, run_id: &str) -> bool {
-    let Ok(Some(meta)) = RunStore::for_settings(settings).read_run_meta(run_id) else {
-        return false;
-    };
-    meta.record.is_some_and(|record| {
-        matches!(
-            attractor_runtime::normalize_run_status(&record.status).as_str(),
-            "completed" | "failed" | "canceled" | "cancelled" | "aborted"
-        )
-    })
-}
-
 pub fn latest_run_sequence(settings: &SparkSettings, run_id: &str) -> WorkspaceResult<Option<u64>> {
     let store = RunStore::for_settings(settings);
     let Some(entries) = run_journal_entries(&store, run_id)? else {
         return Ok(None);
     };
     Ok(entries.into_iter().map(|entry| entry.sequence).max())
-}
-
-/// A transient run envelope: droppable and never stored.
-pub const NODE_THINKING_EVENT_TYPE: &str = "run.thinking";
-
-/// The run's unpublished thinking updates as transient live envelopes, shaped
-/// like its transcript envelopes.
-pub fn node_thinking_envelopes(settings: &SparkSettings, run_id: &str) -> Vec<LiveEnvelope> {
-    let updates = attractor_runtime::events::take_node_thinking(run_id);
-    if updates.is_empty() {
-        return Vec::new();
-    }
-    let parent_run_id = RunStore::for_settings(settings)
-        .read_run_meta(run_id)
-        .ok()
-        .flatten()
-        .and_then(|meta| meta.record)
-        .and_then(|record| record.parent_run_id);
-    updates
-        .into_iter()
-        .map(|thinking| LiveEnvelope {
-            event_type: NODE_THINKING_EVENT_TYPE.to_string(),
-            project_path: None,
-            resource: LiveResource {
-                kind: "node_execution".to_string(),
-                id: Some(format!(
-                    "{}:{}:{}:{}",
-                    run_id, thinking.node_id, thinking.stage_index, thinking.attempt
-                )),
-            },
-            cursor: None,
-            reason: None,
-            payload: json!({
-                "run_id": run_id,
-                "presentation_run_id": parent_run_id.as_deref().unwrap_or(run_id),
-                "node_id": thinking.node_id,
-                "stage_index": thinking.stage_index,
-                "attempt": thinking.attempt,
-                "active": thinking.active,
-                "estimated_tokens": thinking.estimated_tokens,
-            }),
-        })
-        .collect()
-}
-
-pub fn execution_transcript_envelopes(
-    settings: &SparkSettings,
-    run_id: &str,
-    cursors: &mut std::collections::HashMap<String, ExecutionTranscriptCursor>,
-) -> WorkspaceResult<Vec<LiveEnvelope>> {
-    let store = RunStore::for_settings(settings);
-    let Some(meta) = store
-        .read_run_meta(run_id)
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
-    else {
-        return Ok(Vec::new());
-    };
-    let parent_run_id = meta
-        .record
-        .as_ref()
-        .and_then(|record| record.parent_run_id.clone());
-    let presentation_run_id = parent_run_id.as_deref().unwrap_or(run_id);
-    let source_scope = if parent_run_id.is_some() {
-        "child"
-    } else {
-        "root"
-    };
-    let mut envelopes = Vec::new();
-    for execution in store
-        .list_node_executions(&meta.paths)
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
-    {
-        let identity = format!(
-            "{}:{}:{}:{}",
-            run_id, execution.node_id, execution.stage_index, execution.attempt
-        );
-        let cursor = cursors.get(&identity).copied().unwrap_or_default();
-        let root = store
-            .node_execution_root(
-                &meta.paths,
-                &execution.node_id,
-                execution.stage_index,
-                execution.attempt,
-            )
-            .map_err(|error| WorkspaceError::Internal(error.to_string()))?;
-        let (records, byte_offset) = spark_storage::ActivityRepository::new(root)
-            .read_transcript_records_from(cursor.byte_offset)
-            .map_err(|error| WorkspaceError::Internal(error.to_string()))?;
-        for record in records {
-            if record.revision() <= cursor.revision {
-                continue;
-            }
-            let event_type = match &record {
-                spark_storage::TranscriptRecord::TurnUpsert { .. } => "conversation.turn_upsert",
-                spark_storage::TranscriptRecord::SegmentUpsert { .. } => {
-                    "conversation.segment_upsert"
-                }
-            };
-            envelopes.push(LiveEnvelope {
-                event_type: event_type.to_string(),
-                project_path: None,
-                resource: LiveResource {
-                    kind: "node_execution".to_string(),
-                    id: Some(identity.clone()),
-                },
-                cursor: Some(LiveCursor {
-                    kind: "transcript_revision".to_string(),
-                    value: record.revision() as i64,
-                }),
-                payload: json!({
-                    "run_id": run_id,
-                    "presentation_run_id": presentation_run_id,
-                    "source_scope": source_scope,
-                    "node_id": execution.node_id,
-                    "stage_index": execution.stage_index,
-                    "attempt": execution.attempt,
-                    "record": record,
-                }),
-                reason: None,
-            });
-            cursors.insert(
-                identity.clone(),
-                ExecutionTranscriptCursor {
-                    revision: record.revision(),
-                    byte_offset,
-                },
-            );
-        }
-    }
-    Ok(envelopes)
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ExecutionTranscriptCursor {
-    pub revision: u64,
-    pub byte_offset: u64,
 }
 
 pub fn run_upsert_envelope(
@@ -465,9 +316,6 @@ pub fn envelope_matches_query(envelope: &LiveEnvelope, query: &LiveQuery) -> boo
             .run_id
             .as_deref()
             .is_some_and(|expected| envelope.resource.id.as_deref() == Some(expected)),
-        "node_execution" => query.run_id.as_deref().is_some_and(|expected| {
-            envelope.payload.get("run_id").and_then(Value::as_str) == Some(expected)
-        }),
         "runs_overview" => {
             if !query.include_runs_overview {
                 return false;
@@ -1208,7 +1056,7 @@ fn page_wire(
 }
 
 /// An empty window: the conversation has no rows yet (or no longer).
-fn empty_page_wire(generation: &str, conversation_id: &str, watermark: i64) -> Value {
+pub fn empty_page_wire(generation: &str, conversation_id: &str, watermark: i64) -> Value {
     json!({
         "generation": generation,
         "watermark": watermark.to_string(),

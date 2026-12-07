@@ -211,6 +211,28 @@ fn build_app_on_store(
         }
     }));
     let settings = Arc::new(settings);
+    let inner_factory = runtime_handler_runner_factory;
+    let runner_store = Arc::downgrade(&conversation_store);
+    let runner_hub = Arc::downgrade(&live_hub);
+    let transient_publisher: attractor_api::TransientEventPublisher =
+        Arc::new(move |conversation_id, project_path, payload| {
+            if let Some(hub) = runner_hub.upgrade() {
+                hub.publish(spark_workspace::live::conversation_event_envelope(
+                    conversation_id,
+                    project_path,
+                    payload,
+                ));
+            }
+        });
+    let runtime_handler_runner_factory: attractor_api::RuntimeHandlerRunnerFactory =
+        Arc::new(move || {
+            let mut runner =
+                inner_factory().with_transient_event_publisher(transient_publisher.clone());
+            if let Some(store) = runner_store.upgrade() {
+                runner = runner.with_conversation_store(store);
+            }
+            runner
+        });
     let (run_event_observer, run_event_publisher) =
         RunEventPublisher::spawn(settings.clone(), live_hub.clone());
     let state = HttpAppState {
@@ -254,13 +276,15 @@ fn build_app_on_store(
             Ok(issues) => log_trigger_issues(&issues, &[]),
             Err(error) => eprintln!("Unable to reconcile triggers: {error}"),
         }
-        let _ = service.recover_interrupted_runs();
-        // Likewise every chat turn the previous process left in flight.
+        // Settle any in-flight conversation and `run_node` transcript turns
+        // the previous process left open before resuming runs, so resumed
+        // executions do not race startup orphan recovery.
         let _ = spark_workspace::WorkspaceConversationService::new(
             (*state.settings).clone(),
             state.conversation_store.clone(),
         )
         .settle_orphaned_turns();
+        let _ = service.recover_interrupted_runs();
         let live_hub = state.live_hub.clone();
         spark_workspace::inbox::install_runtime(
             &state.settings,
@@ -328,6 +352,10 @@ fn build_app_on_store(
         .route(
             "/attractor/pipelines/{pipeline_id}/events",
             any(product_fallback),
+        )
+        .route(
+            "/attractor/pipelines/{pipeline_id}/executions/{node_id}/{identity}/transcript",
+            get(crate::attractor::get_pipeline_execution_transcript),
         )
         .route("/attractor/{*path}", any(attractor_dispatch))
         .fallback(product_fallback)

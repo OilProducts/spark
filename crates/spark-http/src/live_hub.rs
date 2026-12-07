@@ -4,10 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use serde_json::json;
-use spark_common::settings::SparkSettings;
-use spark_workspace::live::{
-    execution_transcript_envelopes, ExecutionTranscriptCursor, LiveEnvelope,
-};
+use spark_workspace::live::LiveEnvelope;
 
 /// Notifications a subscriber's queue holds before it overflows.
 const SUBSCRIBER_QUEUE_ENVELOPES: usize = 256;
@@ -20,7 +17,6 @@ const SUBSCRIBER_QUEUE_BYTES: usize = 2 * 1024 * 1024;
 /// conversations without opening another.
 pub(crate) struct WorkspaceLiveHub {
     subscribers: Mutex<Vec<std::sync::Weak<LiveSubscriber>>>,
-    execution_cursors: Mutex<HashMap<String, ExecutionTranscriptCursor>>,
     /// Thinking in progress and when it began, for clients that subscribe
     /// meanwhile. In memory only, keyed by resource kind and id.
     active_thinking: Mutex<HashMap<(String, String), (std::time::Instant, LiveEnvelope)>>,
@@ -60,10 +56,7 @@ pub(crate) struct LiveSubscriber {
 
 impl LiveSubscriber {
     fn push(&self, envelope: LiveEnvelope) {
-        let is_transient = |event_type: &str| {
-            event_type == "conversation.stream_delta"
-                || event_type == spark_workspace::live::NODE_THINKING_EVENT_TYPE
-        };
+        let is_transient = |event_type: &str| event_type == "conversation.stream_delta";
         let transient = is_transient(&envelope.event_type);
         let bytes = serde_json::to_vec(&envelope).map_or(0, |bytes| bytes.len());
         {
@@ -148,7 +141,6 @@ impl WorkspaceLiveHub {
     pub(crate) fn new(conversation_store: &Arc<spark_storage::ConversationStore>) -> Self {
         Self {
             subscribers: Mutex::new(Vec::new()),
-            execution_cursors: Mutex::new(HashMap::new()),
             active_thinking: Mutex::new(HashMap::new()),
             segment_frames: Mutex::new(HashMap::new()),
             conversation_store: Arc::downgrade(conversation_store),
@@ -290,8 +282,8 @@ impl WorkspaceLiveHub {
     }
 
     fn track_thinking(&self, envelope: &LiveEnvelope) {
-        if envelope.event_type != spark_workspace::live::NODE_THINKING_EVENT_TYPE
-            && envelope.payload["delta_kind"] != "thinking"
+        if envelope.event_type != "conversation.stream_delta"
+            || envelope.payload["delta_kind"] != "thinking"
         {
             return;
         }
@@ -379,29 +371,6 @@ impl WorkspaceLiveHub {
             })
             .collect()
     }
-
-    /// A finished run's agents have stopped, whatever they last reported.
-    pub(crate) fn forget_run_thinking(&self, run_id: &str) {
-        self.active_thinking
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .retain(|_, (_, envelope)| {
-                envelope.event_type != spark_workspace::live::NODE_THINKING_EVENT_TYPE
-                    || envelope.payload["run_id"] != run_id
-            });
-    }
-
-    pub(crate) fn publish_execution_transcripts(&self, settings: &SparkSettings, run_id: &str) {
-        let mut cursors = self
-            .execution_cursors
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        if let Ok(envelopes) = execution_transcript_envelopes(settings, run_id, &mut cursors) {
-            for envelope in envelopes {
-                self.publish(envelope);
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -410,6 +379,7 @@ mod live_queue_tests {
     use axum::extract::State;
     use axum::http::header;
     use serde_json::Value;
+    use spark_common::settings::SparkSettings;
     use tokio::time::Duration;
 
     use crate::app::build_app_with_live_hub;
@@ -446,14 +416,6 @@ mod live_queue_tests {
             "/p",
             json!({"delta_kind": "thinking", "turn_id": "t", "active": active}),
         )
-    }
-
-    fn node_thinking(run: &str, active: bool) -> LiveEnvelope {
-        let mut envelope = envelope(spark_workspace::live::NODE_THINKING_EVENT_TYPE);
-        envelope.resource.kind = "node_execution".to_string();
-        envelope.resource.id = Some(format!("{run}:task:1:1"));
-        envelope.payload = json!({"run_id": run, "active": active});
-        envelope
     }
 
     /// A chat reopened mid-thought gets its thinking back, however silent, with
@@ -710,24 +672,6 @@ mod live_queue_tests {
         assert_eq!(frames[replay]["payload"]["segment_id"], segment.as_str());
     }
 
-    #[test]
-    fn a_run_reconnect_restores_its_thinking_until_it_ends_or_the_run_finishes() {
-        let (_temp, hub) = hub();
-        let run = query(spark_workspace::live::RawLiveQuery {
-            run_id: Some("run".to_string()),
-            ..Default::default()
-        });
-        hub.publish(node_thinking("run", true));
-        hub.publish(node_thinking("other", true));
-        assert_eq!(hub.active_thinking_envelopes(&run).len(), 1);
-        hub.publish(node_thinking("run", false));
-        assert!(hub.active_thinking_envelopes(&run).is_empty());
-
-        hub.publish(node_thinking("run", true));
-        hub.forget_run_thinking("run");
-        assert!(hub.active_thinking_envelopes(&run).is_empty());
-    }
-
     /// One slow tab overflows alone: its queue drains and it is told to
     /// resynchronize, while a tab that keeps up loses nothing.
     #[test]
@@ -872,24 +816,22 @@ mod live_queue_tests {
     /// drops an incoming token frame rather than overflowing.
     #[test]
     fn transient_frames_are_dropped_first() {
-        for transient in ["conversation.stream_delta", "run.thinking"] {
-            let (_temp, hub) = hub();
-            let subscriber = hub.subscribe();
-            for _ in 0..SUBSCRIBER_QUEUE_ENVELOPES {
-                hub.publish(envelope(transient));
-            }
-            hub.publish(envelope(transient));
-            hub.publish(envelope("run.upsert"));
-            let mut types = Vec::new();
-            while let Some(item) = subscriber.try_recv() {
-                match item {
-                    Received::Envelope(envelope) => types.push(envelope.event_type),
-                    other => panic!("unexpected {other:?}"),
-                }
-            }
-            assert_eq!(types.len(), SUBSCRIBER_QUEUE_ENVELOPES);
-            assert_eq!(types.last().map(String::as_str), Some("run.upsert"));
+        let (_temp, hub) = hub();
+        let subscriber = hub.subscribe();
+        for _ in 0..SUBSCRIBER_QUEUE_ENVELOPES {
+            hub.publish(envelope("conversation.stream_delta"));
         }
+        hub.publish(envelope("conversation.stream_delta"));
+        hub.publish(envelope("run.upsert"));
+        let mut types = Vec::new();
+        while let Some(item) = subscriber.try_recv() {
+            match item {
+                Received::Envelope(envelope) => types.push(envelope.event_type),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(types.len(), SUBSCRIBER_QUEUE_ENVELOPES);
+        assert_eq!(types.last().map(String::as_str), Some("run.upsert"));
     }
 
     /// Commit wakeups are out of band: they coalesce, survive a full queue,

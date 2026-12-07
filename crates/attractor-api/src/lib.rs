@@ -11,7 +11,9 @@ mod service;
 mod types;
 
 pub use attractor_dsl::NamedFlowSource;
-pub use attractor_runtime::RunEventObserver;
+pub use attractor_runtime::{
+    execution_conversation_id, RunEventObserver, RunStore, TransientEventPublisher,
+};
 
 pub use preview::{flow_source_error_preview, preview, preview_with_config, preview_with_roots};
 pub use router::{

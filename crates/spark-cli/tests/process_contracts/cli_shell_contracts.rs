@@ -3493,16 +3493,20 @@ fn run_steer_transcript_result_and_checkpoint_default_to_spark_run_id() {
             "node_id": "implement",
             "stage_index": 1,
             "attempt": 0,
-            "records": [
-                {"type": "segment_upsert", "segment": {
-                    "id": "seg-1", "turn_id": "response", "order": 1,
-                    "kind": "agent_event", "role": "system", "status": "complete"
-                }},
-                {"type": "segment_upsert", "segment": {
-                    "id": "seg-2", "turn_id": "response", "order": 2,
-                    "kind": "assistant_message", "role": "assistant", "status": "complete",
-                    "content": "Implemented."
-                }}
+            "rows": [
+                {"kind": "turn", "id": "response", "position": "1", "deleted": false,
+                    "payload": {"id": "response", "role": "assistant", "kind": "message", "status": "complete"}},
+                {"kind": "segment", "id": "seg-1", "turn_id": "response", "order": "1", "deleted": false,
+                    "payload": {
+                        "id": "seg-1", "turn_id": "response", "order": 1,
+                        "kind": "agent_event", "role": "system", "status": "complete"
+                    }},
+                {"kind": "segment", "id": "seg-2", "turn_id": "response", "order": "2", "deleted": false,
+                    "payload": {
+                        "id": "seg-2", "turn_id": "response", "order": 2,
+                        "kind": "assistant_message", "role": "assistant", "status": "complete",
+                        "content": "Implemented."
+                    }}
             ]
         })
         .to_string(),
@@ -3608,22 +3612,29 @@ fn run_steer_transcript_result_and_checkpoint_default_to_spark_run_id() {
         HttpResponse::json(
             200,
             serde_json::json!({
+                "generation": "gen-1",
+                "watermark": "4",
+                "conversation_id": "exec-0123456789abcdef0123456789abcdef",
+                "project_path": "/Repo/X",
                 "run_id": "run-1", "node_id": "implement", "stage_index": 3, "attempt": 1,
-                "records": [
-                    // The records the runtime writes: the prompt as a turn,
-                    // the response only as segments of turn "response".
-                    {"type": "turn_upsert", "revision": 1, "committed_at": "t0", "source_event_sequence": 1,
-                        "turn": {"id": "prompt", "role": "user", "kind": "message", "content": "Run the tests.", "status": "complete"}},
-                    {"type": "segment_upsert", "revision": 2, "committed_at": "t1", "source_event_sequence": 2,
-                        "segment": {"id": "segment-tool-call-1", "turn_id": "response", "order": 0, "kind": "tool_call",
-                        "role": "assistant", "status": "running",
-                        "tool_call": {"id": "call-1", "kind": "command_execution", "status": "running", "command": "cargo test"}}},
-                    {"type": "segment_upsert", "revision": 3, "committed_at": "t2", "source_event_sequence": 3,
-                        "segment": {"id": "segment-tool-call-1", "turn_id": "response", "order": 0, "kind": "tool_call",
+                "rows": [
+                    {"kind": "conversation", "conversation_id": "exec-0123456789abcdef0123456789abcdef",
+                        "id": "exec-0123456789abcdef0123456789abcdef", "revision": "1", "deleted": false,
+                        "payload": {"scope": "run_node", "project_path": "/Repo/X", "handle": null, "title": ""}},
+                    {"kind": "turn", "conversation_id": "exec-0123456789abcdef0123456789abcdef",
+                        "id": "prompt", "revision": "1", "deleted": false, "position": "0",
+                        "payload": {"id": "prompt", "role": "user", "kind": "message", "content": "Run the tests.", "status": "complete"}},
+                    {"kind": "turn", "conversation_id": "exec-0123456789abcdef0123456789abcdef",
+                        "id": "response", "revision": "4", "deleted": false, "position": "1",
+                        "payload": {"id": "response", "role": "assistant", "kind": "message", "content": "Tests pass.", "status": "complete"}},
+                    {"kind": "segment", "conversation_id": "exec-0123456789abcdef0123456789abcdef",
+                        "id": "segment-tool-call-1", "turn_id": "response", "order": "0", "revision": "3", "deleted": false,
+                        "payload": {"id": "segment-tool-call-1", "turn_id": "response", "order": 0, "kind": "tool_call",
                         "role": "assistant", "status": "complete",
                         "tool_call": {"id": "call-1", "kind": "command_execution", "status": "completed", "command": "cargo test", "output": "ok"}}},
-                    {"type": "segment_upsert", "revision": 4, "committed_at": "t3", "source_event_sequence": 4,
-                        "segment": {"id": "final-response", "turn_id": "response", "order": 4, "kind": "assistant_message",
+                    {"kind": "segment", "conversation_id": "exec-0123456789abcdef0123456789abcdef",
+                        "id": "segment-assistant-a-final-response", "turn_id": "response", "order": "1", "revision": "4", "deleted": false,
+                        "payload": {"id": "segment-assistant-a-final-response", "turn_id": "response", "order": 1, "kind": "assistant_message",
                         "role": "assistant", "status": "complete", "content": "Tests pass."}}
                 ]
             })
@@ -3656,8 +3667,8 @@ fn run_steer_transcript_result_and_checkpoint_default_to_spark_run_id() {
     assert_eq!(
         output.stdout,
         "Run run-1 node implement (stage 3, attempt 1)\n\n\
-         user (message):\nRun the tests.\n\n\
-         assistant (message):\n  [command: $ cargo test (completed)]\n    output: ok\nTests pass.\n"
+         [#0] user (message):\nRun the tests.\n\n\
+         [#1] assistant (message):\n  [command: $ cargo test (completed)]\n    output: ok\nTests pass.\n"
     );
     let output = run_with_args_and_env(
         [
