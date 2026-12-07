@@ -136,11 +136,6 @@ fn run_command() -> Command {
             ),
         ])
         .args(model_args())
-        .arg(value(
-            "execution-profile",
-            "ID",
-            "Execution profile to run on",
-        ))
         .after_help(
             "Examples:\n  \
              spark run start --flow software-development/focused-change --summary \"Fix login\" --input context.request.objective=\"Fix login timeout\"\n  \
@@ -486,14 +481,7 @@ fn project_command() -> Command {
     domain("project", "Register, inspect and remove projects.").subcommands([
         leaf("list", "List registered projects.")
             .arg(switch("text", "Print a readable list instead of JSON")),
-        leaf("register", "Register a project directory.").args([
-            path(),
-            value(
-                "execution-profile",
-                "ID",
-                "Execution profile for a newly registered project",
-            ),
-        ]),
+        leaf("register", "Register a project directory.").arg(path()),
         leaf(
             "delete",
             "Remove a project and its conversations from Spark; its directory, memory and runs stay.",
@@ -517,29 +505,12 @@ fn project_command() -> Command {
                     .long("favorite")
                     .value_name("BOOL")
                     .value_parser(clap::value_parser!(bool))
+                    .required(true)
                     .help("Mark the project a favorite (true) or not (false)"),
-                value("execution-profile", "ID", "Execution profile to run the project on"),
-                switch(
-                    "clear-execution-profile",
-                    "Remove the project's execution profile",
-                )
-                .conflicts_with("execution-profile"),
-                value(
-                    "expected-revision",
-                    "REVISION",
-                    "The project's execution settings revision, execution.revision from spark settings get --project; required to change the profile",
-                ),
             ])
-            .group(
-                ArgGroup::new("change")
-                    .args(["favorite", "execution-profile", "clear-execution-profile"])
-                    .multiple(true)
-                    .required(true),
-            )
             .after_help(
                 "Examples:\n  \
-                 spark project state /path/to/repo --favorite true\n  \
-                 spark project state /path/to/repo --execution-profile docker --expected-revision <REVISION>",
+                 spark project state /path/to/repo --favorite true",
             ),
     ])
 }
@@ -772,31 +743,28 @@ fn settings_command() -> Command {
             value("client", "ID", "Include this client's settings"),
         ])
         .after_help(
-            "Scopes: --workspace, or no project, prints workspace settings (runtime, models, \
-             agents, connections, execution_profiles). --project, defaulting to SPARK_PROJECT_PATH, prints that \
-             project's settings. --conversation or --client prints that conversation's or \
+            "Scopes: default (or --workspace) prints workspace settings (runtime, models, \
+             agents, connections). --conversation or --client prints that conversation's or \
              client's settings and ignores SPARK_PROJECT_PATH. --conversation-id needs the \
              conversation's project from --project or SPARK_PROJECT_PATH.\n\n\
              To update a setting, pass as expected_revision the revision of its section read \
              at the same scope: runtime.revision from --workspace for runtime, or \
-             execution.revision from --project for project_execution.\n\n\
+             models.revision from --conversation for conversation_models.\n\n\
              Examples:\n  \
-             spark settings get --workspace\n  \
-             spark settings get --project /path/to/repo",
+             spark settings get\n  \
+             spark settings get --conversation bright-lynx",
         ),
         leaf("validate", "Check settings without saving them.")
             .arg(json())
             .after_help(
                 "Examples:\n  \
-                 spark settings validate --json '{\"expected_revision\":\"<REVISION>\",\"section\":\"models\",\"value\":{\"provider\":\"codex\",\"model\":\"gpt-5.4\",\"reasoning_effort\":\"high\"}}'\n  \
-                 spark settings validate --json '{\"expected_revision\":\"<REVISION>\",\"section\":\"project_execution\",\"value\":{\"project_path\":\"/path/to/repo\",\"execution_profile_id\":\"native\"}}'",
+                 spark settings validate --json '{\"expected_revision\":\"<REVISION>\",\"section\":\"models\",\"value\":{\"provider\":\"codex\",\"model\":\"gpt-5.4\",\"reasoning_effort\":\"high\"}}'",
             ),
         leaf("set", "Save settings.")
             .arg(json())
             .after_help(
                 "Examples:\n  \
-                 spark settings set --json '{\"expected_revision\":\"<REVISION>\",\"section\":\"models\",\"value\":{\"provider\":\"codex\",\"model\":\"gpt-5.4\",\"reasoning_effort\":\"high\"}}'\n  \
-                 spark settings set --json '{\"expected_revision\":\"<REVISION>\",\"section\":\"project_execution\",\"value\":{\"project_path\":\"/path/to/repo\",\"execution_profile_id\":\"native\"}}'",
+                 spark settings set --json '{\"expected_revision\":\"<REVISION>\",\"section\":\"models\",\"value\":{\"provider\":\"codex\",\"model\":\"gpt-5.4\",\"reasoning_effort\":\"high\"}}'",
             ),
     ])
 }

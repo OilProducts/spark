@@ -535,40 +535,6 @@ fn hand_written_definitions_fire_only_once_activated_and_stop_when_deleted() {
 }
 
 #[test]
-fn activation_with_a_disabled_profile_saves_the_trigger_inactive() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let root = temp.path().canonicalize().expect("canonical tempdir");
-    let settings = settings(&root);
-    write_flow(&settings, "ops/run");
-    let project = project(&settings, "project");
-    // Saving checks no profile; activation that it exists and can run.
-    fs::create_dir_all(&settings.config_dir).unwrap();
-    fs::write(
-        settings.config_dir.join("spark.toml"),
-        "[execution_profiles.off]\nlabel = \"Off\"\nmode = \"native\"\nenabled = false\n",
-    )
-    .unwrap();
-    let service = crate::triggers(settings.clone());
-    let created = service
-        .create_trigger(TriggerCreateRequest {
-            project_path: project.clone(),
-            name: "Profiled".into(),
-            enabled: true,
-            source_type: "flow_event".into(),
-            action: Map::from_iter([
-                ("flow_name".to_string(), json!("ops/run")),
-                ("execution_profile_id".to_string(), json!("off")),
-            ]),
-            source: Map::from_iter([("statuses".to_string(), json!(["completed"]))]),
-        })
-        .expect("the definition is saved");
-    assert!(!created.enabled);
-    let error = created.state.activation_error.expect("reported");
-    assert!(error.contains("disabled"), "{error}");
-    assert!(!service.get_trigger(&project, &created.id).unwrap().enabled);
-}
-
-#[test]
 fn unreadable_definitions_and_projects_are_reported_and_keep_their_activation() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path().canonicalize().expect("canonical tempdir");
@@ -710,7 +676,6 @@ fn flow_event_definition(
             mode: "static".to_string(),
             flow_name: "ops/run".to_string(),
             static_context,
-            execution_profile_id: None,
         },
         source: Map::from_iter([
             ("flow_name".to_string(), json!("ops/run")),

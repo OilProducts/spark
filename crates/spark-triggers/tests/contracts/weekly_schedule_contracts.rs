@@ -192,7 +192,6 @@ fn weekly_definition(created_at: &str) -> TriggerDefinition {
             mode: "static".to_string(),
             flow_name: "ops/run.dot".to_string(),
             static_context: Map::new(),
-            execution_profile_id: None,
         },
         source: Map::from_iter([
             ("kind".to_string(), json!("weekly")),

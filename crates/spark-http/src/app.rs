@@ -343,10 +343,6 @@ fn build_app_on_store(
             "/workspace/api",
             workspace::router().fallback(workspace_api_fallback),
         )
-        .route(
-            "/attractor/api/execution-placement-settings",
-            get(attractor_dispatch).patch(workspace::patch_execution_profiles),
-        )
         // The runtime's journal SSE is not part of Spark's surface; clients
         // follow a run through /workspace/api/live/events.
         .route(

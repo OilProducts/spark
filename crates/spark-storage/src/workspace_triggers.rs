@@ -46,8 +46,6 @@ pub struct TriggerAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     pub static_context: Map<String, Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub execution_profile_id: Option<String>,
 }
 
 fn default_trigger_action_mode() -> String {
@@ -178,7 +176,6 @@ pub struct TriggerStateHistoryEntry {
 /// directory.
 #[derive(Debug, Clone)]
 pub struct TriggerDefinitionRepository {
-    config_dir: PathBuf,
     project_path: String,
     lock_dir: PathBuf,
 }
@@ -269,9 +266,6 @@ impl TriggerDefinitionRepository {
 
     /// Writes the definition and returns its new revision.
     pub fn put(&self, definition: &TriggerDefinition) -> Result<String> {
-        // Profile references are checked on activation and dispatch; a
-        // definition naming a missing profile is still saved, inactive.
-        let _references = crate::settings::lock_profile_references(&self.config_dir)?;
         let path = self.definition_path(&definition.id)?;
         let _lock = self.lock(&definition.id)?;
         let current = crate::settings::read_settings_document(&path)?;
@@ -457,14 +451,12 @@ pub struct TriggerReconciliation {
 /// `.spark/definitions` and their activation rows in the state database.
 #[derive(Debug, Clone)]
 pub struct TriggerRepositories {
-    config_dir: PathBuf,
     data_dir: PathBuf,
 }
 
 impl TriggerRepositories {
-    pub fn new(config_dir: impl Into<PathBuf>, data_dir: impl Into<PathBuf>) -> Self {
+    pub fn new(_config_dir: impl Into<PathBuf>, data_dir: impl Into<PathBuf>) -> Self {
         Self {
-            config_dir: config_dir.into(),
             data_dir: data_dir.into(),
         }
     }
@@ -476,7 +468,6 @@ impl TriggerRepositories {
     pub fn definitions(&self, project_path: &str) -> Result<TriggerDefinitionRepository> {
         let paths = ProjectRegistry::new(self.data_dir.clone()).project_paths(project_path)?;
         Ok(TriggerDefinitionRepository {
-            config_dir: self.config_dir.clone(),
             project_path: paths.project_path,
             // Revision locks of the authored definitions. Kept outside the
             // project root that removal deletes, so a definition write racing
@@ -834,19 +825,12 @@ fn normalize_trigger_action_payload_at(
             ))
         }
     };
-    let execution_profile_id = payload
-        .get("execution_profile_id")
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
     Ok(TriggerAction {
         mode,
         mission_id,
         role,
         flow_name,
         static_context,
-        execution_profile_id,
     })
 }
 
@@ -1148,12 +1132,6 @@ fn trigger_definition_toml(definition: &TriggerDefinition) -> String {
         lines.push(format!(
             "static_context_json = {}",
             toml_string(&Value::Object(definition.action.static_context.clone()).to_string())
-        ));
-    }
-    if let Some(execution_profile_id) = definition.action.execution_profile_id.as_deref() {
-        lines.push(format!(
-            "execution_profile_id = {}",
-            toml_string(execution_profile_id)
         ));
     }
     lines.push(String::new());

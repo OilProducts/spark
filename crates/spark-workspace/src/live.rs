@@ -728,9 +728,6 @@ fn public_run_record(record: attractor_core::RunRecord) -> Value {
         "token_usage": record.token_usage,
         "token_usage_breakdown": record.token_usage_breakdown,
         "estimated_model_cost": record.estimated_model_cost,
-        "execution_mode": record.execution_mode,
-        "execution_profile_id": record.execution_profile_id,
-        "execution_profile_capabilities": record.execution_profile_capabilities.unwrap_or_else(|| json!({})),
         "first_launch_input": record.first_launch_input,
     });
     if !record.agent_settings.is_empty() {

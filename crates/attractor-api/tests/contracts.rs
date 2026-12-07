@@ -2,8 +2,6 @@
 mod agent_settings_launch_contracts;
 #[path = "contracts/execution_lock_contracts.rs"]
 mod execution_lock_contracts;
-#[path = "contracts/execution_placement_contracts.rs"]
-mod execution_placement_contracts;
 #[path = "contracts/flow_crud_contracts.rs"]
 mod flow_crud_contracts;
 #[path = "contracts/flow_directory_contracts.rs"]

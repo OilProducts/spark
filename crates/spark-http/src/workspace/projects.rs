@@ -8,7 +8,6 @@ use axum::extract::{Query, State};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use serde::Deserialize;
-use serde_json::Value;
 use spark_agent_adapter::AgentTurnBackend;
 use spark_common::settings::SparkSettings;
 use spark_storage::ConversationStore;
@@ -19,7 +18,6 @@ use spark_workspace::{BrowseResponse, ProjectMetadata, WorkspaceError, Workspace
 
 use super::extract::{json_payload, query_payload};
 use super::ApiResult;
-use crate::live_hub::WorkspaceLiveHub;
 use crate::HttpAppState;
 
 pub(super) fn router() -> Router<HttpAppState> {
@@ -48,7 +46,6 @@ struct BrowseQuery {
 
 #[derive(Debug, Deserialize)]
 struct ProjectStateUpdateBody {
-    expected_revision: Option<String>,
     project_path: String,
     #[serde(default)]
     is_favorite: Option<Option<bool>>,
@@ -60,11 +57,6 @@ struct ProjectStateUpdateBody {
         deserialize_with = "spark_common::settings::deserialize_nullable_patch"
     )]
     active_conversation_id: Option<Option<String>>,
-    #[serde(
-        default,
-        deserialize_with = "spark_common::settings::deserialize_nullable_patch"
-    )]
-    execution_profile_id: Option<Option<String>>,
 }
 
 async fn list_projects(
@@ -79,52 +71,30 @@ async fn list_projects(
 async fn register_project(
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
-    State(live_hub): State<Arc<WorkspaceLiveHub>>,
     payload: Result<Json<ProjectRegistrationRequest>, JsonRejection>,
 ) -> ApiResult<ProjectRecord> {
     let request = json_payload(payload)?;
-    let changes_settings = request.execution_profile_id.is_some();
     let record =
         WorkspaceProjectService::new((*settings).clone()).register_project(&store, request)?;
-    if changes_settings {
-        live_hub.publish_settings_change(
-            "project",
-            "execution",
-            Some(record.project_path.clone()),
-            Value::Null,
-        );
-    }
     Ok(Json(record))
 }
 
 async fn update_project_state(
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
-    State(live_hub): State<Arc<WorkspaceLiveHub>>,
     payload: Result<Json<ProjectStateUpdateBody>, JsonRejection>,
 ) -> ApiResult<ProjectRecord> {
     let request = json_payload(payload)?;
     let is_favorite = request.is_favorite.map(|value| value.unwrap_or(false));
-    let changes_settings = request.execution_profile_id.is_some();
     let record = WorkspaceProjectService::new((*settings).clone()).update_project_state(
         &store,
         ProjectStateUpdate {
-            expected_revision: request.expected_revision,
             project_path: request.project_path,
             last_accessed_at: request.last_accessed_at,
             is_favorite,
             active_conversation_id: request.active_conversation_id,
-            execution_profile_id: request.execution_profile_id,
         },
     )?;
-    if changes_settings {
-        live_hub.publish_settings_change(
-            "project",
-            "execution",
-            Some(record.project_path.clone()),
-            Value::Null,
-        );
-    }
     Ok(Json(record))
 }
 

@@ -18,7 +18,7 @@ fn by_handle_run_request_launches_immediately_with_an_inline_launch() {
     let settings = settings(temp.path());
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).expect("project dir");
-    write_native_execution_profile(&settings);
+    write_default_model_settings(&settings);
     crate::install_named_flow(&settings, "ops/review", simple_flow());
     seed_conversation(
         &settings,
@@ -38,7 +38,6 @@ fn by_handle_run_request_launches_immediately_with_an_inline_launch() {
                 model: Some("gpt-5".to_string()),
                 llm_provider: Some("Codex".to_string()),
                 reasoning_effort: Some("HIGH".to_string()),
-                execution_profile_id: Some("native".to_string()),
                 node_overrides: None,
             },
         )
@@ -70,7 +69,7 @@ fn by_handle_run_request_attaches_to_in_flight_assistant_turn() {
     let settings = settings(temp.path());
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).expect("project dir");
-    write_native_execution_profile(&settings);
+    write_default_model_settings(&settings);
     crate::install_named_flow(&settings, "ops/review", simple_flow());
     seed_conversation_with_assistant_status(
         &settings,
@@ -86,7 +85,6 @@ fn by_handle_run_request_attaches_to_in_flight_assistant_turn() {
             FlowRunRequestCreateByHandleRequest {
                 flow_name: "ops/review".to_string(),
                 summary: "Run the review flow.".to_string(),
-                execution_profile_id: Some("native".to_string()),
                 ..FlowRunRequestCreateByHandleRequest::default()
             },
         )
@@ -111,7 +109,7 @@ fn legacy_pending_flow_run_requests_can_still_be_rejected_or_launched() {
     let settings = settings(temp.path());
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).expect("project dir");
-    write_native_execution_profile(&settings);
+    write_default_model_settings(&settings);
     crate::install_named_flow(&settings, "ops/review", simple_flow());
     seed_conversation_with_requests(
         &settings,
@@ -120,17 +118,12 @@ fn legacy_pending_flow_run_requests_can_still_be_rejected_or_launched() {
         "complete",
         json!([
             pending_request("request-reject", "conversation-launch", &project_path, None),
-            pending_request(
-                "request-launch",
-                "conversation-launch",
-                &project_path,
-                Some("native")
-            ),
+            pending_request("request-launch", "conversation-launch", &project_path, None),
             pending_request(
                 "request-broken",
                 "conversation-launch",
                 &project_path,
-                Some("missing-profile")
+                Some("missing-provider")
             ),
         ]),
     );
@@ -188,7 +181,7 @@ fn approvals_launch_with_an_acp_effort_id_exactly() {
     let settings = settings(temp.path());
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).expect("project dir");
-    write_native_execution_profile(&settings);
+    write_default_model_settings(&settings);
     crate::install_named_flow(&settings, "ops/review", simple_flow());
     seed_conversation_with_requests(
         &settings,
@@ -196,18 +189,8 @@ fn approvals_launch_with_an_acp_effort_id_exactly() {
         "conversation-effort",
         "complete",
         json!([
-            pending_request(
-                "request-acp",
-                "conversation-effort",
-                &project_path,
-                Some("native")
-            ),
-            pending_request(
-                "request-api",
-                "conversation-effort",
-                &project_path,
-                Some("native")
-            ),
+            pending_request("request-acp", "conversation-effort", &project_path, None),
+            pending_request("request-api", "conversation-effort", &project_path, None),
         ]),
     );
     let service = crate::conversations(settings.clone());
@@ -261,7 +244,7 @@ fn a_rejection_during_an_approvals_launch_keeps_its_run() {
     let settings = settings(temp.path());
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).expect("project dir");
-    write_native_execution_profile(&settings);
+    write_default_model_settings(&settings);
     crate::install_named_flow(&settings, "ops/review", simple_flow());
     seed_conversation_with_requests(
         &settings,
@@ -272,7 +255,7 @@ fn a_rejection_during_an_approvals_launch_keeps_its_run() {
             "request-race",
             "conversation-race",
             &project_path,
-            Some("native")
+            None
         )]),
     );
     // The launch's first run event waits until the rejection is in.
@@ -331,7 +314,7 @@ fn pending_request(
     id: &str,
     conversation_id: &str,
     project_path: &Path,
-    execution_profile_id: Option<&str>,
+    llm_provider: Option<&str>,
 ) -> Value {
     json!({
         "id": id,
@@ -343,7 +326,7 @@ fn pending_request(
         "conversation_id": conversation_id,
         "source_turn_id": "turn-assistant",
         "status": "pending",
-        "execution_profile_id": execution_profile_id,
+        "llm_provider": llm_provider,
     })
 }
 
@@ -485,7 +468,7 @@ fn request_by_id<'a>(snapshot: &'a Value, request_id: &str) -> &'a Value {
         .expect("request")
 }
 
-pub(super) fn write_native_execution_profile(settings: &SparkSettings) {
+pub(super) fn write_default_model_settings(settings: &SparkSettings) {
     fs::create_dir_all(&settings.config_dir).expect("config dir");
     fs::write(
         settings.config_dir.join("spark.toml"),
@@ -493,13 +476,9 @@ pub(super) fn write_native_execution_profile(settings: &SparkSettings) {
 [models]
 provider = "codex"
 model = "test-model"
-
-[execution_profiles.native]
-label = "Native"
-mode = "native"
 "#,
     )
-    .expect("execution profile");
+    .expect("model settings");
 }
 
 #[test]
@@ -686,7 +665,7 @@ fn pending_attention_aggregates_gates_and_requests() {
     let settings = settings(temp.path());
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).expect("project dir");
-    write_native_execution_profile(&settings);
+    write_default_model_settings(&settings);
     crate::install_named_flow(&settings, "ops/review", simple_flow());
     seed_conversation_with_requests(
         &settings,

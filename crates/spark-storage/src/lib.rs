@@ -45,7 +45,6 @@ pub use workspace_conversations::{
 };
 pub use workspace_projects::{
     DeletedProjectRecord, ProjectPaths, ProjectRecord, ProjectRecordUpdate, ProjectRegistry,
-    ProjectSettings,
 };
 pub use workspace_triggers::{
     definition_fingerprint, normalize_trigger_action_payload, normalize_trigger_source_payload,

@@ -219,7 +219,7 @@ fn project_operational_updates_wait_for_a_concurrent_settings_transaction() {
         "writer bypassed the database write lock"
     );
     tx.execute(
-        "UPDATE projects SET execution_profile_id = 'new-profile'",
+        "UPDATE projects SET display_name = 'Updated Display Name'",
         [],
     )
     .unwrap();
@@ -230,15 +230,7 @@ fn project_operational_updates_wait_for_a_concurrent_settings_transaction() {
         .unwrap()
         .unwrap();
     assert!(record.is_favorite);
-    assert_eq!(record.execution_profile_id.as_deref(), Some("new-profile"));
-    assert_eq!(
-        registry
-            .project_settings("/projects/locked")
-            .unwrap()
-            .execution_profile_id
-            .as_deref(),
-        Some("new-profile")
-    );
+    assert_eq!(record.display_name, "Updated Display Name");
 }
 
 #[test]

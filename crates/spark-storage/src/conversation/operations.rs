@@ -249,7 +249,6 @@ pub struct FlowRequestApproval {
     pub model: Option<Option<String>>,
     pub llm_provider: Option<Option<String>>,
     pub reasoning_effort: Option<Option<String>>,
-    pub execution_profile_id: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2239,7 +2238,6 @@ impl Op<'_> {
                         ("model", approval.model),
                         ("llm_provider", approval.llm_provider),
                         ("reasoning_effort", approval.reasoning_effort),
-                        ("execution_profile_id", approval.execution_profile_id),
                     ] {
                         if let Some(value) = value {
                             put_text(request, key, value);

@@ -164,8 +164,6 @@ pub struct RuntimeHandlerRunner {
     child_status_resolver: Option<ChildStatusResolver>,
     child_intervention_requester: Option<ChildInterventionRequester>,
     pub(super) run_event_observer: Option<crate::store::RunEventObserver>,
-    pub(super) external_event_sink:
-        Option<Arc<dyn Fn(attractor_core::RawRuntimeEvent) -> Result<()> + Send + Sync>>,
     pub(super) conversation_store: Option<Arc<spark_storage::ConversationStore>>,
     pub(super) transient_event_publisher: Option<TransientEventPublisher>,
     pub(super) human_gate_blocking: bool,
@@ -189,7 +187,6 @@ impl RuntimeHandlerRunner {
             child_status_resolver: None,
             child_intervention_requester: None,
             run_event_observer: None,
-            external_event_sink: None,
             conversation_store: None,
             transient_event_publisher: None,
             human_gate_blocking: false,
@@ -208,21 +205,6 @@ impl RuntimeHandlerRunner {
     pub fn with_run_event_observer(mut self, observer: crate::store::RunEventObserver) -> Self {
         self.run_event_observer = Some(observer);
         self
-    }
-
-    pub fn with_external_event_sink(
-        mut self,
-        sink: impl Fn(attractor_core::RawRuntimeEvent) -> Result<()> + Send + Sync + 'static,
-    ) -> Self {
-        self.external_event_sink = Some(Arc::new(sink));
-        self
-    }
-
-    pub fn set_external_event_sink(
-        &mut self,
-        sink: impl Fn(attractor_core::RawRuntimeEvent) -> Result<()> + Send + Sync + 'static,
-    ) {
-        self.external_event_sink = Some(Arc::new(sink));
     }
 
     pub fn with_conversation_store(mut self, store: Arc<spark_storage::ConversationStore>) -> Self {
@@ -473,14 +455,8 @@ impl RuntimeHandlerRunner {
         runtime: &HandlerRuntime,
         event: attractor_core::RawRuntimeEvent,
     ) -> Result<()> {
-        // A container worker shares the host's run root: journal there so
-        // the host sees the event, and forward it so the host is notified.
-        let event = match &runtime.run_paths {
-            Some(paths) => self.append_and_notify(paths, event)?,
-            None => event,
-        };
-        if let Some(sink) = &self.external_event_sink {
-            sink(event)?;
+        if let Some(paths) = &runtime.run_paths {
+            self.append_and_notify(paths, event)?;
         }
         Ok(())
     }
@@ -490,23 +466,15 @@ impl RuntimeHandlerRunner {
         runtime: &HandlerRuntime,
         event: attractor_core::RawRuntimeEvent,
     ) -> Result<()> {
-        let event = if let Some(paths) = &runtime.run_paths {
+        if let Some(paths) = &runtime.run_paths {
             let _guard = self.event_append_lock.lock().map_err(|_| {
                 crate::error::RuntimeStorageError::io(
                     "lock runtime event append",
                     paths.events_jsonl(),
-                    std::io::Error::new(
-                        std::io::ErrorKind::Other,
-                        "runtime event append lock poisoned",
-                    ),
+                    std::io::Error::other("runtime event append lock poisoned"),
                 )
             })?;
-            append_event(paths, event)?
-        } else {
-            event
-        };
-        if let Some(sink) = &self.external_event_sink {
-            sink(event)?;
+            append_event(paths, event)?;
         }
         Ok(())
     }

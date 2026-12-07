@@ -2,7 +2,7 @@
 //! from them, and any conversation messages any other by handle.
 use super::mission_contracts::{project, wait_for, GatedAgent};
 use super::review_artifact_contracts::{
-    seed_conversation, settings, simple_flow, write_native_execution_profile,
+    seed_conversation, settings, simple_flow, write_default_model_settings,
 };
 use super::role_contracts::seed_bundled_roles;
 use attractor_core::{RunRecord, RunResult};
@@ -50,7 +50,7 @@ impl Harness {
         let temp = tempfile::tempdir().unwrap();
         let settings = settings(&temp.path().canonicalize().unwrap());
         let project = project(&settings);
-        write_native_execution_profile(&settings);
+        write_default_model_settings(&settings);
         seed_bundled_roles(&settings);
         let agent = Arc::new(LiveAgent::default());
         install_runtime(
@@ -409,7 +409,6 @@ fn a_launch_cannot_name_another_owner() {
                 launch_context: Some(
                     json!({"context.spark_owner": {"conversation_id": "chat-victim"}}),
                 ),
-                execution_profile_id: Some("native".into()),
                 ..Default::default()
             })
             .unwrap();

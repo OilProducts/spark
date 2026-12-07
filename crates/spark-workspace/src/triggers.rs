@@ -250,17 +250,6 @@ impl WorkspaceTriggerService {
         } else {
             WorkspaceFlowService::new(self.settings.clone())
                 .ensure_flow_exists(&action.flow_name, Some(project_path))?;
-            let project_default =
-                spark_storage::ProjectRegistry::new(self.settings.data_dir.clone())
-                    .project_settings(project_path)?
-                    .execution_profile_id;
-            attractor_execution::resolve_execution_profile_by_id(
-                &self.settings,
-                action.execution_profile_id.as_deref(),
-                project_default.as_deref(),
-                None,
-            )
-            .map_err(|error| WorkspaceError::Validation(error.to_string()))?;
         }
         Ok(())
     }

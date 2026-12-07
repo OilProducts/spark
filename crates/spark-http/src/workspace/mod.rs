@@ -28,7 +28,6 @@ mod turns;
 pub(crate) use extract::{json_payload, optional_query_payload};
 #[cfg(test)]
 pub(crate) use live::workspace_live_events;
-pub(crate) use settings::patch_execution_profiles;
 
 type ApiResult<T> = std::result::Result<Json<T>, WorkspaceApiError>;
 

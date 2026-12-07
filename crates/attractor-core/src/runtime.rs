@@ -125,14 +125,6 @@ pub struct RunRecord {
     pub root_run_id: Option<String>,
     #[serde(default)]
     pub child_invocation_index: Option<u64>,
-    #[serde(default = "default_execution_mode")]
-    pub execution_mode: String,
-    #[serde(default)]
-    pub execution_profile_id: Option<String>,
-    #[serde(default)]
-    pub execution_container_image: Option<String>,
-    #[serde(default)]
-    pub execution_profile_capabilities: Option<Value>,
     #[serde(default)]
     pub execution_lock: Option<RunExecutionLock>,
     #[serde(default)]
@@ -179,14 +171,9 @@ impl RunRecord {
             project_path: project_path.clone(),
             working_directory: project_path,
             root_run_id: Some(run_id),
-            execution_mode: default_execution_mode(),
             ..Self::default()
         }
     }
-}
-
-fn default_execution_mode() -> String {
-    "native".to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

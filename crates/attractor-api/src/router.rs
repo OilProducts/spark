@@ -132,7 +132,6 @@ pub(crate) fn dispatch_attractor_route(
                 json!({"detail": format!("Invalid flow save request JSON: {error}")}),
             ),
         },
-        ("GET", "/api/execution-placement-settings") => service.get_execution_placement_settings(),
         ("GET" | "DELETE", path) if path.starts_with("/api/flows/") => {
             let encoded = path.trim_start_matches("/api/flows/");
             let Ok(flow_name) = percent_decode_path(encoded) else {

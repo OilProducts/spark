@@ -1,5 +1,5 @@
 use super::review_artifact_contracts::{
-    seed_conversation, settings, simple_flow, write_native_execution_profile,
+    seed_conversation, settings, simple_flow, write_default_model_settings,
 };
 use serde_json::{json, Value};
 use spark_agent_adapter::{
@@ -88,7 +88,7 @@ impl Harness {
         let temp = tempfile::tempdir().unwrap();
         let settings = settings(temp.path());
         let project = project(&settings);
-        write_native_execution_profile(&settings);
+        write_default_model_settings(&settings);
         let agent = Arc::new(GatedAgent::default());
         install_runtime(
             &settings,
@@ -149,7 +149,6 @@ impl Harness {
                 FlowRunRequestCreateByHandleRequest {
                     flow_name: flow.into(),
                     summary: summary.into(),
-                    execution_profile_id: Some("native".into()),
                     ..Default::default()
                 },
             )
@@ -1141,7 +1140,6 @@ fn ordinary_conversations_own_their_runs_without_mission_integration() {
             FlowRunRequestCreateByHandleRequest {
                 flow_name: "ops/review".into(),
                 summary: "Execute work".into(),
-                execution_profile_id: Some("native".into()),
                 ..Default::default()
             },
         )
@@ -1645,7 +1643,6 @@ fn answering_a_live_child_gate_resumes_the_run_tree() {
         FlowRunRequestCreateByHandleRequest {
             flow_name: "work/parent".into(),
             summary: "Handle child gate".into(),
-            execution_profile_id: Some("native".into()),
             ..Default::default()
         },
     )

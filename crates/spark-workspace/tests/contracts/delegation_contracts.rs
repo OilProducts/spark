@@ -3,7 +3,7 @@
 //! workspace API with no network between them.
 use super::mission_contracts::{project, wait_for, GatedAgent};
 use super::review_artifact_contracts::{
-    plan_completed, settings, simple_flow, write_native_execution_profile,
+    plan_completed, settings, simple_flow, write_default_model_settings,
 };
 use attractor_core::{RunRecord, RunResult};
 use attractor_runtime::{CreateRunRequest, RunStore};
@@ -40,7 +40,7 @@ impl Home {
         ProjectRegistry::new(&settings.data_dir)
             .ensure_project_paths(&project)
             .unwrap();
-        write_native_execution_profile(&settings);
+        write_default_model_settings(&settings);
         crate::install_named_flow(&settings, "ops/run", simple_flow());
         Self {
             _temp: temp,
@@ -293,18 +293,6 @@ fn a_refuses_callers_that_cannot_delegate() {
         "run-done",
         "completed",
     );
-    crate::owned_run(
-        &home.settings,
-        &home.project,
-        "chat-owner",
-        "run-docker",
-        "running",
-    );
-    let store = RunStore::for_settings(&home.settings);
-    let paths = store.find_run_root("run-docker").unwrap().unwrap();
-    let mut record = home.run("run-docker");
-    record.execution_mode = "container".into();
-    store.write_run_record(&paths, &record).unwrap();
     home.seed_chat("chat-plan", "amber-plan", "plan", "complete", json!([]));
 
     let from_run = |run_id: &str| {
@@ -316,10 +304,6 @@ fn a_refuses_callers_that_cannot_delegate() {
     assert!(matches!(
         from_run("run-done"),
         Err(WorkspaceError::Conflict(_))
-    ));
-    assert!(matches!(
-        from_run("run-docker"),
-        Err(WorkspaceError::Forbidden(_))
     ));
     assert!(matches!(
         from_run("run-missing"),

@@ -695,13 +695,10 @@ async fn rejected_registrations_record_nothing() {
     let app = build_app(settings.clone()).expect("app");
     let file = temp.path().join("file");
     fs::write(&file, "").unwrap();
-    let unprofiled = temp.path().join("unprofiled");
-    fs::create_dir_all(&unprofiled).unwrap();
 
     for body in [
         json!({"project_path": temp.path().join("missing").to_string_lossy()}),
         json!({"project_path": file.to_string_lossy()}),
-        json!({"project_path": unprofiled.to_string_lossy(), "execution_profile_id": "missing"}),
     ] {
         let rejected = request_json(
             app.clone(),
@@ -718,7 +715,6 @@ async fn rejected_registrations_record_nothing() {
         );
     }
     assert!(!temp.path().join("missing").exists());
-    assert!(!unprofiled.join(".spark").exists());
     let projects = request_json(app, "GET", "/workspace/api/projects", None).await;
     let listed = projects.1.as_array().expect("projects");
     assert!(
@@ -742,10 +738,7 @@ async fn startup_registers_home_without_writing_definitions_or_config() {
     settings.config_dir = spark_home.join("config");
     fs::create_dir_all(&settings.config_dir).unwrap();
     let config_files = [
-        (
-            "spark.toml",
-            "[server]\n[execution_profiles.dev]\nlabel = 'Development'\nmode = 'native'\n",
-        ),
+        ("spark.toml", "[server]\n"),
         ("settings.toml", "# global settings\n"),
         ("client-settings.json", "{}\n"),
     ];
@@ -1904,19 +1897,14 @@ async fn model_settings_http_scopes_have_independent_conflicts_and_browser_impor
     let workspace = request_json(app.clone(), "GET", "/workspace/api/settings", None)
         .await
         .1;
-    let project = request_json(
+    let project_rejected = request_json(
         app.clone(),
         "GET",
         "/workspace/api/settings?project_path=/projects/scoped",
         None,
     )
-    .await
-    .1;
-    assert!(
-        project.get("models").is_none(),
-        "project settings should not include models: {project}"
-    );
-    assert!(project["execution"]["revision"].is_string(), "{project}");
+    .await;
+    assert_eq!(project_rejected.0, StatusCode::BAD_REQUEST);
     let group = json!({"provider": "codex", "model": "workspace-model"});
     let payload = json!({"expected_revision": workspace["models"]["revision"], "section": "models", "value": group});
     let saved = request_json(
@@ -1942,7 +1930,7 @@ async fn model_settings_http_scopes_have_independent_conflicts_and_browser_impor
         app.clone(),
         "PATCH",
         "/workspace/api/settings",
-        Some(json!({"expected_revision": project["execution"]["revision"], "section": "project_models", "value": {"project_path": "/projects/scoped", "model_settings": {"provider": "claude-code", "model": "claude-sonnet"}}})),
+        Some(json!({"expected_revision": "r-1", "section": "project_models", "value": {"project_path": "/projects/scoped", "model_settings": {"provider": "claude-code", "model": "claude-sonnet"}}})),
     )
     .await;
     assert_eq!(
@@ -2094,173 +2082,6 @@ async fn scoped_conversation_settings_get_set_and_inherit_use_common_revisions()
 }
 
 #[tokio::test]
-async fn project_execution_settings_require_revisions_and_null_restores_inheritance() {
-    let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
-    fs::create_dir_all(&settings.config_dir).unwrap();
-    fs::write(
-        settings.config_dir.join("spark.toml"),
-        "[execution_profiles.dev]\nlabel = 'Development'\nmode = 'native'\n",
-    )
-    .unwrap();
-    let project = temp.path().join("revision");
-    fs::create_dir_all(&project).unwrap();
-    let project = project.to_string_lossy().into_owned();
-    let app = build_app(settings.clone()).expect("app");
-    let registered = request_json(
-        app.clone(),
-        "POST",
-        "/workspace/api/projects/register",
-        Some(json!({"project_path":project})),
-    )
-    .await;
-    assert_eq!(registered.0, StatusCode::OK);
-    let uri = &format!(
-        "/workspace/api/settings?project_path={}",
-        project.replace('/', "%2F")
-    );
-    let read = request_json(app.clone(), "GET", uri, None).await.1;
-    let revision = read["execution"]["revision"].clone();
-    let registry = spark_storage::ProjectRegistry::new(&settings.data_dir);
-    let original = registry.project_settings(&project).unwrap();
-    for value in [json!("dev"), Value::Null] {
-        let rejected = request_json(
-            app.clone(),
-            "PATCH",
-            "/workspace/api/projects/state",
-            Some(json!({"project_path":project, "execution_profile_id":value})),
-        )
-        .await;
-        assert_eq!(rejected.0, StatusCode::BAD_REQUEST, "{rejected:?}");
-        assert_eq!(registry.project_settings(&project).unwrap(), original);
-    }
-    let payload =
-        json!({"project_path":project, "execution_profile_id":"dev", "expected_revision":revision});
-    let saved = request_json(
-        app.clone(),
-        "PATCH",
-        "/workspace/api/projects/state",
-        Some(payload.clone()),
-    )
-    .await;
-    assert_eq!(saved.0, StatusCode::OK, "{saved:?}");
-    let committed = registry.project_settings(&project).unwrap();
-    let conflict = request_json(
-        app.clone(),
-        "PATCH",
-        "/workspace/api/projects/state",
-        Some(payload),
-    )
-    .await;
-    assert_eq!(conflict.0, StatusCode::CONFLICT);
-    assert_eq!(registry.project_settings(&project).unwrap(), committed);
-    let read = request_json(app.clone(), "GET", uri, None).await.1;
-    assert_eq!(read["execution"]["stored"], "dev");
-    let reopen = request_json(
-        app.clone(),
-        "POST",
-        "/workspace/api/projects/register",
-        Some(json!({"project_path":project, "execution_profile_id":"dev"})),
-    )
-    .await;
-    assert_eq!(reopen.0, StatusCode::BAD_REQUEST);
-    assert_eq!(registry.project_settings(&project).unwrap(), committed);
-    let unchanged = request_json(app.clone(), "PATCH", "/workspace/api/settings", Some(json!({"section":"project_execution", "expected_revision":read["execution"]["revision"], "value":{"project_path":project}}))).await;
-    assert_eq!(unchanged.0, StatusCode::OK);
-    assert_eq!(
-        unchanged.1["execution"]["revision"],
-        read["execution"]["revision"]
-    );
-    assert_eq!(registry.project_settings(&project).unwrap(), committed);
-    let cleared = request_json(app.clone(), "PATCH", "/workspace/api/settings", Some(json!({"section":"project_execution", "expected_revision":read["execution"]["revision"], "value":{"project_path":project, "execution_profile_id":null}}))).await;
-    assert_eq!(cleared.0, StatusCode::OK, "{cleared:?}");
-    assert!(cleared.1["execution"]["stored"].is_null());
-    assert_eq!(cleared.1["execution"]["source"], "workspace");
-}
-
-/// A settings draft read before a project's removal conflicts after its
-/// re-registration, for model and execution defaults alike, instead of
-/// overwriting the new registration's defaults.
-#[tokio::test]
-async fn project_settings_drafts_from_a_removed_registration_conflict() {
-    let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
-    fs::create_dir_all(&settings.config_dir).unwrap();
-    fs::write(
-        settings.config_dir.join("spark.toml"),
-        "[execution_profiles.dev]\nlabel = 'Development'\nmode = 'native'\n",
-    )
-    .unwrap();
-    let project_dir = temp.path().join("again");
-    fs::create_dir_all(&project_dir).unwrap();
-    let app = build_app(settings.clone()).expect("app");
-    let register = || {
-        request_json(
-            app.clone(),
-            "POST",
-            "/workspace/api/projects/register",
-            Some(json!({"project_path": project_dir})),
-        )
-    };
-    let registered = register().await;
-    assert_eq!(registered.0, StatusCode::OK, "{}", registered.1);
-    let project = registered.1["project_path"].as_str().unwrap().to_string();
-    let uri = format!(
-        "/workspace/api/settings?project_path={}",
-        crate::encode_query(&project)
-    );
-    let stale = request_json(app.clone(), "GET", &uri, None).await.1;
-    let removal = format!(
-        "/workspace/api/projects?project_path={}",
-        crate::encode_query(&project)
-    );
-    let removed = request_json(app.clone(), "DELETE", &removal, None).await;
-    assert_eq!(removed.0, StatusCode::OK, "{}", removed.1);
-    assert_eq!(register().await.0, StatusCode::OK);
-    let registry = spark_storage::ProjectRegistry::new(&settings.data_dir);
-    let fresh = registry.project_settings(&project).unwrap();
-
-    let execution = request_json(
-        app.clone(),
-        "PATCH",
-        "/workspace/api/settings",
-        Some(json!({
-            "section": "project_execution", "expected_revision": stale["execution"]["revision"],
-            "value": {"project_path": project, "execution_profile_id": "dev"}
-        })),
-    )
-    .await;
-    assert_eq!(execution.0, StatusCode::CONFLICT, "{execution:?}");
-    let state = request_json(
-        app.clone(),
-        "PATCH",
-        "/workspace/api/projects/state",
-        Some(json!({
-            "project_path": project, "execution_profile_id": "dev",
-            "expected_revision": stale["execution"]["revision"]
-        })),
-    )
-    .await;
-    assert_eq!(state.0, StatusCode::CONFLICT, "{state:?}");
-    assert_eq!(registry.project_settings(&project).unwrap(), fresh);
-
-    // The new registration's own revision is accepted.
-    let current = request_json(app.clone(), "GET", &uri, None).await.1;
-    let saved = request_json(
-        app,
-        "PATCH",
-        "/workspace/api/settings",
-        Some(json!({
-            "section": "project_execution", "expected_revision": current["execution"]["revision"],
-            "value": {"project_path": project, "execution_profile_id": "dev"}
-        })),
-    )
-    .await;
-    assert_eq!(saved.0, StatusCode::OK, "{saved:?}");
-    assert_eq!(saved.1["execution"]["stored"], "dev");
-}
-
-#[tokio::test]
 async fn client_preferences_are_isolated_revision_checked_and_validated() {
     let temp = tempfile::tempdir().unwrap();
     let settings = settings(temp.path());
@@ -2394,100 +2215,23 @@ async fn client_preferences_are_isolated_revision_checked_and_validated() {
 }
 
 #[tokio::test]
-async fn profile_resource_adapters_share_settings_revisions_and_validation() {
+async fn removed_profile_routes_return_not_found_and_settings_omits_profiles() {
     let temp = tempfile::tempdir().unwrap();
     let settings = settings(temp.path());
     let app = build_app(settings.clone()).expect("app");
-    let removed = request_json(app.clone(), "GET", "/attractor/api/llm-profiles", None).await;
-    assert_eq!(removed.0, StatusCode::NOT_FOUND);
-    let placement = request_json(
-        app.clone(),
-        "GET",
-        "/attractor/api/execution-placement-settings",
-        None,
-    )
-    .await;
-    assert_eq!(placement.0, StatusCode::OK);
-    assert!(placement.2.starts_with("application/json"));
-    assert_eq!(
-        placement.1["execution_modes"],
-        json!(["native", "local_container"])
-    );
-    let invalid = request_json(app.clone(), "PATCH", "/attractor/api/execution-placement-settings", Some(json!({"expected_revision":"absent", "value":{"profiles":[{"id":"bad", "label":"Bad", "mode":"local_container", "image":"worker:test", "metadata":{"container.mounts":["bad"]}}], "default_execution_profile_id":null}}))).await;
-    assert_eq!(invalid.0, StatusCode::BAD_REQUEST, "{}", invalid.1);
-    drop(app);
-    let restarted = request_json(
-        build_app(settings).expect("app"),
-        "GET",
-        "/workspace/api/settings",
-        None,
-    )
-    .await;
-    assert_eq!(restarted.0, StatusCode::OK);
-    assert!(restarted.1.get("llm_profiles").is_none());
-    assert_eq!(
-        restarted.1["execution_placement"]["execution_modes"],
-        placement.1["execution_modes"]
-    );
-    assert_eq!(
-        restarted.1["execution_placement"]["profiles"][0]["id"],
-        "native"
-    );
-}
-
-#[tokio::test]
-async fn referenced_synthesized_native_profile_cannot_be_removed_and_project_still_executes() {
-    let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
-    let project = temp.path().join("project");
-    fs::create_dir_all(&project).unwrap();
-    let app = build_app(settings.clone()).expect("app");
-    let registered = request_json(
-        app.clone(),
-        "POST",
-        "/workspace/api/projects/register",
-        Some(json!({"project_path":project, "execution_profile_id":"native"})),
-    )
-    .await;
-    assert_eq!(registered.0, StatusCode::OK, "{registered:?}");
-    let path = settings.config_dir.join("spark.toml");
-    assert!(!path.exists());
-    let rejected = request_json(
-        app.clone(),
-        "PATCH",
-        "/workspace/api/settings",
-        Some(json!({
-            "section":"execution_profiles", "expected_revision":"absent",
-            "value":{"profiles":[{"id":"container", "label":"Container", "mode":"local_container",
-                "enabled":true, "image":"worker:latest", "capabilities":["shell"]}],
-                "default_execution_profile_id":"container"}
-        })),
-    )
-    .await;
-    assert_eq!(rejected.0, StatusCode::BAD_REQUEST, "{rejected:?}");
-    assert!(
-        rejected.1.to_string().contains(&format!(
-            "project defaults of {}.execution_profile_id",
-            registered.1["project_path"].as_str().unwrap()
-        )),
-        "{rejected:?}"
-    );
-    assert!(!path.exists());
-    let launched = request_json(app, "POST", "/attractor/pipelines", Some(json!({
-        "run_id":"native-after-rejected-save", "working_directory":project, "wait":true, "llm_provider": "codex", "model": "test-model",
-        "flow_name": crate::install_flow(&settings, json!({"schema_version": "2", "id": "native", "nodes": {"start": {"kind": "start", "config": {"kind": "start"}, "routes": {"next": {"to": "end", "description": "Enter the first workflow step."}}}, "end": {"kind": "exit", "config": {"kind": "exit", "result": {"name": "completed", "outcome": "success"}}}}}))
-    }))).await;
-    assert_eq!(launched.0, StatusCode::OK, "{launched:?}");
-    let bundle = attractor_runtime::RunStore::for_settings(&settings)
-        .read_run_bundle("native-after-rejected-save")
-        .unwrap()
-        .unwrap();
-    assert_eq!(bundle.record.unwrap().status, "completed");
-    assert_eq!(
-        bundle.checkpoint.unwrap().context["internal.execution_profile_snapshot"]["profile"]["id"],
-        "native"
-    );
-    assert!(!path.exists());
+    for (method, path) in [
+        ("GET", "/attractor/api/llm-profiles"),
+        ("GET", "/attractor/api/execution-placement-settings"),
+        ("PATCH", "/attractor/api/execution-placement-settings"),
+    ] {
+        let removed = request_json(app.clone(), method, path, None).await;
+        assert_eq!(removed.0, StatusCode::NOT_FOUND, "{method} {path}");
+    }
+    let workspace = request_json(app, "GET", "/workspace/api/settings", None).await;
+    assert_eq!(workspace.0, StatusCode::OK);
+    assert!(workspace.1.get("llm_profiles").is_none());
+    assert!(workspace.1.get("execution_placement").is_none());
+    assert!(workspace.1.get("execution_profiles").is_none());
 }
 
 #[tokio::test]
@@ -2936,7 +2680,7 @@ async fn fresh_install_defaults_validate_and_refuse_chat_and_flow_until_a_model_
         .unwrap();
     let app = build_app(config.clone()).expect("app");
 
-    // Fresh install loads workspace and project settings without validation errors.
+    // Fresh install loads workspace settings without validation errors; project-only scope is rejected.
     let (status, workspace, _) =
         request_json(app.clone(), "GET", "/workspace/api/settings", None).await;
     assert_eq!(status, StatusCode::OK, "{workspace}");
@@ -2954,9 +2698,7 @@ async fn fresh_install_defaults_validate_and_refuse_chat_and_flow_until_a_model_
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{project_view}");
-    assert!(project_view.get("models").is_none());
-    assert_eq!(project_view["execution"]["validation_errors"], json!([]));
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{project_view}");
 
     // Conversation view reports no model selected rather than invalid defaults.
     let (status, conv_view, _) = request_json(

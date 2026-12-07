@@ -170,8 +170,6 @@ pub struct PipelineStartRequest {
     #[serde(default)]
     pub reasoning_effort: Option<String>,
     #[serde(default)]
-    pub execution_profile_id: Option<String>,
-    #[serde(default)]
     pub flow_name: Option<String>,
     #[serde(default)]
     pub goal: Option<String>,
@@ -202,7 +200,6 @@ impl Default for PipelineStartRequest {
             model: None,
             llm_provider: None,
             reasoning_effort: None,
-            execution_profile_id: None,
             flow_name: None,
             goal: None,
             title: None,

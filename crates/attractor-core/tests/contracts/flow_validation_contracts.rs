@@ -853,7 +853,7 @@ fn context_keys_are_literal_and_flow_writes_stay_in_context() {
     // Spark keys outside the readable list are private.
     for key in [
         "graph.goal",
-        "internal.execution_profile_snapshot",
+        "internal.retry_count",
         "_attractor.runtime.sessions",
         "stack.child_flow_ref",
     ] {

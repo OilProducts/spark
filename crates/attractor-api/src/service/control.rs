@@ -136,19 +136,16 @@ impl AttractorApiService {
             Ok(lock) => lock,
             Err(error) => return validation_error_response(error),
         };
-        // A continuation is a new launch: it resolves from its project's
-        // current model settings, and executes with the current execution
+        // A continuation is a new launch: it resolves from current workspace
+        // model settings, and executes with the current execution
         // configuration.
-        let captured_settings = match self
-            .launch_settings(&absolutize_path(&lock_project))
-            .and_then(|(core, _, mut captured)| {
-                let native = source_record.is_some_and(|record| record.execution_mode == "native");
-                captured.insert(
-                    "internal.execution_configuration_snapshot".into(),
-                    self.execution_configuration_snapshot(&core, native)?,
-                );
-                Ok(captured)
-            }) {
+        let captured_settings = match self.launch_settings().and_then(|(core, mut captured)| {
+            captured.insert(
+                "internal.execution_configuration_snapshot".into(),
+                self.execution_configuration_snapshot(&core)?,
+            );
+            Ok(captured)
+        }) {
             Ok(captured) => captured,
             Err(error) => return validation_error_response(error),
         };

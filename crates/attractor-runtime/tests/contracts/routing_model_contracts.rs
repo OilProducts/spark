@@ -3173,16 +3173,38 @@ fn an_independent_child_failure_after_sibling_cancellation_stays_an_error() {
 }
 
 const GATED_CHILD_ENV: &str = "SPARK_GATED_CHILD_INTERRUPT_DIR";
+const GATED_CHILD_HOLD_SUB_ENV: &str = "SPARK_GATED_CHILD_HOLD_SUB";
 
 /// On resume the sibling blocks at once: either `sub` adopts its waiting child
 /// first, or, held back here until the sibling settled, it is canceled before
 /// it can. Either way the child ends canceled.
 #[test]
 fn a_recovered_fork_cancels_its_waiting_child_when_a_sibling_blocks() {
+    let fork_flow = |hold_sub: bool, serialize_resume: bool| {
+        let mut flow = gated_child_fork(false);
+        if hold_sub {
+            if let Some(attractor_core::NodeConfig::Parallel {
+                branches,
+                max_parallel,
+                ..
+            }) = flow
+                .nodes
+                .get_mut("fork")
+                .and_then(|node| node.config.as_mut())
+            {
+                *branches = vec!["b".to_string(), "sub".to_string()];
+                if serialize_resume {
+                    *max_parallel = Some(1);
+                }
+            }
+        }
+        flow
+    };
     if let Ok(dir) = std::env::var(GATED_CHILD_ENV).map(PathBuf::from) {
         // The process dies while the child waits on its gate.
+        let hold_sub = std::env::var(GATED_CHILD_HOLD_SUB_ENV).as_deref() == Ok("1");
         let (runner, _) = gated_runner(dir.join("runs"), completed("blocked"), true);
-        run_parent(&dir, gated_child_fork(false), runner, ContextMap::new());
+        run_parent(&dir, fork_flow(hold_sub, false), runner, ContextMap::new());
         panic!("the parent should have been interrupted");
     }
     for hold_sub in [false, true] {
@@ -3197,6 +3219,7 @@ fn a_recovered_fork_cancels_its_waiting_child_when_a_sibling_blocks() {
                 "--nocapture",
             ])
             .env(GATED_CHILD_ENV, dir)
+            .env(GATED_CHILD_HOLD_SUB_ENV, if hold_sub { "1" } else { "0" })
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
@@ -3208,30 +3231,12 @@ fn a_recovered_fork_cancels_its_waiting_child_when_a_sibling_blocks() {
         let bundle = store.read_run_bundle("run-parent").unwrap().unwrap();
         let checkpoint = bundle.checkpoint.unwrap();
         assert_eq!(checkpoint.current_node, "fork");
-        let (mut runner, calls) = gated_runner(runs.clone(), completed("blocked"), false);
-        if hold_sub {
-            let sibling_settled = std::sync::atomic::AtomicBool::new(false);
-            runner.set_external_event_sink(move |event| {
-                let index = event.payload.get("index");
-                if event.event_type == "ParallelBranchCompleted" && index == Some(&json!(1)) {
-                    sibling_settled.store(true, std::sync::atomic::Ordering::SeqCst);
-                }
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-                while event.event_type == "ParallelBranchStarted"
-                    && index == Some(&json!(0))
-                    && !sibling_settled.load(std::sync::atomic::Ordering::SeqCst)
-                    && std::time::Instant::now() < deadline
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-                Ok(())
-            });
-        }
+        let (runner, calls) = gated_runner(runs.clone(), completed("blocked"), false);
         let result = PipelineExecutor::new(runner)
             .execute(ExecuteRunRequest {
                 store,
                 record: bundle.record.unwrap(),
-                flow: gated_child_fork(false),
+                flow: fork_flow(hold_sub, true),
                 flow_definition_json: None,
                 launch_context: LaunchContext::empty(),
                 runtime_context: ContextMap::new(),
@@ -3246,7 +3251,12 @@ fn a_recovered_fork_cancels_its_waiting_child_when_a_sibling_blocks() {
         assert_eq!(result.outcome_reason_code.as_deref(), Some("blocked"));
         assert!(!result.route_trace.contains(&"join".to_string()));
         assert_eq!(count(&calls, "synth"), 0);
-        let sub = &result.context["parallel.results"][0];
+        let sub = result.context["parallel.results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == json!("sub"))
+            .expect("sub branch result");
         assert_eq!(
             sub["status"],
             json!("canceled"),

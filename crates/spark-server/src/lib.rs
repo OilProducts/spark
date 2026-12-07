@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! `spark-server` command shell: `serve`, `init`, `service`, and the hidden
-//! `worker run-node` command used by container execution.
+//! `spark-server` command shell: `serve`, `init`, and `service`.
 
 use std::ffi::OsString;
 use std::fs;
@@ -66,13 +65,6 @@ const SERVICE_HELP: &str = concat!(
     "usage: spark-server service [-h] {install,remove,status} ...\n",
     "\n",
     "Manage the installed Spark user service.\n",
-    "\n",
-    "options:\n",
-    "  -h, --help  show this help message and exit\n",
-);
-
-const WORKER_RUN_NODE_HELP: &str = concat!(
-    "usage: spark-server worker run-node [-h]\n",
     "\n",
     "options:\n",
     "  -h, --help  show this help message and exit\n",
@@ -144,25 +136,6 @@ pub fn run() -> i32 {
     let _ = init_spark_logging(Level::INFO);
     let args = std::env::args_os().collect::<Vec<_>>();
     let stripped = strip_program_name(args.clone(), "spark-server");
-    if stripped.first().map(String::as_str) == Some("worker")
-        && stripped.get(1).map(String::as_str) == Some("run-node")
-        && !stripped.iter().skip(2).any(|arg| is_help_arg(arg))
-    {
-        // Agents the worker launches get its data directory as SPARK_HOME, as under serve.
-        if let Err(error) = spark_common::settings::resolve_data_dir(&ProcessEnvironment)
-            .map_err(|error| error.to_string())
-            .and_then(spark_agent_adapter::configure_codex_spark_home)
-        {
-            let output = CommandOutput::stderr(EXIT_GENERAL_FAILURE, format!("{error}\n"));
-            write_process_output(&output);
-            return output.exit_code;
-        }
-        return attractor_execution::run_worker_node_from_reader_writer(
-            std::io::stdin().lock(),
-            std::io::stdout(),
-            attractor_runtime_handler_runner(),
-        );
-    }
     if stripped.first().map(String::as_str) == Some("serve")
         && !stripped.iter().skip(1).any(|arg| is_help_arg(arg))
     {
@@ -215,7 +188,6 @@ fn run_server_shell(args: &[String], env: &impl Environment) -> CommandOutput {
         "serve" => run_serve_shell(args, env),
         "init" => run_init_shell(args, env),
         "service" => run_service_shell(args, env),
-        "worker" => run_worker_shell(args),
         _ => usage_error(format!("argument command: invalid choice: '{}'", args[0])),
     }
 }
@@ -281,49 +253,6 @@ fn run_service_shell(args: &[String], env: &impl Environment) -> CommandOutput {
         "status" => run_service_status(env),
         _ => usage_error("service requires a subcommand"),
     }
-}
-
-fn run_worker_shell(args: &[String]) -> CommandOutput {
-    let Some(worker_command) = args.get(1).map(String::as_str) else {
-        return usage_error("worker requires a subcommand");
-    };
-    match worker_command {
-        "run-node" => {
-            if args.iter().skip(2).any(|arg| is_help_arg(arg)) {
-                return CommandOutput::stdout(0, WORKER_RUN_NODE_HELP);
-            }
-            let stdout = SharedOutput::default();
-            let exit_code = attractor_execution::run_worker_node_from_reader_writer(
-                std::io::Cursor::new(Vec::<u8>::new()),
-                stdout.clone(),
-                attractor_runtime_handler_runner(),
-            );
-            let stdout_text = String::from_utf8_lossy(&stdout.0.lock().unwrap()).into_owned();
-            CommandOutput {
-                exit_code,
-                stdout: stdout_text,
-                stderr: String::new(),
-            }
-        }
-        _ => usage_error("worker requires a subcommand"),
-    }
-}
-
-#[derive(Clone, Default)]
-struct SharedOutput(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for SharedOutput {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().write(bytes)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn attractor_runtime_handler_runner() -> attractor_runtime::RuntimeHandlerRunner {
-    attractor_runtime::RuntimeHandlerRunner::new().with_harness_codergen_backend()
 }
 
 fn initialize_runtime(

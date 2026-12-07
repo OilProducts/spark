@@ -868,47 +868,6 @@ async fn poll_trigger_headers_stay_private_on_create_and_update_contract() {
     );
 }
 
-#[tokio::test]
-async fn enabled_creation_naming_a_missing_profile_saves_an_inactive_definition() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let settings = settings(temp.path());
-    install_run_flow(&settings);
-    let project = project(&settings, "project");
-    let app = build_app(settings.clone()).expect("app");
-
-    let created = request_json(
-        app.clone(),
-        "POST",
-        "/workspace/api/triggers",
-        Some(json!({
-            "project_path": project, "name": "Profiled", "enabled": true,
-            "source_type": "webhook", "source": {},
-            "action": {"flow_name": RUN_FLOW, "execution_profile_id": "missing"}
-        })),
-    )
-    .await;
-
-    assert_eq!(created.0, StatusCode::OK, "{}", created.1);
-    assert_eq!(created.1["enabled"], false);
-    let error = created.1["state"]["activation_error"].as_str().unwrap();
-    assert!(error.contains("missing"), "{error}");
-    let id = created.1["id"].as_str().unwrap();
-    let definition = TriggerRepositories::from_settings(&settings)
-        .definitions(&project)
-        .unwrap()
-        .get(id)
-        .unwrap()
-        .expect("definition saved");
-    assert_eq!(
-        definition.action.execution_profile_id.as_deref(),
-        Some("missing")
-    );
-    let listed = request_json(app, "GET", "/workspace/api/triggers", None).await;
-    assert_eq!(listed.1[0]["id"], id);
-    assert_eq!(listed.1[0]["enabled"], false);
-    assert_eq!(listed.1[0]["state"]["activation_error"], error);
-}
-
 async fn request_json(
     app: axum::Router,
     method: &str,
@@ -984,7 +943,6 @@ fn protected_definition(id: &str) -> TriggerDefinition {
             mode: "static".to_string(),
             flow_name: RUN_FLOW.to_string(),
             static_context: Map::from_iter([("origin".to_string(), json!("compat"))]),
-            execution_profile_id: None,
         },
         source: Map::new(),
         created_at: "2026-06-22T16:16:08Z".to_string(),

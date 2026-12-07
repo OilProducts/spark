@@ -63,11 +63,6 @@ pub fn normalize_trigger_update(
                     "Protected triggers do not allow static context changes.",
                 ));
             }
-            if next_action.execution_profile_id != existing.action.execution_profile_id {
-                return Err(validation(
-                    "Protected triggers do not allow execution profile changes.",
-                ));
-            }
         }
         if request.regenerate_webhook_secret {
             return Err(validation(
@@ -186,14 +181,6 @@ fn action_to_map(action: &TriggerAction) -> Map<String, Value> {
     payload.insert(
         "static_context".to_string(),
         Value::Object(action.static_context.clone()),
-    );
-    payload.insert(
-        "execution_profile_id".to_string(),
-        action
-            .execution_profile_id
-            .clone()
-            .map(Value::String)
-            .unwrap_or(Value::Null),
     );
     payload
 }

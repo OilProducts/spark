@@ -3,7 +3,6 @@
 
 use attractor_runtime::{ContinueRunRequest, RunStore, RuntimeControlError, RuntimeControls};
 use serde_json::json;
-use spark_common::settings::SparkSettings;
 
 use crate::run_registry::run_has_live_executor;
 use crate::types::{ContinuePipelineRequest, ResolvedContinueFlow, RuntimeRouteResponse};
@@ -127,13 +126,6 @@ impl RuntimeControlService {
             Err(error) => runtime_error_response(error, "Cancel failed"),
         }
     }
-}
-
-pub fn execution_placement_settings(settings: &SparkSettings) -> RuntimeRouteResponse {
-    RuntimeRouteResponse::json(
-        200,
-        attractor_execution::public_execution_placement_settings(settings),
-    )
 }
 
 pub(crate) fn runtime_error_response(

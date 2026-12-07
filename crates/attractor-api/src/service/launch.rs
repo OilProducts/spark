@@ -27,36 +27,15 @@ use crate::types::{
 const RUN_TITLE_MAX_CHARS: usize = 120;
 
 impl AttractorApiService {
-    /// One read of the installation document and of `project_path`'s private
-    /// row, with the model settings a launch there resolves from, as the
-    /// context entries it captures. Every model/execution default writer holds
-    /// the profile-reference lock, so holding it here keeps the row unchanged
-    /// across both reads and the pair is one state of the installation and
-    /// the project.
+    /// One read of the installation document, with the workspace model
+    /// defaults a launch resolves from as captured context entries.
     pub(super) fn launch_settings(
         &self,
-        project_path: &str,
-    ) -> Result<
-        (
-            spark_storage::settings::SettingsDocument,
-            spark_storage::ProjectSettings,
-            ContextMap,
-        ),
-        String,
-    > {
-        let (core, project_settings) = {
-            let _references =
-                spark_storage::settings::lock_profile_references(&self.settings.config_dir)
-                    .map_err(|error| error.to_string())?;
-            let core = spark_storage::settings::read_settings_document(
-                &self.settings.config_dir.join("spark.toml"),
-            )
-            .map_err(|error| error.to_string())?;
-            let project_settings = spark_storage::ProjectRegistry::new(&self.settings.data_dir)
-                .project_settings(project_path)
-                .map_err(|error| error.to_string())?;
-            (core, project_settings)
-        };
+    ) -> Result<(spark_storage::settings::SettingsDocument, ContextMap), String> {
+        let core = spark_storage::settings::read_settings_document(
+            &self.settings.config_dir.join("spark.toml"),
+        )
+        .map_err(|error| error.to_string())?;
         // The launch validates the defaults only if it inherits them.
         let defaults = spark_storage::settings::workspace_model_defaults(&self.settings, &core)
             .map_err(|error| error.to_string())?;
@@ -67,15 +46,14 @@ impl AttractorApiService {
                 json!({"group": defaults, "source": spark_common::settings::ModelSettingsSource::Workspace}),
             );
         }
-        Ok((core, project_settings, captured))
+        Ok((core, captured))
     }
 
     /// The execution configuration a launch from `core` captures, with native
-    /// binaries pinned for a native-mode run and ACP environments redacted.
+    /// binaries pinned and ACP environments redacted.
     pub(super) fn execution_configuration_snapshot(
         &self,
         core: &spark_storage::settings::SettingsDocument,
-        native: bool,
     ) -> Result<Value, String> {
         let mut configuration = spark_storage::settings::execution_configuration(
             &self.settings.config_dir,
@@ -84,9 +62,7 @@ impl AttractorApiService {
         )
         .map_err(|error| error.to_string())?;
         configuration.retain_startup_settings(&self.settings);
-        if native {
-            spark_agent_adapter::config::capture_native_binaries(&mut configuration.agents);
-        }
+        spark_agent_adapter::config::capture_native_binaries(&mut configuration.agents);
         configuration.agents.redact_acp_env();
         Ok(json!(configuration))
     }
@@ -164,40 +140,16 @@ impl AttractorApiService {
             Ok(lock) => lock,
             Err(error) => return validation_error_response(error),
         };
-        let (core, project_settings, captured_settings) = match self.launch_settings(&project_path)
-        {
+        let (core, captured_settings) = match self.launch_settings() {
             Ok(settings) => settings,
             Err(error) => return validation_error_response(error),
         };
         let diagnostic_payloads = attractor_dsl::flow_diagnostics_payload(&flow.diagnostics());
         let error_payloads = diagnostic_payloads.clone();
-        let execution_selection = match attractor_execution::resolve_execution_profile(
-            &core.values,
-            request.execution_profile_id.as_deref(),
-            project_settings.execution_profile_id.as_deref(),
-            None,
-        ) {
-            Ok(selection) => selection,
-            Err(error) => {
-                return RuntimeRouteResponse::json(
-                    200,
-                    json!({
-                        "status": "validation_error",
-                        "error": error.to_string(),
-                        "diagnostics": diagnostic_payloads,
-                        "errors": error_payloads,
-                    }),
-                );
-            }
-        };
-        let configuration = match self.execution_configuration_snapshot(
-            &core,
-            execution_selection.profile.mode.as_str() == "native",
-        ) {
+        let configuration = match self.execution_configuration_snapshot(&core) {
             Ok(configuration) => configuration,
             Err(error) => return validation_error_response(&error),
         };
-        let execution_metadata = attractor_execution::build_launch_metadata(&execution_selection);
 
         let project_work_dir =
             match spark_common::project::project_work_dir(&self.settings.data_dir, &project_path) {
@@ -223,7 +175,6 @@ impl AttractorApiService {
             "{:x}",
             Sha256::digest(flow_definition_json.as_bytes())
         ));
-        attractor_execution::apply_launch_metadata_to_record(&mut record, &execution_metadata);
 
         let mut runtime_context = requested_context;
         runtime_context.extend(captured_settings);
@@ -261,11 +212,6 @@ impl AttractorApiService {
             Ok(run) => run,
             Err(error) => return validation_error_response(error),
         };
-        runtime_context.insert(
-            "internal.execution_profile_snapshot".into(),
-            json!(execution_selection),
-        );
-        runtime_context.extend(execution_metadata.as_context_updates());
         runtime_context.insert("internal.run_id".to_string(), json!(run_id.clone()));
         runtime_context.insert("internal.root_run_id".to_string(), json!(run_id.clone()));
         // Flows that inspect other runs (e.g. retrospectives) need the runs
@@ -335,7 +281,7 @@ impl AttractorApiService {
             }
             let _live = LiveRunGuard::register(&run_id);
             let mut executor = PipelineExecutor::with_control(
-                self.observed_node_executor(execution_selection.clone()),
+                self.observed_node_executor(),
                 attractor_runtime::disk_execution_control(paths.clone()),
             );
             let result = executor.execute(execute_request);
@@ -353,7 +299,6 @@ impl AttractorApiService {
                 paths.clone(),
                 execute_request,
                 lock_identity.clone(),
-                execution_selection.clone(),
                 None,
             ) {
                 let _ = store.update_run_record(&run_id, |record| {
@@ -370,8 +315,6 @@ impl AttractorApiService {
         };
 
         let graph_paths = Some(graph_artifact_paths(&paths));
-        let execution_metadata_value =
-            serde_json::to_value(&execution_metadata).unwrap_or_else(|_| json!({}));
         let execution_lock_value = store
             .read_run_meta(&run_id)
             .ok()
@@ -389,7 +332,6 @@ impl AttractorApiService {
                 &display_model,
                 &run.provider,
                 run.reasoning_effort.as_deref(),
-                execution_metadata_value,
                 diagnostic_payloads,
                 error_payloads,
                 graph_paths,
@@ -543,7 +485,6 @@ fn start_response_payload(
     display_model: &str,
     provider: &str,
     reasoning_effort: Option<&str>,
-    execution_metadata: Value,
     diagnostics: Vec<Value>,
     errors: Vec<Value>,
     graph_paths: Option<Value>,
@@ -562,16 +503,6 @@ fn start_response_payload(
         option_str_json(reasoning_effort),
     );
     payload.insert("execution_lock".to_string(), execution_lock);
-    if let Some(object) = execution_metadata.as_object() {
-        payload.extend(
-            object
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone())),
-        );
-    }
-    if !payload.contains_key("execution_container_image") {
-        payload.insert("execution_container_image".to_string(), Value::Null);
-    }
     payload.insert("diagnostics".to_string(), Value::Array(diagnostics));
     payload.insert("errors".to_string(), Value::Array(errors));
     if let Some(paths) = graph_paths.and_then(|value| value.as_object().cloned()) {

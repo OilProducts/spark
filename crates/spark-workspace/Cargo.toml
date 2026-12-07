@@ -9,7 +9,6 @@ doctest = false
 path = "src/lib.rs"
 
 [dependencies]
-attractor-execution = { path = "../attractor-execution" }
 attractor-core = { path = "../attractor-core" }
 attractor-api = { path = "../attractor-api" }
 attractor-dsl = { path = "../attractor-dsl" }

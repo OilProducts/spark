@@ -175,23 +175,14 @@ fn domains_list_their_commands_and_help_exits_zero() {
             &["connection", "--help"][..],
             &["--provider", "claude, codex", "--text"][..],
         ),
-        (
-            &["project", "register", "--help"][..],
-            &["<PATH>", "--execution-profile"][..],
-        ),
+        (&["project", "register", "--help"][..], &["<PATH>"][..]),
         (
             &["project", "metadata", "--help"][..],
             &["SPARK_PROJECT_PATH", "--text"][..],
         ),
         (
             &["project", "state", "--help"][..],
-            &[
-                "--favorite",
-                "--execution-profile",
-                "--clear-execution-profile",
-                "--expected-revision",
-                "Examples:",
-            ][..],
+            &["--favorite", "Examples:"][..],
         ),
         (
             &["role", "get", "--help"][..],
@@ -343,7 +334,6 @@ fn domains_list_their_commands_and_help_exits_zero() {
                 "\"expected_revision\"",
                 "\"section\"",
                 "\"value\"",
-                "\"execution_profile_id\"",
                 "\"reasoning_effort\"",
             ][..],
         ),
@@ -354,7 +344,6 @@ fn domains_list_their_commands_and_help_exits_zero() {
                 "\"expected_revision\"",
                 "\"section\"",
                 "\"value\"",
-                "\"execution_profile_id\"",
                 "\"reasoning_effort\"",
             ][..],
         ),

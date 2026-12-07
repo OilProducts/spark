@@ -39,23 +39,21 @@ fn route_dispatch_keeps_root_and_api_subroutes_distinct() {
     assert_eq!(status.status_code, 200);
     assert_eq!(status.body["status"], json!("idle"));
 
-    let placement = handle_attractor_request(
+    let flows = handle_attractor_request("GET", "/attractor/api/flows", "", settings.clone());
+    assert_eq!(flows.status_code, 200);
+
+    let root_flows = handle_attractor_request("GET", "/attractor/flows", "", settings.clone());
+    assert_eq!(root_flows.status_code, 404);
+    assert_eq!(root_flows.content_type, "application/json");
+    assert_eq!(root_flows.body, json!({"detail": "Not Found"}));
+
+    let removed_placement = handle_attractor_request(
         "GET",
         "/attractor/api/execution-placement-settings",
         "",
         settings.clone(),
     );
-    assert_eq!(placement.status_code, 200);
-
-    let moved = handle_attractor_request(
-        "GET",
-        "/attractor/execution-placement-settings",
-        "",
-        settings.clone(),
-    );
-    assert_eq!(moved.status_code, 404);
-    assert_eq!(moved.content_type, "application/json");
-    assert_eq!(moved.body, json!({"detail": "Not Found"}));
+    assert_eq!(removed_placement.status_code, 404);
 
     let removed_profiles =
         handle_attractor_request("GET", "/attractor/api/llm-profiles", "", settings);

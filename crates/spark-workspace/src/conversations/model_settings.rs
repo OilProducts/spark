@@ -236,8 +236,6 @@ impl WorkspaceConversationService {
         };
 
         let mut created = {
-            let _references =
-                spark_storage::settings::lock_profile_references(&self.settings.config_dir)?;
             let project_path = match request
                 .project_path
                 .as_deref()
@@ -351,8 +349,6 @@ impl WorkspaceConversationService {
         conversation_id: &str,
         request: ConversationSettingsUpdate,
     ) -> WorkspaceResult<MutationAck> {
-        let _references =
-            spark_storage::settings::lock_profile_references(&self.settings.config_dir)?;
         let project_path = self.chat_project_path(conversation_id, &request.project_path)?;
         let chat_mode = request
             .chat_mode

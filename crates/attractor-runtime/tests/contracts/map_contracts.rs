@@ -122,7 +122,6 @@ fn create_parent_run(store: &RunStore, run_id: &str, workdir: &Path) -> RunRootP
     let mut record = RunRecord::new(run_id.to_string(), workdir.to_string_lossy().to_string());
     record.status = "running".to_string();
     record.root_run_id = Some(run_id.to_string());
-    record.execution_profile_id = Some("local".to_string());
     store
         .create_run(CreateRunRequest {
             record,
@@ -1587,11 +1586,10 @@ fn map_controls_retry_target_accepts_failed_map_parent_and_map_child() {
         }
     });
 
-    let mut record = RunRecord::new(
+    let record = RunRecord::new(
         "parent-retry".to_string(),
         temp.path().to_string_lossy().to_string(),
     );
-    record.execution_profile_id = Some("local".to_string());
     let result = PipelineExecutor::new(runner)
         .execute(ExecuteRunRequest {
             store: store.clone(),

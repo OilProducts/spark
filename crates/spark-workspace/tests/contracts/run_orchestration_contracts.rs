@@ -249,14 +249,14 @@ fn direct_launch_project_only_and_selection_errors_are_explicit() {
     let invalid_launch = service
         .launch_workspace_run(RunLaunchRequest {
             flow_name: "ops/invalid".to_string(),
-            summary: "Invalid execution profile should fail the launch.".to_string(),
+            summary: "Invalid provider should fail the launch.".to_string(),
             conversation_handle: Some("amber-anchor".to_string()),
-            execution_profile_id: Some("missing-profile".to_string()),
+            llm_provider: Some("missing-provider".to_string()),
             ..RunLaunchRequest::default()
         })
         .expect_err("invalid launch");
     assert!(matches!(invalid_launch, WorkspaceError::Internal(message)
-            if message.contains("execution profile") || message.contains("missing-profile")));
+            if message.contains("missing-provider") || message.contains("provider")));
     let snapshot = service
         .get_snapshot(
             "conversation-launch",
@@ -273,7 +273,7 @@ fn direct_launch_project_only_and_selection_errors_are_explicit() {
     let launch_error = failed_launch["launch_error"]
         .as_str()
         .expect("launch error");
-    assert!(launch_error.contains("execution profile") || launch_error.contains("missing-profile"));
+    assert!(launch_error.contains("missing-provider") || launch_error.contains("provider"));
 }
 
 #[test]

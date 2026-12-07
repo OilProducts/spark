@@ -46,7 +46,6 @@ impl WorkspaceConversationService {
             model: request.model,
             llm_provider: request.llm_provider,
             reasoning_effort: request.reasoning_effort,
-            execution_profile_id: request.execution_profile_id,
             node_overrides: request.node_overrides,
             run_id: None,
         };
@@ -151,7 +150,6 @@ impl WorkspaceConversationService {
         let lowercase = |value: Option<&String>| {
             value.map(|value| non_empty_string(value).map(|value| value.to_lowercase()))
         };
-        let text = |value: Option<&String>| value.map(|value| non_empty_string(value));
         let provider = request
             .llm_provider
             .as_deref()
@@ -168,7 +166,6 @@ impl WorkspaceConversationService {
                 .reasoning_effort
                 .as_ref()
                 .map(|value| non_empty_string(value).map(|value| launch_effort(provider, value))),
-            execution_profile_id: text(request.execution_profile_id.as_ref()),
         };
         let approved = reviewed(
             repository

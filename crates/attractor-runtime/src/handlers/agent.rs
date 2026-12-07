@@ -1,12 +1,11 @@
-//! Agent (codergen) nodes: backend setup, named session leases, and uniform
-//! `ExecutionTranscript` event emission onto SQLite `run_node` conversations
-//! (directly on the host, or over stdout frames from a container worker).
+//! Agent (codergen) nodes: backend setup, named session leases, and direct
+//! in-process transcript projection onto SQLite `run_node` conversations.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::sync::{Arc, Mutex};
 
-use attractor_core::{FailureKind, Outcome, RawRuntimeEvent};
+use attractor_core::{FailureKind, Outcome};
 use serde_json::{json, Value};
 use spark_agent_adapter::codergen::CodergenStreamEvent;
 use spark_common::debug::{agent_trace_enabled, AGENT_TRACE_FILE_NAME};
@@ -17,10 +16,7 @@ use spark_common::segments::event_parent_call_id;
 use spark_storage::append_jsonl;
 use spark_storage::conversation::ExecutionOutcome;
 
-use super::transcript::{
-    execution_transcript_finished_event, execution_transcript_started_event,
-    execution_transcript_stream_event, ExecutionTranscriptDriver,
-};
+use super::transcript::ExecutionTranscript;
 use super::{HandlerRuntime, RuntimeHandlerRunner};
 use crate::codergen::{codergen_outcome, RuntimeCodergen};
 use crate::executor::RuntimeNodeError;
@@ -122,48 +118,6 @@ fn record_sink_error(slot: &Mutex<Option<String>>, message: String) {
     let mut guard = slot.lock().unwrap_or_else(|poison| poison.into_inner());
     if guard.is_none() {
         *guard = Some(message);
-    }
-}
-
-#[derive(Clone)]
-enum TranscriptTarget {
-    Local(Arc<Mutex<ExecutionTranscriptDriver>>),
-    External(Arc<dyn Fn(RawRuntimeEvent) -> crate::Result<()> + Send + Sync>),
-    None,
-}
-
-impl TranscriptTarget {
-    fn emit(&self, event: RawRuntimeEvent, sink_error: &Mutex<Option<String>>) {
-        match self {
-            Self::Local(driver) => {
-                driver
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner())
-                    .handle_event(&event);
-            }
-            Self::External(sink) => {
-                if let Err(error) = sink(event) {
-                    record_sink_error(sink_error, error.to_string());
-                }
-            }
-            Self::None => {}
-        }
-    }
-
-    fn take_error(&self, sink_error: &Mutex<Option<String>>) -> Option<String> {
-        if let Self::Local(driver) = self {
-            if let Some(error) = driver
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .take_error()
-            {
-                return Some(error);
-            }
-        }
-        sink_error
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .take()
     }
 }
 
@@ -280,23 +234,22 @@ impl RuntimeHandlerRunner {
                 } else {
                     runtime.project_path.clone()
                 };
-                let driver = ExecutionTranscriptDriver::new(
+                let (transcript, storage_project_path) = ExecutionTranscript::start(
                     store.clone(),
-                    runtime.run_id.clone(),
+                    conversation_id.clone(),
                     &project_path,
+                    &runtime.prompt,
+                    execution_settings,
                     self.transient_event_publisher.clone(),
-                );
-                let storage_project_path =
-                    (!driver.project_path().is_empty()).then(|| driver.project_path().to_string());
-                (
-                    TranscriptTarget::Local(Arc::new(Mutex::new(driver))),
-                    Some(store),
-                    storage_project_path,
                 )
-            } else if let Some(sink) = self.external_event_sink.clone() {
-                (TranscriptTarget::External(sink), None, None)
+                .map_err(RuntimeNodeError::runtime)?;
+                (
+                    Some(Arc::new(Mutex::new(transcript))),
+                    Some(store),
+                    Some(storage_project_path),
+                )
             } else {
-                (TranscriptTarget::None, None, None)
+                (None, None, None)
             };
 
         let clarification_interrupted = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -393,20 +346,6 @@ impl RuntimeHandlerRunner {
         .with_conversation_store(conversation_store, storage_project_path);
 
         let live_sink_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        transcript.emit(
-            execution_transcript_started_event(
-                &runtime.run_id,
-                &runtime.node_id,
-                runtime.stage_index,
-                runtime.attempt,
-                &runtime.prompt,
-                execution_settings,
-            ),
-            &live_sink_error,
-        );
-        if let Some(error) = transcript.take_error(&live_sink_error) {
-            return Err(RuntimeNodeError::runtime(error));
-        }
 
         let trace_enabled = runtime
             .context
@@ -417,14 +356,11 @@ impl RuntimeHandlerRunner {
             .as_ref()
             .filter(|_| trace_enabled)
             .map(|root| root.join(AGENT_TRACE_FILE_NAME));
-        let has_event_destination = !matches!(transcript, TranscriptTarget::None)
-            || runtime.run_paths.is_some()
-            || trace_path.is_some();
+        let has_event_destination =
+            transcript.is_some() || runtime.run_paths.is_some() || trace_path.is_some();
         let live_sink = has_event_destination.then(|| {
             let run_id = runtime.run_id.clone();
             let node_id = runtime.node_id.clone();
-            let stage_index = runtime.stage_index;
-            let attempt = runtime.attempt;
             let runner = self.clone();
             let sink_error = Arc::clone(&live_sink_error);
             let trace_path = trace_path.clone();
@@ -434,17 +370,13 @@ impl RuntimeHandlerRunner {
             let settings_model = settings_model.clone();
             Arc::new(move |event: CodergenStreamEvent| {
                 write_agent_trace_event(trace_path.as_deref(), &event);
-                if let CodergenStreamEvent::TurnEvent(turn_event) = &event {
-                    transcript.emit(
-                        execution_transcript_stream_event(
-                            &run_id,
-                            &node_id,
-                            stage_index,
-                            attempt,
-                            turn_event,
-                        ),
-                        &sink_error,
-                    );
+                if let (Some(transcript), CodergenStreamEvent::TurnEvent(turn_event)) =
+                    (&transcript, &event)
+                {
+                    transcript
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .ingest(turn_event.clone());
                 }
                 if let Some((event_type, payload)) = usage_journal_entry(
                     &node_id,
@@ -469,20 +401,16 @@ impl RuntimeHandlerRunner {
         let execution = match execution {
             Ok(execution) => execution,
             Err(error) => {
-                transcript.emit(
-                    execution_transcript_finished_event(
-                        &runtime.run_id,
-                        &runtime.node_id,
-                        runtime.stage_index,
-                        runtime.attempt,
-                        &ExecutionOutcome::Failed {
+                if let Some(transcript) = &transcript {
+                    transcript
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .finish(ExecutionOutcome::Failed {
                             message: error.to_string(),
                             error_code: None,
                             details: None,
-                        },
-                    ),
-                    &live_sink_error,
-                );
+                        });
+                }
                 return Err(
                     if clarification_interrupted.load(std::sync::atomic::Ordering::Relaxed) {
                         RuntimeNodeError::terminal(error.to_string())
@@ -509,35 +437,31 @@ impl RuntimeHandlerRunner {
             )
         });
         if !streamed_assistant_content && !execution.response_text.trim().is_empty() {
-            let synthetic = TurnStreamEvent {
-                kind: TurnStreamEventKind::ContentCompleted,
-                channel: Some(TurnStreamChannel::Assistant),
-                source: TurnStreamSource {
-                    app_turn_id: Some(format!("{:032x}", rand::random::<u128>())),
-                    item_id: Some("final-response".to_string()),
-                    ..TurnStreamSource::default()
-                },
-                content_delta: None,
-                message: Some(execution.response_text.clone()),
-                tool_call: None,
-                request_user_input: None,
-                token_usage: None,
-                error: None,
-                error_code: None,
-                details: None,
-                phase: Some("final_answer".to_string()),
-                status: Some("complete".to_string()),
-            };
-            transcript.emit(
-                execution_transcript_stream_event(
-                    &runtime.run_id,
-                    &runtime.node_id,
-                    runtime.stage_index,
-                    runtime.attempt,
-                    &synthetic,
-                ),
-                &live_sink_error,
-            );
+            if let Some(transcript) = &transcript {
+                let synthetic = TurnStreamEvent {
+                    kind: TurnStreamEventKind::ContentCompleted,
+                    channel: Some(TurnStreamChannel::Assistant),
+                    source: TurnStreamSource {
+                        app_turn_id: Some(format!("{:032x}", rand::random::<u128>())),
+                        item_id: Some("final-response".to_string()),
+                        ..TurnStreamSource::default()
+                    },
+                    content_delta: None,
+                    message: Some(execution.response_text.clone()),
+                    tool_call: None,
+                    request_user_input: None,
+                    token_usage: None,
+                    error: None,
+                    error_code: None,
+                    details: None,
+                    phase: Some("final_answer".to_string()),
+                    status: Some("complete".to_string()),
+                };
+                transcript
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .ingest(synthetic);
+            }
         }
 
         let finished_outcome = if execution.outcome.is_error() {
@@ -574,17 +498,20 @@ impl RuntimeHandlerRunner {
                 continued_question: None,
             }
         };
-        transcript.emit(
-            execution_transcript_finished_event(
-                &runtime.run_id,
-                &runtime.node_id,
-                runtime.stage_index,
-                runtime.attempt,
-                &finished_outcome,
-            ),
-            &live_sink_error,
-        );
-        if let Some(error) = transcript.take_error(&live_sink_error) {
+        if let Some(transcript) = &transcript {
+            let mut guard = transcript
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.finish(finished_outcome);
+            if let Some(error) = guard.take_error() {
+                return Err(RuntimeNodeError::runtime(error));
+            }
+        }
+        if let Some(error) = live_sink_error
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+        {
             return Err(RuntimeNodeError::runtime(error));
         }
 

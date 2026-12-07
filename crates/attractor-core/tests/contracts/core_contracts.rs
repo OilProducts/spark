@@ -561,7 +561,6 @@ fn run_record_serializes_api_observed_nulls_and_provider_aliases() {
     assert_eq!(loaded.run_id, "run-legacy");
     assert_eq!(loaded.provider, "codex");
     assert_eq!(loaded.llm_provider, "");
-    assert_eq!(loaded.execution_mode, "native");
 }
 
 #[test]

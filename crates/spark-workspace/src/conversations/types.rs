@@ -149,8 +149,6 @@ pub struct FlowRunRequestCreateByHandleRequest {
     #[serde(default)]
     pub reasoning_effort: Option<String>,
     #[serde(default)]
-    pub execution_profile_id: Option<String>,
-    #[serde(default)]
     pub node_overrides: Option<BTreeMap<String, NodeOverride>>,
 }
 
@@ -167,8 +165,6 @@ pub struct FlowRunRequestReviewRequest {
     pub llm_provider: Option<String>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
-    #[serde(default)]
-    pub execution_profile_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -189,8 +185,6 @@ pub struct RunLaunchRequest {
     pub llm_provider: Option<String>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
-    #[serde(default)]
-    pub execution_profile_id: Option<String>,
     #[serde(default)]
     pub node_overrides: Option<BTreeMap<String, NodeOverride>>,
     /// The run's ID, fixed by an admitted delegation; the public launch
