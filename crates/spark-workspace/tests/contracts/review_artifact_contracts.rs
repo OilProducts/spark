@@ -1200,6 +1200,22 @@ fn runs_overview_and_run_upsert_serve_rolled_up_parent_usage_live_and_stopped() 
         })
         .expect("create child");
 
+    let mut parent_usage = attractor_core::RawRuntimeEvent::new("CodergenAdapter", "ov-parent");
+    parent_usage
+        .payload
+        .insert("node_id".to_string(), json!("plan"));
+    parent_usage.payload.insert(
+        "adapter_event_type".to_string(),
+        json!("codex_app_server_request_completed"),
+    );
+    parent_usage.payload.insert(
+        "payload".to_string(),
+        json!({"token_usage": {"input_tokens": 40, "output_tokens": 10}}),
+    );
+    store
+        .append_event(&parent_paths, parent_usage)
+        .expect("append parent usage");
+
     let mut session = attractor_core::RawRuntimeEvent::new("CodergenAdapter", "ov-child");
     session.payload.insert("node_id".to_string(), json!("work"));
     session.payload.insert(
@@ -1227,7 +1243,7 @@ fn runs_overview_and_run_upsert_serve_rolled_up_parent_usage_live_and_stopped() 
         .iter()
         .find(|env| env.payload["run"]["run_id"] == "ov-parent")
         .expect("parent envelope");
-    assert_eq!(live_parent.payload["run"]["token_usage"], json!(150));
+    assert_eq!(live_parent.payload["run"]["token_usage"], json!(200));
     assert_eq!(
         store
             .read_run_record(&parent_paths)
@@ -1244,7 +1260,10 @@ fn runs_overview_and_run_upsert_serve_rolled_up_parent_usage_live_and_stopped() 
         .update_run_record("ov-child", |r| r.status = "completed".to_string())
         .expect("complete child");
     store
-        .update_run_record("ov-parent", |r| r.status = "completed".to_string())
+        .update_run_record("ov-parent", |r| {
+            r.status = "completed".to_string();
+            r.token_usage = Some(50);
+        })
         .expect("complete parent");
 
     let conn = rusqlite::Connection::open(
@@ -1264,10 +1283,10 @@ fn runs_overview_and_run_upsert_serve_rolled_up_parent_usage_live_and_stopped() 
         .iter()
         .find(|env| env.payload["run"]["run_id"] == "ov-parent")
         .expect("stopped parent envelope");
-    assert_eq!(stopped_parent.payload["run"]["token_usage"], json!(150));
+    assert_eq!(stopped_parent.payload["run"]["token_usage"], json!(200));
 
     let upsert = spark_workspace::live::run_upsert_envelope(&settings, "ov-parent")
         .expect("upsert")
         .expect("envelope");
-    assert_eq!(upsert.payload["run"]["token_usage"], json!(150));
+    assert_eq!(upsert.payload["run"]["token_usage"], json!(200));
 }
