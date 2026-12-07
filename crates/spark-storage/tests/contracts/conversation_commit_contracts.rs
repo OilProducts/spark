@@ -2639,3 +2639,503 @@ fn output_only_tool_update_adopts_parent_call_id_into_the_existing_segment() {
         "{segment}"
     );
 }
+
+#[test]
+fn run_node_transcript_lifecycle_reopen_delivery_settlement_and_serde() {
+    use spark_storage::conversation::{ConversationScope, ExecutionState};
+
+    // ExecutionOutcome serializes and deserializes cleanly for both variants.
+    for outcome in [
+        ExecutionOutcome::Returned {
+            final_text: Some("done".to_string()),
+            token_usage: Some(json!({"input_tokens": 10, "output_tokens": 5})),
+            token_usage_breakdown: Some(json!({"total": 15})),
+            app_thread_id: Some("th-1".to_string()),
+            app_turn_id: Some("turn-1".to_string()),
+            thread_resume_failure: Some(("lost".to_string(), Some("code".to_string()), None)),
+            continued_question: Some("q-1".to_string()),
+        },
+        ExecutionOutcome::Failed {
+            message: "boom".to_string(),
+            error_code: Some("err".to_string()),
+            details: Some(json!({"detail": true})),
+        },
+    ] {
+        let encoded = serde_json::to_string(&outcome).expect("serialize");
+        let decoded: ExecutionOutcome = serde_json::from_str(&encoded).expect("deserialize");
+        assert_eq!(decoded, outcome);
+    }
+
+    let project_path = "/projects/run-node-lifecycle";
+    let (_temp, repo) = setup(project_path);
+
+    // 1. start_execution_transcript creates user "prompt" (pos 0, complete) and
+    //    assistant "response" (pos 1, streaming, settled = 0) with scope = run_node and handle = NULL.
+    let conv_id = "run-1:node-a";
+    let rev1 = repo
+        .start_execution_transcript(
+            conv_id,
+            project_path,
+            "Build the thing",
+            json!({"model": "m1"}),
+        )
+        .expect("start execution transcript");
+    assert!(rev1 >= 1);
+
+    let stored = repo
+        .store()
+        .database()
+        .read(|read| read.conversation(conv_id))
+        .unwrap()
+        .expect("stored");
+    assert_eq!(stored.scope, ConversationScope::RunNode);
+    assert_eq!(stored.handle, None);
+    assert_eq!(stored.turns.len(), 2);
+    assert_eq!(stored.turns[0].0, "prompt");
+    assert_eq!(stored.turns[0].1, 0);
+    assert_eq!(stored.turns[0].2["role"], "user");
+    assert_eq!(stored.turns[0].2["status"], "complete");
+    assert_eq!(stored.turns[0].2["content"], "Build the thing");
+    assert_eq!(stored.turns[1].0, "response");
+    assert_eq!(stored.turns[1].1, 1);
+    assert_eq!(stored.turns[1].2["role"], "assistant");
+    assert_eq!(stored.turns[1].2["status"], "streaming");
+    assert_eq!(
+        stored.turns[1].2["execution_settings"],
+        json!({"model": "m1"})
+    );
+
+    // 2. record_delivery on RunNode:
+    //    - delivered == false on non-existent segment is a no-op (not an error).
+    //    - delivered == true materializes user_message after flushing held assistant/reasoning prose.
+    //    - delivered == false on existing segment marks it failed.
+    let mut exec = ExecutionState::new(repo.clone(), conv_id, project_path, "response", None);
+    exec.set_base_revision(rev1);
+    exec.ingest(
+        serde_json::from_value(json!({
+            "kind": "content_delta",
+            "channel": "assistant",
+            "content_delta": "Working on it...",
+            "source": {"app_thread_id": "thread-rn-1", "app_turn_id": "at-1", "item_id": "item-a1"},
+        }))
+        .unwrap(),
+    )
+    .expect("stream delta");
+    // Runtime session recording still works on run_node rows.
+    assert!(repo
+        .read_runtime_session(conv_id, Some(project_path))
+        .unwrap()
+        .is_some());
+    // delivered == false for unknown item is a no-op on RunNode.
+    exec.ingest(
+        serde_json::from_value(json!({
+            "kind": "user_message_not_delivered",
+            "message": "not accepted",
+            "source": {"item_id": "missing-msg"},
+        }))
+        .unwrap(),
+    )
+    .expect("not delivered unknown no-op");
+    assert!(repo
+        .read_segment(conv_id, "segment-user-message-missing-msg")
+        .unwrap()
+        .is_none());
+    // delivered == true flushes held assistant prose and materializes the user_message segment.
+    exec.ingest(
+        serde_json::from_value(json!({
+            "kind": "user_message_delivered",
+            "message": "Steer this way",
+            "source": {"item_id": "steer-1"},
+        }))
+        .unwrap(),
+    )
+    .expect("delivered materializes segment");
+    let flushed = repo
+        .read_segment(conv_id, "segment-assistant-at-1-item-a1")
+        .unwrap()
+        .expect("flushed assistant segment");
+    assert_eq!(flushed["content"], "Working on it...");
+    assert!(flushed.get("completed_at").is_some());
+    let delivered_seg = repo
+        .read_segment(conv_id, "segment-user-message-steer-1")
+        .unwrap()
+        .expect("materialized user message");
+    assert_eq!(delivered_seg["kind"], "user_message");
+    assert_eq!(delivered_seg["status"], "complete");
+    assert_eq!(delivered_seg["content"], "Steer this way");
+    assert!(delivered_seg["order"].as_i64().unwrap() > flushed["order"].as_i64().unwrap());
+    // Duplicate delivered is idempotent.
+    exec.ingest(
+        serde_json::from_value(json!({
+            "kind": "user_message_delivered",
+            "message": "Steer this way",
+            "source": {"item_id": "steer-1"},
+        }))
+        .unwrap(),
+    )
+    .expect("duplicate delivered is idempotent");
+    // Subsequent not_delivered marks the existing segment failed.
+    exec.ingest(
+        serde_json::from_value(json!({
+            "kind": "user_message_not_delivered",
+            "message": "Turn ended before reading",
+            "source": {"item_id": "steer-1"},
+        }))
+        .unwrap(),
+    )
+    .expect("not delivered marks existing failed");
+    let failed_seg = repo
+        .read_segment(conv_id, "segment-user-message-steer-1")
+        .unwrap()
+        .expect("failed user message");
+    assert_eq!(failed_seg["status"], "failed");
+    assert_eq!(failed_seg["error"], "Turn ended before reading");
+
+    // 3. Simulate crash recovery: leaves open assistant segment failed and response turn failed+settled.
+    exec.ingest(
+        serde_json::from_value(json!({
+            "kind": "content_delta",
+            "channel": "assistant",
+            "content_delta": "Interrupted output",
+            "source": {"app_turn_id": "at-1", "item_id": "item-crashed"},
+        }))
+        .unwrap(),
+    )
+    .expect("open delta before crash");
+    drop(exec);
+    repo.recover_interrupted(conv_id, project_path, true)
+        .expect("recover interrupted run_node");
+    let after_crash = repo.read_turn(conv_id, "response").unwrap().unwrap();
+    assert_eq!(after_crash["status"], "failed");
+    let crashed_seg = repo
+        .read_segment(conv_id, "segment-assistant-at-1-item-crashed-after-steer-1")
+        .unwrap()
+        .or_else(|| {
+            repo.read_segment(conv_id, "segment-assistant-at-1-item-crashed")
+                .unwrap()
+        })
+        .expect("crashed segment");
+    assert_eq!(crashed_seg["status"], "failed");
+
+    // 4. Reopen via start_execution_transcript: clears errors, sets streaming & settled = 0,
+    //    updates execution_settings, and preserves all previously committed segments.
+    let rev2 = repo
+        .start_execution_transcript(
+            conv_id,
+            project_path,
+            "Ignored new prompt",
+            json!({"model": "m2"}),
+        )
+        .expect("reopen run_node");
+    assert!(rev2 > rev1);
+    let reopened = repo.read_turn(conv_id, "response").unwrap().unwrap();
+    assert_eq!(reopened["status"], "streaming");
+    assert!(reopened.get("error").is_none());
+    assert_eq!(reopened["execution_settings"], json!({"model": "m2"}));
+    assert!(repo
+        .read_segment(conv_id, "segment-assistant-at-1-item-a1")
+        .unwrap()
+        .is_some());
+
+    // 5. Tool-only resumed execution (even with a prior failed segment from crash recovery and
+    //    a pending request_user_input) settles terminally as complete without MISSING_FINAL_ANSWER_ERROR.
+    let mut exec2 = ExecutionState::new(repo.clone(), conv_id, project_path, "response", None);
+    exec2.set_base_revision(rev2);
+    exec2
+        .ingest(
+            serde_json::from_value(json!({
+                "kind": "tool_call_completed",
+                "tool_call": {"id": "call-only", "kind": "command_execution", "title": "Check", "status": "completed", "output": "ok"},
+            }))
+            .unwrap(),
+        )
+        .expect("tool call");
+    exec2
+        .ingest(
+            serde_json::from_value(json!({
+                "kind": "request_user_input_requested",
+                "request_user_input": {
+                    "request_id": "req-1",
+                    "questions": [{"id": "q1", "question": "Proceed?", "question_type": "TEXT"}],
+                },
+            }))
+            .unwrap(),
+        )
+        .expect("question");
+    let settlement = exec2
+        .settle(ExecutionOutcome::Returned {
+            final_text: None,
+            token_usage: None,
+            token_usage_breakdown: None,
+            app_thread_id: None,
+            app_turn_id: None,
+            thread_resume_failure: None,
+            continued_question: None,
+        })
+        .expect("settle tool-only run_node");
+    assert!(settlement.settled, "run_node settlement is always terminal");
+    let completed = repo.read_turn(conv_id, "response").unwrap().unwrap();
+    assert_eq!(completed["status"], "complete");
+
+    // 6. Empty-text execution also settles as complete, while provider Error still fails the turn.
+    let empty_id = "run-1:empty-node";
+    repo.start_execution_transcript(empty_id, project_path, "Do nothing", json!({}))
+        .unwrap();
+    let mut empty_exec =
+        ExecutionState::new(repo.clone(), empty_id, project_path, "response", None);
+    let empty_settlement = empty_exec
+        .settle(ExecutionOutcome::Returned {
+            final_text: None,
+            token_usage: None,
+            token_usage_breakdown: None,
+            app_thread_id: None,
+            app_turn_id: None,
+            thread_resume_failure: None,
+            continued_question: None,
+        })
+        .unwrap();
+    assert!(empty_settlement.settled);
+    assert_eq!(
+        repo.read_turn(empty_id, "response").unwrap().unwrap()["status"],
+        "complete"
+    );
+
+    let failed_id = "run-1:error-node";
+    repo.start_execution_transcript(failed_id, project_path, "Fail", json!({}))
+        .unwrap();
+    let mut err_exec = ExecutionState::new(repo.clone(), failed_id, project_path, "response", None);
+    err_exec
+        .ingest(
+            serde_json::from_value(json!({
+                "kind": "error",
+                "error": "Provider crashed",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let err_settlement = err_exec
+        .settle(ExecutionOutcome::Returned {
+            final_text: None,
+            token_usage: None,
+            token_usage_breakdown: None,
+            app_thread_id: None,
+            app_turn_id: None,
+            thread_resume_failure: None,
+            continued_question: None,
+        })
+        .unwrap();
+    assert!(err_settlement.settled);
+    let failed_turn = repo.read_turn(failed_id, "response").unwrap().unwrap();
+    assert_eq!(failed_turn["status"], "failed");
+    assert_eq!(failed_turn["error"], "Provider crashed");
+}
+
+#[test]
+fn run_node_scope_isolation_and_unregistered_or_deleting_projects() {
+    use spark_storage::conversation::{CheckpointFault, ExecutionState};
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("spark-home");
+    let store = ConversationStore::open(&home).unwrap();
+    let repo = ConversationRepository::new(store.clone());
+
+    // 1. RunNode on an unregistered project neither fails nor registers the project.
+    let unregistered = "/projects/never-registered";
+    let rn_unreg = "run-unreg:node-1";
+    repo.start_execution_transcript(rn_unreg, unregistered, "Prompt", json!({}))
+        .expect("run_node succeeds on unregistered project");
+    assert!(
+        ProjectRegistry::new(&home)
+            .list_project_records()
+            .unwrap()
+            .is_empty(),
+        "run_node must not register spurious projects"
+    );
+    assert_eq!(repo.find_conversation_handle(rn_unreg).unwrap(), None);
+    assert!(repo.conversation_summaries(None).unwrap().is_empty());
+    assert!(repo
+        .list_conversation_ids_for_project(unregistered)
+        .unwrap()
+        .is_empty());
+
+    // 2. Cross-scope mutations are rejected with ConversationCommitRejected.
+    let registered = "/projects/registered";
+    repo.create_conversation("ws-chat", registered, ConversationMetadataPatch::default())
+        .unwrap();
+    let rn_reg = "run-reg-node-1";
+    repo.start_execution_transcript(rn_reg, registered, "Node prompt", json!({}))
+        .unwrap();
+
+    // Workspace mutations against a run_node row fail closed.
+    assert!(matches!(
+        repo.accept_message(rn_reg, registered, message("u1", "a1", "hi")),
+        Err(StorageError::ConversationCommitRejected { .. })
+    ));
+    assert!(matches!(
+        repo.update_settings(
+            rn_reg,
+            registered,
+            None,
+            ConversationMetadataPatch::default()
+        ),
+        Err(StorageError::ConversationCommitRejected { .. })
+    ));
+    assert!(matches!(
+        repo.touch_conversation(rn_reg, registered),
+        Err(StorageError::ConversationCommitRejected { .. })
+    ));
+    assert!(matches!(
+        repo.append_system_turn(rn_reg, registered, "notice", "hi"),
+        Err(StorageError::ConversationCommitRejected { .. })
+    ));
+    assert!(matches!(
+        repo.append_inbox_event(rn_reg, inbox_event("e1")),
+        Err(StorageError::ConversationCommitRejected { .. })
+    ));
+    assert!(matches!(
+        repo.create_attachment(rn_reg, registered, "file.txt", b"hello"),
+        Err(StorageError::ConversationCommitRejected { .. })
+    ));
+    // delete_conversation skips run_node rows.
+    repo.delete_conversation(rn_reg, registered).unwrap();
+    assert!(repo.read_turn(rn_reg, "response").unwrap().is_some());
+
+    // RunNode mutation against a workspace row fails closed.
+    assert!(matches!(
+        repo.start_execution_transcript("ws-chat", registered, "Prompt", json!({})),
+        Err(StorageError::ConversationCommitRejected { .. })
+    ));
+
+    // 3. RunNode works even while its project has a pending deletion marker.
+    let deleting_dir = temp.path().join("deleting-project");
+    fs::create_dir_all(&deleting_dir).unwrap();
+    let deleting = deleting_dir.to_string_lossy().to_string();
+    let registry = ProjectRegistry::new(&home);
+    registry.ensure_project_paths(&deleting).unwrap();
+    repo.create_conversation("ws-del", &deleting, ConversationMetadataPatch::default())
+        .unwrap();
+    let deleted = registry.deletable_project(&deleting).unwrap();
+    store
+        .database()
+        .fail_next_checkpoints([CheckpointFault::Busy]);
+    assert!(store.delete_project(&deleted, &|_| {}).is_err());
+    assert!(store.pending_project_deletion(&deleting).unwrap().is_some());
+
+    // Workspace creation is rejected while deletion is pending, but run_node proceeds.
+    assert!(repo
+        .create_conversation("ws-new", &deleting, ConversationMetadataPatch::default())
+        .is_err());
+    let rn_del = "run-del:node-1";
+    repo.start_execution_transcript(rn_del, &deleting, "Still running", json!({}))
+        .expect("run_node succeeds on deleting project");
+    let mut exec = ExecutionState::new(repo.clone(), rn_del, &deleting, "response", None);
+    let settled = exec
+        .settle(ExecutionOutcome::Returned {
+            final_text: Some("finished".to_string()),
+            token_usage: None,
+            token_usage_breakdown: None,
+            app_thread_id: None,
+            app_turn_id: None,
+            thread_resume_failure: None,
+            continued_question: None,
+        })
+        .expect("run_node settles on deleting project");
+    assert!(settled.settled);
+
+    // Project deletion cleanup still completes despite the live run_node row.
+    assert!(store.finish_project_deletion(&deleting).unwrap());
+    assert!(repo.read_turn(rn_del, "response").unwrap().is_some());
+}
+
+#[test]
+fn shared_execution_state_streams_segments_and_clears_thinking_on_settle_and_drop() {
+    use spark_storage::conversation::ExecutionState;
+    use std::sync::{Arc, Mutex};
+
+    let project_path = "/projects/exec-state";
+    let (_temp, repo) = setup(project_path);
+
+    // Clearing active thinking on settle emits active=false once (not duplicated on Drop).
+    let conv_settle = "run-exec:settle";
+    let rev = repo
+        .start_execution_transcript(conv_settle, project_path, "Think", json!({}))
+        .unwrap();
+    let frames = Arc::new(Mutex::new(Vec::<Value>::new()));
+    {
+        let sink = frames.clone();
+        let mut exec = ExecutionState::new(
+            repo.clone(),
+            conv_settle,
+            project_path,
+            "response",
+            Some(Arc::new(move |payload| {
+                sink.lock().unwrap().push(payload);
+            })),
+        );
+        exec.set_base_revision(rev);
+        exec.ingest(spark_common::events::TurnStreamEvent::thinking_progress(
+            true,
+            Some(42),
+        ))
+        .unwrap();
+        exec.settle(ExecutionOutcome::Returned {
+            final_text: None,
+            token_usage: None,
+            token_usage_breakdown: None,
+            app_thread_id: None,
+            app_turn_id: None,
+            thread_resume_failure: None,
+            continued_question: None,
+        })
+        .unwrap();
+    }
+    let thinking: Vec<_> = frames
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|frame| frame["delta_kind"] == "thinking")
+        .cloned()
+        .collect();
+    assert_eq!(thinking.len(), 2);
+    assert_eq!(thinking[0]["active"], true);
+    assert_eq!(thinking[0]["estimated_tokens"], 42);
+    assert_eq!(thinking[1]["active"], false);
+    assert_eq!(thinking[1]["estimated_tokens"], 42);
+    assert!(
+        thinking[1]["stream_sequence"].as_u64().unwrap()
+            > thinking[0]["stream_sequence"].as_u64().unwrap()
+    );
+
+    // Dropping mid-thought without settling still emits active=false via Drop.
+    let conv_drop = "run-exec:drop";
+    repo.start_execution_transcript(conv_drop, project_path, "Think", json!({}))
+        .unwrap();
+    let drop_frames = Arc::new(Mutex::new(Vec::<Value>::new()));
+    {
+        let sink = drop_frames.clone();
+        let mut exec = ExecutionState::new(
+            repo.clone(),
+            conv_drop,
+            project_path,
+            "response",
+            Some(Arc::new(move |payload| {
+                sink.lock().unwrap().push(payload);
+            })),
+        );
+        exec.ingest(spark_common::events::TurnStreamEvent::thinking_progress(
+            true,
+            Some(77),
+        ))
+        .unwrap();
+    }
+    let drop_thinking: Vec<_> = drop_frames
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|frame| frame["delta_kind"] == "thinking")
+        .cloned()
+        .collect();
+    assert_eq!(drop_thinking.len(), 2);
+    assert_eq!(drop_thinking[0]["active"], true);
+    assert_eq!(drop_thinking[1]["active"], false);
+}

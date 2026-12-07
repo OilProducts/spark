@@ -468,7 +468,8 @@ pub(crate) fn open_executions(
     let mut statement = connection.prepare_cached(
         "SELECT t.conversation_id, t.turn_id FROM conversations c JOIN turns t \
          ON t.conversation_id = c.id WHERE c.project_path = ?1 AND (?2 IS NULL OR c.id = ?2) \
-         AND c.deleted = 0 AND t.deleted = 0 AND t.role = 'assistant' AND t.settled = 0",
+         AND c.deleted = 0 AND c.scope = 'workspace' AND t.deleted = 0 AND t.role = 'assistant' \
+         AND t.settled = 0",
     )?;
     let rows = statement
         .query_map(rusqlite::params![project_path, conversation_id], |row| {

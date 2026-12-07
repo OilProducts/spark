@@ -388,7 +388,7 @@ async fn project_conversation_list_allocates_missing_summary_handles() {
         .read(|read| read.conversation("conversation-no-handle"))
         .expect("rows")
         .expect("conversation");
-    assert_eq!(stored.handle, handle);
+    assert_eq!(stored.handle.as_deref(), Some(handle));
 }
 
 #[tokio::test]

@@ -106,6 +106,14 @@ impl WorkspaceConversationService {
     /// its model-settings view and effective selectors, derived from its
     /// metadata at the row's revision, and its standing role.
     pub fn decorate_conversation_row(&self, row: &mut EntityRow) -> WorkspaceResult<()> {
+        if row
+            .payload
+            .as_ref()
+            .and_then(|payload| payload["scope"].as_str())
+            == Some("run_node")
+        {
+            return Ok(());
+        }
         self.decorate_standing_role(row);
         let Some(payload) = row.payload.as_mut() else {
             return Ok(());

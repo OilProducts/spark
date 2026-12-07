@@ -225,8 +225,8 @@ fn conversation_settings_update_creates_shell_state_handle_and_mode_change_once(
         .expect("rows")
         .expect("conversation");
     assert_eq!(
-        stored.handle,
-        snapshot["conversation_handle"].as_str().unwrap()
+        stored.handle.as_deref(),
+        snapshot["conversation_handle"].as_str()
     );
     assert_eq!(stored.metadata["chat_mode"], "plan");
     assert!(!project
@@ -305,7 +305,10 @@ fn conversation_service_reads_shell_and_allocates_summary_handles() {
         .read(|read| read.conversation("conversation-legacy-defaults"))
         .expect("rows")
         .expect("conversation");
-    assert_eq!(stored.handle, summary.conversation_handle);
+    assert_eq!(
+        stored.handle.as_deref(),
+        Some(summary.conversation_handle.as_str())
+    );
 }
 
 #[test]
@@ -365,6 +368,98 @@ fn conversation_service_rejects_project_mismatch_and_deletes_conversation_state(
         .delete_conversation("conversation-a", "/projects/a")
         .expect_err("missing");
     assert!(matches!(missing, WorkspaceError::NotFound(_)));
+}
+
+#[test]
+fn decorate_conversation_row_skips_workspace_metadata_for_run_node_rows() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_path = "/projects/decorate-scope";
+    let service = crate::conversations(settings.clone());
+    let repo = spark_storage::ConversationRepository::new(crate::shared_store(&settings.data_dir));
+
+    repo.create_conversation(
+        "ws-decorate",
+        project_path,
+        spark_storage::conversation::ConversationMetadataPatch::default(),
+    )
+    .expect("workspace conversation");
+    repo.start_execution_transcript("run-1:node-a", project_path, "Do work", json!({}))
+        .expect("run_node conversation");
+
+    let mut ws_row = crate::shared_store(&settings.data_dir)
+        .database()
+        .read(|read| read.conversation_row("ws-decorate"))
+        .unwrap()
+        .expect("ws row");
+    service
+        .decorate_conversation_row(&mut ws_row)
+        .expect("decorate workspace row");
+    let ws_payload = ws_row.payload.as_ref().unwrap();
+    assert_eq!(ws_payload["scope"], "workspace");
+    assert!(ws_payload.get("settings").is_some());
+    assert!(ws_payload.get("effective").is_some());
+
+    let mut rn_row = crate::shared_store(&settings.data_dir)
+        .database()
+        .read(|read| read.conversation_row("run-1:node-a"))
+        .unwrap()
+        .expect("run_node row");
+    service
+        .decorate_conversation_row(&mut rn_row)
+        .expect("decorate run_node row");
+    let rn_payload = rn_row.payload.as_ref().unwrap();
+    assert_eq!(rn_payload["scope"], "run_node");
+    assert_eq!(rn_payload["handle"], Value::Null);
+    assert!(rn_payload.get("settings").is_none());
+    assert!(rn_payload.get("effective").is_none());
+    assert!(rn_payload.get("standing_role").is_none());
+
+    // Live page and change reads both skip workspace decoration for run_node rows.
+    let store = crate::shared_store(&settings.data_dir);
+    let page = spark_workspace::live::read_conversation_page(
+        &settings,
+        &store,
+        "run-1:node-a",
+        project_path,
+        50,
+        None,
+    )
+    .expect("read page");
+    let spark_workspace::live::ConversationReadOutcome::Rows(page_payload) = page else {
+        panic!("expected page rows");
+    };
+    let conv_row = page_payload["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "conversation")
+        .expect("conversation row in page");
+    assert_eq!(conv_row["payload"]["scope"], "run_node");
+    assert!(conv_row["payload"].get("settings").is_none());
+    assert!(conv_row["payload"].get("effective").is_none());
+
+    let changes = spark_workspace::live::read_conversation_changes(
+        &settings,
+        &store,
+        "run-1:node-a",
+        project_path,
+        store.database().generation(),
+        0,
+    )
+    .expect("read changes");
+    let spark_workspace::live::ConversationReadOutcome::Rows(change_payload) = changes else {
+        panic!("expected change rows");
+    };
+    let changed_conv = change_payload["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "conversation")
+        .expect("conversation row in changes");
+    assert_eq!(changed_conv["payload"]["scope"], "run_node");
+    assert!(changed_conv["payload"].get("settings").is_none());
+    assert!(changed_conv["payload"].get("effective").is_none());
 }
 
 fn write_state(conversations_dir: &Path, conversation_id: &str, payload: Value) {

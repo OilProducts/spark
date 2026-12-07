@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Result, StorageError};
@@ -23,7 +23,7 @@ use crate::error::{Result, StorageError};
 /// File name of the state database inside the Spark home.
 pub const STATE_DATABASE_FILE_NAME: &str = "state.sqlite3";
 /// Schema version written to `store_meta`; any other stored version fails closed.
-pub const STATE_DATABASE_SCHEMA_VERSION: i64 = 9;
+pub const STATE_DATABASE_SCHEMA_VERSION: i64 = 10;
 /// Maximum rows returned by one catch-up before a resync is required.
 pub const CATCH_UP_MAX_ROWS: usize = 1000;
 /// Maximum payload bytes returned by one catch-up before a resync is required.
@@ -48,7 +48,8 @@ CREATE TABLE project_deletions (
 CREATE TABLE conversations (
     id TEXT PRIMARY KEY CHECK (length(id) > 0),
     project_path TEXT NOT NULL,
-    handle TEXT NOT NULL CHECK (length(handle) > 0),
+    scope TEXT NOT NULL DEFAULT 'workspace' CHECK (scope IN ('workspace', 'run_node')),
+    handle TEXT CHECK (handle IS NULL OR length(handle) > 0),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     revision INTEGER NOT NULL CHECK (revision >= 1),
@@ -60,10 +61,10 @@ CREATE TABLE conversations (
     launched_run_ids TEXT NOT NULL CHECK (json_type(launched_run_ids) = 'array'),
     metadata TEXT NOT NULL CHECK (json_type(metadata) = 'object')
 );
-CREATE UNIQUE INDEX conversations_live_handle ON conversations(handle) WHERE deleted = 0;
-CREATE INDEX conversations_project_listing ON conversations(project_path, updated_at, id) WHERE deleted = 0;
-CREATE INDEX conversations_attention_listing ON conversations(needs_attention, updated_at, id) WHERE deleted = 0;
-CREATE INDEX conversations_revision ON conversations(revision, id);
+CREATE UNIQUE INDEX conversations_live_handle ON conversations(handle) WHERE deleted = 0 AND handle IS NOT NULL;
+CREATE INDEX conversations_project_listing ON conversations(project_path, updated_at, id) WHERE deleted = 0 AND scope = 'workspace';
+CREATE INDEX conversations_attention_listing ON conversations(needs_attention, updated_at, id) WHERE deleted = 0 AND scope = 'workspace';
+CREATE INDEX conversations_revision ON conversations(revision, id) WHERE scope = 'workspace';
 
 CREATE TABLE turns (
     conversation_id TEXT NOT NULL REFERENCES conversations(id),
@@ -311,7 +312,7 @@ macro_rules! conversation_row_select {
         concat!(
             "SELECT 'conversation', id, id, NULL, NULL, NULL, NULL, revision, deleted, \
              CASE WHEN deleted THEN NULL ELSE json_object(\
-             'handle', handle, 'project_path', project_path, \
+             'handle', handle, 'scope', scope, 'project_path', project_path, \
              'created_at', created_at, 'updated_at', updated_at, \
              'title', title, 'preview', preview, \
              'preview_role', (SELECT role FROM turns INDEXED BY turns_page \
@@ -328,18 +329,19 @@ macro_rules! conversation_row_select {
 }
 
 const SUMMARIES_FOR_PROJECT_SQL: &str = conversation_row_select!(
-    "WHERE project_path = ?1 AND deleted = 0 ORDER BY updated_at DESC, id DESC"
+    "WHERE project_path = ?1 AND deleted = 0 AND scope = 'workspace' ORDER BY updated_at DESC, id DESC"
 );
 // ponytail: all-project listing sorts every live conversation; its size is the
 // conversation count, never history. Index (updated_at, id) if that grows.
-const SUMMARIES_ALL_SQL: &str =
-    conversation_row_select!("WHERE deleted = 0 ORDER BY updated_at DESC, id DESC");
+const SUMMARIES_ALL_SQL: &str = conversation_row_select!(
+    "WHERE deleted = 0 AND scope = 'workspace' ORDER BY updated_at DESC, id DESC"
+);
 const ATTENTION_SUMMARIES_SQL: &str = conversation_row_select!(
-    "WHERE needs_attention = 1 AND deleted = 0 ORDER BY updated_at DESC, id DESC"
+    "WHERE needs_attention = 1 AND deleted = 0 AND scope = 'workspace' ORDER BY updated_at DESC, id DESC"
 );
 const LIVE_CONVERSATION_SQL: &str = conversation_row_select!("WHERE id = ?1 AND deleted = 0");
 const SUMMARY_CHANGES_SQL: &str = conversation_row_select!(
-    "WHERE revision > ?2 AND revision <= ?3 AND (?1 IS NULL OR project_path = ?1) LIMIT ?4"
+    "WHERE revision > ?2 AND revision <= ?3 AND scope = 'workspace' AND (?1 IS NULL OR project_path = ?1) LIMIT ?4"
 );
 const CONVERSATION_CHANGES_SQL: &str = concat!(
     conversation_row_select!("WHERE id = ?1 AND revision > ?2 AND revision <= ?3"),
@@ -432,11 +434,38 @@ pub enum CheckpointFault {
     Error,
 }
 
+/// Immutable scope of a conversation row: a workspace thread or a workflow
+/// agent-node execution transcript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationScope {
+    Workspace,
+    RunNode,
+}
+
+impl ConversationScope {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Workspace => "workspace",
+            Self::RunNode => "run_node",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "workspace" => Some(Self::Workspace),
+            "run_node" => Some(Self::RunNode),
+            _ => None,
+        }
+    }
+}
+
 /// Every live row of one conversation, for loading it into memory.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredConversation {
     pub project_path: String,
-    pub handle: String,
+    pub scope: ConversationScope,
+    pub handle: Option<String>,
     /// The conversation row's last-change revision.
     pub revision: i64,
     pub metadata: Value,
@@ -463,7 +492,8 @@ pub struct ProjectDeletionMarker {
 pub(crate) struct ConversationRow {
     pub id: String,
     pub project_path: String,
-    pub handle: String,
+    pub scope: ConversationScope,
+    pub handle: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     pub title: String,
@@ -819,6 +849,18 @@ impl ConversationDatabase {
         let mut connection = self.lock();
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         require_live(&tx, conversation_id)?;
+        let scope: String = tx.query_row(
+            "SELECT scope FROM conversations WHERE id = ?1",
+            [conversation_id],
+            |row| row.get(0),
+        )?;
+        if scope != ConversationScope::Workspace.as_str() {
+            return Err(StorageError::ConversationCommitRejected {
+                conversation_id: conversation_id.to_string(),
+                reason: "Conversation belongs to a workflow run node, not a workspace thread."
+                    .to_string(),
+            });
+        }
         let changes_before = tx.total_changes();
         let value = apply(&tx)?;
         if tx.total_changes() != changes_before {
@@ -1149,9 +1191,9 @@ impl WriteTransaction<'_> {
 
     pub(crate) fn put_conversation(&self, row: &ConversationRow) -> Result<()> {
         self.tx.execute(
-            "INSERT INTO conversations (id, project_path, handle, created_at, updated_at, \
+            "INSERT INTO conversations (id, project_path, scope, handle, created_at, updated_at, \
              revision, title, preview, running, needs_attention, launched_run_ids, metadata) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
              ON CONFLICT (id) DO UPDATE SET project_path = excluded.project_path, \
              handle = excluded.handle, updated_at = excluded.updated_at, \
              revision = excluded.revision, deleted = 0, title = excluded.title, \
@@ -1161,6 +1203,7 @@ impl WriteTransaction<'_> {
             params![
                 row.id,
                 row.project_path,
+                row.scope.as_str(),
                 row.handle,
                 row.created_at,
                 row.updated_at,
@@ -1440,7 +1483,8 @@ impl WriteTransaction<'_> {
     ) -> Result<(Vec<String>, bool)> {
         let ids = {
             let mut statement = self.tx.prepare(
-                "SELECT id FROM conversations WHERE project_path = ?1 AND deleted = 0 ORDER BY id",
+                "SELECT id FROM conversations WHERE project_path = ?1 AND deleted = 0 \
+                 AND scope = 'workspace' ORDER BY id",
             )?;
             let ids = statement
                 .query_map([&marker.project_path], |row| row.get::<_, String>(0))?
@@ -1747,23 +1791,30 @@ impl ReadTransaction<'_> {
     /// Every live row of a conversation; `None` when it is unknown or deleted.
     pub fn conversation(&self, conversation_id: &str) -> Result<Option<StoredConversation>> {
         let head = self.tx.query_row(
-            "SELECT project_path, handle, metadata, revision \
+            "SELECT project_path, scope, handle, metadata, revision \
              FROM conversations WHERE id = ?1 AND deleted = 0",
             [conversation_id],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
                 ))
             },
         );
-        let (project_path, handle, metadata, revision) = match head {
+        let (project_path, scope, handle, metadata, revision) = match head {
             Ok(head) => head,
             Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
             Err(error) => return Err(error.into()),
         };
+        let scope = ConversationScope::parse(&scope).ok_or_else(|| {
+            StorageError::InvalidConversationState {
+                path: PathBuf::from(conversation_id),
+                reason: format!("Unknown conversation scope {scope}"),
+            }
+        })?;
         let turns = self
             .json_rows(
                 "SELECT turn_id, position, payload FROM turns \
@@ -1835,6 +1886,7 @@ impl ReadTransaction<'_> {
             .collect::<Result<Vec<_>>>()?;
         Ok(Some(StoredConversation {
             project_path,
+            scope,
             handle,
             revision,
             metadata: parse(&metadata)?,
@@ -1861,7 +1913,8 @@ impl ReadTransaction<'_> {
     /// The live conversation holding `handle`: (conversation id, project path).
     pub fn conversation_by_handle(&self, handle: &str) -> Result<Option<(String, String)>> {
         match self.tx.query_row(
-            "SELECT id, project_path FROM conversations WHERE handle = ?1 AND deleted = 0",
+            "SELECT id, project_path FROM conversations WHERE handle = ?1 AND deleted = 0 \
+             AND handle IS NOT NULL",
             [handle],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ) {
@@ -1874,7 +1927,8 @@ impl ReadTransaction<'_> {
     /// Live conversation ids of one project, in id order.
     pub fn conversation_ids(&self, project_path: &str) -> Result<Vec<String>> {
         self.json_rows(
-            "SELECT id FROM conversations WHERE project_path = ?1 AND deleted = 0 ORDER BY id",
+            "SELECT id FROM conversations WHERE project_path = ?1 AND deleted = 0 \
+             AND scope = 'workspace' ORDER BY id",
             project_path,
             |row| row.get(0),
         )
@@ -2005,7 +2059,8 @@ impl CheckpointedView<'_> {
 
     pub fn project_has_live_conversations(&self, project_path: &str) -> Result<bool> {
         Ok(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM conversations WHERE project_path = ?1 AND deleted = 0)",
+            "SELECT EXISTS(SELECT 1 FROM conversations WHERE project_path = ?1 AND deleted = 0 \
+             AND scope = 'workspace')",
             [project_path],
             |row| row.get(0),
         )?)

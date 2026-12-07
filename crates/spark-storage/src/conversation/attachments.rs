@@ -12,7 +12,7 @@ use crate::error::{Result, StorageError};
 use crate::{write_atomic, ConversationRepository};
 
 use super::commit::{commit_rejected, missing, parse_json, readable, to_object};
-use super::database::{AttachmentRow, ConversationRow};
+use super::database::{AttachmentRow, ConversationRow, ConversationScope};
 use super::records::ConversationMeta;
 use super::store::{remove_dir_if_exists, CommitNotice};
 use super::tool_output::is_safe_segment_file_id;
@@ -90,16 +90,22 @@ impl ConversationRepository {
         store.database().write_if_changed(
             |tx| {
                 let connection = tx.connection();
-                let existing: Option<(String, bool)> = connection
+                let existing: Option<(String, String, bool)> = connection
                     .query_row(
-                        "SELECT project_path, deleted FROM conversations WHERE id = ?1",
+                        "SELECT project_path, scope, deleted FROM conversations WHERE id = ?1",
                         [conversation_id],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                     )
                     .optional()?;
                 let (created, project_created) = match existing {
-                    Some((_, true)) => return Err(missing(conversation_id)),
-                    Some((bound, false)) if bound != project_path => {
+                    Some((_, _, true)) => return Err(missing(conversation_id)),
+                    Some((_, scope, false)) if scope != ConversationScope::Workspace.as_str() => {
+                        return Err(commit_rejected(
+                            conversation_id,
+                            "Conversation belongs to a workflow run node, not a workspace thread.",
+                        ))
+                    }
+                    Some((bound, _, false)) if bound != project_path => {
                         return Err(commit_rejected(
                             conversation_id,
                             "Conversation is already bound to a different project path.",
@@ -125,7 +131,8 @@ impl ConversationRepository {
                         tx.put_conversation(&ConversationRow {
                             id: conversation_id.to_string(),
                             project_path: project_path.clone(),
-                            handle: meta.conversation_handle.clone(),
+                            scope: ConversationScope::Workspace,
+                            handle: Some(meta.conversation_handle.clone()),
                             created_at: meta.created_at.clone(),
                             updated_at: meta.updated_at.clone(),
                             title: meta.title.clone(),
@@ -378,8 +385,8 @@ fn attachment_rows(
     let mut statement = connection.prepare_cached(
         "SELECT a.attachment_id, a.blob_path, a.status, a.payload FROM attachments a JOIN conversations c \
          ON c.id = a.conversation_id WHERE a.conversation_id = ?1 AND c.project_path = ?2 \
-         AND c.deleted = 0 AND a.deleted = 0 AND (?3 IS NULL OR a.attachment_id = ?3) \
-         ORDER BY a.attachment_id",
+         AND c.deleted = 0 AND c.scope = 'workspace' AND a.deleted = 0 \
+         AND (?3 IS NULL OR a.attachment_id = ?3) ORDER BY a.attachment_id",
     )?;
     let rows = statement
         .query_map(
