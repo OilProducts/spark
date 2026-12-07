@@ -88,11 +88,9 @@ impl RuntimeHandlerRunner {
                 .flatten()
                 .any(|record| record_stops_fork(record, tolerate));
         if let Some(paths) = runtime.run_paths.as_ref().filter(|_| stopped) {
-            crate::controls::RuntimeControls::new(crate::RunStore::for_runs_root(
-                paths.runs_root.clone(),
-            ))
-            .cancel_orphaned_children(&runtime.run_id, None, "aborted_by_user")
-            .map_err(|error| RuntimeNodeError::runtime(error.to_string()))?;
+            crate::controls::RuntimeControls::new(crate::RunStore::for_paths(paths))
+                .cancel_orphaned_children(&runtime.run_id, None, "aborted_by_user")
+                .map_err(|error| RuntimeNodeError::runtime(error.to_string()))?;
         }
         let cancel = Arc::new(AtomicBool::new(stopped));
         self.emit(
@@ -432,14 +430,12 @@ impl RuntimeHandlerRunner {
                     crate::manager_loop::recorded_child_failure(paths, &current)
                 }) {
                     Ok(None) => match runtime.run_paths.as_ref().map_or(Ok(()), |paths| {
-                        crate::controls::RuntimeControls::new(crate::RunStore::for_runs_root(
-                            paths.runs_root.clone(),
-                        ))
-                        .cancel_orphaned_children(
-                            &runtime.run_id,
-                            Some(&current),
-                            "aborted_by_user",
-                        )
+                        crate::controls::RuntimeControls::new(crate::RunStore::for_paths(paths))
+                            .cancel_orphaned_children(
+                                &runtime.run_id,
+                                Some(&current),
+                                "aborted_by_user",
+                            )
                     }) {
                         Ok(()) => record!("canceled", json!({"canceled_at": current})),
                         Err(error) => record!(
@@ -779,7 +775,7 @@ fn write_branch_record(dir: &Path, index: usize, record: &Value) -> std::io::Res
 /// started and has no record gets one from its saved progress. Any
 /// failure is returned, so the caller publishes nothing and can redo this.
 pub(crate) fn cancel_unsettled_branches(paths: &RunRootPaths) -> std::io::Result<()> {
-    let store = crate::RunStore::for_runs_root(paths.runs_root.clone());
+    let store = crate::RunStore::for_paths(paths);
     let children = |dir: PathBuf| -> std::io::Result<Vec<PathBuf>> {
         match fs::read_dir(dir) {
             Err(error)

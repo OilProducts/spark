@@ -279,16 +279,20 @@ impl RuntimeHandlerRunner {
                     if runtime.run_paths.is_some() || runtime.cancel.is_some() {
                         let check_runtime = runtime.clone();
                         let scope = clarification_scope.clone();
+                        let cancel_store = runtime
+                            .run_paths
+                            .as_ref()
+                            .map(crate::store::RunStore::for_paths);
                         backend.set_cancel_check(Arc::new(move || {
                             if check_runtime.stop_requested() {
                                 return true;
                             }
                             if scope.has_active() {
-                                if let Some(paths) = check_runtime.run_paths.as_ref() {
-                                    if let Ok(Some(record)) = crate::records::read_run_record(paths)
-                                    {
-                                        let status =
-                                            crate::records::normalize_run_status(&record.status);
+                                if let (Some(paths), Some(store)) =
+                                    (check_runtime.run_paths.as_ref(), cancel_store.as_ref())
+                                {
+                                    if let Ok(Some(status)) = store.run_status(&paths.run_id) {
+                                        let status = crate::records::normalize_run_status(&status);
                                         if !matches!(status.as_str(), "waiting" | "running") {
                                             check_runtime
                                                 .interrupted

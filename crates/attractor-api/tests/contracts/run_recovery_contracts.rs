@@ -1688,19 +1688,21 @@ fn ambiguous_child_invocations_leave_parent_terminal_and_never_resume_it() {
     let store = RunStore::for_settings(&settings);
     let flow = flow(gate_flow_json());
 
-    for (run_id, parent) in [
-        ("ambiguous-parent", None),
-        ("ambiguous-child-a", Some("ambiguous-parent")),
-        ("ambiguous-child-b", Some("ambiguous-parent")),
-    ] {
+    // Duplicate positive child_invocation_index is rejected at write time by
+    // UNIQUE INDEX runs_child_invocation; a zero child_invocation_index
+    // triggers recovery_ambiguous_child_invocation during startup recovery.
+    let make_record = |run_id: &str, parent: Option<&str>, index: Option<u64>| {
         let mut record = attractor_core::RunRecord::new(run_id, workdir.to_string_lossy());
         record.flow_name = "recovery-gate".to_string();
         record.root_run_id = Some("ambiguous-parent".to_string());
         if let Some(parent) = parent {
             record.parent_run_id = Some(parent.to_string());
             record.parent_node_id = Some("review".to_string());
-            record.child_invocation_index = Some(1);
+            record.child_invocation_index = index;
         }
+        record
+    };
+    let prepare = |record: attractor_core::RunRecord| {
         prepare_fresh_run(
             &store,
             &record,
@@ -1710,8 +1712,29 @@ fn ambiguous_child_invocations_leave_parent_terminal_and_never_resume_it() {
             &attractor_core::LaunchContext::empty(),
             &attractor_core::ContextMap::default(),
         )
-        .expect("prepare run");
-    }
+    };
+    prepare(make_record("ambiguous-parent", None, None)).expect("prepare parent");
+    prepare(make_record(
+        "ambiguous-child-indexed-a",
+        Some("ambiguous-parent"),
+        Some(1),
+    ))
+    .expect("prepare first indexed child");
+    assert!(
+        prepare(make_record(
+            "ambiguous-child-indexed-b",
+            Some("ambiguous-parent"),
+            Some(1),
+        ))
+        .is_err(),
+        "UNIQUE INDEX runs_child_invocation must reject duplicate positive child_invocation_index"
+    );
+    prepare(make_record(
+        "ambiguous-child-zero",
+        Some("ambiguous-parent"),
+        Some(0),
+    ))
+    .expect("prepare zero-indexed child");
 
     let service = blocking_gate_service(&settings);
     let first = service.recover_interrupted_runs();
@@ -1739,7 +1762,7 @@ fn ambiguous_child_invocations_leave_parent_terminal_and_never_resume_it() {
         Some("recovery_ambiguous_child_invocation"),
         "terminal failure code must be stable"
     );
-    for child_id in ["ambiguous-child-a", "ambiguous-child-b"] {
+    for child_id in ["ambiguous-child-zero"] {
         let child = store
             .read_run_bundle(child_id)
             .expect("child bundle")
@@ -2354,18 +2377,24 @@ fn direct_child_retry_rejects_ambiguous_ancestor_invocations_without_mutation() 
             let source = store.read_run_bundle(duplicate).unwrap().unwrap();
             let mut record = source.record.unwrap();
             record.run_id = "duplicate".into();
-            store
-                .create_run(attractor_runtime::CreateRunRequest {
-                    record,
-                    checkpoint: source.checkpoint,
-                    manifest: None,
-                    flow_definition_json: store
-                        .read_graph_source(&source.paths)
-                        .unwrap()
-                        .map(|flow| flow.to_canonical_json_string()),
-                    flow_files: None,
-                })
-                .unwrap();
+            let duplicate_create = store.create_run(attractor_runtime::CreateRunRequest {
+                record,
+                checkpoint: source.checkpoint,
+                manifest: None,
+                flow_definition_json: store
+                    .read_graph_source(&source.paths)
+                    .unwrap()
+                    .map(|flow| flow.to_canonical_json_string()),
+                flow_files: None,
+            });
+            if invocation.is_some() {
+                assert!(
+                    duplicate_create.is_err(),
+                    "{duplicate}/{invocation:?}: UNIQUE INDEX runs_child_invocation must reject duplicate positive child_invocation_index"
+                );
+                continue;
+            }
+            duplicate_create.unwrap();
             let ids = ["retry-root", "retry-child", "retry-leaf", "duplicate"];
             let before = ids.map(|id| {
                 let bundle = store.read_run_bundle(id).unwrap().unwrap();
@@ -2388,47 +2417,4 @@ fn direct_child_retry_rejects_ambiguous_ancestor_invocations_without_mutation() 
             }
         }
     }
-}
-
-/// One unreadable record is reported under its project, and neither the runs
-/// list nor startup recovery stops for the other runs.
-#[test]
-fn an_unreadable_run_is_reported_without_stopping_the_list_or_recovery() {
-    let temp = tempfile::tempdir().unwrap();
-    let settings = settings(temp.path());
-    let store = RunStore::for_settings(&settings);
-    let project = temp.path().join("project").to_string_lossy().into_owned();
-    let other = temp.path().join("other").to_string_lossy().into_owned();
-    let create = |run_id: &str, status: &str| {
-        let mut record = attractor_core::RunRecord::new(run_id, project.as_str());
-        record.status = status.to_string();
-        store
-            .create_run(attractor_runtime::CreateRunRequest {
-                record,
-                ..Default::default()
-            })
-            .unwrap()
-    };
-    let bad = create("run-bad", "running");
-    create("run-stopping", "cancel_requested");
-    std::fs::write(bad.run_json(), b"").unwrap();
-
-    let service = blocking_gate_service(&settings);
-    let listed = |filter: Option<&str>| {
-        let response = service.list_runs_for_project(filter);
-        assert_eq!(response.status_code, 200, "{}", response.body);
-        response.body["runs"].as_array().unwrap().clone()
-    };
-    for filter in [None, Some(project.as_str())] {
-        let runs = listed(filter);
-        let row = runs.iter().find(|run| run["run_id"] == "run-bad").unwrap();
-        assert_eq!(row["status"], "unreadable");
-        assert!(row["last_error"].as_str().unwrap().contains("run.json"));
-        assert!(runs.iter().any(|run| run["run_id"] == "run-stopping"));
-    }
-    assert!(listed(Some(other.as_str())).is_empty());
-
-    let recovery = service.recover_interrupted_runs();
-    assert_eq!(recovery["failed"][0]["run_id"], "run-bad", "{recovery}");
-    assert_eq!(recovery["canceled"], json!(["run-stopping"]), "{recovery}");
 }

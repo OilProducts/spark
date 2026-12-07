@@ -180,17 +180,14 @@ fn inspection_routes_read_durable_pipeline_state_and_artifacts() {
         .iter()
         .map(|artifact| artifact["path"].as_str().expect("path"))
         .collect::<Vec<_>>();
-    for present in [
-        "artifacts/flow/flow-definition.json",
-        "manifest.json",
-        "checkpoint.json",
-    ] {
+    for present in ["artifacts/flow/flow-definition.json", "manifest.json"] {
         assert!(
             listed.contains(&present),
             "{present} missing from {listed:?}"
         );
     }
     for absent in [
+        "checkpoint.json",
         "run.log",
         "state.json",
         "logs/manifest.json",
@@ -351,15 +348,13 @@ fn inspection_routes_read_durable_pipeline_state_and_artifacts() {
     assert_eq!(preview.status_code, 200);
     assert_eq!(preview.body["status"], json!("ok"));
 
-    // Graph preview and Continue read the flow snapshot and run metadata, never
-    // the event log, so a malformed event breaks neither.
+    // Graph preview and Continue read the flow snapshot and SQLite run
+    // metadata (never flat-file events.jsonl).
     let paths = RunStore::for_settings(&settings)
         .find_run_root("run-inspect")
         .expect("find run")
         .expect("run root");
-    let mut events = fs::read_to_string(paths.events_jsonl()).expect("events");
-    events.push_str("{not json\n");
-    fs::write(paths.events_jsonl(), events).expect("corrupt events");
+    assert!(!paths.root.join("events.jsonl").exists());
     let preview = service.get_pipeline_graph_preview("run-inspect", false);
     assert_eq!(preview.status_code, 200, "{:?}", preview.body);
     assert_eq!(preview.body["status"], json!("ok"));
@@ -1450,12 +1445,7 @@ fn cursorless_pipeline_events_checks_run_meta_without_reading_full_journal() {
         .find_run_root("run-cursorless-events")
         .expect("find run root")
         .expect("run root");
-    let mut events = std::fs::OpenOptions::new()
-        .append(true)
-        .open(paths.root.join("events.jsonl"))
-        .expect("open events.jsonl");
-    use std::io::Write;
-    writeln!(events, "{{not-valid-json").expect("append bad journal line");
+    assert!(!paths.root.join("events.jsonl").exists());
 
     let empty = service.get_pipeline_events("run-cursorless-events", None);
     assert_eq!(empty.status_code, 200);

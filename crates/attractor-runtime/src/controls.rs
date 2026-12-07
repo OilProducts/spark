@@ -7,10 +7,8 @@ use serde_json::{json, Value};
 
 use crate::context::INTERNAL_PIPELINE_RETRY_RUN_ID_KEY;
 use crate::error::RuntimeStorageError;
-use crate::events::{cancel_requested_event, pipeline_retry_started_event, runtime_status_event};
-use crate::records::{
-    mark_record_cancel_requested, mark_record_canceled, mark_record_retry_started,
-};
+use crate::events::{pipeline_retry_started_event, runtime_status_event};
+use crate::records::mark_record_retry_started;
 use crate::store::{CreateRunRequest, RunStore};
 
 #[derive(Debug, thiserror::Error)]
@@ -709,45 +707,21 @@ impl RuntimeControls {
     }
 
     pub fn request_cancel(&self, run_id: &str) -> ControlResult<RuntimeControlStatus> {
-        let bundle = self
-            .store
-            .read_run_meta(run_id)?
-            .ok_or(RuntimeControlError::UnknownPipeline)?;
-        let _lock = crate::records::lock_run_record(&bundle.paths)?;
-        let mut record = self
-            .store
-            .read_run_record(&bundle.paths)?
-            .ok_or(RuntimeControlError::UnknownPipeline)?;
-        if !matches!(
-            crate::records::normalize_run_status(&record.status).as_str(),
-            "queued" | "running" | "waiting" | "cancel_requested"
-        ) {
-            return Ok(RuntimeControlStatus {
+        match self.store.request_cancel_atomic(run_id)? {
+            crate::store::CancelRequestResult::NotFound => {
+                Err(RuntimeControlError::UnknownPipeline)
+            }
+            crate::store::CancelRequestResult::Ignored => Ok(RuntimeControlStatus {
                 status: "ignored".to_string(),
                 pipeline_id: run_id.to_string(),
                 run_id: run_id.to_string(),
-            });
+            }),
+            crate::store::CancelRequestResult::Requested => Ok(RuntimeControlStatus {
+                status: "cancel_requested".to_string(),
+                pipeline_id: run_id.to_string(),
+                run_id: run_id.to_string(),
+            }),
         }
-        mark_record_cancel_requested(&mut record);
-        self.store.write_run_record(&bundle.paths, &record)?;
-        self.store
-            .append_event(&bundle.paths, cancel_requested_event(run_id))?;
-        self.store.append_event(
-            &bundle.paths,
-            runtime_status_event(
-                run_id,
-                "cancel_requested",
-                None,
-                None,
-                None,
-                Some("cancel_requested_by_user".to_string()),
-            ),
-        )?;
-        Ok(RuntimeControlStatus {
-            status: "cancel_requested".to_string(),
-            pipeline_id: run_id.to_string(),
-            run_id: run_id.to_string(),
-        })
     }
 
     /// Finalizes a run with no executor as canceled. The request is durable
@@ -759,40 +733,17 @@ impl RuntimeControls {
         run_id: &str,
         last_error: &str,
     ) -> ControlResult<RuntimeControlStatus> {
-        let bundle = self
+        let paths = self
             .store
-            .read_run_meta(run_id)?
+            .mark_cancel_requested_atomic(run_id)?
             .ok_or(RuntimeControlError::UnknownPipeline)?;
-        {
-            let _lock = crate::records::lock_run_record(&bundle.paths)?;
-            let mut record = self
-                .store
-                .read_run_record(&bundle.paths)?
-                .ok_or(RuntimeControlError::UnknownPipeline)?;
-            mark_record_cancel_requested(&mut record);
-            self.store.write_run_record(&bundle.paths, &record)?;
-        }
-        self.settle_orphaned_work(&bundle.paths, run_id, last_error)?;
-        let _lock = crate::records::lock_run_record(&bundle.paths)?;
-        let mut record = self
+        self.settle_orphaned_work(&paths, run_id, last_error)?;
+        let paths = self
             .store
-            .read_run_record(&bundle.paths)?
+            .finalize_canceled_atomic(run_id, last_error)?
             .ok_or(RuntimeControlError::UnknownPipeline)?;
-        mark_record_canceled(&mut record, last_error);
-        self.store.write_run_record(&bundle.paths, &record)?;
-        self.store.append_event(
-            &bundle.paths,
-            runtime_status_event(
-                run_id,
-                "canceled",
-                None,
-                None,
-                None,
-                Some(last_error.to_string()),
-            ),
-        )?;
         self.store.write_result(
-            &bundle.paths,
+            &paths,
             &crate::results::canceled_run_result(run_id, last_error),
         )?;
         Ok(RuntimeControlStatus {
@@ -830,13 +781,12 @@ impl RuntimeControls {
         node_id: Option<&str>,
         last_error: &str,
     ) -> ControlResult<()> {
-        for record in self.store.list_run_records()? {
+        for record in self.store.list_direct_children(run_id)? {
             let finished = matches!(
                 crate::records::normalize_run_status(&record.status).as_str(),
                 "completed" | "failed" | "canceled"
             ) && !crate::manager_loop::restart_marked_record(&record);
-            if record.parent_run_id.as_deref() == Some(run_id)
-                && node_id.is_none_or(|node| record.parent_node_id.as_deref() == Some(node))
+            if node_id.is_none_or(|node| record.parent_node_id.as_deref() == Some(node))
                 && !finished
             {
                 self.mark_canceled(&record.run_id, last_error)?;
@@ -875,9 +825,11 @@ impl From<RuntimeControlError> for RuntimeStorageError {
 pub fn disk_execution_control(
     paths: crate::paths::RunRootPaths,
 ) -> impl FnMut() -> Option<crate::executor::ExecutionControlAction> + Send {
+    let store = RunStore::for_paths(&paths);
+    let run_id = paths.run_id;
     move || {
-        let record = crate::records::read_run_record(&paths).ok().flatten()?;
-        (crate::records::normalize_run_status(&record.status) == "cancel_requested")
+        let status = store.run_status(&run_id).ok().flatten()?;
+        (crate::records::normalize_run_status(&status) == "cancel_requested")
             .then_some(crate::executor::ExecutionControlAction::Cancel)
     }
 }

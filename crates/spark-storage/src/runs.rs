@@ -141,6 +141,12 @@ const INTERVIEW_COMPLETED_EVENTS_AFTER_SQL: &str =
     WHERE run_id = ?1 AND event_type = 'InterviewCompleted' AND seq > ?2 \
     ORDER BY seq ASC";
 
+const HUMAN_GATE_AND_INTERVIEW_EVENTS_SQL: &str =
+    "SELECT run_id, seq, event_type, emitted_at, payload \
+    FROM run_events INDEXED BY run_events_type \
+    WHERE run_id = ?1 AND event_type IN ('human_gate', 'InterviewCompleted') \
+    ORDER BY seq ASC";
+
 /// Named run-store read statements whose `EXPLAIN QUERY PLAN` contract tests
 /// inspect.
 const RUN_READ_STATEMENTS: &[(&str, &str)] = &[
@@ -868,6 +874,16 @@ impl ReadTransaction<'_> {
             self.connection(),
             INTERVIEW_COMPLETED_EVENTS_AFTER_SQL,
             params![run_id, after_seq],
+        )
+    }
+
+    /// `human_gate` and `InterviewCompleted` events for `run_id`, in ascending
+    /// sequence order.
+    pub fn human_gate_and_interview_events(&self, run_id: &str) -> Result<Vec<StoredRunEventRow>> {
+        event_rows(
+            self.connection(),
+            HUMAN_GATE_AND_INTERVIEW_EVENTS_SQL,
+            [run_id],
         )
     }
 

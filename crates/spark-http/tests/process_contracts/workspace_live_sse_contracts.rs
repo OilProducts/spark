@@ -3477,7 +3477,15 @@ async fn execution_transcript_route_serves_sqlite_pages_empty_pages_and_404s() {
         let resp = request(app.clone(), "GET", path, None).await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{path}");
     }
-    fs::remove_file(paths.run_json()).expect("remove run.json");
+    let conn = rusqlite::Connection::open(
+        paths
+            .db_home
+            .join(spark_storage::conversation::STATE_DATABASE_FILE_NAME),
+    )
+    .expect("open state db");
+    conn.execute("DELETE FROM runs WHERE run_id = 'run-segment-live'", [])
+        .expect("delete run row");
+    drop(conn);
     let missing_record = request(
         app.clone(),
         "GET",

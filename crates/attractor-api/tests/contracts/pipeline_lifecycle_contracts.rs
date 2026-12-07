@@ -125,9 +125,16 @@ fn start_pipeline_from_a_saved_flow_persists_run_and_returns_launch_metadata() {
         checkpoint.context["internal.root_run_id"],
         json!("run-api-start")
     );
-    assert!(bundle.paths.run_json().is_file());
-    assert!(bundle.paths.checkpoint_json().is_file());
-    assert!(bundle.paths.events_jsonl().is_file());
+    for absent in [
+        "run.json",
+        ".run.json.lock",
+        "checkpoint.json",
+        "events.jsonl",
+    ] {
+        assert!(!bundle.paths.root.join(absent).exists());
+    }
+    assert!(bundle.paths.manifest_json().is_file());
+    assert!(!bundle.raw_events.is_empty());
     assert!(bundle
         .paths
         .artifacts_dir()

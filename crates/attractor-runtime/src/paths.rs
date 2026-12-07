@@ -7,6 +7,7 @@ use crate::error::{Result, RuntimeStorageError};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunRootPaths {
     pub runs_root: RunsRoot,
+    pub db_home: PathBuf,
     pub project_id: String,
     pub run_id: String,
     pub root: PathBuf,
@@ -15,6 +16,7 @@ pub struct RunRootPaths {
 impl RunRootPaths {
     pub fn new(
         runs_root: RunsRoot,
+        db_home: impl Into<PathBuf>,
         project_path: impl AsRef<str>,
         run_id: impl AsRef<str>,
     ) -> Result<Self> {
@@ -23,6 +25,7 @@ impl RunRootPaths {
         let root = runs_root.project_runs_dir(&project_id).join(&run_id);
         Ok(Self {
             runs_root,
+            db_home: db_home.into(),
             project_id,
             run_id,
             root,
@@ -31,6 +34,7 @@ impl RunRootPaths {
 
     pub fn from_existing_root(
         runs_root: RunsRoot,
+        db_home: impl Into<PathBuf>,
         project_id: impl Into<String>,
         run_id: impl AsRef<str>,
         root: impl Into<PathBuf>,
@@ -38,6 +42,7 @@ impl RunRootPaths {
         let run_id = validate_run_id(run_id.as_ref())?;
         Ok(Self {
             runs_root,
+            db_home: db_home.into(),
             project_id: project_id.into(),
             run_id,
             root: root.into(),
@@ -52,18 +57,6 @@ impl RunRootPaths {
                 path: self.root.clone(),
             })
         }
-    }
-
-    pub fn run_json(&self) -> PathBuf {
-        self.root.join("run.json")
-    }
-
-    pub fn events_jsonl(&self) -> PathBuf {
-        self.root.join("events.jsonl")
-    }
-
-    pub fn checkpoint_json(&self) -> PathBuf {
-        self.root.join("checkpoint.json")
     }
 
     pub fn manifest_json(&self) -> PathBuf {

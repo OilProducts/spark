@@ -67,5 +67,5 @@ pub use indexmap::IndexMap;
 pub use outcomes::{BranchTerminal, FailureKind, Outcome, OutcomeStatus};
 pub use runtime::{
     AgentSettings, ArtifactInfo, CheckpointState, JournalEntry, RawRuntimeEvent, RunExecutionLock,
-    RunManifest, RunRecord, RunResult, RUN_STATUS_UNREADABLE,
+    RunManifest, RunRecord, RunResult,
 };

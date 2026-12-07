@@ -169,7 +169,6 @@ pub fn list_artifacts(paths: &RunRootPaths) -> Result<Vec<ArtifactInfo>> {
     let mut files = BTreeMap::<String, PathBuf>::new();
     for path in [
         paths.manifest_json(),
-        paths.checkpoint_json(),
         paths.result_json(),
         paths.result_markdown(),
     ] {
@@ -305,8 +304,7 @@ fn add_file(
 }
 
 fn is_internal_file(relative_path: &str) -> bool {
-    matches!(relative_path, "run.json" | "events.jsonl")
-        || relative_path.ends_with("/initial-context.kind")
+    relative_path.ends_with("/initial-context.kind")
 }
 
 /// An artifact's media type, by file extension. The listing and the API's

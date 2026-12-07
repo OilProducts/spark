@@ -293,18 +293,21 @@ pub fn accept_answer(
         if !state.active || state.paths.root != paths.root {
             return Err("Clarification is no longer active".into());
         }
-        let status = crate::read_run_record(paths)
+        let status = store
+            .run_status(&paths.run_id)
             .map_err(|e| e.to_string())?
-            .map(|r| crate::records::normalize_run_status(&r.status))
+            .map(|status| crate::records::normalize_run_status(&status))
             .unwrap_or_default();
         if !matches!(status.as_str(), "running" | "waiting") {
             return Err("Run is not accepting answers".into());
         }
-        let events = crate::read_raw_events(paths).map_err(|e| e.to_string())?;
-        if events.iter().any(|e| {
-            e.event_type == "InterviewCompleted"
-                && e.payload.get("question_id") == question.get("question_id")
-        }) {
+        let answered_events = store
+            .interview_completed_events_after(&paths.run_id, 0)
+            .map_err(|e| e.to_string())?;
+        if answered_events
+            .iter()
+            .any(|e| e.payload.get("question_id") == question.get("question_id"))
+        {
             return Err("Question already answered".into());
         }
         let form_reply = event
@@ -445,21 +448,9 @@ pub fn accept_answer(
 }
 
 fn restore_run_running_after_wait(store: &RunStore, paths: &RunRootPaths) -> Result<(), String> {
-    let _lock = crate::records::lock_run_record(paths).map_err(|e| e.to_string())?;
-    let Some(mut record) = crate::records::read_run_record(paths).map_err(|e| e.to_string())?
-    else {
-        return Ok(());
-    };
-    let current = crate::records::normalize_run_status(&record.status);
-    if matches!(
-        current.as_str(),
-        "cancel_requested" | "canceled" | "completed" | "failed"
-    ) {
-        return Ok(());
-    }
-    crate::records::mark_record_running_after_wait(&mut record);
     store
-        .write_run_record(paths, &record)
+        .transition_wait_status(paths, false)
+        .map(|_| ())
         .map_err(|e| e.to_string())
 }
 
@@ -476,7 +467,9 @@ fn restore_run_running_after_wait(store: &RunStore, paths: &RunRootPaths) -> Res
 pub fn owner_answers(
     paths: &RunRootPaths,
 ) -> Result<Vec<spark_agent_adapter::OwnerClarification>, String> {
-    let events = crate::read_raw_events(paths).map_err(|e| e.to_string())?;
+    let events = RunStore::for_paths(paths)
+        .clarification_events(&paths.run_id)
+        .map_err(|e| e.to_string())?;
     let clarification = |event: &&attractor_core::RawRuntimeEvent, kind: &str| {
         event.event_type == kind
             && event.payload.get("origin").and_then(Value::as_str) == Some("agent_clarification")

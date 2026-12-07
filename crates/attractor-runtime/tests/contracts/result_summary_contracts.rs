@@ -183,9 +183,10 @@ fn opted_in_exit_summarizes_completed_run_from_run_directory() {
         run_root.display()
     );
     assert!(
-        run_root.join("events.jsonl").exists(),
-        "run directory holds the transcripts the summarizer reads"
+        run_root.join("manifest.json").exists() && run_root.join("logs").is_dir(),
+        "run directory holds the manifest and per-node logs the summarizer reads"
     );
+    assert!(!run_root.join("events.jsonl").exists());
 
     let result = read_result(&store, "run-summary-ok");
     assert_eq!(result.state, "ready");

@@ -2,17 +2,15 @@ use std::collections::BTreeMap;
 
 use attractor_core::{RawRuntimeEvent, RunRecord};
 use serde_json::{json, Value};
-use spark_storage::{append_jsonl, read_jsonl, JsonLinesOptions};
 
-use crate::error::Result;
 use crate::paths::RunRootPaths;
 
-pub fn append_event(paths: &RunRootPaths, mut event: RawRuntimeEvent) -> Result<RawRuntimeEvent> {
+pub(crate) fn normalize_event_for_write(run_id: &str, event: &mut RawRuntimeEvent) {
     for reserved in ["sequence", "type", "run_id", "emitted_at"] {
         event.payload.remove(reserved);
     }
     if event.run_id.trim().is_empty() {
-        event.run_id = paths.run_id.clone();
+        event.run_id = run_id.to_string();
     }
     if event.emitted_at.trim().is_empty() {
         event.emitted_at = utc_timestamp();
@@ -23,146 +21,6 @@ pub fn append_event(paths: &RunRootPaths, mut event: RawRuntimeEvent) -> Result<
             Value::String("root".to_string()),
         );
     }
-    if event.sequence.is_none() {
-        event.sequence = Some(next_sequence(paths)?);
-    }
-    append_jsonl(paths.events_jsonl(), &event)?;
-    Ok(event)
-}
-
-pub fn read_raw_events(paths: &RunRootPaths) -> Result<Vec<RawRuntimeEvent>> {
-    if !paths.events_jsonl().exists() {
-        return Ok(Vec::new());
-    }
-    Ok(read_jsonl(
-        paths.events_jsonl(),
-        JsonLinesOptions::allow_blank_lines(),
-    )?)
-}
-
-pub fn next_sequence(paths: &RunRootPaths) -> Result<u64> {
-    if let Some(sequence) = latest_sequence_from_tail(paths)? {
-        return Ok(sequence + 1);
-    }
-    Ok(read_raw_events(paths)?
-        .into_iter()
-        .filter_map(|event| event.sequence)
-        .max()
-        .unwrap_or(0)
-        + 1)
-}
-
-/// Window read from the end of events.jsonl large enough to cover the last
-/// complete event line without rereading the whole log.
-const SEQUENCE_TAIL_WINDOW_BYTES: u64 = 1 << 20;
-
-/// Sequences are assigned in append order, so the last complete event line
-/// holds the maximum. Reading just the file tail keeps appends O(1) instead
-/// of reparsing the entire log, which dominated runtime on long runs. Returns
-/// None when no parseable line with a sequence falls inside the tail window
-/// (caller falls back to the full scan).
-fn latest_sequence_from_tail(paths: &RunRootPaths) -> Result<Option<u64>> {
-    Ok(latest_event_from_tail(paths)?.and_then(|event| event.sequence))
-}
-
-/// The last complete event within the tail window, without reading the rest
-/// of the log. Because every appended event carries a dense sequence, its
-/// sequence also equals the event count. Returns None for a missing or
-/// wholly unparseable tail (caller decides whether a full scan is worth it).
-pub fn latest_event_from_tail(paths: &RunRootPaths) -> Result<Option<RawRuntimeEvent>> {
-    use std::io::{Read, Seek, SeekFrom};
-
-    let path = paths.events_jsonl();
-    if !path.exists() {
-        return Ok(None);
-    }
-    let io_error = |operation: &'static str, source: std::io::Error| {
-        crate::error::RuntimeStorageError::io(operation, &path, source)
-    };
-    let mut file = std::fs::File::open(&path).map_err(|source| io_error("open events", source))?;
-    let length = file
-        .metadata()
-        .map_err(|source| io_error("stat events", source))?
-        .len();
-    let start = length.saturating_sub(SEQUENCE_TAIL_WINDOW_BYTES);
-    file.seek(SeekFrom::Start(start))
-        .map_err(|source| io_error("seek events", source))?;
-    let mut tail = Vec::new();
-    file.read_to_end(&mut tail)
-        .map_err(|source| io_error("read events", source))?;
-    let tail = String::from_utf8_lossy(&tail);
-    for line in tail.lines().rev() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        // Unparseable lines are either a partial trailing write or the
-        // truncated first line of the tail window; keep scanning back.
-        let Ok(event) = serde_json::from_str::<RawRuntimeEvent>(line) else {
-            continue;
-        };
-        return Ok(Some(event));
-    }
-    Ok(None)
-}
-
-/// Parses events appended after `offset`, returning them with the offset of
-/// the end of the last complete line consumed. Partial trailing writes stay
-/// unconsumed so the next call picks them up once completed. A shrunken file
-/// (offset beyond the current length) returns `None`, signalling the caller
-/// to fall back to a full rebuild.
-pub fn read_raw_events_after(
-    paths: &RunRootPaths,
-    offset: u64,
-) -> Result<Option<(Vec<RawRuntimeEvent>, u64)>> {
-    use std::io::{Read, Seek, SeekFrom};
-
-    let path = paths.events_jsonl();
-    if !path.exists() {
-        return Ok(if offset == 0 {
-            Some((Vec::new(), 0))
-        } else {
-            None
-        });
-    }
-    let io_error = |operation: &'static str, source: std::io::Error| {
-        crate::error::RuntimeStorageError::io(operation, &path, source)
-    };
-    let mut file = std::fs::File::open(&path).map_err(|source| io_error("open events", source))?;
-    let length = file
-        .metadata()
-        .map_err(|source| io_error("stat events", source))?
-        .len();
-    if offset > length {
-        return Ok(None);
-    }
-    if offset == length {
-        return Ok(Some((Vec::new(), offset)));
-    }
-    file.seek(SeekFrom::Start(offset))
-        .map_err(|source| io_error("seek events", source))?;
-    let mut appended = Vec::new();
-    file.read_to_end(&mut appended)
-        .map_err(|source| io_error("read events", source))?;
-    let mut events = Vec::new();
-    let mut consumed = offset;
-    let mut line_start = 0usize;
-    while let Some(newline) = appended[line_start..]
-        .iter()
-        .position(|byte| *byte == b'\n')
-    {
-        let line_end = line_start + newline;
-        let line = String::from_utf8_lossy(&appended[line_start..line_end]);
-        let line = line.trim();
-        if !line.is_empty() {
-            let event: RawRuntimeEvent = serde_json::from_str(line)
-                .map_err(|source| crate::error::RuntimeStorageError::json(&path, source))?;
-            events.push(event);
-        }
-        line_start = line_end + 1;
-        consumed = offset + line_start as u64;
-    }
-    Ok(Some((events, consumed)))
 }
 
 pub fn lifecycle_event(run_id: impl Into<String>, phase: impl Into<String>) -> RawRuntimeEvent {

@@ -38,7 +38,7 @@ fn settings(root: &Path) -> SparkSettings {
 
 fn child_cancel_requested(runtime: &attractor_runtime::HandlerRuntime) -> bool {
     runtime.run_paths.as_ref().is_some_and(|paths| {
-        RunStore::for_runs_root(paths.runs_root.clone())
+        RunStore::for_paths(paths)
             .read_run_record(paths)
             .ok()
             .flatten()
