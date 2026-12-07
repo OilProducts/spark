@@ -1,9 +1,8 @@
 //! Human input: `wait.human` gates, the interviewer that answers them, and
 //! agent clarification questions, all answered through the run journal.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
 
 use attractor_core::{ContextMap, FailureKind, Outcome};
 use serde::{Deserialize, Serialize};
@@ -89,156 +88,6 @@ impl Interviewer for QueueInterviewer {
 }
 
 impl RuntimeHandlerRunner {
-    pub(super) fn start_agent_clarification(
-        &self,
-        runtime: &HandlerRuntime,
-        params: Value,
-        interrupted: Arc<std::sync::atomic::AtomicBool>,
-    ) -> std::result::Result<spark_agent_adapter::codergen::ClarificationPoll, String> {
-        use spark_agent_adapter::codergen::ClarificationReply;
-        let paths = runtime
-            .run_paths
-            .clone()
-            .ok_or("Clarification requires run storage")?;
-        // A harness form is one atomic question whose reply is typed.
-        let form = params.get("form").filter(|form| form.is_object()).cloned();
-        let form_question;
-        let questions = match &form {
-            Some(form) => {
-                spark_common::forms::check_schema(&form["schema"])?;
-                let message = form["message"].as_str().filter(|m| !m.trim().is_empty());
-                form_question =
-                    [json!({"id": "form", "question": message.unwrap_or("Fill in the form.")})];
-                &form_question[..]
-            }
-            None => params
-                .get("questions")
-                .and_then(Value::as_array)
-                .filter(|questions| !questions.is_empty())
-                .ok_or("Clarification requires questions")?,
-        };
-        let mut ids = std::collections::BTreeSet::new();
-        for question in questions {
-            let id = question
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|id| !id.trim().is_empty())
-                .ok_or("Question requires an ID")?;
-            if !ids.insert(id) {
-                return Err("Duplicate question ID".into());
-            }
-            if question
-                .get("question")
-                .and_then(Value::as_str)
-                .is_none_or(|s| s.trim().is_empty())
-            {
-                return Err("Question requires a prompt".into());
-            }
-        }
-        let active = crate::clarification::ActiveClarification::new(&paths)?;
-        let mut question_ids = Vec::new();
-        self.write_gate_run_status(&paths, &runtime.run_id, GateRunStatus::Waiting)
-            .map_err(|e| e.message)?;
-        for (index, question) in questions.iter().enumerate() {
-            let original_id = question["id"].as_str().unwrap().to_string();
-            let question_id = format!("clarification-{}-{index}", active.id);
-            let options = question.get("options").and_then(Value::as_array).into_iter().flatten()
-                .map(|option| json!({"label": option["label"], "value": option["label"], "description": option["description"]})).collect();
-            let mut event = crate::events::human_gate_pending_event(
-                &runtime.run_id,
-                &question_id,
-                &runtime.node_id,
-                "",
-                question["question"].as_str().unwrap(),
-                None,
-                options,
-            );
-            event.payload.extend(BTreeMap::from([
-                ("origin".into(), json!("agent_clarification")),
-                ("clarification_id".into(), json!(active.id)),
-                (
-                    "agent_request_id".into(),
-                    params["agent_request_id"].clone(),
-                ),
-                ("agent_question_id".into(), json!(original_id)),
-                ("stage_index".into(), json!(runtime.stage_index)),
-                ("attempt".into(), json!(runtime.attempt)),
-                (
-                    "question_type".into(),
-                    json!(if form.is_some() { "FORM" } else { "FREEFORM" }),
-                ),
-            ]));
-            if question
-                .get("is_secret")
-                .or_else(|| question.get("isSecret"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
-                event.payload.insert("is_secret".into(), json!(true));
-            }
-            if let Some(form) = &form {
-                event.payload.insert("form".into(), form.clone());
-            }
-            self.emit(runtime, event).map_err(|e| e.to_string())?;
-            question_ids.push((question_id, original_id));
-        }
-        let runner = self.clone();
-        let runtime = runtime.clone();
-        Ok(Box::new(move || {
-            let _keep_alive = &active;
-            let status = crate::records::read_run_record(&paths)
-                .map_err(|e| e.to_string())?
-                .map(|r| crate::records::normalize_run_status(&r.status))
-                .unwrap_or_default();
-            if !matches!(status.as_str(), "waiting" | "running") {
-                interrupted.store(true, std::sync::atomic::Ordering::Relaxed);
-                return Err(format!("Run {status} while waiting for clarification"));
-            }
-            let events = crate::events::read_raw_events(&paths).map_err(|e| e.to_string())?;
-            let reply = if form.is_some() {
-                let Some(reply) = events.iter().find_map(|event| {
-                    (event.event_type == "InterviewCompleted"
-                        && event.payload.get("question_id").and_then(Value::as_str)
-                            == Some(question_ids[0].0.as_str()))
-                    .then(|| event.payload.get("form_reply").cloned())
-                    .flatten()
-                }) else {
-                    return Ok(None);
-                };
-                ClarificationReply::Form(serde_json::from_value(reply).map_err(|e| e.to_string())?)
-            } else {
-                let answers: BTreeMap<String, String> = question_ids
-                    .iter()
-                    .filter_map(|(id, original)| {
-                        gate_answer_in(events.iter(), id)
-                            .map(|(answer, _)| (original.clone(), answer))
-                    })
-                    .collect();
-                if answers.len() != question_ids.len() {
-                    return Ok(None);
-                }
-                ClarificationReply::Answers(answers)
-            };
-            let still_waiting = events.iter().any(|event| {
-                event.event_type == "human_gate"
-                    && event.payload.get("origin").and_then(Value::as_str)
-                        == Some("agent_clarification")
-                    && event
-                        .payload
-                        .get("question_id")
-                        .and_then(Value::as_str)
-                        .is_some_and(|id| gate_answer_in(events.iter(), id).is_none())
-                    && crate::clarification::is_active(&paths, &json!(event.payload))
-            });
-            if !still_waiting {
-                runner
-                    .write_gate_run_status(&paths, &runtime.run_id, GateRunStatus::Running)
-                    .map_err(|e| e.message)?;
-            }
-            Ok(Some(reply))
-        }))
-    }
-
     pub(super) fn execute_human(
         &self,
         runtime: HandlerRuntime,
@@ -430,7 +279,7 @@ impl RuntimeHandlerRunner {
         }
     }
 
-    fn write_gate_run_status(
+    pub(super) fn write_gate_run_status(
         &self,
         paths: &RunRootPaths,
         run_id: &str,
@@ -517,7 +366,7 @@ enum HumanGateWaitResult {
     Interrupted(Outcome),
 }
 
-enum GateRunStatus {
+pub(super) enum GateRunStatus {
     Waiting,
     Running,
 }

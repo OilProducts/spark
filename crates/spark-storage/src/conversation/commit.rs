@@ -43,6 +43,7 @@ pub struct ConversationCommit {
 pub(crate) enum Open {
     WorkspaceExisting,
     WorkspaceCreate,
+    RunNodeExisting,
     RunNodeCreate,
     AnyExisting,
 }
@@ -213,7 +214,9 @@ impl<'a> Op<'a> {
                             "Conversation belongs to a workflow run node, not a workspace thread.",
                         ));
                     }
-                    Open::RunNodeCreate if scope != ConversationScope::RunNode => {
+                    Open::RunNodeExisting | Open::RunNodeCreate
+                        if scope != ConversationScope::RunNode =>
+                    {
                         return Err(commit_rejected(
                             conversation_id,
                             "Conversation belongs to a workspace thread, not a workflow run node.",
@@ -236,7 +239,11 @@ impl<'a> Op<'a> {
                 meta.conversation_handle = handle.unwrap_or_default();
                 (scope, meta, false, false)
             }
-            None if matches!(open, Open::WorkspaceExisting | Open::AnyExisting) => {
+            None if matches!(
+                open,
+                Open::WorkspaceExisting | Open::RunNodeExisting | Open::AnyExisting
+            ) =>
+            {
                 if open == Open::WorkspaceExisting {
                     store.admit_project(project_path)?;
                 }

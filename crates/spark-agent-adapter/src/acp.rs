@@ -55,7 +55,6 @@ use crate::agent::{
     AgentRawLogLine, AgentTurnEventSink, AgentTurnOutput, AgentTurnRequest,
     AGENT_INSTRUCTIONS_METADATA_KEY,
 };
-use crate::codergen::{ClarificationHandler, ClarificationReply};
 use crate::file_changes::{self, prefixed, FileChange};
 use crate::stdio_transport::{self, sleep_until, Endpoints, Incoming, Outgoing, Stop, LIMITS};
 
@@ -107,9 +106,7 @@ const PROMPT_SILENCE_LIMIT: Duration = match cfg!(test) {
 /// How long an idle worker buffers unsolicited continuation updates waiting
 /// for the workspace continuation handler to attach before draining them.
 const CONTINUATION_ATTACH_TIMEOUT: Duration = Duration::from_secs(5);
-/// How often a flow's form checks for its answer.
-const FORM_POLL: Duration = Duration::from_millis(100);
-/// How long a chat answer waits for the turn to take it.
+/// How long a form answer waits for the turn to take it.
 const FORM_DELIVERY: Duration = Duration::from_secs(5);
 /// Bound on retained diagnostics (unknown updates, policy refusals).
 const MAX_LOG_LINES: usize = 200;
@@ -402,9 +399,8 @@ pub fn close_session(project_path: &str, conversation_id: &str) -> bool {
 /// where to say whether the harness got it.
 struct FormAnswer {
     request_id: String,
-    /// A flow's failed wait fails the turn.
-    reply: Result<FormReply, String>,
-    delivered: Option<std::sync::mpsc::Sender<bool>>,
+    reply: FormReply,
+    delivered: std::sync::mpsc::Sender<bool>,
 }
 
 /// A user message to dispatch as a new `session/prompt` into the running turn.
@@ -465,8 +461,8 @@ pub fn answer(
     let (delivered, received) = std::sync::mpsc::channel();
     let answer = FormAnswer {
         request_id: request_id.to_string(),
-        reply: Ok(reply),
-        delivered: Some(delivered),
+        reply,
+        delivered,
     };
     live.replies.send(answer).is_ok() && received.recv_timeout(FORM_DELIVERY).unwrap_or(false)
 }
@@ -535,7 +531,6 @@ struct PromptWork {
     plan: Plan,
     out: Out,
     interrupts: Receiver<()>,
-    replies: UnboundedSender<FormAnswer>,
     answered: UnboundedReceiver<FormAnswer>,
     live_messages: UnboundedReceiver<LiveMessage>,
     accepting_messages: Arc<AtomicBool>,
@@ -546,7 +541,6 @@ struct PromptWork {
 struct ContinuationWork {
     out: Out,
     interrupts: Receiver<()>,
-    replies: UnboundedSender<FormAnswer>,
     answered: UnboundedReceiver<FormAnswer>,
     live_messages: UnboundedReceiver<LiveMessage>,
     accepting_messages: Arc<AtomicBool>,
@@ -585,8 +579,8 @@ struct Plan {
     harness_label: String,
     harness: AcpHarness,
     inheritance: EnvironmentInheritancePolicy,
-    /// A flow's: forms go to it instead of waiting for a chat answer.
-    clarification: Option<ClarificationHandler>,
+    /// Whether the turn allows interactive form elicitations.
+    allow_questions: bool,
     policy: AcpPermissionPolicy,
     cwd: PathBuf,
     generation: String,
@@ -638,16 +632,14 @@ enum Selector {
 }
 
 /// Runs one primary prompt with `harness_id`'s registration, as captured in
-/// the request's execution settings. A flow passes its `clarification`
-/// handler; a chat's forms wait for [`answer`].
+/// the request's execution settings. Forms wait in-process for [`answer`].
 pub fn run_turn(
     request: &AgentTurnRequest,
     harness_id: &str,
     sink: Option<&AgentTurnEventSink>,
-    clarification: Option<ClarificationHandler>,
 ) -> Result<AcpTurn, AcpFailure> {
     let mut seen = AcpFailure::default();
-    let result = turn(request, harness_id, sink, clarification, &mut seen);
+    let result = turn(request, harness_id, sink, &mut seen);
     result.map_err(|message| AcpFailure { message, ..seen })
 }
 
@@ -681,7 +673,7 @@ fn continuation(
         terminated: AtomicBool::new(false),
         do_not_pool: AtomicBool::new(false),
         closed: AtomicBool::new(false),
-        replies: replies.clone(),
+        replies,
         messages: messages_tx,
         accepting_messages: Arc::clone(&accepting_messages),
     });
@@ -710,7 +702,6 @@ fn continuation(
     let work = TurnWork::Continuation(ContinuationWork {
         out: Out { messages },
         interrupts: interrupted,
-        replies,
         answered,
         live_messages,
         accepting_messages,
@@ -1800,7 +1791,6 @@ fn turn(
     request: &AgentTurnRequest,
     harness_id: &str,
     sink: Option<&AgentTurnEventSink>,
-    clarification: Option<ClarificationHandler>,
     seen: &mut AcpFailure,
 ) -> Result<AcpTurn, String> {
     let config = crate::config::captured_session_config(&request.metadata)?.unwrap_or_default();
@@ -1861,7 +1851,15 @@ fn turn(
         .system_instructions
         .as_ref()
         .filter(|_| instructions.is_some());
-    let persist = !request.metadata.contains_key("spark.runtime.run_id") && clarification.is_none();
+    let allow_questions = request
+        .metadata
+        .get(crate::codergen::ALLOW_QUESTIONS_METADATA_KEY)
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let persist = !request.metadata.contains_key("spark.runtime.run_id")
+        && !request
+            .metadata
+            .contains_key("spark.runtime.codergen.node_id");
 
     let mut selections = Vec::new();
     let mut harness_default_model = false;
@@ -1936,7 +1934,7 @@ fn turn(
         harness_label: harness.name.clone(),
         harness: harness.clone(),
         inheritance: config.environment_inheritance,
-        clarification,
+        allow_questions,
         policy: harness.permission_policy,
         generation: launch_generation(&harness, config.environment_inheritance),
         instructions_sha256: instructions
@@ -1962,7 +1960,7 @@ fn turn(
         terminated: AtomicBool::new(false),
         do_not_pool: AtomicBool::new(false),
         closed: AtomicBool::new(false),
-        replies: replies.clone(),
+        replies,
         messages: messages_tx,
         accepting_messages: Arc::clone(&accepting_messages),
     });
@@ -1990,7 +1988,6 @@ fn turn(
             plan,
             out: Out { messages },
             interrupts: interrupted,
-            replies,
             answered,
             live_messages,
             accepting_messages,
@@ -2717,8 +2714,6 @@ struct Turn {
     connection: String,
     /// Forms the harness waits on, by Spark request ID.
     forms: HashMap<String, PendingForm>,
-    /// Where a flow's answered forms come back.
-    replies: UnboundedSender<FormAnswer>,
     /// User messages arriving while this turn is live.
     live_messages: UnboundedReceiver<LiveMessage>,
     /// Shared flag telling `send_message` when the turn is between prompts.
@@ -2736,8 +2731,6 @@ struct PendingForm {
     responder: Responder<Value, Raw>,
     /// The question as asked, for its expiry.
     request: Value,
-    /// Tells a flow's wait the form is no longer pending.
-    gone: Arc<AtomicBool>,
     /// Asked for an Antigravity `interaction_` permission request, which is
     /// answered with the chosen option rather than the form reply.
     permission: bool,
@@ -2863,7 +2856,6 @@ impl Turn {
             denied_tools: HashSet::new(),
             connection: uuid::Uuid::new_v4().to_string(),
             forms: HashMap::new(),
-            replies: work.replies,
             live_messages: work.live_messages,
             accepting_messages: work.accepting_messages,
             in_prompt: false,
@@ -2996,7 +2988,6 @@ impl Turn {
         self.out = work.out;
         self.interrupts = work.interrupts;
         self.answered = work.answered;
-        self.replies = work.replies;
         self.live_messages = work.live_messages;
         self.accepting_messages = work.accepting_messages;
         self.translate.begin_turn(&self.denied_tools);
@@ -3072,7 +3063,6 @@ impl Turn {
         self.out = work.out;
         self.interrupts = work.interrupts;
         self.answered = work.answered;
-        self.replies = work.replies;
         self.live_messages = work.live_messages;
         self.accepting_messages = work.accepting_messages;
         self.translate.begin_turn(&self.denied_tools);
@@ -3170,14 +3160,19 @@ impl Turn {
     /// the required selections.
     async fn setup(&mut self, cx: &ConnectionTo<Agent>) -> Result<Ready, String> {
         let id = self.plan.harness_id.clone();
+        let capabilities = if self.plan.allow_questions {
+            ClientCapabilities::new().elicitation(
+                ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()),
+            )
+        } else {
+            ClientCapabilities::new()
+        };
         let init = answered(
             "initialize",
             cx.send_request(
                 InitializeRequest::new(ProtocolVersion::V1)
                     .client_info(Implementation::new("spark", env!("CARGO_PKG_VERSION")))
-                    .client_capabilities(ClientCapabilities::new().elicitation(
-                        ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()),
-                    )),
+                    .client_capabilities(capabilities),
             )
             .block_task(),
         )
@@ -3747,7 +3742,7 @@ impl Turn {
                     }
                 }
                 Some(answer) = self.answered.recv() => {
-                    self.deliver(answer)?;
+                    self.deliver(answer);
                     last_heard = Instant::now();
                     if let Some(current) = deferred.take() {
                         deferred = Some(self.rearm_deferred(current));
@@ -3814,8 +3809,8 @@ impl Turn {
                 }
                 Some(request_id) = withdrawn.next(), if !withdrawn.is_empty() => {
                     // Dropping the responder sends the cancelled request's error.
-                    if let Some(PendingForm { request, gone, .. }) = self.forms.remove(&request_id) {
-                        self.expired(request, gone);
+                    if let Some(PendingForm { request, .. }) = self.forms.remove(&request_id) {
+                        self.expired(request);
                     }
                     last_heard = Instant::now();
                     if let Some(current) = deferred.take() {
@@ -3948,10 +3943,9 @@ impl Turn {
         self.advance_deferred(current, Some(UpdateKind::Progress))
     }
 
-    /// Asks the user a harness's form: a flow through its clarification
-    /// handler, a chat as a pending question [`answer`] replies to. Returns
-    /// the pending form's Spark request ID and its cancellation, or `None`
-    /// when the request was refused: only form mode is advertised, and a
+    /// Asks the user a harness's form as a pending question [`answer`] replies
+    /// to. Returns the pending form's Spark request ID and its cancellation, or
+    /// `None` when the request was refused: only form mode is advertised, and a
     /// schema Spark cannot show fails explicitly rather than in part.
     /// `permission` forms ask an Antigravity `interaction_` question, in
     /// `elicitation/create` params, and are answered with the chosen option.
@@ -3965,6 +3959,14 @@ impl Turn {
             let error = agent_client_protocol::Error::new(ErrorCode::INVALID_PARAMS, message);
             let _ = responder.respond_with_error(error);
         };
+        if !self.plan.allow_questions {
+            refuse(
+                responder,
+                "No one can answer questions during this turn. Proceed on your best judgment and state the assumptions you made."
+                    .into(),
+            );
+            return None;
+        }
         if params["mode"] != "form" {
             refuse(responder, "Spark supports only form elicitation".into());
             return None;
@@ -4009,41 +4011,12 @@ impl Turn {
                 event.details = Some(correlation);
             },
         ));
-        let gone = Arc::new(AtomicBool::new(false));
-        if let Some(handler) = self.plan.clarification.clone() {
-            let (replies, gone, request_id) =
-                (self.replies.clone(), Arc::clone(&gone), request_id.clone());
-            // Polled off the worker, which keeps servicing the connection.
-            std::thread::spawn(move || {
-                let waited = (|| {
-                    let mut poll = handler(json!({"agent_request_id": request_id, "form": form}))?;
-                    while !gone.load(Ordering::SeqCst) {
-                        match poll()? {
-                            Some(ClarificationReply::Form(reply)) => return Ok(Some(reply)),
-                            Some(ClarificationReply::Answers(_)) => {
-                                return Err("a form was answered with question answers".to_string())
-                            }
-                            None => std::thread::sleep(FORM_POLL),
-                        }
-                    }
-                    Ok(None)
-                })();
-                if let Some(reply) = waited.transpose() {
-                    let _ = replies.send(FormAnswer {
-                        request_id,
-                        reply,
-                        delivered: None,
-                    });
-                }
-            });
-        }
         let cancellation = responder.cancellation();
         self.forms.insert(
             request_id.clone(),
             PendingForm {
                 responder,
                 request,
-                gone,
                 permission,
             },
         );
@@ -4052,26 +4025,19 @@ impl Turn {
 
     /// Sends a reply to its pending form. A reply for no pending form, being
     /// stale or a duplicate, is refused and changes nothing.
-    fn deliver(&mut self, answer: FormAnswer) -> Result<(), String> {
+    fn deliver(&mut self, answer: FormAnswer) {
         let FormAnswer {
             request_id,
             reply,
             delivered,
         } = answer;
         let Some(form) = self.forms.remove(&request_id) else {
-            if let Some(delivered) = delivered {
-                let _ = delivered.send(false);
-            }
-            return Ok(());
+            let _ = delivered.send(false);
+            return;
         };
-        form.gone.store(true, Ordering::SeqCst);
-        let reply = reply.map_err(|error| format!("the form's answer failed: {error}"))?;
         let reply = form.reply(&reply);
         let sent = form.responder.respond(reply).is_ok();
-        if let Some(delivered) = delivered {
-            let _ = delivered.send(sent);
-        }
-        Ok(())
+        let _ = delivered.send(sent);
     }
 
     /// Cancels every pending form with the harness and expires its question.
@@ -4079,19 +4045,15 @@ impl Turn {
         for (_, form) in std::mem::take(&mut self.forms) {
             let cancel = form.reply(&FormReply::Cancel);
             let PendingForm {
-                responder,
-                request,
-                gone,
-                ..
+                responder, request, ..
             } = form;
             let _ = responder.respond(cancel);
-            self.expired(request, gone);
+            self.expired(request);
         }
     }
 
     /// Reports a form that can no longer be answered.
-    fn expired(&mut self, mut request: Value, gone: Arc<AtomicBool>) {
-        gone.store(true, Ordering::SeqCst);
+    fn expired(&mut self, mut request: Value) {
         request["status"] = json!("expired");
         let request_id = request["request_id"].as_str().map(str::to_string);
         self.out.event(self.translate.event(
@@ -5459,7 +5421,7 @@ done
         };
         let run = |saved, agent_capabilities: &str| {
             std::fs::write(&capabilities, agent_capabilities).unwrap();
-            run_turn(&request(saved), "shell", None, None)
+            run_turn(&request(saved), "shell", None)
                 .map_err(|failure| failure.message)
                 .unwrap()
         };
@@ -5571,7 +5533,7 @@ done
         };
         let timed = |request: &AgentTurnRequest| {
             let started = std::time::Instant::now();
-            let result = run_turn(request, "shell", None, None).map_err(|failure| failure.message);
+            let result = run_turn(request, "shell", None).map_err(|failure| failure.message);
             (result, started.elapsed())
         };
         let run = |mode: &str| timed(&request(mode));

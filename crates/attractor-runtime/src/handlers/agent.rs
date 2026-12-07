@@ -252,37 +252,57 @@ impl RuntimeHandlerRunner {
                 (None, None, None)
             };
 
-        let clarification_interrupted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let text_only = runtime
+            .node
+            .contracts
+            .as_ref()
+            .and_then(|contracts| contracts.runtime_mode.as_deref())
+            .is_some_and(|mode| mode.trim().to_ascii_lowercase().replace('-', "_") == "text_only");
+        let allow_questions = runtime.run_paths.is_some() && !text_only;
+        let wait_clock = spark_agent_adapter::HumanWaitClock::new();
+        let (clarification_scope, clarification_scope_guard) =
+            crate::clarification::ClarificationScope::new();
+        let turn_project_path = {
+            let trimmed = agent_workdir.to_string_lossy().trim().to_string();
+            if trimmed.is_empty() {
+                ".".to_string()
+            } else {
+                trimmed
+            }
+        };
         let mut codergen = if let Some(factory) = self.codergen_backend_factory.as_ref() {
             RuntimeCodergen::with_boxed_backend(
                 runtime.handler_graph.clone(),
                 runtime.logs_root.clone(),
                 {
                     let mut backend = factory();
-                    let text_only = runtime
-                        .node
-                        .contracts
-                        .as_ref()
-                        .and_then(|contracts| contracts.runtime_mode.as_deref())
-                        .is_some_and(|mode| {
-                            mode.trim().to_ascii_lowercase().replace('-', "_") == "text_only"
-                        });
                     if runtime.run_paths.is_some() || runtime.cancel.is_some() {
                         let check_runtime = runtime.clone();
-                        backend.set_cancel_check(Arc::new(move || check_runtime.stop_requested()));
-                    }
-                    if runtime.run_paths.is_some() && !text_only {
-                        let runner = self.clone();
-                        let question_runtime = runtime.clone();
-                        let interrupted = clarification_interrupted.clone();
-                        backend.set_clarification_handler(Arc::new(move |params| {
-                            runner.start_agent_clarification(
-                                &question_runtime,
-                                params,
-                                interrupted.clone(),
-                            )
+                        let scope = clarification_scope.clone();
+                        backend.set_cancel_check(Arc::new(move || {
+                            if check_runtime.stop_requested() {
+                                return true;
+                            }
+                            if scope.has_active() {
+                                if let Some(paths) = check_runtime.run_paths.as_ref() {
+                                    if let Ok(Some(record)) = crate::records::read_run_record(paths)
+                                    {
+                                        let status =
+                                            crate::records::normalize_run_status(&record.status);
+                                        if !matches!(status.as_str(), "waiting" | "running") {
+                                            check_runtime
+                                                .interrupted
+                                                .store(true, std::sync::atomic::Ordering::SeqCst);
+                                            return true;
+                                        }
+                                    }
+                                }
+                            }
+                            false
                         }));
                     }
+                    backend.set_allow_questions(allow_questions);
+                    backend.set_human_wait_clock(wait_clock.clone());
                     backend
                 },
             )
@@ -343,7 +363,7 @@ impl RuntimeHandlerRunner {
         })
         .with_session(session)
         .with_owner_clarifications(owner_clarifications)
-        .with_conversation_store(conversation_store, storage_project_path);
+        .with_conversation_store(conversation_store.clone(), storage_project_path.clone());
 
         let live_sink_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
@@ -368,15 +388,44 @@ impl RuntimeHandlerRunner {
             let sink_runtime = runtime.clone();
             let settings_provider = settings_provider.clone();
             let settings_model = settings_model.clone();
+            let clarification_scope = clarification_scope.clone();
+            let wait_clock = wait_clock.clone();
+            let turn_project_path = turn_project_path.clone();
+            let conversation_id = conversation_id.clone();
+            let conversation_store = conversation_store.clone();
+            let storage_project_path = storage_project_path.clone();
             Arc::new(move |event: CodergenStreamEvent| {
                 write_agent_trace_event(trace_path.as_deref(), &event);
-                if let (Some(transcript), CodergenStreamEvent::TurnEvent(turn_event)) =
-                    (&transcript, &event)
-                {
-                    transcript
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
-                        .ingest(turn_event.clone());
+                if let CodergenStreamEvent::TurnEvent(turn_event) = &event {
+                    if let Some(transcript) = &transcript {
+                        transcript
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .ingest(turn_event.clone());
+                    }
+                    if allow_questions
+                        && turn_event.kind == TurnStreamEventKind::RequestUserInputRequested
+                    {
+                        if let Err(error) = handle_agent_clarification_event(
+                            &runner,
+                            &sink_runtime,
+                            turn_event,
+                            &clarification_scope,
+                            &wait_clock,
+                            &turn_project_path,
+                            &conversation_id,
+                            &settings_provider,
+                            &conversation_store,
+                            &storage_project_path,
+                        ) {
+                            record_sink_error(&sink_error, error);
+                            spark_agent_adapter::AgentTurnBackend::interrupt_turn(
+                                &spark_agent_adapter::RustLlmAgentTurnBackend::new(),
+                                &turn_project_path,
+                                &conversation_id,
+                            );
+                        }
+                    }
                 }
                 if let Some((event_type, payload)) = usage_journal_entry(
                     &node_id,
@@ -398,6 +447,7 @@ impl RuntimeHandlerRunner {
 
         let execution =
             codergen.execute_with_event_sink(&runtime.node_id, runtime.context.clone(), live_sink);
+        drop(clarification_scope_guard);
         let execution = match execution {
             Ok(execution) => execution,
             Err(error) => {
@@ -411,13 +461,7 @@ impl RuntimeHandlerRunner {
                             details: None,
                         });
                 }
-                return Err(
-                    if clarification_interrupted.load(std::sync::atomic::Ordering::Relaxed) {
-                        RuntimeNodeError::terminal(error.to_string())
-                    } else {
-                        RuntimeNodeError::runtime(error.to_string())
-                    },
-                );
+                return Err(RuntimeNodeError::runtime(error.to_string()));
             }
         };
 
@@ -530,4 +574,220 @@ impl RuntimeHandlerRunner {
         }
         Ok(outcome)
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_agent_clarification_event(
+    runner: &RuntimeHandlerRunner,
+    runtime: &HandlerRuntime,
+    turn_event: &TurnStreamEvent,
+    clarification_scope: &crate::clarification::ClarificationScope,
+    wait_clock: &spark_agent_adapter::HumanWaitClock,
+    turn_project_path: &str,
+    conversation_id: &str,
+    provider: &str,
+    conversation_store: &Option<Arc<spark_storage::ConversationStore>>,
+    storage_project_path: &Option<String>,
+) -> std::result::Result<(), String> {
+    let Some(paths) = runtime.run_paths.as_ref() else {
+        return Ok(());
+    };
+    let Some(payload) = turn_event.request_user_input.as_ref() else {
+        return Ok(());
+    };
+    let agent_request_id = payload
+        .get("request_id")
+        .or_else(|| payload.get("requestId"))
+        .or_else(|| payload.get("itemId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            turn_event
+                .source
+                .item_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        })
+        .map(str::to_string);
+
+    let expired = turn_event.status.as_deref() == Some("expired")
+        || payload.get("status").and_then(Value::as_str) == Some("expired");
+    if expired {
+        if let Some(request_id) = agent_request_id.as_deref() {
+            if clarification_scope.expire_by_agent_request_id(request_id)
+                && !crate::clarification::has_active_for_run(paths)
+            {
+                let _ = runner.write_gate_run_status(
+                    paths,
+                    &runtime.run_id,
+                    super::human::GateRunStatus::Running,
+                );
+            }
+        }
+        return Ok(());
+    }
+
+    let agent_request_id = agent_request_id.ok_or("Clarification requires a request ID")?;
+
+    // A harness form is one atomic question whose reply is typed.
+    let form = payload.get("form").filter(|form| form.is_object()).cloned();
+    let form_question;
+    let questions = match &form {
+        Some(form) => {
+            spark_common::forms::check_schema(&form["schema"])?;
+            let message = form["message"].as_str().filter(|m| !m.trim().is_empty());
+            form_question =
+                [json!({"id": "form", "question": message.unwrap_or("Fill in the form.")})];
+            &form_question[..]
+        }
+        None => payload
+            .get("questions")
+            .and_then(Value::as_array)
+            .filter(|questions| !questions.is_empty())
+            .ok_or("Clarification requires questions")?,
+    };
+    let mut ids = std::collections::BTreeSet::new();
+    for question in questions {
+        let id = question
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or("Question requires an ID")?;
+        if !ids.insert(id) {
+            return Err("Duplicate question ID".into());
+        }
+        if question
+            .get("question")
+            .and_then(Value::as_str)
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            return Err("Question requires a prompt".into());
+        }
+    }
+
+    let clarification_id = format!("{:032x}", rand::random::<u128>());
+    let question_ids: Vec<(String, String)> = questions
+        .iter()
+        .enumerate()
+        .map(|(index, question)| {
+            let original_id = question["id"].as_str().unwrap().to_string();
+            let question_id = format!("clarification-{clarification_id}-{index}");
+            (question_id, original_id)
+        })
+        .collect();
+
+    let mut metadata = BTreeMap::new();
+    if let Some(thread_id) = turn_event
+        .source
+        .app_thread_id
+        .as_deref()
+        .or_else(|| payload.get("threadId").and_then(Value::as_str))
+        .or_else(|| payload.get("thread_id").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        metadata.insert(
+            "spark.runtime.codex_app_server.thread_id".to_string(),
+            json!(thread_id),
+        );
+    }
+    if let Some(turn_id) = turn_event
+        .source
+        .app_turn_id
+        .as_deref()
+        .or_else(|| payload.get("turnId").and_then(Value::as_str))
+        .or_else(|| payload.get("turn_id").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        metadata.insert(
+            "spark.runtime.codex_app_server.turn_id".to_string(),
+            json!(turn_id),
+        );
+    }
+
+    let wait_guard = wait_clock.pause();
+    let active = crate::clarification::ActiveClarification::register(
+        clarification_id.clone(),
+        paths,
+        crate::clarification::ClarificationDelivery {
+            run_id: runtime.run_id.clone(),
+            turn_project_path: turn_project_path.to_string(),
+            conversation_id: conversation_id.to_string(),
+            agent_request_id: agent_request_id.clone(),
+            provider: provider.to_string(),
+            metadata,
+            is_form: form.is_some(),
+            question_ids: question_ids.clone(),
+            conversation_store: conversation_store.clone(),
+            storage_project_path: storage_project_path.clone(),
+        },
+        Some(wait_guard),
+    );
+    if !clarification_scope.track(active) {
+        return Ok(());
+    }
+
+    let emit_result: std::result::Result<(), String> = (|| {
+        runner
+            .write_gate_run_status(paths, &runtime.run_id, super::human::GateRunStatus::Waiting)
+            .map_err(|e| e.message)?;
+        for ((question_id, original_id), question) in question_ids.iter().zip(questions.iter()) {
+            let options = question
+                .get("options")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|option| {
+                    json!({
+                        "label": option["label"],
+                        "value": option["label"],
+                        "description": option["description"]
+                    })
+                })
+                .collect();
+            let mut event = crate::events::human_gate_pending_event(
+                &runtime.run_id,
+                question_id,
+                &runtime.node_id,
+                "",
+                question["question"].as_str().unwrap(),
+                None,
+                options,
+            );
+            event.payload.extend(BTreeMap::from([
+                ("origin".into(), json!("agent_clarification")),
+                ("clarification_id".into(), json!(clarification_id)),
+                ("agent_request_id".into(), json!(agent_request_id)),
+                ("agent_question_id".into(), json!(original_id)),
+                ("stage_index".into(), json!(runtime.stage_index)),
+                ("attempt".into(), json!(runtime.attempt)),
+                (
+                    "question_type".into(),
+                    json!(if form.is_some() { "FORM" } else { "FREEFORM" }),
+                ),
+            ]));
+            if question
+                .get("is_secret")
+                .or_else(|| question.get("isSecret"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                event.payload.insert("is_secret".into(), json!(true));
+            }
+            if let Some(form) = &form {
+                event.payload.insert("form".into(), form.clone());
+            }
+            runner.emit(runtime, event).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })();
+
+    if let Err(error) = emit_result {
+        clarification_scope.remove_by_id(&clarification_id);
+        return Err(error);
+    }
+    Ok(())
 }

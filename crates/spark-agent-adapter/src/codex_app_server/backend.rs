@@ -44,15 +44,6 @@ impl CodexAppServerBackend {
         request: AgentTurnRequest,
         event_sink: Option<AgentTurnEventSink>,
     ) -> Result<AgentTurnOutput, CodexAppServerError> {
-        self.run_codergen_turn(request, event_sink, None)
-    }
-
-    pub(crate) fn run_codergen_turn(
-        &self,
-        request: AgentTurnRequest,
-        event_sink: Option<AgentTurnEventSink>,
-        clarification_handler: Option<crate::codergen::ClarificationHandler>,
-    ) -> Result<AgentTurnOutput, CodexAppServerError> {
         let configuration = crate::config::captured_session_config(&request.metadata)
             .map_err(CodexAppServerError::configuration)?;
         let native = configuration.as_ref().map(|config| &config.native);
@@ -73,13 +64,26 @@ impl CodexAppServerBackend {
             ),
             Arc::downgrade(&stop),
         );
+        let questions = match request
+            .metadata
+            .get(crate::codergen::ALLOW_QUESTIONS_METADATA_KEY)
+            .and_then(serde_json::Value::as_bool)
+        {
+            Some(true) => super::client::CodexQuestions::DefaultMode,
+            Some(false) => super::client::CodexQuestions::Deny,
+            None => super::client::CodexQuestions::Chat,
+        };
         let mut client = CodexAppServerClient::connect_with_settings(
             PathBuf::from(&request.project_path),
             trace_path,
             native,
             crate::agent::agent_turn_env(&request.metadata),
             Some(Arc::clone(&stop)),
-            clarification_handler,
+            questions,
+            Some((
+                request.project_path.clone(),
+                request.conversation_id.clone(),
+            )),
         )
         // Startup can fail before a client exists to close the turn.
         .inspect_err(|_| stop.close())?;

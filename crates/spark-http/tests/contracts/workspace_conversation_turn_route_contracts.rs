@@ -871,6 +871,67 @@ async fn request_user_input_answer_route_continues_pending_requests() {
 }
 
 #[tokio::test]
+async fn workspace_request_user_input_answer_route_rejects_run_node_conversations() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let backend = ScriptedAgentTurnBackend::with_answer_outputs(Vec::new(), Vec::new());
+    let answer_requests = backend.answer_requests();
+    let app = crate::store_app(settings.clone(), Arc::new(backend));
+
+    let store = crate::shared_store(&settings.data_dir);
+    let repo = spark_storage::ConversationRepository::new(store);
+    let project_path = repo
+        .project_paths("/projects/run-node-isolation")
+        .expect("project paths")
+        .project_path;
+    let run_node_id = "run-1:work:0:0";
+    repo.start_execution_transcript(run_node_id, &project_path, "Work prompt", json!({}))
+        .expect("start run_node transcript");
+    repo.record_provider_event(
+        run_node_id,
+        &project_path,
+        "response",
+        &request_user_input_event(),
+        &std::collections::BTreeMap::new(),
+    )
+    .expect("record pending clarification segment");
+
+    let (status, body, _) = request_json(
+        app,
+        "POST",
+        &format!("/workspace/api/conversations/{run_node_id}/request-user-input/input-1/answer"),
+        Some(json!({
+            "project_path": "/projects/run-node-isolation",
+            "answers": {"decision": "Approve"}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("workflow run node")),
+        "{body}"
+    );
+    assert!(
+        answer_requests.lock().unwrap().is_empty(),
+        "workspace route must not deliver answers to a run_node turn"
+    );
+    let snapshot = repo
+        .read_snapshot(run_node_id, None)
+        .expect("read snapshot")
+        .expect("run_node snapshot");
+    let segment = snapshot["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|seg| seg["kind"] == "request_user_input")
+        .expect("question segment");
+    assert_eq!(segment["status"], "pending");
+    assert_eq!(segment["request_user_input"]["status"], "pending");
+}
+
+#[tokio::test]
 async fn request_user_input_answer_route_carries_a_typed_form_reply_end_to_end() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());

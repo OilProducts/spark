@@ -26,6 +26,7 @@ pub(super) struct PendingRequestUserInput {
     pub(super) request_id: String,
     pub(super) app_thread_id: Option<String>,
     pub(super) app_turn_id: Option<String>,
+    turn_scope: Option<(String, String)>,
     aliases: Vec<String>,
     state: Mutex<PendingRequestUserInputState>,
     /// The asking client's worker, woken once an answer is stored.
@@ -58,6 +59,7 @@ fn request_user_input_registry() -> &'static Mutex<BTreeMap<String, Arc<PendingR
 
 pub(super) fn register_request_user_input_response(
     message: &Value,
+    turn_scope: Option<(String, String)>,
     wake: Arc<Notify>,
 ) -> PendingRequestUserInputResponse {
     let params = message
@@ -82,6 +84,7 @@ pub(super) fn register_request_user_input_response(
         request_id,
         app_thread_id,
         app_turn_id,
+        turn_scope,
         aliases,
         state: Mutex::new(PendingRequestUserInputState::default()),
         wake,
@@ -147,20 +150,31 @@ fn push_unique_non_empty(values: &mut Vec<String>, value: &str) {
 }
 
 fn request_user_input_registry_keys(pending: &PendingRequestUserInput) -> Vec<String> {
-    pending
-        .aliases
-        .iter()
-        .flat_map(|alias| {
-            [
-                scoped_request_user_input_key(
-                    pending.app_thread_id.as_deref(),
-                    pending.app_turn_id.as_deref(),
-                    alias,
-                ),
-                alias_request_user_input_key(alias),
-            ]
-        })
-        .collect()
+    let mut keys = Vec::new();
+    for alias in &pending.aliases {
+        if let Some((project_path, conversation_id)) = &pending.turn_scope {
+            keys.push(turn_scoped_request_user_input_key(
+                project_path,
+                conversation_id,
+                alias,
+            ));
+        }
+        keys.push(scoped_request_user_input_key(
+            pending.app_thread_id.as_deref(),
+            pending.app_turn_id.as_deref(),
+            alias,
+        ));
+        keys.push(alias_request_user_input_key(alias));
+    }
+    keys
+}
+
+fn turn_scoped_request_user_input_key(
+    project_path: &str,
+    conversation_id: &str,
+    alias: &str,
+) -> String {
+    format!("turn\u{0}{project_path}\u{0}{conversation_id}\u{0}{alias}")
 }
 
 fn scoped_request_user_input_key(
@@ -201,10 +215,23 @@ pub(super) fn find_pending_request_user_input(
         ],
     )
     .or_else(|| non_empty(&request.assistant_turn_id).map(str::to_string));
-    let keys = [
-        scoped_request_user_input_key(app_thread_id.as_deref(), app_turn_id.as_deref(), alias),
-        alias_request_user_input_key(alias),
-    ];
+    let mut keys = Vec::with_capacity(3);
+    if let (Some(project_path), Some(conversation_id)) = (
+        non_empty(&request.project_path),
+        non_empty(&request.conversation_id),
+    ) {
+        keys.push(turn_scoped_request_user_input_key(
+            project_path,
+            conversation_id,
+            alias,
+        ));
+    }
+    keys.push(scoped_request_user_input_key(
+        app_thread_id.as_deref(),
+        app_turn_id.as_deref(),
+        alias,
+    ));
+    keys.push(alias_request_user_input_key(alias));
     let registry = request_user_input_registry().lock().ok()?;
     keys.iter().find_map(|key| registry.get(key).cloned())
 }

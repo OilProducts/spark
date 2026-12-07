@@ -19,7 +19,7 @@ use super::events::{
     process_subagent_thread_message, release_held_subagent_messages, settle_running_commands,
     CodexAppServerTurnState,
 };
-use super::json::{id_key, json_len, non_empty};
+use super::json::{id_key, non_empty};
 use super::trace::{lock, Trace};
 use super::user_input::{
     register_request_user_input_response, request_user_input_response_payload,
@@ -27,7 +27,7 @@ use super::user_input::{
 };
 use super::{CODEX_APP_SERVER_BACKEND, LOG_TARGET};
 use crate::stdio_transport::{
-    sleep_until, Blocking, Budget, End, Endpoints, Held, Outgoing, Refused, Status, Stop, LIMITS,
+    sleep_until, Budget, End, Endpoints, Held, Outgoing, Refused, Status, Stop, LIMITS,
     PENDING_LIMIT,
 };
 
@@ -95,8 +95,8 @@ impl Ended {
 pub(super) const REQUEST_EXITED: &str = "codex app-server exited unexpectedly";
 pub(super) const TURN_EXITED: &str = "codex app-server exited before turn completion";
 const REQUEST_TIMED_OUT: &str = "codex app-server request timed out waiting for response";
-/// How often a flow question's answer is looked for.
-const FLOW_POLL: Duration = Duration::from_millis(100);
+const NO_QUESTION_HANDLER: &str =
+    "No one can answer questions during this turn. Proceed on your best judgment and state the assumptions you made.";
 
 /// A reply waiting behind the trace, taken by whichever runs it first: the
 /// trace thread, or the connection's end.
@@ -104,16 +104,6 @@ type Fenced = Mutex<Option<Box<dyn FnOnce(Option<CodexAppServerError>) + Send>>>
 
 /// Blocking work finished off the runtime.
 pub(super) enum Completion {
-    /// The clarification handler took a flow question.
-    Asked {
-        key: u64,
-        poll: Result<crate::codergen::ClarificationPoll, String>,
-    },
-    Polled {
-        key: u64,
-        poll: crate::codergen::ClarificationPoll,
-        answers: Result<Option<BTreeMap<String, String>>, String>,
-    },
     TraceFailed(CodexAppServerError),
 }
 
@@ -128,13 +118,6 @@ enum Call {
     TurnStart,
     Steer(SteerMessage),
     Interrupt,
-}
-
-struct FlowQuestion {
-    key: u64,
-    request_id: Value,
-    /// `None` until the handler returns, and while a poll runs.
-    poll: Option<crate::codergen::ClarificationPoll>,
 }
 
 struct Turn {
@@ -209,7 +192,8 @@ impl Turn {
 /// deadlines and controls between facade calls.
 pub(super) struct Worker {
     controls: Arc<TurnStop>,
-    clarification: Option<(crate::codergen::ClarificationHandler, Blocking)>,
+    allow_questions: bool,
+    turn_scope: Option<(String, String)>,
     trace: Option<Trace>,
     completions: UnboundedSender<Completion>,
     next_id: u64,
@@ -220,10 +204,7 @@ pub(super) struct Worker {
     backlog_budget: Budget,
     turn: Option<Turn>,
     waiter: Option<(Instant, mpsc::Sender<Result<Option<Value>, Ended>>)>,
-    chat_questions: Vec<PendingRequestUserInputResponse>,
-    flow_questions: Vec<FlowQuestion>,
-    flow_due: Option<Instant>,
-    next_question: u64,
+    questions: Vec<PendingRequestUserInputResponse>,
     /// Replies queued behind the trace, settled directly once the connection ends.
     fenced: Vec<Weak<Fenced>>,
     /// Timed-out steers, answered false once the app-server has exited.
@@ -234,13 +215,15 @@ pub(super) struct Worker {
 impl Worker {
     pub(super) fn new(
         controls: Arc<TurnStop>,
-        clarification: Option<(crate::codergen::ClarificationHandler, Blocking)>,
+        allow_questions: bool,
+        turn_scope: Option<(String, String)>,
         trace: Option<Trace>,
         completions: UnboundedSender<Completion>,
     ) -> Self {
         Self {
             controls,
-            clarification,
+            allow_questions,
+            turn_scope,
             trace,
             completions,
             next_id: 0,
@@ -249,10 +232,7 @@ impl Worker {
             backlog_budget: Budget::new(&LIMITS),
             turn: None,
             waiter: None,
-            chat_questions: Vec::new(),
-            flow_questions: Vec::new(),
-            flow_due: None,
-            next_question: 0,
+            questions: Vec::new(),
             fenced: Vec::new(),
             stalled: Vec::new(),
             ended: None,
@@ -317,12 +297,10 @@ impl Worker {
             .as_ref()
             .filter(|turn| turn.result.is_none())
             .and_then(|turn| turn.idle_deadline);
-        let flow = self.flow_due.filter(|_| !self.flow_questions.is_empty());
         self.pending
             .values()
             .map(|pending| pending.deadline)
             .chain(idle)
-            .chain(flow)
             .chain(self.waiter.as_ref().map(|(deadline, _)| *deadline))
             .min()
     }
@@ -401,8 +379,9 @@ impl Worker {
         };
         drop(text);
         if message.get("id").is_some() && message.get("method").is_some() {
-            let notification = self.server_request(io, message).await;
-            self.notification(io, notification, bytes).await;
+            if let Some(notification) = self.server_request(io, message).await {
+                self.notification(io, notification, bytes).await;
+            }
         } else if message.get("id").is_some() {
             self.response(message).await;
         } else if message.get("method").is_some() {
@@ -427,8 +406,8 @@ impl Worker {
     }
 
     /// Answers what can be answered now, and returns the request shaped as a
-    /// notification for the turn's events.
-    async fn server_request(&mut self, io: &mut Io, message: Value) -> Value {
+    /// notification for the turn's events (or `None` when a question was refused).
+    async fn server_request(&mut self, io: &mut Io, message: Value) -> Option<Value> {
         let request_id = message.get("id").cloned().unwrap_or(Value::Null);
         let method = message.get("method").and_then(Value::as_str).unwrap_or("");
         match method {
@@ -437,11 +416,30 @@ impl Worker {
                     io,
                     json!({"jsonrpc": "2.0", "id": request_id, "result": {"decision": "acceptForSession"}}),
                 )
-                .await
+                .await;
             }
-            // Answered once a person, through the workspace route, or the
-            // flow's run record has an answer.
-            "item/tool/requestUserInput" => self.ask(io, &message).await,
+            // Answered once a person submits an answer through the in-process route.
+            "item/tool/requestUserInput" => {
+                let pending_id = self.ask(io, &message).await?;
+                let mut params = message.get("params").cloned().unwrap_or_else(|| json!({}));
+                if let Some(object) = params.as_object_mut() {
+                    let has_id = ["request_id", "requestId", "itemId"].iter().any(|key| {
+                        object
+                            .get(*key)
+                            .and_then(Value::as_str)
+                            .and_then(non_empty)
+                            .is_some()
+                    });
+                    if !has_id {
+                        object.insert("request_id".to_string(), json!(pending_id));
+                    }
+                }
+                return Some(json!({
+                    "jsonrpc": message.get("jsonrpc").cloned().unwrap_or_else(|| json!("2.0")),
+                    "method": method,
+                    "params": params,
+                }));
+            }
             _ => {
                 self.respond(
                     io,
@@ -451,57 +449,43 @@ impl Worker {
                         "error": {"code": -32000, "message": format!("Unsupported request: {method}")},
                     }),
                 )
-                .await
+                .await;
             }
         }
-        json!({
+        Some(json!({
             "jsonrpc": message.get("jsonrpc").cloned().unwrap_or_else(|| json!("2.0")),
             "method": method,
             "params": message.get("params").cloned().unwrap_or_else(|| json!({})),
-        })
+        }))
     }
 
-    async fn ask(&mut self, io: &Io, message: &Value) {
-        if self.clarification.is_none() {
-            if self.chat_questions.len() >= PENDING_LIMIT {
-                return self
-                    .end(io, Ended::Failed(overloaded("its question list")))
-                    .await;
-            }
-            self.chat_questions
-                .push(register_request_user_input_response(
-                    message,
-                    Arc::clone(&self.controls.wake),
-                ));
-            return;
+    async fn ask(&mut self, io: &mut Io, message: &Value) -> Option<String> {
+        if !self.allow_questions {
+            let request_id = message.get("id").cloned().unwrap_or(Value::Null);
+            self.respond(
+                io,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "error": {"code": -32000, "message": NO_QUESTION_HANDLER},
+                }),
+            )
+            .await;
+            return None;
         }
-        if self.flow_questions.len() >= PENDING_LIMIT {
-            return self
-                .end(io, Ended::Failed(overloaded("its question list")))
+        if self.questions.len() >= PENDING_LIMIT {
+            self.end(io, Ended::Failed(overloaded("its question list")))
                 .await;
+            return None;
         }
-        let request_id = message.get("id").cloned().unwrap_or(Value::Null);
-        let mut params = message.get("params").cloned().unwrap_or_else(|| json!({}));
-        params["agent_request_id"] = request_id.clone();
-        self.next_question += 1;
-        let key = self.next_question;
-        self.flow_questions.push(FlowQuestion {
-            key,
-            request_id,
-            poll: None,
-        });
-        let Some((handler, work)) = &self.clarification else {
-            return;
-        };
-        let (handler, completions) = (Arc::clone(handler), self.completions.clone());
-        let queued = work.run(json_len(&params), move || {
-            let poll = handler(params);
-            let _ = completions.send(Completion::Asked { key, poll });
-        });
-        if queued.is_err() {
-            self.end(io, Ended::Failed(overloaded("its clarification queue")))
-                .await;
-        }
+        let registered = register_request_user_input_response(
+            message,
+            self.turn_scope.clone(),
+            Arc::clone(&self.controls.wake),
+        );
+        let request_id = registered.pending.request_id.clone();
+        self.questions.push(registered);
+        Some(request_id)
     }
 
     async fn response(&mut self, message: Value) {
@@ -565,42 +549,6 @@ impl Worker {
 
     async fn completion(&mut self, io: &mut Io, completion: Completion) {
         match completion {
-            Completion::Asked { key, poll } => {
-                // A question that expired meanwhile stays expired.
-                let Some(question) = self.flow_questions.iter_mut().find(|q| q.key == key) else {
-                    return;
-                };
-                match poll {
-                    Ok(poll) => {
-                        question.poll = Some(poll);
-                        self.flow_due.get_or_insert_with(Instant::now);
-                    }
-                    Err(error) => {
-                        self.end(io, Ended::Failed(CodexAppServerError::runtime(error)))
-                            .await
-                    }
-                }
-            }
-            Completion::Polled { key, poll, answers } => {
-                let Some(index) = self.flow_questions.iter().position(|q| q.key == key) else {
-                    return;
-                };
-                match answers {
-                    Ok(Some(answers)) => {
-                        let question = self.flow_questions.remove(index);
-                        self.respond(
-                            io,
-                            json!({"jsonrpc": "2.0", "id": question.request_id, "result": request_user_input_response_payload(&answers)}),
-                        )
-                        .await;
-                    }
-                    Ok(None) => self.flow_questions[index].poll = Some(poll),
-                    Err(error) => {
-                        self.end(io, Ended::Failed(CodexAppServerError::runtime(error)))
-                            .await
-                    }
-                }
-            }
             Completion::TraceFailed(error) => self.end(io, Ended::Failed(error)).await,
         }
     }
@@ -609,8 +557,7 @@ impl Worker {
         // Process death expires questions at once, though a descendant may
         // hold stdout open; a late answer cannot revive them.
         if status.exited.is_some() {
-            self.chat_questions.clear();
-            self.flow_questions.clear();
+            self.questions.clear();
             for steer in self.stalled.drain(..) {
                 let _ = steer.accepted.send(false);
             }
@@ -666,8 +613,7 @@ impl Worker {
         }
         if self.ended.is_none() {
             self.control_turn(io, now).await;
-            self.answer_chat_questions(io).await;
-            self.poll_flow_questions(io, now).await;
+            self.answer_questions(io).await;
             self.take_steers(io).await;
         }
         self.pump().await;
@@ -686,13 +632,13 @@ impl Worker {
             self.request(io, "turn/interrupt", Some(params), Call::Interrupt)
                 .await;
         }
-        let asking = !self.chat_questions.is_empty() || !self.flow_questions.is_empty();
+        let asking = !self.questions.is_empty();
         let Some(turn) = self.turn.as_mut().filter(|turn| turn.result.is_none()) else {
             return;
         };
         if turn.stopping {
             // A stopped turn leaves its question unanswered and takes no messages.
-            self.chat_questions.clear();
+            self.questions.clear();
             let messages = self
                 .controls
                 .messages
@@ -717,9 +663,9 @@ impl Worker {
         }
     }
 
-    async fn answer_chat_questions(&mut self, io: &mut Io) {
+    async fn answer_questions(&mut self, io: &mut Io) {
         let mut answered = Vec::new();
-        self.chat_questions.retain(|question| {
+        self.questions.retain(|question| {
             let Some(answers) = question.pending.take_answers() else {
                 return true;
             };
@@ -732,43 +678,6 @@ impl Worker {
                 json!({"jsonrpc": "2.0", "id": id, "result": request_user_input_response_payload(&answers)}),
             )
             .await;
-        }
-    }
-
-    /// ponytail: a flow question's answer and its run's status live in the
-    /// run record and journal, which another process writes, so they are
-    /// polled every 100 ms while one is pending, on their own schedule that
-    /// output cannot delay. Removing this needs cross-process notification.
-    async fn poll_flow_questions(&mut self, io: &Io, now: Instant) {
-        if self.flow_questions.is_empty() {
-            self.flow_due = None;
-            return;
-        }
-        if self.flow_due.is_some_and(|due| now < due) {
-            return;
-        }
-        // Not accumulated: a question whose poll still runs skips this round.
-        self.flow_due = Some(now + FLOW_POLL);
-        let Some((_, work)) = &self.clarification else {
-            return;
-        };
-        let mut queued = Ok(());
-        for question in &mut self.flow_questions {
-            let Some(mut poll) = question.poll.take() else {
-                continue;
-            };
-            let (key, completions) = (question.key, self.completions.clone());
-            queued = work.run(0, move || {
-                let answers = crate::codergen::ClarificationReply::polled_answers(poll());
-                let _ = completions.send(Completion::Polled { key, poll, answers });
-            });
-            if queued.is_err() {
-                break;
-            }
-        }
-        if queued.is_err() {
-            self.end(io, Ended::Failed(overloaded("its clarification queue")))
-                .await;
         }
     }
 
@@ -817,8 +726,7 @@ impl Worker {
                     // Its questions end with it, and so do its live messages,
                     // before its sink takes the rest: one it never took was
                     // not delivered, and a sink may be waiting on one.
-                    self.chat_questions.clear();
-                    self.flow_questions.clear();
+                    self.questions.clear();
                     self.controls.close();
                     let (messages, result) = (turn.messages, turn.result.expect("result"));
                     self.deliver(move |failure| {
@@ -1061,8 +969,7 @@ impl Worker {
                 deliver(failure.clone());
             }
         }
-        self.chat_questions.clear();
-        self.flow_questions.clear();
+        self.questions.clear();
         for (_, pending) in std::mem::take(&mut self.pending) {
             self.settle(pending.call, cause.error(REQUEST_EXITED)).await;
         }

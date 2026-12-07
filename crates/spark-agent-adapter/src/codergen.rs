@@ -721,39 +721,87 @@ impl CodergenStreamEvent {
 /// transcripts stream while a node is still executing.
 pub type CodergenEventSink = std::sync::Arc<dyn Fn(CodergenStreamEvent) + Send + Sync>;
 
-/// A flow clarification's answer: one per question ID, or a form's typed
-/// reply as one atomic answer.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ClarificationReply {
-    Answers(BTreeMap<String, String>),
-    Form(spark_common::forms::FormReply),
+/// Request metadata controlling whether an agent-node turn accepts user questions.
+pub const ALLOW_QUESTIONS_METADATA_KEY: &str = "spark.runtime.codergen.allow_questions";
+
+/// Shared clock-pause state for a running agent node's timeout watcher.
+/// Calling [`pause`] returns a [`HumanWait`] guard that pauses the node
+/// timeout clock until dropped.
+#[derive(Clone, Default)]
+pub struct HumanWaitClock {
+    inner: std::sync::Arc<std::sync::Mutex<HumanWaits>>,
 }
 
-impl ClarificationReply {
-    /// The answers questions take; a form reply answers none.
-    pub fn answers(self) -> Result<BTreeMap<String, String>, String> {
-        match self {
-            Self::Answers(answers) => Ok(answers),
-            Self::Form(_) => Err("A form reply cannot answer questions.".to_string()),
+#[derive(Default)]
+struct HumanWaits {
+    open: usize,
+    since: Option<std::time::Instant>,
+    total: std::time::Duration,
+}
+
+/// One question waiting for its answer; pauses the node timeout clock until dropped.
+pub struct HumanWait(std::sync::Arc<std::sync::Mutex<HumanWaits>>);
+
+impl HumanWaitClock {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn pause(&self) -> HumanWait {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if state.open == 0 {
+            state.since = Some(std::time::Instant::now());
+        }
+        state.open += 1;
+        drop(state);
+        HumanWait(std::sync::Arc::clone(&self.inner))
+    }
+
+    pub(crate) fn total(&self) -> std::time::Duration {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .total
+    }
+
+    pub(crate) fn is_expired(
+        &self,
+        deadline: std::time::Instant,
+        baseline: std::time::Duration,
+    ) -> bool {
+        let state = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        state.open == 0
+            && deadline
+                .checked_add(state.total.saturating_sub(baseline))
+                .is_some_and(|at| std::time::Instant::now() >= at)
+    }
+}
+
+impl Drop for HumanWait {
+    fn drop(&mut self) {
+        let mut state = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        state.open = state.open.saturating_sub(1);
+        if state.open == 0 {
+            if let Some(since) = state.since.take() {
+                state.total += since.elapsed();
+            }
         }
     }
-
-    /// Questions' answers from a poll, once there are any.
-    pub fn polled_answers(
-        polled: Result<Option<Self>, String>,
-    ) -> Result<Option<BTreeMap<String, String>>, String> {
-        polled.and_then(|reply| reply.map(Self::answers).transpose())
-    }
 }
 
-pub type ClarificationPoll = Box<dyn FnMut() -> Result<Option<ClarificationReply>, String> + Send>;
-pub type ClarificationHandler =
-    std::sync::Arc<dyn Fn(Value) -> Result<ClarificationPoll, String> + Send + Sync>;
 /// Reports whether the node's run has been canceled.
 pub type CancelCheck = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
 pub trait CodergenBackend {
-    fn set_clarification_handler(&mut self, _handler: ClarificationHandler) {}
+    fn set_allow_questions(&mut self, _allow: bool) {}
+
+    fn set_human_wait_clock(&mut self, _clock: HumanWaitClock) {}
 
     fn set_cancel_check(&mut self, _check: CancelCheck) {}
 
