@@ -469,11 +469,19 @@ fn every_delegation_seals_once_whatever_stops_on_the_way() {
     let events = spark_storage::ConversationRepository::new(store)
         .inbox_events(OWNER)
         .unwrap();
-    let runs = attractor_runtime::RunStore::for_runs_root(attractor_runtime::RunsRoot::Home(
-        pair.b.data_dir(),
-    ))
-    .list_run_records()
-    .unwrap();
+    let run_store = attractor_runtime::RunStore::for_home(pair.b.data_dir());
+    let runs: Vec<_> = run_store
+        .list_run_records()
+        .unwrap()
+        .into_iter()
+        .map(|run| {
+            run_store
+                .read_run_meta(&run.run_id)
+                .unwrap()
+                .and_then(|meta| meta.record)
+                .unwrap_or(run)
+        })
+        .collect();
     for (id, launches) in [
         (&sent_late, 1..=1),
         (&canceled_unsent, 0..=0),
@@ -572,9 +580,7 @@ fn a_flow_tool_delegates_through_its_own_server() {
         launched.text().unwrap()
     );
 
-    let runs = attractor_runtime::RunStore::for_runs_root(attractor_runtime::RunsRoot::Home(
-        pair.a.data_dir(),
-    ));
+    let runs = attractor_runtime::RunStore::for_home(pair.a.data_dir());
     let mut status = String::new();
     wait_for("the handoff run to end on A", || {
         status = runs

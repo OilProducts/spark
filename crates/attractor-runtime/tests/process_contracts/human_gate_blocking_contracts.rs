@@ -46,9 +46,7 @@ fn gate_flow() -> FlowDefinition {
 }
 
 fn temp_store(temp: &tempfile::TempDir) -> RunStore {
-    RunStore::for_runs_root(attractor_runtime::RunsRoot::Home(
-        temp.path().join("spark-home"),
-    ))
+    RunStore::for_home(temp.path().join("spark-home"))
 }
 
 fn record(run_id: &str, project_path: &Path) -> RunRecord {
@@ -499,4 +497,161 @@ fn only_decision_ids_answer_a_gate_even_when_labels_collide() {
     let record = final_record(&store, &paths);
     assert_eq!(record.outcome.as_deref(), Some("failure"));
     assert_eq!(record.outcome_reason_code.as_deref(), Some("rejected"));
+}
+
+#[test]
+fn condvar_human_gate_wakes_promptly_on_answer_and_cancel() {
+    // 1. Prompt wakeup on answer (well below the 1s safety timeout).
+    let temp = tempfile::tempdir().expect("tempdir");
+    let runner = RuntimeHandlerRunner::new().with_blocking_human_gates();
+    let harness = spawn_gate_run(&temp, "run-gate-condvar-answer", runner);
+    let (question_id, _) = wait_for_pending_gate(&harness);
+
+    let answered_at = std::time::Instant::now();
+    answer(
+        &harness,
+        "run-gate-condvar-answer",
+        &question_id,
+        "approve",
+        None,
+    );
+    let result = join_run(harness);
+    assert_eq!(result.status, "completed");
+    assert!(
+        answered_at.elapsed() < Duration::from_millis(800),
+        "Condvar wakeup on answer should not wait for 1s safety timeout: {:?}",
+        answered_at.elapsed()
+    );
+
+    // 2. Prompt wakeup on request_cancel.
+    let temp = tempfile::tempdir().expect("tempdir");
+    let runner = RuntimeHandlerRunner::new().with_blocking_human_gates();
+    let harness = spawn_gate_run(&temp, "run-gate-condvar-cancel", runner);
+    let _ = wait_for_pending_gate(&harness);
+
+    let canceled_at = std::time::Instant::now();
+    RuntimeControls::new(harness.store.clone())
+        .request_cancel("run-gate-condvar-cancel")
+        .expect("request cancel");
+    let result = join_run(harness);
+    assert_eq!(result.status, "canceled");
+    assert!(
+        canceled_at.elapsed() < Duration::from_millis(800),
+        "Condvar wakeup on cancel should not wait for 1s safety timeout: {:?}",
+        canceled_at.elapsed()
+    );
+}
+
+#[test]
+fn parallel_branches_blocked_on_human_gates_wake_independently_via_condvar() {
+    let flow = serde_json::from_value::<FlowDefinition>(json!({
+        "schema_version": "2",
+        "id": "parallel_human_gates",
+        "title": "Parallel human gates",
+        "nodes": {
+            "start": {
+                "kind": "start",
+                "routes": {"next": {"to": "fork", "description": "Fan out."}}
+            },
+            "fork": {
+                "kind": "parallel",
+                "config": {
+                    "kind": "parallel",
+                    "branches": ["gate_a", "gate_b"],
+                    "join": "join"
+                }
+            },
+            "gate_a": {
+                "kind": "human_gate",
+                "config": {"kind": "human_gate", "prompt": "Approve branch A?"},
+                "routes": {
+                    "approve_a": {"to": "join", "description": "Approve A.", "label": "Approve A"}
+                }
+            },
+            "gate_b": {
+                "kind": "human_gate",
+                "config": {"kind": "human_gate", "prompt": "Approve branch B?"},
+                "routes": {
+                    "approve_b": {"to": "join", "description": "Approve B.", "label": "Approve B"}
+                }
+            },
+            "join": {
+                "kind": "fan_in",
+                "config": {"kind": "fan_in"},
+                "routes": {"next": {"to": "done_ok", "description": "Finish."}}
+            },
+            "done_ok": {
+                "kind": "exit",
+                "config": {
+                    "kind": "exit",
+                    "result": {"name": "completed", "outcome": "success"},
+                    "result_summary": false
+                }
+            },
+            "done_err": {
+                "kind": "exit",
+                "config": {
+                    "kind": "exit",
+                    "result": {"name": "failed", "outcome": "failure"},
+                    "result_summary": false
+                }
+            }
+        }
+    }))
+    .expect("parallel gate flow");
+    let temp = tempfile::tempdir().expect("tempdir");
+    let runner = RuntimeHandlerRunner::new().with_blocking_human_gates();
+    let harness = spawn_flow_run(&temp, "run-parallel-gates", runner, flow);
+
+    // Wait until BOTH parallel branches publish their pending human_gate events.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let (question_a, question_b) = loop {
+        let events = harness
+            .store
+            .read_raw_events(&harness.paths)
+            .unwrap_or_default();
+        let find_q = |node: &str| {
+            events.iter().find_map(|event| {
+                (event.event_type == "human_gate"
+                    && event.payload.get("node_id").and_then(Value::as_str) == Some(node))
+                .then(|| {
+                    event
+                        .payload
+                        .get("question_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .flatten()
+            })
+        };
+        if let (Some(qa), Some(qb)) = (find_q("gate_a"), find_q("gate_b")) {
+            break (qa, qb);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "both parallel gates did not publish in time: {events:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    // Answer gate B first, then gate A; both Condvar waiters must wake independently.
+    answer(
+        &harness,
+        "run-parallel-gates",
+        &question_b,
+        "approve_b",
+        None,
+    );
+    answer(
+        &harness,
+        "run-parallel-gates",
+        &question_a,
+        "approve_a",
+        None,
+    );
+
+    let (store, paths) = (harness.store.clone(), harness.paths.clone());
+    let result = join_run(harness);
+    assert_eq!(result.status, "completed");
+    assert_eq!(final_record(&store, &paths).status, "completed");
 }

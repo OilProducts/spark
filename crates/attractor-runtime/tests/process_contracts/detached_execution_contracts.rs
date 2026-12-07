@@ -34,9 +34,7 @@ fn simple_flow() -> FlowDefinition {
 }
 
 fn temp_store(temp: &tempfile::TempDir) -> RunStore {
-    RunStore::for_runs_root(attractor_runtime::RunsRoot::Home(
-        temp.path().join("spark-home"),
-    ))
+    RunStore::for_home(temp.path().join("spark-home"))
 }
 
 fn record(run_id: &str, project_path: &Path) -> RunRecord {

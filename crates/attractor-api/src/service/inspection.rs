@@ -279,7 +279,7 @@ fn pipeline_detail_payload(bundle: &RunBundle, children: &[RunBundle]) -> Value 
         "child_runs".to_string(),
         json!(child_run_summaries(children)),
     );
-    let executions = RunStore::for_runs_root(bundle.paths.runs_root.clone())
+    let executions = RunStore::for_paths(&bundle.paths)
         .list_node_executions(&bundle.paths)
         .unwrap_or_default();
     payload.insert("executions".to_string(), json!(executions));
@@ -342,7 +342,7 @@ fn child_run_summaries(children: &[RunBundle]) -> Vec<Value> {
             {
                 record.project_path = project_path.clone();
             }
-            let executions = RunStore::for_runs_root(child.paths.runs_root.clone())
+            let executions = RunStore::for_paths(&child.paths)
                 .list_node_executions(&child.paths)
                 .unwrap_or_default();
             json!({

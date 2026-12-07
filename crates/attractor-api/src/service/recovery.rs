@@ -155,10 +155,6 @@ impl AttractorApiService {
 
         for record in records {
             let run_id = record.run_id.as_str();
-            if record.status == attractor_core::RUN_STATUS_UNREADABLE {
-                failed.push(json!({"run_id": run_id, "error": record.last_error}));
-                continue;
-            }
             // Lineage repair updates durable records while `records` remains an
             // intentionally stable snapshot. Never let that stale snapshot
             // restart a run we just made terminal.

@@ -21,12 +21,12 @@ use super::{
     HANDLER_PARALLEL, HANDLER_START, HANDLER_SWITCH, HANDLER_TOOL, HANDLER_WAIT_HUMAN,
 };
 use crate::error::Result;
-use crate::events::append_event;
 use crate::executor::{
     outcome_from_node_error, panic_payload_message, NodeExecutionRequest, NodeExecutor,
     RuntimeNodeError,
 };
 use crate::paths::RunRootPaths;
+use crate::store::RunStore;
 
 pub type RuntimeHandlerFn =
     Box<dyn FnMut(HandlerRuntime) -> std::result::Result<Outcome, RuntimeNodeError> + Send>;
@@ -159,7 +159,6 @@ pub struct RuntimeHandlerRunner {
     pub(super) codergen_backend_factory: Option<CodergenBackendFactory>,
     pub(super) codergen_intervention_broker:
         Option<spark_agent_adapter::CodergenSessionInterventionBroker>,
-    event_append_lock: Arc<Mutex<()>>,
     child_run_launcher: Option<ChildRunLauncher>,
     child_status_resolver: Option<ChildStatusResolver>,
     child_intervention_requester: Option<ChildInterventionRequester>,
@@ -182,7 +181,6 @@ impl RuntimeHandlerRunner {
             interviewer: Arc::new(Mutex::new(Box::<QueueInterviewer>::default())),
             codergen_backend_factory: None,
             codergen_intervention_broker: None,
-            event_append_lock: Arc::new(Mutex::new(())),
             child_run_launcher: None,
             child_status_resolver: None,
             child_intervention_requester: None,
@@ -238,18 +236,11 @@ impl RuntimeHandlerRunner {
         paths: &RunRootPaths,
         event: attractor_core::RawRuntimeEvent,
     ) -> Result<attractor_core::RawRuntimeEvent> {
-        let _guard = self.event_append_lock.lock().map_err(|_| {
-            crate::error::RuntimeStorageError::io(
-                "lock runtime event append",
-                paths.events_jsonl(),
-                std::io::Error::other("runtime event append lock poisoned"),
-            )
-        })?;
-        let event = append_event(paths, event)?;
-        if let Some(observer) = &self.run_event_observer {
-            observer(&paths.run_id);
+        let mut store = RunStore::for_paths(paths);
+        if let Some(observer) = self.run_event_observer.clone() {
+            store = store.with_run_event_observer(observer);
         }
-        Ok(event)
+        store.append_event(paths, event)
     }
 
     pub fn notify_run_event(&self, run_id: &str) {
@@ -467,14 +458,7 @@ impl RuntimeHandlerRunner {
         event: attractor_core::RawRuntimeEvent,
     ) -> Result<()> {
         if let Some(paths) = &runtime.run_paths {
-            let _guard = self.event_append_lock.lock().map_err(|_| {
-                crate::error::RuntimeStorageError::io(
-                    "lock runtime event append",
-                    paths.events_jsonl(),
-                    std::io::Error::other("runtime event append lock poisoned"),
-                )
-            })?;
-            append_event(paths, event)?;
+            RunStore::for_paths(paths).append_event(paths, event)?;
         }
         Ok(())
     }
@@ -535,12 +519,13 @@ fn execute_switch(runtime: &HandlerRuntime) -> Outcome {
 }
 
 pub(super) fn run_record_cancel_requested(paths: &RunRootPaths) -> bool {
-    crate::records::read_run_record(paths)
+    RunStore::for_paths(paths)
+        .run_status(&paths.run_id)
         .ok()
         .flatten()
-        .is_some_and(|record| {
+        .is_some_and(|status| {
             matches!(
-                crate::records::normalize_run_status(&record.status).as_str(),
+                crate::records::normalize_run_status(&status).as_str(),
                 "cancel_requested" | "canceled"
             )
         })

@@ -537,12 +537,6 @@ pub(crate) struct RunOwner {
 }
 
 /// The reserved owner context: `{"conversation_id": ...}`.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OwnerContext {
-    conversation_id: String,
-}
-
 fn internal(error: attractor_runtime::RuntimeStorageError) -> WorkspaceError {
     WorkspaceError::Internal(error.to_string())
 }
@@ -556,56 +550,19 @@ fn run_paths(
         .map_err(internal)
 }
 
-fn record_owner(record: &attractor_core::RunRecord) -> Option<String> {
-    let owner = record.launch_context.as_ref()?.get(OWNER_CONTEXT_KEY)?;
-    serde_json::from_value::<OwnerContext>(owner.clone())
-        .ok()
-        .map(|owner| owner.conversation_id)
-}
-
 /// The owner recorded at the launch of `run_id`'s root, if any.
 pub(crate) fn run_owner(
     settings: &SparkSettings,
     run_id: &str,
 ) -> WorkspaceResult<Option<RunOwner>> {
-    let key = (settings.runs_root(), run_id.to_string());
-    if let Some(owner) = run_owners().lock().unwrap().get(&key).cloned() {
-        return Ok(owner);
-    }
     let store = attractor_runtime::RunStore::for_settings(settings);
-    let Some(paths) = store.find_run_root(run_id).map_err(internal)? else {
+    let Some(owner) = store.run_owner(run_id).map_err(internal)? else {
         return Ok(None);
     };
-    let Some(record) = store.read_run_record(&paths).map_err(internal)? else {
-        return Ok(None);
-    };
-    let root_id = record.root_run_id.as_deref().unwrap_or(run_id);
-    let Some(paths) = store.find_run_root(root_id).map_err(internal)? else {
-        return Ok(None);
-    };
-    let Some(record) = store.read_run_record(&paths).map_err(internal)? else {
-        return Ok(None);
-    };
-    let owner = record_owner(&record).map(|conversation_id| RunOwner {
+    Ok(owner.owner_conversation_id.map(|conversation_id| RunOwner {
         conversation_id,
-        paths,
-    });
-    run_owners().lock().unwrap().insert(key, owner.clone());
-    Ok(owner)
-}
-
-/// Ownership is fixed at launch, so unowned runs are answered from memory.
-// ponytail: one entry per observed run for the process lifetime, like the publisher's cursors.
-#[allow(clippy::type_complexity)]
-fn run_owners() -> &'static std::sync::Mutex<
-    std::collections::HashMap<(spark_common::project::RunsRoot, String), Option<RunOwner>>,
-> {
-    static OWNERS: std::sync::OnceLock<
-        std::sync::Mutex<
-            std::collections::HashMap<(spark_common::project::RunsRoot, String), Option<RunOwner>>,
-        >,
-    > = std::sync::OnceLock::new();
-    OWNERS.get_or_init(Default::default)
+        paths: owner.root_paths,
+    }))
 }
 
 /// Hands a run tree's state to the conversation that owns it, and returns
@@ -643,15 +600,12 @@ pub fn deliver_run_events(
 pub fn recover(settings: &SparkSettings, store: &Arc<ConversationStore>) -> WorkspaceResult<()> {
     let repository = ConversationRepository::new(store.clone());
     let runs = attractor_runtime::RunStore::for_settings(settings);
-    for record in runs.list_run_records().map_err(internal)? {
+    for (conversation_id, record) in runs.list_owned_root_runs().map_err(internal)? {
         // Continued runs keep their source's owner but were never launched
         // from the conversation.
         if record.parent_run_id.is_some() || record.continued_from_run_id.is_some() {
             continue;
         }
-        let Some(conversation_id) = record_owner(&record) else {
-            continue;
-        };
         if repository
             .conversation_project_path(&conversation_id)?
             .is_some()

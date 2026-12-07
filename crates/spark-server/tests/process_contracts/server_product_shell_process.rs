@@ -658,19 +658,15 @@ fn wait_for_tree(data_dir: &Path, ready: impl Fn(&[Value]) -> bool) -> Vec<Value
 }
 
 fn run_records(data_dir: &Path) -> Vec<Value> {
-    let Ok(projects) = fs::read_dir(data_dir.join("projects")) else {
+    let db_path = data_dir.join(spark_storage::conversation::STATE_DATABASE_FILE_NAME);
+    if !db_path.is_file() {
         return Vec::new();
-    };
-    projects
-        .flatten()
-        .flat_map(|project| {
-            fs::read_dir(project.path().join("runs"))
-                .into_iter()
-                .flatten()
-                .flatten()
-        })
-        .filter_map(|run| fs::read(run.path().join("run.json")).ok())
-        .filter_map(|bytes| serde_json::from_slice(&bytes).ok())
+    }
+    attractor_runtime::RunStore::for_home(data_dir)
+        .list_run_records()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|record| serde_json::to_value(record).ok())
         .collect()
 }
 

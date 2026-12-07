@@ -349,25 +349,49 @@ mod incremental_usage_tests {
                 "terminal publication must retain publication progress"
             );
         }
-        let history = fs::read(paths.events_jsonl()).unwrap();
-        // Publication errors and empty journals must not erase the previous cursor.
-        for contents in [b"invalid json\n".as_slice(), b"".as_slice()] {
-            fs::write(paths.events_jsonl(), contents).unwrap();
-            assert!(run_live_publication(&settings, "failed-live", None)
-                .ok()
-                .flatten()
-                .and_then(|publication| publication.latest_sequence)
-                .is_none());
-            sender.send("failed-live".into()).unwrap();
-            assert_eq!(batch(&receiver).await, 0);
-            fs::write(paths.events_jsonl(), &history).unwrap();
-            sender.send("failed-live".into()).unwrap();
-            assert_eq!(
-                batch(&receiver).await,
-                0,
-                "publication failure must preserve cursor"
-            );
+        // Empty journals must not erase the previous publication cursor.
+        let conn = rusqlite::Connection::open(
+            settings
+                .data_dir
+                .join(spark_storage::conversation::STATE_DATABASE_FILE_NAME),
+        )
+        .unwrap();
+        let saved_rows: Vec<(i64, String, String, String)> = conn
+            .prepare(
+                "SELECT seq, event_type, emitted_at, payload FROM run_events \
+                 WHERE run_id = 'failed-live' ORDER BY seq ASC",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        conn.execute("DELETE FROM run_events WHERE run_id = 'failed-live'", [])
+            .unwrap();
+        assert!(run_live_publication(&settings, "failed-live", None)
+            .ok()
+            .flatten()
+            .and_then(|publication| publication.latest_sequence)
+            .is_none());
+        sender.send("failed-live".into()).unwrap();
+        assert_eq!(batch(&receiver).await, 0);
+        for (seq, event_type, emitted_at, payload) in saved_rows {
+            conn.execute(
+                "INSERT INTO run_events (run_id, seq, event_type, emitted_at, payload) \
+                 VALUES ('failed-live', ?1, ?2, ?3, ?4)",
+                rusqlite::params![seq, event_type, emitted_at, payload],
+            )
+            .unwrap();
         }
+        drop(conn);
+        sender.send("failed-live".into()).unwrap();
+        assert_eq!(
+            batch(&receiver).await,
+            0,
+            "publication failure must preserve cursor"
+        );
         store
             .append_event(&paths, RawRuntimeEvent::new("Log", "failed-live"))
             .unwrap();

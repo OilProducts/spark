@@ -22,7 +22,7 @@ use crate::events::{
     stage_completed_event_with_notes, stage_failed_event, stage_retrying_event,
     stage_started_event_for_attempt, stage_transition_event,
 };
-use crate::records::{mark_record_canceled, mark_record_paused, write_run_record};
+use crate::records::{mark_record_canceled, mark_record_paused};
 use crate::results::{
     canceled_run_result, failed_run_result, flow_has_result_summary, result_summary_request,
 };
@@ -1495,14 +1495,41 @@ fn finalize_completed<E: NodeExecutor>(
         visit_counts,
     )?;
     // Cancellation is persisted while a node runs; every completion route must honor it.
-    // Hold the record lock from this check through the completed write, so a cancel
-    // accepted in between cannot be overwritten.
-    let lock = crate::records::lock_run_record(paths)?;
-    if store
-        .read_run_record(paths)?
-        .is_some_and(|record| record.status == "cancel_requested")
-    {
-        drop(lock);
+    // Finalize record + events inside one SQLite BEGIN IMMEDIATE transaction so a
+    // cancel accepted concurrently cannot be overwritten.
+    record.status = "completed".to_string();
+    record.outcome = Some(outcome);
+    record.outcome_reason_code = outcome_reason_code.clone();
+    record.outcome_reason_message = outcome_reason_message.clone();
+    record.ended_at = Some(crate::events::utc_timestamp());
+    record.last_error.clear();
+    record.failure_kind = None;
+    refresh_record_usage(store, paths, record);
+    let finalized = store.finalize_run_with_events(
+        paths,
+        true,
+        record,
+        vec![
+            runtime_status_event(
+                run_id,
+                &record.status,
+                record.outcome.clone(),
+                record.outcome_reason_code.clone(),
+                record.outcome_reason_message.clone(),
+                None,
+            ),
+            pipeline_completed_event_with_reasons(
+                run_id,
+                current_node,
+                &record.status,
+                record.outcome.clone(),
+                record.outcome_reason_code.clone(),
+                record.outcome_reason_message.clone(),
+                artifact_count,
+            ),
+        ],
+    )?;
+    if finalized == crate::store::FinalizeRunResult::CancelRequested {
         return finalize_canceled(
             store,
             paths,
@@ -1518,39 +1545,6 @@ fn finalize_completed<E: NodeExecutor>(
             "aborted_by_user",
         );
     }
-    record.status = "completed".to_string();
-    record.outcome = Some(outcome);
-    record.outcome_reason_code = outcome_reason_code.clone();
-    record.outcome_reason_message = outcome_reason_message.clone();
-    record.ended_at = Some(crate::events::utc_timestamp());
-    record.last_error.clear();
-    record.failure_kind = None;
-    refresh_record_usage(store, paths, record);
-    write_run_record(paths, record)?;
-    drop(lock);
-    store.append_event(
-        paths,
-        runtime_status_event(
-            run_id,
-            &record.status,
-            record.outcome.clone(),
-            record.outcome_reason_code.clone(),
-            record.outcome_reason_message.clone(),
-            None,
-        ),
-    )?;
-    store.append_event(
-        paths,
-        pipeline_completed_event_with_reasons(
-            run_id,
-            current_node,
-            &record.status,
-            record.outcome.clone(),
-            record.outcome_reason_code.clone(),
-            record.outcome_reason_message.clone(),
-            artifact_count,
-        ),
-    )?;
     let summary = result_summary_request(
         flow,
         &checkpoint,
@@ -1650,15 +1644,33 @@ fn finalize_failed_unless_canceled<E: NodeExecutor>(
         retry_counts,
         visit_counts,
     )?;
-    // Hold the record lock from the check through the failed write, so a
-    // cancel accepted in between cannot be overwritten.
-    let lock = crate::records::lock_run_record(paths)?;
-    if honor_cancel
-        && store
-            .read_run_record(paths)?
-            .is_some_and(|record| record.status == "cancel_requested")
-    {
-        drop(lock);
+    // Finalize record + events inside one SQLite BEGIN IMMEDIATE transaction so a
+    // cancel accepted concurrently cannot be overwritten when honor_cancel is set.
+    record.status = "failed".to_string();
+    record.outcome = None;
+    record.outcome_reason_code = None;
+    record.outcome_reason_message = None;
+    record.ended_at = Some(crate::events::utc_timestamp());
+    record.last_error = failure_reason.clone();
+    record.failure_kind = Some(failure_kind);
+    refresh_record_usage(store, paths, record);
+    let finalized = store.finalize_run_with_events(
+        paths,
+        honor_cancel,
+        record,
+        vec![
+            runtime_status_event(
+                run_id,
+                &record.status,
+                None,
+                None,
+                None,
+                Some(failure_reason.clone()),
+            ),
+            pipeline_failed_event(run_id, current_node, &failure_reason, artifact_count),
+        ],
+    )?;
+    if finalized == crate::store::FinalizeRunResult::CancelRequested {
         return finalize_canceled(
             store,
             paths,
@@ -1674,31 +1686,6 @@ fn finalize_failed_unless_canceled<E: NodeExecutor>(
             "aborted_by_user",
         );
     }
-    record.status = "failed".to_string();
-    record.outcome = None;
-    record.outcome_reason_code = None;
-    record.outcome_reason_message = None;
-    record.ended_at = Some(crate::events::utc_timestamp());
-    record.last_error = failure_reason.clone();
-    record.failure_kind = Some(failure_kind);
-    refresh_record_usage(store, paths, record);
-    write_run_record(paths, record)?;
-    drop(lock);
-    store.append_event(
-        paths,
-        runtime_status_event(
-            run_id,
-            &record.status,
-            None,
-            None,
-            None,
-            Some(failure_reason.clone()),
-        ),
-    )?;
-    store.append_event(
-        paths,
-        pipeline_failed_event(run_id, current_node, &failure_reason, artifact_count),
-    )?;
     let summary = result_summary_request(
         flow,
         &checkpoint,
@@ -1752,11 +1739,14 @@ fn finalize_paused(
         visit_counts,
     )?;
     mark_record_paused(record);
-    write_run_record(paths, record)?;
-    store.append_event(paths, pipeline_paused_event(run_id, current_node))?;
-    store.append_event(
+    store.finalize_run_with_events(
         paths,
-        runtime_status_event(run_id, "paused", None, None, None, None),
+        false,
+        record,
+        vec![
+            pipeline_paused_event(run_id, current_node),
+            runtime_status_event(run_id, "paused", None, None, None, None),
+        ],
     )?;
     Ok(PipelineExecutionResult {
         status: "paused".to_string(),
@@ -1813,21 +1803,21 @@ fn finalize_canceled(
         visit_counts,
     )?;
     mark_record_canceled(record, last_error);
-    write_run_record(paths, record)?;
-    store.append_event(
+    store.finalize_run_with_events(
         paths,
-        runtime_status_event(
-            run_id,
-            "canceled",
-            None,
-            None,
-            None,
-            Some(last_error.to_string()),
-        ),
-    )?;
-    store.append_event(
-        paths,
-        pipeline_failed_event(run_id, current_node, last_error, node_outcomes.len()),
+        false,
+        record,
+        vec![
+            runtime_status_event(
+                run_id,
+                "canceled",
+                None,
+                None,
+                None,
+                Some(last_error.to_string()),
+            ),
+            pipeline_failed_event(run_id, current_node, last_error, node_outcomes.len()),
+        ],
     )?;
     store.write_result(paths, &canceled_run_result(run_id, last_error))?;
     Ok(PipelineExecutionResult {

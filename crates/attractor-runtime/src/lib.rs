@@ -31,7 +31,7 @@ pub use artifacts::{
     list_artifacts, write_node_artifacts, write_tool_output_log, write_tool_text_artifact,
     NodeArtifacts, ToolHookFailureRecord,
 };
-pub use checkpoints::{normalize_checkpoint_for_write, read_checkpoint, save_checkpoint};
+pub use checkpoints::normalize_checkpoint_for_write;
 pub use codergen::{codergen_outcome, RuntimeCodergen};
 pub use context::{
     apply_outcome_context_updates, checkpoint_from_context, clear_runtime_retry_context,
@@ -48,15 +48,15 @@ pub use controls::{
 };
 pub use error::{Result, RuntimeStorageError};
 pub use events::{
-    append_event, cancel_requested_event, checkpoint_saved_event,
-    child_intervention_requested_event, child_invocation_reset_event, child_run_completed_event,
-    child_run_started_event, cleanup_error_event, human_gate_answered_event,
-    human_gate_pending_event, human_intervention_requested_event, interview_completed_event,
-    interview_started_event, lifecycle_event, log_event, parallel_branch_completed_event,
+    cancel_requested_event, checkpoint_saved_event, child_intervention_requested_event,
+    child_invocation_reset_event, child_run_completed_event, child_run_started_event,
+    cleanup_error_event, human_gate_answered_event, human_gate_pending_event,
+    human_intervention_requested_event, interview_completed_event, interview_started_event,
+    lifecycle_event, log_event, parallel_branch_completed_event,
     parallel_branch_node_completed_event, parallel_branch_node_started_event,
     parallel_branch_started_event, parallel_completed_event, parallel_started_event,
     pipeline_completed_event_with_reasons, pipeline_failed_event, pipeline_retry_started_event,
-    pipeline_started_event, read_raw_events, recovery_decision_required_event, run_metadata_event,
+    pipeline_started_event, recovery_decision_required_event, run_metadata_event,
     run_metadata_event_with_graph_paths, runtime_status_event, stage_completed_event,
     stage_failed_event, stage_retrying_event, stage_started_event, stage_started_event_for_attempt,
     stage_transition_event, utc_timestamp,
@@ -77,7 +77,7 @@ pub use journals::{journal_entries_from_events, journal_entry_from_event};
 pub use paths::RunRootPaths;
 pub use records::{
     mark_record_cancel_requested, mark_record_canceled, mark_record_retry_started,
-    normalize_run_status, read_run_record, write_run_record,
+    normalize_run_status,
 };
 pub use results::{
     canceled_run_result, failed_run_result, read_materialized_run_result, result_summary_request,

@@ -206,11 +206,9 @@ impl RuntimeHandlerRunner {
                 } else {
                     "interrupted by restart before settlement"
                 };
-                crate::controls::RuntimeControls::new(RunStore::for_runs_root(
-                    paths.runs_root.clone(),
-                ))
-                .cancel_orphaned_children(&parent_run_id, Some(&runtime.node_id), reason)
-                .map_err(|error| RuntimeNodeError::runtime(error.to_string()))?;
+                crate::controls::RuntimeControls::new(RunStore::for_paths(paths))
+                    .cancel_orphaned_children(&parent_run_id, Some(&runtime.node_id), reason)
+                    .map_err(|error| RuntimeNodeError::runtime(error.to_string()))?;
             }
         }
 
@@ -223,7 +221,7 @@ impl RuntimeHandlerRunner {
             .run_paths
             .as_ref()
             .map(|paths| {
-                RunStore::for_runs_root(paths.runs_root.clone())
+                RunStore::for_paths(paths)
                     .next_child_invocation_index(&parent_run_id, &runtime.node_id)
             })
             .transpose()
@@ -333,8 +331,7 @@ impl RuntimeHandlerRunner {
                             if let Some(launcher) = self.child_run_launcher() {
                                 match worker_runtime.run_paths.as_ref() {
                                     Some(paths) => {
-                                        let store =
-                                            RunStore::for_runs_root(paths.runs_root.clone());
+                                        let store = RunStore::for_paths(paths);
                                         watch_owner_cancel(
                                             &worker_runtime,
                                             &store,

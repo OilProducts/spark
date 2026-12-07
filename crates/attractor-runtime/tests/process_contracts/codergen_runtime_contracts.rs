@@ -361,13 +361,13 @@ fn node_thinking_reaches_the_publisher_without_touching_the_run_record() {
     .expect("flow parses");
     let node = flow.nodes.get("task").expect("task").clone();
     let temp = tempdir().unwrap();
-    let paths = RunRootPaths::new(
-        attractor_runtime::RunsRoot::External(temp.path().into()),
-        "project",
-        "run-thinking",
-    )
-    .unwrap();
-    std::fs::create_dir_all(paths.logs_dir()).unwrap();
+    let run_store = attractor_runtime::RunStore::for_runs_dir(temp.path());
+    let paths = run_store
+        .create_run(attractor_runtime::CreateRunRequest {
+            record: attractor_core::RunRecord::new("run-thinking", "project"),
+            ..Default::default()
+        })
+        .unwrap();
     let store = spark_storage::ConversationStore::open(temp.path().join("spark-home")).unwrap();
     let seen_transient = Arc::new(Mutex::new(Vec::<(String, String, Value)>::new()));
     let observed = Arc::clone(&seen_transient);
@@ -1152,14 +1152,12 @@ impl spark_agent_adapter::CodergenBackend for CutOffStreamBackend {
 }
 
 fn run_paths(temp: &tempfile::TempDir) -> RunRootPaths {
-    let paths = RunRootPaths::new(
-        attractor_runtime::RunsRoot::External(temp.path().into()),
-        "project",
-        "run-1",
-    )
-    .unwrap();
-    std::fs::create_dir_all(paths.logs_dir()).unwrap();
-    paths
+    attractor_runtime::RunStore::for_runs_dir(temp.path())
+        .create_run(attractor_runtime::CreateRunRequest {
+            record: attractor_core::RunRecord::new("run-1", "project"),
+            ..Default::default()
+        })
+        .unwrap()
 }
 
 fn subagent_text(channel: &str, item: &str, text: &str) -> Value {
@@ -2176,7 +2174,15 @@ fn agent_task_runs_in_the_directory_named_by_runtime_workdir_from() {
             move || Box::new(backend.clone())
         });
         let mut record = attractor_core::RunRecord::new(
-            format!("run-workdir-{}", ws.unwrap_or("none")),
+            format!(
+                "run-workdir-{}-{}",
+                if workdir_from.is_some() {
+                    "from"
+                } else {
+                    "default"
+                },
+                ws.unwrap_or("none")
+            ),
             temp.path().to_string_lossy(),
         );
         record.provider = "codex".to_string();
@@ -2644,15 +2650,15 @@ fn agent_prompt_after(events: Vec<attractor_core::RawRuntimeEvent>) -> String {
     .expect("flow parses");
     let node = flow.nodes.get("task").expect("task").clone();
     let temp = tempdir().unwrap();
-    let paths = RunRootPaths::new(
-        attractor_runtime::RunsRoot::External(temp.path().into()),
-        "project",
-        "run-1",
-    )
-    .unwrap();
-    std::fs::create_dir_all(paths.logs_dir()).unwrap();
+    let run_store = attractor_runtime::RunStore::for_runs_dir(temp.path());
+    let paths = run_store
+        .create_run(attractor_runtime::CreateRunRequest {
+            record: attractor_core::RunRecord::new("run-1", "project"),
+            ..Default::default()
+        })
+        .unwrap();
     for event in events {
-        attractor_runtime::append_event(&paths, event).unwrap();
+        run_store.append_event(&paths, event).unwrap();
     }
     RuntimeHandlerRunner::new()
         .execute(NodeExecutionRequest {

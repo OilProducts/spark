@@ -747,66 +747,36 @@ fn without_a_generated_title_the_launch_summary_names_the_run_and_child_runs_get
     assert_eq!(stored_run_title(&settings, "child-run"), None);
 }
 
-/// An unreadable record can't name its project, so its run directory places it.
-#[test]
-fn the_runs_overview_reports_an_unreadable_run_under_its_project() {
-    let (temp, settings) = fixture();
-    let project = temp.path().join("project").to_string_lossy().into_owned();
-    let other = temp.path().join("other").to_string_lossy().into_owned();
-    let store = attractor_runtime::RunStore::for_settings(&settings);
-    let paths = store
-        .create_run(attractor_runtime::CreateRunRequest {
-            record: attractor_core::RunRecord::new("run-bad", project.as_str()),
-            ..Default::default()
-        })
-        .unwrap();
-    fs::write(paths.run_json(), b"").unwrap();
-    let conversations = spark_storage::ConversationStore::open(&settings.data_dir).unwrap();
-    let reported = |path: &str| {
-        let query = validate_live_query(spark_workspace::live::RawLiveQuery {
-            include_runs_overview: Some("true".into()),
-            runs_project_path: Some(path.into()),
-            ..Default::default()
-        })
-        .unwrap();
-        spark_workspace::live::initial_live_envelopes(&settings, &conversations, &query)
-            .unwrap()
-            .iter()
-            .any(|envelope| {
-                let payload = envelope.payload.to_string();
-                payload.contains("run-bad") && payload.contains("unreadable")
-            })
-    };
-    assert!(reported(&project));
-    assert!(!reported(&other));
-}
-
 /// An initial run subscription and a live publication replay the journal the
 /// same way: entries after the cursor, ending with a resync at a gap.
 #[test]
 fn run_journal_replay_stops_at_a_gap_for_subscriptions_and_publications() {
     let (temp, settings) = fixture();
     let project = temp.path().join("project").to_string_lossy().into_owned();
-    let paths = attractor_runtime::RunStore::for_settings(&settings)
+    let _paths = attractor_runtime::RunStore::for_settings(&settings)
         .create_run(attractor_runtime::CreateRunRequest {
             record: attractor_core::RunRecord::new("run-gap", project.as_str()),
             ..Default::default()
         })
         .unwrap();
-    // Sequence 3 is missing from the journal.
-    let lines = [1, 2, 4, 5]
-        .map(|sequence| {
-            json!({
-                "sequence": sequence,
-                "type": "StageStarted",
-                "run_id": "run-gap",
-                "emitted_at": "2026-07-08T12:00:00Z",
-                "name": "task"
-            })
-            .to_string()
-        })
-        .join("\n");
-    fs::write(paths.events_jsonl(), format!("{lines}\n")).unwrap();
+    // Replace the initial events with sequences 1, 2, 4, 5 (sequence 3 missing).
+    let conn = rusqlite::Connection::open(
+        settings
+            .data_dir
+            .join(spark_storage::conversation::STATE_DATABASE_FILE_NAME),
+    )
+    .unwrap();
+    conn.execute("DELETE FROM run_events WHERE run_id = 'run-gap'", [])
+        .unwrap();
+    for sequence in [1_i64, 2, 4, 5] {
+        conn.execute(
+            "INSERT INTO run_events (run_id, seq, event_type, emitted_at, payload) \
+             VALUES ('run-gap', ?1, 'StageStarted', '2026-07-08T12:00:00Z', '{\"name\":\"task\"}')",
+            [sequence],
+        )
+        .unwrap();
+    }
+    drop(conn);
     let conversations = spark_storage::ConversationStore::open(&settings.data_dir).unwrap();
     let replay = |run_id: &str, after: u64| {
         let publication =

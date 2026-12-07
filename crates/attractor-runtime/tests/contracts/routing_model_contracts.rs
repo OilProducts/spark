@@ -1474,9 +1474,10 @@ fn external_cancellation_of_a_fork_aborts_the_run_without_a_join() {
         seen.lock().unwrap().push(runtime.node_id.clone());
         if runtime.node_id == "a" {
             let paths = runtime.run_paths.clone().expect("run paths");
-            let mut record = attractor_runtime::read_run_record(&paths).unwrap().unwrap();
+            let store = RunStore::for_paths(&paths);
+            let mut record = store.read_run_record(&paths).unwrap().unwrap();
             attractor_runtime::mark_record_cancel_requested(&mut record);
-            attractor_runtime::write_run_record(&paths, &record).unwrap();
+            store.write_run_record(&paths, &record).unwrap();
             return Ok(completed("done"));
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -2046,9 +2047,9 @@ fn external_cancellation_stops_branch_tools_that_never_return_on_their_own() {
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
         std::thread::sleep(std::time::Duration::from_millis(200));
-        let mut record = attractor_runtime::read_run_record(&paths).unwrap().unwrap();
+        let mut record = canceler.read_run_record(&paths).unwrap().unwrap();
         attractor_runtime::mark_record_cancel_requested(&mut record);
-        attractor_runtime::write_run_record(&paths, &record).unwrap();
+        canceler.write_run_record(&paths, &record).unwrap();
     });
     let control_store = store.clone();
     let (runner, calls) = scripted_runner(script(&[("synth", vec![completed("done")])]), false);
@@ -2391,9 +2392,9 @@ fn canceling_a_branch_tool_stops_its_descendants_promptly() {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
-        let mut record = attractor_runtime::read_run_record(&paths).unwrap().unwrap();
+        let mut record = canceler.read_run_record(&paths).unwrap().unwrap();
         attractor_runtime::mark_record_cancel_requested(&mut record);
-        attractor_runtime::write_run_record(&paths, &record).unwrap();
+        canceler.write_run_record(&paths, &record).unwrap();
     });
     let control_store = store.clone();
     let (runner, _calls) = scripted_runner(script(&[("synth", vec![completed("done")])]), false);

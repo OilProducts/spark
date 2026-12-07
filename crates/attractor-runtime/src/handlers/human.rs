@@ -177,9 +177,9 @@ impl RuntimeHandlerRunner {
         })
     }
 
-    /// Publishes the pending question, marks the run `waiting`, and polls the
-    /// journal until the answer route records an InterviewCompleted for this
-    /// question — or a persisted cancel request interrupts the wait.
+    /// Publishes the pending question, marks the run `waiting`, and waits on
+    /// `StateDatabase::run_wakeup` until the answer route records an
+    /// `InterviewCompleted` for this question — or a cancel interrupts the wait.
     fn wait_for_human_gate_answer(
         &self,
         runtime: &HandlerRuntime,
@@ -191,8 +191,10 @@ impl RuntimeHandlerRunner {
             .run_paths
             .clone()
             .ok_or_else(|| RuntimeNodeError::runtime("human gate wait requires run paths"))?;
+        let store = crate::store::RunStore::for_paths(&paths);
         let question_id = format!("{}-{}", runtime.node_id, runtime.stage_index);
-        let flow_name = crate::records::read_run_record(&paths)
+        let flow_name = store
+            .read_run_record(&paths)
             .ok()
             .flatten()
             .map(|record| record.flow_name)
@@ -216,37 +218,47 @@ impl RuntimeHandlerRunner {
         .map_err(|error| RuntimeNodeError::runtime(error.to_string()))?;
         self.write_gate_run_status(&paths, &runtime.run_id, GateRunStatus::Waiting)?;
 
-        // Incremental answer scan: the first pass reads the whole journal
-        // (a resumed gate may find its answer already recorded); afterwards
-        // each 250 ms poll parses only bytes appended since the last poll,
-        // so an unanswered gate costs nothing while it blocks — and gates
-        // block until answered, by design.
-        let mut scan_offset: Option<u64> = None;
+        let database = store
+            .database()
+            .map_err(|error| RuntimeNodeError::runtime(error.to_string()))?;
+
+        // First pass scans existing InterviewCompleted rows newest-first (a
+        // resumed gate may find its answer already recorded); subsequent wakes
+        // query only rows with seq > last_seq via the run_events_type index.
+        let initial_events = database
+            .read(|tx| tx.interview_completed_events_after(&paths.run_id, 0))
+            .map_err(|error| RuntimeNodeError::runtime(error.to_string()))?;
+        let mut last_seq = initial_events.last().map(|event| event.seq).unwrap_or(0);
+        let initial_raw = initial_events
+            .into_iter()
+            .map(crate::store::stored_event_to_raw)
+            .collect::<Vec<_>>();
+        if let Some((choice, note)) =
+            valid_gate_answer(initial_raw.iter().rev(), &question_id, choices)
+        {
+            self.write_gate_run_status(&paths, &runtime.run_id, GateRunStatus::Running)?;
+            return Ok(HumanGateWaitResult::Answered(choice, note));
+        }
+
         loop {
+            let wait_gen = database.run_wakeup_generation();
+            let (new_events, status) = database
+                .read(|tx| {
+                    let events = tx.interview_completed_events_after(&paths.run_id, last_seq)?;
+                    let status = tx.run_status(&paths.run_id)?;
+                    Ok((events, status))
+                })
+                .map_err(|error| RuntimeNodeError::runtime(error.to_string()))?;
+            if let Some(last) = new_events.last() {
+                last_seq = last.seq;
+            }
+            let new_raw = new_events
+                .into_iter()
+                .map(crate::store::stored_event_to_raw)
+                .collect::<Vec<_>>();
             // Answers naming no declared decision are rejected and skipped;
             // the gate keeps waiting.
-            let answer = match scan_offset {
-                None => {
-                    scan_offset = Some(events_length(&paths));
-                    crate::events::read_raw_events(&paths)
-                        .ok()
-                        .and_then(|events| {
-                            valid_gate_answer(events.iter().rev(), &question_id, choices)
-                        })
-                }
-                Some(offset) => match crate::events::read_raw_events_after(&paths, offset) {
-                    Ok(Some((appended, consumed))) => {
-                        scan_offset = Some(consumed);
-                        valid_gate_answer(appended.iter(), &question_id, choices)
-                    }
-                    // Shrunk or unreadable log: rescan from scratch next poll.
-                    _ => {
-                        scan_offset = None;
-                        None
-                    }
-                },
-            };
-            if let Some((choice, note)) = answer {
+            if let Some((choice, note)) = valid_gate_answer(new_raw.iter(), &question_id, choices) {
                 self.write_gate_run_status(&paths, &runtime.run_id, GateRunStatus::Running)?;
                 return Ok(HumanGateWaitResult::Answered(choice, note));
             }
@@ -258,12 +270,11 @@ impl RuntimeHandlerRunner {
                     Some(false),
                 )));
             }
-            let status = crate::records::read_run_record(&paths)
-                .ok()
-                .flatten()
-                .map(|record| crate::records::normalize_run_status(&record.status))
+            let normalized_status = status
+                .as_deref()
+                .map(crate::records::normalize_run_status)
                 .unwrap_or_default();
-            if matches!(status.as_str(), "cancel_requested" | "canceled") {
+            if matches!(normalized_status.as_str(), "cancel_requested" | "canceled") {
                 // Fail non-retryably; the executor's post-stage control
                 // poll then finalizes the run as canceled.
                 runtime.interrupted.store(true, Ordering::SeqCst);
@@ -273,44 +284,24 @@ impl RuntimeHandlerRunner {
                     Some(false),
                 )));
             }
-            std::thread::sleep(std::time::Duration::from_millis(
-                HUMAN_GATE_POLL_INTERVAL_MS,
-            ));
+            database.wait_for_run_change(wait_gen, std::time::Duration::from_secs(1));
         }
     }
 
     pub(super) fn write_gate_run_status(
         &self,
         paths: &RunRootPaths,
-        run_id: &str,
+        _run_id: &str,
         status: GateRunStatus,
     ) -> std::result::Result<(), RuntimeNodeError> {
-        let _lock = crate::records::lock_run_record(paths)
-            .map_err(|error| RuntimeNodeError::runtime(error.to_string()))?;
-        let Some(mut record) = crate::records::read_run_record(paths)
-            .map_err(|error| RuntimeNodeError::runtime(error.to_string()))?
-        else {
-            return Ok(());
-        };
-        // Never clobber an in-flight control request or an ended run with a
-        // gate transition.
-        let current = crate::records::normalize_run_status(&record.status);
-        if matches!(
-            current.as_str(),
-            "cancel_requested" | "canceled" | "completed" | "failed"
-        ) {
-            return Ok(());
+        let mut store = crate::store::RunStore::for_paths(paths);
+        if let Some(observer) = self.run_event_observer.clone() {
+            store = store.with_run_event_observer(observer);
         }
-        match status {
-            GateRunStatus::Waiting => crate::records::mark_record_waiting(&mut record),
-            GateRunStatus::Running => crate::records::mark_record_running_after_wait(&mut record),
-        }
-        crate::records::write_run_record(paths, &record)
-            .map_err(|error| RuntimeNodeError::runtime(error.to_string()))?;
-        if let Some(observer) = &self.run_event_observer {
-            observer(run_id);
-        }
-        Ok(())
+        store
+            .transition_wait_status(paths, matches!(status, GateRunStatus::Waiting))
+            .map(|_| ())
+            .map_err(|error| RuntimeNodeError::runtime(error.to_string()))
     }
 }
 
@@ -359,8 +350,6 @@ fn human_gate_details(runtime: &HandlerRuntime) -> Option<String> {
     (!sections.is_empty()).then(|| sections.join("\n\n"))
 }
 
-const HUMAN_GATE_POLL_INTERVAL_MS: u64 = 250;
-
 enum HumanGateWaitResult {
     Answered(Choice, String),
     Interrupted(Outcome),
@@ -369,12 +358,6 @@ enum HumanGateWaitResult {
 pub(super) enum GateRunStatus {
     Waiting,
     Running,
-}
-
-fn events_length(paths: &RunRootPaths) -> u64 {
-    std::fs::metadata(paths.events_jsonl())
-        .map(|metadata| metadata.len())
-        .unwrap_or(0)
 }
 
 /// The first answer to `question_id` in `events` that names a declared choice.
