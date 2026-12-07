@@ -95,6 +95,7 @@ where
         } else {
             request.working_dir.clone()
         },
+        project_path: String::new(),
         run_id,
         agent_settings: request.agent_settings,
     };

@@ -40,6 +40,7 @@ pub type ChildRunLauncher = Arc<dyn Fn(ChildRunRequest) -> ChildRunResult + Send
 pub type ChildStatusResolver = Arc<dyn Fn(&str) -> Option<ChildRunResult> + Send + Sync>;
 pub type ChildInterventionRequester =
     Arc<dyn Fn(ChildInterventionRequest) -> ChildInterventionResult + Send + Sync>;
+pub type TransientEventPublisher = Arc<dyn Fn(&str, &str, serde_json::Value) + Send + Sync>;
 
 #[derive(Clone)]
 enum RegisteredRuntimeHandler {
@@ -74,6 +75,7 @@ pub struct HandlerRuntime {
     pub logs_root: Option<PathBuf>,
     pub artifacts_root: Option<PathBuf>,
     pub run_workdir: PathBuf,
+    pub project_path: String,
     pub run_id: String,
     pub stage_index: u64,
     pub attempt: u64,
@@ -111,6 +113,7 @@ impl HandlerRuntime {
             logs_root,
             artifacts_root,
             run_workdir: request.run_workdir,
+            project_path: request.project_path,
             run_id: request.run_id,
             stage_index: request.stage_index,
             attempt: request.attempt,
@@ -163,6 +166,8 @@ pub struct RuntimeHandlerRunner {
     pub(super) run_event_observer: Option<crate::store::RunEventObserver>,
     pub(super) external_event_sink:
         Option<Arc<dyn Fn(attractor_core::RawRuntimeEvent) -> Result<()> + Send + Sync>>,
+    pub(super) conversation_store: Option<Arc<spark_storage::ConversationStore>>,
+    pub(super) transient_event_publisher: Option<TransientEventPublisher>,
     pub(super) human_gate_blocking: bool,
 }
 
@@ -185,6 +190,8 @@ impl RuntimeHandlerRunner {
             child_intervention_requester: None,
             run_event_observer: None,
             external_event_sink: None,
+            conversation_store: None,
+            transient_event_publisher: None,
             human_gate_blocking: false,
         }
     }
@@ -218,6 +225,32 @@ impl RuntimeHandlerRunner {
         self.external_event_sink = Some(Arc::new(sink));
     }
 
+    pub fn with_conversation_store(mut self, store: Arc<spark_storage::ConversationStore>) -> Self {
+        self.conversation_store = Some(store);
+        self
+    }
+
+    pub fn set_conversation_store(&mut self, store: Arc<spark_storage::ConversationStore>) {
+        self.conversation_store = Some(store);
+    }
+
+    pub fn conversation_store(&self) -> Option<Arc<spark_storage::ConversationStore>> {
+        self.conversation_store.clone()
+    }
+
+    pub fn with_transient_event_publisher(mut self, publisher: TransientEventPublisher) -> Self {
+        self.transient_event_publisher = Some(publisher);
+        self
+    }
+
+    pub fn set_transient_event_publisher(&mut self, publisher: TransientEventPublisher) {
+        self.transient_event_publisher = Some(publisher);
+    }
+
+    pub fn transient_event_publisher(&self) -> Option<TransientEventPublisher> {
+        self.transient_event_publisher.clone()
+    }
+
     pub fn append_and_notify(
         &self,
         paths: &RunRootPaths,
@@ -239,15 +272,6 @@ impl RuntimeHandlerRunner {
 
     pub fn notify_run_event(&self, run_id: &str) {
         if let Some(observer) = &self.run_event_observer {
-            observer(run_id);
-        }
-    }
-
-    /// Hands a node's thinking state to live clients. It is never journaled;
-    /// without an observer nothing would drain it, so it is dropped.
-    pub fn publish_node_thinking(&self, run_id: &str, thinking: crate::events::NodeThinking) {
-        if let Some(observer) = &self.run_event_observer {
-            crate::events::record_node_thinking(run_id, thinking);
             observer(run_id);
         }
     }

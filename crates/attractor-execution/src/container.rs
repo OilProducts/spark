@@ -282,74 +282,98 @@ impl ContainerizedNodeExecutor {
             ],
         );
         spec.stdin = stdin;
+        let transcript_project_path = if request.project_path.trim().is_empty() {
+            request.run_workdir.to_string_lossy().into_owned()
+        } else {
+            request.project_path.clone()
+        };
+        let mut transcript_driver = self.inner.conversation_store().map(|store| {
+            attractor_runtime::ExecutionTranscriptDriver::new(
+                store,
+                &request.run_id,
+                &transcript_project_path,
+                self.inner.transient_event_publisher(),
+            )
+        });
         let mut outcome = None;
         let mut protocol_error = None;
         let inner = self.inner.clone();
         let run_id = request.run_id.clone();
         let mut saw_result = false;
-        let result = self
-            .command_runner
-            .run_streaming(spec, &mut |line| {
-                if line.trim().is_empty() || protocol_error.is_some() {
+        let result = match self.command_runner.run_streaming(spec, &mut |line| {
+            if line.trim().is_empty() || protocol_error.is_some() {
+                return;
+            }
+            let frame = match serde_json::from_str::<WorkerFrame>(line) {
+                Ok(frame) => frame,
+                Err(error) => {
+                    protocol_error = Some(format!("invalid worker protocol frame: {error}"));
                     return;
                 }
-                let frame = match serde_json::from_str::<WorkerFrame>(line) {
-                    Ok(frame) => frame,
-                    Err(error) => {
-                        protocol_error = Some(format!("invalid worker protocol frame: {error}"));
-                        return;
-                    }
-                };
-                if saw_result {
-                    protocol_error = Some("worker emitted a frame after its result".to_string());
-                    return;
-                }
-                match frame {
-                    WorkerFrame::Event(frame) => {
-                        if frame
-                            .event
-                            .payload
-                            .get("adapter_event_type")
-                            .and_then(|value| value.as_str())
-                            == Some(attractor_runtime::events::NODE_THINKING_ADAPTER_EVENT)
-                        {
-                            if let Some(thinking) =
-                                frame.event.payload.get("payload").and_then(|payload| {
-                                    serde_json::from_value(payload.clone()).ok()
-                                })
-                            {
-                                inner.publish_node_thinking(&run_id, thinking);
-                            }
-                        } else {
-                            inner.notify_run_event(&run_id);
+            };
+            if saw_result {
+                protocol_error = Some("worker emitted a frame after its result".to_string());
+                return;
+            }
+            match frame {
+                WorkerFrame::Event(frame) => {
+                    if frame.event.event_type == attractor_runtime::EXEC_TRANSCRIPT_EVENT_TYPE {
+                        if let Some(driver) = transcript_driver.as_mut() {
+                            driver.handle_event(&frame.event);
                         }
-                    }
-                    WorkerFrame::Result(frame) => {
-                        saw_result = true;
-                        outcome = Some(outcome_from_payload(&frame.outcome));
+                    } else {
+                        inner.notify_run_event(&run_id);
                     }
                 }
-            })
-            .map_err(|error| {
-                RuntimeNodeError::terminal(format!("Container node worker failed: {error}"))
-            })?;
+                WorkerFrame::Result(frame) => {
+                    saw_result = true;
+                    outcome = Some(outcome_from_payload(&frame.outcome));
+                }
+            }
+        }) {
+            Ok(result) => result,
+            Err(error) => {
+                let message = format!("Container node worker failed: {error}");
+                if let Some(driver) = transcript_driver.as_mut() {
+                    driver.fail_remaining(&message);
+                }
+                return Err(RuntimeNodeError::terminal(message));
+            }
+        };
         if let Some(error) = protocol_error {
-            return Err(RuntimeNodeError::terminal(format_diagnostic(
-                &error, &result,
-            )));
+            let message = format_diagnostic(&error, &result);
+            if let Some(driver) = transcript_driver.as_mut() {
+                driver.fail_remaining(&message);
+            }
+            return Err(RuntimeNodeError::terminal(message));
         }
         if result.exit_code != 0 {
-            return Err(RuntimeNodeError::terminal(format!(
+            let message = format!(
                 "Container node worker failed with exit code {}: {}",
                 result.exit_code,
                 result.stderr.trim()
-            )));
+            );
+            if let Some(driver) = transcript_driver.as_mut() {
+                driver.fail_remaining(&message);
+            }
+            return Err(RuntimeNodeError::terminal(message));
         }
         let Some(outcome) = outcome else {
-            return Err(RuntimeNodeError::terminal(
-                "Container node worker exited without a result payload.",
-            ));
+            let message = "Container node worker exited without a result payload.".to_string();
+            if let Some(driver) = transcript_driver.as_mut() {
+                driver.fail_remaining(&message);
+            }
+            return Err(RuntimeNodeError::terminal(message));
         };
+        if let Some(driver) = transcript_driver.as_mut() {
+            driver.fail_remaining("Container node worker exited before finishing node transcript.");
+            if let Some(error) = driver.take_error() {
+                if self.cleanup_after_execute {
+                    let _ = self.close();
+                }
+                return Err(RuntimeNodeError::runtime(error));
+            }
+        }
         if self.cleanup_after_execute {
             let _ = self.close();
         }

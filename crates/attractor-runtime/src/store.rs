@@ -86,8 +86,26 @@ pub struct RunArtifactFile {
     pub content: Vec<u8>,
 }
 
-/// One independently stored node attempt. Sequences in its activity files are
-/// local to this resource and are never re-numbered with run or child-run data.
+/// Deterministic conversation ID for one workflow node execution's `run_node`
+/// transcript in `state.sqlite3`.
+pub fn execution_conversation_id(
+    run_id: &str,
+    node_id: &str,
+    stage_index: u64,
+    attempt: u64,
+) -> String {
+    let digest =
+        Sha256::digest(format!("{run_id}\0{node_id}\0{stage_index}\0{attempt}").as_bytes());
+    let mut out = String::with_capacity(5 + 32);
+    out.push_str("exec-");
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+/// One independently stored node attempt.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeExecution {
     pub run_id: String,
@@ -223,40 +241,6 @@ impl RunStore {
             .join(validate_relative_path(node_id)?)
             .join("executions")
             .join(format!("{stage_index}-{attempt}")))
-    }
-
-    pub fn read_node_execution_transcript(
-        &self,
-        paths: &RunRootPaths,
-        node_id: &str,
-        stage_index: u64,
-        attempt: u64,
-    ) -> Result<Option<Vec<spark_storage::TranscriptRecord>>> {
-        let root = self.node_execution_root(paths, node_id, stage_index, attempt)?;
-        if !root.is_dir() {
-            return Ok(None);
-        }
-        spark_storage::ActivityRepository::new(root)
-            .read_transcript_records()
-            .map(Some)
-            .map_err(Into::into)
-    }
-
-    pub fn read_node_execution_events(
-        &self,
-        paths: &RunRootPaths,
-        node_id: &str,
-        stage_index: u64,
-        attempt: u64,
-    ) -> Result<Option<Vec<spark_storage::ActivityEvent>>> {
-        let root = self.node_execution_root(paths, node_id, stage_index, attempt)?;
-        if !root.is_dir() {
-            return Ok(None);
-        }
-        spark_storage::ActivityRepository::new(root)
-            .read_events()
-            .map(Some)
-            .map_err(Into::into)
     }
 
     pub fn create_run(&self, request: CreateRunRequest) -> Result<RunRootPaths> {

@@ -161,6 +161,7 @@ fn node_request(
         outgoing_edges: attractor_runtime::outgoing_routing_edges(flow, node_id).expect("outgoing"),
         run_paths,
         run_workdir: run_workdir.to_path_buf(),
+        project_path: run_workdir.to_string_lossy().into_owned(),
         run_id: run_id.to_string(),
         agent_settings: Default::default(),
     }

@@ -82,9 +82,10 @@ pub(crate) fn execute(
         View::FlowFilesText | View::FlowInputs | View::RoleFileText => payload["files"].is_array(),
         View::Inbox { .. } => payload["items"].is_array(),
         View::ProjectMetadataText | View::RoleMemoryText => payload.is_object(),
-        View::ConversationListText | View::ConversationReadText => payload["rows"].is_array(),
+        View::ConversationListText | View::ConversationReadText | View::RunTranscriptText => {
+            payload["rows"].is_array()
+        }
         View::ModelsText => payload.is_object() && payload["models"].is_array(),
-        View::RunTranscriptText => payload["records"].is_array(),
         View::RunResultText => payload.is_object(),
         _ => true,
     };

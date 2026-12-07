@@ -80,6 +80,7 @@ pub struct NodeExecutionRequest {
     pub outgoing_edges: Vec<RoutingEdge>,
     pub run_paths: Option<crate::paths::RunRootPaths>,
     pub run_workdir: PathBuf,
+    pub project_path: String,
     pub run_id: String,
     /// What each agent node of the run executes with, resolved at launch.
     pub agent_settings: BTreeMap<String, attractor_core::AgentSettings>,
@@ -610,6 +611,7 @@ where
                 outgoing_edges,
                 run_paths: Some(paths.clone()),
                 run_workdir,
+                project_path: record.project_path.clone(),
                 run_id: run_id.clone(),
                 agent_settings,
             };
@@ -1416,9 +1418,12 @@ fn is_child_run(record: &RunRecord, context: &AttractorContext) -> bool {
 }
 
 /// Runs one synthetic agent execution whose working directory is the run's
-/// artifact root, so the summarizer reads the recorded transcripts directly
-/// instead of a separately maintained digest. Its prompt/response artifacts
-/// land under logs/result_summary/ like any node's.
+/// artifact root, so the summarizer reads run-level records (`run.json`,
+/// `events.jsonl`, `checkpoint.json`) and per-execution files (`prompt.md`,
+/// `response.md`, `status.json`) directly from disk (while full per-execution
+/// tool-call transcripts live in SQLite and are readable via `spark run
+/// transcript`). Its prompt/response artifacts land under
+/// `logs/result_summary/` like any node's.
 fn run_result_summary<E: NodeExecutor>(
     node_executor: &mut E,
     prompt: &str,
@@ -1464,6 +1469,7 @@ fn run_result_summary<E: NodeExecutor>(
         outgoing_edges: Vec::new(),
         run_paths: Some(paths.clone()),
         run_workdir: paths.root.clone(),
+        project_path: record.project_path.clone(),
         run_id: run_id.to_string(),
         agent_settings,
     };

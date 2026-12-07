@@ -67,11 +67,14 @@ pub use executor::{
     RuntimeNodeError,
 };
 pub use handlers::{
-    fork_branch_requiring_recovery_decision, ChildInterventionRequest, ChildInterventionResult,
-    ChildRunRequest, ChildRunResult, HandlerRuntime, HumanAnswer, HumanOption, HumanQuestion,
-    Interviewer, QueueInterviewer, RuntimeHandlerFn, RuntimeHandlerRunner, HANDLER_CODERGEN,
-    HANDLER_EXIT, HANDLER_FAN_IN, HANDLER_MANAGER_LOOP, HANDLER_MAP, HANDLER_PARALLEL,
-    HANDLER_START, HANDLER_SWITCH, HANDLER_TOOL, HANDLER_WAIT_HUMAN,
+    execution_transcript_finished_event, execution_transcript_started_event,
+    execution_transcript_stream_event, fork_branch_requiring_recovery_decision,
+    ChildInterventionRequest, ChildInterventionResult, ChildRunRequest, ChildRunResult,
+    ExecutionTranscriptDriver, HandlerRuntime, HumanAnswer, HumanOption, HumanQuestion,
+    Interviewer, QueueInterviewer, RuntimeHandlerFn, RuntimeHandlerRunner, TransientEventPublisher,
+    EXEC_TRANSCRIPT_EVENT_TYPE, HANDLER_CODERGEN, HANDLER_EXIT, HANDLER_FAN_IN,
+    HANDLER_MANAGER_LOOP, HANDLER_MAP, HANDLER_PARALLEL, HANDLER_START, HANDLER_SWITCH,
+    HANDLER_TOOL, HANDLER_WAIT_HUMAN,
 };
 pub use journals::{journal_entries_from_events, journal_entry_from_event};
 pub use paths::RunRootPaths;
@@ -93,7 +96,7 @@ pub use routing::{
 };
 pub use spark_common::project::RunsRoot;
 pub use store::{
-    CreateRunRequest, NodeExecution, RunArtifactFile, RunBundle, RunEventObserver, RunMeta,
-    RunStore, FLOW_FILES_MANIFEST,
+    execution_conversation_id, CreateRunRequest, NodeExecution, RunArtifactFile, RunBundle,
+    RunEventObserver, RunMeta, RunStore, FLOW_FILES_MANIFEST,
 };
 pub use terminal::{exit_terminal_outcome, TerminalWorkflowOutcome};

@@ -214,29 +214,6 @@ fn dispatch_pipeline_route(
             query_i64(query, "limit"),
             query_i64(query, "before_sequence"),
         ),
-        ("GET", subpath) if subpath.starts_with("executions/") => {
-            let parts = subpath.split('/').collect::<Vec<_>>();
-            if parts.len() != 4 {
-                RuntimeRouteResponse::json(404, json!({"detail": "Not Found"}))
-            } else {
-                let node_id = percent_decode_path(parts[1]).ok();
-                let identity = parts[2].split_once('-').and_then(|(stage, attempt)| {
-                    Some((stage.parse::<u64>().ok()?, attempt.parse::<u64>().ok()?))
-                });
-                match (node_id, identity, parts[3]) {
-                    (Some(node_id), Some((stage_index, attempt)), "transcript") => service
-                        .get_pipeline_execution_transcript(
-                            pipeline_id,
-                            &node_id,
-                            stage_index,
-                            attempt,
-                        ),
-                    (Some(node_id), Some((stage_index, attempt)), "events") => service
-                        .get_pipeline_execution_events(pipeline_id, &node_id, stage_index, attempt),
-                    _ => RuntimeRouteResponse::json(404, json!({"detail": "Not Found"})),
-                }
-            }
-        }
         ("GET", "events") => match query_i64_strict(
             query,
             "after_sequence",

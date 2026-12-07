@@ -508,6 +508,7 @@ impl RuntimeHandlerRunner {
                 outgoing_edges,
                 run_paths: runtime.run_paths.clone(),
                 run_workdir: runtime.run_workdir.clone(),
+                project_path: runtime.project_path.clone(),
                 run_id: runtime.run_id.clone(),
                 agent_settings: runtime.agent_settings.clone(),
             };
