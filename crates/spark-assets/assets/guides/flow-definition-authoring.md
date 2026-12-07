@@ -648,15 +648,15 @@ config:
 When a run reaches an exit with summarization enabled — or fails with an
 unhandled execution error, in which case the first non-disabled exit by node id
 counts (unless every exit disables summarization) — the runtime executes one
-summarizer agent whose working directory is the run's artifact root. It reads
-the run's on-disk artifacts (`run.json`, `events.jsonl`, `checkpoint.json`, and
-per-execution `prompt.md`, `response.md`, and `status.json` under
-`logs/<node>/executions/…`; full per-execution tool-call transcripts live in
-SQLite and are readable via `spark run transcript`) directly and its markdown
-response becomes the run result shown in the Runs
-view. The exit node's body, when present, overrides the default instructions. A
-summarizer failure never fails the run; the result falls back to the exit
-predecessor's response with the error recorded.
+summarizer agent whose working directory is the run's artifact root. It inspects
+SQLite-backed run state via `spark run get`, `spark run checkpoint`, `spark run
+journal`, and `spark run transcript` (each defaulting to `$SPARK_RUN_ID`) and
+reads on-disk files under `logs/` (per-execution `prompt.md`, `response.md`,
+and `status.json` under `logs/<node>/executions/…`, plus `tool_output.txt`) and
+`artifacts/` directly; its markdown response becomes the run result shown in the
+Runs view. The exit node's body, when present, overrides the default
+instructions. A summarizer failure never fails the run; the result falls back to
+the exit predecessor's response with the error recorded.
 
 ## Subflows
 

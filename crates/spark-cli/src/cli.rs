@@ -145,7 +145,7 @@ fn run_command() -> Command {
             project("Only this project's runs; defaults to SPARK_PROJECT_PATH unless --all-projects is set"),
             all_projects("List runs across all projects, ignoring SPARK_PROJECT_PATH"),
         ]),
-        leaf("get", "Print a run's status and details.").arg(run_id()),
+        leaf("get", "Print a run's status and details.").arg(env_run_id()),
         leaf("cancel", "Cancel a run.").arg(run_id()),
         leaf("retry", "Retry a failed run from where it failed.").args([
             run_id(),
@@ -192,7 +192,7 @@ fn run_command() -> Command {
             switch("until-done", "Keep printing until the run has ended"),
         ]),
         leaf("journal", "Read a run's journal entries.").args([
-            run_id(),
+            env_run_id(),
             Arg::new("limit")
                 .long("limit")
                 .value_name("N")
@@ -204,13 +204,13 @@ fn run_command() -> Command {
                 .value_parser(clap::value_parser!(u64))
                 .help("Only entries with sequence numbers before this one"),
         ]),
-        leaf("context", "Print a run's current context.").arg(run_id()),
+        leaf("context", "Print a run's current context.").arg(env_run_id()),
         leaf(
             "artifacts",
             "List a run's artifacts, or read one artifact file.",
         )
         .args([
-            run_id(),
+            env_run_id(),
             Arg::new("path")
                 .value_name("PATH")
                 .help("Artifact path to read, from spark run artifacts <RUN_ID>")

@@ -27,7 +27,7 @@ command -v jq >/dev/null 2>&1 || { echo "locate_run: jq is required" >&2; exit 1
 # holds <project-id>/<run-id>.
 run_dir=
 for dir in "$SPARK_RUNS_ROOT"/*/runs/"$SPARK_TARGET_RUN_ID" "$SPARK_RUNS_ROOT"/*/"$SPARK_TARGET_RUN_ID"; do
-  if [ -f "$dir/run.json" ]; then
+  if [ -f "$dir/manifest.json" ]; then
     run_dir=$dir
     break
   fi

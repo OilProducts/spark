@@ -1387,12 +1387,13 @@ fn is_child_run(record: &RunRecord, context: &AttractorContext) -> bool {
 }
 
 /// Runs one synthetic agent execution whose working directory is the run's
-/// artifact root, so the summarizer reads run-level records (`run.json`,
-/// `events.jsonl`, `checkpoint.json`) and per-execution files (`prompt.md`,
-/// `response.md`, `status.json`) directly from disk (while full per-execution
-/// tool-call transcripts live in SQLite and are readable via `spark run
-/// transcript`). Its prompt/response artifacts land under
-/// `logs/result_summary/` like any node's.
+/// artifact root, so the summarizer reads on-disk files under `logs/`
+/// (`prompt.md`, `response.md`, `status.json`, `tool_output.txt`) and
+/// `artifacts/` directly while inspecting SQLite-backed run state (record,
+/// checkpoint, journal, and full per-execution tool-call transcripts) via
+/// `spark run get`, `spark run checkpoint`, `spark run journal`, and
+/// `spark run transcript` (defaulting to `$SPARK_RUN_ID`). Its prompt/response
+/// artifacts land under `logs/result_summary/` like any node's.
 fn run_result_summary<E: NodeExecutor>(
     node_executor: &mut E,
     prompt: &str,

@@ -201,7 +201,6 @@ pub(crate) fn route(
             }
         }
         ["run", "list"] => request(Get, format!("/attractor/runs{in_listed_project}")),
-        ["run", "get"] => request(Get, format!("/attractor/pipelines/{enc_id}")),
         ["run", "cancel"] => request(Post, format!("/attractor/pipelines/{enc_id}/cancel")),
         ["run", "retry"] => {
             let mut retry = Map::new();
@@ -260,39 +259,6 @@ pub(crate) fn route(
                 )
             }
         }
-        ["run", "journal"] => {
-            let q = query(&[
-                (
-                    "limit",
-                    m.try_get_one::<u64>("limit")
-                        .ok()
-                        .flatten()
-                        .map(|limit| limit.to_string()),
-                ),
-                (
-                    "before_sequence",
-                    m.try_get_one::<u64>("before")
-                        .ok()
-                        .flatten()
-                        .map(|before| before.to_string()),
-                ),
-            ]);
-            request(Get, format!("/attractor/pipelines/{enc_id}/journal{q}"))
-        }
-        ["run", "context"] => request(Get, format!("/attractor/pipelines/{enc_id}/context")),
-        ["run", "artifacts"] => match value_of(m, "path") {
-            Some(path) => ApiRequestPlan {
-                view: View::RawText,
-                ..request(
-                    Get,
-                    format!(
-                        "/attractor/pipelines/{enc_id}/artifacts/{}",
-                        encode_path_segments(&path)
-                    ),
-                )
-            },
-            None => request(Get, format!("/attractor/pipelines/{enc_id}/artifacts")),
-        },
         ["run", "questions"] => request(Get, format!("/attractor/pipelines/{enc_id}/questions")),
         ["run", "answer"] => {
             let mut answer = Map::new();
@@ -327,7 +293,8 @@ pub(crate) fn route(
                 },
             }
         }
-        ["run", leaf @ ("steer" | "transcript" | "result" | "checkpoint")] => {
+        ["run", leaf @ ("get" | "journal" | "context" | "artifacts" | "steer" | "transcript" | "result"
+        | "checkpoint")] => {
             let Some(run_id) = value_of(m, "id").or_else(|| env_run_id(env)) else {
                 return Err(usage_error(format!(
                     "spark run {leaf} requires <RUN_ID> (or {}).",
@@ -336,6 +303,37 @@ pub(crate) fn route(
             };
             let path = format!("/attractor/pipelines/{}", encode(&run_id));
             match *leaf {
+                "get" => request(Get, path),
+                "journal" => {
+                    let q = query(&[
+                        (
+                            "limit",
+                            m.try_get_one::<u64>("limit")
+                                .ok()
+                                .flatten()
+                                .map(|limit| limit.to_string()),
+                        ),
+                        (
+                            "before_sequence",
+                            m.try_get_one::<u64>("before")
+                                .ok()
+                                .flatten()
+                                .map(|before| before.to_string()),
+                        ),
+                    ]);
+                    request(Get, format!("{path}/journal{q}"))
+                }
+                "context" => request(Get, format!("{path}/context")),
+                "artifacts" => match value_of(m, "path") {
+                    Some(artifact_path) => ApiRequestPlan {
+                        view: View::RawText,
+                        ..request(
+                            Get,
+                            format!("{path}/artifacts/{}", encode_path_segments(&artifact_path)),
+                        )
+                    },
+                    None => request(Get, format!("{path}/artifacts")),
+                },
                 "steer" => {
                     let mut steer = Map::new();
                     put(&mut steer, "message", value_of(m, "message"));

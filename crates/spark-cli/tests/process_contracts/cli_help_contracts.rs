@@ -254,6 +254,16 @@ fn domains_list_their_commands_and_help_exits_zero() {
                 "Examples:",
             ][..],
         ),
+        (&["run", "get", "--help"][..], &["SPARK_RUN_ID"][..]),
+        (
+            &["run", "journal", "--help"][..],
+            &["SPARK_RUN_ID", "--limit", "--before"][..],
+        ),
+        (&["run", "context", "--help"][..], &["SPARK_RUN_ID"][..]),
+        (
+            &["run", "artifacts", "--help"][..],
+            &["SPARK_RUN_ID", "[PATH]"][..],
+        ),
         (
             &["run", "steer", "--help"][..],
             &["SPARK_RUN_ID", "--message", "--node"][..],

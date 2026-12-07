@@ -57,7 +57,7 @@ Inside an agent session (chat, mission, standing role, or flow run), Spark pre-c
 - `SPARK_PROJECT_WORK_DIR`: this project's private work area (`G/work`), shared by chats, missions, standing roles, and flow runs.
 - `SPARK_CONVERSATION_HANDLE`: default `--conversation` for `run start`, `run retry`, `run continue`, `mission create`, and `delegation start`, and default `--from` for `spark send` and `spark conversation create --message <text>` (ignored when `--message` is omitted or `--detached` is set).
 - `SPARK_MISSION_ID`: set in mission conversations; default `<mission_id>` for `mission get`, `mission update`, `mission start`, `mission wait`, and `mission close`.
-- `SPARK_RUN_ID`: set in flow runs; default `--run` for `spark delegation start` when neither `--conversation` nor `SPARK_CONVERSATION_HANDLE` is set.
+- `SPARK_RUN_ID`: set in flow runs; default `<run_id>` for `run get`, `run journal`, `run context`, zero-arg `run artifacts`, `run result`, `run checkpoint`, `run transcript`, and `run steer`, and default `--run` for `spark delegation start` when neither `--conversation` nor `SPARK_CONVERSATION_HANDLE` is set.
 
 Override or opt out of ambient defaults explicitly when needed:
 
@@ -187,7 +187,7 @@ spark run cancel <run_id>
 - `spark run result` prints the run's result: `pending` while it runs, then its status, error and result body (`--text` prints them readably). `spark run checkpoint` prints the run's checkpoint.
 - `spark run transcript` reads one node execution's agent transcript; take `node_id`, `stage_index` and `attempt` from an entry of the `executions` array in `spark run get <run_id>`. `--text` prints the prompt, then the response's tool calls and messages, like `spark conversation read <handle> --text`.
 - `spark run steer` delivers a message to the run's live agent session, or its descendants'; pass `--node <node>` or `--target-run <run_id>` when several agents are live. It prints the JSON reply and exits non-zero when the server returns `"status": "rejected"`.
-- `spark run result`, `checkpoint`, `transcript` and `steer` default `<run_id>` to `SPARK_RUN_ID`.
+- `spark run get`, `journal`, `context`, zero-arg `artifacts`, `result`, `checkpoint`, `transcript` and `steer` default `<run_id>` to `SPARK_RUN_ID` (passing one argument to `spark run artifacts <run_id>` lists that run's artifacts, and two arguments `spark run artifacts <run_id> <path>` reads that file).
 - `GET /workspace/api/live/events` is the browser/operator live delivery stream. It multiplexes observed resources: conversations use `conversation_id` with required `conversation_project_path`, runs overview uses optional active-project `runs_project_path` and omits it for all-project runs, triggers use `triggers_project_path`, and selected-run tailing uses `run_id` only after selected-run detail plus durable journal hydration establish a cursor. `run_sequence` and `conversation_revision` are reconnect/catch-up cursors, not steady-state stream identity.
 - For operator-only graph-preview snapshots, query `GET /attractor/pipelines/<pipeline_id>/graph-preview`.
 
@@ -351,15 +351,15 @@ H/state.sqlite3                                  private records (SQLite files b
 H/projects/<project-id>/
   conversations/<conversation-id>/               attachments, full tool outputs, traces
   memory/<role>/                                 standing-role memory
-  runs/<run-id>/                                 pipeline run records and content
+  runs/<run-id>/                                 run filesystem artifacts (logs, artifacts, result, manifest)
   work/                                          durable private working files
 H/runtime/{codex,claude}/                        agent homes
 H/bundled/                                       rewritten on every start
 ```
 
 - `config/spark.toml` holds the core settings. A settings edit replaces its own section and keeps the others.
-- `state.sqlite3` holds the project registry, conversations, standing roles, missions, trigger activations and secrets, and the workflow milestones. Runs have no index there: run files are the record, and run listings read their directories.
-- Runs live in `G/runs/<run-id>/` unless `[runtime] runs_dir` in `spark.toml` names an external root, which holds `<runs_dir>/<project-id>/<run-id>/`.
+- `state.sqlite3` holds the project registry, conversations (including run-node transcripts), workflow runs (metadata, launch contexts, checkpoints, and run events), standing roles, missions, trigger activations and secrets, and workflow milestones.
+- On-disk run files (`logs/`, `artifacts/`, `result/`, and `manifest.json`) live in `G/runs/<run-id>/` unless `[runtime] runs_dir` in `spark.toml` names an external root, which holds `<runs_dir>/<project-id>/<run-id>/`. Run metadata, checkpoints, and events still live in `H/state.sqlite3`.
 - Every run of a project, root and child alike, gets `G/work` as `internal.project_work_dir` and as `SPARK_PROJECT_WORK_DIR`. Flows keep checkouts and ledgers there, each in its own subdirectory. A Git worktree there still depends on its source repository.
 - Temporary `.spark-storage-*` and `.spark-deleting-*` entries appear beside definitions while Spark replaces or deletes them; definition listings skip them.
 
@@ -370,9 +370,9 @@ Spark migrates, imports and purges nothing from older layouts. Stop Spark before
 | Deleted | Consequence |
 | --- | --- |
 | A project's `P` | Its definitions are gone; user and bundled definitions still supply the names they have. Its private history, memory and work survive. Its triggers stop firing and lose their activations. |
-| `state.sqlite3` | Registrations, private defaults, conversations, roles, missions, activations and milestones are gone. Surviving definitions never re-arm triggers; run and work files stay but are not imported. |
+| `state.sqlite3` | Registrations, private defaults, conversations, workflow runs (metadata, checkpoints, events, and node transcripts), roles, missions, activations and milestones are gone. Surviving definitions never re-arm triggers; on-disk run artifacts (`logs/`, `artifacts/`, `result/`, `manifest.json`) and work files stay on disk but are not imported. |
 | `G/work` or `G/memory` | Uncommitted work, in-progress ledgers or learned knowledge are lost, and resuming a run that used them may fail. They are data, not cache. |
-| All of `H` | Also loses the installation settings, default runs, work, memory and agent homes. An external runs root survives, but its `runs_dir` must be configured again. Startup creates fresh state and bundled assets. |
+| All of `H` | Also loses the installation settings, `state.sqlite3` (including all run metadata, checkpoints, events, and transcripts), default run artifacts, work, memory and agent homes. An external `runs_dir` survives on disk, but it holds only external filesystem artifacts (`logs/`, `artifacts/`, `result/`, `manifest.json`)—not SQLite run state—and `runs_dir` must be configured again. Startup creates fresh state and bundled assets. |
 
 The Home project is the user's home folder, registered at startup. With the default data directory (`~/.spark`), Home's `P` is `H` itself, so `H/definitions/{flows,roles,playbooks}` serves as both Home's definitions and the user-level definitions layer shared across all projects; deleting `~/.spark` loses both. Home has no project settings file; its private defaults live in `state.sqlite3` like any project's.
 

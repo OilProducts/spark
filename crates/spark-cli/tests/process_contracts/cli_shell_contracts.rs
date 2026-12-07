@@ -1728,7 +1728,7 @@ fn a_leading_base_url_keeps_each_commands_error_guidance() {
         ),
         "{unknown}"
     );
-    let missing = error(&["run", "get"]);
+    let missing = error(&["run", "cancel"]);
     assert!(
         missing.contains("<RUN_ID>: Run id, from spark run list"),
         "{missing}"
@@ -3554,19 +3554,66 @@ fn run_steer_transcript_result_and_checkpoint_default_to_spark_run_id() {
         )
     );
     assert_eq!(transcript.view, View::RunTranscriptText);
-    for (leaf, path) in [
-        ("result", "/attractor/pipelines/run-env/result"),
-        ("checkpoint", "/attractor/pipelines/run-env/checkpoint"),
+    for (args, path, view) in [
+        (&["get"][..], "/attractor/pipelines/run-env", View::Json),
+        (
+            &["journal", "--limit", "25", "--before", "100"][..],
+            "/attractor/pipelines/run-env/journal?limit=25&before_sequence=100",
+            View::Json,
+        ),
+        (
+            &["context"][..],
+            "/attractor/pipelines/run-env/context",
+            View::Json,
+        ),
+        (
+            &["artifacts"][..],
+            "/attractor/pipelines/run-env/artifacts",
+            View::Json,
+        ),
+        (
+            &["artifacts", "run-1"][..],
+            "/attractor/pipelines/run-1/artifacts",
+            View::Json,
+        ),
+        (
+            &["artifacts", "run-1", "logs/out.txt"][..],
+            "/attractor/pipelines/run-1/artifacts/logs/out.txt",
+            View::RawText,
+        ),
+        (
+            &["result"][..],
+            "/attractor/pipelines/run-env/result",
+            View::Json,
+        ),
+        (
+            &["checkpoint"][..],
+            "/attractor/pipelines/run-env/checkpoint",
+            View::Json,
+        ),
     ] {
-        let read = plan(&[leaf], &env).unwrap();
-        assert_eq!((read.method, read.path.as_str()), (HttpMethod::Get, path));
+        let read = plan(args, &env).unwrap();
+        assert_eq!(
+            (read.method, read.path.as_str(), read.view),
+            (HttpMethod::Get, path, view),
+            "{args:?}"
+        );
     }
 
     let no_run = BTreeMap::from([(
         "SPARK_API_BASE_URL".to_string(),
         "http://127.0.0.1:9".to_string(),
     )]);
-    for leaf in ["steer", "transcript", "result", "checkpoint"] {
+    for leaf in [
+        "get",
+        "journal",
+        "context",
+        "artifacts",
+        "steer",
+        "transcript",
+        "result",
+        "checkpoint",
+    ] {
         let args: &[&str] = match leaf {
             "steer" => &["steer", "--message", "hi"],
             "transcript" => &[

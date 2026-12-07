@@ -1750,11 +1750,16 @@ fn run_retrospective_locates_default_and_external_run_directories() {
     let temp = tempfile::tempdir().unwrap();
     for dir in ["project-a/runs/run-default", "project-b/run-external"] {
         fs::create_dir_all(temp.path().join(dir)).unwrap();
-        fs::write(temp.path().join(dir).join("run.json"), "{}").unwrap();
+        fs::write(temp.path().join(dir).join("manifest.json"), "{}").unwrap();
     }
-    // A directory named like a run but holding no run record is not one.
+    // A directory named like a run without manifest.json (even with a legacy run.json) is not one.
     fs::create_dir_all(temp.path().join("project-a/work/run-other")).unwrap();
     fs::create_dir_all(temp.path().join("project-a/run-other")).unwrap();
+    fs::write(
+        temp.path().join("project-a/run-other").join("run.json"),
+        "{}",
+    )
+    .unwrap();
     let locate = |run: &str| {
         Command::new("sh")
             .arg("-c")
@@ -1781,6 +1786,40 @@ fn run_retrospective_locates_default_and_external_run_directories() {
     let missing_json: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
     assert_eq!(missing_json["run_dir"], serde_json::Value::Null);
     assert_eq!(route_to(&flow, "locate_run", "missing"), "failed");
+
+    for node_id in ["diagnose", "verify_diagnosis"] {
+        let node = serde_json::to_value(&flow.nodes[node_id]).unwrap();
+        let reads = node["contracts"]["reads_context"]
+            .as_array()
+            .expect("reads_context");
+        assert!(
+            reads.contains(&serde_json::json!("context.request.run_id")),
+            "run-retrospective/{node_id} must read context.request.run_id"
+        );
+        let prompt = node["config"]["prompt"].as_str().expect("agent prompt");
+        for expected in [
+            "spark run get <run_id>",
+            "spark run checkpoint <run_id>",
+            "spark run journal <run_id>",
+            "spark run transcript <run_id>",
+            "context.retro.run_dir",
+        ] {
+            assert!(
+                prompt.contains(expected),
+                "run-retrospective/{node_id} missing {expected}"
+            );
+        }
+    }
+    for (file, text) in
+        flows::starter_flow_files("software-development/run-retrospective").expect("files")
+    {
+        for removed in ["run.json", "checkpoint.json", "events.jsonl"] {
+            assert!(
+                !text.contains(removed),
+                "run-retrospective/{file} still references {removed}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1799,7 +1838,18 @@ fn mission_retrospective_reads_missions_through_the_cli_not_the_state_db() {
             prompt.contains("spark mission list --all-projects"),
             "{node_id}"
         );
-        assert!(prompt.contains("internal.runs_dir"), "{node_id}");
+        for expected in [
+            "spark run get",
+            "spark run checkpoint",
+            "spark run journal",
+            "spark run artifacts",
+            "internal.runs_dir",
+        ] {
+            assert!(
+                prompt.contains(expected),
+                "mission-retrospective/{node_id} missing {expected}"
+            );
+        }
         assert!(!prompt.contains("state_db"), "{node_id}");
     }
     for (file, text) in
@@ -1807,6 +1857,12 @@ fn mission_retrospective_reads_missions_through_the_cli_not_the_state_db() {
     {
         assert!(!text.contains("state.sqlite3"), "{file}");
         assert!(!text.contains("python3"), "{file}");
+        for removed in ["run.json", "checkpoint.json", "events.jsonl"] {
+            assert!(
+                !text.contains(removed),
+                "mission-retrospective/{file} still references {removed}"
+            );
+        }
     }
 }
 
@@ -2898,10 +2954,19 @@ fn guide_model_icon_and_provider_template_resources_are_available() {
         "spark flow list --text",
         "sibling flows",
         "child subflows",
+        "spark run get",
+        "spark run checkpoint",
+        "spark run transcript",
     ] {
         assert!(
             flow_guide.contains(expected),
             "flow-definition-authoring.md lacks {expected}"
+        );
+    }
+    for removed in ["run.json", "checkpoint.json", "events.jsonl"] {
+        assert!(
+            !flow_guide.contains(removed),
+            "flow-definition-authoring.md still references {removed}"
         );
     }
     let operations_guide = guides::spark_operations_guide().expect("operations");
@@ -2929,6 +2994,9 @@ fn guide_model_icon_and_provider_template_resources_are_available() {
         "spark run journal",
         "spark run context",
         "spark run artifacts",
+        "zero-arg `artifacts`",
+        "workflow runs (metadata, launch contexts, checkpoints, and run events)",
+        "external filesystem artifacts (`logs/`, `artifacts/`, `result/`, `manifest.json`)",
         "spark mission create --title",
         "--playbook",
         "--start",
@@ -2943,6 +3011,10 @@ fn guide_model_icon_and_provider_template_resources_are_available() {
     assert!(
         !operations.contains("have no CLI command"),
         "spark-operations.md still claims journal/context/artifacts have no CLI command"
+    );
+    assert!(
+        !operations.contains("Runs have no index there"),
+        "spark-operations.md still claims runs are not indexed in state.sqlite3"
     );
 }
 
