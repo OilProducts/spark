@@ -13,6 +13,7 @@ mod commit;
 mod database;
 #[cfg(test)]
 mod database_tests;
+mod execution;
 pub mod operations;
 mod projection;
 mod records;
@@ -35,10 +36,11 @@ pub use commit::{title_from_first_message, ConversationCommit};
 pub(crate) use database::open_state_database;
 pub use database::{
     CatchUp, ChangeBatch, ChangeScope, CheckpointFault, CheckpointedView, ConversationDatabase,
-    EntityKind, EntityRow, PageCursor, PageRead, ProjectDeletionMarker, ReadTransaction,
-    ResetReason, StoredConversation, TurnPage, CATCH_UP_MAX_BYTES, CATCH_UP_MAX_ROWS,
-    STATE_DATABASE_FILE_NAME, STATE_DATABASE_SCHEMA_VERSION,
+    ConversationScope, EntityKind, EntityRow, PageCursor, PageRead, ProjectDeletionMarker,
+    ReadTransaction, ResetReason, StoredConversation, TurnPage, CATCH_UP_MAX_BYTES,
+    CATCH_UP_MAX_ROWS, STATE_DATABASE_FILE_NAME, STATE_DATABASE_SCHEMA_VERSION,
 };
+pub use execution::ExecutionState;
 pub use operations::{
     Accepted, Admission, Answer, AnsweredQuestion, ArtifactChange, ArtifactOutcome,
     ConversationMetadataPatch, Delivery, EventOutcome, ExecutionOutcome, FlowRequestApproval,

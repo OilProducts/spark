@@ -27,6 +27,7 @@ use crate::error::{Result, StorageError};
 use crate::ConversationRepository;
 
 use super::commit::{commit_rejected, completed_replies, parse_json, ConversationCommit, Op, Open};
+use super::database::ConversationScope;
 use super::records::{ArtifactCollection, ConversationMeta};
 use super::runtime_session::{RuntimeSession, RUNTIME_SESSION_SCHEMA_VERSION};
 
@@ -150,7 +151,7 @@ pub struct EventOutcome {
 }
 
 /// How a backend call returned.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ExecutionOutcome {
     Returned {
         final_text: Option<String>,
@@ -374,8 +375,11 @@ impl ConversationRepository {
         project_path: &str,
         patch: ConversationMetadataPatch,
     ) -> Result<ConversationCommit> {
-        let (commit, ()) =
-            self.operate(conversation_id, Some(project_path), Open::Create, |op| {
+        let (commit, ()) = self.operate(
+            conversation_id,
+            Some(project_path),
+            Open::WorkspaceCreate,
+            |op| {
                 if !op.created {
                     return Err(commit_rejected(
                         conversation_id,
@@ -385,8 +389,66 @@ impl ConversationRepository {
                 op.touch();
                 op.apply_settings(patch)?;
                 Ok(())
-            })?;
+            },
+        )?;
         commit.ok_or_else(|| invalid("Conversation creation produced no commit."))
+    }
+
+    /// Start or reopen a `run_node` execution transcript. Creates user turn
+    /// `"prompt"` (position 0, complete) and assistant turn `"response"`
+    /// (position 1, streaming, unsettled) on first start; on resume or re-run,
+    /// reopens `"response"` (`status = "streaming"`, `settled = 0`, clearing
+    /// errors, updating `execution_settings`) while preserving all existing
+    /// committed segments. Returns the committed revision.
+    pub fn start_execution_transcript(
+        &self,
+        conversation_id: &str,
+        project_path: &str,
+        prompt: &str,
+        execution_settings: Value,
+    ) -> Result<i64> {
+        let (commit, existing_revision) = self.operate(
+            conversation_id,
+            Some(project_path),
+            Open::RunNodeCreate,
+            |op| {
+                if op.turn("prompt")?.is_none() {
+                    op.put_turn(json!({
+                        "id": "prompt",
+                        "role": "user",
+                        "content": prompt,
+                        "timestamp": op.now.clone(),
+                        "status": "complete",
+                        "kind": "message",
+                    }))?;
+                }
+                match op.turn("response")? {
+                    Some(mut turn) => {
+                        set(&mut turn, "status", "streaming");
+                        set(&mut turn, "execution_settings", execution_settings);
+                        for key in ["error", "error_code", "details"] {
+                            unset(&mut turn, key);
+                        }
+                        op.put_turn(turn)?;
+                        op.unsettle("response")?;
+                    }
+                    None => {
+                        op.put_turn(json!({
+                            "id": "response",
+                            "role": "assistant",
+                            "content": "",
+                            "timestamp": op.now.clone(),
+                            "status": "streaming",
+                            "kind": "message",
+                            "execution_settings": execution_settings,
+                            "parent_turn_id": "prompt",
+                        }))?;
+                    }
+                }
+                Ok(op.meta.revision)
+            },
+        )?;
+        Ok(commit.map_or(existing_revision, |commit| commit.revision))
     }
 
     /// Change settings named against the settings revision the caller read;
@@ -399,8 +461,11 @@ impl ConversationRepository {
         expected_settings_revision: Option<i64>,
         patch: ConversationMetadataPatch,
     ) -> Result<(Option<ConversationCommit>, i64)> {
-        let (commit, revision) =
-            self.operate(conversation_id, Some(project_path), Open::Create, |op| {
+        let (commit, revision) = self.operate(
+            conversation_id,
+            Some(project_path),
+            Open::WorkspaceCreate,
+            |op| {
                 if expected_settings_revision
                     .is_some_and(|expected| expected != op.meta.settings_revision)
                 {
@@ -411,7 +476,8 @@ impl ConversationRepository {
                 }
                 op.apply_settings(patch)?;
                 Ok(op.meta.settings_revision)
-            })?;
+            },
+        )?;
         let revision =
             commit
                 .as_ref()
@@ -432,9 +498,12 @@ impl ConversationRepository {
         project_path: &str,
         input: MessageInput,
     ) -> Result<(Option<ConversationCommit>, Accepted)> {
-        self.operate(conversation_id, Some(project_path), Open::Create, |op| {
-            op.accept_message(input, &[])
-        })
+        self.operate(
+            conversation_id,
+            Some(project_path),
+            Open::WorkspaceCreate,
+            |op| op.accept_message(input, &[]),
+        )
     }
 
     /// Record whether a message accepted into a running turn reached it.
@@ -446,44 +515,49 @@ impl ConversationRepository {
         message_id: &str,
         delivered: bool,
     ) -> Result<(Option<ConversationCommit>, Delivery)> {
-        self.operate(conversation_id, Some(project_path), Open::Existing, |op| {
-            let segment_id = format!("segment-user-message-{message_id}");
-            let Some(mut segment) = op.segment(&segment_id)? else {
-                return Err(commit_rejected(
-                    conversation_id,
-                    "No message accepted into a running turn has that id.",
-                ));
-            };
-            if delivered {
-                if segment["status"] != "delivery_pending" {
+        self.operate(
+            conversation_id,
+            Some(project_path),
+            Open::WorkspaceExisting,
+            |op| {
+                let segment_id = format!("segment-user-message-{message_id}");
+                let Some(mut segment) = op.segment(&segment_id)? else {
+                    return Err(commit_rejected(
+                        conversation_id,
+                        "No message accepted into a running turn has that id.",
+                    ));
+                };
+                if delivered {
+                    if segment["status"] != "delivery_pending" {
+                        return Ok(Delivery::Unchanged);
+                    }
+                    set(&mut segment, "status", "complete");
+                    set(&mut segment, "updated_at", op.now.clone());
+                    op.put_segment(segment)?;
+                    return Ok(Delivery::Accepted);
+                }
+                // A message the running turn reported delivered stays delivered.
+                if segment.get("delivered_at").is_some() {
                     return Ok(Delivery::Unchanged);
                 }
-                set(&mut segment, "status", "complete");
-                set(&mut segment, "updated_at", op.now.clone());
-                op.put_segment(segment)?;
-                return Ok(Delivery::Accepted);
-            }
-            // A message the running turn reported delivered stays delivered.
-            if segment.get("delivered_at").is_some() {
-                return Ok(Delivery::Unchanged);
-            }
-            let mut turn = json!({
-                "id": message_id,
-                "role": "user",
-                "content": segment["content"].clone(),
-                "timestamp": segment["timestamp"].clone(),
-                "kind": "message",
-                "status": "queued",
-            });
-            for key in ["attachments", "client_request_sha256", "inbox_events"] {
-                if let Some(value) = segment.get(key) {
-                    set(&mut turn, key, value.clone());
+                let mut turn = json!({
+                    "id": message_id,
+                    "role": "user",
+                    "content": segment["content"].clone(),
+                    "timestamp": segment["timestamp"].clone(),
+                    "kind": "message",
+                    "status": "queued",
+                });
+                for key in ["attachments", "client_request_sha256", "inbox_events"] {
+                    if let Some(value) = segment.get(key) {
+                        set(&mut turn, key, value.clone());
+                    }
                 }
-            }
-            op.delete_segment(&segment_id)?;
-            op.put_turn(turn)?;
-            Ok(Delivery::Queued)
-        })
+                op.delete_segment(&segment_id)?;
+                op.put_turn(turn)?;
+                Ok(Delivery::Queued)
+            },
+        )
     }
 
     /// Mark a queued message that cannot start as not sent.
@@ -495,15 +569,21 @@ impl ConversationRepository {
         error: &str,
     ) -> Result<Option<ConversationCommit>> {
         Ok(self
-            .operate(conversation_id, Some(project_path), Open::Existing, |op| {
-                if let Some(mut turn) = op.turn(turn_id)?.filter(|turn| turn["status"] == "queued")
-                {
-                    set(&mut turn, "status", "failed");
-                    set(&mut turn, "error", error);
-                    op.put_turn(turn)?;
-                }
-                Ok(())
-            })?
+            .operate(
+                conversation_id,
+                Some(project_path),
+                Open::WorkspaceExisting,
+                |op| {
+                    if let Some(mut turn) =
+                        op.turn(turn_id)?.filter(|turn| turn["status"] == "queued")
+                    {
+                        set(&mut turn, "status", "failed");
+                        set(&mut turn, "error", error);
+                        op.put_turn(turn)?;
+                    }
+                    Ok(())
+                },
+            )?
             .0)
     }
 
@@ -516,38 +596,43 @@ impl ConversationRepository {
         project_path: &str,
         assistant_turn_id: &str,
     ) -> Result<Option<ConversationCommit>> {
-        let result = self.operate(conversation_id, Some(project_path), Open::Existing, |op| {
-            if op.active_assistant_turn()?.is_some() {
-                return Ok(false);
-            }
-            let execution_settings: Value = op
-                .connection()
-                .query_row(
-                    "SELECT json_extract(payload, '$.execution_settings') FROM turns \
-                     INDEXED BY turns_page WHERE conversation_id = ?1 AND deleted = 0 \
-                     AND role = 'assistant' ORDER BY position DESC, turn_id DESC LIMIT 1",
-                    [&op.conversation_id],
-                    |row| row.get::<_, Option<String>>(0),
-                )
-                .optional()?
-                .flatten()
-                .and_then(|raw| serde_json::from_str(&raw).ok())
-                .unwrap_or_else(|| json!({}));
-            op.put_turn(json!({
-                "id": assistant_turn_id,
-                "role": "assistant",
-                "content": "",
-                "timestamp": op.now.clone(),
-                "status": "streaming",
-                "kind": "message",
-                "execution_settings": execution_settings,
-                "parent_turn_id": Value::Null,
-            }))?;
-            for queued in op.turns_with_status(&["queued"])? {
-                op.put_turn(queued)?;
-            }
-            Ok(true)
-        });
+        let result = self.operate(
+            conversation_id,
+            Some(project_path),
+            Open::WorkspaceExisting,
+            |op| {
+                if op.active_assistant_turn()?.is_some() {
+                    return Ok(false);
+                }
+                let execution_settings: Value = op
+                    .connection()
+                    .query_row(
+                        "SELECT json_extract(payload, '$.execution_settings') FROM turns \
+                         INDEXED BY turns_page WHERE conversation_id = ?1 AND deleted = 0 \
+                         AND role = 'assistant' ORDER BY position DESC, turn_id DESC LIMIT 1",
+                        [&op.conversation_id],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .optional()?
+                    .flatten()
+                    .and_then(|raw| serde_json::from_str(&raw).ok())
+                    .unwrap_or_else(|| json!({}));
+                op.put_turn(json!({
+                    "id": assistant_turn_id,
+                    "role": "assistant",
+                    "content": "",
+                    "timestamp": op.now.clone(),
+                    "status": "streaming",
+                    "kind": "message",
+                    "execution_settings": execution_settings,
+                    "parent_turn_id": Value::Null,
+                }))?;
+                for queued in op.turns_with_status(&["queued"])? {
+                    op.put_turn(queued)?;
+                }
+                Ok(true)
+            },
+        );
         match result {
             Ok((commit, true)) => Ok(commit),
             Ok((_, false))
@@ -566,13 +651,18 @@ impl ConversationRepository {
         assistant_turn_id: &str,
         instructions_sha256: &str,
     ) -> Result<()> {
-        self.operate(conversation_id, Some(project_path), Open::Existing, |op| {
-            if let Some(mut turn) = op.turn(assistant_turn_id)? {
-                set(&mut turn, "instructions_sha256", instructions_sha256);
-                op.put_turn(turn)?;
-            }
-            Ok(())
-        })?;
+        self.operate(
+            conversation_id,
+            Some(project_path),
+            Open::WorkspaceExisting,
+            |op| {
+                if let Some(mut turn) = op.turn(assistant_turn_id)? {
+                    set(&mut turn, "instructions_sha256", instructions_sha256);
+                    op.put_turn(turn)?;
+                }
+                Ok(())
+            },
+        )?;
         Ok(())
     }
 
@@ -587,8 +677,11 @@ impl ConversationRepository {
         event: &TurnStreamEvent,
         held: &BTreeMap<String, String>,
     ) -> Result<EventOutcome> {
-        let (commit, (opened, ended)) =
-            self.operate(conversation_id, Some(project_path), Open::Existing, |op| {
+        let (commit, (opened, ended)) = self.operate(
+            conversation_id,
+            Some(project_path),
+            Open::AnyExisting,
+            |op| {
                 if !op.owns_execution(turn_id)? {
                     // Delivery truth outlives the execution, which it never
                     // revives.
@@ -599,7 +692,8 @@ impl ConversationRepository {
                 }
                 let opened = op.provider_event(turn_id, event, held)?;
                 Ok((opened, op.ended(held)?))
-            })?;
+            },
+        )?;
         Ok(EventOutcome {
             commit,
             opened,
@@ -618,15 +712,19 @@ impl ConversationRepository {
         outcome: ExecutionOutcome,
         held: &BTreeMap<String, String>,
     ) -> Result<Settlement> {
-        let (commit, (settled, ended)) =
-            self.operate(conversation_id, Some(project_path), Open::Existing, |op| {
+        let (commit, (settled, ended)) = self.operate(
+            conversation_id,
+            Some(project_path),
+            Open::AnyExisting,
+            |op| {
                 if !op.owns_execution(turn_id)? {
                     return Ok((false, Vec::new()));
                 }
                 op.store_held(held, false)?;
                 let settled = op.settle_execution(turn_id, outcome)?;
                 Ok((settled, op.ended(held)?))
-            })?;
+            },
+        )?;
         Ok(Settlement {
             commit,
             settled,
@@ -647,9 +745,12 @@ impl ConversationRepository {
         answers: &BTreeMap<String, String>,
         form: Option<&FormReply>,
     ) -> Result<(Option<ConversationCommit>, Answer)> {
-        self.operate(conversation_id, Some(project_path), Open::Existing, |op| {
-            op.answer_question(lookup_id, answers, form)
-        })
+        self.operate(
+            conversation_id,
+            Some(project_path),
+            Open::WorkspaceExisting,
+            |op| op.answer_question(lookup_id, answers, form),
+        )
     }
 
     /// A question whose answer cannot reach the agent expires, and the
@@ -661,39 +762,44 @@ impl ConversationRepository {
         segment_id: &str,
     ) -> Result<Option<ConversationCommit>> {
         Ok(self
-            .operate(conversation_id, Some(project_path), Open::Existing, |op| {
-                let Some(segment) = op.segment(segment_id)? else {
-                    return Ok(());
-                };
-                op.expire_request(segment)?;
-                let Some(turn_id) = op
-                    .segment(segment_id)?
-                    .and_then(|segment| text(&segment, "turn_id"))
-                else {
-                    return Ok(());
-                };
-                if let Some(mut turn) = op.turn(&turn_id)? {
-                    if turn["role"] == "assistant"
-                        && matches!(
-                            turn["status"].as_str(),
-                            Some("pending" | "streaming" | "failed")
-                        )
-                    {
-                        set(&mut turn, "status", "failed");
-                        set(&mut turn, "error", REQUEST_USER_INPUT_EXPIRED_ERROR);
-                        op.put_turn(turn)?;
+            .operate(
+                conversation_id,
+                Some(project_path),
+                Open::WorkspaceExisting,
+                |op| {
+                    let Some(segment) = op.segment(segment_id)? else {
+                        return Ok(());
+                    };
+                    op.expire_request(segment)?;
+                    let Some(turn_id) = op
+                        .segment(segment_id)?
+                        .and_then(|segment| text(&segment, "turn_id"))
+                    else {
+                        return Ok(());
+                    };
+                    if let Some(mut turn) = op.turn(&turn_id)? {
+                        if turn["role"] == "assistant"
+                            && matches!(
+                                turn["status"].as_str(),
+                                Some("pending" | "streaming" | "failed")
+                            )
+                        {
+                            set(&mut turn, "status", "failed");
+                            set(&mut turn, "error", REQUEST_USER_INPUT_EXPIRED_ERROR);
+                            op.put_turn(turn)?;
+                        }
                     }
-                }
-                if op.turn_settled(&turn_id)? == Some(false)
-                    && op
-                        .turn(&turn_id)?
-                        .is_some_and(|turn| turn["status"] == "failed")
-                {
-                    op.finalize_open(&turn_id, false)?;
-                    op.settle(&turn_id)?;
-                }
-                Ok(())
-            })?
+                    if op.turn_settled(&turn_id)? == Some(false)
+                        && op
+                            .turn(&turn_id)?
+                            .is_some_and(|turn| turn["status"] == "failed")
+                    {
+                        op.finalize_open(&turn_id, false)?;
+                        op.settle(&turn_id)?;
+                    }
+                    Ok(())
+                },
+            )?
             .0)
     }
 
@@ -708,9 +814,12 @@ impl ConversationRepository {
         fail_queued: bool,
     ) -> Result<Option<ConversationCommit>> {
         Ok(self
-            .operate(conversation_id, Some(project_path), Open::Existing, |op| {
-                op.recover(fail_queued)
-            })?
+            .operate(
+                conversation_id,
+                Some(project_path),
+                Open::AnyExisting,
+                |op| op.recover(fail_queued),
+            )?
             .0)
     }
 
@@ -723,16 +832,21 @@ impl ConversationRepository {
         content: &str,
     ) -> Result<Option<ConversationCommit>> {
         Ok(self
-            .operate(conversation_id, Some(project_path), Open::Create, |op| {
-                op.put_turn(json!({
-                    "id": format!("turn-{}", uuid::Uuid::new_v4().simple()),
-                    "role": "system",
-                    "content": content,
-                    "timestamp": op.now.clone(),
-                    "status": "complete",
-                    "kind": kind,
-                }))
-            })?
+            .operate(
+                conversation_id,
+                Some(project_path),
+                Open::WorkspaceCreate,
+                |op| {
+                    op.put_turn(json!({
+                        "id": format!("turn-{}", uuid::Uuid::new_v4().simple()),
+                        "role": "system",
+                        "content": content,
+                        "timestamp": op.now.clone(),
+                        "status": "complete",
+                        "kind": kind,
+                    }))
+                },
+            )?
             .0)
     }
 
@@ -747,25 +861,30 @@ impl ConversationRepository {
         message: &str,
     ) -> Result<Option<ConversationCommit>> {
         Ok(self
-            .operate(conversation_id, Some(project_path), Open::Existing, |op| {
-                let Some(owner) = op.artifact_owner()? else {
-                    return Ok(());
-                };
-                op.put_segment(json!({
-                    "id": format!("segment-peer-message-{}", uuid::Uuid::new_v4().simple()),
-                    "turn_id": owner,
-                    "order": super::records::ORDER_UNASSIGNED,
-                    "kind": "peer_message",
-                    "role": "system",
-                    "status": "complete",
-                    "timestamp": op.now.clone(),
-                    "updated_at": op.now.clone(),
-                    "completed_at": op.now.clone(),
-                    "content": message,
-                    "recipient": recipient,
-                }))?;
-                Ok(())
-            })?
+            .operate(
+                conversation_id,
+                Some(project_path),
+                Open::WorkspaceExisting,
+                |op| {
+                    let Some(owner) = op.artifact_owner()? else {
+                        return Ok(());
+                    };
+                    op.put_segment(json!({
+                        "id": format!("segment-peer-message-{}", uuid::Uuid::new_v4().simple()),
+                        "turn_id": owner,
+                        "order": super::records::ORDER_UNASSIGNED,
+                        "kind": "peer_message",
+                        "role": "system",
+                        "status": "complete",
+                        "timestamp": op.now.clone(),
+                        "updated_at": op.now.clone(),
+                        "completed_at": op.now.clone(),
+                        "content": message,
+                        "recipient": recipient,
+                    }))?;
+                    Ok(())
+                },
+            )?
             .0)
     }
 
@@ -778,15 +897,20 @@ impl ConversationRepository {
         title: &str,
     ) -> Result<bool> {
         Ok(self
-            .operate(conversation_id, Some(project_path), Open::Existing, |op| {
-                if completed_replies(op.connection(), conversation_id)? != 1
-                    || op.has_stored_title()?
-                {
-                    return Ok(false);
-                }
-                op.meta.title = title.to_string();
-                Ok(true)
-            })?
+            .operate(
+                conversation_id,
+                Some(project_path),
+                Open::WorkspaceExisting,
+                |op| {
+                    if completed_replies(op.connection(), conversation_id)? != 1
+                        || op.has_stored_title()?
+                    {
+                        return Ok(false);
+                    }
+                    op.meta.title = title.to_string();
+                    Ok(true)
+                },
+            )?
             .1)
     }
 
@@ -800,23 +924,31 @@ impl ConversationRepository {
         event: Option<String>,
     ) -> Result<(Option<ConversationCommit>, ArtifactOutcome)> {
         let mut refused = None;
-        let result = self.operate(conversation_id, Some(project_path), Open::Existing, |op| {
-            let mut changed = Vec::new();
-            for change in changes {
-                match op.change_artifact(change)? {
-                    ArtifactOutcome::Changed(artifacts) => changed.extend(artifacts),
-                    outcome => {
-                        refused = Some(outcome);
-                        // Failing rolls back the changes already applied.
-                        return Err(commit_rejected(conversation_id, "Artifact change refused."));
+        let result = self.operate(
+            conversation_id,
+            Some(project_path),
+            Open::WorkspaceExisting,
+            |op| {
+                let mut changed = Vec::new();
+                for change in changes {
+                    match op.change_artifact(change)? {
+                        ArtifactOutcome::Changed(artifacts) => changed.extend(artifacts),
+                        outcome => {
+                            refused = Some(outcome);
+                            // Failing rolls back the changes already applied.
+                            return Err(commit_rejected(
+                                conversation_id,
+                                "Artifact change refused.",
+                            ));
+                        }
                     }
                 }
-            }
-            if let Some(message) = event {
-                op.append_event(json!({ "message": message, "timestamp": op.now.clone() }))?;
-            }
-            Ok(ArtifactOutcome::Changed(changed))
-        });
+                if let Some(message) = event {
+                    op.append_event(json!({ "message": message, "timestamp": op.now.clone() }))?;
+                }
+                Ok(ArtifactOutcome::Changed(changed))
+            },
+        );
         match refused {
             // A refused change writes nothing.
             Some(refused) => Ok((None, refused)),
@@ -1343,6 +1475,20 @@ impl Op<'_> {
     /// reports, so only not delivered is final. The same outcome again
     /// changes nothing; a report on no message accepted into that
     /// execution, or a delivery after a final not delivered, is rejected.
+    /// Flush open held assistant/reasoning segments so a delivered user
+    /// message splits subsequent output cleanly after them.
+    fn flush_held_prose(&mut self, held: &BTreeMap<String, String>) -> Result<()> {
+        let parts = held
+            .iter()
+            .filter(|(segment_id, _)| {
+                segment_id.starts_with("segment-reasoning-")
+                    || segment_id.starts_with("segment-assistant-")
+            })
+            .map(|(id, text)| (id.clone(), text.clone()))
+            .collect::<BTreeMap<_, _>>();
+        self.store_held(&parts, true)
+    }
+
     fn record_delivery(
         &mut self,
         turn_id: &str,
@@ -1358,6 +1504,18 @@ impl Op<'_> {
             .segment(&segment_id)?
             .filter(|segment| segment["kind"] == "user_message" && segment["turn_id"] == turn_id)
         else {
+            if self.scope == ConversationScope::RunNode {
+                if delivered {
+                    self.flush_held_prose(held)?;
+                    self.materialize(turn_id, event, None)?;
+                    if let Some(mut materialized) = self.segment(&segment_id)? {
+                        set(&mut materialized, "delivered_at", self.now.clone());
+                        set(&mut materialized, "updated_at", self.now.clone());
+                        self.put_segment(materialized)?;
+                    }
+                }
+                return Ok(());
+            }
             return Err(commit_rejected(
                 &self.conversation_id,
                 "The delivery report names no message accepted into this turn.",
@@ -1377,15 +1535,7 @@ impl Op<'_> {
             return Ok(());
         }
         if delivered {
-            let parts = held
-                .iter()
-                .filter(|(segment_id, _)| {
-                    segment_id.starts_with("segment-reasoning-")
-                        || segment_id.starts_with("segment-assistant-")
-                })
-                .map(|(id, text)| (id.clone(), text.clone()))
-                .collect::<BTreeMap<_, _>>();
-            self.store_held(&parts, true)?;
+            self.flush_held_prose(held)?;
             let order = self.next_segment_order(turn_id)?;
             set(&mut segment, "order", order);
             set(&mut segment, "status", "complete");
@@ -1539,6 +1689,8 @@ impl Op<'_> {
     }
 
     /// The failure an assistant turn or its answer segments already show.
+    /// For `run_node` conversations, only the turn's own status counts so a
+    /// resumed attempt is not failed by segments left failed by crash recovery.
     fn failed_state(
         &self,
         turn_id: &str,
@@ -1555,6 +1707,9 @@ impl Op<'_> {
             .filter(|turn| turn["status"] == "failed")
         {
             return Ok(Some(state(&turn)));
+        }
+        if self.scope == ConversationScope::RunNode {
+            return Ok(None);
         }
         Ok(self
             .turn_segments(turn_id, None)?
@@ -1749,7 +1904,7 @@ impl Op<'_> {
             return Ok(true);
         }
         let (answer, plan) = self.results(turn_id)?;
-        if answer.is_none() && plan.is_none() {
+        if self.scope != ConversationScope::RunNode && answer.is_none() && plan.is_none() {
             if final_text.is_none()
                 && !terminal
                 && self.awaits_answer(turn_id, continued_question)?
@@ -1763,6 +1918,11 @@ impl Op<'_> {
             .as_ref()
             .and_then(|segment| text(segment, "content"))
             .or_else(|| plan.as_ref().and_then(|segment| text(segment, "content")))
+            .or_else(|| {
+                (self.scope == ConversationScope::RunNode)
+                    .then_some(final_text)
+                    .flatten()
+            })
             .unwrap_or_default();
         self.update_turn(turn_id, |turn| {
             set(turn, "content", content);
@@ -2512,32 +2672,37 @@ impl ConversationRepository {
         begin: Option<&str>,
         input: MessageInput,
     ) -> Result<(Option<ConversationCommit>, Option<InboxAdmission>)> {
-        self.operate(conversation_id, Some(project_path), Open::Existing, |op| {
-            let events = inbox_events(op.connection(), conversation_id, through_seq, true)?;
-            if events.is_empty() && begin.is_none() {
-                return Ok(None);
-            }
-            let runs = inbox_runs(op.connection(), conversation_id)?;
-            let message = inbox_message(begin, &events, &runs);
-            let accepted = op.accept_message(
-                MessageInput {
-                    content: message.clone(),
-                    ..input
-                },
-                &events,
-            )?;
-            if matches!(
-                accepted,
-                Accepted::Started { .. } | Accepted::DeliveryPending { .. }
-            ) {
-                op.connection().execute(
-                    "UPDATE inbox_events SET delivered_at = ?3 WHERE conversation_id = ?1 \
-                     AND seq <= ?2 AND delivered_at IS NULL",
-                    params![conversation_id, through_seq, op.now.clone()],
+        self.operate(
+            conversation_id,
+            Some(project_path),
+            Open::WorkspaceExisting,
+            |op| {
+                let events = inbox_events(op.connection(), conversation_id, through_seq, true)?;
+                if events.is_empty() && begin.is_none() {
+                    return Ok(None);
+                }
+                let runs = inbox_runs(op.connection(), conversation_id)?;
+                let message = inbox_message(begin, &events, &runs);
+                let accepted = op.accept_message(
+                    MessageInput {
+                        content: message.clone(),
+                        ..input
+                    },
+                    &events,
                 )?;
-            }
-            Ok(Some(InboxAdmission { accepted, message }))
-        })
+                if matches!(
+                    accepted,
+                    Accepted::Started { .. } | Accepted::DeliveryPending { .. }
+                ) {
+                    op.connection().execute(
+                        "UPDATE inbox_events SET delivered_at = ?3 WHERE conversation_id = ?1 \
+                     AND seq <= ?2 AND delivered_at IS NULL",
+                        params![conversation_id, through_seq, op.now.clone()],
+                    )?;
+                }
+                Ok(Some(InboxAdmission { accepted, message }))
+            },
+        )
     }
 }
 

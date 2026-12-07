@@ -7,12 +7,8 @@ use serde_json::{json, Value};
 use spark_agent_adapter::{AgentError, AgentTurnEventSink, AgentTurnOutput, AgentTurnRequest};
 use spark_common::agent_settings::HarnessIdentity;
 use spark_common::debug::{codex_jsonrpc_trace_enabled, CODEX_JSONRPC_TRACE_PATH_METADATA_KEY};
-use spark_common::events::{TurnStreamEvent, TurnStreamEventKind};
-use spark_common::segments::{append_bounded_tool_output, non_empty_string};
-use spark_storage::conversation::operations::growth_item_segment_id;
-use spark_storage::conversation::{
-    ConversationCommit, EventOutcome, ExecutionOutcome, TransientStreamBody, TransientStreamEvent,
-};
+use spark_common::segments::non_empty_string;
+use spark_storage::conversation::{ExecutionOutcome, ExecutionState};
 use spark_storage::{ConversationRepository, StorageError};
 
 use crate::errors::{WorkspaceError, WorkspaceResult};
@@ -222,17 +218,10 @@ impl WorkspaceConversationService {
             },
         };
         let repository = self.repository();
-        let settlement = repository.settle_execution(
-            &execution.conversation_id,
-            &execution.project_path,
-            &execution.assistant_turn_id,
-            outcome,
-            &execution.held(),
-        )?;
-        execution.committed(settlement.commit.as_ref(), &settlement.ended);
+        let settlement = execution.settle(outcome)?;
         if settlement.settled {
             if let Some(head) =
-                repository.read_head(&execution.conversation_id, Some(&execution.project_path))?
+                repository.read_head(execution.conversation_id(), Some(execution.project_path()))?
             {
                 self.spawn_title_generation(&head);
             }
@@ -283,34 +272,12 @@ impl WorkspaceConversationService {
     where
         F: Fn(Value) + Send + Sync + 'static,
     {
-        // A harness that stops mid-thought never reports the end of its thinking.
-        let open_thinking = Arc::new(Mutex::new(None::<Value>));
-        let progress: Arc<dyn Fn(Value) + Send + Sync> = {
-            let open_thinking = open_thinking.clone();
-            Arc::new(move |payload: Value| {
-                if payload["delta_kind"] == "thinking" {
-                    *open_thinking.lock().unwrap_or_else(|p| p.into_inner()) =
-                        (payload["active"] == true).then(|| payload.clone());
-                }
-                progress(payload);
-            })
-        };
-        let end_thinking = || {
-            let open = open_thinking
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .take();
-            if let Some(mut last) = open {
-                last["active"] = json!(false);
-                progress(last);
-            }
-        };
+        let progress: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(progress);
         let (conversation_id, project_path) = (
             prepared.conversation_id.clone(),
             prepared.project_path.clone(),
         );
         let mut result = self.run_started_turn(prepared, progress.clone());
-        end_thinking();
         loop {
             let next = match self.start_queued_turn(&conversation_id, &project_path) {
                 Ok(Some((next, _))) => next,
@@ -318,7 +285,6 @@ impl WorkspaceConversationService {
                 Ok(None) | Err(_) => break,
             };
             result = self.run_started_turn(next, progress.clone());
-            end_thinking();
         }
         // Catch an ACP post-settle wakeup that arrived while the previous turn
         // was still settling.
@@ -331,13 +297,12 @@ impl WorkspaceConversationService {
                 &project_path,
                 progress.clone(),
             ) {
-                Ok(true) => end_thinking(),
+                Ok(true) => {}
                 Ok(false) | Err(_) => break,
             }
             while let Ok(Some((next, _))) = self.start_queued_turn(&conversation_id, &project_path)
             {
                 result = self.run_started_turn(next, progress.clone());
-                end_thinking();
             }
         }
         // Events that arrived meanwhile, or wait behind a live delivery the
@@ -415,7 +380,7 @@ impl WorkspaceConversationService {
             &assistant_turn_id,
             Some(progress),
         );
-        execution.base_revision = commit.revision;
+        execution.set_base_revision(commit.revision);
         let stop: Arc<dyn Fn() + Send + Sync> = {
             let backend = self.agent_turn_backend.clone();
             let (project_path, conversation_id) =
@@ -517,7 +482,7 @@ impl WorkspaceConversationService {
                 prepared.conversation_id
             )));
         };
-        execution.base_revision = snapshot_revision(&head);
+        execution.set_base_revision(snapshot_revision(&head));
         // When an event cannot be recorded (the conversation was deleted
         // meanwhile, say), the provider is stopped.
         let stop: Arc<dyn Fn() + Send + Sync> = {
@@ -627,124 +592,6 @@ impl WorkspaceConversationService {
             let _ = repository.recover_interrupted(&conversation_id, &project_path, fail_queued);
         }
         Ok(())
-    }
-}
-
-/// One running execution's growing text, held in memory by the item segment
-/// its growth events name: (open segment id, text so far). Everything else an
-/// event changes commits at once; held text is stored when its segment ends,
-/// on every end path.
-struct ExecutionState {
-    repository: ConversationRepository,
-    conversation_id: String,
-    project_path: String,
-    assistant_turn_id: String,
-    held: BTreeMap<String, (String, String)>,
-    /// Monotonic sequence for the transient frames this execution publishes.
-    stream_sequence: u64,
-    /// Latest committed revision the frames build on.
-    base_revision: i64,
-    progress: Option<Arc<dyn Fn(Value) + Send + Sync>>,
-}
-
-impl ExecutionState {
-    fn new(
-        repository: ConversationRepository,
-        conversation_id: &str,
-        project_path: &str,
-        assistant_turn_id: &str,
-        progress: Option<Arc<dyn Fn(Value) + Send + Sync>>,
-    ) -> Self {
-        Self {
-            repository,
-            conversation_id: conversation_id.to_string(),
-            project_path: project_path.to_string(),
-            assistant_turn_id: assistant_turn_id.to_string(),
-            held: BTreeMap::new(),
-            stream_sequence: 0,
-            base_revision: 0,
-            progress,
-        }
-    }
-
-    /// Held text by open segment id.
-    fn held(&self) -> BTreeMap<String, String> {
-        self.held.values().cloned().collect()
-    }
-
-    /// Notes a commit and drops the text of segments it ended.
-    fn committed(&mut self, commit: Option<&ConversationCommit>, ended: &[String]) {
-        if let Some(commit) = commit {
-            self.base_revision = commit.revision;
-        }
-        self.held
-            .retain(|_, (segment_id, _)| !ended.contains(segment_id));
-    }
-
-    fn record(&mut self, event: &TurnStreamEvent) -> spark_storage::Result<EventOutcome> {
-        let outcome = self.repository.record_provider_event(
-            &self.conversation_id,
-            &self.project_path,
-            &self.assistant_turn_id,
-            event,
-            &self.held(),
-        )?;
-        self.committed(outcome.commit.as_ref(), &outcome.ended);
-        Ok(outcome)
-    }
-
-    fn ingest(&mut self, event: TurnStreamEvent) -> spark_storage::Result<()> {
-        if let Some((active, estimated_tokens)) = event.thinking_state() {
-            // Live clients only: nothing is recorded for it.
-            self.publish(TransientStreamBody::Thinking {
-                active,
-                estimated_tokens,
-            });
-            return Ok(());
-        }
-        let Some(item) = growth_item_segment_id(&self.assistant_turn_id, &event) else {
-            self.record(&event)?;
-            return Ok(());
-        };
-        if !self.held.contains_key(&item) {
-            // Its segment opens, and commits, with what it holds so far.
-            let Some(opened) = self.record(&event)?.opened else {
-                return Ok(());
-            };
-            self.held.insert(item.clone(), opened);
-        }
-        let Some(delta) = event.content_delta.as_deref() else {
-            return Ok(());
-        };
-        let (segment_id, text) = self.held.get_mut(&item).expect("held above");
-        if event.kind == TurnStreamEventKind::ToolCallUpdated {
-            append_bounded_tool_output(text, delta);
-        } else {
-            text.push_str(delta);
-        }
-        let body = TransientStreamBody::SegmentText {
-            segment_id: segment_id.clone(),
-            text: text.clone(),
-        };
-        self.publish(body);
-        Ok(())
-    }
-
-    fn publish(&mut self, body: TransientStreamBody) {
-        let Some(progress) = self.progress.as_ref() else {
-            return;
-        };
-        self.stream_sequence += 1;
-        progress(
-            TransientStreamEvent {
-                conversation_id: self.conversation_id.clone(),
-                turn_id: self.assistant_turn_id.clone(),
-                stream_sequence: self.stream_sequence,
-                base_revision: self.base_revision,
-                body,
-            }
-            .wire_payload(),
-        );
     }
 }
 

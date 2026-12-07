@@ -359,7 +359,7 @@ impl ConversationRepository {
         self.operate(
             conversation_id,
             Some(project_path),
-            crate::conversation::Open::Create,
+            crate::conversation::Open::WorkspaceCreate,
             |op| {
                 op.touch();
                 Ok(())
@@ -454,7 +454,7 @@ impl ConversationRepository {
             |tx| {
                 let live = tx.connection().query_row(
                     "SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?1 \
-                         AND project_path = ?2 AND deleted = 0)",
+                         AND project_path = ?2 AND deleted = 0 AND scope = 'workspace')",
                     [conversation_id, project_paths.project_path.as_str()],
                     |row| row.get::<_, bool>(0),
                 )?;
@@ -528,7 +528,8 @@ impl ConversationRepository {
             Ok(read
                 .connection()
                 .query_row(
-                    "SELECT handle FROM conversations WHERE id = ?1 AND deleted = 0",
+                    "SELECT handle FROM conversations WHERE id = ?1 AND deleted = 0 \
+                     AND handle IS NOT NULL",
                     [conversation_id],
                     |row| row.get::<_, String>(0),
                 )
@@ -547,7 +548,8 @@ impl ConversationRepository {
             let connection = read.connection();
             if let Some(handle) = connection
                 .query_row(
-                    "SELECT handle FROM conversations WHERE id = ?1 AND deleted = 0",
+                    "SELECT handle FROM conversations WHERE id = ?1 AND deleted = 0 \
+                     AND handle IS NOT NULL",
                     [conversation_id],
                     |row| row.get::<_, String>(0),
                 )
@@ -588,7 +590,7 @@ pub(crate) fn read_record(
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, i64>(3)?,
                 ))
@@ -608,7 +610,7 @@ pub(crate) fn read_record(
     };
     meta.conversation_id = conversation_id.to_string();
     meta.project_path = project_path;
-    meta.conversation_handle = handle;
+    meta.conversation_handle = handle.unwrap_or_default();
     meta.revision = revision;
     let (turns, segments, artifacts) = if head {
         let turns = payloads(
@@ -741,7 +743,8 @@ pub(crate) fn free_handle(
     let free = |candidate: &str| -> Result<bool> {
         let owner: Option<String> = connection
             .query_row(
-                "SELECT id FROM conversations WHERE handle = ?1 AND deleted = 0",
+                "SELECT id FROM conversations WHERE handle = ?1 AND deleted = 0 \
+                 AND handle IS NOT NULL",
                 [candidate],
                 |row| row.get(0),
             )

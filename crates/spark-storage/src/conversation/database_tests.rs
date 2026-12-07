@@ -5,8 +5,9 @@ use serde_json::json;
 
 use super::database::{
     ArtifactRow, AttachmentRow, CatchUp, ChangeBatch, ChangeScope, ConversationDatabase,
-    ConversationRow, EntityKind, PageRead, ResetReason, SegmentRow, TurnPage, TurnRow,
-    CATCH_UP_MAX_BYTES, CATCH_UP_MAX_ROWS, STATE_DATABASE_FILE_NAME, STATE_DATABASE_SCHEMA_VERSION,
+    ConversationRow, ConversationScope, EntityKind, PageRead, ResetReason, SegmentRow, TurnPage,
+    TurnRow, CATCH_UP_MAX_BYTES, CATCH_UP_MAX_ROWS, STATE_DATABASE_FILE_NAME,
+    STATE_DATABASE_SCHEMA_VERSION,
 };
 use crate::StorageError;
 
@@ -20,7 +21,8 @@ fn conversation(id: &str, project_path: &str, updated_at: &str) -> ConversationR
     ConversationRow {
         id: id.to_string(),
         project_path: project_path.to_string(),
-        handle: format!("handle-{id}"),
+        scope: ConversationScope::Workspace,
+        handle: Some(format!("handle-{id}")),
         created_at: "2026-01-01T00:00:00Z".to_string(),
         updated_at: updated_at.to_string(),
         title: "New thread".to_string(),
@@ -316,11 +318,11 @@ fn a_v7_store_without_proposed_plans_is_refused_without_mutation() {
 }
 
 #[test]
-fn tool_outputs_arrive_with_schema_v9_and_v8_stores_fail_closed() {
+fn tool_outputs_work_and_older_schema_versions_fail_closed() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("spark-home");
     let database = ConversationDatabase::open(&home).expect("open");
-    assert_eq!(STATE_DATABASE_SCHEMA_VERSION, 9);
+    assert_eq!(STATE_DATABASE_SCHEMA_VERSION, 10);
     database
         .write(|write| {
             write.put_conversation(&conversation("c1", "/p", "t1"))?;
@@ -386,30 +388,35 @@ fn tool_outputs_arrive_with_schema_v9_and_v8_stores_fail_closed() {
     assert_eq!(database.read(|r| r.tool_output("c2", "s3")).unwrap(), None);
     drop(database);
 
-    // A schema v8 store fails closed without mutating stored data.
+    // Earlier schema stores (v8 and v9) fail closed without mutating stored data.
     let raw = rusqlite::Connection::open(home.join(STATE_DATABASE_FILE_NAME)).unwrap();
-    raw.execute("UPDATE store_meta SET schema_version = 8", [])
-        .unwrap();
-    let error = ConversationDatabase::open(&home)
-        .err()
-        .expect("a v8 store must fail closed");
-    assert!(
-        matches!(
-            error,
-            StorageError::UnsupportedConversationDatabase {
-                found: 8,
-                expected: STATE_DATABASE_SCHEMA_VERSION,
-                ..
-            }
-        ),
-        "{error}"
-    );
-    let version: i64 = raw
-        .query_row("SELECT schema_version FROM store_meta", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(version, 8, "a refused v8 store is left untouched");
+    for old_version in [8, 9] {
+        raw.execute("UPDATE store_meta SET schema_version = ?1", [old_version])
+            .unwrap();
+        let error = ConversationDatabase::open(&home)
+            .err()
+            .expect("an older store must fail closed");
+        assert!(
+            matches!(
+                error,
+                StorageError::UnsupportedConversationDatabase {
+                    found,
+                    expected: STATE_DATABASE_SCHEMA_VERSION,
+                    ..
+                } if found == old_version
+            ),
+            "{error}"
+        );
+        let version: i64 = raw
+            .query_row("SELECT schema_version FROM store_meta", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            version, old_version,
+            "a refused v{old_version} store is left untouched"
+        );
+    }
 }
 
 #[test]
@@ -439,8 +446,15 @@ fn constraints_reject_orphans_duplicate_live_handles_and_invalid_values() {
         database
             .write(|write| {
                 let mut duplicate = conversation("c2", "/p", "t1");
-                duplicate.handle = "handle-c1".to_string();
+                duplicate.handle = Some("handle-c1".to_string());
                 write.put_conversation(&duplicate)
+            })
+            .map(drop),
+        database
+            .write(|write| {
+                let mut empty_handle = conversation("c2-empty", "/p", "t1");
+                empty_handle.handle = Some(String::new());
+                write.put_conversation(&empty_handle)
             })
             .map(drop),
         database
@@ -486,7 +500,7 @@ fn constraints_reject_orphans_duplicate_live_handles_and_invalid_values() {
     database
         .write(|write| {
             let mut reuse = conversation("c2", "/p", "t2");
-            reuse.handle = "handle-c1".to_string();
+            reuse.handle = Some("handle-c1".to_string());
             write.put_conversation(&reuse)
         })
         .expect("handle reusable after tombstone");
@@ -869,6 +883,97 @@ fn listing_returns_live_summaries_in_update_order() {
         ids(database.read(|r| r.attention_summaries()).unwrap()),
         ["c3"]
     );
+}
+
+#[test]
+fn run_node_scope_is_immutable_allows_null_handles_and_stays_out_of_workspace_listings() {
+    let (_temp, database) = open();
+    let run_node = |id: &str, project_path: &str, updated_at: &str| ConversationRow {
+        scope: ConversationScope::RunNode,
+        handle: None,
+        needs_attention: true,
+        ..conversation(id, project_path, updated_at)
+    };
+    database
+        .write(|write| {
+            write.put_conversation(&conversation("ws-1", "/a", "2026-01-01T00:00:01Z"))?;
+            write.put_conversation(&run_node("rn-1", "/a", "2026-01-01T00:00:02Z"))?;
+            write.put_conversation(&run_node("rn-2", "/a", "2026-01-01T00:00:03Z"))
+        })
+        .expect("multiple live run_node rows with NULL handle allowed");
+
+    // Rewriting a run_node row with Workspace scope preserves its immutable scope.
+    database
+        .write(|write| {
+            write.put_conversation(&ConversationRow {
+                scope: ConversationScope::Workspace,
+                handle: None,
+                title: "Updated".to_string(),
+                ..run_node("rn-1", "/a", "2026-01-01T00:00:04Z")
+            })
+        })
+        .expect("upsert");
+    let stored = database
+        .read(|read| read.conversation("rn-1"))
+        .unwrap()
+        .expect("rn-1");
+    assert_eq!(stored.scope, ConversationScope::RunNode);
+    assert_eq!(stored.handle, None);
+
+    // conversation_row_select carries `scope` and nullable `handle`.
+    let row = database
+        .read(|read| read.conversation_row("rn-1"))
+        .unwrap()
+        .expect("rn-1 row");
+    let payload = row.payload.as_ref().unwrap();
+    assert_eq!(payload["scope"], "run_node");
+    assert_eq!(payload["handle"], serde_json::Value::Null);
+
+    // Workspace listings, attention summaries, summary catch-up, and conversation_ids exclude run_node.
+    let ids = |rows: Vec<crate::conversation::EntityRow>| {
+        rows.into_iter().map(|row| row.id).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(database.read(|r| r.summaries(Some("/a"))).unwrap()),
+        ["ws-1"]
+    );
+    assert_eq!(ids(database.read(|r| r.summaries(None)).unwrap()), ["ws-1"]);
+    assert!(database
+        .read(|r| r.attention_summaries())
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        ids(batch(&database, ChangeScope::Summaries { project_path: None }, 0).rows),
+        ["ws-1"]
+    );
+    assert_eq!(
+        database.read(|r| r.conversation_ids("/a")).unwrap(),
+        ["ws-1"]
+    );
+
+    // Project deletion tombstones only workspace rows; run_node rows survive and do not block cleanup.
+    let (_, (deleted_ids, _)) = database
+        .write(|write| {
+            write.delete_project(&crate::conversation::ProjectDeletionMarker {
+                project_path: "/a".to_string(),
+                project_id: "proj-a".to_string(),
+                response: json!({"status": "deleted"}),
+            })
+        })
+        .unwrap();
+    assert_eq!(deleted_ids, ["ws-1"]);
+    assert!(database
+        .read(|read| read.conversation("rn-1"))
+        .unwrap()
+        .is_some());
+    assert!(database
+        .read(|read| read.conversation("rn-2"))
+        .unwrap()
+        .is_some());
+    let has_live_workspace = database
+        .after_checkpoint(|view| view.project_has_live_conversations("/a"))
+        .unwrap();
+    assert!(!has_live_workspace);
 }
 
 #[test]

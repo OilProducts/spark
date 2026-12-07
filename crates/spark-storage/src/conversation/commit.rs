@@ -21,7 +21,8 @@ use crate::ConversationRepository;
 
 use super::attachments::{turn_attachment_ids, ConversationAttachment};
 use super::database::{
-    ArtifactRow, AttachmentRow, ChangeBatch, ConversationRow, SegmentRow, TurnRow, WriteTransaction,
+    ArtifactRow, AttachmentRow, ChangeBatch, ConversationRow, ConversationScope, SegmentRow,
+    TurnRow, WriteTransaction,
 };
 use super::records::{ConversationMeta, TranscriptSegment, TranscriptTurn};
 use super::store::{CommitNotice, ConversationStore, ALL_COLLECTIONS, EVENT_LOG_COLLECTION};
@@ -37,11 +38,13 @@ pub struct ConversationCommit {
     pub changes: ChangeBatch,
 }
 
-/// Whether an operation may create the conversation it targets.
+/// Scope-aware open mode for a conversation operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Open {
-    Existing,
-    Create,
+    WorkspaceExisting,
+    WorkspaceCreate,
+    RunNodeCreate,
+    AnyExisting,
 }
 
 /// What a finished operation committed, for its notice.
@@ -74,7 +77,6 @@ impl ConversationRepository {
         };
         let gate = store.project_gate(&project_path);
         let _gate = gate.read().unwrap_or_else(|poison| poison.into_inner());
-        store.admit_project(&project_path)?;
         let (revision, (value, finished)) = store.database().write_if_changed(
             |tx| {
                 let mut op = Op::open(tx, &store, conversation_id, &project_path, open)?;
@@ -152,6 +154,7 @@ pub(crate) struct Op<'a> {
     tx: &'a WriteTransaction<'a>,
     store: &'a ConversationStore,
     pub(crate) conversation_id: String,
+    pub(crate) scope: ConversationScope,
     /// The conversation's metadata; changes are written when it finishes.
     pub(crate) meta: ConversationMeta,
     stored_meta: ConversationMeta,
@@ -177,30 +180,70 @@ impl<'a> Op<'a> {
         let connection = tx.connection();
         let changes_before = connection.total_changes();
         let now = iso_now();
-        let row: Option<(String, String, String, bool)> = connection
+        let row: Option<(String, String, Option<String>, String, bool)> = connection
             .query_row(
-                "SELECT project_path, handle, metadata, deleted FROM conversations WHERE id = ?1",
+                "SELECT project_path, scope, handle, metadata, deleted FROM conversations WHERE id = ?1",
                 [conversation_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )
             .optional()?;
-        let (meta, created, project_created) = match row {
-            Some((_, _, _, true)) => return Err(missing(conversation_id)),
-            Some((stored_project, _, _, false)) if stored_project != project_path => {
-                return Err(commit_rejected(
-                    conversation_id,
-                    "Conversation is already bound to a different project path.",
-                ))
-            }
-            Some((_, handle, metadata, false)) => {
+        let (scope, meta, created, project_created) = match row {
+            Some((_, _, _, _, true)) => return Err(missing(conversation_id)),
+            Some((stored_project, stored_scope, handle, metadata, false)) => {
+                let scope = ConversationScope::parse(&stored_scope).ok_or_else(|| {
+                    StorageError::InvalidConversationState {
+                        path: PathBuf::from(conversation_id),
+                        reason: format!("Unknown conversation scope {stored_scope}"),
+                    }
+                })?;
+                match open {
+                    Open::WorkspaceExisting | Open::WorkspaceCreate
+                        if scope != ConversationScope::Workspace =>
+                    {
+                        return Err(commit_rejected(
+                            conversation_id,
+                            "Conversation belongs to a workflow run node, not a workspace thread.",
+                        ));
+                    }
+                    Open::RunNodeCreate if scope != ConversationScope::RunNode => {
+                        return Err(commit_rejected(
+                            conversation_id,
+                            "Conversation belongs to a workspace thread, not a workflow run node.",
+                        ));
+                    }
+                    _ => {}
+                }
+                if stored_project != project_path {
+                    return Err(commit_rejected(
+                        conversation_id,
+                        "Conversation is already bound to a different project path.",
+                    ));
+                }
+                if scope == ConversationScope::Workspace {
+                    store.admit_project(project_path)?;
+                }
                 let mut meta = parse_meta(conversation_id, &metadata)?;
                 meta.conversation_id = conversation_id.to_string();
                 meta.project_path = project_path.to_string();
-                meta.conversation_handle = handle;
-                (meta, false, false)
+                meta.conversation_handle = handle.unwrap_or_default();
+                (scope, meta, false, false)
             }
-            None if open == Open::Existing => return Err(missing(conversation_id)),
-            None => {
+            None if matches!(open, Open::WorkspaceExisting | Open::AnyExisting) => {
+                if open == Open::WorkspaceExisting {
+                    store.admit_project(project_path)?;
+                }
+                return Err(missing(conversation_id));
+            }
+            None if open == Open::WorkspaceCreate => {
+                store.admit_project(project_path)?;
                 let (_, project_created) = store
                     .registry()
                     .ensure_project_paths_in(connection, project_path)?;
@@ -218,7 +261,8 @@ impl<'a> Op<'a> {
                 tx.put_conversation(&ConversationRow {
                     id: conversation_id.to_string(),
                     project_path: project_path.to_string(),
-                    handle: meta.conversation_handle.clone(),
+                    scope: ConversationScope::Workspace,
+                    handle: Some(meta.conversation_handle.clone()),
                     created_at: now.clone(),
                     updated_at: now.clone(),
                     title: meta.title.clone(),
@@ -228,13 +272,36 @@ impl<'a> Op<'a> {
                     launched_run_ids: Vec::new(),
                     metadata: to_object(&meta)?,
                 })?;
-                (meta, true, project_created)
+                (ConversationScope::Workspace, meta, true, project_created)
+            }
+            None => {
+                let mut meta = ConversationMeta::new(conversation_id, project_path);
+                meta.created_at = now.clone();
+                meta.updated_at = now.clone();
+                meta.revision = tx.revision();
+                // Run-node conversations never register a project or hold a handle.
+                tx.put_conversation(&ConversationRow {
+                    id: conversation_id.to_string(),
+                    project_path: project_path.to_string(),
+                    scope: ConversationScope::RunNode,
+                    handle: None,
+                    created_at: now.clone(),
+                    updated_at: now.clone(),
+                    title: meta.title.clone(),
+                    preview: String::new(),
+                    running: false,
+                    needs_attention: false,
+                    launched_run_ids: Vec::new(),
+                    metadata: to_object(&meta)?,
+                })?;
+                (ConversationScope::RunNode, meta, true, false)
             }
         };
         Ok(Self {
             tx,
             store,
             conversation_id: conversation_id.to_string(),
+            scope,
             stored_meta: meta.clone(),
             meta,
             now,
@@ -292,10 +359,15 @@ impl<'a> Op<'a> {
         }
         self.meta.revision = revision;
         let meta = &self.meta;
+        let handle = match self.scope {
+            ConversationScope::Workspace => Some(meta.conversation_handle.clone()),
+            ConversationScope::RunNode => None,
+        };
         self.tx.put_conversation(&ConversationRow {
             id: self.conversation_id.clone(),
             project_path: meta.project_path.clone(),
-            handle: meta.conversation_handle.clone(),
+            scope: self.scope,
+            handle,
             created_at: meta.created_at.clone(),
             updated_at: meta.updated_at.clone(),
             title: meta.title.clone(),
@@ -481,6 +553,19 @@ impl<'a> Op<'a> {
         if changed > 0 {
             self.tx.touch(&self.conversation_id)?;
             self.settled.push(turn_id.to_string());
+        }
+        Ok(())
+    }
+
+    /// Reopen a settled assistant turn for another attempt on the same transcript.
+    pub(crate) fn unsettle(&mut self, turn_id: &str) -> Result<()> {
+        let changed = self.connection().execute(
+            "UPDATE turns SET settled = 0, revision = ?1 WHERE conversation_id = ?2 \
+             AND turn_id = ?3 AND deleted = 0 AND settled = 1",
+            params![self.tx.revision(), self.conversation_id, turn_id],
+        )?;
+        if changed > 0 {
+            self.tx.touch(&self.conversation_id)?;
         }
         Ok(())
     }
