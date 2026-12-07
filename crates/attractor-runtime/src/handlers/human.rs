@@ -294,11 +294,7 @@ impl RuntimeHandlerRunner {
         _run_id: &str,
         status: GateRunStatus,
     ) -> std::result::Result<(), RuntimeNodeError> {
-        let mut store = crate::store::RunStore::for_paths(paths);
-        if let Some(observer) = self.run_event_observer.clone() {
-            store = store.with_run_event_observer(observer);
-        }
-        store
+        crate::store::RunStore::for_paths(paths)
             .transition_wait_status(paths, matches!(status, GateRunStatus::Waiting))
             .map(|_| ())
             .map_err(|error| RuntimeNodeError::runtime(error.to_string()))

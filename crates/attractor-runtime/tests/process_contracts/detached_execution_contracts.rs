@@ -157,16 +157,22 @@ fn prepared_start_produces_the_same_journal_as_fresh() {
 }
 
 #[test]
-fn run_event_observer_fires_for_store_writes() {
+fn commit_listener_fires_for_store_writes() {
     let temp = tempfile::tempdir().expect("tempdir");
     let project_path = temp.path().join("Project Observer");
     std::fs::create_dir_all(&project_path).expect("project dir");
     let observed = Arc::new(AtomicUsize::new(0));
     let observer_hits = Arc::clone(&observed);
-    let store = temp_store(&temp).with_run_event_observer(Arc::new(move |run_id: &str| {
-        assert_eq!(run_id, "run-observed");
-        observer_hits.fetch_add(1, Ordering::SeqCst);
-    }));
+    let store = temp_store(&temp);
+    store
+        .database()
+        .expect("database")
+        .set_commit_listener(Arc::new(move |notice| {
+            for (run_id, _, _) in &notice.runs {
+                assert_eq!(run_id, "run-observed");
+                observer_hits.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
 
     let mut executor = PipelineExecutor::new(|request: NodeExecutionRequest| Ok(success(&request)));
     executor
@@ -183,8 +189,8 @@ fn run_event_observer_fires_for_store_writes() {
         .expect("observed execute");
 
     assert!(
-        observed.load(Ordering::SeqCst) >= 10,
-        "expected a notification per durable run mutation, got {}",
+        observed.load(Ordering::SeqCst) >= 8,
+        "expected commit notices for durable run mutations, got {}",
         observed.load(Ordering::SeqCst),
     );
 }

@@ -11,7 +11,7 @@ mod delegations;
 mod environment_auth;
 mod json;
 mod live_hub;
-mod run_events;
+mod run_side_effects;
 mod state;
 mod ui;
 mod workspace;

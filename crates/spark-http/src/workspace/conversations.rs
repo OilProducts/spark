@@ -27,7 +27,6 @@ use spark_workspace::WorkspaceError;
 use super::extract::{json_payload, optional_query_payload, query_payload, ConversationQuery};
 use super::{conversation_service, ApiResult};
 use crate::live_hub::WorkspaceLiveHub;
-use crate::state::RunEventObserverHandle;
 use crate::{HttpAppState, WorkspaceApiError};
 
 pub(super) fn router() -> Router<HttpAppState> {
@@ -349,14 +348,12 @@ async fn pending_attention(
     State(store): State<Arc<ConversationStore>>,
     State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
     State(agent_turn_backend): State<Arc<dyn AgentTurnBackend>>,
-    State(run_event_observer): State<RunEventObserverHandle>,
 ) -> ApiResult<Value> {
     conversation_service(
         &settings,
         &store,
         &runtime_handler_runner_factory,
         &agent_turn_backend,
-        &run_event_observer,
     )
     .pending_attention()
     .map(|items| Json(serde_json::json!({ "items": items })))

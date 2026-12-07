@@ -1,270 +1,54 @@
-use attractor_runtime::RunStore;
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use spark_common::iso_now;
+pub use attractor_runtime::WorkflowLogEntry;
+use serde_json::json;
 use spark_common::settings::SparkSettings;
-use spark_storage::workspace_records::WorkflowMilestones;
+use spark_storage::StateDatabase;
 
 use crate::live::{LiveCursor, LiveEnvelope, LiveResource};
 use crate::{WorkspaceError, WorkspaceResult};
 
 pub const WORKFLOW_LOG_TAIL_LIMIT: usize = 100;
 
-const FAILURE_REASON_MAX_CHARS: usize = 200;
-
-/// One milestone in the global, project-agnostic workflow event log.
-///
-/// The log deliberately has a high noise floor: only lifecycle boundaries a
-/// human would act on or recount are recorded — never per-node progress.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkflowLogEntry {
-    /// Deterministic identity: `{run_id}:{kind}` (gates append the question id),
-    /// so readers can deduplicate replays and crash-window double-appends.
-    pub id: String,
-    pub seq: u64,
-    pub timestamp: String,
-    pub kind: String,
-    pub message: String,
-    pub project_path: String,
-    pub run_id: String,
-    pub flow_name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct WorkflowLogRunState {
-    #[serde(default)]
-    status: String,
-    #[serde(default)]
-    logged_gate_ids: Vec<String>,
-}
-
-fn one_line(value: &str) -> String {
-    let line = value.lines().next().unwrap_or("").trim();
-    if line.chars().count() > FAILURE_REASON_MAX_CHARS {
-        let truncated: String = line.chars().take(FAILURE_REASON_MAX_CHARS).collect();
-        format!("{truncated}…")
-    } else {
-        line.to_string()
-    }
-}
-
-fn terminal_milestone_kind(status: &str) -> Option<&'static str> {
-    match status {
-        "completed" => Some("run_completed"),
-        "failed" | "validation_error" => Some("run_failed"),
-        "canceled" | "cancelled" | "aborted" => Some("run_canceled"),
-        _ => None,
-    }
-}
-
-/// Projects a run's state change into global workflow log milestones.
-///
-/// Reads the run record, diffs its status against the projection state, and
-/// scans the just-published live envelopes for pending human gates. Appends
-/// any new milestones to the log in the transaction that advances the run's
-/// projection progress, so a crash or retry can neither duplicate a milestone
-/// nor advance progress without it, and returns them for publishing. Idempotent: the same transition observed twice
-/// diffs to nothing. Child runs are skipped entirely — the parent's lifecycle
-/// covers them.
-pub fn project_run_milestones(
-    settings: &SparkSettings,
-    run_id: &str,
-    new_envelopes: &[LiveEnvelope],
-) -> WorkspaceResult<Vec<WorkflowLogEntry>> {
-    let store = RunStore::for_settings(settings);
-    // Record-only read: the projection never uses events or checkpoint, and
-    // a full bundle read reparses the entire event log.
-    let Some(paths) = store
-        .find_run_root(run_id)
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
-    else {
-        return Ok(Vec::new());
-    };
-    let Some(record) = store
-        .read_run_record(&paths)
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
-    else {
-        return Ok(Vec::new());
-    };
-    if record.parent_run_id.is_some() {
-        return Ok(Vec::new());
-    }
-
-    let flow_name = if record.flow_name.is_empty() {
-        run_id.to_string()
-    } else {
-        record.flow_name.clone()
-    };
-    let project_path = if record.project_path.is_empty() {
-        record.working_directory.clone()
-    } else {
-        record.project_path.clone()
-    };
-    let timestamp = iso_now();
-    let recorded = WorkflowMilestones::new(&settings.data_dir).record::<WorkspaceError>(
-        run_id,
-        |progress| {
-            let mut run_state: WorkflowLogRunState = progress
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(|error| WorkspaceError::Internal(error.to_string()))?
-                .unwrap_or_default();
-            let pending =
-                pending_milestones(&mut run_state, &record, run_id, &flow_name, new_envelopes);
-            let milestones = pending
-                .into_iter()
-                .map(|(kind, id, message, node_id)| {
-                    let entry = WorkflowLogEntry {
-                        id: id.clone(),
-                        seq: 0,
-                        timestamp: timestamp.clone(),
-                        kind,
-                        message,
-                        project_path: project_path.clone(),
-                        run_id: run_id.to_string(),
-                        flow_name: flow_name.clone(),
-                        node_id,
-                    };
-                    (id, json!(entry))
-                })
-                .collect();
-            Ok((milestones, json!(run_state)))
-        },
-    )?;
-    recorded
-        .into_iter()
-        .map(|entry| {
-            serde_json::from_value(entry)
-                .map_err(|error| WorkspaceError::Internal(error.to_string()))
-        })
-        .collect()
-}
-
-/// The milestones a run's record and new envelopes add to `run_state`:
-/// `(kind, id, message, node id)`.
-fn pending_milestones(
-    run_state: &mut WorkflowLogRunState,
-    record: &attractor_core::RunRecord,
-    run_id: &str,
-    flow_name: &str,
-    new_envelopes: &[LiveEnvelope],
-) -> Vec<(String, String, String, Option<String>)> {
-    let mut pending: Vec<(String, String, String, Option<String>)> = Vec::new();
-    if run_state.status.is_empty() {
-        let (kind, message) = if let Some(source_run) = record
-            .continued_from_run_id
-            .as_deref()
-            .filter(|value| !value.is_empty())
-        {
-            (
-                "run_continued",
-                format!(
-                    "Continued {flow_name} from {}",
-                    &source_run[..source_run.len().min(8)]
-                ),
-            )
-        } else {
-            ("run_started", format!("Started {flow_name}"))
-        };
-        pending.push((kind.to_string(), format!("{run_id}:{kind}"), message, None));
-    }
-
-    if run_state.status != record.status {
-        if let Some(kind) = terminal_milestone_kind(&record.status) {
-            let message = match kind {
-                // A completed run reached a declared exit; a failure exit
-                // is not a success.
-                "run_completed" if record.outcome.as_deref() == Some("failure") => {
-                    let result = record.outcome_reason_code.as_deref().unwrap_or("failure");
-                    match record
-                        .outcome_reason_message
-                        .as_deref()
-                        .filter(|value| !value.trim().is_empty())
-                    {
-                        Some(reason) => {
-                            format!("{flow_name} ended {result} (failure): {}", one_line(reason))
-                        }
-                        None => format!("{flow_name} ended {result} (failure)"),
-                    }
-                }
-                "run_completed" => format!("Completed {flow_name}"),
-                "run_canceled" => format!("Canceled {flow_name}"),
-                _ => {
-                    let reason = record
-                        .outcome_reason_message
-                        .as_deref()
-                        .filter(|value| !value.trim().is_empty())
-                        .map(one_line)
-                        .or_else(|| {
-                            (!record.last_error.trim().is_empty())
-                                .then(|| one_line(&record.last_error))
-                        });
-                    match reason {
-                        Some(reason) => format!("{flow_name} failed: {reason}"),
-                        None => format!("{flow_name} failed"),
-                    }
-                }
-            };
-            pending.push((kind.to_string(), format!("{run_id}:{kind}"), message, None));
-        }
-        run_state.status = record.status.clone();
-    }
-
-    for envelope in new_envelopes {
-        if envelope.event_type != "run.question_pending" {
-            continue;
-        }
-        if envelope.payload.get("source_scope").and_then(Value::as_str) == Some("child") {
-            continue;
-        }
-        let Some(question_id) = envelope
-            .payload
-            .get("question_id")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-        else {
-            continue;
-        };
-        if run_state.logged_gate_ids.iter().any(|id| id == question_id) {
-            continue;
-        }
-        run_state.logged_gate_ids.push(question_id.to_string());
-        let node_id = envelope
-            .payload
-            .get("node_id")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        let location = node_id
-            .as_deref()
-            .map(|node| format!(" at {node}"))
-            .unwrap_or_default();
-        pending.push((
-            "run_waiting_on_input".to_string(),
-            format!("{run_id}:waiting:{question_id}"),
-            format!("{flow_name} is waiting for input{location}"),
-            node_id,
-        ));
-    }
-
-    pending
-}
-
 /// Reads the newest `limit` entries, oldest first.
 pub fn read_workflow_log_tail(
     settings: &SparkSettings,
     limit: usize,
 ) -> WorkspaceResult<Vec<WorkflowLogEntry>> {
-    WorkflowMilestones::new(&settings.data_dir)
-        .tail(limit)?
+    let database = StateDatabase::open_shared(&settings.data_dir)?;
+    read_workflow_log_tail_with_cursor(&database, limit).map(|(_, entries)| entries)
+}
+
+/// Reads the newest `limit` entries (oldest first) and the highest `seq`
+/// (`-1` when empty) in one snapshot from `database`.
+pub fn read_workflow_log_tail_with_cursor(
+    database: &StateDatabase,
+    limit: usize,
+) -> WorkspaceResult<(i64, Vec<WorkflowLogEntry>)> {
+    let (last_seq, rows) = database.workflow_milestones_tail(limit)?;
+    let entries = rows
         .into_iter()
         .map(|entry| {
             serde_json::from_value(entry)
                 .map_err(|error| WorkspaceError::Internal(error.to_string()))
         })
-        .collect()
+        .collect::<WorkspaceResult<Vec<_>>>()?;
+    Ok((last_seq, entries))
+}
+
+/// Reads entries with `seq > after_seq` in ascending order, returning
+/// `(last_seq, entries)` where `last_seq` stays `after_seq` when empty.
+pub fn read_workflow_log_after(
+    database: &StateDatabase,
+    after_seq: i64,
+) -> WorkspaceResult<(i64, Vec<WorkflowLogEntry>)> {
+    let (last_seq, rows) = database.workflow_milestones_after(after_seq)?;
+    let entries = rows
+        .into_iter()
+        .map(|entry| {
+            serde_json::from_value(entry)
+                .map_err(|error| WorkspaceError::Internal(error.to_string()))
+        })
+        .collect::<WorkspaceResult<Vec<_>>>()?;
+    Ok((last_seq, entries))
 }
 
 pub fn workflow_log_envelope(entry: &WorkflowLogEntry) -> LiveEnvelope {
@@ -282,14 +66,4 @@ pub fn workflow_log_envelope(entry: &WorkflowLogEntry) -> LiveEnvelope {
         payload: serde_json::to_value(entry).unwrap_or_else(|_| json!({})),
         reason: None,
     }
-}
-
-pub fn workflow_log_tail_envelopes(
-    settings: &SparkSettings,
-    limit: usize,
-) -> WorkspaceResult<Vec<LiveEnvelope>> {
-    Ok(read_workflow_log_tail(settings, limit)?
-        .iter()
-        .map(workflow_log_envelope)
-        .collect())
 }

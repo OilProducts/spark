@@ -162,7 +162,6 @@ pub struct RuntimeHandlerRunner {
     child_run_launcher: Option<ChildRunLauncher>,
     child_status_resolver: Option<ChildStatusResolver>,
     child_intervention_requester: Option<ChildInterventionRequester>,
-    pub(super) run_event_observer: Option<crate::store::RunEventObserver>,
     pub(super) conversation_store: Option<Arc<spark_storage::ConversationStore>>,
     pub(super) transient_event_publisher: Option<TransientEventPublisher>,
     pub(super) human_gate_blocking: bool,
@@ -184,7 +183,6 @@ impl RuntimeHandlerRunner {
             child_run_launcher: None,
             child_status_resolver: None,
             child_intervention_requester: None,
-            run_event_observer: None,
             conversation_store: None,
             transient_event_publisher: None,
             human_gate_blocking: false,
@@ -197,11 +195,6 @@ impl RuntimeHandlerRunner {
     /// runners keep skip semantics.
     pub fn with_blocking_human_gates(mut self) -> Self {
         self.human_gate_blocking = true;
-        self
-    }
-
-    pub fn with_run_event_observer(mut self, observer: crate::store::RunEventObserver) -> Self {
-        self.run_event_observer = Some(observer);
         self
     }
 
@@ -236,21 +229,7 @@ impl RuntimeHandlerRunner {
         paths: &RunRootPaths,
         event: attractor_core::RawRuntimeEvent,
     ) -> Result<attractor_core::RawRuntimeEvent> {
-        let mut store = RunStore::for_paths(paths);
-        if let Some(observer) = self.run_event_observer.clone() {
-            store = store.with_run_event_observer(observer);
-        }
-        store.append_event(paths, event)
-    }
-
-    pub fn notify_run_event(&self, run_id: &str) {
-        if let Some(observer) = &self.run_event_observer {
-            observer(run_id);
-        }
-    }
-
-    pub(crate) fn run_event_observer(&self) -> Option<crate::store::RunEventObserver> {
-        self.run_event_observer.clone()
+        RunStore::for_paths(paths).append_event(paths, event)
     }
 
     pub fn with_interviewer(interviewer: impl Interviewer + Send + 'static) -> Self {

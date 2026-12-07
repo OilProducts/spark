@@ -22,7 +22,6 @@ use spark_workspace::WorkspaceError;
 use super::extract::json_payload;
 use super::{conversation_service, ApiResult};
 use crate::live_hub::WorkspaceLiveHub;
-use crate::state::RunEventObserverHandle;
 use crate::{HttpAppState, WorkspaceApiError};
 
 pub(super) fn router() -> Router<HttpAppState> {
@@ -57,7 +56,6 @@ async fn send_conversation_turn(
     State(store): State<Arc<ConversationStore>>,
     State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
     State(agent_turn_backend): State<Arc<dyn AgentTurnBackend>>,
-    State(run_event_observer): State<RunEventObserverHandle>,
     State(live_hub): State<Arc<WorkspaceLiveHub>>,
     AxumPath(conversation_id): AxumPath<String>,
     payload: Result<Json<ConversationTurnRequest>, JsonRejection>,
@@ -69,7 +67,6 @@ async fn send_conversation_turn(
         &store,
         &runtime_handler_runner_factory,
         &agent_turn_backend,
-        &run_event_observer,
     );
     run_conversation_turn(
         live_hub,
@@ -86,7 +83,6 @@ async fn retry_conversation_turn(
     State(store): State<Arc<ConversationStore>>,
     State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
     State(agent_turn_backend): State<Arc<dyn AgentTurnBackend>>,
-    State(run_event_observer): State<RunEventObserverHandle>,
     State(live_hub): State<Arc<WorkspaceLiveHub>>,
     AxumPath((conversation_id, turn_id)): AxumPath<(String, String)>,
     payload: Result<Json<ConversationProjectPathRequest>, JsonRejection>,
@@ -97,7 +93,6 @@ async fn retry_conversation_turn(
         &store,
         &runtime_handler_runner_factory,
         &agent_turn_backend,
-        &run_event_observer,
     );
     let project_path_for_start = project_path.clone();
     run_conversation_turn(
@@ -181,7 +176,6 @@ async fn interrupt_conversation_turn(
     State(store): State<Arc<ConversationStore>>,
     State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
     State(agent_turn_backend): State<Arc<dyn AgentTurnBackend>>,
-    State(run_event_observer): State<RunEventObserverHandle>,
     AxumPath(conversation_id): AxumPath<String>,
     payload: Result<Json<ConversationProjectPathRequest>, JsonRejection>,
 ) -> ApiResult<Value> {
@@ -191,7 +185,6 @@ async fn interrupt_conversation_turn(
         &store,
         &runtime_handler_runner_factory,
         &agent_turn_backend,
-        &run_event_observer,
     );
     let interrupted = tokio::task::spawn_blocking(move || {
         service.interrupt_turn(&conversation_id, &request.project_path)
@@ -210,7 +203,6 @@ async fn answer_conversation_request_user_input(
     State(store): State<Arc<ConversationStore>>,
     State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
     State(agent_turn_backend): State<Arc<dyn AgentTurnBackend>>,
-    State(run_event_observer): State<RunEventObserverHandle>,
     State(live_hub): State<Arc<WorkspaceLiveHub>>,
     AxumPath((conversation_id, request_id)): AxumPath<(String, String)>,
     payload: Result<Json<ConversationRequestUserInputAnswerRequest>, JsonRejection>,
@@ -221,7 +213,6 @@ async fn answer_conversation_request_user_input(
         &store,
         &runtime_handler_runner_factory,
         &agent_turn_backend,
-        &run_event_observer,
     )
     .with_live_publisher(live_publisher(&live_hub));
     let ack = tokio::task::spawn_blocking(move || {

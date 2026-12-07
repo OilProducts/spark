@@ -1028,13 +1028,20 @@ fn terminal_child_lock_metadata_is_normalized_on_read_and_write() {
 }
 
 #[test]
-fn every_terminal_result_write_notifies_run_event_observers() {
+fn every_terminal_result_write_notifies_commit_listeners() {
     let temp = tempfile::tempdir().expect("tempdir");
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let observed = seen.clone();
-    let store = store(&temp).with_run_event_observer(std::sync::Arc::new(move |run_id: &str| {
-        observed.lock().unwrap().push(run_id.to_string())
-    }));
+    let store = store(&temp);
+    store
+        .database()
+        .expect("database")
+        .set_commit_listener(std::sync::Arc::new(move |notice| {
+            observed
+                .lock()
+                .unwrap()
+                .extend(notice.terminal_run_ids.iter().cloned());
+        }));
     let project_path = temp.path().join("Project Notify");
     std::fs::create_dir_all(&project_path).expect("project dir");
     let paths = store

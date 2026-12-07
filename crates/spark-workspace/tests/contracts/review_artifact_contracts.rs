@@ -258,19 +258,26 @@ fn a_rejection_during_an_approvals_launch_keeps_its_run() {
             None
         )]),
     );
-    // The launch's first run event waits until the rejection is in.
+    // Synchronize outside CommitListener via a RuntimeHandlerRunner factory
+    // hook so the launch pauses without holding StateDatabase's mutex.
     let (entered, launching) = std::sync::mpsc::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
-    let pause = std::sync::Mutex::new(Some((entered, released)));
-    let service = crate::conversations(settings.clone()).with_run_event_observer(
-        std::sync::Arc::new(move |_: &str| {
+    let pause = std::sync::Arc::new(std::sync::Mutex::new(Some((entered, released))));
+    let runner_factory: attractor_api::RuntimeHandlerRunnerFactory =
+        std::sync::Arc::new(move || {
             let paused = pause.lock().unwrap().take();
             if let Some((entered, released)) = paused {
                 entered.send(()).expect("entered");
                 released.recv().expect("released");
             }
-        }),
-    );
+            attractor_api::default_runtime_handler_runner_factory()()
+        });
+    let service =
+        spark_workspace::WorkspaceConversationService::new_with_runtime_handler_runner_factory(
+            settings.clone(),
+            crate::shared_store(&settings.data_dir),
+            runner_factory,
+        );
     let review = |disposition: &str| FlowRunRequestReviewRequest {
         project_path: project_path.to_string_lossy().into_owned(),
         disposition: disposition.to_string(),
@@ -1173,7 +1180,7 @@ fn runs_overview_and_run_upsert_serve_rolled_up_parent_usage_live_and_stopped() 
     let settings = settings(temp.path());
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).expect("project dir");
-    let conv_store = crate::shared_store(&settings.data_dir);
+    let _conv_store = crate::shared_store(&settings.data_dir);
     let store = attractor_runtime::RunStore::for_settings(&settings);
 
     let mut parent = attractor_core::RunRecord::new("ov-parent", project_path.to_string_lossy());
@@ -1230,15 +1237,11 @@ fn runs_overview_and_run_upsert_serve_rolled_up_parent_usage_live_and_stopped() 
         .append_event(&child_paths, session)
         .expect("append live usage");
 
-    let query = spark_workspace::live::validate_live_query(spark_workspace::live::RawLiveQuery {
-        include_runs_overview: Some("true".to_string()),
-        runs_project_path: Some(project_path.to_string_lossy().into_owned()),
-        ..Default::default()
-    })
-    .expect("live query");
-    let live_envelopes =
-        spark_workspace::live::initial_live_envelopes(&settings, &conv_store, &query)
-            .expect("live envelopes");
+    let (live_envelopes, watermark) = spark_workspace::live::runs_overview_initial_envelopes(
+        &settings,
+        Some(&project_path.to_string_lossy()),
+    )
+    .expect("live envelopes");
     let live_parent = live_envelopes
         .iter()
         .find(|env| env.payload["run"]["run_id"] == "ov-parent")
@@ -1254,7 +1257,7 @@ fn runs_overview_and_run_upsert_serve_rolled_up_parent_usage_live_and_stopped() 
         "live runs_overview overlay must not mutate record_json"
     );
 
-    // Finalize child & parent, wipe run_events, and confirm stopped overview & upsert
+    // Finalize child & parent, wipe run_events, and confirm stopped overview & catch-up
     // still serve persisted subtree_usage_json with zero run_events scans.
     store
         .update_run_record("ov-child", |r| r.status = "completed".to_string())
@@ -1276,17 +1279,27 @@ fn runs_overview_and_run_upsert_serve_rolled_up_parent_usage_live_and_stopped() 
         .expect("wipe run_events");
     drop(conn);
 
-    let stopped_envelopes =
-        spark_workspace::live::initial_live_envelopes(&settings, &conv_store, &query)
-            .expect("stopped envelopes");
+    let (stopped_envelopes, _) = spark_workspace::live::runs_overview_initial_envelopes(
+        &settings,
+        Some(&project_path.to_string_lossy()),
+    )
+    .expect("stopped envelopes");
     let stopped_parent = stopped_envelopes
         .iter()
         .find(|env| env.payload["run"]["run_id"] == "ov-parent")
         .expect("stopped parent envelope");
     assert_eq!(stopped_parent.payload["run"]["token_usage"], json!(200));
 
-    let upsert = spark_workspace::live::run_upsert_envelope(&settings, "ov-parent")
-        .expect("upsert")
-        .expect("envelope");
+    let (caught_up, next_watermark) = spark_workspace::live::runs_overview_catch_up_envelopes(
+        &settings,
+        Some(&project_path.to_string_lossy()),
+        watermark,
+    )
+    .expect("catch-up envelopes");
+    assert!(next_watermark > watermark);
+    let upsert = caught_up
+        .iter()
+        .find(|env| env.payload["run"]["run_id"] == "ov-parent")
+        .expect("caught-up parent envelope");
     assert_eq!(upsert.payload["run"]["token_usage"], json!(200));
 }

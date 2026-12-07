@@ -428,7 +428,7 @@ fn seeded_project(
 
 /// A role, a mission, an armed trigger and a global milestone for the project.
 fn seed_private_rows(home: &std::path::Path, path: &str, project_id: &str) {
-    use spark_storage::workspace_records::{RecordRepository, WorkflowMilestones};
+    use spark_storage::workspace_records::RecordRepository;
     RecordRepository::roles(home, project_id)
         .write("coordinator", &json!({"name": "coordinator"}))
         .unwrap();
@@ -444,15 +444,14 @@ fn seed_private_rows(home: &std::path::Path, path: &str, project_id: &str) {
             state.secret_hash = Some("hash".into());
         })
         .unwrap();
-    WorkflowMilestones::new(home)
-        .record::<StorageError>(&format!("run-{project_id}"), |_| {
-            Ok((
-                vec![(
-                    format!("milestone-{project_id}"),
-                    json!({"project_path": path}),
-                )],
-                json!({}),
-            ))
+    spark_storage::StateDatabase::open_shared(home)
+        .unwrap()
+        .write_run::<_, StorageError>(|tx| {
+            tx.insert_workflow_milestone(
+                &format!("milestone-{project_id}"),
+                json!({"project_path": path}),
+            )?;
+            Ok(())
         })
         .unwrap();
 }
@@ -461,7 +460,7 @@ fn seed_private_rows(home: &std::path::Path, path: &str, project_id: &str) {
 /// and a late trigger outcome recreates nothing.
 #[cfg(unix)]
 fn assert_private_rows_removed(home: &std::path::Path, path: &str, project_id: &str) {
-    use spark_storage::workspace_records::{RecordRepository, WorkflowMilestones};
+    use spark_storage::workspace_records::RecordRepository;
     assert_eq!(
         ProjectRegistry::new(home)
             .read_project_record(path)
@@ -501,9 +500,11 @@ fn assert_private_rows_removed(home: &std::path::Path, path: &str, project_id: &
         .list()
         .unwrap()
         .is_empty());
-    assert!(WorkflowMilestones::new(home)
-        .tail(100)
+    assert!(spark_storage::StateDatabase::open_shared(home)
         .unwrap()
+        .workflow_milestones_tail(100)
+        .unwrap()
+        .1
         .iter()
         .any(|entry| entry["project_path"] == path));
 }

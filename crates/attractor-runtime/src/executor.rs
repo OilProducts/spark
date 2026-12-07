@@ -1175,7 +1175,7 @@ fn refresh_record_usage(
     paths: &crate::paths::RunRootPaths,
     record: &mut RunRecord,
 ) {
-    let Ok(entries) = store.read_journal(paths) else {
+    let Ok(entries) = store.read_codergen_journal_entries(&paths.run_id) else {
         return;
     };
     let usage = crate::usage::RunUsageAccumulator::from_entries(&entries, &record.model);

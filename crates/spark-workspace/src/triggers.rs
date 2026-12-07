@@ -19,24 +19,11 @@ use crate::flows::WorkspaceFlowService;
 pub struct WorkspaceTriggerService {
     settings: SparkSettings,
     store: Arc<ConversationStore>,
-    run_event_observer: Option<attractor_runtime::RunEventObserver>,
 }
 
 impl WorkspaceTriggerService {
     pub fn new(settings: SparkSettings, store: Arc<ConversationStore>) -> Self {
-        Self {
-            settings,
-            store,
-            run_event_observer: None,
-        }
-    }
-
-    pub fn with_run_event_observer(
-        mut self,
-        observer: attractor_runtime::RunEventObserver,
-    ) -> Self {
-        self.run_event_observer = Some(observer);
-        self
+        Self { settings, store }
     }
 
     /// The triggers of `project_path`, or of every registered project.
@@ -278,7 +265,6 @@ impl WorkspaceTriggerService {
             WorkspaceTriggerActivationSink {
                 settings: self.settings.clone(),
                 store: self.store.clone(),
-                run_event_observer: self.run_event_observer.clone(),
             },
         )
     }
@@ -288,7 +274,6 @@ impl WorkspaceTriggerService {
 struct WorkspaceTriggerActivationSink {
     settings: SparkSettings,
     store: Arc<ConversationStore>,
-    run_event_observer: Option<attractor_runtime::RunEventObserver>,
 }
 
 impl TriggerActivationSink for WorkspaceTriggerActivationSink {
@@ -314,13 +299,10 @@ impl TriggerActivationSink for WorkspaceTriggerActivationSink {
         }
         // The server's runner, so the run's gates wait for an answer as a
         // launch from the UI's do; without a server, the default runner.
-        let mut service = match crate::inbox::runtime(&self.settings) {
+        let service = match crate::inbox::runtime(&self.settings) {
             Some(runtime) => crate::inbox::conversations(&self.settings, &self.store, &runtime),
             None => WorkspaceConversationService::new(self.settings.clone(), self.store.clone()),
         };
-        if let Some(observer) = &self.run_event_observer {
-            service = service.with_run_event_observer(observer.clone());
-        }
         let run_id = service
             .launch_trigger_flow(request)
             .map_err(|error| spark_triggers::TriggerError::Validation(error.detail()))?;

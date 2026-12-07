@@ -1,11 +1,10 @@
 use attractor_core::JournalEntry;
-use attractor_runtime::usage::RunUsageAccumulator;
 use attractor_runtime::RunStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use spark_common::project::normalize_project_path;
 use spark_common::settings::SparkSettings;
-use spark_storage::ConversationStore;
+use spark_storage::{ConversationStore, StateDatabase};
 use std::sync::Arc;
 
 use spark_storage::conversation::{
@@ -192,17 +191,10 @@ pub fn initial_live_envelopes(
     store: &Arc<ConversationStore>,
     query: &LiveQuery,
 ) -> WorkspaceResult<Vec<LiveEnvelope>> {
-    // Conversation scopes initialize in the stream itself, after it subscribed.
+    // SQLite-backed scopes (conversation, summaries, run, runs_overview,
+    // workflow_log) initialize atomically with their cursors in the stream
+    // after subscribing; only non-SQLite snapshots live here.
     let mut envelopes = Vec::new();
-    if let Some(run_id) = query.run_id.as_deref() {
-        envelopes.extend(run_envelopes(settings, run_id, query.run_sequence)?);
-    }
-    if query.include_runs_overview {
-        envelopes.extend(runs_overview_envelopes(
-            settings,
-            query.runs_project_path.as_deref(),
-        )?);
-    }
     if query.include_triggers {
         envelopes.push(trigger_snapshot_envelope(
             settings,
@@ -210,37 +202,7 @@ pub fn initial_live_envelopes(
             query.triggers_project_path.as_deref(),
         )?);
     }
-    if query.include_workflow_log {
-        envelopes.extend(crate::workflow_log::workflow_log_tail_envelopes(
-            settings,
-            crate::workflow_log::WORKFLOW_LOG_TAIL_LIMIT,
-        )?);
-    }
     Ok(envelopes)
-}
-
-pub fn latest_run_sequence(settings: &SparkSettings, run_id: &str) -> WorkspaceResult<Option<u64>> {
-    let store = RunStore::for_settings(settings);
-    let Some(entries) = run_journal_entries(&store, run_id)? else {
-        return Ok(None);
-    };
-    Ok(entries.into_iter().map(|entry| entry.sequence).max())
-}
-
-pub fn run_upsert_envelope(
-    settings: &SparkSettings,
-    run_id: &str,
-) -> WorkspaceResult<Option<LiveEnvelope>> {
-    let store = RunStore::for_settings(settings);
-    let Some(record) = store
-        .read_run_record_with_usage(run_id)
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
-    else {
-        return Ok(None);
-    };
-    let project_path = normalized_record_path(&record.project_path)
-        .or_else(|| normalized_record_path(&record.working_directory));
-    Ok(Some(run_upsert_envelope_from_record(record, project_path)))
 }
 
 pub fn trigger_upsert_envelope(trigger: &Value) -> LiveEnvelope {
@@ -366,24 +328,51 @@ pub fn conversation_event_envelope(
     }
 }
 
-fn run_envelopes(
+/// Initial journal replay for a `run` scope, checking `runs` existence first
+/// (`NotFound("Unknown pipeline")` when absent) and returning the next
+/// sequence cursor (`None` when a gap emitted `resync_required`).
+pub fn run_initial_envelopes(
     settings: &SparkSettings,
     run_id: &str,
     run_sequence: Option<u64>,
-) -> WorkspaceResult<Vec<LiveEnvelope>> {
-    run_live_publication(settings, run_id, run_sequence)?
-        .map(|publication| publication.envelopes)
-        .ok_or_else(|| WorkspaceError::NotFound("Unknown pipeline".to_string()))
+) -> WorkspaceResult<(Vec<LiveEnvelope>, Option<u64>)> {
+    let store = RunStore::for_settings(settings);
+    let after = run_sequence.unwrap_or(0);
+    let Some(entries) = store
+        .read_journal_after(run_id, after)
+        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
+    else {
+        return Err(WorkspaceError::NotFound("Unknown pipeline".to_string()));
+    };
+    Ok(journal_replay(run_id, entries, after))
+}
+
+/// Cursor-based catch-up for a `run` scope strictly after `after_sequence`.
+pub fn run_catch_up_envelopes(
+    settings: &SparkSettings,
+    run_id: &str,
+    after_sequence: u64,
+) -> WorkspaceResult<(Vec<LiveEnvelope>, Option<u64>)> {
+    let store = RunStore::for_settings(settings);
+    let Some(entries) = store
+        .read_journal_after(run_id, after_sequence)
+        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
+    else {
+        return Ok((Vec::new(), Some(after_sequence)));
+    };
+    Ok(journal_replay(run_id, entries, after_sequence))
 }
 
 /// Journal envelopes strictly after the cursor, from entries sorted by
-/// sequence. A gap ends the replay with a resync envelope.
+/// sequence. A gap ends the replay with a resync envelope and returns `None`
+/// as the next cursor so the stream stops advancing until reconnect.
 fn journal_replay(
     run_id: &str,
     entries: Vec<JournalEntry>,
     after_sequence: u64,
-) -> Vec<LiveEnvelope> {
+) -> (Vec<LiveEnvelope>, Option<u64>) {
     let mut expected_sequence = after_sequence.saturating_add(1);
+    let mut last_sequence = after_sequence;
     let mut envelopes = Vec::new();
     for entry in entries
         .into_iter()
@@ -396,73 +385,13 @@ fn journal_replay(
                 None,
                 "run journal no longer contains a contiguous replay from the requested cursor",
             ));
-            break;
+            return (envelopes, None);
         }
+        last_sequence = entry.sequence;
         envelopes.push(run_journal_envelope(run_id, entry));
         expected_sequence = expected_sequence.saturating_add(1);
     }
-    envelopes
-}
-
-/// One publish cycle over the run's source-local orchestration journal.
-pub struct RunLivePublication {
-    pub envelopes: Vec<LiveEnvelope>,
-    pub latest_sequence: Option<u64>,
-}
-
-pub fn run_live_publication(
-    settings: &SparkSettings,
-    run_id: &str,
-    after_sequence: Option<u64>,
-) -> WorkspaceResult<Option<RunLivePublication>> {
-    let store = RunStore::for_settings(settings);
-    let after = after_sequence.unwrap_or(0);
-    let Some(entries) = run_journal_entries(&store, run_id)? else {
-        return Ok(None);
-    };
-    let latest_sequence = entries.last().map(|entry| entry.sequence);
-    let envelopes = journal_replay(run_id, entries, after);
-    Ok(Some(RunLivePublication {
-        envelopes,
-        latest_sequence,
-    }))
-}
-
-/// The run's token usage, projected from its `CodergenAdapter` journal events.
-pub fn full_run_usage_accumulator(
-    settings: &SparkSettings,
-    run_id: &str,
-) -> WorkspaceResult<RunUsageAccumulator> {
-    let store = RunStore::for_settings(settings);
-    let Some(meta) = store
-        .read_run_meta(run_id)
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
-    else {
-        return Ok(RunUsageAccumulator::new(""));
-    };
-    let fallback_model = meta
-        .record
-        .as_ref()
-        .map(|record| record.model.as_str())
-        .unwrap_or_default();
-    let entries = store
-        .read_codergen_journal_entries(run_id)
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?;
-    Ok(RunUsageAccumulator::from_entries(&entries, fallback_model))
-}
-
-fn run_journal_entries(
-    store: &RunStore,
-    run_id: &str,
-) -> WorkspaceResult<Option<Vec<JournalEntry>>> {
-    let mut entries = store
-        .read_run_bundle(run_id)
-        .map(|bundle| bundle.map(|bundle| bundle.journal))
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?;
-    if let Some(entries) = entries.as_mut() {
-        entries.sort_by_key(|entry| entry.sequence);
-    }
-    Ok(entries)
+    (envelopes, Some(last_sequence))
 }
 
 fn run_journal_envelope(run_id: &str, entry: JournalEntry) -> LiveEnvelope {
@@ -489,59 +418,85 @@ fn run_journal_envelope(run_id: &str, entry: JournalEntry) -> LiveEnvelope {
     }
 }
 
-fn runs_overview_envelopes(
+/// Atomic initial snapshot + database watermark for `runs_overview`.
+pub fn runs_overview_initial_envelopes(
     settings: &SparkSettings,
     project_path: Option<&str>,
-) -> WorkspaceResult<Vec<LiveEnvelope>> {
+) -> WorkspaceResult<(Vec<LiveEnvelope>, i64)> {
     let store = RunStore::for_settings(settings);
     let normalized_filter = normalize_project_path_opt(project_path)?;
-    let records = store
-        .list_run_records_with_usage_for_project(normalized_filter.as_deref())
+    let (watermark, records) = store
+        .list_run_records_with_usage_and_watermark(normalized_filter.as_deref())
         .map_err(|error| WorkspaceError::Internal(error.to_string()))?;
-    Ok(records
+    let envelopes = records
         .into_iter()
-        .map(|record| run_upsert_envelope_from_record(record, project_path.map(str::to_string)))
-        .collect())
+        .map(|record| {
+            let envelope_project_path = normalized_filter.clone().or_else(|| {
+                normalized_record_path(&record.project_path)
+                    .or_else(|| normalized_record_path(&record.working_directory))
+            });
+            run_upsert_envelope_from_record(record, envelope_project_path)
+        })
+        .collect();
+    Ok((envelopes, watermark))
+}
+
+/// Cursor-based catch-up for `runs_overview` (`INDEXED BY runs_revision`),
+/// overlaying persisted or live rolled-up usage and advancing to `watermark`.
+pub fn runs_overview_catch_up_envelopes(
+    settings: &SparkSettings,
+    project_path: Option<&str>,
+    since_revision: i64,
+) -> WorkspaceResult<(Vec<LiveEnvelope>, i64)> {
+    let store = RunStore::for_settings(settings);
+    let normalized_filter = normalize_project_path_opt(project_path)?;
+    let (watermark, records) = store
+        .list_changed_run_records_with_usage(since_revision, normalized_filter.as_deref())
+        .map_err(|error| WorkspaceError::Internal(error.to_string()))?;
+    let envelopes = records
+        .into_iter()
+        .map(|record| {
+            let envelope_project_path = normalized_filter.clone().or_else(|| {
+                normalized_record_path(&record.project_path)
+                    .or_else(|| normalized_record_path(&record.working_directory))
+            });
+            run_upsert_envelope_from_record(record, envelope_project_path)
+        })
+        .collect();
+    Ok((envelopes, watermark))
+}
+
+/// Atomic initial tail + cursor for `workflow_log`.
+pub fn workflow_log_initial_envelopes(
+    database: &StateDatabase,
+    limit: usize,
+) -> WorkspaceResult<(Vec<LiveEnvelope>, i64)> {
+    let (last_seq, entries) =
+        crate::workflow_log::read_workflow_log_tail_with_cursor(database, limit)?;
+    let envelopes = entries
+        .iter()
+        .map(crate::workflow_log::workflow_log_envelope)
+        .collect();
+    Ok((envelopes, last_seq))
+}
+
+/// Cursor-based catch-up for `workflow_log` strictly after `after_seq`.
+pub fn workflow_log_catch_up_envelopes(
+    database: &StateDatabase,
+    after_seq: i64,
+) -> WorkspaceResult<(Vec<LiveEnvelope>, i64)> {
+    let (last_seq, entries) = crate::workflow_log::read_workflow_log_after(database, after_seq)?;
+    let envelopes = entries
+        .iter()
+        .map(crate::workflow_log::workflow_log_envelope)
+        .collect();
+    Ok((envelopes, last_seq))
 }
 
 fn run_upsert_envelope_from_record(
     record: attractor_core::RunRecord,
     project_path: Option<String>,
 ) -> LiveEnvelope {
-    run_upsert_envelope_from_record_with_usage(record, project_path, None)
-}
-
-pub fn run_upsert_envelope_with_usage(
-    settings: &SparkSettings,
-    run_id: &str,
-    usage: Option<&attractor_runtime::usage::TokenUsageBreakdown>,
-) -> WorkspaceResult<Option<LiveEnvelope>> {
-    let store = RunStore::for_settings(settings);
-    let Some(record) = store
-        .read_run_record_with_usage(run_id)
-        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
-    else {
-        return Ok(None);
-    };
-    let project_path = normalized_record_path(&record.project_path)
-        .or_else(|| normalized_record_path(&record.working_directory));
-    Ok(Some(run_upsert_envelope_from_record_with_usage(
-        record,
-        project_path,
-        usage,
-    )))
-}
-
-fn run_upsert_envelope_from_record_with_usage(
-    mut record: attractor_core::RunRecord,
-    project_path: Option<String>,
-    usage: Option<&attractor_runtime::usage::TokenUsageBreakdown>,
-) -> LiveEnvelope {
-    if let Some(usage) = usage {
-        record.token_usage = Some(usage.totals.total_tokens);
-        record.token_usage_breakdown = Some(usage.to_value());
-        record.estimated_model_cost = attractor_runtime::usage::estimate_model_cost(usage);
-    }
     LiveEnvelope {
         event_type: "run.upsert".to_string(),
         project_path,
@@ -591,22 +546,6 @@ pub fn lagged_resync_envelopes(query: &LiveQuery) -> Vec<LiveEnvelope> {
     }
     if query.include_projects {
         envelopes.push(resync_required("projects", None, None, REASON));
-    }
-    if let Some(run_id) = query.run_id.as_deref() {
-        envelopes.push(resync_required(
-            "run",
-            Some(run_id.to_string()),
-            None,
-            REASON,
-        ));
-    }
-    if query.include_runs_overview {
-        envelopes.push(resync_required(
-            "runs_overview",
-            None,
-            query.runs_project_path.clone(),
-            REASON,
-        ));
     }
     if query.include_triggers {
         envelopes.push(resync_required(

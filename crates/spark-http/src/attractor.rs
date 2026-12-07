@@ -1,8 +1,6 @@
 //! The `/attractor` surface: requests forwarded to the Attractor runtime,
 //! with live updates for the runs a mutation touched.
 
-use std::collections::BTreeSet;
-
 use axum::body::Bytes;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path as AxumPath, Query, State};
@@ -10,18 +8,15 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
-use serde_json::{json, Value};
-use spark_common::settings::SparkSettings;
+use serde_json::json;
 use spark_workspace::live::{
-    empty_page_wire, latest_run_sequence, read_conversation_page, ConversationReadOutcome,
-    DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT,
+    empty_page_wire, read_conversation_page, ConversationReadOutcome, DEFAULT_PAGE_LIMIT,
+    MAX_PAGE_LIMIT,
 };
 use spark_workspace::WorkspaceError;
 
 use crate::app::product_fallback;
 use crate::is_json_content_type;
-use crate::live_hub::WorkspaceLiveHub;
-use crate::run_events::{collect_run_ids_from_value, publish_live_run_after};
 use crate::state::HttpAppState;
 
 /// Matches the retired `/attractor/pipelines/{id}/events` SSE endpoint and
@@ -199,17 +194,10 @@ pub(crate) async fn attractor_dispatch(
         return product_fallback().await.into_response();
     }
     let settings = state.settings.clone();
-    let live_hub = state.live_hub.clone();
     let path = uri
         .path_and_query()
         .map(|value| value.as_str())
         .unwrap_or_else(|| uri.path());
-    let path_run_id = is_mutating_method(&method)
-        .then(|| pipeline_id_from_attractor_path(path))
-        .flatten();
-    let path_run_sequence = path_run_id
-        .as_deref()
-        .and_then(|run_id| latest_run_sequence(&settings, run_id).ok().flatten());
     let body = String::from_utf8_lossy(&body);
     let response = attractor_api::handle_attractor_request_with_options(
         method.as_str(),
@@ -218,17 +206,7 @@ pub(crate) async fn attractor_dispatch(
         is_json_content_type(&headers),
         (*settings).clone(),
         state.runtime_handler_runner_factory.clone(),
-        state.run_event_observer.0.clone(),
     );
-    if is_mutating_method(&method) && response.status_code < 400 {
-        publish_attractor_live_updates(
-            &settings,
-            &live_hub,
-            path_run_id.as_deref(),
-            path_run_sequence,
-            &response.body,
-        );
-    }
     if let Some((disposition, content)) = response.download {
         return (
             [
@@ -259,40 +237,4 @@ pub(crate) async fn attractor_dispatch(
             .insert(header::CONTENT_TYPE, content_type);
     }
     response
-}
-
-fn publish_attractor_live_updates(
-    settings: &SparkSettings,
-    live_hub: &WorkspaceLiveHub,
-    path_run_id: Option<&str>,
-    path_run_sequence: Option<u64>,
-    body: &Value,
-) {
-    let mut run_ids = BTreeSet::new();
-    if let Some(run_id) = path_run_id {
-        run_ids.insert(run_id.to_string());
-    }
-    collect_run_ids_from_value(body, &mut run_ids);
-    for run_id in run_ids {
-        let before_sequence = if Some(run_id.as_str()) == path_run_id {
-            path_run_sequence
-        } else {
-            None
-        };
-        publish_live_run_after(settings, live_hub, &run_id, before_sequence);
-    }
-}
-
-fn pipeline_id_from_attractor_path(path: &str) -> Option<String> {
-    let path = path.split('?').next().unwrap_or(path);
-    let rest = path.strip_prefix("/attractor/pipelines/")?;
-    let pipeline_id = rest.split('/').next().unwrap_or_default().trim();
-    (!pipeline_id.is_empty()).then(|| pipeline_id.to_string())
-}
-
-fn is_mutating_method(method: &Method) -> bool {
-    matches!(
-        *method,
-        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
-    )
 }

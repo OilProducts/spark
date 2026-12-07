@@ -46,7 +46,6 @@ pub struct WorkspaceConversationService {
     store: Arc<ConversationStore>,
     runtime_handler_runner_factory: RuntimeHandlerRunnerFactory,
     agent_turn_backend: Arc<dyn AgentTurnBackend>,
-    run_event_observer: Option<attractor_runtime::RunEventObserver>,
     live_publisher: Option<Arc<dyn Fn(crate::live::LiveEnvelope) + Send + Sync>>,
 }
 
@@ -101,7 +100,6 @@ impl WorkspaceConversationService {
             store,
             runtime_handler_runner_factory,
             agent_turn_backend,
-            run_event_observer: None,
             live_publisher: None,
         }
     }
@@ -113,14 +111,6 @@ impl WorkspaceConversationService {
         publisher: Arc<dyn Fn(crate::live::LiveEnvelope) + Send + Sync>,
     ) -> Self {
         self.live_publisher = Some(publisher);
-        self
-    }
-
-    pub fn with_run_event_observer(
-        mut self,
-        observer: attractor_runtime::RunEventObserver,
-    ) -> Self {
-        self.run_event_observer = Some(observer);
         self
     }
 
@@ -138,13 +128,9 @@ impl WorkspaceConversationService {
     }
 
     pub(crate) fn runtime_api_service(&self) -> attractor_api::AttractorApiService {
-        let service = attractor_api::AttractorApiService::new_with_runtime_handler_runner_factory(
+        attractor_api::AttractorApiService::new_with_runtime_handler_runner_factory(
             self.settings.clone(),
             self.runtime_handler_runner_factory.clone(),
-        );
-        match &self.run_event_observer {
-            Some(observer) => service.with_run_event_observer(observer.clone()),
-            None => service,
-        }
+        )
     }
 }

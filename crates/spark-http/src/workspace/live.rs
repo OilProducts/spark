@@ -17,9 +17,11 @@ use spark_workspace::conversations::WorkspaceConversationService;
 use spark_workspace::live::{
     conversation_changes_envelope, conversation_window_envelope, conversations_changes_envelope,
     conversations_snapshot_envelope, initial_live_envelopes, lagged_resync_envelopes,
-    validate_live_query, LiveEnvelope, RawLiveQuery,
+    run_catch_up_envelopes, run_initial_envelopes, runs_overview_catch_up_envelopes,
+    runs_overview_initial_envelopes, validate_live_query, workflow_log_catch_up_envelopes,
+    workflow_log_initial_envelopes, LiveEnvelope, RawLiveQuery,
 };
-use spark_workspace::WorkspaceError;
+use spark_workspace::{WorkspaceError, WORKFLOW_LOG_TAIL_LIMIT};
 use tokio::time::{self, Duration};
 
 use super::extract::optional_query_payload;
@@ -30,17 +32,31 @@ pub(super) fn router() -> Router<HttpAppState> {
     Router::new().route("/live/events", get(workspace_live_events))
 }
 
-/// A subscriber's conversation scopes and their catch-up cursors. A scope
-/// whose cursor is `None` was reset and waits for the browser to reconnect.
+/// A subscriber's SQLite-backed scopes and their catch-up cursors. A scope
+/// whose cursor is `None` was reset (or hit a journal gap) and waits for the
+/// browser to reconnect.
 struct LiveScopes {
     conversation: Option<(String, String, Option<i64>)>,
     summaries: Option<(Option<String>, Option<i64>)>,
+    run: Option<(String, Option<u64>)>,
+    runs_overview: Option<(Option<String>, i64)>,
+    workflow_log: Option<i64>,
 }
 
-/// Initialize a subscriber's conversation scopes after it subscribed: a
-/// newest window or summary snapshot without a cursor, else the rows changed
-/// after the browser's cursor.
+impl LiveScopes {
+    fn has_any(&self) -> bool {
+        self.conversation.is_some()
+            || self.summaries.is_some()
+            || self.run.is_some()
+            || self.runs_overview.is_some()
+            || self.workflow_log.is_some()
+    }
+}
+
+/// Initialize a subscriber's SQLite-backed scopes after it subscribed: each
+/// scope reads its initial rows and cursor atomically inside one snapshot.
 fn initialize_live_scopes(
+    settings: &SparkSettings,
     service: &WorkspaceConversationService,
     query: &spark_workspace::live::LiveQuery,
 ) -> Result<(Vec<LiveEnvelope>, LiveScopes), WorkspaceError> {
@@ -48,6 +64,9 @@ fn initialize_live_scopes(
     let mut scopes = LiveScopes {
         conversation: None,
         summaries: None,
+        run: None,
+        runs_overview: None,
+        workflow_log: None,
     };
     if let Some(conversation_id) = query.conversation_id.clone() {
         let project_path = query.conversation_project_path.clone().ok_or_else(|| {
@@ -91,14 +110,33 @@ fn initialize_live_scopes(
         envelopes.push(envelope);
         scopes.summaries = Some((project_path, cursor));
     }
+    if let Some(run_id) = query.run_id.clone() {
+        let (run_envelopes, cursor) = run_initial_envelopes(settings, &run_id, query.run_sequence)?;
+        envelopes.extend(run_envelopes);
+        scopes.run = Some((run_id, cursor));
+    }
+    if query.include_runs_overview {
+        let project_path = query.runs_project_path.clone();
+        let (overview_envelopes, watermark) =
+            runs_overview_initial_envelopes(settings, project_path.as_deref())?;
+        envelopes.extend(overview_envelopes);
+        scopes.runs_overview = Some((project_path, watermark));
+    }
+    if query.include_workflow_log {
+        let (log_envelopes, last_seq) =
+            workflow_log_initial_envelopes(service.store().database(), WORKFLOW_LOG_TAIL_LIMIT)?;
+        envelopes.extend(log_envelopes);
+        scopes.workflow_log = Some(last_seq);
+    }
     Ok((envelopes, scopes))
 }
 
 /// The rows each live scope's subscriber has not seen yet, from its last
-/// emitted watermark: after a wakeup, an overflow, or a heartbeat that finds
+/// emitted cursor: after a wakeup, an overflow, or a heartbeat that finds
 /// the database ahead of the cursor. Notifications are wakeups; this read is
 /// the truth. An empty batch still advances a filtered scope's watermark.
 fn catch_up_live_scopes(
+    settings: &SparkSettings,
     service: &WorkspaceConversationService,
     scopes: &mut LiveScopes,
 ) -> Result<Vec<LiveEnvelope>, WorkspaceError> {
@@ -117,10 +155,15 @@ fn catch_up_live_scopes(
         |project_path, since| {
             conversations_changes_envelope(service, project_path, &generation, since)
         },
+        |run_id, after_seq| run_catch_up_envelopes(settings, run_id, after_seq),
+        |project_path, since_rev| {
+            runs_overview_catch_up_envelopes(settings, project_path, since_rev)
+        },
+        |after_seq| workflow_log_catch_up_envelopes(service.store().database(), after_seq),
     )
 }
 
-/// One scope's catch-up read: its envelope and next cursor (`None` after a reset).
+/// One conversation scope's catch-up read: its envelope and next cursor (`None` after a reset).
 type ScopeCatchUp = Result<(LiveEnvelope, Option<i64>), WorkspaceError>;
 
 /// Read every scope's catch-up first, then advance the cursors together:
@@ -130,6 +173,9 @@ fn catch_up_scopes(
     scopes: &mut LiveScopes,
     conversation: impl FnOnce(&str, &str, i64) -> ScopeCatchUp,
     summaries: impl FnOnce(Option<&str>, i64) -> ScopeCatchUp,
+    run: impl FnOnce(&str, u64) -> Result<(Vec<LiveEnvelope>, Option<u64>), WorkspaceError>,
+    runs_overview: impl FnOnce(Option<&str>, i64) -> Result<(Vec<LiveEnvelope>, i64), WorkspaceError>,
+    workflow_log: impl FnOnce(i64) -> Result<(Vec<LiveEnvelope>, i64), WorkspaceError>,
 ) -> Result<Vec<LiveEnvelope>, WorkspaceError> {
     let mut envelopes = Vec::new();
     let conversation_next = match &scopes.conversation {
@@ -152,10 +198,44 @@ fn catch_up_scopes(
         }
         _ => None,
     };
+    let run_next = match &scopes.run {
+        Some((run_id, Some(after_seq))) => {
+            let (run_envelopes, next) = run(run_id, *after_seq)?;
+            envelopes.extend(run_envelopes);
+            Some(next)
+        }
+        _ => None,
+    };
+    let runs_overview_next = match &scopes.runs_overview {
+        Some((project_path, since_rev)) => {
+            let (overview_envelopes, next_rev) =
+                runs_overview(project_path.as_deref(), *since_rev)?;
+            envelopes.extend(overview_envelopes);
+            Some(next_rev)
+        }
+        None => None,
+    };
+    let workflow_log_next = match scopes.workflow_log {
+        Some(after_seq) => {
+            let (log_envelopes, next_seq) = workflow_log(after_seq)?;
+            envelopes.extend(log_envelopes);
+            Some(next_seq)
+        }
+        None => None,
+    };
     if let (Some(next), Some((_, _, cursor))) = (conversation_next, scopes.conversation.as_mut()) {
         *cursor = next;
     }
     if let (Some(next), Some((_, cursor))) = (summaries_next, scopes.summaries.as_mut()) {
+        *cursor = next;
+    }
+    if let (Some(next), Some((_, cursor))) = (run_next, scopes.run.as_mut()) {
+        *cursor = next;
+    }
+    if let (Some(next), Some((_, cursor))) = (runs_overview_next, scopes.runs_overview.as_mut()) {
+        *cursor = next;
+    }
+    if let (Some(next), Some(cursor)) = (workflow_log_next, scopes.workflow_log.as_mut()) {
         *cursor = next;
     }
     Ok(envelopes)
@@ -184,12 +264,14 @@ mod catch_up_tests {
         LiveScopes {
             conversation: Some(("chat".into(), "/p".into(), Some(5))),
             summaries: Some((None, Some(5))),
+            run: Some(("run-1".into(), Some(3))),
+            runs_overview: Some((None, 5)),
+            workflow_log: Some(2),
         }
     }
 
-    /// The conversation read succeeds and the summary read fails: no
-    /// cursor moves, and the retry still delivers the conversation's rows
-    /// or its reset.
+    /// One scope read succeeds and a later scope read fails: no cursor moves,
+    /// and the retry still delivers the earlier scope's rows or its reset.
     #[test]
     fn a_failed_scope_read_keeps_every_cursor_for_the_retry() {
         for (event_type, next) in [
@@ -201,10 +283,16 @@ mod catch_up_tests {
                 &mut scopes,
                 |_, _, _| Ok((envelope(event_type), next)),
                 |_, _| Err(WorkspaceError::Internal("database busy".into())),
+                |_, seq| Ok((Vec::new(), Some(seq))),
+                |_, rev| Ok((Vec::new(), rev)),
+                |seq| Ok((Vec::new(), seq)),
             );
             assert!(failed.is_err());
             assert_eq!(scopes.conversation.as_ref().unwrap().2, Some(5));
             assert_eq!(scopes.summaries.as_ref().unwrap().1, Some(5));
+            assert_eq!(scopes.run.as_ref().unwrap().1, Some(3));
+            assert_eq!(scopes.runs_overview.as_ref().unwrap().1, 5);
+            assert_eq!(scopes.workflow_log, Some(2));
             let retried = catch_up_scopes(
                 &mut scopes,
                 |_, _, since| {
@@ -212,15 +300,29 @@ mod catch_up_tests {
                     Ok((envelope(event_type), next))
                 },
                 |_, since| Ok((envelope("conversations.changes"), Some(since))),
+                |_, seq| Ok((vec![envelope("run.journal_entry")], Some(seq + 1))),
+                |_, rev| Ok((vec![envelope("run.upsert")], rev + 2)),
+                |seq| Ok((vec![envelope("workflow_log.entry")], seq + 1)),
             )
             .unwrap();
             let types: Vec<&str> = retried
                 .iter()
                 .map(|envelope| envelope.event_type.as_str())
                 .collect();
-            assert_eq!(types, [event_type]);
+            assert_eq!(
+                types,
+                [
+                    event_type,
+                    "run.journal_entry",
+                    "run.upsert",
+                    "workflow_log.entry",
+                ]
+            );
             assert_eq!(scopes.conversation.as_ref().unwrap().2, next);
             assert_eq!(scopes.summaries.as_ref().unwrap().1, Some(5));
+            assert_eq!(scopes.run.as_ref().unwrap().1, Some(4));
+            assert_eq!(scopes.runs_overview.as_ref().unwrap().1, 7);
+            assert_eq!(scopes.workflow_log, Some(3));
         }
     }
 }
@@ -243,11 +345,10 @@ pub(crate) async fn workspace_live_events(
     let active_thinking = live_hub.active_thinking_envelopes(&query);
     let segment_frames = live_hub.segment_frame_envelopes(&query);
     let (initial, scopes) = {
-        let (service, query) = (service.clone(), query.clone());
+        let (settings, service, query) = (settings.clone(), service.clone(), query.clone());
         tokio::task::spawn_blocking(move || {
-            let mut envelopes = initial_live_envelopes(&settings, service.store(), &query)?;
-            let (conversation, scopes) = initialize_live_scopes(&service, &query)?;
-            envelopes.splice(0..0, conversation);
+            let (mut envelopes, scopes) = initialize_live_scopes(&settings, &service, &query)?;
+            envelopes.extend(initial_live_envelopes(&settings, service.store(), &query)?);
             envelopes.extend(active_thinking);
             envelopes.extend(segment_frames);
             Ok::<_, WorkspaceError>((envelopes, scopes))
@@ -299,10 +400,11 @@ pub(crate) async fn workspace_live_events(
                     (true, Vec::new())
                 }
             };
-            if catch_up && (scopes.conversation.is_some() || scopes.summaries.is_some()) {
+            if catch_up && scopes.has_any() {
+                let settings = settings.clone();
                 let service = service.clone();
                 let caught_up = tokio::task::spawn_blocking(move || {
-                    let envelopes = catch_up_live_scopes(&service, &mut scopes);
+                    let envelopes = catch_up_live_scopes(&settings, &service, &mut scopes);
                     (scopes, envelopes)
                 })
                 .await;
@@ -317,7 +419,7 @@ pub(crate) async fn workspace_live_events(
                         }
                     }
                     // A failed read retries at the next wakeup or heartbeat.
-                    Err(error) => eprintln!("Live conversation catch-up failed: {error}"),
+                    Err(error) => eprintln!("Live scope catch-up failed: {error}"),
                 }
             }
             for envelope in replay {

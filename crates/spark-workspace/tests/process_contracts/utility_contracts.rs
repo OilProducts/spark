@@ -572,21 +572,20 @@ fn titled_flow() -> Value {
     })
 }
 
-/// A service whose run-record writes reach the receiver as live run upserts,
-/// the way the HTTP run event publisher delivers them.
+/// A service whose run commits wake the receiver so the test can read
+/// `runs_overview_catch_up_envelopes` outside the database lock.
 fn run_service_with_updates(
     settings: SparkSettings,
-) -> (WorkspaceConversationService, mpsc::Receiver<LiveEnvelope>) {
+) -> (WorkspaceConversationService, mpsc::Receiver<i64>) {
     crate::install_named_flow(&settings, "ops/titled", titled_flow());
     let (sender, receiver) = mpsc::channel();
-    let sender = std::sync::Mutex::new(sender);
-    let observed = settings.clone();
-    let service =
-        crate::conversations(settings).with_run_event_observer(Arc::new(move |run_id: &str| {
-            if let Ok(Some(envelope)) =
-                spark_workspace::live::run_upsert_envelope(&observed, run_id)
-            {
-                let _ = sender.lock().unwrap().send(envelope);
+    let service = crate::conversations(settings);
+    service
+        .store()
+        .database()
+        .set_commit_listener(Arc::new(move |notice| {
+            if notice.runs_overview_changed {
+                let _ = sender.send(notice.revision);
             }
         }));
     (service, receiver)
@@ -627,22 +626,33 @@ fn root_run_gets_a_generated_title_in_the_background() {
     let run_id = launch(&service, temp.path());
     fs::write(&gate, "").unwrap();
 
-    // A live client gets the title as a run-record update.
+    // A live client gets the title as a run-record catch-up update.
     let deadline = Instant::now() + Duration::from_secs(30);
+    let mut cursor = 0_i64;
     let run = loop {
-        let envelope = updates
+        let (envelopes, next_cursor) =
+            spark_workspace::live::runs_overview_catch_up_envelopes(&settings, None, cursor)
+                .expect("runs overview catch-up");
+        cursor = next_cursor;
+        if let Some(found) = envelopes.into_iter().find_map(|envelope| {
+            if envelope.payload["run"]["run_id"] != run_id.as_str() {
+                return None;
+            }
+            // Every live record carries the launch input that names an untitled run
+            // and the flow's declared title.
+            assert_eq!(
+                envelope.payload["run"]["first_launch_input"],
+                "fix the deploy pipeline"
+            );
+            assert_eq!(envelope.payload["run"]["flow_title"], "Implement Change");
+            (envelope.payload["run"]["title"] != Value::Null)
+                .then(|| envelope.payload["run"].clone())
+        }) {
+            break found;
+        }
+        updates
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .expect("titled run upsert");
-        // Every live record carries the launch input that names an untitled run
-        // and the flow's declared title.
-        assert_eq!(
-            envelope.payload["run"]["first_launch_input"],
-            "fix the deploy pipeline"
-        );
-        assert_eq!(envelope.payload["run"]["flow_title"], "Implement Change");
-        if envelope.payload["run"]["title"] != Value::Null {
-            break envelope.payload["run"].clone();
-        }
     };
     assert_eq!(run["run_id"], run_id.as_str());
     assert_eq!(run["title"], "Deploy pipeline fix");
@@ -777,19 +787,10 @@ fn run_journal_replay_stops_at_a_gap_for_subscriptions_and_publications() {
         .unwrap();
     }
     drop(conn);
-    let conversations = spark_storage::ConversationStore::open(&settings.data_dir).unwrap();
     let replay = |run_id: &str, after: u64| {
-        let publication =
-            spark_workspace::live::run_live_publication(&settings, run_id, Some(after)).unwrap();
-        let query = validate_live_query(RawLiveQuery {
-            run_id: Some(run_id.to_string()),
-            run_sequence: Some(after.to_string()),
-            ..Default::default()
-        })
-        .unwrap();
-        let initial =
-            spark_workspace::live::initial_live_envelopes(&settings, &conversations, &query);
-        (publication, initial)
+        let initial = spark_workspace::live::run_initial_envelopes(&settings, run_id, Some(after));
+        let catch_up = spark_workspace::live::run_catch_up_envelopes(&settings, run_id, after);
+        (initial, catch_up)
     };
     let shape = |envelopes: &[LiveEnvelope]| {
         envelopes
@@ -803,7 +804,7 @@ fn run_journal_replay_stops_at_a_gap_for_subscriptions_and_publications() {
             .collect::<Vec<_>>()
     };
 
-    for (after, expected) in [
+    for (after, expected, expected_cursor) in [
         (
             0,
             vec![
@@ -811,26 +812,29 @@ fn run_journal_replay_stops_at_a_gap_for_subscriptions_and_publications() {
                 ("run.journal_entry".to_string(), Some(2)),
                 ("resync_required".to_string(), None),
             ],
+            None,
         ),
-        (2, vec![("resync_required".to_string(), None)]),
+        (2, vec![("resync_required".to_string(), None)], None),
         (
             3,
             vec![
                 ("run.journal_entry".to_string(), Some(4)),
                 ("run.journal_entry".to_string(), Some(5)),
             ],
+            Some(5),
         ),
-        (5, vec![]),
+        (5, vec![], Some(5)),
     ] {
-        let (publication, initial) = replay("run-gap", after);
-        let publication = publication.expect("known run");
-        assert_eq!(publication.latest_sequence, Some(5), "after {after}");
-        assert_eq!(shape(&publication.envelopes), expected, "after {after}");
-        assert_eq!(shape(&initial.unwrap()), expected, "after {after}");
+        let (initial, catch_up) = replay("run-gap", after);
+        let (initial_envelopes, initial_cursor) = initial.expect("known run");
+        let (catch_up_envelopes, catch_up_cursor) = catch_up.expect("catch-up");
+        assert_eq!(initial_cursor, expected_cursor, "after {after}");
+        assert_eq!(catch_up_cursor, expected_cursor, "after {after}");
+        assert_eq!(shape(&initial_envelopes), expected, "after {after}");
+        assert_eq!(shape(&catch_up_envelopes), expected, "after {after}");
     }
 
-    let (publication, initial) = replay("run-missing", 0);
-    assert!(publication.is_none());
+    let (initial, _) = replay("run-missing", 0);
     assert!(matches!(initial, Err(WorkspaceError::NotFound(_))));
 }
 

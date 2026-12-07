@@ -92,10 +92,7 @@ impl WorkspaceConversationService {
         let internal = |error: attractor_runtime::RuntimeStorageError| {
             WorkspaceError::Internal(error.to_string())
         };
-        let mut store = attractor_runtime::RunStore::for_settings(&self.settings);
-        if let Some(observer) = &self.run_event_observer {
-            store = store.with_run_event_observer(observer.clone());
-        }
+        let store = attractor_runtime::RunStore::for_settings(&self.settings);
         let Some(paths) = store.find_run_root(run_id).map_err(internal)? else {
             return Err(WorkspaceError::NotFound(format!("Unknown run: {run_id}")));
         };

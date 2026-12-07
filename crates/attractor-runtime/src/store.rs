@@ -34,17 +34,13 @@ use crate::results::{
     build_run_result, read_materialized_run_result, write_run_result, ResultSummaryAttempt,
 };
 use crate::usage::{estimate_model_cost, RunUsageAccumulator, TokenUsageBreakdown};
-
-/// Notified with the run id after every durable run mutation (journal append,
-/// checkpoint save, record write) so a live layer can publish incrementally.
-pub type RunEventObserver = Arc<dyn Fn(&str) + Send + Sync>;
+use crate::workflow_log;
 
 #[derive(Clone)]
 pub struct RunStore {
     runs_root: RunsRoot,
     db_home: PathBuf,
     database: Arc<OnceLock<Arc<StateDatabase>>>,
-    run_event_observer: Option<RunEventObserver>,
 }
 
 impl std::fmt::Debug for RunStore {
@@ -53,7 +49,6 @@ impl std::fmt::Debug for RunStore {
             .debug_struct("RunStore")
             .field("runs_root", &self.runs_root)
             .field("db_home", &self.db_home)
-            .field("run_event_observer", &self.run_event_observer.is_some())
             .finish()
     }
 }
@@ -182,7 +177,6 @@ impl RunStore {
             runs_root: settings.runs_root(),
             db_home: settings.data_dir.clone(),
             database: Arc::new(OnceLock::new()),
-            run_event_observer: None,
         }
     }
 
@@ -194,7 +188,6 @@ impl RunStore {
             runs_root: RunsRoot::Home(home_dir.clone()),
             db_home: home_dir,
             database: Arc::new(OnceLock::new()),
-            run_event_observer: None,
         }
     }
 
@@ -205,7 +198,6 @@ impl RunStore {
             runs_root: paths.runs_root.clone(),
             db_home: paths.db_home.clone(),
             database: Arc::new(OnceLock::new()),
-            run_event_observer: None,
         }
     }
 
@@ -217,7 +209,6 @@ impl RunStore {
             runs_root: RunsRoot::External(runs_dir.clone()),
             db_home: runs_dir,
             database: Arc::new(OnceLock::new()),
-            run_event_observer: None,
         }
     }
 
@@ -236,21 +227,6 @@ impl RunStore {
         let database = StateDatabase::open_shared(&self.db_home)?;
         let _ = self.database.set(Arc::clone(&database));
         Ok(self.database.get().map(Arc::clone).unwrap_or(database))
-    }
-
-    pub fn with_run_event_observer(mut self, observer: RunEventObserver) -> Self {
-        self.run_event_observer = Some(observer);
-        self
-    }
-
-    pub fn run_event_observer(&self) -> Option<RunEventObserver> {
-        self.run_event_observer.clone()
-    }
-
-    fn notify_run_event(&self, run_id: &str) {
-        if let Some(observer) = &self.run_event_observer {
-            observer(run_id);
-        }
     }
 
     pub fn run_root(&self, project_path: &str, run_id: &str) -> Result<RunRootPaths> {
@@ -457,7 +433,6 @@ impl RunStore {
             apply_run_write_notice_hook(tx, None, &record, &row)?;
             Ok(())
         })?;
-        self.notify_run_event(&record.run_id);
         Ok(paths)
     }
 
@@ -690,8 +665,19 @@ impl RunStore {
         &self,
         normalized_project_path: Option<&str>,
     ) -> Result<Vec<RunRecord>> {
+        self.list_run_records_with_usage_and_watermark(normalized_project_path)
+            .map(|(_, records)| records)
+    }
+
+    /// Atomically snapshots matching run records (with rolled-up parent usage
+    /// overlaid) and the database watermark inside one read transaction.
+    pub fn list_run_records_with_usage_and_watermark(
+        &self,
+        normalized_project_path: Option<&str>,
+    ) -> Result<(i64, Vec<RunRecord>)> {
         let database = self.database()?;
-        let items = database.read(|tx| {
+        let (watermark, items) = database.read(|tx| {
+            let watermark = tx.watermark();
             let rows = match normalized_project_path {
                 Some(project_path) => tx.list_runs_for_project(project_path)?,
                 None => tx.list_runs()?,
@@ -703,12 +689,47 @@ impl RunStore {
                 let usage = resolve_row_usage_in_tx(tx, &row, &active_roots, &mut cache)?;
                 resolved.push((row, usage));
             }
-            Ok(resolved)
+            Ok((watermark, resolved))
         })?;
-        items
+        let records = items
             .into_iter()
             .map(|(row, usage)| record_with_resolved_usage(&row, usage))
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        Ok((watermark, records))
+    }
+
+    /// Reads runs with `since_revision < revision <= watermark` via
+    /// `INDEXED BY runs_revision`, overlaying persisted or live rolled-up
+    /// parent usage, and returning the new watermark in one snapshot.
+    pub fn list_changed_run_records_with_usage(
+        &self,
+        since_revision: i64,
+        normalized_project_path: Option<&str>,
+    ) -> Result<(i64, Vec<RunRecord>)> {
+        let database = self.database()?;
+        let (watermark, items) = database.read(|tx| {
+            let watermark = tx.watermark();
+            if watermark <= since_revision {
+                return Ok((watermark, Vec::new()));
+            }
+            let rows = tx.runs_changed_since(since_revision, normalized_project_path)?;
+            if rows.is_empty() {
+                return Ok((watermark, Vec::new()));
+            }
+            let active_roots = active_root_set(tx)?;
+            let mut cache = HashMap::new();
+            let mut resolved = Vec::with_capacity(rows.len());
+            for row in rows {
+                let usage = resolve_row_usage_in_tx(tx, &row, &active_roots, &mut cache)?;
+                resolved.push((row, usage));
+            }
+            Ok((watermark, resolved))
+        })?;
+        let records = items
+            .into_iter()
+            .map(|(row, usage)| record_with_resolved_usage(&row, usage))
+            .collect::<Result<Vec<_>>>()?;
+        Ok((watermark, records))
     }
 
     /// Currently waiting runs (`status = 'waiting'`) via `runs_active`,
@@ -905,7 +926,6 @@ impl RunStore {
             apply_run_write_notice_hook(tx, prev_status.as_deref(), &normalized, &row)?;
             Ok(())
         })?;
-        self.notify_run_event(&paths.run_id);
         Ok(())
     }
 
@@ -941,9 +961,6 @@ impl RunStore {
             apply_run_write_notice_hook(tx, Some(&prev_status), &record, &row)?;
             Ok(Some(record))
         })?;
-        if updated.is_some() {
-            self.notify_run_event(&run_id);
-        }
         Ok(updated)
     }
 
@@ -993,9 +1010,6 @@ impl RunStore {
             apply_run_write_notice_hook(tx, prev_status.as_deref(), &normalized, &row)?;
             Ok(FinalizeRunResult::Finalized)
         })?;
-        if outcome == FinalizeRunResult::Finalized {
-            self.notify_run_event(&paths.run_id);
-        }
         Ok(outcome)
     }
 
@@ -1037,9 +1051,6 @@ impl RunStore {
             )?;
             Ok(CancelRequestResult::Requested)
         })?;
-        if outcome == CancelRequestResult::Requested {
-            self.notify_run_event(&run_id);
-        }
         Ok(outcome)
     }
 
@@ -1061,9 +1072,6 @@ impl RunStore {
             apply_run_write_notice_hook(tx, Some(&prev_status), &record, &row)?;
             Ok(Some(paths))
         })?;
-        if paths.is_some() {
-            self.notify_run_event(&run_id);
-        }
         Ok(paths)
     }
 
@@ -1101,9 +1109,6 @@ impl RunStore {
             apply_run_write_notice_hook(tx, Some(&prev_status), &record, &row)?;
             Ok(Some(paths))
         })?;
-        if paths.is_some() {
-            self.notify_run_event(&run_id);
-        }
         Ok(paths)
     }
 
@@ -1135,9 +1140,6 @@ impl RunStore {
             apply_run_write_notice_hook(tx, Some(&prev_status), &record, &row)?;
             Ok(true)
         })?;
-        if updated {
-            self.notify_run_event(&paths.run_id);
-        }
         Ok(updated)
     }
 
@@ -1150,7 +1152,6 @@ impl RunStore {
         let (_, event) = database.write_run::<_, RuntimeStorageError>(|tx| {
             append_event_in_tx(tx, &paths.run_id, event)
         })?;
-        self.notify_run_event(&paths.run_id);
         Ok(event)
     }
 
@@ -1359,7 +1360,6 @@ impl RunStore {
             tx.put_checkpoint(&paths.run_id, &value)?;
             Ok(())
         })?;
-        self.notify_run_event(&paths.run_id);
         Ok(())
     }
 
@@ -1478,8 +1478,6 @@ impl RunStore {
             }
             Ok(())
         })?;
-        // Terminal consumers wait for the result, which lands after the final event.
-        self.notify_run_event(&paths.run_id);
         Ok(())
     }
 
@@ -1510,6 +1508,13 @@ fn apply_run_write_notice_hook(
 ) -> Result<()> {
     let prev_normalized = prev_status.map(normalize_run_status);
     let new_status = row.status.as_str();
+    if prev_status.is_none() && row.parent_run_id.is_none() {
+        let milestone = workflow_log::started_milestone(record);
+        let value = serde_json::to_value(&milestone).map_err(|source| {
+            RuntimeStorageError::json(PathBuf::from(STATE_DATABASE_FILE_NAME), source)
+        })?;
+        tx.insert_workflow_milestone(&milestone.id, value)?;
+    }
     let entered_stopped =
         is_stopped_status(new_status) && prev_normalized.as_deref() != Some(new_status);
     if entered_stopped {
@@ -1539,6 +1544,14 @@ fn apply_run_write_notice_hook(
             }
         }
         if is_terminal_status(new_status) {
+            if row.parent_run_id.is_none() {
+                if let Some(milestone) = workflow_log::terminal_milestone(record, new_status) {
+                    let value = serde_json::to_value(&milestone).map_err(|source| {
+                        RuntimeStorageError::json(PathBuf::from(STATE_DATABASE_FILE_NAME), source)
+                    })?;
+                    tx.insert_workflow_milestone(&milestone.id, value)?;
+                }
+            }
             tx.record_terminal_run(&row.run_id);
         }
     }
@@ -1582,6 +1595,35 @@ fn append_event_in_tx(
         if let Some(status) = tx.run_status(&event.run_id)? {
             if !is_stopped_status(&normalize_run_status(&status)) {
                 tx.bump_run_and_ancestors_revision(&event.run_id)?;
+            }
+        }
+    }
+
+    if matches!(
+        event.event_type.as_str(),
+        "human_gate" | "HumanInterventionRequested" | "ChildInterventionRequested"
+    ) {
+        if let Some(entry) = journal_entry_from_event(&event) {
+            if entry.source_scope != "child"
+                && entry
+                    .question_id
+                    .as_deref()
+                    .is_some_and(|value| !value.is_empty())
+            {
+                if let Some(run_row) = tx.get_run(&event.run_id)? {
+                    if run_row.parent_run_id.is_none() {
+                        let record = record_from_stored_row(&run_row)?;
+                        if let Some(milestone) = workflow_log::waiting_milestone(&record, &entry) {
+                            let value = serde_json::to_value(&milestone).map_err(|source| {
+                                RuntimeStorageError::json(
+                                    PathBuf::from(STATE_DATABASE_FILE_NAME),
+                                    source,
+                                )
+                            })?;
+                            tx.insert_workflow_milestone(&milestone.id, value)?;
+                        }
+                    }
+                }
             }
         }
     }
