@@ -176,6 +176,28 @@ fn opted_in_exit_summarizes_completed_run_from_run_directory() {
         "{}",
         calls[0].prompt
     );
+    for expected in [
+        "spark run get",
+        "spark run checkpoint",
+        "spark run journal",
+        "spark run transcript",
+        "SPARK_RUN_ID",
+        "logs/",
+        "artifacts/",
+    ] {
+        assert!(
+            calls[0].prompt.contains(expected),
+            "default summary prompt missing {expected}: {}",
+            calls[0].prompt
+        );
+    }
+    for removed in ["run.json", "checkpoint.json", "events.jsonl"] {
+        assert!(
+            !calls[0].prompt.contains(removed),
+            "default summary prompt still mentions {removed}: {}",
+            calls[0].prompt
+        );
+    }
     let run_root = calls[0].workdir.clone();
     assert!(
         run_root.ends_with("run-summary-ok"),

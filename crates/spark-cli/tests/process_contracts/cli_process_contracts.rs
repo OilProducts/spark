@@ -1746,6 +1746,80 @@ fn process_run_list_get_and_cancel_call_their_routes() {
 }
 
 #[test]
+fn process_run_inspection_subcommands_default_to_spark_run_id() {
+    let (base_url, requests) = serve_sequence(vec![
+        HttpResponse::json(200, r#"{"run_id":"run-env","status":"running"}"#),
+        HttpResponse::json(200, r#"{"entries":[]}"#),
+        HttpResponse::json(200, r#"{"context":{}}"#),
+        HttpResponse::json(200, r#"{"artifacts":[]}"#),
+        HttpResponse::json(200, r#"{"artifacts":[]}"#),
+        HttpResponse {
+            status: 200,
+            content_type: "text/plain; charset=utf-8",
+            body: "artifact body\n".to_string(),
+        },
+    ]);
+    for (command, expected_path, raw_stdout) in [
+        (&["run", "get"][..], "/attractor/pipelines/run-env", None),
+        (
+            &["run", "journal", "--limit", "10"][..],
+            "/attractor/pipelines/run-env/journal?limit=10",
+            None,
+        ),
+        (
+            &["run", "context"][..],
+            "/attractor/pipelines/run-env/context",
+            None,
+        ),
+        (
+            &["run", "artifacts"][..],
+            "/attractor/pipelines/run-env/artifacts",
+            None,
+        ),
+        (
+            &["run", "artifacts", "run-other"][..],
+            "/attractor/pipelines/run-other/artifacts",
+            None,
+        ),
+        (
+            &["run", "artifacts", "run-other", "logs/out.txt"][..],
+            "/attractor/pipelines/run-other/artifacts/logs/out.txt",
+            Some("artifact body\n"),
+        ),
+    ] {
+        let output = Command::new(spark_bin())
+            .args(command)
+            .args(["--base-url", &base_url])
+            .env_clear()
+            .env("SPARK_RUN_ID", "run-env")
+            .output()
+            .expect("run spark");
+        assert_eq!(output.status.code(), Some(0), "{command:?}: {output:?}");
+        let request = requests
+            .recv_timeout(Duration::from_secs(2))
+            .expect("request");
+        assert_eq!(
+            (request.method.as_str(), request.path.as_str()),
+            ("GET", expected_path)
+        );
+        if let Some(expected_stdout) = raw_stdout {
+            assert_eq!(String::from_utf8(output.stdout).unwrap(), expected_stdout);
+        }
+    }
+
+    let missing = Command::new(spark_bin())
+        .args(["run", "get", "--base-url", &base_url])
+        .env_clear()
+        .output()
+        .expect("run spark");
+    assert_eq!(missing.status.code(), Some(2), "{missing:?}");
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("SPARK_RUN_ID"),
+        "{missing:?}"
+    );
+}
+
+#[test]
 fn process_unknown_short_flow_name_suggests_the_namespaced_one_from_the_conversations_project() {
     let (base_url, requests) = serve_sequence(vec![
         HttpResponse::json(404, r#"{"detail":"Unknown flow: design-change"}"#),
