@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use attractor_core::{FailureKind, Outcome, RawRuntimeEvent};
 use serde_json::{json, Value};
-use spark_agent_adapter::codergen::CodergenEvent;
+use spark_agent_adapter::codergen::CodergenStreamEvent;
 use spark_common::debug::{agent_trace_enabled, AGENT_TRACE_FILE_NAME};
 use spark_common::events::{
     TurnStreamChannel, TurnStreamEvent, TurnStreamEventKind, TurnStreamSource,
@@ -55,10 +55,7 @@ impl Drop for SessionLease {
     }
 }
 
-fn write_agent_trace_event(trace_path: Option<&std::path::Path>, event: &CodergenEvent) {
-    if !should_write_agent_trace(event) {
-        return;
-    }
+fn write_agent_trace_event(trace_path: Option<&std::path::Path>, event: &CodergenStreamEvent) {
     let Some(trace_path) = trace_path else {
         return;
     };
@@ -73,33 +70,52 @@ fn write_agent_trace_event(trace_path: Option<&std::path::Path>, event: &Coderge
     }
 }
 
-fn should_write_agent_trace(event: &CodergenEvent) -> bool {
-    matches!(
-        event.event_type.as_str(),
-        "rust_agent_session_event" | "rust_agent_raw_log_line"
-    )
-}
-
-/// Stripped `{ node_id, model, provider, token_usage }` payload for the
-/// usage-bearing adapter events projected into run-level `events.jsonl`.
-fn usage_journal_payload(event: &CodergenEvent) -> Option<Value> {
-    let event_type = event.event_type.as_str();
-    let is_completed = crate::usage::REQUEST_COMPLETED_EVENT_TYPES.contains(&event_type);
-    let is_usage_session = crate::usage::SESSION_EVENT_TYPES.contains(&event_type)
-        && event
-            .payload
-            .get("token_usage")
-            .is_some_and(|value| !value.is_null());
-    if !is_completed && !is_usage_session {
-        return None;
-    }
-    let mut stripped = serde_json::Map::new();
-    for key in ["node_id", "model", "provider", "token_usage"] {
-        if let Some(value) = event.payload.get(key) {
-            stripped.insert(key.to_string(), value.clone());
+/// Stripped `{ node_id, model, provider, token_usage }` journal entry for the
+/// usage-bearing codergen events projected into run-level `events.jsonl`.
+fn usage_journal_entry(
+    node_id: &str,
+    default_provider: &str,
+    default_model: Option<&str>,
+    event: &CodergenStreamEvent,
+) -> Option<(&'static str, Value)> {
+    let (event_type, provider, model, token_usage) = match event {
+        CodergenStreamEvent::TurnEvent(turn_event) => {
+            let token_usage = turn_event
+                .token_usage
+                .as_ref()
+                .filter(|value| !value.is_null())?;
+            let event_type = crate::usage::session_usage_event_type(default_provider)?;
+            (event_type, default_provider, default_model, token_usage)
         }
+        CodergenStreamEvent::RequestCompleted {
+            provider,
+            model,
+            token_usage,
+        } => {
+            let is_acp = spark_common::agent_settings::HarnessIdentity::is_acp(provider);
+            let has_usage = token_usage.as_ref().is_some_and(|value| !value.is_null());
+            if !is_acp && !has_usage {
+                return None;
+            }
+            let event_type = crate::usage::completed_usage_event_type(provider);
+            (
+                event_type,
+                provider.as_str(),
+                model.as_deref(),
+                token_usage.as_ref().unwrap_or(&Value::Null),
+            )
+        }
+        CodergenStreamEvent::ContinuityReset { .. } => return None,
+    };
+    let mut stripped = serde_json::Map::from_iter([
+        ("node_id".to_string(), json!(node_id)),
+        ("provider".to_string(), json!(provider)),
+        ("token_usage".to_string(), token_usage.clone()),
+    ]);
+    if let Some(model) = model {
+        stripped.insert("model".to_string(), json!(model));
     }
-    Some(Value::Object(stripped))
+    Some((event_type, Value::Object(stripped)))
 }
 
 fn record_sink_error(slot: &Mutex<Option<String>>, message: String) {
@@ -249,6 +265,8 @@ impl RuntimeHandlerRunner {
             ));
         };
         let execution_settings = serde_json::to_value(&settings).unwrap_or_else(|_| json!({}));
+        let settings_provider = settings.provider.clone();
+        let settings_model = settings.model.clone();
         let conversation_id = crate::store::execution_conversation_id(
             &runtime.run_id,
             &runtime.node_id,
@@ -412,31 +430,32 @@ impl RuntimeHandlerRunner {
             let trace_path = trace_path.clone();
             let transcript = transcript.clone();
             let sink_runtime = runtime.clone();
-            Arc::new(move |event: spark_agent_adapter::CodergenEvent| {
+            let settings_provider = settings_provider.clone();
+            let settings_model = settings_model.clone();
+            Arc::new(move |event: CodergenStreamEvent| {
                 write_agent_trace_event(trace_path.as_deref(), &event);
-                if let Some(unit) = event.payload.get("turn_stream_event") {
-                    if let Ok(turn_event) = serde_json::from_value::<TurnStreamEvent>(unit.clone())
-                    {
-                        transcript.emit(
-                            execution_transcript_stream_event(
-                                &run_id,
-                                &node_id,
-                                stage_index,
-                                attempt,
-                                &turn_event,
-                            ),
-                            &sink_error,
-                        );
-                    }
+                if let CodergenStreamEvent::TurnEvent(turn_event) = &event {
+                    transcript.emit(
+                        execution_transcript_stream_event(
+                            &run_id,
+                            &node_id,
+                            stage_index,
+                            attempt,
+                            turn_event,
+                        ),
+                        &sink_error,
+                    );
                 }
-                if let Some(payload) = usage_journal_payload(&event) {
+                if let Some((event_type, payload)) = usage_journal_entry(
+                    &node_id,
+                    &settings_provider,
+                    settings_model.as_deref(),
+                    &event,
+                ) {
                     if let Err(error) = runner.emit(
                         &sink_runtime,
                         crate::events::codergen_adapter_event(
-                            &run_id,
-                            &node_id,
-                            &event.event_type,
-                            payload,
+                            &run_id, &node_id, event_type, payload,
                         ),
                     ) {
                         record_sink_error(&sink_error, error.to_string());
@@ -479,17 +498,15 @@ impl RuntimeHandlerRunner {
         // transcript. Emit one synthetic completion for those. A subagent's
         // text is not the node's.
         let streamed_assistant_content = execution.events.iter().any(|event| {
-            event
-                .payload
-                .get("turn_stream_event")
-                .and_then(|unit| serde_json::from_value::<TurnStreamEvent>(unit.clone()).ok())
-                .is_some_and(|turn_event| {
-                    matches!(
+            matches!(
+                event,
+                CodergenStreamEvent::TurnEvent(turn_event)
+                    if matches!(
                         turn_event.kind,
                         TurnStreamEventKind::ContentDelta | TurnStreamEventKind::ContentCompleted
                     ) && turn_event.channel == Some(TurnStreamChannel::Assistant)
-                        && event_parent_call_id(&turn_event).is_none()
-                })
+                        && event_parent_call_id(turn_event).is_none()
+            )
         });
         if !streamed_assistant_content && !execution.response_text.trim().is_empty() {
             let synthetic = TurnStreamEvent {
@@ -534,6 +551,15 @@ impl RuntimeHandlerRunner {
                 details: None,
             }
         } else {
+            let thread_resume_failure =
+                execution.events.iter().rev().find_map(|event| match event {
+                    CodergenStreamEvent::ContinuityReset { failure, .. } => Some((
+                        failure.message.clone(),
+                        failure.error_code.clone(),
+                        failure.details.clone(),
+                    )),
+                    _ => None,
+                });
             ExecutionOutcome::Returned {
                 final_text: (!execution.response_text.trim().is_empty())
                     .then(|| execution.response_text.clone()),
@@ -544,7 +570,7 @@ impl RuntimeHandlerRunner {
                 token_usage_breakdown: None,
                 app_thread_id: None,
                 app_turn_id: None,
-                thread_resume_failure: None,
+                thread_resume_failure,
                 continued_question: None,
             }
         };

@@ -147,7 +147,7 @@ impl RuntimeCodergen {
                 metadata: self.metadata.clone(),
                 session: self.session.clone(),
                 owner_clarifications: self.owner_clarifications.clone(),
-                conversation_store: self.conversation_store.clone(),
+                conversation_store: self.conversation_store.clone().map(Into::into),
                 storage_project_path: self.storage_project_path.clone(),
             },
             event_sink,

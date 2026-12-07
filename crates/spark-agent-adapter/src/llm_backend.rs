@@ -11,18 +11,16 @@ use crate::agent::{
     AgentTurnEventSink, AgentTurnOutput, AgentTurnRequest, AssistantTurn, HistoryTurn, UserTurn,
 };
 use crate::claude_code::{
-    usage_from_claude_code_usage_payload, ClaudeCodeBackend, CLAUDE_CODE_BACKEND,
+    usage_from_claude_code_usage_payload, ClaudeCodeBackend, ClaudeCodeError,
     MODEL_USAGE_SNAPSHOT_METADATA_KEY, STRUCTURED_OUTPUT_RETRIES_EXHAUSTED_SUBTYPE,
 };
 use crate::codergen::{
     ActiveCodergenSession, CodergenBackend, CodergenBackendOutput, CodergenBackendRequest,
-    CodergenBackendResponse, CodergenError, CodergenEvent, CodergenEventSink,
-    CodergenSessionInterventionBroker, NATIVE_SESSION_HISTORY_METADATA_KEY,
-    SESSION_HISTORY_PATH_METADATA_KEY, SESSION_NAME_METADATA_KEY,
+    CodergenBackendResponse, CodergenError, CodergenEventSink, CodergenSessionInterventionBroker,
+    CodergenStreamEvent, NATIVE_SESSION_HISTORY_METADATA_KEY, SESSION_HISTORY_PATH_METADATA_KEY,
+    SESSION_NAME_METADATA_KEY,
 };
-use crate::codex_app_server::{
-    CodexAppServerBackend, CodexAppServerError, CODEX_APP_SERVER_BACKEND,
-};
+use crate::codex_app_server::{CodexAppServerBackend, CodexAppServerError};
 use crate::Usage;
 
 /// Request metadata naming the in-memory exchange history a contract repair continues.
@@ -86,11 +84,7 @@ impl CodergenBackend for RustLlmCodergenBackend {
                 &codergen_conversation_id(&request),
             )
             .map_err(CodergenError::Backend)?;
-        match owner {
-            Owner::Codex => self.run_codex_app_server_codergen(request, event_sink),
-            Owner::ClaudeCode => self.run_claude_code_codergen(request, event_sink),
-            Owner::Acp(harness) => self.run_acp_codergen(request, &harness, event_sink),
-        }
+        self.run_codergen(owner, request, event_sink)
     }
 }
 
@@ -174,425 +168,308 @@ impl RustLlmCodergenBackend {
         })
     }
 
-    fn run_codex_app_server_codergen(
+    /// Shared execution flow across Codex, Claude Code, and ACP harnesses:
+    /// prepare request -> register live turn -> watch cancel/timeout ->
+    /// per-owner dispatch -> stop.finish() -> unified output assembly.
+    fn run_codergen(
         &mut self,
+        owner: Owner,
         request: CodergenBackendRequest,
         event_sink: Option<CodergenEventSink>,
     ) -> Result<CodergenBackendOutput, CodergenError> {
-        let mut agent_request = codergen_agent_turn_request(&request);
-        if self.clarification_handler.is_some() {
-            agent_request.prompt.push_str("\n\nInspect available evidence before asking for clarification. Use request_user_input for unresolved questions about the user’s intent that affect the outcome, then continue the same task after the answer.");
-        }
-        // Live prefix contract: the stream sink receives exactly the events
-        // the output batch starts with (same mapping, same order).
-        let sink_request = request.clone();
-        let stream_sink = event_sink;
-        let turn_event_sink: Option<AgentTurnEventSink> =
-            Some(std::sync::Arc::new(move |turn_event: TurnStreamEvent| {
-                if let Some(sink) = &stream_sink {
-                    sink(harness_codergen_event(
-                        &sink_request,
-                        &turn_event,
-                        CODEX_EVENTS,
-                    ));
+        if let Owner::Acp(harness) = &owner {
+            for (required, control) in [
+                (request.runtime_mode.requires_steering, "steering"),
+                (
+                    request.runtime_mode.requires_child_intervention,
+                    "child intervention",
+                ),
+            ] {
+                if required {
+                    return Err(CodergenError::Backend(format!(
+                        "ACP harness {harness} does not support {control}, which node {} requires",
+                        request.node_id
+                    )));
                 }
-            }) as AgentTurnEventSink);
-        let _active_session =
-            self.register_live_turn(&request, &agent_request, "codex", request.model.clone());
-        let stop = NodeStop::watch(&request, &agent_request, self.cancel_check.clone())?;
-        let session_node = request.metadata.contains_key(SESSION_NAME_METADATA_KEY);
-        let run_turn = |agent_request: AgentTurnRequest| {
-            CodexAppServerBackend::new().run_codergen_turn(
-                agent_request,
-                turn_event_sink.clone(),
-                stop.pausing(self.clarification_handler.clone()),
-            )
-        };
-        let mut result = run_turn(agent_request.clone());
-        // A session whose thread cannot be resumed starts over in a fresh thread.
-        let mut continuity_reset = None;
-        if let Ok(output) = result.as_ref() {
-            if let Some(failure) = output
-                .thread_resume_failure
-                .clone()
-                .filter(|_| session_node)
-            {
-                let mut fresh_request = agent_request;
-                fresh_request
-                    .metadata
-                    .remove("spark.runtime.codex_app_server.thread_id");
-                result = run_turn(fresh_request);
-                continuity_reset = Some(failure);
             }
         }
-        if let Some(output) = stop.finish() {
-            return Ok(output);
-        }
-        let output = result.map_err(|error| {
-            if error.artifact {
-                CodergenError::Artifact(error.message)
-            } else {
-                codex_app_server_codergen_error(error)
-            }
-        })?;
-        let usage = output
-            .token_usage
-            .as_ref()
-            .and_then(usage_from_token_usage_payload);
-        let response = if let Some(failure) = output.thread_resume_failure.as_ref() {
-            CodergenBackendResponse::Outcome(Outcome {
-                status: OutcomeStatus::Error,
-                failure_reason: failure.message.clone(),
-                retryable: Some(false),
-                failure_kind: Some(FailureKind::Runtime),
-                ..Outcome::new(OutcomeStatus::Error)
-            })
-        } else if let Some(text) = output.final_assistant_text.as_deref().and_then(non_empty) {
-            CodergenBackendResponse::Text(text.to_string())
-        } else {
-            CodergenBackendResponse::Outcome(Outcome {
-                status: OutcomeStatus::Error,
-                failure_reason: "codex app-server completed without assistant text".to_string(),
-                retryable: Some(false),
-                failure_kind: Some(FailureKind::Runtime),
-                ..Outcome::new(OutcomeStatus::Error)
-            })
-        };
-        let mut events = Vec::new();
-        for event in &output.events {
-            let codergen_event = harness_codergen_event(&request, event, CODEX_EVENTS);
-            events.push(codergen_event);
-        }
-        let completed_event = CodergenEvent::new(
-            "codex_app_server_request_completed",
-            BTreeMap::from([
-                ("backend".to_string(), json!(CODEX_APP_SERVER_BACKEND)),
-                ("node_id".to_string(), json!(request.node_id.clone())),
-                (
-                    "provider_selector".to_string(),
-                    json!(request.provider.clone()),
-                ),
-                ("provider".to_string(), json!("codex")),
-                ("model_selector".to_string(), json!(request.model.clone())),
-                ("model".to_string(), json!(request.model.clone())),
-                (
-                    "reasoning_effort".to_string(),
-                    json!(request.reasoning_effort.clone()),
-                ),
-                (
-                    "response_contract".to_string(),
-                    json!(request.response_contract.clone()),
-                ),
-                (
-                    "runtime_mode".to_string(),
-                    json!(request.runtime_mode.clone()),
-                ),
-                ("token_usage".to_string(), json!(output.token_usage.clone())),
-            ]),
-        );
-        events.extend(
-            continuity_reset
-                .as_ref()
-                .map(|failure| continuity_reset_event(&request, failure)),
-        );
-        events.push(completed_event);
-        // Only a session node's thread outlives its process (others are ephemeral).
-        let resume_metadata = output
-            .app_thread_id
-            .as_deref()
-            .and_then(non_empty)
-            .filter(|_| session_node)
-            .map(|thread_id| {
-                BTreeMap::from([(
-                    "spark.runtime.codex_app_server.thread_id".to_string(),
-                    json!(thread_id),
-                )])
-            })
-            .unwrap_or_default();
-        Ok(CodergenBackendOutput {
-            response,
-            events,
-            usage,
-            resume_metadata,
-        })
-    }
 
-    fn run_claude_code_codergen(
-        &mut self,
-        request: CodergenBackendRequest,
-        event_sink: Option<CodergenEventSink>,
-    ) -> Result<CodergenBackendOutput, CodergenError> {
         let mut agent_request = codergen_agent_turn_request(&request);
-        if self.clarification_handler.is_some() {
-            agent_request.prompt.push_str("\n\nInspect available evidence before asking for clarification. Use AskUserQuestion for unresolved questions about the user’s intent that affect the outcome, then continue the same task after the answer.");
+        match &owner {
+            Owner::Codex if self.clarification_handler.is_some() => {
+                agent_request.prompt.push_str("\n\nInspect available evidence before asking for clarification. Use request_user_input for unresolved questions about the user’s intent that affect the outcome, then continue the same task after the answer.");
+            }
+            Owner::ClaudeCode if self.clarification_handler.is_some() => {
+                agent_request.prompt.push_str("\n\nInspect available evidence before asking for clarification. Use AskUserQuestion for unresolved questions about the user’s intent that affect the outcome, then continue the same task after the answer.");
+            }
+            Owner::Acp(_) => {
+                // Earlier exchanges, sent only if the session has to start fresh.
+                agent_request.history = self.resumed_history(&request)?;
+            }
+            _ => {}
         }
-        // Live prefix contract: the sink receives exactly the events the
-        // output batch starts with (same mapping, same order).
-        let sink_request = request.clone();
-        let stream_sink = event_sink;
-        let turn_event_sink: Option<AgentTurnEventSink> = stream_sink.as_ref().map(|sink| {
-            let sink = sink.clone();
+
+        // Live prefix contract: the stream sink receives exactly the TurnEvents
+        // the output batch starts with (same order), plus any transient events.
+        let turn_event_sink: Option<AgentTurnEventSink> = event_sink.map(|sink| {
             std::sync::Arc::new(move |turn_event: TurnStreamEvent| {
-                sink(harness_codergen_event(
-                    &sink_request,
-                    &turn_event,
-                    CLAUDE_CODE_EVENTS,
-                ));
+                sink(CodergenStreamEvent::TurnEvent(turn_event));
             }) as AgentTurnEventSink
         });
-        let _active_session = self.register_live_turn(
-            &request,
-            &agent_request,
-            "claude-code",
-            request.model.clone(),
-        );
-        let stop = NodeStop::watch(&request, &agent_request, self.cancel_check.clone())?;
-        let result = ClaudeCodeBackend::new().run_codergen_turn(
-            agent_request,
-            turn_event_sink,
-            stop.pausing(self.clarification_handler.clone()),
-        );
-        if let Some(output) = stop.finish() {
-            return Ok(output);
-        }
-        let output = result.map_err(|error| CodergenError::Backend(error.message))?;
-        let usage = output
-            .token_usage
-            .as_ref()
-            .and_then(usage_from_claude_code_usage_payload);
-        // A turn that exhausted its structured-output retries is a contract
-        // violation the parser reports, so it is repaired like one.
-        let structured_output_failed = output.events.iter().any(|event| {
-            event.status.as_deref() == Some(STRUCTURED_OUTPUT_RETRIES_EXHAUSTED_SUBTYPE)
-        });
-        // Any text such a turn left behind failed the schema, so it is ignored.
-        let response = if structured_output_failed {
-            CodergenBackendResponse::Text(String::new())
-        } else if let Some(text) = output.final_assistant_text.as_deref().and_then(non_empty) {
-            CodergenBackendResponse::Text(text.to_string())
-        } else {
-            CodergenBackendResponse::Outcome(Outcome {
-                status: OutcomeStatus::Error,
-                failure_reason: "claude code completed without assistant text".to_string(),
-                retryable: Some(false),
-                failure_kind: Some(FailureKind::Runtime),
-                ..Outcome::new(OutcomeStatus::Error)
-            })
-        };
-        let mut events = Vec::new();
-        for event in &output.events {
-            events.push(harness_codergen_event(&request, event, CLAUDE_CODE_EVENTS));
-        }
-        events.extend(
-            output
-                .thread_resume_failure
-                .as_ref()
-                .map(|failure| continuity_reset_event(&request, failure)),
-        );
-        events.push(CodergenEvent::new(
-            "claude_code_request_completed",
-            BTreeMap::from([
-                ("backend".to_string(), json!(CLAUDE_CODE_BACKEND)),
-                ("node_id".to_string(), json!(request.node_id.clone())),
-                (
-                    "provider_selector".to_string(),
-                    json!(request.provider.clone()),
-                ),
-                ("provider".to_string(), json!("claude-code")),
-                ("model_selector".to_string(), json!(request.model.clone())),
-                ("model".to_string(), json!(request.model.clone())),
-                (
-                    "reasoning_effort".to_string(),
-                    json!(request.reasoning_effort.clone()),
-                ),
-                (
-                    "response_contract".to_string(),
-                    json!(request.response_contract.clone()),
-                ),
-                (
-                    "runtime_mode".to_string(),
-                    json!(request.runtime_mode.clone()),
-                ),
-                ("token_usage".to_string(), json!(output.token_usage.clone())),
-            ]),
-        ));
-        let mut resume_metadata = BTreeMap::new();
-        if let Some(session_id) = output.app_thread_id.as_deref().and_then(non_empty) {
-            resume_metadata.insert(
-                "spark.runtime.claude_code.session_id".to_string(),
-                json!(session_id),
-            );
-            // The session's cumulative usage, which the resumed attempt subtracts.
-            if let Some(model_usage) = output
-                .token_usage
-                .as_ref()
-                .and_then(|usage| usage.get("model_usage"))
-            {
-                resume_metadata.insert(
-                    MODEL_USAGE_SNAPSHOT_METADATA_KEY.to_string(),
-                    model_usage.clone(),
-                );
-            }
-        }
-        Ok(CodergenBackendOutput {
-            response,
-            events,
-            usage,
-            resume_metadata,
-        })
-    }
-
-    /// A node's turn on a registered ACP harness: one primary prompt, whose
-    /// session record the node's session and contract repairs continue.
-    fn run_acp_codergen(
-        &mut self,
-        request: CodergenBackendRequest,
-        harness: &str,
-        event_sink: Option<CodergenEventSink>,
-    ) -> Result<CodergenBackendOutput, CodergenError> {
-        for (required, control) in [
-            (request.runtime_mode.requires_steering, "steering"),
-            (
-                request.runtime_mode.requires_child_intervention,
-                "child intervention",
-            ),
-        ] {
-            if required {
-                return Err(CodergenError::Backend(format!(
-                    "ACP harness {harness} does not support {control}, which node {} requires",
-                    request.node_id
-                )));
-            }
-        }
-        let mut agent_request = codergen_agent_turn_request(&request);
-        // Earlier exchanges, sent only if the session has to start fresh.
-        agent_request.history = self.resumed_history(&request)?;
-        let provider = HarnessIdentity::Acp(harness.to_string()).selector();
-        let turn_event_sink: Option<AgentTurnEventSink> = event_sink.as_ref().map(|sink| {
-            let (sink, request, provider) = (sink.clone(), request.clone(), provider.clone());
-            std::sync::Arc::new(move |turn_event: TurnStreamEvent| {
-                sink(harness_codergen_event(
-                    &request,
-                    &turn_event,
-                    (crate::acp::ACP_BACKEND, &provider, ACP_SESSION_EVENT),
-                ));
-            }) as AgentTurnEventSink
-        });
+        let provider = owner.provider_selector();
         let _active_session =
             self.register_live_turn(&request, &agent_request, &provider, request.model.clone());
         let stop = NodeStop::watch(&request, &agent_request, self.cancel_check.clone())?;
-        let result = crate::acp::run_turn(
-            &agent_request,
-            harness,
-            turn_event_sink.as_ref(),
-            stop.pausing(self.clarification_handler.clone()),
-        );
+        let clarification = stop.pausing(self.clarification_handler.clone());
+        let session_node = request.metadata.contains_key(SESSION_NAME_METADATA_KEY);
+
+        let raw = match owner {
+            Owner::Codex => {
+                let run_turn = |req: AgentTurnRequest, sink: Option<AgentTurnEventSink>| {
+                    CodexAppServerBackend::new().run_codergen_turn(req, sink, clarification.clone())
+                };
+                // A session node whose saved thread cannot be resumed retries on a
+                // fresh thread and emits ContinuityReset instead of failing the turn;
+                // hold back the first attempt's thread_resume_failure error event so
+                // it does not shift the live-prefix count or mark the transcript failed.
+                let first_sink = if session_node {
+                    turn_event_sink.as_ref().map(|sink| {
+                        let sink = std::sync::Arc::clone(sink);
+                        std::sync::Arc::new(move |event: TurnStreamEvent| {
+                            if event.source.raw_kind.as_deref() != Some("thread_resume_failure") {
+                                sink(event);
+                            }
+                        }) as AgentTurnEventSink
+                    })
+                } else {
+                    turn_event_sink.clone()
+                };
+                let mut result = run_turn(agent_request.clone(), first_sink);
+                let mut continuity_reset = None;
+                if let Ok(output) = result.as_ref() {
+                    if let Some(failure) = output
+                        .thread_resume_failure
+                        .clone()
+                        .filter(|_| session_node)
+                    {
+                        let mut fresh_request = agent_request.clone();
+                        fresh_request
+                            .metadata
+                            .remove("spark.runtime.codex_app_server.thread_id");
+                        result = run_turn(fresh_request, turn_event_sink);
+                        continuity_reset = Some(failure);
+                    }
+                }
+                HarnessTurnResult::Codex {
+                    result,
+                    continuity_reset,
+                }
+            }
+            Owner::ClaudeCode => {
+                HarnessTurnResult::ClaudeCode(ClaudeCodeBackend::new().run_codergen_turn(
+                    agent_request.clone(),
+                    turn_event_sink,
+                    clarification,
+                ))
+            }
+            Owner::Acp(harness) => {
+                let result = crate::acp::run_turn(
+                    &agent_request,
+                    &harness,
+                    turn_event_sink.as_ref(),
+                    clarification,
+                );
+                HarnessTurnResult::Acp { harness, result }
+            }
+        };
+
         if let Some(output) = stop.finish() {
             return Ok(output);
         }
-        let failed = |failure_reason: String| {
-            CodergenBackendResponse::Outcome(Outcome {
-                status: OutcomeStatus::Error,
-                failure_reason,
-                retryable: Some(false),
-                failure_kind: Some(FailureKind::Runtime),
-                ..Outcome::new(OutcomeStatus::Error)
-            })
-        };
-        let codergen_events = |events: &[TurnStreamEvent]| {
-            events
-                .iter()
-                .map(|event| {
-                    harness_codergen_event(
-                        &request,
-                        event,
-                        (crate::acp::ACP_BACKEND, &provider, ACP_SESSION_EVENT),
+
+        let (output, response, usage, continuity_reset, resume_metadata) = match raw {
+            HarnessTurnResult::Codex {
+                result,
+                continuity_reset,
+            } => {
+                let output = result.map_err(|error| {
+                    if error.artifact {
+                        CodergenError::Artifact(error.message)
+                    } else {
+                        codex_app_server_codergen_error(error)
+                    }
+                })?;
+                let usage = output
+                    .token_usage
+                    .as_ref()
+                    .and_then(usage_from_token_usage_payload);
+                let response = if let Some(failure) = output.thread_resume_failure.as_ref() {
+                    runtime_error_response(failure.message.clone())
+                } else if let Some(text) =
+                    output.final_assistant_text.as_deref().and_then(non_empty)
+                {
+                    CodergenBackendResponse::Text(text.to_string())
+                } else {
+                    runtime_error_response(
+                        "codex app-server completed without assistant text".to_string(),
                     )
-                })
-                .collect::<Vec<_>>()
-        };
-        let turn = match result {
-            Ok(turn) => turn,
-            // The harness may have acted on the prompt: settle, never resend it.
-            Err(failure) if failure.prompted => {
-                return Ok(CodergenBackendOutput {
-                    response: failed(format!(
-                        "{} (after the prompt was sent, so it is not retried)",
-                        failure.message
-                    )),
-                    events: codergen_events(&failure.events),
-                    usage: None,
-                    resume_metadata: BTreeMap::new(),
+                };
+                // Only a session node's thread outlives its process (others are ephemeral).
+                let resume_metadata = output
+                    .app_thread_id
+                    .as_deref()
+                    .and_then(non_empty)
+                    .filter(|_| session_node)
+                    .map(|thread_id| {
+                        BTreeMap::from([(
+                            "spark.runtime.codex_app_server.thread_id".to_string(),
+                            json!(thread_id),
+                        )])
+                    })
+                    .unwrap_or_default();
+                (output, response, usage, continuity_reset, resume_metadata)
+            }
+            HarnessTurnResult::ClaudeCode(result) => {
+                let output = result.map_err(|error| CodergenError::Backend(error.message))?;
+                let usage = output
+                    .token_usage
+                    .as_ref()
+                    .and_then(usage_from_claude_code_usage_payload);
+                // A turn that exhausted its structured-output retries is a contract
+                // violation the parser reports, so it is repaired like one.
+                let structured_output_failed = output.events.iter().any(|event| {
+                    event.status.as_deref() == Some(STRUCTURED_OUTPUT_RETRIES_EXHAUSTED_SUBTYPE)
                 });
+                // Any text such a turn left behind failed the schema, so it is ignored.
+                let response = if structured_output_failed {
+                    CodergenBackendResponse::Text(String::new())
+                } else if let Some(text) =
+                    output.final_assistant_text.as_deref().and_then(non_empty)
+                {
+                    CodergenBackendResponse::Text(text.to_string())
+                } else {
+                    runtime_error_response(
+                        "claude code completed without assistant text".to_string(),
+                    )
+                };
+                let mut resume_metadata = BTreeMap::new();
+                if let Some(session_id) = output.app_thread_id.as_deref().and_then(non_empty) {
+                    resume_metadata.insert(
+                        "spark.runtime.claude_code.session_id".to_string(),
+                        json!(session_id),
+                    );
+                    // The session's cumulative usage, which the resumed attempt subtracts.
+                    if let Some(model_usage) = output
+                        .token_usage
+                        .as_ref()
+                        .and_then(|usage| usage.get("model_usage"))
+                    {
+                        resume_metadata.insert(
+                            MODEL_USAGE_SNAPSHOT_METADATA_KEY.to_string(),
+                            model_usage.clone(),
+                        );
+                    }
+                }
+                let continuity_reset = output.thread_resume_failure.clone();
+                (output, response, usage, continuity_reset, resume_metadata)
             }
-            Err(failure) => return Err(CodergenError::Backend(failure.message)),
-        };
-        let output = turn.output;
-        let answer = output.final_assistant_text.as_deref().and_then(non_empty);
-        let response = match answer {
-            Some(text) if turn.stop_reason == StopReason::EndTurn => {
-                CodergenBackendResponse::Text(text.to_string())
+            HarnessTurnResult::Acp { harness, result } => {
+                let turn = match result {
+                    Ok(turn) => turn,
+                    // The harness may have acted on the prompt: settle, never resend it.
+                    Err(failure) if failure.prompted => {
+                        return Ok(CodergenBackendOutput {
+                            response: runtime_error_response(format!(
+                                "{} (after the prompt was sent, so it is not retried)",
+                                failure.message
+                            )),
+                            events: failure
+                                .events
+                                .into_iter()
+                                .map(CodergenStreamEvent::TurnEvent)
+                                .collect(),
+                            usage: None,
+                            resume_metadata: BTreeMap::new(),
+                        });
+                    }
+                    Err(failure) => return Err(CodergenError::Backend(failure.message)),
+                };
+                let output = turn.output;
+                let answer = output.final_assistant_text.as_deref().and_then(non_empty);
+                let response = match answer {
+                    Some(text) if turn.stop_reason == StopReason::EndTurn => {
+                        CodergenBackendResponse::Text(text.to_string())
+                    }
+                    _ => runtime_error_response(format!(
+                        "ACP harness {harness} ended the turn without an answer ({})",
+                        crate::acp::stop_label(&turn.stop_reason)
+                    )),
+                };
+                // The exchange, for a repair or a later node of the session that
+                // cannot continue the harness's own session.
+                let mut history = std::mem::take(&mut agent_request.history);
+                history.push(HistoryTurn::User(UserTurn::new(request.prompt.clone())));
+                history.extend(answer.map(|text| HistoryTurn::Assistant(AssistantTurn::new(text))));
+                let mut resume_metadata = self.keep_for_repair(&request.metadata, history)?;
+                resume_metadata.extend(
+                    turn.record
+                        .map(|record| record.to_metadata())
+                        .unwrap_or_default(),
+                );
+                let usage = output
+                    .token_usage
+                    .as_ref()
+                    .and_then(usage_from_token_usage_payload);
+                let continuity_reset = output.thread_resume_failure.clone();
+                (output, response, usage, continuity_reset, resume_metadata)
             }
-            _ => failed(format!(
-                "ACP harness {harness} ended the turn without an answer ({})",
-                crate::acp::stop_label(&turn.stop_reason)
-            )),
         };
-        // The exchange, for a repair or a later node of the session that
-        // cannot continue the harness's own session.
-        let mut history = std::mem::take(&mut agent_request.history);
-        history.push(HistoryTurn::User(UserTurn::new(request.prompt.clone())));
-        history.extend(answer.map(|text| HistoryTurn::Assistant(AssistantTurn::new(text))));
-        let mut resume_metadata = self.keep_for_repair(&request.metadata, history)?;
-        resume_metadata.extend(
-            turn.record
-                .map(|record| record.to_metadata())
-                .unwrap_or_default(),
-        );
-        let mut events = codergen_events(&output.events);
-        events.extend(
-            output
-                .thread_resume_failure
-                .as_ref()
-                .map(|failure| continuity_reset_event(&request, failure)),
-        );
-        events.push(CodergenEvent::new(
-            "agent_harness_request_completed",
-            BTreeMap::from([
-                ("backend".to_string(), json!(crate::acp::ACP_BACKEND)),
-                ("node_id".to_string(), json!(request.node_id.clone())),
-                (
-                    "provider_selector".to_string(),
-                    json!(request.provider.clone()),
-                ),
-                ("provider".to_string(), json!(provider)),
-                ("model_selector".to_string(), json!(request.model.clone())),
-                ("model".to_string(), json!(request.model.clone())),
-                (
-                    "reasoning_effort".to_string(),
-                    json!(request.reasoning_effort.clone()),
-                ),
-                (
-                    "response_contract".to_string(),
-                    json!(request.response_contract.clone()),
-                ),
-                (
-                    "stop_reason".to_string(),
-                    json!(crate::acp::stop_label(&turn.stop_reason)),
-                ),
-                ("token_usage".to_string(), json!(output.token_usage.clone())),
-            ]),
-        ));
+
+        let mut events: Vec<CodergenStreamEvent> = output
+            .events
+            .into_iter()
+            .map(CodergenStreamEvent::TurnEvent)
+            .collect();
+        if let Some(failure) = continuity_reset {
+            events.push(CodergenStreamEvent::ContinuityReset {
+                session: metadata_string(&request.metadata, SESSION_NAME_METADATA_KEY),
+                failure,
+            });
+        }
+        events.push(CodergenStreamEvent::RequestCompleted {
+            provider,
+            model: request.model,
+            token_usage: output.token_usage,
+        });
         Ok(CodergenBackendOutput {
             response,
             events,
-            usage: output
-                .token_usage
-                .as_ref()
-                .and_then(usage_from_token_usage_payload),
+            usage,
             resume_metadata,
         })
     }
+}
+
+enum HarnessTurnResult {
+    Codex {
+        result: Result<AgentTurnOutput, CodexAppServerError>,
+        continuity_reset: Option<AgentThreadResumeFailure>,
+    },
+    ClaudeCode(Result<AgentTurnOutput, ClaudeCodeError>),
+    Acp {
+        harness: String,
+        result: Result<crate::acp::AcpTurn, crate::acp::AcpFailure>,
+    },
+}
+
+fn runtime_error_response(failure_reason: String) -> CodergenBackendResponse {
+    CodergenBackendResponse::Outcome(Outcome {
+        status: OutcomeStatus::Error,
+        failure_reason,
+        retryable: Some(false),
+        failure_kind: Some(FailureKind::Runtime),
+        ..Outcome::new(OutcomeStatus::Error)
+    })
 }
 
 struct NodeStop {
@@ -830,80 +707,6 @@ fn codergen_agent_turn_request(request: &CodergenBackendRequest) -> AgentTurnReq
     }
 }
 
-/// A harness turn's stream event as the node's journal event.
-fn harness_codergen_event(
-    request: &CodergenBackendRequest,
-    event: &TurnStreamEvent,
-    (backend, provider, event_type): (&str, &str, &str),
-) -> CodergenEvent {
-    let mut payload = BTreeMap::from([
-        ("node_id".to_string(), json!(request.node_id.clone())),
-        ("backend".to_string(), json!(backend)),
-        (
-            "provider_selector".to_string(),
-            json!(request.provider.clone()),
-        ),
-        ("provider".to_string(), json!(provider)),
-        ("model_selector".to_string(), json!(request.model.clone())),
-        (
-            "reasoning_effort".to_string(),
-            json!(request.reasoning_effort.clone()),
-        ),
-        ("kind".to_string(), json!(event.kind.as_str())),
-        (
-            "category".to_string(),
-            json!(codergen_turn_stream_event_category(event)),
-        ),
-        (
-            "turn_stream_event".to_string(),
-            serde_json::to_value(event).unwrap_or_else(|_| json!({})),
-        ),
-    ]);
-    if let Some(tool_call) = event.tool_call.as_ref() {
-        payload.insert("tool_event".to_string(), tool_call.clone());
-    }
-    if let Some(token_usage) = event.token_usage.as_ref() {
-        payload.insert("token_usage".to_string(), token_usage.clone());
-    }
-    CodergenEvent::new(event_type, payload)
-}
-
-const CODEX_EVENTS: (&str, &str, &str) = (
-    CODEX_APP_SERVER_BACKEND,
-    "codex",
-    "codex_app_server_session_event",
-);
-const CLAUDE_CODE_EVENTS: (&str, &str, &str) = (
-    CLAUDE_CODE_BACKEND,
-    "claude-code",
-    "claude_code_session_event",
-);
-const ACP_SESSION_EVENT: &str = "acp_session_event";
-
-fn codergen_turn_stream_event_category(event: &TurnStreamEvent) -> &'static str {
-    match event.kind {
-        TurnStreamEventKind::ContentDelta | TurnStreamEventKind::ContentCompleted => {
-            match event.channel {
-                Some(spark_common::events::TurnStreamChannel::Plan) => "plan",
-                Some(spark_common::events::TurnStreamChannel::Reasoning) => "reasoning",
-                _ => "assistant_text",
-            }
-        }
-        TurnStreamEventKind::ToolCallStarted
-        | TurnStreamEventKind::ToolCallUpdated
-        | TurnStreamEventKind::ToolCallCompleted
-        | TurnStreamEventKind::ToolCallFailed => "tool_execution",
-        TurnStreamEventKind::TokenUsageUpdated => "usage",
-        TurnStreamEventKind::RequestUserInputRequested => "request_user_input",
-        TurnStreamEventKind::ContextCompactionStarted
-        | TurnStreamEventKind::ContextCompactionCompleted => "context_compaction",
-        TurnStreamEventKind::ThinkingProgress => "reasoning",
-        TurnStreamEventKind::TurnCompleted => "processing",
-        TurnStreamEventKind::Error => "error",
-        TurnStreamEventKind::Other(_) => "other",
-    }
-}
-
 fn codergen_project_path(request: &CodergenBackendRequest) -> String {
     request
         .project_path
@@ -919,29 +722,6 @@ fn codergen_conversation_id(request: &CodergenBackendRequest) -> String {
             .map(|run_id| format!("{run_id}:{}", request.node_id))
             .unwrap_or_else(|| format!("codergen:{}", request.node_id))
     })
-}
-
-/// A node's provider session could not be resumed, so it started over.
-fn continuity_reset_event(
-    request: &CodergenBackendRequest,
-    failure: &AgentThreadResumeFailure,
-) -> CodergenEvent {
-    CodergenEvent::new(
-        "continuity_reset",
-        BTreeMap::from([
-            ("node_id".to_string(), json!(request.node_id.clone())),
-            (
-                "session".to_string(),
-                json!(metadata_string(
-                    &request.metadata,
-                    SESSION_NAME_METADATA_KEY
-                )),
-            ),
-            ("message".to_string(), json!(failure.message.clone())),
-            ("error_code".to_string(), json!(failure.error_code.clone())),
-            ("details".to_string(), json!(failure.details.clone())),
-        ]),
-    )
 }
 
 fn metadata_string(metadata: &BTreeMap<String, Value>, key: &str) -> Option<String> {
@@ -1080,6 +860,14 @@ type OwnerKey = (String, String);
 struct Ownership(OwnerKey, u64);
 
 impl Owner {
+    fn provider_selector(&self) -> String {
+        match self {
+            Self::Codex => "codex".to_string(),
+            Self::ClaudeCode => "claude-code".to_string(),
+            Self::Acp(harness) => HarnessIdentity::Acp(harness.clone()).selector(),
+        }
+    }
+
     fn of(provider: Option<&str>) -> Result<Self, String> {
         let Some(provider) = provider.and_then(non_empty) else {
             return Err(

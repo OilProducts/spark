@@ -706,23 +706,25 @@ fn claude_code_codergen_streams_prefix_and_reports_completed_event_with_usage() 
     assert_eq!(usage.output_tokens, 34);
     assert_eq!(usage.cache_read_tokens, Some(5));
 
-    let event_types = output
-        .events
-        .iter()
-        .map(|event| event.event_type.as_str())
-        .collect::<Vec<_>>();
-    assert!(event_types
-        .iter()
-        .all(|event_type| *event_type == "claude_code_session_event"
-            || *event_type == "claude_code_request_completed"));
-    assert_eq!(
-        *event_types.last().expect("terminal event"),
-        "claude_code_request_completed"
-    );
-    let completed = output.events.last().expect("completed event");
-    assert_eq!(completed.payload["provider"], json!("claude-code"));
-    assert_eq!(completed.payload["token_usage"]["output_tokens"], json!(34));
-    assert!(!completed.payload.contains_key("context_capture_kind"));
+    assert!(output.events.iter().all(|event| matches!(
+        event,
+        spark_agent_adapter::CodergenStreamEvent::TurnEvent(_)
+            | spark_agent_adapter::CodergenStreamEvent::RequestCompleted { .. }
+    )));
+    match output.events.last().expect("terminal event") {
+        spark_agent_adapter::CodergenStreamEvent::RequestCompleted {
+            provider,
+            token_usage,
+            ..
+        } => {
+            assert_eq!(provider, "claude-code");
+            assert_eq!(
+                token_usage.as_ref().expect("token_usage")["output_tokens"],
+                json!(34)
+            );
+        }
+        other => panic!("expected RequestCompleted, got {other:?}"),
+    }
     assert_eq!(
         std::fs::read_to_string(&capture_path).expect("initial context"),
         "Prepare the change."
@@ -2417,8 +2419,12 @@ fn claude_code_envelope_repairs_resume_the_first_attempts_session() {
         let completed = execution
             .events
             .iter()
-            .filter(|event| event.event_type == "claude_code_request_completed")
-            .map(|event| event.payload["token_usage"]["output_tokens"].clone())
+            .filter_map(|event| match event {
+                spark_agent_adapter::CodergenStreamEvent::RequestCompleted {
+                    token_usage, ..
+                } => Some(token_usage.as_ref().expect("token_usage")["output_tokens"].clone()),
+                _ => None,
+            })
             .collect::<Vec<_>>();
         assert_eq!(completed, vec![json!(10), json!(5)], "{mode}");
     }
@@ -2719,27 +2725,33 @@ fn claude_code_session_nodes_resume_the_stored_session_with_its_usage() {
         arg_after(&invocations[0], "--resume").as_deref(),
         Some("sess-fake-claude-1")
     );
-    let output_tokens = second
-        .events
-        .iter()
-        .find(|event| event.event_type == "claude_code_request_completed")
-        .map(|event| event.payload["token_usage"]["output_tokens"].clone());
+    let output_tokens = second.events.iter().find_map(|event| match event {
+        spark_agent_adapter::CodergenStreamEvent::RequestCompleted { token_usage, .. } => {
+            token_usage.as_ref().map(|u| u["output_tokens"].clone())
+        }
+        _ => None,
+    });
     assert_eq!(output_tokens, Some(json!(5)));
-    assert!(!second
-        .events
-        .iter()
-        .any(|event| event.event_type == "continuity_reset"));
+    assert!(!second.events.iter().any(|event| matches!(
+        event,
+        spark_agent_adapter::CodergenStreamEvent::ContinuityReset { .. }
+    )));
 
     // A session that cannot be resumed starts over, and the node says so.
     drop(mode_guard);
     let _mode_guard = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "resume-failure");
     let (reset, _) = run(None, Some(handle));
-    let event = reset
+    let reset_session = reset
         .events
         .iter()
-        .find(|event| event.event_type == "continuity_reset")
+        .find_map(|event| match event {
+            spark_agent_adapter::CodergenStreamEvent::ContinuityReset { session, .. } => {
+                session.as_deref()
+            }
+            _ => None,
+        })
         .expect("continuity_reset event");
-    assert_eq!(event.payload["session"], "reviewer");
+    assert_eq!(reset_session, "reviewer");
     assert_eq!(
         reset.session.expect("fresh handle").resume["spark.runtime.claude_code.session_id"],
         "sess-fake-claude-fresh"
@@ -2826,8 +2838,8 @@ fn claude_code_resumed_prompt_waits_past_results_of_commands_queued_ahead_of_it(
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .filter(|event| event["event_type"] == "claude_code_session_event")
-                        .map(|event| event["payload"]["turn_stream_event"].clone())
+                        .filter(|event| event["kind"] == "turn_event")
+                        .map(|event| event["payload"].clone())
                         .collect(),
                 )
             };

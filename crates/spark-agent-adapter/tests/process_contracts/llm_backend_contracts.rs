@@ -282,12 +282,13 @@ fn codergen_backend_routes_codex_selector_through_app_server() {
 
     assert_eq!(output.response_text(), "Ack");
     assert_eq!(output.usage.expect("usage").total_tokens, 3);
-    assert!(output.events.iter().any(|event| {
-        event.event_type == "codex_app_server_session_event"
-            && event.payload["turn_stream_event"]["source"]["backend"] == json!("codex_app_server")
-            && event.payload["turn_stream_event"]["source"]["app_thread_id"] == json!("thread-test")
-            && event.payload["turn_stream_event"]["source"]["app_turn_id"] == json!("turn-test")
-    }));
+    assert!(output.events.iter().any(|event| matches!(
+        event,
+        spark_agent_adapter::CodergenStreamEvent::TurnEvent(turn)
+            if turn.source.backend.as_deref() == Some("codex_app_server")
+                && turn.source.app_thread_id.as_deref() == Some("thread-test")
+                && turn.source.app_turn_id.as_deref() == Some("turn-test")
+    )));
     let messages = fs::read_to_string(&log_path)
         .expect("rpc log")
         .lines()
@@ -327,11 +328,11 @@ fn codergen_backend_routes_codex_selector_through_app_server() {
         fs::read_to_string(capture_path.with_extension("kind")).expect("initial context kind"),
         "codex_turn_input"
     );
-    assert!(output
-        .events
-        .iter()
-        .all(|event| event.event_type != "initial_context_captured"
-            && !event.payload.contains_key("context_capture_kind")));
+    assert!(output.events.iter().all(|event| !matches!(
+        event,
+        spark_agent_adapter::CodergenStreamEvent::TurnEvent(turn)
+            if turn.kind.as_str() == "initial_context_captured"
+    )));
     assert_eq!(
         turn_start["params"]["collaborationMode"],
         json!({
@@ -406,7 +407,7 @@ fn codex_capture_precedes_turn_transport_and_survives_provider_failure() {
     let captured_events = Arc::new(Mutex::new(Vec::new()));
     let event_sink = {
         let captured_events = Arc::clone(&captured_events);
-        Arc::new(move |event: spark_agent_adapter::CodergenEvent| {
+        Arc::new(move |event: spark_agent_adapter::CodergenStreamEvent| {
             captured_events.lock().expect("events").push(event)
         }) as spark_agent_adapter::CodergenEventSink
     };
@@ -431,7 +432,11 @@ fn codex_capture_precedes_turn_transport_and_survives_provider_failure() {
         .lock()
         .expect("events")
         .iter()
-        .all(|event| event.event_type != "initial_context_captured"));
+        .all(|event| !matches!(
+            event,
+            spark_agent_adapter::CodergenStreamEvent::TurnEvent(turn)
+                if turn.kind.as_str() == "initial_context_captured"
+        )));
     assert!(fs::read_to_string(log_path)
         .expect("rpc log")
         .lines()
@@ -976,19 +981,36 @@ fn codex_session_nodes_keep_a_resumable_thread_and_restart_one_that_fails_to_res
     // A thread that cannot be resumed is replaced by a fresh persistent one.
     fs::remove_file(&log_path).unwrap();
     std::env::set_var("SPARK_FAKE_CODEX_APP_SERVER_MODE", "thread-resume-error");
+    let reset_streamed = Arc::new(Mutex::new(Vec::new()));
+    let reset_sink = {
+        let reset_streamed = Arc::clone(&reset_streamed);
+        Arc::new(move |event: spark_agent_adapter::CodergenStreamEvent| {
+            reset_streamed.lock().expect("events").push(event);
+        }) as spark_agent_adapter::CodergenEventSink
+    };
     let reset = RustLlmCodergenBackend::new()
-        .run(session_request(&first.resume_metadata))
+        .run_with_event_sink(session_request(&first.resume_metadata), Some(reset_sink))
         .expect("restarted session node");
     std::env::remove_var("SPARK_FAKE_CODEX_APP_SERVER_MODE");
     assert!(matches!(
         reset.response,
         spark_agent_adapter::CodergenBackendResponse::Text(_)
     ));
-    assert!(reset
-        .events
-        .iter()
-        .any(|event| event.event_type == "continuity_reset"
-            && event.payload["session"] == json!("worker")));
+    assert!(reset.events.iter().any(|event| matches!(
+        event,
+        spark_agent_adapter::CodergenStreamEvent::ContinuityReset {
+            session: Some(session),
+            ..
+        } if session == "worker"
+    )));
+    // Live prefix contract still holds across the continuity-reset retry: the
+    // suppressed first-attempt thread_resume_failure error does not leak into
+    // the sink or shift the prefix ahead of ContinuityReset and RequestCompleted.
+    let reset_streamed = reset_streamed.lock().expect("events");
+    assert_eq!(reset_streamed.len(), reset.events.len() - 2);
+    for (streamed_event, batch_event) in reset_streamed.iter().zip(reset.events.iter()) {
+        assert_eq!(streamed_event, batch_event);
+    }
     assert_eq!(
         logged_codex_requests(&log_path, "thread/start")[0]["params"]["ephemeral"],
         json!(false)

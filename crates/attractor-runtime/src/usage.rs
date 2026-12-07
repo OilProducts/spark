@@ -386,18 +386,50 @@ pub fn estimate_model_cost(breakdown: &TokenUsageBreakdown) -> Option<Value> {
 
 /// One per ACP harness prompt, primary or repair, from any harness.
 const HARNESS_REQUEST_COMPLETED: &str = "agent_harness_request_completed";
-pub(crate) const REQUEST_COMPLETED_EVENT_TYPES: &[&str] = &[
+const REQUEST_COMPLETED_EVENT_TYPES: &[&str] = &[
     "rust_llm_adapter_request_completed",
     "rust_agent_adapter_request_completed",
     "codex_app_server_request_completed",
     "claude_code_request_completed",
     HARNESS_REQUEST_COMPLETED,
 ];
-pub(crate) const SESSION_EVENT_TYPES: &[&str] = &[
+const SESSION_EVENT_TYPES: &[&str] = &[
     "rust_agent_session_event",
     "codex_app_server_session_event",
     "claude_code_session_event",
 ];
+
+/// Journal `adapter_event_type` for a live usage-bearing `TurnStreamEvent` on
+/// `provider`, or `None` for ACP harnesses (whose mid-turn meters do not add
+/// to run usage).
+pub(crate) fn session_usage_event_type(provider: &str) -> Option<&'static str> {
+    match spark_common::agent_settings::HarnessIdentity::parse(provider) {
+        Ok(Some(spark_common::agent_settings::HarnessIdentity::Codex)) => {
+            Some("codex_app_server_session_event")
+        }
+        Ok(Some(spark_common::agent_settings::HarnessIdentity::ClaudeCode)) => {
+            Some("claude_code_session_event")
+        }
+        Ok(Some(spark_common::agent_settings::HarnessIdentity::Acp(_))) => None,
+        _ => Some("codex_app_server_session_event"),
+    }
+}
+
+/// Journal `adapter_event_type` for a `RequestCompleted` event on `provider`.
+pub(crate) fn completed_usage_event_type(provider: &str) -> &'static str {
+    match spark_common::agent_settings::HarnessIdentity::parse(provider) {
+        Ok(Some(spark_common::agent_settings::HarnessIdentity::Codex)) => {
+            "codex_app_server_request_completed"
+        }
+        Ok(Some(spark_common::agent_settings::HarnessIdentity::ClaudeCode)) => {
+            "claude_code_request_completed"
+        }
+        Ok(Some(spark_common::agent_settings::HarnessIdentity::Acp(_))) => {
+            HARNESS_REQUEST_COMPLETED
+        }
+        _ => "rust_llm_adapter_request_completed",
+    }
+}
 
 /// Aggregate a run's token usage from its journal.
 ///

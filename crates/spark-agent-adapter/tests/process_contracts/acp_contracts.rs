@@ -1735,10 +1735,11 @@ fn acp_parallel_runs_of_one_flow_node_keep_separate_sessions() {
             CodergenBackendResponse::Text("Reviewed.".to_string())
         );
         assert!(AcpSessionRecord::from_metadata(&output.resume_metadata).is_some());
-        assert!(output
-            .events
-            .iter()
-            .any(|event| event.event_type == "agent_harness_request_completed"));
+        assert!(output.events.iter().any(|event| matches!(
+            event,
+            spark_agent_adapter::CodergenStreamEvent::RequestCompleted { provider, .. }
+                if provider == "acp:fake"
+        )));
     }
     assert_eq!(launches(dir.path()), 2);
     assert!(received(dir.path(), "session/new")
