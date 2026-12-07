@@ -127,38 +127,18 @@ impl RunUsageAccumulator {
     }
 
     pub fn from_entries(entries: &[JournalEntry], fallback_model: &str) -> Self {
+        let mut ordered: Vec<&JournalEntry> = entries.iter().collect();
+        ordered.sort_by_key(|entry| entry.sequence);
         let mut accumulator = Self::new(fallback_model);
-        accumulator.apply(entries);
+        for entry in ordered {
+            accumulator.apply_entry(entry);
+        }
         accumulator
     }
 
     pub fn apply(&mut self, entries: &[JournalEntry]) {
         for entry in entries {
             self.apply_entry(entry);
-        }
-    }
-
-    pub fn apply_activity_events(&mut self, events: &[spark_storage::ActivityEvent]) {
-        for event in events {
-            let event_type = event
-                .event
-                .get("event_type")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let payload = event.event.get("payload");
-            let node_id = payload
-                .and_then(|value| value.get("node_id"))
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if SESSION_EVENT_TYPES.contains(&event_type) {
-                let usage = usage_from_payload(payload, &self.fallback_model);
-                if !usage.is_empty() {
-                    self.in_flight.insert(node_id.to_string(), usage);
-                }
-            } else if REQUEST_COMPLETED_EVENT_TYPES.contains(&event_type) {
-                self.in_flight.remove(node_id);
-                self.add_completed(payload, event_type == HARNESS_REQUEST_COMPLETED);
-            }
         }
     }
 
@@ -406,14 +386,14 @@ pub fn estimate_model_cost(breakdown: &TokenUsageBreakdown) -> Option<Value> {
 
 /// One per ACP harness prompt, primary or repair, from any harness.
 const HARNESS_REQUEST_COMPLETED: &str = "agent_harness_request_completed";
-const REQUEST_COMPLETED_EVENT_TYPES: &[&str] = &[
+pub(crate) const REQUEST_COMPLETED_EVENT_TYPES: &[&str] = &[
     "rust_llm_adapter_request_completed",
     "rust_agent_adapter_request_completed",
     "codex_app_server_request_completed",
     "claude_code_request_completed",
     HARNESS_REQUEST_COMPLETED,
 ];
-const SESSION_EVENT_TYPES: &[&str] = &[
+pub(crate) const SESSION_EVENT_TYPES: &[&str] = &[
     "rust_agent_session_event",
     "codex_app_server_session_event",
     "claude_code_session_event",

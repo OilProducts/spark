@@ -740,13 +740,35 @@ impl spark_agent_adapter::CodergenBackend for MultiRequestUsageBackend {
     ) -> Result<spark_agent_adapter::CodergenBackendOutput, spark_agent_adapter::CodergenError>
     {
         let mut events = Vec::new();
+        // Text delta without token_usage must stay out of run-level events.jsonl.
+        let text_delta = spark_agent_adapter::CodergenEvent::new(
+            "codex_app_server_session_event",
+            BTreeMap::from([
+                ("node_id".to_string(), json!(request.node_id)),
+                ("provider".to_string(), json!("codex")),
+                ("kind".to_string(), json!("content_delta")),
+                (
+                    "turn_stream_event".to_string(),
+                    json!({"kind": "content_delta", "content_delta": "working"}),
+                ),
+            ]),
+        );
+        if let Some(sink) = &event_sink {
+            sink(text_delta.clone());
+        }
+        events.push(text_delta);
         for (input, output) in [(100u64, 10u64), (300u64, 20u64), (500u64, 30u64)] {
             let event = spark_agent_adapter::CodergenEvent::new(
                 "codex_app_server_session_event",
                 BTreeMap::from([
                     ("node_id".to_string(), json!(request.node_id)),
                     ("model".to_string(), json!(request.model)),
+                    ("provider".to_string(), json!("codex")),
                     ("kind".to_string(), json!("token_usage_updated")),
+                    (
+                        "turn_stream_event".to_string(),
+                        json!({"kind": "token_usage_updated"}),
+                    ),
                     (
                         "token_usage".to_string(),
                         json!({"total": {"inputTokens": input, "outputTokens": output, "totalTokens": input + output}}),
@@ -763,6 +785,8 @@ impl spark_agent_adapter::CodergenBackend for MultiRequestUsageBackend {
             BTreeMap::from([
                 ("node_id".to_string(), json!(request.node_id)),
                 ("model".to_string(), json!(request.model)),
+                ("provider".to_string(), json!("codex")),
+                ("backend".to_string(), json!("codex_app_server")),
                 (
                     "token_usage".to_string(),
                     json!({"total": {"inputTokens": 500, "outputTokens": 30, "totalTokens": 530}}),
@@ -787,8 +811,8 @@ impl spark_agent_adapter::CodergenBackend for MultiRequestUsageBackend {
 }
 
 /// Runs a flow whose build node emits three live usage updates, and returns
-/// the persisted record and the build node's activity events.
-fn run_multi_request_usage_node(temp: &Path) -> (RunRecord, Vec<spark_storage::ActivityEvent>) {
+/// the persisted record and the run's journal entries (as `read_journal` returns them).
+fn run_multi_request_usage_node(temp: &Path) -> (RunRecord, Vec<JournalEntry>) {
     let store = RunStore::for_runs_dir(temp.join("runs"));
     let project_path = temp.join("project");
     std::fs::create_dir_all(&project_path).expect("project dir");
@@ -817,48 +841,230 @@ fn run_multi_request_usage_node(temp: &Path) -> (RunRecord, Vec<spark_storage::A
     let paths = store
         .run_root(&project_path.to_string_lossy(), "run-harness-usage")
         .expect("run root");
-    let build = store
-        .list_node_executions(&paths)
-        .expect("executions")
-        .into_iter()
-        .find(|execution| execution.node_id == "build")
-        .expect("build execution");
-    let events = store
-        .read_node_execution_events(&paths, "build", build.stage_index, build.attempt)
-        .expect("read events")
-        .expect("events");
+    let entries = store.read_journal(&paths).expect("read journal");
     let record = store
         .read_run_record(&paths)
         .expect("read record")
         .expect("record");
-    (record, events)
+    (record, entries)
 }
 
 #[test]
 fn a_harness_nodes_run_record_usage_sums_every_model_request() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let (record, _) = run_multi_request_usage_node(temp.path());
+    let (record, entries) = run_multi_request_usage_node(temp.path());
 
     assert_eq!(record.token_usage, Some(530));
     let breakdown = record.token_usage_breakdown.expect("breakdown");
     assert_eq!(breakdown["input_tokens"], 500);
     assert_eq!(breakdown["output_tokens"], 30);
     assert_eq!(breakdown["by_model"]["gpt-5.5"]["input_tokens"], 500);
+
+    // Run-level events.jsonl receives only usage-bearing session events and
+    // request-completed events, stripped to { node_id, model, provider, token_usage }.
+    let adapter_entries: Vec<&JournalEntry> = entries
+        .iter()
+        .filter(|entry| entry.raw_type == "CodergenAdapter")
+        .collect();
+    assert_eq!(adapter_entries.len(), 4);
+    for entry in adapter_entries {
+        let payload = entry.payload["payload"]
+            .as_object()
+            .expect("payload object");
+        for key in payload.keys() {
+            assert!(
+                matches!(
+                    key.as_str(),
+                    "node_id" | "model" | "provider" | "token_usage"
+                ),
+                "unexpected key in journaled usage payload: {key}"
+            );
+        }
+    }
+
+    // `from_entries` handles newest-first `read_journal` order without double-counting.
+    let replayed = RunUsageAccumulator::from_entries(&entries, "fallback")
+        .breakdown()
+        .expect("replayed usage");
+    assert_eq!(replayed.totals.total_tokens, 530);
+    assert_eq!(replayed.totals.input_tokens, 500);
 }
 
 #[test]
 fn a_harness_nodes_live_usage_is_its_running_total_across_requests() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let (_, events) = run_multi_request_usage_node(temp.path());
+    let (_, mut entries) = run_multi_request_usage_node(temp.path());
+    entries.sort_by_key(|entry| entry.sequence);
 
     let mut usage = RunUsageAccumulator::new("fallback");
     let mut live = Vec::new();
-    for event in &events {
-        usage.apply_activity_events(std::slice::from_ref(event));
-        if event.event["payload"]["kind"] == json!("token_usage_updated") {
+    for entry in &entries {
+        usage.apply(std::slice::from_ref(entry));
+        if entry.raw_type == "CodergenAdapter"
+            && entry.payload["adapter_event_type"] == json!("codex_app_server_session_event")
+        {
             live.push(usage.breakdown().expect("live usage").totals.input_tokens);
         }
     }
     assert_eq!(live, vec![100, 300, 500]);
     assert_eq!(usage.breakdown().expect("usage").totals.input_tokens, 500);
+}
+
+#[test]
+fn container_worker_emits_usage_to_run_journal_and_external_sink_once() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let store = RunStore::for_runs_dir(temp.path().join("runs"));
+    let project_path = temp.path().join("project");
+    std::fs::create_dir_all(&project_path).expect("project dir");
+    let forwarded = Arc::new(Mutex::new(Vec::new()));
+    let forwarded_sink = Arc::clone(&forwarded);
+    let runner = RuntimeHandlerRunner::new()
+        .with_codergen_backend_factory(|| Box::new(MultiRequestUsageBackend))
+        .with_external_event_sink(move |event| {
+            forwarded_sink.lock().expect("sink").push(event);
+            Ok(())
+        });
+    let mut flow = agent_flow();
+    let build = flow.nodes.get_mut("build").expect("build node");
+    build.execution = Some(attractor_core::ExecutionConfig {
+        llm_provider: Some("codex".to_string()),
+        llm_model: Some("gpt-5.5".to_string()),
+        ..Default::default()
+    });
+    let result = PipelineExecutor::new(runner)
+        .execute(ExecuteRunRequest {
+            store: store.clone(),
+            record: record("run-container-usage", &project_path),
+            flow,
+            flow_definition_json: None,
+            launch_context: LaunchContext::empty(),
+            runtime_context: Default::default(),
+            max_steps: None,
+            start: ExecutionStart::Fresh,
+        })
+        .expect("execute");
+    assert_eq!(result.status, "completed");
+
+    let paths = store
+        .run_root(&project_path.to_string_lossy(), "run-container-usage")
+        .expect("run root");
+    let persisted = store
+        .read_run_record(&paths)
+        .expect("read record")
+        .expect("record");
+    assert_eq!(persisted.token_usage, Some(530));
+
+    // Each of the 4 usage events (3 session updates + 1 completion) is forwarded once.
+    let forwarded_usage_count = forwarded
+        .lock()
+        .expect("sink")
+        .iter()
+        .filter(|event| {
+            event.event_type == "CodergenAdapter"
+                && matches!(
+                    event
+                        .payload
+                        .get("adapter_event_type")
+                        .and_then(Value::as_str),
+                    Some("codex_app_server_request_completed")
+                )
+        })
+        .count();
+    assert_eq!(forwarded_usage_count, 1);
+}
+
+#[test]
+fn contract_repair_retry_counts_each_attempt_once_without_double_counting() {
+    struct RepairingUsageBackend {
+        attempt: usize,
+    }
+
+    impl spark_agent_adapter::CodergenBackend for RepairingUsageBackend {
+        fn run(
+            &mut self,
+            request: spark_agent_adapter::CodergenBackendRequest,
+        ) -> Result<spark_agent_adapter::CodergenBackendOutput, spark_agent_adapter::CodergenError>
+        {
+            self.run_with_event_sink(request, None)
+        }
+
+        fn run_with_event_sink(
+            &mut self,
+            request: spark_agent_adapter::CodergenBackendRequest,
+            event_sink: Option<spark_agent_adapter::CodergenEventSink>,
+        ) -> Result<spark_agent_adapter::CodergenBackendOutput, spark_agent_adapter::CodergenError>
+        {
+            self.attempt += 1;
+            let (input, output, response) = if self.attempt == 1 {
+                (100u64, 20u64, "not valid json")
+            } else {
+                (40u64, 10u64, "{\"decision\":\"done\"}")
+            };
+            let session = spark_agent_adapter::CodergenEvent::new(
+                "claude_code_session_event",
+                BTreeMap::from([
+                    ("node_id".to_string(), json!(request.node_id)),
+                    ("model".to_string(), json!("gpt-5")),
+                    ("provider".to_string(), json!("claude-code")),
+                    (
+                        "token_usage".to_string(),
+                        json!({"input_tokens": input, "output_tokens": output}),
+                    ),
+                ]),
+            );
+            if let Some(sink) = &event_sink {
+                sink(session.clone());
+            }
+            let completed = spark_agent_adapter::CodergenEvent::new(
+                "claude_code_request_completed",
+                BTreeMap::from([
+                    ("node_id".to_string(), json!(request.node_id)),
+                    ("model".to_string(), json!("gpt-5")),
+                    ("provider".to_string(), json!("claude-code")),
+                    (
+                        "token_usage".to_string(),
+                        json!({"input_tokens": input, "output_tokens": output}),
+                    ),
+                ]),
+            );
+            Ok(spark_agent_adapter::CodergenBackendOutput {
+                response: spark_agent_adapter::CodergenBackendResponse::Text(response.to_string()),
+                events: vec![session, completed],
+                usage: None,
+                resume_metadata: Default::default(),
+            })
+        }
+    }
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let store = RunStore::for_runs_dir(temp.path().join("runs"));
+    let project_path = temp.path().join("project");
+    std::fs::create_dir_all(&project_path).expect("project dir");
+    let runner = RuntimeHandlerRunner::new()
+        .with_codergen_backend_factory(|| Box::new(RepairingUsageBackend { attempt: 0 }));
+    let result = PipelineExecutor::new(runner)
+        .execute(ExecuteRunRequest {
+            store: store.clone(),
+            record: record("run-repair-usage", &project_path),
+            flow: agent_flow(),
+            flow_definition_json: None,
+            launch_context: LaunchContext::empty(),
+            runtime_context: Default::default(),
+            max_steps: None,
+            start: ExecutionStart::Fresh,
+        })
+        .expect("execute");
+    assert_eq!(result.status, "completed");
+
+    let paths = store
+        .run_root(&project_path.to_string_lossy(), "run-repair-usage")
+        .expect("run root");
+    let persisted = store
+        .read_run_record(&paths)
+        .expect("read record")
+        .expect("record");
+    assert_eq!(persisted.token_usage, Some(170));
+    let breakdown = persisted.token_usage_breakdown.expect("breakdown");
+    assert_eq!(breakdown["input_tokens"], 140);
+    assert_eq!(breakdown["output_tokens"], 30);
 }

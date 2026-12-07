@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use attractor_core::ArtifactInfo;
@@ -210,10 +209,8 @@ pub fn list_artifacts(paths: &RunRootPaths) -> Result<Vec<ArtifactInfo>> {
 }
 
 /// The capture kind of `logs/<node_id>/executions/<id>/initial-context.txt`, read from
-/// that execution's own activity, which records the capture. The activity file comes
-/// from the listed `files`, so it passed the same run-root containment and regular-file
-/// checks. Only lines naming a capture kind are parsed, up to the first one: agents
-/// record it as their turn starts.
+/// its sibling `initial-context.kind`. The kind file comes from the listed `files`, so
+/// it passed the same run-root containment and regular-file checks.
 fn initial_context_capture_kind(
     files: &BTreeMap<String, PathBuf>,
     relative_path: &str,
@@ -224,44 +221,22 @@ fn initial_context_capture_kind(
     else {
         return Ok(None);
     };
-    let activity_key = format!("{execution}/{}", spark_storage::ACTIVITY_EVENTS_FILE_NAME);
-    let Some(activity) = files.get(&activity_key) else {
+    let kind_key = format!("{execution}/initial-context.kind");
+    let Some(kind_path) = files.get(&kind_key) else {
         return Ok(None);
     };
-    let file = fs::File::open(activity)
-        .map_err(|source| RuntimeStorageError::io("read execution activity", activity, source))?;
-    let mut reader = BufReader::new(file);
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        let read = reader.read_until(b'\n', &mut line).map_err(|source| {
-            RuntimeStorageError::io("read execution activity", activity, source)
-        })?;
-        if read == 0 {
-            break;
+    let bytes = fs::read(kind_path).map_err(|source| {
+        RuntimeStorageError::io("read initial context kind", kind_path, source)
+    })?;
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return Ok(None);
+    };
+    match text.trim() {
+        kind @ ("assembled_messages" | "codex_turn_input" | "claude_code_turn_input") => {
+            Ok(Some(kind.to_string()))
         }
-        // An interrupted append (including mid-UTF-8) labels nothing.
-        let Ok(line) = std::str::from_utf8(&line) else {
-            continue;
-        };
-        if !line.contains("context_capture_kind") {
-            continue;
-        }
-        let Ok(stored) = serde_json::from_str::<spark_storage::ActivityEvent>(line) else {
-            continue;
-        };
-        let kind = stored
-            .event
-            .get("payload")
-            .and_then(|payload| payload.get("context_capture_kind"))
-            .and_then(Value::as_str);
-        if let Some(kind @ ("assembled_messages" | "codex_turn_input" | "claude_code_turn_input")) =
-            kind
-        {
-            return Ok(Some(kind.to_string()));
-        }
+        _ => Ok(None),
     }
-    Ok(None)
 }
 
 /// Matches `logs/<node_id>/executions/<id>/initial-context.txt`.
@@ -331,6 +306,7 @@ fn add_file(
 
 fn is_internal_file(relative_path: &str) -> bool {
     matches!(relative_path, "run.json" | "events.jsonl")
+        || relative_path.ends_with("/initial-context.kind")
 }
 
 /// An artifact's media type, by file extension. The listing and the API's

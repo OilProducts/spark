@@ -674,6 +674,7 @@ fn claude_code_codergen_streams_prefix_and_reports_completed_event_with_usage() 
     let mut backend = RustLlmCodergenBackend::new();
     let streamed = Arc::new(Mutex::new(Vec::new()));
     let sink_events = Arc::clone(&streamed);
+    let capture_path = temp.path().join("initial-context.txt");
     let request = CodergenBackendRequest {
         node_id: "implement".to_string(),
         prompt: "Prepare the change.".to_string(),
@@ -681,6 +682,10 @@ fn claude_code_codergen_streams_prefix_and_reports_completed_event_with_usage() 
         model: Some("claude-opus-4-8".to_string()),
         runtime_mode: CodergenRuntimeMode::agent(),
         project_path: Some(temp.path().to_path_buf()),
+        metadata: BTreeMap::from([(
+            "spark.runtime.initial_context_path".to_string(),
+            json!(capture_path.to_string_lossy().to_string()),
+        )]),
         ..CodergenBackendRequest::default()
     };
     let output = backend
@@ -717,6 +722,15 @@ fn claude_code_codergen_streams_prefix_and_reports_completed_event_with_usage() 
     let completed = output.events.last().expect("completed event");
     assert_eq!(completed.payload["provider"], json!("claude-code"));
     assert_eq!(completed.payload["token_usage"]["output_tokens"], json!(34));
+    assert!(!completed.payload.contains_key("context_capture_kind"));
+    assert_eq!(
+        std::fs::read_to_string(&capture_path).expect("initial context"),
+        "Prepare the change."
+    );
+    assert_eq!(
+        std::fs::read_to_string(capture_path.with_extension("kind")).expect("initial context kind"),
+        "claude_code_turn_input"
+    );
 
     // Live prefix contract: the sink saw exactly the leading events of the
     // returned batch, in order.

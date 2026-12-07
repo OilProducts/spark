@@ -19,14 +19,20 @@ pub(crate) fn path_from_metadata(
 pub(crate) fn capture_if_configured(
     metadata: &std::collections::BTreeMap<String, Value>,
     content: &str,
+    kind: &str,
 ) -> io::Result<()> {
     let Some(path) = path_from_metadata(metadata) else {
         return Ok(());
     };
-    write_if_absent(&path, content)
+    write_capture_if_absent(&path, content, kind)
 }
 
-pub(crate) fn write_if_absent(path: &Path, content: &str) -> io::Result<()> {
+pub(crate) fn write_capture_if_absent(path: &Path, content: &str, kind: &str) -> io::Result<()> {
+    write_if_absent(path, content)?;
+    write_if_absent(&path.with_extension("kind"), kind)
+}
+
+fn write_if_absent(path: &Path, content: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

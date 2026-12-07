@@ -316,11 +316,20 @@ fn codergen_backend_routes_codex_selector_through_app_server() {
     assert!(turn_start["params"].get("reasoningEffort").is_none());
     assert_eq!(turn_start["params"]["model"], json!("gpt-codex-test"));
     assert_eq!(
-        fs::read_to_string(capture_path).expect("initial context"),
+        fs::read_to_string(&capture_path).expect("initial context"),
         turn_start["params"]["input"][0]["text"]
             .as_str()
             .expect("turn input text")
     );
+    assert_eq!(
+        fs::read_to_string(capture_path.with_extension("kind")).expect("initial context kind"),
+        "codex_turn_input"
+    );
+    assert!(output
+        .events
+        .iter()
+        .all(|event| event.event_type != "initial_context_captured"
+            && !event.payload.contains_key("context_capture_kind")));
     assert_eq!(
         turn_start["params"]["collaborationMode"],
         json!({
@@ -354,6 +363,10 @@ fn codex_pre_turn_failures_do_not_create_initial_context() {
             ))
             .is_err());
         assert!(!capture_path.exists(), "{mode} created an artifact");
+        assert!(
+            !capture_path.with_extension("kind").exists(),
+            "{mode} created a kind artifact"
+        );
     }
 
     std::env::set_var("SPARK_FAKE_CODEX_APP_SERVER_MODE", "thread-resume-error");
@@ -370,6 +383,7 @@ fn codex_pre_turn_failures_do_not_create_initial_context() {
         spark_agent_adapter::CodergenBackendResponse::Outcome(_)
     ));
     assert!(!capture_path.exists());
+    assert!(!capture_path.with_extension("kind").exists());
 }
 
 #[test]
@@ -407,10 +421,15 @@ fn codex_capture_precedes_turn_transport_and_survives_provider_failure() {
         fs::read(&capture_path).expect("capture"),
         b"exact turn input"
     );
-    assert!(captured_events.lock().expect("events").iter().any(|event| {
-        event.event_type == "initial_context_captured"
-            && event.payload["context_capture_kind"] == json!("codex_turn_input")
-    }));
+    assert_eq!(
+        fs::read_to_string(capture_path.with_extension("kind")).expect("capture kind"),
+        "codex_turn_input"
+    );
+    assert!(captured_events
+        .lock()
+        .expect("events")
+        .iter()
+        .all(|event| event.event_type != "initial_context_captured"));
     assert!(fs::read_to_string(log_path)
         .expect("rpc log")
         .lines()
@@ -489,8 +508,12 @@ fn codex_retry_contract_repair_and_resume_preserve_first_capture() {
     backend.run(repair).expect("resumed repair request");
 
     assert_eq!(
-        fs::read(capture_path).expect("capture"),
+        fs::read(&capture_path).expect("capture"),
         b"first request bytes"
+    );
+    assert_eq!(
+        fs::read_to_string(capture_path.with_extension("kind")).expect("capture kind"),
+        "codex_turn_input"
     );
 }
 

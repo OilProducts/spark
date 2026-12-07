@@ -563,6 +563,28 @@ fn should_write_agent_trace(event: &CodergenEvent) -> bool {
     )
 }
 
+/// Stripped `{ node_id, model, provider, token_usage }` payload for the
+/// usage-bearing adapter events projected into run-level `events.jsonl`.
+fn usage_journal_payload(event: &CodergenEvent) -> Option<Value> {
+    let event_type = event.event_type.as_str();
+    let is_completed = crate::usage::REQUEST_COMPLETED_EVENT_TYPES.contains(&event_type);
+    let is_usage_session = crate::usage::SESSION_EVENT_TYPES.contains(&event_type)
+        && event
+            .payload
+            .get("token_usage")
+            .is_some_and(|value| !value.is_null());
+    if !is_completed && !is_usage_session {
+        return None;
+    }
+    let mut stripped = serde_json::Map::new();
+    for key in ["node_id", "model", "provider", "token_usage"] {
+        if let Some(value) = event.payload.get(key) {
+            stripped.insert(key.to_string(), value.clone());
+        }
+    }
+    Some(Value::Object(stripped))
+}
+
 impl RuntimeHandlerRunner {
     pub(super) fn execute_codergen(
         &self,
@@ -847,6 +869,7 @@ impl RuntimeHandlerRunner {
                     }
                 }
                 let value = serde_json::to_value(&event).unwrap_or_else(|_| json!({}));
+                let usage_payload = usage_journal_payload(&event);
                 let append_result = if let Some(activity) = activity.as_ref() {
                     let Some(appended) = project_live(&projection, &sink_error, |projection| {
                         let stored =
@@ -855,25 +878,40 @@ impl RuntimeHandlerRunner {
                     }) else {
                         return;
                     };
-                    appended.map_err(|error| {
+                    let activity_result = appended.map_err(|error| {
                         crate::error::RuntimeStorageError::InvalidRuntimeGraph {
                             reason: error.to_string(),
                         }
-                    })
+                    });
+                    match (activity_result, usage_payload.as_ref()) {
+                        (Ok(()), Some(payload)) => runner.emit(
+                            &sink_runtime,
+                            crate::events::codergen_adapter_event(
+                                &run_id,
+                                &node_id,
+                                &event.event_type,
+                                payload.clone(),
+                            ),
+                        ),
+                        (result, _) => result,
+                    }
                 } else {
                     let raw_event = crate::events::codergen_adapter_event(
                         &run_id,
                         &node_id,
                         &event.event_type,
-                        serde_json::to_value(&event.payload).unwrap_or_else(|_| json!({})),
+                        usage_payload.clone().unwrap_or_else(|| {
+                            serde_json::to_value(&event.payload).unwrap_or_else(|_| json!({}))
+                        }),
                     );
                     runner.emit(&sink_runtime, raw_event)
                 };
                 // Published only: the execution activity is its durable record.
+                // Usage events already forwarded through `runner.emit` above.
                 let publish_result = if let Some(sink) = runner
                     .external_event_sink
                     .as_ref()
-                    .filter(|_| activity.is_some())
+                    .filter(|_| activity.is_some() && usage_payload.is_none())
                 {
                     sink(crate::events::codergen_adapter_event(
                         &run_id,
@@ -886,7 +924,7 @@ impl RuntimeHandlerRunner {
                 };
                 match append_result.and(publish_result) {
                     Ok(()) => {
-                        if activity.is_some() {
+                        if activity.is_some() && usage_payload.is_none() {
                             if let Some(observer) = &runner.run_event_observer {
                                 observer(&run_id);
                             }

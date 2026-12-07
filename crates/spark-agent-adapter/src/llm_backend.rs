@@ -185,27 +185,6 @@ impl RustLlmCodergenBackend {
         // the output batch starts with (same mapping, same order).
         let sink_request = request.clone();
         let stream_sink = event_sink;
-        let capture_event =
-            crate::initial_context::path_from_metadata(&request.metadata).map(|_| {
-                CodergenEvent::new(
-                    "initial_context_captured",
-                    BTreeMap::from([
-                        ("node_id".to_string(), json!(request.node_id.clone())),
-                        (
-                            "context_capture_kind".to_string(),
-                            json!("codex_turn_input"),
-                        ),
-                    ]),
-                )
-            });
-        let capture_sink =
-            stream_sink
-                .clone()
-                .zip(capture_event.clone())
-                .map(|(sink, capture_event)| {
-                    std::sync::Arc::new(move || sink(capture_event.clone()))
-                        as std::sync::Arc<dyn Fn() + Send + Sync>
-                });
         let turn_event_sink: Option<AgentTurnEventSink> =
             Some(std::sync::Arc::new(move |turn_event: TurnStreamEvent| {
                 if let Some(sink) = &stream_sink {
@@ -221,10 +200,9 @@ impl RustLlmCodergenBackend {
         let stop = NodeStop::watch(&request, &agent_request, self.cancel_check.clone())?;
         let session_node = request.metadata.contains_key(SESSION_NAME_METADATA_KEY);
         let run_turn = |agent_request: AgentTurnRequest| {
-            CodexAppServerBackend::new().run_agent_turn_with_capture_observer(
+            CodexAppServerBackend::new().run_codergen_turn(
                 agent_request,
                 turn_event_sink.clone(),
-                capture_sink.clone(),
                 stop.pausing(self.clarification_handler.clone()),
             )
         };
@@ -278,7 +256,7 @@ impl RustLlmCodergenBackend {
                 ..Outcome::new(OutcomeStatus::Error)
             })
         };
-        let mut events = capture_event.into_iter().collect::<Vec<_>>();
+        let mut events = Vec::new();
         for event in &output.events {
             let codergen_event = harness_codergen_event(&request, event, CODEX_EVENTS);
             events.push(codergen_event);
@@ -308,10 +286,6 @@ impl RustLlmCodergenBackend {
                     json!(request.runtime_mode.clone()),
                 ),
                 ("token_usage".to_string(), json!(output.token_usage.clone())),
-                (
-                    "context_capture_kind".to_string(),
-                    json!("codex_turn_input"),
-                ),
             ]),
         );
         events.extend(
@@ -349,22 +323,6 @@ impl RustLlmCodergenBackend {
         let mut agent_request = codergen_agent_turn_request(&request);
         if self.clarification_handler.is_some() {
             agent_request.prompt.push_str("\n\nInspect available evidence before asking for clarification. Use AskUserQuestion for unresolved questions about the user’s intent that affect the outcome, then continue the same task after the answer.");
-        }
-        let capture_event =
-            crate::initial_context::path_from_metadata(&request.metadata).map(|_| {
-                CodergenEvent::new(
-                    "initial_context_captured",
-                    BTreeMap::from([
-                        ("node_id".to_string(), json!(request.node_id.clone())),
-                        (
-                            "context_capture_kind".to_string(),
-                            json!("claude_code_turn_input"),
-                        ),
-                    ]),
-                )
-            });
-        if let (Some(sink), Some(capture_event)) = (event_sink.as_ref(), capture_event.as_ref()) {
-            sink(capture_event.clone());
         }
         // Live prefix contract: the sink receives exactly the events the
         // output batch starts with (same mapping, same order).
@@ -419,7 +377,7 @@ impl RustLlmCodergenBackend {
                 ..Outcome::new(OutcomeStatus::Error)
             })
         };
-        let mut events = capture_event.into_iter().collect::<Vec<_>>();
+        let mut events = Vec::new();
         for event in &output.events {
             events.push(harness_codergen_event(&request, event, CLAUDE_CODE_EVENTS));
         }
@@ -454,10 +412,6 @@ impl RustLlmCodergenBackend {
                     json!(request.runtime_mode.clone()),
                 ),
                 ("token_usage".to_string(), json!(output.token_usage.clone())),
-                (
-                    "context_capture_kind".to_string(),
-                    json!("claude_code_turn_input"),
-                ),
             ]),
         ));
         let mut resume_metadata = BTreeMap::new();
