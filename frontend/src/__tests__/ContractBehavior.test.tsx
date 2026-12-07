@@ -22,7 +22,6 @@ import {
   fetchPreviewValidated,
   parseFlowListResponse,
   parseFlowPayloadResponse,
-  parsePipelineStartResponse,
   parsePipelineStatusResponse,
   parsePreviewResponse,
   parseRunsListResponse,
@@ -35,7 +34,6 @@ import {
   parseWorkspaceFlowResponse,
 } from '@/lib/api/flowsApi'
 import { fetchProjectBrowseValidated, parseProjectBrowseResponse } from '@/lib/api/projectsApi'
-import { parseWorkspaceSettingsResponse } from '@/lib/api/settingsApi'
 import { buildPipelineStartPayload } from '@/lib/pipelineStartPayload'
 import { conversationPage, summarySnapshot } from '@/test/conversationWire'
 import { useStore } from '@/store'
@@ -1009,37 +1007,7 @@ describe('Frontend contract behavior', () => {
     expect(blankWorkingDirectoryPayload.working_directory).toBe('/tmp/project-contract-behavior')
   })
 
-  it('[CID:12.3.04] treats execution profile selection as response metadata instead of direct image authority', () => {
-    const payload = parsePipelineStartResponse({
-      status: 'started',
-      pipeline_id: 'run-execution-profile',
-      run_id: 'run-execution-profile',
-      working_directory: '/tmp/project-contract-behavior',
-      model: 'gpt-5',
-      provider: 'codex',
-      llm_provider: 'codex',
-      execution_mode: 'local_container',
-      execution_profile_id: 'local-dev',
-      execution_container_image: 'spark-exec:latest',
-    })
-
-    expect(payload.execution_mode).toBe('local_container')
-    expect(payload.execution_profile_id).toBe('local-dev')
-    expect(payload.execution_container_image).toBe('spark-exec:latest')
-
-    const startPayload = buildPipelineStartPayload(
-      {
-        projectPath: '/tmp/project-contract-behavior',
-        flowSource: 'contract-behavior.yaml',
-        workingDirectory: '/tmp/project-contract-behavior',
-        model: null,
-      },
-      'digraph G { graph [execution_container_image="ignored", execution_profile_id="ignored"] start -> done }',
-    )
-
-    expect(startPayload).not.toHaveProperty('execution_container_image')
-    expect(startPayload).not.toHaveProperty('execution_profile_id')
-
+  it('preserves run cleanup_error across status and runs list snapshots', () => {
     const localRunSnapshot = {
       run_id: 'run-local-snapshot',
       pipeline_id: 'run-local-snapshot',
@@ -1054,11 +1022,7 @@ describe('Frontend contract behavior', () => {
       started_at: '2026-04-30T12:00:00Z',
       ended_at: '2026-04-30T12:02:00Z',
       last_error: '',
-      execution_mode: 'local_container',
-      execution_profile_id: 'local-dev',
-      execution_container_image: 'spark-exec:launch',
-      execution_profile_capabilities: ['shell'],
-      cleanup_error: 'Run cleanup failed: container cleanup failed',
+      cleanup_error: 'Run cleanup failed',
     }
     const statusSnapshot = parsePipelineStatusResponse({
       ...localRunSnapshot,
@@ -1067,50 +1031,8 @@ describe('Frontend contract behavior', () => {
     })
     const listSnapshot = parseRunsListResponse({ runs: [localRunSnapshot] }).runs[0]
 
-    expect(statusSnapshot).toMatchObject({
-      execution_mode: 'local_container',
-      execution_profile_id: 'local-dev',
-      execution_container_image: 'spark-exec:launch',
-      execution_profile_capabilities: ['shell'],
-      cleanup_error: 'Run cleanup failed: container cleanup failed',
-    })
-    expect(listSnapshot).toMatchObject({
-      execution_mode: 'local_container',
-      execution_profile_id: 'local-dev',
-      execution_container_image: 'spark-exec:launch',
-      execution_profile_capabilities: ['shell'],
-      cleanup_error: 'Run cleanup failed: container cleanup failed',
-    })
-
-    const settingsPayload = parseWorkspaceSettingsResponse({
-      execution_placement: {
-        execution_modes: ['native', 'local_container'],
-        config: {
-          filename: 'execution-profiles.toml',
-          path: '/tmp/config/execution-profiles.toml',
-          exists: true,
-          loaded: true,
-          synthesized_native_default: false,
-        },
-        default_execution_profile_id: 'local-dev',
-        validation_errors: [],
-        profiles: [
-          {
-            id: 'local-dev',
-            label: 'Local Dev',
-            mode: 'local_container',
-            enabled: true,
-            image: 'spark-exec:latest',
-            capabilities: ['containers'],
-            metadata: {},
-          },
-        ],
-      },
-    })
-
-    expect(settingsPayload.execution_placement.execution_modes).toEqual(['native', 'local_container'])
-    expect(settingsPayload.execution_placement.profiles[0]?.mode).toBe('local_container')
-    expect(settingsPayload.execution_placement.profiles[0]?.image).toBe('spark-exec:latest')
+    expect(statusSnapshot).toMatchObject({ cleanup_error: 'Run cleanup failed' })
+    expect(listSnapshot).toMatchObject({ cleanup_error: 'Run cleanup failed' })
   })
 
   it('[CID:12.3.03] retrieves project conversation state by project identity', async () => {

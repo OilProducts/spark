@@ -688,13 +688,6 @@ describe('Editor structured metadata', () => {
       if (path.endsWith('/api/flows') && init?.method === 'POST') return save.promise
       if (path.endsWith('/attractor/pipelines') && init?.method === 'POST') return started.promise
       if (path.endsWith('/attractor/preview')) return json({ status: 'ok', graph: { nodes: [{ id: 'start', label: 'Start', shape: 'Mdiamond' }], edges: [] }, diagnostics: [], errors: [] })
-      if (path.endsWith('/workspace/api/settings')) {
-        return json({ execution_placement: {
-          execution_modes: ['native'], default_execution_profile_id: null, validation_errors: [],
-          config: { filename: 'execution-profiles.toml', path: '/tmp/execution-profiles.toml', exists: false, loaded: true, synthesized_native_default: true },
-          profiles: [{ id: 'native', label: 'Native', mode: 'native', enabled: true, image: null, capabilities: {}, metadata: {} }],
-        } })
-      }
       if (path.includes('/workspace/api/projects/metadata')) return json({ branch: 'main' })
       return json({})
     })

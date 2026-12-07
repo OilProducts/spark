@@ -24,7 +24,7 @@ if [ ! -f DOSSIER.md ] && [ -f /opt/mathlab/workspace-template/DOSSIER.md ]; the
 fi
 if [ ! -d lean ]; then
   if [ ! -d /opt/mathlab/template ]; then
-    echo "prepare_workspace: missing math-lab Lean template at /opt/mathlab/template (launch with execution_profile_id math-lab)" >&2
+    echo "prepare_workspace: missing math-lab Lean template at /opt/mathlab/template (requires a math-lab environment)" >&2
     exit 1
   fi
   cp -r /opt/mathlab/template lean

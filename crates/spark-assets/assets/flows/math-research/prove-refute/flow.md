@@ -2,7 +2,7 @@
 type: Flow
 id: prove_refute
 title: Prove or Refute
-description: Use to test a precisely stated conjecture in bounded rounds when it is unclear whether it is true or false (for open-ended multi-step work, use research-program). Runs parallel Lean prover and counterexample-search branches with an arbiter each round and commits machine-checked evidence and a dossier synthesis. Launch with execution_profile_id math-lab.
+description: Use to test a precisely stated conjecture in bounded rounds when it is unclear whether it is true or false (for open-ended multi-step work, use research-program). Runs parallel Lean prover and counterexample-search branches with an arbiter each round and commits machine-checked evidence and a dossier synthesis.
 execution_lock:
   scope: project
   key: math-research
@@ -30,7 +30,6 @@ inputs:
 metadata:
   math_research:
     launcher: true
-    required_execution_profile: math-lab
 ---
 
 Settle the stated conjecture — prove it, refute it, or repair it — with every claim backed by a machine-checked artifact, and record what the session learned in the dossier.

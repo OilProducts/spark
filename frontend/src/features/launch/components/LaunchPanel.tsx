@@ -18,12 +18,10 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 
-import { useExecutionPlacement } from '../hooks/useExecutionPlacement'
 import { useFlowLaunchMetadata } from '../hooks/useFlowLaunchMetadata'
 import { useLaunchPreview } from '../hooks/useLaunchPreview'
 import { launchErrorMessage, useStartPipeline } from '../hooks/useStartPipeline'
 import type { LaunchFailureDiagnostics, LaunchTarget } from '../model/launchTypes'
-import { ExecutionProfileSection } from './ExecutionProfileSection'
 import { diagnosticSentence } from '@/lib/problemText'
 import { LaunchInputsForm, RUN_SHORTCUT_LABEL } from './LaunchInputsForm'
 import { LaunchNoticeStack } from './LaunchNoticeStack'
@@ -56,7 +54,6 @@ export function LaunchPanel({
     onEditFlow,
 }: LaunchPanelProps) {
     const { startFlow, logUnexpectedLaunchError } = useStartPipeline()
-    const placement = useExecutionPlacement(true, projectPath)
     const lockMetadata = useFlowLaunchMetadata(target.previewSource.kind === 'flow' ? target.flowName : null, projectPath)
     const {
         isLoadingPreview,
@@ -77,7 +74,7 @@ export function LaunchPanel({
     const [runStartError, setRunStartError] = useState<string | null>(null)
     const [gitPolicyWarning, setGitPolicyWarning] = useState<string | null>(null)
     const [lastLaunchFailure, setLastLaunchFailure] = useState<LaunchFailureDiagnostics | null>(null)
-    const [optionsOpenState, setOptionsOpen] = useState(false)
+    const [optionsOpen, setOptionsOpen] = useState(false)
     const panelRef = useRef<HTMLDivElement>(null)
 
     // Take focus on open so Escape works immediately; hand it back to the opener on close.
@@ -134,23 +131,18 @@ export function LaunchPanel({
             ? 'Loading flow preview for launch inputs.'
             : hasValidationErrors
                 ? 'Fix validation errors before running.'
-                : placement.validationMessage
-                    ? placement.validationMessage
-                    : parsedLaunchInputs.error
-                        ? 'Fix launch-input schema errors before running.'
-                        : isLaunching
-                            ? 'Launch in progress.'
-                            : undefined
+                : parsedLaunchInputs.error
+                    ? 'Fix launch-input schema errors before running.'
+                    : isLaunching
+                        ? 'Launch in progress.'
+                        : undefined
     const canRun = !executeDisabledReason
-    // A placement problem blocks the run, so its controls show without asking.
-    const optionsOpen = optionsOpenState || Boolean(placement.validationMessage)
     const panelTitle = lockMetadata?.title
         || (target.previewSource.kind === 'runSnapshot' ? target.previewSource.displayName : null)
         || (target.flowName ? flowTitle(target.flowName) : 'Run a flow')
     const flowDescription = lockMetadata?.description?.trim() || null
     const optionsSummary = [
         projectPath ? projectLabel(projectRegistry, projectPath) : 'no project',
-        placement.effectiveProfileSummary,
         workingDirectory.trim() && workingDirectory.trim() !== projectPath ? `in ${workingDirectory.trim()}` : null,
         model.trim() || null,
     ].filter(Boolean).join(' · ')
@@ -193,7 +185,6 @@ export function LaunchPanel({
                     workingDirectory,
                     model: model.trim() || null,
                     launchContext,
-                    executionProfileId: placement.selectedProfileId || null,
                     title: runName,
                 },
                 { prepare: target.prepareLaunch, onGitPolicyWarning: setGitPolicyWarning },
@@ -373,7 +364,6 @@ export function LaunchPanel({
                     {projectPath ? null : (
                         <p data-testid="launch-panel-target-copy" className="text-xs leading-5 text-muted-foreground">Choose a project to enable launching.</p>
                     )}
-                    <ExecutionProfileSection placement={placement} />
                     <div className="space-y-1.5">
                         <Label htmlFor="launch-panel-working-directory" className="text-sm">
                             Working directory

@@ -1,11 +1,11 @@
 import { selectSelectedRunId, selectSelectedRunSession } from '@/state/runsSessionSelectors'
-import { act, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DialogProvider } from '@/components/app/dialog-controller'
 import { useStore } from '@/store'
-import { LaunchPanel, useExecutionPlacement, type LaunchPanelProps } from '@/features/launch'
+import { LaunchPanel, type LaunchPanelProps } from '@/features/launch'
 import { deferred, switchEnvironment } from '@/test/environments'
 
 const TEST_FLOW = 'test-linear.yaml'
@@ -54,25 +54,6 @@ const installLaunchFetchMock = (options?: {
         return jsonResponse({ detail: 'metadata unavailable' }, { status: options.projectMetadataStatus })
       }
       return jsonResponse({ branch: 'main' })
-    }
-    if (url.endsWith('/workspace/api/settings')) {
-      return jsonResponse({
-        execution_placement: {
-          execution_modes: ['native'],
-          config: {
-            filename: 'execution-profiles.toml',
-            path: '/tmp/config/execution-profiles.toml',
-            exists: false,
-            loaded: true,
-            synthesized_native_default: true,
-          },
-          default_execution_profile_id: null,
-          profiles: [
-            { id: 'native', label: 'Native', mode: 'native', enabled: true, image: null, capabilities: {}, metadata: {} },
-          ],
-          validation_errors: [],
-        },
-      })
     }
     if (url.includes('/workspace/api/flows/')) {
       return jsonResponse({
@@ -268,35 +249,6 @@ useStore.getState().setRunsSelectedRunId(null);
     const startButton = await screen.findByTestId('launch-panel-start-button')
     expect(startButton).toBeDisabled()
     expect(startButton).toHaveAttribute('title', 'Choose a project before running.')
-  })
-
-  it('lists each execution profile once, says where it runs, and summarizes the chosen one', async () => {
-    const launchFetch = installLaunchFetchMock()
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => String(input).endsWith('/workspace/api/settings')
-      ? jsonResponse({ execution_placement: {
-        execution_modes: ['native', 'local_container'],
-        config: { filename: 'execution-profiles.toml', path: '/tmp/config/execution-profiles.toml', exists: true, loaded: true, synthesized_native_default: false },
-        default_execution_profile_id: 'native',
-        profiles: [
-          { id: 'native', label: 'Native', mode: 'native', enabled: true, image: null, capabilities: {}, metadata: {} },
-          { id: 'gpu', label: 'GPU box', mode: 'local_container', enabled: true, image: 'gpu:1', capabilities: {}, metadata: {} },
-        ],
-        validation_errors: [],
-      } })
-      : launchFetch(input, init)))
-    renderLaunchPanel()
-
-    const select = await screen.findByTestId<HTMLSelectElement>('execution-profile-override-select')
-    await waitFor(() => expect(Array.from(select.options).map((option) => [option.value, option.textContent])).toEqual([
-      ['', 'Native — on this computer (project default)'],
-      ['gpu', 'GPU box — in a container'],
-    ]))
-    expect(screen.getByTestId('launch-panel-options-summary')).toHaveTextContent(/ · on this computer$/)
-
-    const { result } = renderHook(() => useExecutionPlacement(true, TEST_PROJECT))
-    await waitFor(() => expect(result.current.effectiveProfileSummary).toBe('on this computer'))
-    act(() => result.current.setSelectedProfileId('gpu'))
-    expect(result.current.effectiveProfileSummary).toBe('in a container: GPU box')
   })
 
   it('asks for confirmation when the git policy gate cannot verify project state', async () => {

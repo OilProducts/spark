@@ -15,7 +15,6 @@ vi.mock('../services/clientPreferences', async (original) => ({ ...await origina
 vi.mock('@/components/model-chooser/useModelOptions', () => ({ useModelOptions: vi.fn(), refreshModelOptions: vi.fn() }))
 vi.mock('../HarnessSettings', () => ({ HarnessSettings: () => null }))
 vi.mock('../AgentSettingsEditor', () => ({ AgentSettingsEditor: () => null }))
-vi.mock('../ProfileSettingsEditors', () => ({ ExecutionProfilesEditor: () => null }))
 vi.mock('../ConnectionSettingsEditor', () => ({ ConnectionSettingsEditor: () => null }))
 vi.mock('../RuntimeSettingsEditor', () => ({ RuntimeSettingsEditor: () => null }))
 

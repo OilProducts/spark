@@ -40,7 +40,7 @@ function whenProjectsListed(apply: () => void) {
  * that lands once a switch away and back has started loading the projects anew, or that answers the app's own
  * choice of a chat, such as a project's latest once its list loads, waits for that list, then updates only a
  * project it lists, leaving whichever chat is open by then, such as a refused chat opened again in its place,
- * any newer use or pin, and the rest of the project as that list has it, such as its execution profile.
+ * any newer use or pin, and the rest of the project as that list has it.
  */
 async function sendProjectState(projectPath: string, patch: PersistProjectStatePatch, upsert: UpsertProjectRegistryEntry) {
   const environmentId = getActiveEnvironmentId()

@@ -193,11 +193,11 @@ it('gives only applied optimistic and rollback fields authority during hydration
 it('refreshes an unselected cached run from list status without losing detailed data', () => {
     const state = useStore.getState()
     state.updateRunsListSession({ runs: [record()] })
-    state.reconcileRunRecord('a', 'status', record('a', { execution_profile_id: 'native' }), ['start'])
+    state.reconcileRunRecord('a', 'status', record('a', { git_branch: 'main' }), ['start'])
     state.setRunsSelectedRunId('b')
     state.updateRunsListSession({ runs: [record('a', { status: 'completed', outcome: 'success', current_node: 'done' })] })
     const session = useStore.getState().runDetailSessionsByRunId.a
-    expect(session.record).toMatchObject({ status: 'completed', outcome: 'success', current_node: 'done', execution_profile_id: 'native' })
+    expect(session.record).toMatchObject({ status: 'completed', outcome: 'success', current_node: 'done', git_branch: 'main' })
     expect(session.completedNodesSnapshot).toEqual(['start'])
 })
 

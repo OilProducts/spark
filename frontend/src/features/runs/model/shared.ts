@@ -88,10 +88,6 @@ export interface RunRecord {
     parent_node_id?: string | null
     root_run_id?: string | null
     child_invocation_index?: number | null
-    execution_mode?: string
-    execution_profile_id?: string
-    execution_container_image?: string | null
-    execution_profile_capabilities?: unknown
     execution_lock?: {
         scope: string
         key: string

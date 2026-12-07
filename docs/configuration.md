@@ -12,7 +12,7 @@ reasoning_effort = "high"
 
 A model group selects a `provider`. Omitted model and reasoning fields mean provider defaults. A conversation group, kept in Spark's private state database (`$SPARK_HOME/state.sqlite3`), replaces the entire inherited group. Clearing an override restores inheritance. Conversation messages resolve workspace → role → conversation immediately before starting.
 
-Workflow launches read workspace model defaults at start, below existing explicit launch, launch-context, flow and node values. The highest layer that selects a provider owns the selection whole and borrows nothing from the layers below it, even ones naming the same harness; layers above it that select none adjust its model and controls. Runs capture the selected execution profile in their checkpoint context, and retries use captured execution-profile contents. Older runs without captures retain the existing recovery compatibility checks.
+Workflow launches read workspace model defaults at start, below existing explicit launch, launch-context, flow and node values. The highest layer that selects a provider owns the selection whole and borrows nothing from the layers below it, even ones naming the same harness; layers above it that select none adjust its model and controls.
 
 ## API and CLI
 
@@ -26,7 +26,7 @@ spark settings validate --base-url http://127.0.0.1:8000 --json settings-update.
 spark settings set --base-url http://127.0.0.1:8000 --json settings-update.json
 ```
 
-`--json` takes inline JSON, a filename, or `-` to read stdin. The corresponding endpoints are `GET /workspace/api/settings`, `POST /workspace/api/settings/validate`, and `PATCH /workspace/api/settings`. Reads accept `project_path` and `conversation_id` query parameters. Supported update sections are `runtime`, `connections`, `agents`, `acp_harness`, `models`, `utility_models`, `project_execution`, `conversation_models`, `client_preferences`, and `execution_profiles`.
+`--json` takes inline JSON, a filename, or `-` to read stdin. The corresponding endpoints are `GET /workspace/api/settings`, `POST /workspace/api/settings/validate`, and `PATCH /workspace/api/settings`. Reads accept `project_path` and `conversation_id` query parameters. Supported update sections are `runtime`, `connections`, `agents`, `acp_harness`, `models`, `utility_models`, `conversation_models`, and `client_preferences`.
 
 Example conversation override update:
 
@@ -48,15 +48,13 @@ Conversation model and effort controls copy the complete effective model group,
 including omitted provider defaults. Explicit provider selection replaces that
 selection; **Use defaults** clears the conversation group.
 
-Project reads return an `execution` section with stored/effective profile, source, and document revision. Use `project_execution` with `{ "project_path": "/absolute/project", "execution_profile_id": "profile-id" }`; omission leaves it unchanged and null restores the workspace default. The existing `PATCH /workspace/api/projects/state` adapter requires `expected_revision` when changing or clearing `execution_profile_id`. Operational updates such as favorites do not require a settings revision, but share the document lock. Registration can choose an initial profile only for a new project; use the revision-checked update for an existing project.
-
 Native Desktop saves publish through the same settings live stream as HTTP saves. The native editor refetches changes, preserves dirty drafts with their original revision, and reports external changes. Discard reloads the latest stored value.
 
 The existing `PUT /workspace/api/conversations/<id>/settings` adapter also requires `expected_revision` for model and `chat_mode` changes, including the legacy `provider`, `model`, and `reasoning_effort` selectors. Missing revisions return HTTP 400; stale revisions return HTTP 409. Read the revision from the conversation response's `settings.models.revision`. Mode-only settings updates use the same revision checks; stale settings mutations are rejected under the conversation commit lock. Operational transcript/event mutations retain rebasing.
 
 Flows, roles, and playbooks are not settings. They resolve in three layers: the project's definitions (`<project>/.spark/definitions`), then user definitions (`$SPARK_HOME/definitions`, shared across all projects and never rewritten on start), and finally the bundled library in `$SPARK_HOME/bundled`, which every start rewrites; there is no flows directory setting. Registering a project writes no definitions, so a flow, role, or playbook the project does not override resolves from user definitions and then bundled. Every flow can be launched, and a flow's execution lock is `execution_lock` in its own `flow.md`.
 
-The settings sections and dedicated profile editors provide explicit Save/Discard. Remote-access changes retain Desktop's native confirmation.
+The settings sections provide explicit Save/Discard. Remote-access changes retain Desktop's native confirmation.
 
 Parseable invalid sections retain their stored values and scoped errors. Valid
 sections remain editable. Invalid domain values can be repaired in their existing
@@ -104,46 +102,6 @@ Split/sort choices and graph layouts are described below.
 ### Home sidebar split
 
 Client preferences also store `home_sidebar_primary_split_ratio` (a finite number from 0 to 1, or omitted for automatic sizing). The home sidebar saves a drag on pointer release and keyboard adjustments on completion. The Preferences editor supports explicit Save/Discard and validates the ratio. Minimum pane heights still apply. Conversation scrolling, selected records and drafts remain session state.
-
-## Execution profiles
-
-`execution_profiles` is a workspace settings section stored in `spark.toml` as
-`[execution_profiles.<id>]` and `[execution_defaults]` (`execution_profile_id`).
-It shares the document's revision and lock with the core sections: a save
-rejects a stale revision even when another section changed, and preserves the
-sections it does not replace. Separate `execution-profiles.toml` files are not
-read. Reads expose stored profile definitions. The Settings screen supports
-explicit Save/Discard, creation and deletion, and keeps drafts after validation
-errors or conflicts. Profile pickers refresh after settings notifications.
-
-An execution update's `value` contains `profiles` and nullable
-`default_execution_profile_id`. Each profile contains `id`, `label`, `mode`,
-`enabled`, `capabilities`, optional `image`, and a `metadata` object. Container
-profiles require an image. Mounts remain in `metadata["container.mounts"]` as an
-array of `host:container[:options]` strings. Metadata must be representable in
-TOML, so JSON null is invalid. Defaults must identify an enabled profile.
-
-Container launches capture portable settings without discovering host agent
-binaries. The container executor resolves binaries and agent homes in the image
-before dispatch, then retains those paths for that executor's active work.
-Explicit paths and profile mounts remain explicit. Host HOME, CODEX_HOME, XDG
-paths and Spark runtime-home defaults are not automatically forwarded.
-
-Updates use the standard `expected_revision`/`section`/`value` envelope. The
-existing resource URL `/attractor/api/execution-placement-settings` also accepts
-PATCH with `{ "expected_revision": "…", "value": … }`. Its GET response
-preserves the existing fields and adds the document revision. CLI
-`settings validate` and `settings set` accept the same typed section.
-
-Save validates before replacing the document and preserves unrelated top-level
-sections. Removing an existing profile checks project execution defaults, flow
-definitions and trigger actions. Rejections identify references to update first.
-Historical turn/run snapshots are not deletion references. Validate and Save
-check candidate contents against authored workspace, project, trigger and flow
-references, and Save repeats these checks under the reference and document
-locks. Rejected candidates leave the document unchanged. Explicit selections on
-historical runs retain their existing precedence even if the current workspace
-default is invalid.
 
 ## Server and client connections
 
@@ -204,15 +162,6 @@ retention. Desktop continues to choose its binding through native remote-access
 confirmation, uses an automatically assigned port, and reports its native
 choices as effective overrides. Saving server connection fields does not enable
 Desktop remote access or redirect the embedded Desktop client.
-
-Profile deletion and cooperating reference writers now acquire a workspace
-`config/profile-references.lock` before their individual document locks. The
-lock spans reference validation and persistence, preventing deletion from
-passing a reference writer that has validated but is waiting to write. This
-covers model/project/conversation edits and starts, flow saves and trigger
-persistence. Hand editing files outside these cooperating writers still requires
-valid references, just as other external configuration edits require valid data.
-
 
 ## Agents
 
@@ -279,8 +228,7 @@ variables or none. Retired native-loop limit keys in existing `spark.toml` files
 are ignored on load.
 
 New conversations and workflows capture resolved agent settings, startup runtime
-paths, and the applicable model and execution-profile selections before
-execution. Harness launchers consume those captures.
+paths, and the applicable model selections before execution. Harness launchers consume those captures.
 Continuations retain the original capture; subsequent independent messages/runs
 read and validate current files. OAuth material and ACP environment values are
 not persisted in snapshots.

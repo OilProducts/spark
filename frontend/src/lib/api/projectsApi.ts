@@ -123,7 +123,6 @@ export interface ProjectRecordResponse {
     last_accessed_at?: string | null
     is_favorite: boolean
     active_conversation_id?: string | null
-    execution_profile_id?: string | null
     is_default: boolean
     folder_exists: boolean
 }
@@ -149,7 +148,6 @@ function parseProjectRecordResponse(value: unknown): ProjectRecordResponse | nul
         last_accessed_at: asOptionalNullableString(record.last_accessed_at),
         is_favorite: record.is_favorite === true,
         active_conversation_id: asOptionalNullableString(record.active_conversation_id),
-        execution_profile_id: asOptionalNullableString(record.execution_profile_id),
         is_default: record.is_default === true,
         folder_exists: record.folder_exists !== false,
     }
@@ -328,12 +326,10 @@ export async function registerProjectValidated(projectPath: string): Promise<Pro
 }
 
 export async function updateProjectStateValidated(payload: {
-    expected_revision?: string
     project_path: string
     is_favorite?: boolean | null
     last_accessed_at?: string | null
     active_conversation_id?: string | null
-    execution_profile_id?: string | null
 }): Promise<ProjectRecordResponse> {
     return fetchWorkspaceJsonValidated(
         '/projects/state',
