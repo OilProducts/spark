@@ -120,10 +120,6 @@ impl ConversationStore {
                 );
             }
         }
-        // A deferred collection keeps every file; the next startup retries it.
-        if let Err(error) = store.collect_tool_output_garbage() {
-            eprintln!("Deferred tool output cleanup: {error}");
-        }
         let store = Arc::new(store);
         let weak = Arc::downgrade(&store);
         std::thread::spawn(move || loop {
@@ -137,53 +133,6 @@ impl ConversationStore {
             }
         });
         Ok(store)
-    }
-
-    /// Recovery collection of tool-output blobs nothing needs: no live row
-    /// references them (an old version a commit replaced, a tombstoned
-    /// segment's output, or an abandoned publication). Candidates are removed
-    /// only behind the cleanup barrier after rechecking their references, so
-    /// a commit that references one first keeps it. Returns the number of
-    /// removed files.
-    #[doc(hidden)]
-    pub fn collect_tool_output_garbage(&self) -> Result<usize> {
-        // ponytail: scans every conversation directory once per startup;
-        // record candidates in a table if that grows slow.
-        let mut candidates = Vec::new();
-        for project in self.registry.list_project_records()? {
-            let dir = self
-                .registry
-                .project_paths(&project.project_path)?
-                .conversations_dir;
-            for root in read_dir_or_empty(&dir)? {
-                for file in read_dir_or_empty(&root.join(super::tool_output::TOOL_OUTPUT_DIR_NAME))?
-                {
-                    let path = self.home_relative(&file);
-                    if !self.database.read(|read| read.has_live_reference(&path))? {
-                        candidates.push((file, path));
-                    }
-                }
-            }
-        }
-        if candidates.is_empty() {
-            return Ok(0);
-        }
-        self.database.after_checkpoint(|view| {
-            let mut removed = 0;
-            for (file, path) in &candidates {
-                if view.has_live_reference_under(path)? {
-                    continue;
-                }
-                match fs::remove_file(file) {
-                    Ok(()) => removed += 1,
-                    Err(source) if source.kind() == ErrorKind::NotFound => {}
-                    Err(source) => {
-                        return Err(StorageError::io("delete tool output", file, source))
-                    }
-                }
-            }
-            Ok(removed)
-        })
     }
 
     pub fn home_dir(&self) -> &Path {

@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -378,9 +377,10 @@ impl ConversationRepository {
     }
 
     /// Read one segment's externalized tool output. Returns `None` when the
-    /// segment's output is stored inline or the conversation is unknown. A
-    /// segment that holds only a preview whose full output is missing is an
-    /// error (`NotFound` I/O), never its preview passed off as complete.
+    /// segment's output is stored inline, or the conversation/segment is
+    /// unknown, deleted, or in another project. A segment that holds only a
+    /// preview whose full output is missing is an error (`NotFound` I/O),
+    /// never its preview passed off as complete.
     pub fn read_segment_tool_output(
         &self,
         conversation_id: &str,
@@ -388,41 +388,38 @@ impl ConversationRepository {
         segment_id: &str,
     ) -> Result<Option<String>> {
         let expected = self.expected_project(project_path)?;
-        let Some(project_path) = self.conversation_project_path(conversation_id)? else {
-            return Ok(None);
-        };
-        if expected.is_some_and(|expected| expected != project_path) {
-            return Ok(None);
-        }
-        let Some(segment) = self.read_segment(conversation_id, segment_id)? else {
-            return Ok(None);
-        };
-        let tool_call = &segment["tool_call"];
-        let missing = |path: PathBuf| {
-            StorageError::io(
-                "read segment tool output",
-                path,
-                std::io::Error::from(std::io::ErrorKind::NotFound),
-            )
-        };
-        let Some(artifact) = tool_call["output_artifact"]
-            .as_str()
-            .and_then(crate::conversation::safe_tool_output_artifact)
-        else {
-            return if tool_call["output_truncated"] == true {
-                Err(missing(PathBuf::from(segment_id)))
-            } else {
-                Ok(None)
+        self.store.database().read(|read| {
+            let Some((project_path, deleted)) = read.conversation_location(conversation_id)? else {
+                return Ok(None);
             };
-        };
-        let path = self
-            .store
-            .conversation_root(&project_path, conversation_id)?
-            .join(artifact);
-        match fs::read_to_string(&path) {
-            Ok(output) => Ok(Some(output)),
-            Err(source) => Err(StorageError::io("read segment tool output", &path, source)),
-        }
+            if deleted
+                || expected
+                    .as_deref()
+                    .is_some_and(|expected| expected != project_path)
+            {
+                return Ok(None);
+            }
+            let Some(segment) = crate::conversation::payload(
+                read.connection(),
+                "SELECT payload FROM segments WHERE conversation_id = ?1 AND segment_id = ?2 \
+                 AND deleted = 0",
+                [conversation_id, segment_id],
+            )?
+            else {
+                return Ok(None);
+            };
+            if segment["tool_call"]["output_truncated"] != true {
+                return Ok(None);
+            }
+            match read.tool_output(conversation_id, segment_id)? {
+                Some(output) => Ok(Some(output)),
+                None => Err(StorageError::io(
+                    "read segment tool output",
+                    PathBuf::from(segment_id),
+                    std::io::Error::from(std::io::ErrorKind::NotFound),
+                )),
+            }
+        })
     }
 
     pub fn read_codex_jsonrpc_trace(

@@ -1,10 +1,10 @@
 //! Tool-output externalization.
 //!
-//! Durable transcripts store a bounded tool-output preview; full outputs live
-//! in immutable blobs under `conversations/<id>/tool-output/`, written and
-//! synced before the transaction that references them and fetched on demand.
-//! Each output version gets its own file name, so bytes a committed segment
-//! references are never overwritten.
+//! Durable transcripts store a bounded tool-output preview. Conversation tool
+//! outputs live in the `tool_outputs` table in `state.sqlite3` (written in the
+//! same transaction as the segment); workflow run transcripts still externalize
+//! to files under `tool-output/` via [`externalize_segment_tool_output`] and
+//! [`externalize_tool_output`].
 
 use serde_json::{json, Value};
 
@@ -16,7 +16,30 @@ use super::records::TranscriptSegment;
 /// Largest tool output stored inline in the durable transcript. Larger outputs
 /// are externalized and the inline value becomes a preview of this size.
 pub const TOOL_OUTPUT_INLINE_LIMIT_BYTES: usize = 8 * 1024;
-pub(crate) const TOOL_OUTPUT_DIR_NAME: &str = "tool-output";
+const TOOL_OUTPUT_DIR_NAME: &str = "tool-output";
+
+/// Truncate an oversized tool output on `segment` for inline storage, returning
+/// the full output to store in `tool_outputs`.
+///
+/// Returns `None` when the segment has no string output, the output fits
+/// inline, or the output is already a preview (`output_truncated: true`).
+pub(crate) fn take_oversized_tool_output(segment: &mut TranscriptSegment) -> Option<String> {
+    let tool_call = segment.tool_call.as_mut().and_then(Value::as_object_mut)?;
+    if tool_call.get("output_truncated").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let output = tool_call.get("output").and_then(Value::as_str)?;
+    if output.len() <= TOOL_OUTPUT_INLINE_LIMIT_BYTES {
+        return None;
+    }
+    let full = output.to_string();
+    let (preview, _) = truncate_utf8(&full, TOOL_OUTPUT_INLINE_LIMIT_BYTES);
+    tool_call.insert("output".to_string(), json!(preview));
+    tool_call.insert("output_size".to_string(), json!(full.len()));
+    tool_call.insert("output_truncated".to_string(), json!(true));
+    tool_call.remove("output_artifact");
+    Some(full)
+}
 
 /// Externalize an oversized tool output from `segment` into a new blob.
 ///
@@ -39,26 +62,6 @@ pub(crate) fn externalize_tool_output(
     artifact_id: &str,
     tool_call: &mut serde_json::Map<String, Value>,
 ) -> Result<()> {
-    externalize(root, artifact_id, tool_call, false)
-}
-
-/// Conversations: a new immutable file per output version.
-pub(crate) fn externalize_conversation_segment_tool_output(
-    root: &std::path::Path,
-    segment: &mut TranscriptSegment,
-) -> Result<()> {
-    let Some(tool_call) = segment.tool_call.as_mut().and_then(Value::as_object_mut) else {
-        return Ok(());
-    };
-    externalize(root, &segment.id, tool_call, true)
-}
-
-fn externalize(
-    root: &std::path::Path,
-    artifact_id: &str,
-    tool_call: &mut serde_json::Map<String, Value>,
-    versioned: bool,
-) -> Result<()> {
     if tool_call.get("output_truncated").and_then(Value::as_bool) == Some(true) {
         return Ok(());
     }
@@ -69,14 +72,7 @@ fn externalize(
         return Ok(());
     }
     let output = output.to_string();
-    let artifact = if versioned {
-        format!(
-            "{TOOL_OUTPUT_DIR_NAME}/{artifact_id}.{}.txt",
-            uuid::Uuid::new_v4().simple()
-        )
-    } else {
-        format!("{TOOL_OUTPUT_DIR_NAME}/{artifact_id}.txt")
-    };
+    let artifact = format!("{TOOL_OUTPUT_DIR_NAME}/{artifact_id}.txt");
     write_text_atomic(root.join(&artifact), &output)?;
     let (preview, _) = truncate_utf8(&output, TOOL_OUTPUT_INLINE_LIMIT_BYTES);
     tool_call.insert("output".to_string(), json!(preview));
@@ -84,15 +80,6 @@ fn externalize(
     tool_call.insert("output_truncated".to_string(), json!(true));
     tool_call.insert("output_artifact".to_string(), json!(artifact));
     Ok(())
-}
-
-/// A stored `output_artifact` path when it names a file directly inside the
-/// conversation's tool-output directory.
-pub(crate) fn safe_tool_output_artifact(artifact: &str) -> Option<&str> {
-    let name = artifact
-        .strip_prefix(TOOL_OUTPUT_DIR_NAME)?
-        .strip_prefix('/')?;
-    is_safe_segment_file_id(name).then_some(artifact)
 }
 
 /// Guard sidecar file names against path traversal. Segment ids are generated

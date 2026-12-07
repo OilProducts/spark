@@ -6,7 +6,6 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 
 use rusqlite::{params, Transaction, TransactionBehavior};
@@ -31,7 +30,6 @@ pub fn seed_conversation_snapshot(store: &Arc<ConversationStore>, snapshot: &Val
         .ensure_project_paths(&meta.project_path)
         .expect("project paths");
     meta.project_path = paths.project_path;
-    let root = paths.conversations_dir.join(&id);
     let repository = ConversationRepository::new(store.clone());
     if meta.conversation_handle.is_empty() {
         meta.conversation_handle = repository
@@ -160,10 +158,6 @@ pub fn seed_conversation_snapshot(store: &Arc<ConversationStore>, snapshot: &Val
                     payload.to_string(),
                 ],
             )?;
-            if let Some(output) = payload["tool_call"]["output_artifact"].as_str() {
-                let blob = home_relative(store.home_dir(), &root.join(output));
-                put_blob_reference(tx, revision, &id, "tool_output", &segment.id, &blob)?;
-            }
         }
         let owner = |artifact_id: &str, artifact: &Value| {
             artifact["source_turn_id"]
@@ -263,11 +257,19 @@ pub fn put_blob_reference(
     )
 }
 
-fn home_relative(home: &Path, path: &Path) -> String {
-    path.strip_prefix(home)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
+/// An externalized tool output row for a seeded segment.
+pub fn put_tool_output(
+    tx: &Transaction<'_>,
+    conversation_id: &str,
+    segment_id: &str,
+    content: &str,
+) -> rusqlite::Result<usize> {
+    tx.execute(
+        "INSERT INTO tool_outputs (conversation_id, segment_id, content) \
+         VALUES (?1, ?2, ?3) \
+         ON CONFLICT (conversation_id, segment_id) DO UPDATE SET content = excluded.content",
+        params![conversation_id, segment_id, content],
+    )
 }
 
 fn truncate_text(value: &str, limit: usize) -> String {

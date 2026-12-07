@@ -267,7 +267,7 @@ fn project_chat_event_and_transcript_share_externalized_tool_output() {
     let root = project
         .conversations_dir
         .join("conversation-large-tool-output");
-    // The stored segment references one immutable blob.
+    // The stored segment is truncated inline; full output lives in SQLite `tool_outputs`.
     let snapshot = service
         .get_snapshot(
             "conversation-large-tool-output",
@@ -284,19 +284,32 @@ fn project_chat_event_and_transcript_share_externalized_tool_output() {
         .iter()
         .find(|segment| segment["kind"] == "tool_call")
         .expect("tool segment");
-    let artifact = segment["tool_call"]["output_artifact"]
-        .as_str()
-        .expect("externalized");
-    assert!(artifact.starts_with("tool-output/segment-tool-app-turn-tool-large."));
+    let segment_id = segment["id"].as_str().expect("segment id");
+    assert_eq!(segment["tool_call"]["output_truncated"], true);
+    assert_eq!(segment["tool_call"]["output_size"], full_output.len());
+    assert!(segment["tool_call"].get("output_artifact").is_none());
+    assert!(!root.join("tool-output").exists());
     assert_eq!(
-        fs::read_to_string(root.join(artifact)).expect("artifact"),
-        full_output
+        service
+            .get_segment_tool_output(
+                "conversation-large-tool-output",
+                segment_id,
+                Some("/projects/large-tool-output"),
+            )
+            .expect("full tool output"),
+        json!({
+            "output": full_output,
+            "output_size": full_output.len(),
+        })
     );
     assert!(snapshot["segments"]
         .as_array()
         .expect("segments")
         .iter()
-        .any(|segment| segment["tool_call"]["output_artifact"].as_str() == Some(artifact)));
+        .any(|segment| segment["id"] == segment_id
+            && segment["tool_call"]["output_truncated"] == true
+            && segment["tool_call"]["output_size"] == full_output.len()
+            && segment["tool_call"].get("output_artifact").is_none()));
 }
 
 #[test]
@@ -512,12 +525,6 @@ fn live_provider_event_write_failure_prevents_transcript_commit() {
             },
         )
         .expect("start turn");
-    let project = ProjectRegistry::new(&settings.data_dir)
-        .ensure_project_paths("/projects/provider-write-failure")
-        .expect("project paths");
-    let root = project
-        .conversations_dir
-        .join("conversation-provider-write-failure");
     let rows = || {
         crate::shared_store(&settings.data_dir)
             .database()
@@ -525,9 +532,13 @@ fn live_provider_event_write_failure_prevents_transcript_commit() {
             .expect("rows")
     };
     let before = rows();
-    // A file where tool output belongs makes the tool segment's end write fail.
-    fs::create_dir_all(&root).expect("conversation root");
-    fs::write(root.join("tool-output"), "").expect("block tool output");
+    // Inject a SQLite write failure on `tool_outputs` so the tool segment's commit fails.
+    crate::conversation_seed::write_rows(&crate::shared_store(&settings.data_dir), |tx, _| {
+        tx.execute_batch(
+            "CREATE TRIGGER fail_tool_output_insert BEFORE INSERT ON tool_outputs \
+             BEGIN SELECT RAISE(ABORT, 'injected tool_outputs write failure'); END;",
+        )
+    });
 
     let assistant_turn_id = prepared.assistant_turn_id.clone();
     let error = service

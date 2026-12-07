@@ -2,8 +2,8 @@
 //! single commit boundary.
 //!
 //! Every conversation entity is a row in the home's conversation database,
-//! the only authority for conversation state; attachment and tool-output
-//! bytes are immutable blobs it references. Services change a conversation
+//! the only authority for conversation state; attachment bytes are immutable
+//! blobs it references. Services change a conversation
 //! only through the typed operations on [`crate::ConversationRepository`]
 //! (see [`operations`]); each reads, validates and writes current rows in
 //! one transaction.
@@ -28,7 +28,6 @@ pub(crate) use store::remove_dir_if_exists;
 pub(crate) use store::{open_executions, EVENT_LOG_COLLECTION};
 pub(crate) use tool_output::{
     externalize_segment_tool_output, externalize_tool_output, is_safe_segment_file_id,
-    safe_tool_output_artifact,
 };
 
 pub use attachments::{turn_attachment_ids, ConversationAttachment, ATTACHMENTS_DIR_NAME};

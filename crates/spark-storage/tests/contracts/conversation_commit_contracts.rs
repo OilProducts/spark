@@ -11,7 +11,7 @@ use spark_storage::conversation::{
 };
 use spark_storage::{ConversationRepository, ConversationStore, ProjectRegistry, StorageError};
 
-use crate::conversation_seed::{put_blob_reference, write_rows};
+use crate::conversation_seed::{put_blob_reference, put_tool_output, write_rows};
 
 fn setup(project_path: &str) -> (tempfile::TempDir, ConversationRepository) {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -128,16 +128,6 @@ fn record_tool(
 /// The segment a tool call of `turn-assistant` writes.
 fn tool_segment_id(call_id: &str) -> String {
     format!("segment-tool-turn-assistant-{call_id}")
-}
-
-/// The blob a commit's tool segment references, relative to its conversation.
-fn output_artifact(commit: &ConversationCommit, call_id: &str) -> String {
-    changed(commit, EntityKind::Segment, &tool_segment_id(call_id))
-        .payload
-        .as_ref()
-        .and_then(|segment| segment["tool_call"]["output_artifact"].as_str())
-        .expect("output artifact")
-        .to_string()
 }
 
 /// Answer and settle `turn-assistant`.
@@ -1277,7 +1267,8 @@ fn tool_events_externalize_oversized_outputs() {
         &big_output,
     );
 
-    // The persisted transcript and the commit both carry the bounded preview.
+    // The persisted transcript and the commit both carry the bounded preview,
+    // with no output_artifact path and no filesystem blobs created.
     let persisted = snapshot(&repo, "conversation-h");
     let stored_segment = |id: &str| {
         persisted["segments"]
@@ -1295,6 +1286,7 @@ fn tool_events_externalize_oversized_outputs() {
         big_output.len()
     );
     assert!(stored["output"].as_str().expect("preview").len() <= TOOL_OUTPUT_INLINE_LIMIT_BYTES);
+    assert!(stored.get("output_artifact").is_none(), "{stored}");
     assert_eq!(
         changed(&commit, EntityKind::Segment, &segment_id)
             .payload
@@ -1303,25 +1295,23 @@ fn tool_events_externalize_oversized_outputs() {
         true
     );
 
-    // An immutable blob holds the full output and serves the read path.
-    let artifact = stored["output_artifact"].as_str().expect("artifact");
-    assert!(
-        artifact.starts_with(&format!("tool-output/{segment_id}.")),
-        "{artifact}"
-    );
-    let sidecar = conversation_dir(&temp, project_path, "conversation-h").join(artifact);
-    assert_eq!(fs::read_to_string(&sidecar).expect("sidecar"), big_output);
+    // Full output lives in SQLite `tool_outputs`, never under `tool-output/`.
+    assert!(!conversation_dir(&temp, project_path, "conversation-h")
+        .join("tool-output")
+        .exists());
     assert_eq!(read_output(&segment_id), Some(big_output.clone()));
 
-    // Unsafe segment ids stay inline and never touch the filesystem.
+    // Non-filesystem-safe segment ids are also stored safely in SQLite without
+    // touching the filesystem.
     let unsafe_id = tool_segment_id("../escape");
     let unsafe_stored = stored_segment(&unsafe_id);
-    assert!(unsafe_stored.get("output_truncated").is_none());
-    assert_eq!(unsafe_stored["output"], json!(big_output));
-    assert_eq!(read_output(&unsafe_id), None);
+    assert_eq!(unsafe_stored["output_truncated"], true);
+    assert_eq!(read_output(&unsafe_id), Some(big_output.clone()));
+    assert!(!conversation_dir(&temp, project_path, "conversation-h")
+        .join("tool-output")
+        .exists());
 
-    // An event echoing the preview must not overwrite the blob with
-    // truncated content or drop its reference.
+    // An event echoing the already-truncated preview preserves the `tool_outputs` row.
     record(
         &repo,
         "conversation-h",
@@ -1334,24 +1324,43 @@ fn tool_events_externalize_oversized_outputs() {
             "status": "complete",
         })),
     );
-    assert_eq!(fs::read_to_string(&sidecar).expect("sidecar"), big_output);
     assert_eq!(read_output(&segment_id), Some(big_output.clone()));
 
-    // A new output version gets a new blob; the old bytes stay until cleanup.
+    // A new oversized output replaces the stored row in place.
     let second_output = "z".repeat(TOOL_OUTPUT_INLINE_LIMIT_BYTES * 2);
-    let replaced = record_tool(
+    record_tool(
         &repo,
         "conversation-h",
         project_path,
         "call-1",
         &second_output,
     );
-    assert_ne!(output_artifact(&replaced, "call-1"), artifact);
-    assert_eq!(
-        fs::read_to_string(&sidecar).expect("old blob kept"),
-        big_output
-    );
     assert_eq!(read_output(&segment_id), Some(second_output));
+
+    // A new oversized output with the same preview prefix and byte length still
+    // updates the stored `tool_outputs` row.
+    let same_prefix_different_tail =
+        format!("{}TAIL", "z".repeat(TOOL_OUTPUT_INLINE_LIMIT_BYTES * 2 - 4));
+    record_tool(
+        &repo,
+        "conversation-h",
+        project_path,
+        "call-1",
+        &same_prefix_different_tail,
+    );
+    assert_eq!(read_output(&segment_id), Some(same_prefix_different_tail));
+
+    // Replacing a truncated tool output with a small inline output deletes its
+    // `tool_outputs` row in the same transaction.
+    record_tool(&repo, "conversation-h", project_path, "call-1", "short");
+    assert_eq!(read_output(&segment_id), None);
+    assert_eq!(
+        repo.store()
+            .database()
+            .read(|read| read.tool_output("conversation-h", &segment_id))
+            .unwrap(),
+        None
+    );
 }
 
 /// A launch or recovery result is recorded only while its target still
@@ -1773,22 +1782,18 @@ fn failed_transactions_roll_back_rows() {
     assert_eq!(mode_changes, 1);
 }
 
-/// Externalized output is read from its blob; inline output has no blob;
-/// a preview whose blob is missing is an error, never complete output.
+/// Externalized output is read from `tool_outputs`; inline output returns
+/// `None`; a preview whose `tool_outputs` row is missing is an error, never
+/// complete output. Project scoping and conversation deletion are respected.
 #[test]
 fn segment_tool_output_distinguishes_inline_present_and_missing_bytes() {
     let project_path = "/projects/tool-output-reads";
-    let (temp, repo) = setup(project_path);
-    let root = conversation_dir(&temp, project_path, "conversation-reads");
-    fs::create_dir_all(root.join("tool-output")).unwrap();
-    fs::write(root.join("tool-output/present.txt"), "full present output").unwrap();
+    let (_temp, repo) = setup(project_path);
     start(&repo, "conversation-reads", project_path, "Read outputs");
     for tool_call in [
         json!({"id": "inline", "output": "inline output"}),
-        json!({"id": "present", "output": "PREVIEW", "output_truncated": true,
-            "output_size": 19, "output_artifact": "tool-output/present.txt"}),
-        json!({"id": "missing", "output": "ONLY PREVIEW", "output_truncated": true,
-            "output_size": 100000, "output_artifact": "tool-output/missing.txt"}),
+        json!({"id": "present", "output": "PREVIEW", "output_truncated": true, "output_size": 19}),
+        json!({"id": "missing", "output": "ONLY PREVIEW", "output_truncated": true, "output_size": 100000}),
     ] {
         record(
             &repo,
@@ -1798,6 +1803,14 @@ fn segment_tool_output_distinguishes_inline_present_and_missing_bytes() {
         )
         .expect("tool commit");
     }
+    write_rows(repo.store(), |tx, _| {
+        put_tool_output(
+            tx,
+            "conversation-reads",
+            &tool_segment_id("present"),
+            "full present output",
+        )
+    });
     let read = |call_id: &str| {
         repo.read_segment_tool_output(
             "conversation-reads",
@@ -1814,102 +1827,26 @@ fn segment_tool_output_distinguishes_inline_present_and_missing_bytes() {
         read("missing"),
         Err(StorageError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound
     ));
-}
-
-/// Recovery collects tool-output blobs nothing needs, only behind the
-/// cleanup barrier: an output version a later event replaced, a tombstoned
-/// segment's output, and a publication whose transaction failed. Live bytes
-/// stay; a deferred barrier keeps everything until the next startup retries.
-#[test]
-fn recovery_collects_unreferenced_tool_outputs_behind_the_barrier() {
-    let project_path = "/projects/tool-output-garbage";
-    let (temp, repo) = setup(project_path);
-    let conversation = "conversation-garbage";
-    let root = conversation_dir(&temp, project_path, conversation);
-    let blobs = || -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(root.join("tool-output"))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
-    };
-
-    start(&repo, conversation, project_path, "Run tools");
-    record_tool(
-        &repo,
-        conversation,
-        project_path,
-        "replaced",
-        &big_output("a"),
-    );
-    record_tool(
-        &repo,
-        conversation,
-        project_path,
-        "removed",
-        &big_output("b"),
-    );
-    assert_eq!(blobs().len(), 2);
-    // A new version replaces the first; the other segment is tombstoned.
-    let second = record_tool(
-        &repo,
-        conversation,
-        project_path,
-        "replaced",
-        &big_output("c"),
-    );
-    write_rows(repo.store(), |tx, revision| {
-        let removed = tool_segment_id("removed");
-        tx.execute(
-            "UPDATE blob_references SET deleted = 1, revision = ?1 WHERE conversation_id = ?2 \
-             AND owner_kind = 'tool_output' AND owner_id = ?3",
-            rusqlite::params![revision, conversation, removed],
-        )?;
-        tx.execute(
-            "UPDATE segments SET deleted = 1, revision = ?1 WHERE conversation_id = ?2 \
-             AND segment_id = ?3",
-            rusqlite::params![revision, conversation, removed],
-        )
-    });
-    // A publication whose transaction failed leaves its blob unreferenced.
-    fs::write(
-        root.join("tool-output/segment-abandoned.0.txt"),
-        big_output("d"),
-    )
-    .unwrap();
-    let live_blob = output_artifact(&second, "replaced")
-        .trim_start_matches("tool-output/")
-        .to_string();
-    let before = blobs();
-    assert_eq!(before.len(), 4, "{before:?}");
-
-    // A busy barrier removes nothing.
-    repo.store()
-        .database()
-        .fail_next_checkpoints([spark_storage::conversation::CheckpointFault::Busy]);
-    assert!(matches!(
-        repo.store().collect_tool_output_garbage(),
-        Err(StorageError::CleanupDeferred { .. })
-    ));
-    assert_eq!(blobs(), before);
-
-    // The next startup collects exactly the garbage.
-    drop(repo);
-    let repo = ConversationRepository::new(
-        ConversationStore::open(temp.path().join("spark-home")).expect("reopen"),
-    );
-    assert_eq!(blobs(), vec![live_blob]);
     assert_eq!(
         repo.read_segment_tool_output(
-            conversation,
-            Some(project_path),
-            &tool_segment_id("replaced")
+            "conversation-reads",
+            Some("/projects/other"),
+            &tool_segment_id("present"),
         )
         .unwrap(),
-        Some(big_output("c"))
+        None
     );
-    assert_eq!(repo.store().collect_tool_output_garbage().unwrap(), 0);
+
+    repo.delete_conversation("conversation-reads", project_path)
+        .unwrap();
+    assert_eq!(read("present").unwrap(), None);
+    assert_eq!(
+        repo.store()
+            .database()
+            .read(|read| read.tool_output("conversation-reads", &tool_segment_id("present")))
+            .unwrap(),
+        None
+    );
 }
 
 /// An open store checkpoints written transactions in the background.
@@ -1928,189 +1865,8 @@ fn open_store_checkpoints_writes_periodically() {
     }
 }
 
-const SHARED_ID_CHILD_ENV: &str = "SPARK_SHARED_CONVERSATION_ID_CHILD";
-
-/// Two registered projects can hold conversation directories of the same
-/// id (an abandoned publication has no SQL owner). Collection and reopening
-/// must finish, so the work runs in a child process bounded by a deadline.
-#[test]
-fn collection_finishes_when_projects_share_a_conversation_directory_name() {
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "conversation_commit_contracts::shared_conversation_id_collection_child",
-            "--nocapture",
-        ])
-        .env(SHARED_ID_CHILD_ENV, "1")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("child test");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while child.try_wait().unwrap().is_none() {
-        if std::time::Instant::now() > deadline {
-            child.kill().unwrap();
-            panic!("collection did not finish: {:?}", child.wait_with_output());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert!(
-        String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-        "{output:?}"
-    );
-}
-
-#[test]
-fn shared_conversation_id_collection_child() {
-    if std::env::var_os(SHARED_ID_CHILD_ENV).is_none() {
-        return;
-    }
-    let (live_project, other_project) = ("/projects/shared-a", "/projects/shared-b");
-    let (temp, repo) = setup(live_project);
-    let id = "conversation-shared";
-    start(&repo, id, live_project, "Run a tool");
-    let commit = record_tool(&repo, id, live_project, "live", &big_output("a"));
-    let live_root = conversation_dir(&temp, live_project, id);
-    let live_blob = live_root.join(output_artifact(&commit, "live"));
-    // Abandoned blobs under the same id: one beside the live conversation,
-    // one in another registered project's directory of that id.
-    let abandoned_here = live_root.join("tool-output/segment-gone.0.txt");
-    fs::write(&abandoned_here, big_output("c")).unwrap();
-    let other_root = conversation_dir(&temp, other_project, id);
-    fs::create_dir_all(other_root.join("tool-output")).unwrap();
-    let abandoned_there = other_root.join("tool-output/segment-gone.1.txt");
-    fs::write(&abandoned_there, big_output("d")).unwrap();
-
-    assert_eq!(repo.store().collect_tool_output_garbage().unwrap(), 2);
-    assert!(!abandoned_here.exists() && !abandoned_there.exists());
-    fs::write(&abandoned_there, big_output("d")).unwrap();
-    drop(repo);
-    let _repo = ConversationRepository::new(
-        ConversationStore::open(temp.path().join("spark-home")).expect("reopen"),
-    );
-    assert!(!abandoned_there.exists());
-    assert_eq!(fs::read_to_string(&live_blob).unwrap(), big_output("a"));
-}
-
 fn big_output(fill: &str) -> String {
     fill.repeat(TOOL_OUTPUT_INLINE_LIMIT_BYTES * 2)
-}
-
-/// Every blob a live row of `conversation` references exists.
-fn assert_live_references_exist(
-    store: &ConversationStore,
-    conversation: &str,
-    root: &std::path::Path,
-) {
-    let stored = store
-        .database()
-        .read(|read| read.conversation(conversation))
-        .unwrap()
-        .expect("live conversation");
-    for segment in &stored.segments {
-        if let Some(artifact) = segment
-            .pointer("/tool_call/output_artifact")
-            .and_then(Value::as_str)
-        {
-            assert!(root.join(artifact).is_file(), "missing {artifact}");
-        }
-    }
-    for (id, blob_path, ..) in &stored.attachments {
-        assert!(store.home_dir().join(blob_path).is_file(), "missing {id}");
-    }
-}
-
-/// Seed checkpointed row A referencing blob A, replace it with B under
-/// NORMAL, and no checkpoint barrier that is busy, incomplete, without a WAL
-/// or failing unlinks A; once one succeeds A goes, and after reopening the
-/// surviving row still references existing bytes.
-#[test]
-fn replaced_output_bytes_survive_every_failed_checkpoint_barrier() {
-    use spark_storage::conversation::CheckpointFault;
-    let project_path = "/projects/barrier-blobs";
-    let (temp, repo) = setup(project_path);
-    let conversation = "conversation-barrier";
-    let root = conversation_dir(&temp, project_path, conversation);
-    start(&repo, conversation, project_path, "Run a tool");
-    let a = record_tool(&repo, conversation, project_path, "tool", &big_output("a"));
-    let blob_a = root.join(output_artifact(&a, "tool"));
-    repo.store()
-        .database()
-        .after_checkpoint(|_| Ok(()))
-        .unwrap();
-    let b = record_tool(&repo, conversation, project_path, "tool", &big_output("b"));
-    let blob_b = root.join(output_artifact(&b, "tool"));
-    assert_ne!(blob_a, blob_b);
-
-    for fault in [
-        CheckpointFault::Busy,
-        CheckpointFault::Incomplete,
-        CheckpointFault::NoWal,
-        CheckpointFault::Error,
-    ] {
-        repo.store().database().fail_next_checkpoints([fault]);
-        let error = repo.store().collect_tool_output_garbage().unwrap_err();
-        assert!(
-            matches!(error, StorageError::CleanupDeferred { .. }),
-            "{fault:?}: {error}"
-        );
-        assert_eq!(fs::read_to_string(&blob_a).unwrap(), big_output("a"));
-    }
-    assert_eq!(repo.store().collect_tool_output_garbage().unwrap(), 1);
-    assert!(!blob_a.exists());
-
-    drop(repo);
-    let repo = ConversationRepository::new(
-        ConversationStore::open(temp.path().join("spark-home")).expect("reopen"),
-    );
-    assert_live_references_exist(repo.store(), conversation, &root);
-    assert_eq!(
-        repo.read_segment_tool_output(conversation, Some(project_path), &tool_segment_id("tool"))
-            .unwrap(),
-        Some(big_output("b"))
-    );
-}
-
-/// Collection running beside events that keep replacing an output never
-/// removes bytes a live row references.
-#[test]
-fn references_survive_collection_running_beside_commits() {
-    let project_path = "/projects/concurrent-collection";
-    let (temp, repo) = setup(project_path);
-    let conversation = "conversation-concurrent";
-    let root = conversation_dir(&temp, project_path, conversation);
-    start(&repo, conversation, project_path, "Run a tool");
-    let done = std::sync::atomic::AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            while !done.load(std::sync::atomic::Ordering::SeqCst) {
-                repo.store().collect_tool_output_garbage().unwrap();
-            }
-        });
-        for index in 0..40 {
-            record_tool(
-                &repo,
-                conversation,
-                project_path,
-                "tool",
-                &big_output(&format!("{index:02}")),
-            );
-            assert_live_references_exist(repo.store(), conversation, &root);
-        }
-        done.store(true, std::sync::atomic::Ordering::SeqCst);
-    });
-    assert_eq!(
-        repo.read_segment_tool_output(conversation, Some(project_path), &tool_segment_id("tool"))
-            .unwrap(),
-        Some(big_output("39"))
-    );
-    drop(repo);
-    let store = ConversationStore::open(temp.path().join("spark-home")).unwrap();
-    assert_live_references_exist(&store, conversation, &root);
-    let remaining = fs::read_dir(root.join("tool-output")).unwrap().count();
-    assert_eq!(remaining, 1, "old versions are collected");
 }
 
 /// A conversation with an attached upload and an old draft, in a closed store.
@@ -2267,9 +2023,10 @@ fn a_conversation_with_an_unsupported_settings_schema_version_does_not_load() {
 
 const CRASH_CHILD_ENV: &str = "SPARK_CONVERSATION_CRASH_CHILD_HOME";
 
-/// A process killed (aborted) in the middle of a SQL transaction, after
-/// publishing its blob. This is a process-crash check, not a power-loss
-/// check: the OS still writes everything the process handed it.
+/// A process killed (aborted) in the middle of a SQL transaction rolls back
+/// uncommitted rows (including `tool_outputs`) and revision allocation. This
+/// is a process-crash check, not a power-loss check: the OS still writes
+/// everything the process handed it.
 #[test]
 fn a_killed_process_keeps_committed_state_and_abandons_the_rest() {
     let temp = tempfile::tempdir().unwrap();
@@ -2286,16 +2043,8 @@ fn a_killed_process_keeps_committed_state_and_abandons_the_rest() {
     assert!(!output.status.success(), "the child aborts: {output:?}");
     let project_path = "/projects/killed";
     let conversation = "conversation-killed";
-    let root = conversation_dir(&temp, project_path, conversation);
-    let abandoned_blob = root.join("tool-output/segment-abandoned.0.txt");
-    assert!(
-        abandoned_blob.is_file(),
-        "the child reached its crash point"
-    );
 
     let repo = ConversationRepository::new(ConversationStore::open(&home).unwrap());
-    // Startup collects the unreferenced blob behind the barrier.
-    assert!(!abandoned_blob.exists());
     let stored = repo
         .store()
         .database()
@@ -2304,9 +2053,17 @@ fn a_killed_process_keeps_committed_state_and_abandons_the_rest() {
         .unwrap();
     let turns: Vec<_> = stored.turns.iter().map(|(id, ..)| id.as_str()).collect();
     assert_eq!(turns, vec!["turn-user", "turn-assistant"]);
-    // The event committed before the crash is kept.
+    // The event committed before the crash is kept; the aborted transaction's
+    // turn and tool_outputs row were rolled back.
     assert_eq!(stored.turns[1].2["status"], "streaming");
     assert!(stored.segments.is_empty());
+    assert_eq!(
+        repo.store()
+            .database()
+            .read(|read| read.tool_output(conversation, "segment-abandoned"))
+            .unwrap(),
+        None
+    );
     // The aborted transaction's revision was never allocated.
     let watermark = repo
         .store()
@@ -2341,15 +2098,7 @@ fn process_kill_child() {
         json!({"kind": "token_usage_updated", "token_usage": {"total_tokens": 1}}),
     )
     .expect("event commit");
-    // A publication: durable blob first, then a transaction that never commits.
-    let root = ProjectRegistry::new(&home)
-        .project_paths(project_path)
-        .unwrap()
-        .conversations_dir
-        .join(conversation);
-    let blob = root.join("tool-output/segment-abandoned.0.txt");
-    fs::create_dir_all(blob.parent().unwrap()).unwrap();
-    fs::write(&blob, big_output("z")).unwrap();
+    // A transaction that writes a turn and a tool output, then aborts before commit.
     let store = repo.store();
     write_rows(store, |tx, revision| -> rusqlite::Result<()> {
         tx.execute(
@@ -2370,18 +2119,7 @@ fn process_kill_child() {
                 .to_string(),
             ],
         )?;
-        put_blob_reference(
-            tx,
-            revision,
-            conversation,
-            "tool_output",
-            "segment-abandoned",
-            &blob
-                .strip_prefix(store.home_dir())
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/"),
-        )?;
+        put_tool_output(tx, conversation, "segment-abandoned", &big_output("z"))?;
         std::process::abort()
     });
 }

@@ -2483,6 +2483,9 @@ async fn live_route_streams_workflow_log_tail_and_new_milestones() {
     trigger_project(&settings, &project_path);
     let project_path_text = project_path.to_string_lossy().to_string();
 
+    // Built first: startup recovery fails non-terminal runs seeded before app startup.
+    let app = crate::store_app_default(settings.clone());
+
     // Seed one milestone before any stream connects: it must arrive as the
     // initial tail for include_workflow_log subscribers.
     let store = RunStore::for_settings(&settings);
@@ -2498,8 +2501,6 @@ async fn live_route_streams_workflow_log_tail_and_new_milestones() {
     let seeded_entries =
         project_run_milestones(&settings, "run-log-seeded", &[]).expect("seed milestones");
     assert_eq!(seeded_entries.len(), 1);
-
-    let app = crate::store_app_default(settings.clone());
 
     let workflow_live = request(
         app.clone(),
