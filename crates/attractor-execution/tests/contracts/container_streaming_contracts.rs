@@ -881,9 +881,8 @@ impl spark_agent_adapter::CodergenBackend for ContainerTranscriptBackend {
     {
         let sink = event_sink.expect("worker event sink");
         let send = |unit: serde_json::Value| {
-            let ev = spark_agent_adapter::CodergenEvent::new(
-                "turn_stream_event",
-                BTreeMap::from([("turn_stream_event".to_string(), unit)]),
+            let ev = spark_agent_adapter::CodergenStreamEvent::TurnEvent(
+                serde_json::from_value(unit).expect("turn stream event"),
             );
             sink(ev.clone());
             ev

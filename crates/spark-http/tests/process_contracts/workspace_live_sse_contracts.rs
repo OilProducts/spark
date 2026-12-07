@@ -3502,25 +3502,19 @@ impl spark_agent_adapter::CodergenBackend for SlowStreamingCodergenBackend {
 
     fn run_with_event_sink(
         &mut self,
-        request: spark_agent_adapter::CodergenBackendRequest,
+        _request: spark_agent_adapter::CodergenBackendRequest,
         event_sink: Option<spark_agent_adapter::CodergenEventSink>,
     ) -> Result<spark_agent_adapter::CodergenBackendOutput, spark_agent_adapter::CodergenError>
     {
-        let streamed = spark_agent_adapter::CodergenEvent::new(
-            "rust_agent_session_event",
-            std::collections::BTreeMap::from([
-                ("node_id".to_string(), json!(request.node_id.clone())),
-                (
-                    "turn_stream_event".to_string(),
-                    json!({
-                        "kind": "content_completed",
-                        "channel": "assistant",
-                        "content_delta": "Mid-node text",
-                        "message": "Mid-node text",
-                        "source": {"backend": "codex_app_server"},
-                    }),
-                ),
-            ]),
+        let streamed = spark_agent_adapter::CodergenStreamEvent::TurnEvent(
+            serde_json::from_value(json!({
+                "kind": "content_completed",
+                "channel": "assistant",
+                "content_delta": "Mid-node text",
+                "message": "Mid-node text",
+                "source": {"backend": "codex_app_server"},
+            }))
+            .expect("turn stream event"),
         );
         if let Some(sink) = &event_sink {
             sink(streamed.clone());

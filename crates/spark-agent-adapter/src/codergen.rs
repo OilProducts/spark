@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::agent::AgentThreadResumeFailure;
 use crate::status_envelope::{
     build_contract_repair_prompt, build_decision_envelope_prompt_appendix,
     build_in_session_contract_repair_prompt, coerce_structured_text_outcome,
@@ -18,6 +19,7 @@ use attractor_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use spark_common::debug::{CODEX_JSONRPC_TRACE_FILE_NAME, CODEX_JSONRPC_TRACE_PATH_METADATA_KEY};
+use spark_common::events::{TurnStreamEvent, TurnStreamEventKind};
 use spark_storage::{
     write_json_atomic, write_text_atomic, ConversationRepository, ConversationStore,
     JsonWriteOptions, StorageError,
@@ -71,15 +73,32 @@ pub enum CodergenError {
     Artifact(String),
 }
 
-fn option_store_eq(a: &Option<Arc<ConversationStore>>, b: &Option<Arc<ConversationStore>>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-        (None, None) => true,
-        _ => false,
+/// Pointer-equality wrapper around `Arc<ConversationStore>` so request and
+/// session structs can derive `PartialEq`.
+#[derive(Debug, Clone)]
+pub struct ConversationStoreRef(pub Arc<ConversationStore>);
+
+impl PartialEq for ConversationStoreRef {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl From<Arc<ConversationStore>> for ConversationStoreRef {
+    fn from(store: Arc<ConversationStore>) -> Self {
+        Self(store)
+    }
+}
+
+impl std::ops::Deref for ConversationStoreRef {
+    type Target = Arc<ConversationStore>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CodergenRequest {
     pub node_id: String,
     pub node: DotNode,
@@ -102,27 +121,10 @@ pub struct CodergenRequest {
     pub owner_clarifications: Vec<OwnerClarification>,
     /// Optional SQLite conversation store for recording live steers on `run_node` transcripts.
     #[serde(skip)]
-    pub conversation_store: Option<Arc<ConversationStore>>,
+    pub conversation_store: Option<ConversationStoreRef>,
     /// Normalized project path matching the SQLite `run_node` conversation row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_project_path: Option<String>,
-}
-
-impl PartialEq for CodergenRequest {
-    fn eq(&self, other: &Self) -> bool {
-        self.node_id == other.node_id
-            && self.node == other.node
-            && self.graph == other.graph
-            && self.context == other.context
-            && self.logs_root == other.logs_root
-            && self.settings == other.settings
-            && self.project_path == other.project_path
-            && self.metadata == other.metadata
-            && self.session == other.session
-            && self.owner_clarifications == other.owner_clarifications
-            && option_store_eq(&self.conversation_store, &other.conversation_store)
-            && self.storage_project_path == other.storage_project_path
-    }
 }
 
 /// A question an agent asked the run's owner and the owner's answer: an
@@ -204,7 +206,7 @@ impl CodergenRuntimeMode {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CodergenBackendRequest {
     pub node_id: String,
     pub prompt: String,
@@ -233,30 +235,9 @@ pub struct CodergenBackendRequest {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, Value>,
     #[serde(skip)]
-    pub conversation_store: Option<Arc<ConversationStore>>,
+    pub conversation_store: Option<ConversationStoreRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_project_path: Option<String>,
-}
-
-impl PartialEq for CodergenBackendRequest {
-    fn eq(&self, other: &Self) -> bool {
-        self.node_id == other.node_id
-            && self.prompt == other.prompt
-            && self.context == other.context
-            && self.response_contract == other.response_contract
-            && self.contract_repair_attempts == other.contract_repair_attempts
-            && self.timeout_seconds == other.timeout_seconds
-            && self.write_contract == other.write_contract
-            && self.provider == other.provider
-            && self.model == other.model
-            && self.reasoning_effort == other.reasoning_effort
-            && self.repair_attempt == other.repair_attempt
-            && self.runtime_mode == other.runtime_mode
-            && self.project_path == other.project_path
-            && self.metadata == other.metadata
-            && option_store_eq(&self.conversation_store, &other.conversation_store)
-            && self.storage_project_path == other.storage_project_path
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -296,7 +277,7 @@ pub struct CodergenChildInterventionResult {
     pub target_node_id: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ActiveCodergenSession {
     pub node_id: String,
     pub child_run_id: Option<String>,
@@ -310,25 +291,9 @@ pub struct ActiveCodergenSession {
     /// takes steering as a live message.
     pub live_turn: Option<(String, String)>,
     /// Optional SQLite conversation store owning the node's `run_node` transcript.
-    pub conversation_store: Option<Arc<ConversationStore>>,
+    pub conversation_store: Option<ConversationStoreRef>,
     /// Normalized project path matching the SQLite `run_node` conversation row.
     pub storage_project_path: Option<String>,
-}
-
-impl PartialEq for ActiveCodergenSession {
-    fn eq(&self, other: &Self) -> bool {
-        self.node_id == other.node_id
-            && self.child_run_id == other.child_run_id
-            && self.root_run_id == other.root_run_id
-            && self.provider == other.provider
-            && self.model == other.model
-            && self.reasoning_effort == other.reasoning_effort
-            && self.project_path == other.project_path
-            && self.metadata == other.metadata
-            && self.live_turn == other.live_turn
-            && option_store_eq(&self.conversation_store, &other.conversation_store)
-            && self.storage_project_path == other.storage_project_path
-    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -684,7 +649,7 @@ pub enum CodergenBackendResponse {
 pub struct CodergenBackendOutput {
     pub response: CodergenBackendResponse,
     #[serde(default)]
-    pub events: Vec<CodergenEvent>,
+    pub events: Vec<CodergenStreamEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
     /// Request metadata that continues this attempt's session; a contract
@@ -722,36 +687,39 @@ impl CodergenBackendOutput {
     }
 }
 
+/// Typed event emitted during a codergen backend attempt.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CodergenEvent {
-    pub event_type: String,
-    #[serde(default)]
-    pub payload: BTreeMap<String, Value>,
+#[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
+pub enum CodergenStreamEvent {
+    TurnEvent(TurnStreamEvent),
+    RequestCompleted {
+        provider: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token_usage: Option<Value>,
+    },
+    ContinuityReset {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+        failure: AgentThreadResumeFailure,
+    },
 }
 
-impl CodergenEvent {
-    pub fn new(event_type: impl Into<String>, payload: BTreeMap<String, Value>) -> Self {
-        Self {
-            event_type: event_type.into(),
-            payload,
-        }
-    }
-
-    /// `(active, estimated_tokens)` of a live-only `thinking_progress` turn event.
-    pub fn thinking_state(&self) -> Option<(bool, Option<u64>)> {
-        let event = self.payload.get("turn_stream_event")?;
-        (event["kind"] == "thinking_progress").then(|| {
-            (
-                event["status"] == "active",
-                event["details"]["estimated_tokens"].as_u64(),
-            )
-        })
+impl CodergenStreamEvent {
+    /// Live-only transient events (such as thinking progress) are streamed to
+    /// the sink without appearing in the backend's returned `events` list.
+    pub fn is_transient(&self) -> bool {
+        matches!(
+            self,
+            Self::TurnEvent(event) if event.kind == TurnStreamEventKind::ThinkingProgress
+        )
     }
 }
 
 /// Live consumer for codergen events as they are produced, so journals and
 /// transcripts stream while a node is still executing.
-pub type CodergenEventSink = std::sync::Arc<dyn Fn(CodergenEvent) + Send + Sync>;
+pub type CodergenEventSink = std::sync::Arc<dyn Fn(CodergenStreamEvent) + Send + Sync>;
 
 /// A flow clarification's answer: one per question ID, or a form's typed
 /// reply as one atomic answer.
@@ -811,7 +779,7 @@ pub trait CodergenBackend {
 /// so the final `CodergenExecution::events` and the streamed sequence are the
 /// same list — no post-hoc dedupe needed by callers that consumed the sink.
 struct CodergenEventLog {
-    events: Vec<CodergenEvent>,
+    events: Vec<CodergenStreamEvent>,
     sink: Option<CodergenEventSink>,
 }
 
@@ -823,16 +791,13 @@ impl CodergenEventLog {
         }
     }
 
-    fn push(&mut self, event: CodergenEvent) {
-        if let Some(sink) = &self.sink {
-            sink(event.clone());
-        }
-        self.events.push(event);
-    }
-
     /// Backend outputs may already have streamed a prefix of their events
     /// through the per-attempt sink; only the remainder is re-streamed here.
-    fn extend_from_backend(&mut self, backend_events: Vec<CodergenEvent>, already_streamed: usize) {
+    fn extend_from_backend(
+        &mut self,
+        backend_events: Vec<CodergenStreamEvent>,
+        already_streamed: usize,
+    ) {
         for (index, event) in backend_events.into_iter().enumerate() {
             if index >= already_streamed {
                 if let Some(sink) = &self.sink {
@@ -1038,20 +1003,6 @@ impl CodergenHandler {
         };
 
         let mut events = CodergenEventLog::new(event_sink);
-        events.push(event(
-            "codergen_backend_request_started",
-            [
-                ("node_id", json!(request.node_id.clone())),
-                ("response_contract", json!(response_contract.clone())),
-                ("provider", json!(backend_request.provider.clone())),
-                ("model", json!(backend_request.model.clone())),
-                (
-                    "reasoning_effort",
-                    json!(backend_request.reasoning_effort.clone()),
-                ),
-                ("runtime_mode", json!(backend_request.runtime_mode.clone())),
-            ],
-        ));
 
         let session_model = backend_request.model.clone();
         let session_provider = backend_request.provider.clone();
@@ -1083,10 +1034,6 @@ impl CodergenHandler {
                         Some(false),
                     ),
                 };
-                events.push(event(
-                    "simulated_llm_request_completed",
-                    [("node_id", json!(request.node_id.clone()))],
-                ));
                 (outcome, response_text, 0, Vec::new(), None, BTreeMap::new())
             } else {
                 self.run_backend_with_contract(
@@ -1094,7 +1041,6 @@ impl CodergenHandler {
                     &write_contract,
                     &decisions,
                     &mut events,
-                    &request.node_id,
                 )?
             };
 
@@ -1135,7 +1081,6 @@ impl CodergenHandler {
         write_contract: &ContextWriteContract,
         decisions: &[String],
         events: &mut CodergenEventLog,
-        node_id: &str,
     ) -> Result<
         (
             Outcome,
@@ -1156,9 +1101,9 @@ impl CodergenHandler {
             let streamed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let attempt_sink = events.sink.clone().map(|sink| {
                 let streamed = std::sync::Arc::clone(&streamed);
-                std::sync::Arc::new(move |event: CodergenEvent| {
+                std::sync::Arc::new(move |event: CodergenStreamEvent| {
                     // Live-only events are not in the backend's returned list.
-                    if event.thinking_state().is_none() {
+                    if !event.is_transient() {
                         streamed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     }
                     sink(event);
@@ -1183,13 +1128,6 @@ impl CodergenHandler {
                 decisions,
             ) {
                 CoercedBackendResponse::Accepted(outcome, response_text) => {
-                    events.push(event(
-                        "codergen_backend_response_accepted",
-                        [
-                            ("node_id", json!(node_id)),
-                            ("repair_attempts", json!(repair_attempts_used)),
-                        ],
-                    ));
                     return Ok((
                         outcome,
                         response_text,
@@ -1200,14 +1138,6 @@ impl CodergenHandler {
                     ));
                 }
                 CoercedBackendResponse::Violation(violation) => {
-                    events.push(event(
-                        "codergen_contract_violation",
-                        [
-                            ("node_id", json!(node_id)),
-                            ("reason", json!(violation.reason.clone())),
-                            ("repair_attempt", json!(repair_attempts_used)),
-                        ],
-                    ));
                     violations.push(violation.clone());
                     if repair_attempts_used >= current_request.contract_repair_attempts {
                         let outcome = contract_failure_outcome(&violation);
@@ -1227,17 +1157,6 @@ impl CodergenHandler {
                         current_request.metadata.extend(output.resume_metadata);
                         build_in_session_contract_repair_prompt(&violation)
                     };
-                    events.push(event(
-                        "codergen_contract_repair_attempt",
-                        [
-                            ("node_id", json!(node_id)),
-                            ("attempt", json!(repair_attempts_used)),
-                            (
-                                "max_attempts",
-                                json!(current_request.contract_repair_attempts),
-                            ),
-                        ],
-                    ));
                     current_request.prompt = repair_prompt;
                     current_request.repair_attempt = Some(repair_attempts_used);
                 }
@@ -1252,7 +1171,7 @@ pub struct CodergenExecution {
     pub prompt: String,
     pub response_text: String,
     #[serde(default)]
-    pub events: Vec<CodergenEvent>,
+    pub events: Vec<CodergenStreamEvent>,
     #[serde(default)]
     pub repair_attempts: u32,
     #[serde(default)]
@@ -1269,7 +1188,7 @@ impl CodergenExecution {
         outcome: Outcome,
         prompt: String,
         response_text: String,
-        events: Vec<CodergenEvent>,
+        events: Vec<CodergenStreamEvent>,
         repair_attempts: u32,
         contract_violations: Vec<StructuredContractViolation>,
         usage: Option<Usage>,
@@ -1597,16 +1516,6 @@ fn write_status_file(
         JsonWriteOptions::default(),
     )
     .map_err(|source| CodergenError::Artifact(source.to_string()))
-}
-
-fn event<const N: usize>(event_type: &str, entries: [(&'static str, Value); N]) -> CodergenEvent {
-    CodergenEvent {
-        event_type: event_type.to_string(),
-        payload: entries
-            .into_iter()
-            .map(|(key, value)| (key.to_string(), value))
-            .collect(),
-    }
 }
 
 fn context_value_to_text(value: &Value) -> String {

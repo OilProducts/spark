@@ -205,19 +205,21 @@ impl spark_agent_adapter::CodergenBackend for StreamingFakeBackend {
         // Prefix contract: streamed events lead the returned batch, in order;
         // the terminal event is batch-only.
         let streamed = [
-            spark_agent_adapter::CodergenEvent::new(
-                "fake_stream_event",
-                BTreeMap::from([
-                    ("node_id".to_string(), json!(request.node_id.clone())),
-                    ("step".to_string(), json!(1)),
-                ]),
+            spark_agent_adapter::CodergenStreamEvent::TurnEvent(
+                serde_json::from_value(json!({
+                    "kind": "content_delta",
+                    "channel": "assistant",
+                    "content_delta": "step 1",
+                }))
+                .expect("turn event"),
             ),
-            spark_agent_adapter::CodergenEvent::new(
-                "fake_stream_event",
-                BTreeMap::from([
-                    ("node_id".to_string(), json!(request.node_id.clone())),
-                    ("step".to_string(), json!(2)),
-                ]),
+            spark_agent_adapter::CodergenStreamEvent::TurnEvent(
+                serde_json::from_value(json!({
+                    "kind": "content_delta",
+                    "channel": "assistant",
+                    "content_delta": "step 2",
+                }))
+                .expect("turn event"),
             ),
         ];
         let mut events = Vec::new();
@@ -227,10 +229,11 @@ impl spark_agent_adapter::CodergenBackend for StreamingFakeBackend {
             }
             events.push(event);
         }
-        events.push(spark_agent_adapter::CodergenEvent::new(
-            "fake_request_completed",
-            BTreeMap::from([("node_id".to_string(), json!(request.node_id))]),
-        ));
+        events.push(spark_agent_adapter::CodergenStreamEvent::RequestCompleted {
+            provider: request.provider,
+            model: request.model,
+            token_usage: None,
+        });
         Ok(spark_agent_adapter::CodergenBackendOutput {
             response: spark_agent_adapter::CodergenBackendResponse::Text("done".to_string()),
             events,
@@ -273,7 +276,7 @@ fn live_sink_receives_prefix_and_execution_keeps_full_event_list() {
             "task",
             ContextMap::new(),
             Some(Arc::new(
-                move |event: spark_agent_adapter::CodergenEvent| {
+                move |event: spark_agent_adapter::CodergenStreamEvent| {
                     sink_events.lock().expect("streamed").push(event);
                 },
             )),
@@ -281,30 +284,25 @@ fn live_sink_receives_prefix_and_execution_keeps_full_event_list() {
         .expect("codergen executes");
 
     let streamed = streamed.lock().expect("streamed").clone();
-    let streamed_types: Vec<&str> = streamed
-        .iter()
-        .map(|event| event.event_type.as_str())
-        .collect();
-    let execution_types: Vec<&str> = execution
-        .events
-        .iter()
-        .map(|event| event.event_type.as_str())
-        .collect();
 
     // Everything the execution records was streamed exactly once, in order —
-    // request lifecycle, backend prefix, batch-only tail, acceptance.
-    assert_eq!(streamed_types, execution_types);
-    assert_eq!(
-        execution_types,
-        vec![
-            "codergen_backend_request_started",
-            "fake_stream_event",
-            "fake_stream_event",
-            "fake_request_completed",
-            "codergen_backend_response_accepted",
-        ],
-    );
-    assert_eq!(streamed.len(), execution.events.len());
+    // backend prefix followed by batch-only RequestCompleted tail.
+    assert_eq!(streamed, execution.events);
+    assert_eq!(execution.events.len(), 3);
+    assert!(matches!(
+        &execution.events[0],
+        spark_agent_adapter::CodergenStreamEvent::TurnEvent(event)
+            if event.content_delta.as_deref() == Some("step 1")
+    ));
+    assert!(matches!(
+        &execution.events[1],
+        spark_agent_adapter::CodergenStreamEvent::TurnEvent(event)
+            if event.content_delta.as_deref() == Some("step 2")
+    ));
+    assert!(matches!(
+        &execution.events[2],
+        spark_agent_adapter::CodergenStreamEvent::RequestCompleted { .. }
+    ));
 }
 
 #[test]
@@ -389,28 +387,22 @@ impl spark_agent_adapter::CodergenBackend for ThinkingBackend {
     {
         let sink = event_sink.expect("event sink");
         let thinking = |active, tokens| {
-            spark_agent_adapter::CodergenEvent::new(
-                "turn_event",
-                BTreeMap::from([(
-                    "turn_stream_event".to_string(),
-                    json!(spark_common::events::TurnStreamEvent::thinking_progress(
-                        active, tokens
-                    )),
-                )]),
+            spark_agent_adapter::CodergenStreamEvent::TurnEvent(
+                spark_common::events::TurnStreamEvent::thinking_progress(active, tokens),
             )
         };
-        let recorded = spark_agent_adapter::CodergenEvent::new(
-            "after_thinking",
-            BTreeMap::from([("step".to_string(), json!(1))]),
+        let recorded = spark_agent_adapter::CodergenStreamEvent::TurnEvent(
+            serde_json::from_value(json!({"kind": "turn_completed"})).expect("turn event"),
         );
         sink(thinking(true, Some(50)));
         sink(thinking(false, Some(186)));
         sink(recorded.clone());
         // Not streamed: the live-only events must not shift the prefix count.
-        let terminal = spark_agent_adapter::CodergenEvent::new(
-            "batch_only",
-            BTreeMap::from([("step".to_string(), json!(2))]),
-        );
+        let terminal = spark_agent_adapter::CodergenStreamEvent::RequestCompleted {
+            provider: "codex".to_string(),
+            model: None,
+            token_usage: None,
+        };
         let mut output = spark_agent_adapter::CodergenBackendOutput::text("Done");
         output.events = vec![recorded, terminal];
         Ok(output)
@@ -659,25 +651,25 @@ impl spark_agent_adapter::CodergenBackend for StatusEventsBackend {
             .clone()
             .into_iter()
             .map(|event| {
-                spark_agent_adapter::CodergenEvent::new(
-                    "turn_stream_event",
-                    BTreeMap::from([("turn_stream_event".to_string(), event)]),
+                spark_agent_adapter::CodergenStreamEvent::TurnEvent(
+                    serde_json::from_value(event).expect("valid turn stream event"),
                 )
             })
             .collect::<Vec<_>>();
         if let Some(sink) = &event_sink {
             for event in &events {
                 if let Some(((store, project_path), conv_id)) = storage {
-                    let raw = &event.payload["turn_stream_event"];
-                    if raw["kind"] == "user_message_delivered" {
-                        if let Some(item_id) = raw["source"]["item_id"].as_str() {
-                            let repo =
-                                spark_storage::ConversationRepository::new(Arc::clone(store));
-                            let message = raw["message"].as_str().unwrap_or_default();
-                            repo.accept_live_steer(conv_id, project_path, item_id, message)
-                                .expect("accept live steer");
-                            repo.record_message_delivery(conv_id, project_path, item_id, true)
-                                .expect("record message delivery");
+                    if let spark_agent_adapter::CodergenStreamEvent::TurnEvent(turn_event) = event {
+                        if turn_event.kind.as_str() == "user_message_delivered" {
+                            if let Some(item_id) = turn_event.source.item_id.as_deref() {
+                                let repo =
+                                    spark_storage::ConversationRepository::new(Arc::clone(store));
+                                let message = turn_event.message.as_deref().unwrap_or_default();
+                                repo.accept_live_steer(conv_id, project_path, item_id, message)
+                                    .expect("accept live steer");
+                                repo.record_message_delivery(conv_id, project_path, item_id, true)
+                                    .expect("record message delivery");
+                            }
                         }
                     }
                 }
@@ -1208,9 +1200,8 @@ impl spark_agent_adapter::CodergenBackend for CutOffStreamBackend {
         let sink = event_sink.expect("event sink");
         let send = |events: &[Value]| {
             for event in events {
-                sink(spark_agent_adapter::CodergenEvent::new(
-                    "turn_stream_event",
-                    BTreeMap::from([("turn_stream_event".to_string(), event.clone())]),
+                sink(spark_agent_adapter::CodergenStreamEvent::TurnEvent(
+                    serde_json::from_value(event.clone()).expect("valid turn stream event"),
                 ));
             }
         };
@@ -3114,5 +3105,136 @@ fn non_choice_acp_runs_execute_with_revealed_model_or_harness_default_and_refuse
         result.failure_reason.contains("offers no model selection"),
         "expected model-selection refusal, got: {}",
         result.failure_reason
+    );
+}
+
+#[test]
+fn continuity_reset_forwards_to_transcript_event_log_and_agent_trace() {
+    struct ContinuityResetBackend;
+
+    impl spark_agent_adapter::CodergenBackend for ContinuityResetBackend {
+        fn run(
+            &mut self,
+            request: spark_agent_adapter::CodergenBackendRequest,
+        ) -> Result<spark_agent_adapter::CodergenBackendOutput, spark_agent_adapter::CodergenError>
+        {
+            self.run_with_event_sink(request, None)
+        }
+
+        fn run_with_event_sink(
+            &mut self,
+            request: spark_agent_adapter::CodergenBackendRequest,
+            event_sink: Option<spark_agent_adapter::CodergenEventSink>,
+        ) -> Result<spark_agent_adapter::CodergenBackendOutput, spark_agent_adapter::CodergenError>
+        {
+            let answer = spark_agent_adapter::CodergenStreamEvent::TurnEvent(
+                serde_json::from_value(json!({
+                    "kind": "content_completed",
+                    "channel": "assistant",
+                    "message": "Recovered on fresh thread.",
+                    "phase": "final_answer",
+                }))
+                .expect("turn event"),
+            );
+            if let Some(sink) = &event_sink {
+                sink(answer.clone());
+            }
+            let reset = spark_agent_adapter::CodergenStreamEvent::ContinuityReset {
+                session: Some("worker".to_string()),
+                failure: spark_agent_adapter::AgentThreadResumeFailure {
+                    message: "previous thread missing".to_string(),
+                    error_code: Some("codex_app_server_resume_failed".to_string()),
+                    details: Some(json!({"thread_id": "thread-old"})),
+                },
+            };
+            let completed = spark_agent_adapter::CodergenStreamEvent::RequestCompleted {
+                provider: request.provider,
+                model: request.model,
+                token_usage: None,
+            };
+            Ok(spark_agent_adapter::CodergenBackendOutput {
+                response: spark_agent_adapter::CodergenBackendResponse::Text(
+                    "Recovered on fresh thread.".to_string(),
+                ),
+                events: vec![answer, reset, completed],
+                usage: None,
+                resume_metadata: Default::default(),
+            })
+        }
+    }
+
+    let temp = tempdir().unwrap();
+    let paths = run_paths(&temp);
+    let store = spark_storage::ConversationStore::open(temp.path().join("spark-home")).unwrap();
+    let flow = serde_json::from_value::<FlowDefinition>(json!({
+        "schema_version": "2",
+        "id": "g",
+        "nodes": {
+            "task": {
+                "kind": "agent_task",
+                "config": { "kind": "agent_task", "prompt": "Continue work" }
+            }
+        }
+    }))
+    .expect("flow parses");
+    let node = flow.nodes.get("task").expect("task").clone();
+    let mut context = ContextMap::new();
+    context.insert(
+        "internal.execution_configuration_snapshot".to_string(),
+        json!({"agents": {"native": {"agent_trace": true}}}),
+    );
+
+    let mut runner = RuntimeHandlerRunner::new()
+        .with_codergen_backend_factory(|| Box::new(ContinuityResetBackend))
+        .with_conversation_store(store.clone());
+    let outcome = runner
+        .execute(NodeExecutionRequest {
+            node_id: "task".to_string(),
+            stage_index: 0,
+            attempt: 0,
+            context,
+            prompt: "Continue work".to_string(),
+            node_attrs: node_attrs_for_handler("task", &node),
+            node,
+            flow: flow.clone(),
+            outgoing_edges: outgoing_routing_edges(&flow, "task").unwrap(),
+            run_paths: Some(paths.clone()),
+            run_workdir: temp.path().to_path_buf(),
+            project_path: temp.path().to_string_lossy().into_owned(),
+            run_id: "run-1".to_string(),
+            agent_settings: launch_settings(&flow),
+        })
+        .expect("codergen executes");
+    assert!(!outcome.is_error(), "{outcome:?}");
+
+    let stored = task_stored(&store);
+    assert!(
+        stored.artifacts.iter().any(|(collection, _, _, _, entry)| {
+            collection == "event_log"
+                && entry["kind"] == "continuity_reset"
+                && entry["message"] == "previous thread missing"
+                && entry["error_code"] == "codex_app_server_resume_failed"
+                && entry["details"]["thread_id"] == "thread-old"
+        }),
+        "expected continuity_reset in SQLite event_log: {:?}",
+        stored.artifacts
+    );
+
+    let trace_path = paths
+        .logs_dir()
+        .join("task/executions/0-0")
+        .join(spark_common::debug::AGENT_TRACE_FILE_NAME);
+    let trace_entries: Vec<Value> = std::fs::read_to_string(&trace_path)
+        .expect("agent trace jsonl written")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("trace json"))
+        .collect();
+    let trace_kinds: Vec<&str> = trace_entries
+        .iter()
+        .filter_map(|entry| entry["kind"].as_str())
+        .collect();
+    assert_eq!(
+        trace_kinds,
+        vec!["turn_event", "continuity_reset", "request_completed"]
     );
 }

@@ -2084,11 +2084,18 @@ fn runtime_environment_prepends_first_party_tool_bin_to_path() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let temp = tempfile::tempdir().expect("tempdir");
-    let original_path = format!(
+    let placeholder = PathBuf::from(format!(
         "/usr/local/bin{}{}",
         std::path::MAIN_SEPARATOR,
         "placeholder"
-    );
+    ));
+    let original_path = std::env::join_paths(
+        std::env::var_os("PATH")
+            .into_iter()
+            .flat_map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
+            .chain(std::iter::once(placeholder.clone())),
+    )
+    .expect("join PATH");
     let _runtime_guard = EnvVarGuard::set(
         "ATTRACTOR_CODEX_RUNTIME_ROOT",
         temp.path().join("codex-runtime"),
@@ -2096,9 +2103,11 @@ fn runtime_environment_prepends_first_party_tool_bin_to_path() {
     let _seed_guard =
         EnvVarGuard::set("ATTRACTOR_CODEX_SEED_DIR", temp.path().join("missing-seed"));
     // Windows keeps its search path as `Path`: Codex gets one `PATH` built on
-    // it, never a competing second spelling.
-    let inherited_key = if cfg!(windows) { "Path" } else { "PATH" };
+    // it, never a competing second spelling. On Unix keep existing PATH entries
+    // intact so sibling tests spawning system binaries never observe an empty PATH.
+    #[cfg(windows)]
     let _path_guard = EnvVarGuard::remove("PATH");
+    let inherited_key = if cfg!(windows) { "Path" } else { "PATH" };
     let _inherited_guard = EnvVarGuard::set(inherited_key, &original_path);
 
     let env = build_codex_runtime_environment().expect("runtime env");
@@ -2117,7 +2126,7 @@ fn runtime_environment_prepends_first_party_tool_bin_to_path() {
         .to_path_buf();
 
     assert_eq!(entries.first(), Some(&current_exe_parent));
-    assert_eq!(entries.last(), Some(&PathBuf::from(original_path)));
+    assert_eq!(entries.last(), Some(&placeholder));
 }
 
 /// Without a complete Codex bundle, the default launch runs the shim a bare

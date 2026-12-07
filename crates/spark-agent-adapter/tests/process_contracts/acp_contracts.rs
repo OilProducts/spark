@@ -1262,13 +1262,29 @@ fn acp_finds_a_harness_beside_spark_in_a_directory_named_with_a_semicolon() {
                 .or_else(|_| std::fs::copy(from, to).map(drop))
                 .unwrap();
         }
-        let output = std::process::Command::new(&spark)
-            .args([
-                "--exact",
-                "acp_contracts::acp_finds_a_harness_beside_spark_in_a_directory_named_with_a_semicolon",
-            ])
-            .env(CHILD, "1")
-            .output()
+        // Cross-filesystem copy fallback can briefly hit ETXTBSY on Linux if a
+        // parallel test forks while the writable fd is open and has not exec'd yet.
+        let output = (0..20)
+            .find_map(|attempt| {
+                match std::process::Command::new(&spark)
+                    .args([
+                        "--exact",
+                        "acp_contracts::acp_finds_a_harness_beside_spark_in_a_directory_named_with_a_semicolon",
+                    ])
+                    .env(CHILD, "1")
+                    .output()
+                {
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                            && attempt < 19 =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                        None
+                    }
+                    result => Some(result),
+                }
+            })
+            .expect("retry loop yields")
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
@@ -1735,10 +1751,11 @@ fn acp_parallel_runs_of_one_flow_node_keep_separate_sessions() {
             CodergenBackendResponse::Text("Reviewed.".to_string())
         );
         assert!(AcpSessionRecord::from_metadata(&output.resume_metadata).is_some());
-        assert!(output
-            .events
-            .iter()
-            .any(|event| event.event_type == "agent_harness_request_completed"));
+        assert!(output.events.iter().any(|event| matches!(
+            event,
+            spark_agent_adapter::CodergenStreamEvent::RequestCompleted { provider, .. }
+                if provider == "acp:fake"
+        )));
     }
     assert_eq!(launches(dir.path()), 2);
     assert!(received(dir.path(), "session/new")

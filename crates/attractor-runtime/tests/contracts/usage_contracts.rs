@@ -467,17 +467,11 @@ impl spark_agent_adapter::CodergenBackend for UsageEmittingBackend {
             response: spark_agent_adapter::CodergenBackendResponse::Text(
                 "{\"decision\":\"done\"}".to_string(),
             ),
-            events: vec![spark_agent_adapter::CodergenEvent::new(
-                "rust_llm_adapter_request_completed",
-                BTreeMap::from([
-                    ("node_id".to_string(), json!(request.node_id)),
-                    ("model".to_string(), json!("gpt-5")),
-                    (
-                        "token_usage".to_string(),
-                        json!({"input_tokens": 800, "output_tokens": 200}),
-                    ),
-                ]),
-            )],
+            events: vec![spark_agent_adapter::CodergenStreamEvent::RequestCompleted {
+                provider: request.provider,
+                model: Some("gpt-5".to_string()),
+                token_usage: Some(json!({"input_tokens": 800, "output_tokens": 200})),
+            }],
             usage: None,
             resume_metadata: Default::default(),
         })
@@ -516,16 +510,12 @@ impl spark_agent_adapter::CodergenBackend for LiveUsageBackend {
                 })
                 .expect("concurrent record update");
         }
-        let event = spark_agent_adapter::CodergenEvent::new(
-            "codex_app_server_session_event",
-            BTreeMap::from([
-                ("node_id".to_string(), json!(request.node_id)),
-                ("model".to_string(), json!("gpt-5")),
-                (
-                    "token_usage".to_string(),
-                    json!({"total": {"inputTokens": 8, "outputTokens": 2, "totalTokens": 10}}),
-                ),
-            ]),
+        let event = spark_agent_adapter::CodergenStreamEvent::TurnEvent(
+            serde_json::from_value(json!({
+                "kind": "token_usage_updated",
+                "token_usage": {"total": {"inputTokens": 8, "outputTokens": 2, "totalTokens": 10}},
+            }))
+            .expect("turn event"),
         );
         if let Some(sink) = &event_sink {
             sink(event.clone());
@@ -741,58 +731,38 @@ impl spark_agent_adapter::CodergenBackend for MultiRequestUsageBackend {
     {
         let mut events = Vec::new();
         // Text delta without token_usage must stay out of run-level events.jsonl.
-        let text_delta = spark_agent_adapter::CodergenEvent::new(
-            "codex_app_server_session_event",
-            BTreeMap::from([
-                ("node_id".to_string(), json!(request.node_id)),
-                ("provider".to_string(), json!("codex")),
-                ("kind".to_string(), json!("content_delta")),
-                (
-                    "turn_stream_event".to_string(),
-                    json!({"kind": "content_delta", "content_delta": "working"}),
-                ),
-            ]),
+        let text_delta = spark_agent_adapter::CodergenStreamEvent::TurnEvent(
+            serde_json::from_value(json!({
+                "kind": "content_delta",
+                "channel": "assistant",
+                "content_delta": "working",
+            }))
+            .expect("turn event"),
         );
         if let Some(sink) = &event_sink {
             sink(text_delta.clone());
         }
         events.push(text_delta);
         for (input, output) in [(100u64, 10u64), (300u64, 20u64), (500u64, 30u64)] {
-            let event = spark_agent_adapter::CodergenEvent::new(
-                "codex_app_server_session_event",
-                BTreeMap::from([
-                    ("node_id".to_string(), json!(request.node_id)),
-                    ("model".to_string(), json!(request.model)),
-                    ("provider".to_string(), json!("codex")),
-                    ("kind".to_string(), json!("token_usage_updated")),
-                    (
-                        "turn_stream_event".to_string(),
-                        json!({"kind": "token_usage_updated"}),
-                    ),
-                    (
-                        "token_usage".to_string(),
-                        json!({"total": {"inputTokens": input, "outputTokens": output, "totalTokens": input + output}}),
-                    ),
-                ]),
+            let event = spark_agent_adapter::CodergenStreamEvent::TurnEvent(
+                serde_json::from_value(json!({
+                    "kind": "token_usage_updated",
+                    "token_usage": {"total": {"inputTokens": input, "outputTokens": output, "totalTokens": input + output}},
+                }))
+                .expect("turn event"),
             );
             if let Some(sink) = &event_sink {
                 sink(event.clone());
             }
             events.push(event);
         }
-        let completed = spark_agent_adapter::CodergenEvent::new(
-            "codex_app_server_request_completed",
-            BTreeMap::from([
-                ("node_id".to_string(), json!(request.node_id)),
-                ("model".to_string(), json!(request.model)),
-                ("provider".to_string(), json!("codex")),
-                ("backend".to_string(), json!("codex_app_server")),
-                (
-                    "token_usage".to_string(),
-                    json!({"total": {"inputTokens": 500, "outputTokens": 30, "totalTokens": 530}}),
-                ),
-            ]),
-        );
+        let completed = spark_agent_adapter::CodergenStreamEvent::RequestCompleted {
+            provider: "codex".to_string(),
+            model: request.model,
+            token_usage: Some(
+                json!({"total": {"inputTokens": 500, "outputTokens": 30, "totalTokens": 530}}),
+            ),
+        };
         events.push(completed);
         Ok(spark_agent_adapter::CodergenBackendOutput {
             response: spark_agent_adapter::CodergenBackendResponse::Text(
@@ -990,7 +960,7 @@ fn contract_repair_retry_counts_each_attempt_once_without_double_counting() {
 
         fn run_with_event_sink(
             &mut self,
-            request: spark_agent_adapter::CodergenBackendRequest,
+            _request: spark_agent_adapter::CodergenBackendRequest,
             event_sink: Option<spark_agent_adapter::CodergenEventSink>,
         ) -> Result<spark_agent_adapter::CodergenBackendOutput, spark_agent_adapter::CodergenError>
         {
@@ -1000,33 +970,21 @@ fn contract_repair_retry_counts_each_attempt_once_without_double_counting() {
             } else {
                 (40u64, 10u64, "{\"decision\":\"done\"}")
             };
-            let session = spark_agent_adapter::CodergenEvent::new(
-                "claude_code_session_event",
-                BTreeMap::from([
-                    ("node_id".to_string(), json!(request.node_id)),
-                    ("model".to_string(), json!("gpt-5")),
-                    ("provider".to_string(), json!("claude-code")),
-                    (
-                        "token_usage".to_string(),
-                        json!({"input_tokens": input, "output_tokens": output}),
-                    ),
-                ]),
+            let session = spark_agent_adapter::CodergenStreamEvent::TurnEvent(
+                serde_json::from_value(json!({
+                    "kind": "token_usage_updated",
+                    "token_usage": {"input_tokens": input, "output_tokens": output},
+                }))
+                .expect("turn event"),
             );
             if let Some(sink) = &event_sink {
                 sink(session.clone());
             }
-            let completed = spark_agent_adapter::CodergenEvent::new(
-                "claude_code_request_completed",
-                BTreeMap::from([
-                    ("node_id".to_string(), json!(request.node_id)),
-                    ("model".to_string(), json!("gpt-5")),
-                    ("provider".to_string(), json!("claude-code")),
-                    (
-                        "token_usage".to_string(),
-                        json!({"input_tokens": input, "output_tokens": output}),
-                    ),
-                ]),
-            );
+            let completed = spark_agent_adapter::CodergenStreamEvent::RequestCompleted {
+                provider: "claude-code".to_string(),
+                model: Some("gpt-5".to_string()),
+                token_usage: Some(json!({"input_tokens": input, "output_tokens": output})),
+            };
             Ok(spark_agent_adapter::CodergenBackendOutput {
                 response: spark_agent_adapter::CodergenBackendResponse::Text(response.to_string()),
                 events: vec![session, completed],
