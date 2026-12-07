@@ -283,6 +283,7 @@ fn clarification_scenario(human_wait: Duration) {
         let mut child = store.read_run_bundle(&id).unwrap().unwrap();
         let mut record = child.record.take().unwrap();
         record.parent_run_id = Some("clarify".into());
+        record.root_run_id = Some("clarify".into());
         store.write_run_record(&child.paths, &record).unwrap();
         let root_questions = service.list_pipeline_questions("clarify").body["questions"]
             .as_array()

@@ -64,6 +64,12 @@ impl CodergenBackend for RustLlmCodergenBackend {
         self.allow_questions = allow;
     }
 
+    fn set_allow_intervention(&mut self, allow: bool) {
+        if !allow {
+            self.intervention_broker = None;
+        }
+    }
+
     fn set_human_wait_clock(&mut self, clock: HumanWaitClock) {
         self.human_wait_clock = clock;
     }

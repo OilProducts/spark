@@ -67,7 +67,7 @@ fn write_agent_trace_event(trace_path: Option<&std::path::Path>, event: &Coderge
 }
 
 /// Stripped `{ node_id, model, provider, token_usage }` journal entry for the
-/// usage-bearing codergen events projected into run-level `events.jsonl`.
+/// usage-bearing codergen events projected into `run_events`.
 fn usage_journal_entry(
     node_id: &str,
     default_provider: &str,
@@ -258,7 +258,8 @@ impl RuntimeHandlerRunner {
             .as_ref()
             .and_then(|contracts| contracts.runtime_mode.as_deref())
             .is_some_and(|mode| mode.trim().to_ascii_lowercase().replace('-', "_") == "text_only");
-        let allow_questions = runtime.run_paths.is_some() && !text_only;
+        let is_result_summary = runtime.node_id == crate::executor::RESULT_SUMMARY_NODE_ID;
+        let allow_questions = runtime.run_paths.is_some() && !text_only && !is_result_summary;
         let wait_clock = spark_agent_adapter::HumanWaitClock::new();
         let (clarification_scope, clarification_scope_guard) =
             crate::clarification::ClarificationScope::new();
@@ -306,6 +307,9 @@ impl RuntimeHandlerRunner {
                         }));
                     }
                     backend.set_allow_questions(allow_questions);
+                    if is_result_summary {
+                        backend.set_allow_intervention(false);
+                    }
                     backend.set_human_wait_clock(wait_clock.clone());
                     backend
                 },

@@ -801,6 +801,8 @@ pub type CancelCheck = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 pub trait CodergenBackend {
     fn set_allow_questions(&mut self, _allow: bool) {}
 
+    fn set_allow_intervention(&mut self, _allow: bool) {}
+
     fn set_human_wait_clock(&mut self, _clock: HumanWaitClock) {}
 
     fn set_cancel_check(&mut self, _check: CancelCheck) {}

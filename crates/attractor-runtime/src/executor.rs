@@ -1363,7 +1363,7 @@ fn save_checkpoint_event(
 }
 
 #[allow(clippy::too_many_arguments)]
-const RESULT_SUMMARY_NODE_ID: &str = "result_summary";
+pub(crate) const RESULT_SUMMARY_NODE_ID: &str = "result_summary";
 
 fn is_child_run(record: &RunRecord, context: &AttractorContext) -> bool {
     if record.parent_run_id.is_some() {
