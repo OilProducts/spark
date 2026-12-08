@@ -424,7 +424,7 @@ impl RunStore {
         ];
 
         let database = self.database()?;
-        database.write_run::<_, RuntimeStorageError>(|tx| {
+        let (committed, ()) = database.write_run::<_, RuntimeStorageError>(|tx| {
             tx.insert_run(&row)?;
             tx.put_checkpoint(&record.run_id, &checkpoint_value)?;
             for event in init_events {
@@ -433,7 +433,38 @@ impl RunStore {
             apply_run_write_notice_hook(tx, None, &record, &row)?;
             Ok(())
         })?;
+        if let Some(revision) = committed {
+            crate::signals::notify_run_status(
+                database.generation(),
+                &row.run_id,
+                revision,
+                &row.status,
+            );
+        }
         Ok(paths)
+    }
+
+    /// Subscribes to the live in-process stop/cancel signal for `run_id`,
+    /// initializing it once from the current database status so an already
+    /// stopped or canceled run starts signaled immediately.
+    pub fn subscribe_stop_signal(&self, run_id: &str) -> Result<crate::signals::RunStopSignal> {
+        let run_id = validate_run_id(run_id)?;
+        let database = self.database()?;
+        let signal = crate::signals::register_signal(database.generation(), &run_id);
+        let (watermark, status) =
+            database.read(|tx| Ok((tx.watermark(), tx.run_status(&run_id)?)))?;
+        signal.apply_snapshot(watermark, status.as_deref());
+        Ok(signal)
+    }
+
+    #[doc(hidden)]
+    pub fn has_active_stop_signal(&self, run_id: &str) -> Result<bool> {
+        let run_id = validate_run_id(run_id)?;
+        let database = self.database()?;
+        Ok(crate::signals::has_live_signal(
+            database.generation(),
+            &run_id,
+        ))
     }
 
     pub fn find_run_root(&self, run_id: &str) -> Result<Option<RunRootPaths>> {
@@ -916,7 +947,7 @@ impl RunStore {
         normalize_record_for_write(&mut normalized);
         let row = stored_run_row_for_write(paths, &normalized)?;
         let database = self.database()?;
-        database.write_run::<_, RuntimeStorageError>(|tx| {
+        let (committed, ()) = database.write_run::<_, RuntimeStorageError>(|tx| {
             let prev_status = tx.run_status(&row.run_id)?;
             if prev_status.is_some() {
                 tx.write_run_record(&row)?;
@@ -926,6 +957,14 @@ impl RunStore {
             apply_run_write_notice_hook(tx, prev_status.as_deref(), &normalized, &row)?;
             Ok(())
         })?;
+        if let Some(revision) = committed {
+            crate::signals::notify_run_status(
+                database.generation(),
+                &row.run_id,
+                revision,
+                &row.status,
+            );
+        }
         Ok(())
     }
 
@@ -935,7 +974,7 @@ impl RunStore {
     {
         let run_id = validate_run_id(run_id)?;
         let database = self.database()?;
-        let (_, updated) = database.write_run::<_, RuntimeStorageError>(|tx| {
+        let (committed, updated) = database.write_run::<_, RuntimeStorageError>(|tx| {
             let Some(existing) = tx.get_run(&run_id)? else {
                 return Ok(None);
             };
@@ -961,6 +1000,14 @@ impl RunStore {
             apply_run_write_notice_hook(tx, Some(&prev_status), &record, &row)?;
             Ok(Some(record))
         })?;
+        if let (Some(revision), Some(record)) = (committed, updated.as_ref()) {
+            crate::signals::notify_run_status(
+                database.generation(),
+                &record.run_id,
+                revision,
+                &record.status,
+            );
+        }
         Ok(updated)
     }
 
@@ -991,7 +1038,7 @@ impl RunStore {
         normalize_record_for_write(&mut normalized);
         let row = stored_run_row_for_write(paths, &normalized)?;
         let database = self.database()?;
-        let (_, outcome) = database.write_run::<_, RuntimeStorageError>(|tx| {
+        let (committed, outcome) = database.write_run::<_, RuntimeStorageError>(|tx| {
             let prev_status = tx.run_status(&row.run_id)?;
             if honor_cancel
                 && prev_status.as_deref().map(normalize_run_status).as_deref()
@@ -1010,6 +1057,14 @@ impl RunStore {
             apply_run_write_notice_hook(tx, prev_status.as_deref(), &normalized, &row)?;
             Ok(FinalizeRunResult::Finalized)
         })?;
+        if let Some(revision) = committed {
+            crate::signals::notify_run_status(
+                database.generation(),
+                &row.run_id,
+                revision,
+                &row.status,
+            );
+        }
         Ok(outcome)
     }
 
@@ -1018,7 +1073,7 @@ impl RunStore {
     pub fn request_cancel_atomic(&self, run_id: &str) -> Result<CancelRequestResult> {
         let run_id = validate_run_id(run_id)?;
         let database = self.database()?;
-        let (_, outcome) = database.write_run::<_, RuntimeStorageError>(|tx| {
+        let (committed, outcome) = database.write_run::<_, RuntimeStorageError>(|tx| {
             let Some(existing) = tx.get_run(&run_id)? else {
                 return Ok(CancelRequestResult::NotFound);
             };
@@ -1051,6 +1106,14 @@ impl RunStore {
             )?;
             Ok(CancelRequestResult::Requested)
         })?;
+        if let Some(revision) = committed {
+            crate::signals::notify_run_status(
+                database.generation(),
+                &run_id,
+                revision,
+                "cancel_requested",
+            );
+        }
         Ok(outcome)
     }
 
@@ -1058,7 +1121,7 @@ impl RunStore {
     pub fn mark_cancel_requested_atomic(&self, run_id: &str) -> Result<Option<RunRootPaths>> {
         let run_id = validate_run_id(run_id)?;
         let database = self.database()?;
-        let (_, paths) = database.write_run::<_, RuntimeStorageError>(|tx| {
+        let (committed, paths) = database.write_run::<_, RuntimeStorageError>(|tx| {
             let Some(existing) = tx.get_run(&run_id)? else {
                 return Ok(None);
             };
@@ -1072,6 +1135,14 @@ impl RunStore {
             apply_run_write_notice_hook(tx, Some(&prev_status), &record, &row)?;
             Ok(Some(paths))
         })?;
+        if let Some(revision) = committed {
+            crate::signals::notify_run_status(
+                database.generation(),
+                &run_id,
+                revision,
+                "cancel_requested",
+            );
+        }
         Ok(paths)
     }
 
@@ -1083,7 +1154,7 @@ impl RunStore {
     ) -> Result<Option<RunRootPaths>> {
         let run_id = validate_run_id(run_id)?;
         let database = self.database()?;
-        let (_, paths) = database.write_run::<_, RuntimeStorageError>(|tx| {
+        let (committed, paths) = database.write_run::<_, RuntimeStorageError>(|tx| {
             let Some(existing) = tx.get_run(&run_id)? else {
                 return Ok(None);
             };
@@ -1109,6 +1180,9 @@ impl RunStore {
             apply_run_write_notice_hook(tx, Some(&prev_status), &record, &row)?;
             Ok(Some(paths))
         })?;
+        if let Some(revision) = committed {
+            crate::signals::notify_run_status(database.generation(), &run_id, revision, "canceled");
+        }
         Ok(paths)
     }
 
@@ -1117,7 +1191,7 @@ impl RunStore {
     /// `failed` states.
     pub fn transition_wait_status(&self, paths: &RunRootPaths, waiting: bool) -> Result<bool> {
         let database = self.database()?;
-        let (_, updated) = database.write_run::<_, RuntimeStorageError>(|tx| {
+        let (committed, updated) = database.write_run::<_, RuntimeStorageError>(|tx| {
             let Some(existing) = tx.get_run(&paths.run_id)? else {
                 return Ok(false);
             };
@@ -1140,6 +1214,14 @@ impl RunStore {
             apply_run_write_notice_hook(tx, Some(&prev_status), &record, &row)?;
             Ok(true)
         })?;
+        if let Some(revision) = committed {
+            crate::signals::notify_run_status(
+                database.generation(),
+                &paths.run_id,
+                revision,
+                if waiting { "waiting" } else { "running" },
+            );
+        }
         Ok(updated)
     }
 

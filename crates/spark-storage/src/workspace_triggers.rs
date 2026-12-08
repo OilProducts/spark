@@ -1,3 +1,5 @@
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -181,6 +183,20 @@ pub struct TriggerDefinitionRepository {
     lock_dir: PathBuf,
 }
 
+thread_local! {
+    static DEFINITION_FILE_READS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[doc(hidden)]
+pub fn reset_definition_read_count() {
+    DEFINITION_FILE_READS.with(|reads| reads.set(0));
+}
+
+#[doc(hidden)]
+pub fn definition_read_count() -> usize {
+    DEFINITION_FILE_READS.with(Cell::get)
+}
+
 impl TriggerDefinitionRepository {
     pub fn project_path(&self) -> &str {
         &self.project_path
@@ -246,7 +262,10 @@ impl TriggerDefinitionRepository {
     pub fn get(&self, trigger_id: &str) -> Result<Option<TriggerDefinition>> {
         let path = self.definition_path(trigger_id)?;
         let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
+            Ok(text) => {
+                DEFINITION_FILE_READS.with(|reads| reads.set(reads.get().saturating_add(1)));
+                text
+            }
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(source) => return Err(StorageError::io("read trigger definition", &path, source)),
         };
@@ -406,17 +425,20 @@ impl TriggerRuntimeStateRepository {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Project removal deletes existing rows in its own transaction, so
             // only a new row needs the registration check.
-            let mut state = match self.read_in(&tx, id)? {
-                Some(state) => state,
+            let (existed, mut state) = match self.read_in(&tx, id)? {
+                Some(state) => (true, state),
                 None if create => {
                     crate::workspace_projects::require_registered(&tx, &self.project_id)?;
-                    TriggerState::default()
+                    (false, TriggerState::default())
                 }
                 None => return Ok(None),
             };
+            let before = state.clone();
             update(&mut state);
-            self.write_in(&tx, id, &state)?;
-            tx.commit()?;
+            if !existed || state != before {
+                self.write_in(&tx, id, &state)?;
+                tx.commit()?;
+            }
             Ok(Some(state))
         })
     }
@@ -602,17 +624,64 @@ impl TriggerRepositories {
             error,
         };
         let states = self.runtime_state(&project_path)?;
+        let stored_rows: Vec<(String, String)> =
+            states.database()?.read_connection(|connection| {
+                let mut statement = connection.prepare_cached(
+                    "SELECT trigger_id, state FROM trigger_activations WHERE project_id = ?1",
+                )?;
+                let rows = statement
+                    .query_map([&states.project_id], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows)
+            })?;
+        if stored_rows.is_empty() {
+            return Ok(result);
+        }
+
+        let scanned_defs: HashMap<&str, usize> = result
+            .definitions
+            .iter()
+            .enumerate()
+            .map(|(index, definition)| (definition.id.as_str(), index))
+            .collect();
+        let scanned_issues: HashSet<String> = result
+            .issues
+            .iter()
+            .filter_map(|issue| issue.trigger_id.clone())
+            .collect();
+
+        let mut maybe_removed = Vec::new();
+        let mut to_deactivate: Vec<(String, usize)> = Vec::new();
+        for (trigger_id, raw_state) in &stored_rows {
+            if let Some(&def_index) = scanned_defs.get(trigger_id.as_str()) {
+                // Malformed state is that trigger's error, never an inactive default.
+                match states.parse(raw_state) {
+                    Ok(state) => {
+                        if state.enabled && !state.is_active_for(&result.definitions[def_index]) {
+                            to_deactivate.push((trigger_id.clone(), def_index));
+                        }
+                    }
+                    Err(error) => {
+                        result
+                            .issues
+                            .push(issue(Some(trigger_id), error.to_string()));
+                    }
+                }
+            } else if !scanned_issues.contains(trigger_id.as_str()) {
+                maybe_removed.push(trigger_id.clone());
+            }
+        }
+
+        if maybe_removed.is_empty() && to_deactivate.is_empty() {
+            return Ok(result);
+        }
+
         states.database()?.write_connection(|connection| {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let rows = {
-                let mut statement =
-                    tx.prepare("SELECT trigger_id FROM trigger_activations WHERE project_id = ?1")?;
-                let rows = statement
-                    .query_map([&states.project_id], |row| row.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                rows
-            };
-            for trigger_id in rows {
+            let mut wrote = false;
+            for trigger_id in maybe_removed {
                 // Rechecked under the write lock: a definition written after the
                 // listing, before its row, exists by now.
                 let present = match validate_trigger_id(&trigger_id) {
@@ -621,40 +690,59 @@ impl TriggerRepositories {
                 };
                 match present {
                     Ok(false) => {
-                        tx.execute(
+                        let deleted = tx.execute(
                             "DELETE FROM trigger_activations WHERE project_id = ?1 AND trigger_id = ?2",
                             params![states.project_id, trigger_id],
                         )?;
-                        continue;
+                        wrote |= deleted > 0;
                     }
-                    Ok(true) => {}
+                    Ok(true) => {
+                        if let Ok(Some(definition)) = repository.get(&trigger_id) {
+                            match states.read_in(&tx, &trigger_id) {
+                                Ok(Some(mut state))
+                                    if state.enabled && !state.is_active_for(&definition) =>
+                                {
+                                    state.enabled = false;
+                                    state.activation_error = Some(DEFINITION_CHANGED.into());
+                                    states.write_in(&tx, &trigger_id, &state)?;
+                                    wrote = true;
+                                }
+                                Ok(_) => {}
+                                Err(error) => {
+                                    result
+                                        .issues
+                                        .push(issue(Some(&trigger_id), error.to_string()));
+                                }
+                            }
+                        }
+                    }
                     Err(error) => {
                         result
                             .issues
                             .push(issue(Some(&trigger_id), error.to_string()));
-                        continue;
                     }
-                }
-                let Ok(Some(definition)) = repository.get(&trigger_id) else {
-                    continue;
-                };
-                // Malformed state is that trigger's error, never an inactive default.
-                let mut state = match states.read_in(&tx, &trigger_id) {
-                    Ok(state) => state.unwrap_or_default(),
-                    Err(error) => {
-                        result
-                            .issues
-                            .push(issue(Some(&trigger_id), error.to_string()));
-                        continue;
-                    }
-                };
-                if state.enabled && !state.is_active_for(&definition) {
-                    state.enabled = false;
-                    state.activation_error = Some(DEFINITION_CHANGED.into());
-                    states.write_in(&tx, &trigger_id, &state)?;
                 }
             }
-            tx.commit()?;
+            for (trigger_id, def_index) in to_deactivate {
+                let definition = &result.definitions[def_index];
+                match states.read_in(&tx, &trigger_id) {
+                    Ok(Some(mut state)) if state.enabled && !state.is_active_for(definition) => {
+                        state.enabled = false;
+                        state.activation_error = Some(DEFINITION_CHANGED.into());
+                        states.write_in(&tx, &trigger_id, &state)?;
+                        wrote = true;
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        result
+                            .issues
+                            .push(issue(Some(&trigger_id), error.to_string()));
+                    }
+                }
+            }
+            if wrote {
+                tx.commit()?;
+            }
             Ok(result)
         })
     }

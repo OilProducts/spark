@@ -14,7 +14,6 @@ use attractor_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::runner::run_record_cancel_requested;
 use super::{HandlerRuntime, RuntimeHandlerRunner};
 use crate::context::{clear_runtime_retry_context, seed_builtin_context};
 use crate::events::{
@@ -944,10 +943,7 @@ pub fn fork_branch_requiring_recovery_decision(
 
 /// Whether the user asked to cancel the run this branch belongs to.
 fn run_cancel_requested(runtime: &HandlerRuntime) -> bool {
-    runtime
-        .run_paths
-        .as_ref()
-        .is_some_and(run_record_cancel_requested)
+    runtime.run_canceled()
 }
 
 fn record_status(record: &Value) -> &str {

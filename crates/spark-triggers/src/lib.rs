@@ -29,7 +29,10 @@ pub use models::{
     WebhookHandleResponse, SOURCE_FLOW_EVENT, SOURCE_POLL, SOURCE_SCHEDULE, SOURCE_WEBHOOK,
     TERMINAL_PIPELINE_STATUSES,
 };
-pub use sources::{AcceptAllTriggerActivationSink, TriggerActivationSink, TriggerSourceRuntime};
+pub use sources::{
+    AcceptAllTriggerActivationSink, DuePollTrigger, DueTriggerTick, TriggerActivationSink,
+    TriggerSourceRuntime, MAX_POLL_RESPONSE_BYTES,
+};
 pub use validation::{normalize_trigger_create, normalize_trigger_update};
 
 #[derive(Debug, Clone)]

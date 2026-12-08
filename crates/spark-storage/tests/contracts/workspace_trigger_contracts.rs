@@ -803,3 +803,123 @@ fn definition_fingerprint_ignores_source_key_order() {
         spark_storage::definition_fingerprint(&reversed)
     );
 }
+
+#[test]
+fn trigger_reconcile_skips_writes_and_double_reads_when_unchanged() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (repositories, project) = fixture(temp.path());
+    let home = temp.path().join("spark-home");
+    spark_storage::ProjectRegistry::new(home.clone())
+        .ensure_project_paths(&project)
+        .expect("register project");
+    let defs = repositories.definitions(&project).expect("defs");
+    let mut def = webhook_definition("trigger-steady");
+    def.revision = defs.put(&def).expect("put def");
+    let loaded = defs.get("trigger-steady").unwrap().unwrap();
+    let states = repositories.runtime_state(&project).expect("states");
+    states
+        .update("trigger-steady", |state| {
+            state.enabled = true;
+            state.fingerprint = Some(spark_storage::definition_fingerprint(&loaded));
+        })
+        .expect("activate");
+
+    let db = spark_storage::StateDatabase::open_shared(&home).expect("db");
+    db.checkpoint_if_written().expect("checkpoint");
+    assert!(!db.checkpoint_pending());
+    let observer = rusqlite::Connection::open(
+        home.join(spark_storage::conversation::STATE_DATABASE_FILE_NAME),
+    )
+    .expect("observer");
+    let version_before: i64 = observer
+        .pragma_query_value(None, "data_version", |row| row.get(0))
+        .expect("data_version");
+
+    spark_storage::workspace_triggers::reset_definition_read_count();
+    let reconciled = repositories
+        .reconcile_project(&project)
+        .expect("reconcile unchanged");
+    assert_eq!(reconciled.definitions.len(), 1);
+    assert!(reconciled.issues.is_empty());
+    assert_eq!(
+        spark_storage::workspace_triggers::definition_read_count(),
+        1,
+        "reconcile_rows must reuse scanned definitions without reading TOML a second time"
+    );
+    assert!(
+        !db.checkpoint_pending(),
+        "unchanged reconcile_project must not mark the database dirty"
+    );
+    let version_after: i64 = observer
+        .pragma_query_value(None, "data_version", |row| row.get(0))
+        .expect("data_version");
+    assert_eq!(
+        version_after, version_before,
+        "unchanged reconcile_project must perform zero SQLite write transactions"
+    );
+
+    // Editing the operational content deactivates the row while still reading
+    // the TOML file only once (in scan, not again inside BEGIN IMMEDIATE).
+    let path = defs.definition_path("trigger-steady").unwrap();
+    let edited = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("ops/run.dot", "ops/other.dot");
+    std::fs::write(&path, edited).unwrap();
+
+    spark_storage::workspace_triggers::reset_definition_read_count();
+    let reconciled = repositories
+        .reconcile_project(&project)
+        .expect("reconcile modified");
+    assert_eq!(reconciled.definitions.len(), 1);
+    assert_eq!(
+        spark_storage::workspace_triggers::definition_read_count(),
+        1,
+        "deactivation must still reuse the scanned definition without a second TOML read"
+    );
+    let state = states.load("trigger-steady").unwrap();
+    assert!(!state.enabled);
+    assert_eq!(
+        state.activation_error.as_deref(),
+        Some(spark_storage::DEFINITION_CHANGED)
+    );
+}
+
+#[test]
+fn trigger_runtime_state_transact_skips_write_when_unchanged() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (repositories, project) = fixture(temp.path());
+    let home = temp.path().join("spark-home");
+    spark_storage::ProjectRegistry::new(home.clone())
+        .ensure_project_paths(&project)
+        .expect("register project");
+    let states = repositories.runtime_state(&project).expect("states");
+    states
+        .update("trigger-noop", |state| {
+            state.enabled = true;
+            state.next_run_at = Some("2030-01-01T00:00:00Z".to_string());
+        })
+        .expect("seed state");
+
+    let db = spark_storage::StateDatabase::open_shared(&home).expect("db");
+    db.checkpoint_if_written().expect("checkpoint");
+    let observer = rusqlite::Connection::open(
+        home.join(spark_storage::conversation::STATE_DATABASE_FILE_NAME),
+    )
+    .expect("observer");
+    let version_before: i64 = observer
+        .pragma_query_value(None, "data_version", |row| row.get(0))
+        .expect("data_version");
+
+    let unchanged = states
+        .update_existing("trigger-noop", |_state| {})
+        .expect("noop update_existing");
+    assert!(unchanged.is_some());
+    assert!(!db.checkpoint_pending());
+    let version_after: i64 = observer
+        .pragma_query_value(None, "data_version", |row| row.get(0))
+        .expect("data_version");
+    assert_eq!(
+        version_after, version_before,
+        "unchanged transact must skip write_in and commit"
+    );
+}

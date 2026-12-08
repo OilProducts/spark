@@ -819,17 +819,19 @@ impl From<RuntimeControlError> for RuntimeStorageError {
     }
 }
 
-/// Builds an execution control closure that observes persisted cancel
-/// requests, so a running executor (typically on a background thread)
-/// honors the POST cancel route mid-run.
+/// Builds an execution control closure that observes cancel requests via the
+/// in-process run stop signal (initialized once from persisted state), so a
+/// running executor honors the POST cancel route mid-run without polling SQLite.
 pub fn disk_execution_control(
     paths: crate::paths::RunRootPaths,
 ) -> impl FnMut() -> Option<crate::executor::ExecutionControlAction> + Send {
-    let store = RunStore::for_paths(&paths);
-    let run_id = paths.run_id;
+    let signal = RunStore::for_paths(&paths)
+        .subscribe_stop_signal(&paths.run_id)
+        .ok();
     move || {
-        let status = store.run_status(&run_id).ok().flatten()?;
-        (crate::records::normalize_run_status(&status) == "cancel_requested")
+        signal
+            .as_ref()
+            .is_some_and(crate::signals::RunStopSignal::is_cancel_requested)
             .then_some(crate::executor::ExecutionControlAction::Cancel)
     }
 }

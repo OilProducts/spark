@@ -3,8 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use attractor_core::{
     attr_text, ContextMap, DotAttribute, DotValue, FailureKind, NodeConfig, Outcome,
@@ -45,21 +44,10 @@ impl RuntimeHandlerRunner {
         };
 
         // Tools and their hooks stop when their fork or the user cancels, at the
-        // root and in a child as in a branch; the run record is read at most
-        // every 250 ms. A stop of the invocation's own work marks it interrupted;
-        // a stop of a post-hook does not, since the tool's result already stands.
-        let mut last_check = Instant::now();
-        let mut stop_check = |marks_interrupted: bool| {
-            if runtime.canceled_by_owner() {
-                if marks_interrupted {
-                    runtime.interrupted.store(true, Ordering::SeqCst);
-                }
-                return true;
-            }
-            if last_check.elapsed() < Duration::from_millis(250) {
-                return false;
-            }
-            last_check = Instant::now();
+        // root and in a child as in a branch, observed via the in-process stop
+        // signal. A stop of the invocation's own work marks it interrupted; a
+        // stop of a post-hook does not, since the tool's result already stands.
+        let stop_check = |marks_interrupted: bool| {
             if marks_interrupted {
                 runtime.stop_requested()
             } else {

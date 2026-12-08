@@ -108,6 +108,7 @@ pub(crate) fn resolve_execution_lock(
 /// Blocks until `run_id` holds the lock. Returns false when the run was
 /// canceled while waiting; the caller must skip execution.
 pub(crate) fn acquire_execution_lock(identity: &str, run_id: &str, store: &RunStore) -> bool {
+    let stop_signal = store.subscribe_stop_signal(run_id).ok();
     let registry = execution_lock_registry();
     let mut queues = registry.queues.lock().expect("execution lock registry");
     queues
@@ -121,6 +122,7 @@ pub(crate) fn acquire_execution_lock(identity: &str, run_id: &str, store: &RunSt
             .and_then(|queue| queue.iter().position(|entry| entry == run_id))
             .unwrap_or(0) as u64;
         if position == 0 {
+            drop(queues);
             let _ = store.update_run_record(run_id, |record| {
                 record.status = "running".to_string();
                 if let Some(lock) = record.execution_lock.as_mut() {
@@ -145,18 +147,9 @@ pub(crate) fn acquire_execution_lock(identity: &str, run_id: &str, store: &RunSt
             .wait_timeout(queues, EXECUTION_LOCK_QUEUE_POLL_INTERVAL)
             .expect("execution lock registry");
         queues = guard;
-        let canceled = store
-            .read_run_meta(run_id)
-            .ok()
-            .flatten()
-            .and_then(|bundle| bundle.record)
-            .map(|record| {
-                matches!(
-                    attractor_runtime::normalize_run_status(&record.status).as_str(),
-                    "cancel_requested" | "canceled"
-                )
-            })
-            .unwrap_or(false);
+        let canceled = stop_signal
+            .as_ref()
+            .is_some_and(attractor_runtime::RunStopSignal::is_canceled);
         if canceled {
             if let Some(queue) = queues.get_mut(identity) {
                 queue.retain(|entry| entry != run_id);
