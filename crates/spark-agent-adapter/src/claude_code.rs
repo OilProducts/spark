@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use crate::agent::{
     AgentRawLogLine, AgentThreadResumeFailure, AgentTurnEventSink, AgentTurnOutput,
-    AgentTurnRequest,
+    AgentTurnRequest, LazyHistoryLoader,
 };
 use crate::file_changes::{self, prefixed, FileChange};
 
@@ -142,12 +142,24 @@ impl ClaudeCodeBackend {
         request: AgentTurnRequest,
         event_sink: Option<AgentTurnEventSink>,
     ) -> Result<AgentTurnOutput, ClaudeCodeError> {
+        self.run_agent_turn_with_event_sink_and_history_loader(request, event_sink, None)
+    }
+
+    /// Like [`Self::run_agent_turn_with_event_sink`], with an optional lazy
+    /// history loader invoked only if `--resume` is rejected and this turn
+    /// restarts on a fresh session.
+    pub fn run_agent_turn_with_event_sink_and_history_loader(
+        &self,
+        request: AgentTurnRequest,
+        event_sink: Option<AgentTurnEventSink>,
+        history_loader: Option<LazyHistoryLoader>,
+    ) -> Result<AgentTurnOutput, ClaudeCodeError> {
         let questions = if event_sink.is_some() {
             control::Questions::Chat
         } else {
             control::Questions::Deny
         };
-        self.run(request, event_sink, questions)
+        self.run(request, event_sink, questions, history_loader)
     }
 
     /// A turn nobody can answer questions in; `AskUserQuestion` is denied.
@@ -156,14 +168,15 @@ impl ClaudeCodeBackend {
         request: AgentTurnRequest,
         event_sink: Option<AgentTurnEventSink>,
     ) -> Result<AgentTurnOutput, ClaudeCodeError> {
-        self.run(request, event_sink, control::Questions::Deny)
+        self.run(request, event_sink, control::Questions::Deny, None)
     }
 
     fn run(
         &self,
-        request: AgentTurnRequest,
+        mut request: AgentTurnRequest,
         event_sink: Option<AgentTurnEventSink>,
         questions: control::Questions,
+        history_loader: Option<LazyHistoryLoader>,
     ) -> Result<AgentTurnOutput, ClaudeCodeError> {
         let resumed_session_id =
             metadata_string(&request.metadata, "spark.runtime.claude_code.session_id")
@@ -194,6 +207,12 @@ impl ClaudeCodeBackend {
             }) else {
                 return Err(error);
             };
+            if request.history.is_empty() {
+                if let Some(loader) = &history_loader {
+                    request.history =
+                        loader().map_err(|error| ClaudeCodeError::configuration(error.message))?;
+                }
+            }
             turn = Turn::new(&request, false);
             self.run_with_respawn(&request, &event_sink, None, &questions, &mut turn)?;
             thread_resume_failure = Some(AgentThreadResumeFailure {
@@ -250,7 +269,7 @@ impl ClaudeCodeBackend {
             token_usage: state.usage_payload.clone(),
             token_usage_breakdown: state.usage_payload,
             events,
-            raw_log_lines,
+            raw_log_lines: raw_log_lines.into_vec(),
             thread_resume_failure,
         })
     }
@@ -279,10 +298,10 @@ impl ClaudeCodeBackend {
             return Err(error);
         };
         tracing::warn!(error = %error.message, "Claude Code exited mid-turn; resuming its session");
-        turn.raw_log_lines.push(AgentRawLogLine {
-            direction: "control".into(),
-            line: format!("Claude Code control: respawning with --resume {session_id}"),
-        });
+        turn.raw_log_lines.push(
+            "control",
+            format!("Claude Code control: respawning with --resume {session_id}"),
+        );
         self.run_process(
             request,
             event_sink,
@@ -490,6 +509,47 @@ impl ClaudeCodeBackend {
 const CONTINUATION_PROMPT: &str =
     "Your previous process exited before this turn finished. Continue the task where you left off.";
 const EXIT_GRACE: Duration = Duration::from_secs(3);
+const MAX_RAW_LOG_LINES: usize = 256;
+const MAX_RAW_LOG_BYTES: usize = 256 * 1024;
+
+/// Bounded tail buffer for raw stdio/control log lines gathered during one turn.
+#[derive(Default)]
+struct BoundedRawLog {
+    lines: VecDeque<AgentRawLogLine>,
+    bytes: usize,
+}
+
+impl BoundedRawLog {
+    fn push(&mut self, direction: impl Into<String>, line: String) {
+        let direction = direction.into();
+        let line = if line.len() > MAX_RAW_LOG_BYTES {
+            spark_common::segments::truncate_utf8(&line, MAX_RAW_LOG_BYTES).0
+        } else {
+            line
+        };
+        let entry_bytes = line.len();
+        while self.lines.len() >= MAX_RAW_LOG_LINES
+            || (!self.lines.is_empty() && self.bytes + entry_bytes > MAX_RAW_LOG_BYTES)
+        {
+            if let Some(dropped) = self.lines.pop_front() {
+                self.bytes = self.bytes.saturating_sub(dropped.line.len());
+            }
+        }
+        self.bytes += entry_bytes;
+        self.lines.push_back(AgentRawLogLine { direction, line });
+    }
+
+    fn extend_from(&mut self, other: &mut Self) {
+        while let Some(entry) = other.lines.pop_front() {
+            other.bytes = other.bytes.saturating_sub(entry.line.len());
+            self.push(entry.direction, entry.line);
+        }
+    }
+
+    fn into_vec(self) -> Vec<AgentRawLogLine> {
+        self.lines.into_iter().collect()
+    }
+}
 
 /// Everything one turn has gathered, across its results and processes.
 #[derive(Default)]
@@ -497,7 +557,7 @@ struct Turn {
     app_turn_id: String,
     state: ClaudeCodeTurnState,
     events: Vec<TurnStreamEvent>,
-    raw_log_lines: Vec<AgentRawLogLine>,
+    raw_log_lines: BoundedRawLog,
     stopping: bool,
     /// The CLI refused at startup to resume the stored session.
     resume_rejected: bool,
@@ -515,7 +575,7 @@ impl Turn {
             app_turn_id: Uuid::new_v4().to_string(),
             state,
             events: Vec::new(),
-            raw_log_lines: Vec::new(),
+            raw_log_lines: BoundedRawLog::default(),
             ..Self::default()
         }
     }

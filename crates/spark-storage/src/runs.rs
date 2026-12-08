@@ -8,6 +8,7 @@
 //! while `spark-storage` owns SQL, revision/sequence allocation, `run_wakeup`
 //! signaling, and commit-order [`CommitNotice`] delivery.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
@@ -122,6 +123,33 @@ const CODERGEN_ADAPTER_EVENTS_SQL: &str = "SELECT run_id, seq, event_type, emitt
     WHERE run_id = ?1 AND event_type = 'CodergenAdapter' \
     ORDER BY seq ASC";
 
+const LATEST_CODERGEN_ADAPTER_SEQ_SQL: &str = "SELECT coalesce(max(seq), 0) \
+    FROM run_events INDEXED BY run_events_type \
+    WHERE run_id = ?1 AND event_type = 'CodergenAdapter'";
+
+const CODERGEN_ADAPTER_EVENTS_AFTER_SQL: &str =
+    "SELECT run_id, seq, event_type, emitted_at, payload \
+    FROM run_events INDEXED BY run_events_type \
+    WHERE run_id = ?1 AND event_type = 'CodergenAdapter' AND seq > ?2 \
+    ORDER BY seq ASC";
+
+const ACTIVE_RECOVERY_SEEDS_SQL: &str = "SELECT run_id, root_run_id, parent_run_id FROM runs \
+    WHERE status IN ('queued', 'running', 'waiting', 'cancel_requested')";
+
+const FAILED_RECOVERY_SEEDS_SQL: &str = "SELECT r.run_id, r.root_run_id, r.parent_run_id \
+    FROM runs r \
+    WHERE r.status = 'failed' \
+      AND ( \
+          (json_extract(r.record_json, '$.ended_at') IS NULL \
+           AND json_extract(r.record_json, '$.outcome') IS NULL \
+           AND lower(coalesce(json_extract(r.record_json, '$.last_error'), '')) LIKE '%restart%') \
+          OR EXISTS ( \
+              SELECT 1 FROM run_checkpoints c \
+              WHERE c.run_id = r.run_id \
+                AND json_extract(c.payload, '$.context.\"internal.retry_request\".preparing') = 1 \
+          ) \
+      )";
+
 const STAGE_EVENTS_SQL: &str = "SELECT run_id, seq, event_type, emitted_at, payload \
     FROM run_events INDEXED BY run_events_type \
     WHERE run_id = ?1 \
@@ -169,6 +197,14 @@ const RUN_READ_STATEMENTS: &[(&str, &str)] = &[
     ("runs_by_owner", RUNS_BY_OWNER_SQL),
     ("pending_human_gates", PENDING_HUMAN_GATES_SQL),
     ("codergen_adapter_events", CODERGEN_ADAPTER_EVENTS_SQL),
+    (
+        "latest_codergen_adapter_seq",
+        LATEST_CODERGEN_ADAPTER_SEQ_SQL,
+    ),
+    (
+        "codergen_adapter_events_after",
+        CODERGEN_ADAPTER_EVENTS_AFTER_SQL,
+    ),
     ("stage_events", STAGE_EVENTS_SQL),
     (
         "interview_completed_events_after",
@@ -375,6 +411,11 @@ impl RunWriteTransaction<'_> {
         run_status(&self.tx, run_id)
     }
 
+    /// Current status column and fallback model of a run, if present.
+    pub fn run_status_and_model(&self, run_id: &str) -> Result<Option<(String, String)>> {
+        run_status_and_model(&self.tx, run_id)
+    }
+
     /// Root ownership metadata for `run_id`.
     pub fn run_owner(&self, run_id: &str) -> Result<Option<StoredRunOwner>> {
         run_owner(&self.tx, run_id)
@@ -428,6 +469,21 @@ impl RunWriteTransaction<'_> {
     /// `CodergenAdapter` events for `run_id`, in ascending sequence order.
     pub fn codergen_adapter_events(&self, run_id: &str) -> Result<Vec<StoredRunEventRow>> {
         codergen_adapter_events(&self.tx, run_id)
+    }
+
+    /// Highest `seq` of a `CodergenAdapter` event for `run_id` (`0` if none).
+    pub fn latest_codergen_adapter_seq(&self, run_id: &str) -> Result<i64> {
+        latest_codergen_adapter_seq(&self.tx, run_id)
+    }
+
+    /// `CodergenAdapter` events for `run_id` with `seq > after_seq`, in
+    /// ascending sequence order.
+    pub fn codergen_adapter_events_after(
+        &self,
+        run_id: &str,
+        after_seq: i64,
+    ) -> Result<Vec<StoredRunEventRow>> {
+        codergen_adapter_events_after(&self.tx, run_id, after_seq)
     }
 
     /// Most recent event row for `run_id`, if any.
@@ -616,6 +672,15 @@ impl RunWriteTransaction<'_> {
             self.mark_runs_overview_changed();
         }
         Ok(touched)
+    }
+
+    /// Delete all `run_events` rows for `run_id` (test helper for verifying
+    /// reads that must not rescan `run_events`).
+    #[doc(hidden)]
+    pub fn delete_run_events(&mut self, run_id: &str) -> Result<usize> {
+        Ok(self
+            .tx
+            .execute("DELETE FROM run_events WHERE run_id = ?1", [run_id])?)
     }
 
     /// Upsert a run's checkpoint JSON object.
@@ -891,9 +956,116 @@ impl ReadTransaction<'_> {
         )
     }
 
+    /// Active run trees plus any failed runs eligible for startup recovery
+    /// (restart-marked or mid-retry-preparation), along with their lineage
+    /// parents/trees and the set of failed seed run IDs. Historical terminal
+    /// runs outside those trees are never loaded.
+    pub fn list_recovery_candidate_runs(&self) -> Result<(Vec<StoredRunRow>, HashSet<String>)> {
+        let mut pending_roots: Vec<String> = Vec::new();
+        let mut seen_roots: HashSet<String> = HashSet::new();
+        let mut failed_seeds: HashSet<String> = HashSet::new();
+
+        {
+            let mut stmt = self
+                .connection()
+                .prepare_cached(ACTIVE_RECOVERY_SEEDS_SQL)?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })?;
+            for entry in rows {
+                let (_run_id, root_run_id, _parent_run_id) = entry?;
+                if seen_roots.insert(root_run_id.clone()) {
+                    pending_roots.push(root_run_id);
+                }
+            }
+        }
+        {
+            let mut stmt = self
+                .connection()
+                .prepare_cached(FAILED_RECOVERY_SEEDS_SQL)?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })?;
+            for entry in rows {
+                let (run_id, root_run_id, _parent_run_id) = entry?;
+                failed_seeds.insert(run_id);
+                if seen_roots.insert(root_run_id.clone()) {
+                    pending_roots.push(root_run_id);
+                }
+            }
+        }
+
+        let mut rows_by_id: HashMap<String, StoredRunRow> = HashMap::new();
+        let mut probed_parents: HashSet<String> = HashSet::new();
+        loop {
+            while let Some(root_id) = pending_roots.pop() {
+                for row in self.list_runs_by_root(&root_id)? {
+                    rows_by_id.entry(row.run_id.clone()).or_insert(row);
+                }
+            }
+            let missing_parents: Vec<String> = rows_by_id
+                .values()
+                .filter_map(|row| row.parent_run_id.as_deref())
+                .map(str::trim)
+                .filter(|parent_id| {
+                    !parent_id.is_empty()
+                        && !rows_by_id.contains_key(*parent_id)
+                        && !probed_parents.contains(*parent_id)
+                })
+                .map(str::to_string)
+                .collect();
+            if missing_parents.is_empty() {
+                break;
+            }
+            for parent_id in missing_parents {
+                probed_parents.insert(parent_id.clone());
+                let parent_root: Option<String> = self
+                    .connection()
+                    .query_row(
+                        "SELECT root_run_id FROM runs WHERE run_id = ?1",
+                        [&parent_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if let Some(parent_root) = parent_root {
+                    if seen_roots.insert(parent_root.clone()) {
+                        pending_roots.push(parent_root);
+                    }
+                }
+            }
+            if pending_roots.is_empty() {
+                break;
+            }
+        }
+        Ok((rows_by_id.into_values().collect(), failed_seeds))
+    }
+
     /// `CodergenAdapter` events for `run_id`, in ascending sequence order.
     pub fn codergen_adapter_events(&self, run_id: &str) -> Result<Vec<StoredRunEventRow>> {
         codergen_adapter_events(self.connection(), run_id)
+    }
+
+    /// Highest `seq` of a `CodergenAdapter` event for `run_id` (`0` if none).
+    pub fn latest_codergen_adapter_seq(&self, run_id: &str) -> Result<i64> {
+        latest_codergen_adapter_seq(self.connection(), run_id)
+    }
+
+    /// `CodergenAdapter` events for `run_id` with `seq > after_seq`, in
+    /// ascending sequence order.
+    pub fn codergen_adapter_events_after(
+        &self,
+        run_id: &str,
+        after_seq: i64,
+    ) -> Result<Vec<StoredRunEventRow>> {
+        codergen_adapter_events_after(self.connection(), run_id, after_seq)
     }
 
     /// Stage and parallel-branch lifecycle events for `run_id`, in ascending
@@ -925,6 +1097,17 @@ fn run_status(connection: &Connection, run_id: &str) -> Result<Option<String>> {
             "SELECT status FROM runs WHERE run_id = ?1",
             [run_id],
             |row| row.get(0),
+        )
+        .optional()?)
+}
+
+fn run_status_and_model(connection: &Connection, run_id: &str) -> Result<Option<(String, String)>> {
+    Ok(connection
+        .query_row(
+            "SELECT status, coalesce(json_extract(record_json, '$.model'), '') \
+             FROM runs WHERE run_id = ?1",
+            [run_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         )
         .optional()?)
 }
@@ -1002,6 +1185,23 @@ fn codergen_adapter_events(
     run_id: &str,
 ) -> Result<Vec<StoredRunEventRow>> {
     event_rows(connection, CODERGEN_ADAPTER_EVENTS_SQL, [run_id])
+}
+
+fn latest_codergen_adapter_seq(connection: &Connection, run_id: &str) -> Result<i64> {
+    let mut statement = connection.prepare_cached(LATEST_CODERGEN_ADAPTER_SEQ_SQL)?;
+    Ok(statement.query_row([run_id], |row| row.get(0))?)
+}
+
+fn codergen_adapter_events_after(
+    connection: &Connection,
+    run_id: &str,
+    after_seq: i64,
+) -> Result<Vec<StoredRunEventRow>> {
+    event_rows(
+        connection,
+        CODERGEN_ADAPTER_EVENTS_AFTER_SQL,
+        params![run_id, after_seq],
+    )
 }
 
 fn run_rows(

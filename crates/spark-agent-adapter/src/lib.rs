@@ -90,9 +90,9 @@ fn sum_optional_tokens(left: Option<u64>, right: Option<u64>) -> Option<u64> {
 pub use agent::{
     AgentError, AgentRawLogLine, AgentRequestUserInputAnswerRequest, AgentThreadResumeFailure,
     AgentTurnBackend, AgentTurnEventSink, AgentTurnOutput, AgentTurnRequest, AssistantTurn,
-    HistoryTurn, UserTurn, AGENT_INSTRUCTIONS_METADATA_KEY, CONVERSATION_HANDLE_METADATA_KEY,
-    MISSION_ID_METADATA_KEY, PROJECT_PATH_METADATA_KEY, PROJECT_WORK_DIR_METADATA_KEY,
-    RUN_ID_METADATA_KEY,
+    HistoryTurn, LazyHistoryLoader, UserTurn, AGENT_INSTRUCTIONS_METADATA_KEY,
+    CONVERSATION_HANDLE_METADATA_KEY, MISSION_ID_METADATA_KEY, PROJECT_PATH_METADATA_KEY,
+    PROJECT_WORK_DIR_METADATA_KEY, RUN_ID_METADATA_KEY,
 };
 pub use attachments::{AgentAttachment, AGENT_ATTACHMENTS_METADATA_KEY};
 pub use claude_code::{

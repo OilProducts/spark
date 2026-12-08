@@ -80,12 +80,16 @@ impl TokenUsageBucket {
     }
 
     fn to_value(self) -> Value {
-        json!({
+        let mut payload = json!({
             "input_tokens": self.input_tokens,
             "cached_input_tokens": self.cached_input_tokens,
             "output_tokens": self.output_tokens,
             "total_tokens": self.total_tokens,
-        })
+        });
+        if let Some(cost_usd) = self.cost_usd {
+            payload["cost_usd"] = json!(cost_usd);
+        }
+        payload
     }
 }
 
@@ -150,7 +154,7 @@ impl RunUsageAccumulator {
         breakdown.has_any_usage().then_some(breakdown)
     }
 
-    fn apply_entry(&mut self, entry: &JournalEntry) {
+    pub(crate) fn apply_entry(&mut self, entry: &JournalEntry) {
         if entry.raw_type != "CodergenAdapter" {
             return;
         }
@@ -280,6 +284,40 @@ impl TokenUsageBreakdown {
             payload["requests_without_usage"] = json!(self.requests_without_usage);
         }
         payload
+    }
+
+    /// Parse a persisted `token_usage_breakdown` JSON object back into a
+    /// [`TokenUsageBreakdown`], preserving per-model buckets, reported costs,
+    /// and partial-coverage counts.
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let object = value.as_object()?;
+        let mut by_model = BTreeMap::new();
+        if let Some(models) = object.get("by_model").and_then(Value::as_object) {
+            for (model, bucket_value) in models {
+                if let Some(bucket) = TokenUsageBucket::from_value(bucket_value) {
+                    by_model.insert(model.clone(), bucket);
+                }
+            }
+        }
+        let totals = TokenUsageBucket::from_value(value).unwrap_or_default();
+        let requests_without_usage = object
+            .get("requests_without_usage")
+            .and_then(value_as_u64)
+            .unwrap_or(0);
+        let breakdown = Self {
+            totals,
+            by_model,
+            requests_without_usage,
+        };
+        breakdown.has_any_usage().then_some(breakdown)
+    }
+
+    /// Parse a persisted `subtree_usage_json` object back into its
+    /// [`TokenUsageBreakdown`].
+    pub fn from_subtree_usage(value: &Value) -> Option<Self> {
+        value
+            .get("token_usage_breakdown")
+            .and_then(Self::from_value)
     }
 }
 

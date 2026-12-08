@@ -1169,21 +1169,18 @@ fn ensure_run_record_defaults(record: &mut RunRecord) -> String {
     record.run_id.clone()
 }
 
-/// Refresh usage from the run's journal.
+/// Refresh usage from the run's incremental usage cache.
 fn refresh_record_usage(
     store: &RunStore,
     paths: &crate::paths::RunRootPaths,
     record: &mut RunRecord,
 ) {
-    let Ok(entries) = store.read_codergen_journal_entries(&paths.run_id) else {
+    let Ok(Some(breakdown)) = store.read_run_usage_breakdown(&paths.run_id, &record.model) else {
         return;
     };
-    let usage = crate::usage::RunUsageAccumulator::from_entries(&entries, &record.model);
-    if let Some(breakdown) = usage.breakdown() {
-        record.token_usage = Some(breakdown.totals.total_tokens);
-        record.estimated_model_cost = crate::usage::estimate_model_cost(&breakdown);
-        record.token_usage_breakdown = Some(breakdown.to_value());
-    }
+    record.token_usage = Some(breakdown.totals.total_tokens);
+    record.estimated_model_cost = crate::usage::estimate_model_cost(&breakdown);
+    record.token_usage_breakdown = Some(breakdown.to_value());
 }
 
 pub(crate) fn outcome_from_node_error(error: RuntimeNodeError) -> Outcome {

@@ -5278,7 +5278,18 @@ fn assert_delivered_history(plan: bool) {
         "plan: {plan}"
     );
 
-    let (next, _) = service.send_turn("history", request("Next")).unwrap();
+    // Switch providers so the next turn starts a fresh session and reads
+    // persisted history rather than resuming Turn 1's `thread-1`.
+    let (next, _) = service
+        .send_turn(
+            "history",
+            ConversationTurnRequest {
+                provider: Some("claude-code".to_string()),
+                model: Some("claude-sonnet-4-6".to_string()),
+                ..request("Next")
+            },
+        )
+        .unwrap();
     service
         .complete_started_turn_with_progress_payloads(next.unwrap(), |_| {})
         .unwrap();
@@ -5448,6 +5459,260 @@ fn a_history_failure_after_acceptance_leaves_the_accepted_turn_visibly_failed() 
             .is_some_and(|error| error.contains("cannot be sent")),
         "{assistant}"
     );
+}
+
+#[test]
+fn resumed_turns_skip_history_rebuild_and_supply_full_history_after_resume_failure() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let backend = ScriptedAgentTurnBackend::new(vec![
+        AgentTurnOutput {
+            app_thread_id: Some("thread-resume-fast".to_string()),
+            final_assistant_text: Some("First reply".to_string()),
+            token_usage: Some(json!({
+                "model_usage": {"gpt-5": {"input_tokens": 10, "output_tokens": 4}}
+            })),
+            ..AgentTurnOutput::default()
+        },
+        AgentTurnOutput {
+            app_thread_id: Some("thread-resume-fast".to_string()),
+            final_assistant_text: Some("Second reply".to_string()),
+            ..AgentTurnOutput::default()
+        },
+        AgentTurnOutput {
+            thread_resume_failure: Some(AgentThreadResumeFailure {
+                message: "thread resume failed".to_string(),
+                error_code: Some("codex_app_server_resume_failed".to_string()),
+                details: Some(json!({"thread_id": "thread-resume-fast"})),
+            }),
+            ..AgentTurnOutput::default()
+        },
+        AgentTurnOutput {
+            app_thread_id: Some("thread-fresh".to_string()),
+            final_assistant_text: Some("Fresh thread reply".to_string()),
+            ..AgentTurnOutput::default()
+        },
+    ]);
+    let requests = backend.requests();
+    let service = crate::conversations_with_backend(settings.clone(), Arc::new(backend));
+    let (id, project) = ("conversation-fast-resume", "/projects/fast-resume");
+
+    let upload = service
+        .upload_attachment(id, project, "notes.txt", b"important notes")
+        .expect("upload attachment");
+    service
+        .execute_turn(
+            id,
+            ConversationTurnRequest {
+                attachment_ids: vec![upload.id.clone()],
+                ..message(project, "First message")
+            },
+        )
+        .expect("turn 1");
+
+    // Remove turn 1's attachment blob from disk: if the resumed turn called
+    // `agent_history_from_snapshot`, it would fail with WorkspaceError::Conflict.
+    let repository = ConversationRepository::new(crate::shared_store(&settings.data_dir));
+    let (_, blob_path) = repository
+        .read_attachment(id, project, &upload.id)
+        .expect("read attachment")
+        .expect("attachment exists");
+    let saved_bytes = fs::read(&blob_path).expect("read blob");
+    fs::remove_file(&blob_path).expect("remove blob");
+
+    service
+        .execute_turn(id, message(project, "Second message"))
+        .expect("resumed turn must succeed without resolving earlier history attachments");
+
+    {
+        let requests = requests.lock().expect("requests");
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[1].metadata["spark.runtime.codex_app_server.thread_id"],
+            json!("thread-resume-fast")
+        );
+        assert_eq!(
+            requests[1].metadata[spark_agent_adapter::MODEL_USAGE_SNAPSHOT_METADATA_KEY],
+            json!({"gpt-5": {"input_tokens": 10, "output_tokens": 4}})
+        );
+        assert!(
+            requests[1].history.is_empty(),
+            "resumed turn must skip full history rebuild"
+        );
+    }
+
+    // Restore the attachment blob, fail resume on turn 3 (tombstoning the
+    // session), and verify turn 4 retries on a fresh thread with full history
+    // including the earlier attachment.
+    fs::write(&blob_path, saved_bytes).expect("restore blob");
+    service
+        .execute_turn(id, message(project, "Resumed attempt that fails"))
+        .expect("resume failure settles");
+    service
+        .execute_turn(id, message(project, "Retry on fresh thread"))
+        .expect("fresh thread retry succeeds");
+
+    let requests = requests.lock().expect("requests");
+    assert_eq!(requests.len(), 4);
+    assert!(requests[2].history.is_empty());
+    assert!(
+        !requests[3]
+            .metadata
+            .contains_key("spark.runtime.codex_app_server.thread_id"),
+        "fresh-thread retry after thread_resume_failure must not reuse tombstoned thread"
+    );
+    let history = serde_json::to_value(&requests[3].history).expect("history json");
+    let entries = history.as_array().expect("history array");
+    assert_eq!(entries.len(), 5, "{history}");
+    assert_eq!(entries[0]["role"], "user");
+    assert_eq!(entries[0]["content"], "First message");
+    assert_eq!(entries[1]["role"], "assistant");
+    assert_eq!(entries[1]["content"], "First reply");
+    assert_eq!(entries[2]["role"], "user");
+    assert_eq!(entries[2]["content"], "Second message");
+    assert_eq!(entries[3]["role"], "assistant");
+    assert_eq!(entries[3]["content"], "Second reply");
+    assert_eq!(entries[4]["role"], "user");
+    assert_eq!(entries[4]["content"], "Resumed attempt that fails");
+    match &requests[3].history[0] {
+        spark_agent_adapter::HistoryTurn::User(user) => {
+            assert_eq!(user.attachments.len(), 1);
+            assert_eq!(user.attachments[0].filename, "notes.txt");
+        }
+        other => panic!("expected first history entry to be user turn, got {other:?}"),
+    }
+}
+
+#[test]
+fn workspace_passes_lazy_history_loader_for_in_call_resume_fallback() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct LazyFallbackBackend {
+        calls: AtomicUsize,
+        loaded_histories: Mutex<Vec<Vec<spark_agent_adapter::HistoryTurn>>>,
+    }
+
+    impl AgentTurnBackend for LazyFallbackBackend {
+        fn run_turn(&self, _request: AgentTurnRequest) -> Result<AgentTurnOutput, AgentError> {
+            unreachable!("workspace calls run_turn_with_event_sink_and_history_loader")
+        }
+
+        fn run_turn_with_event_sink_and_history_loader(
+            &self,
+            request: AgentTurnRequest,
+            event_sink: Option<AgentTurnEventSink>,
+            history_loader: Option<spark_agent_adapter::LazyHistoryLoader>,
+        ) -> Result<AgentTurnOutput, AgentError> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            let emit = |text: &str, turn_id: &str| {
+                if let Some(sink) = &event_sink {
+                    sink(content_completed("assistant", text, turn_id, "final"));
+                }
+            };
+            match call {
+                0 => {
+                    assert!(history_loader.is_none());
+                    emit("Turn 1 reply", "t-1");
+                    Ok(AgentTurnOutput {
+                        app_thread_id: Some("claude-session-1".to_string()),
+                        final_assistant_text: Some("Turn 1 reply".to_string()),
+                        ..AgentTurnOutput::default()
+                    })
+                }
+                1 => {
+                    // Resumed turn succeeds: never invokes history_loader.
+                    assert!(request.history.is_empty());
+                    assert!(history_loader.is_some());
+                    emit("Turn 2 resumed", "t-2");
+                    Ok(AgentTurnOutput {
+                        app_thread_id: Some("claude-session-1".to_string()),
+                        final_assistant_text: Some("Turn 2 resumed".to_string()),
+                        ..AgentTurnOutput::default()
+                    })
+                }
+                _ => {
+                    // Resumed turn falls back in-call: invokes history_loader lazily.
+                    assert!(request.history.is_empty());
+                    let loaded =
+                        history_loader.expect("resumed turn must carry lazy history loader")()
+                            .expect("lazy history load succeeds");
+                    self.loaded_histories.lock().unwrap().push(loaded);
+                    emit("Turn 3 recovered", "t-3");
+                    Ok(AgentTurnOutput {
+                        app_thread_id: Some("claude-session-2".to_string()),
+                        final_assistant_text: Some("Turn 3 recovered".to_string()),
+                        thread_resume_failure: Some(AgentThreadResumeFailure {
+                            message: "fallback to fresh session".to_string(),
+                            error_code: Some("thread_resume_failure".to_string()),
+                            details: None,
+                        }),
+                        ..AgentTurnOutput::default()
+                    })
+                }
+            }
+        }
+    }
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let backend = Arc::new(LazyFallbackBackend {
+        calls: AtomicUsize::new(0),
+        loaded_histories: Mutex::new(Vec::new()),
+    });
+    let service = crate::conversations_with_backend(settings.clone(), backend.clone());
+    let (id, project) = ("conversation-lazy-loader", "/projects/lazy-loader");
+    let upload = service
+        .upload_attachment(id, project, "spec.txt", b"spec body")
+        .expect("upload");
+
+    let claude_turn = |msg: &str, attachments: Vec<String>| ConversationTurnRequest {
+        project_path: project.to_string(),
+        message: msg.to_string(),
+        provider: Some("claude-code".to_string()),
+        model: Some("claude-sonnet-4-6".to_string()),
+        attachment_ids: attachments,
+        ..ConversationTurnRequest::default()
+    };
+
+    service
+        .execute_turn(id, claude_turn("Turn 1", vec![upload.id.clone()]))
+        .expect("turn 1");
+
+    // Delete Turn 1's attachment blob so any eager history rebuild fails.
+    let repository = ConversationRepository::new(crate::shared_store(&settings.data_dir));
+    let (_, blob_path) = repository
+        .read_attachment(id, project, &upload.id)
+        .expect("read attachment")
+        .expect("attachment");
+    let saved_bytes = fs::read(&blob_path).expect("read blob");
+    fs::remove_file(&blob_path).expect("remove blob");
+
+    service
+        .execute_turn(id, claude_turn("Turn 2", Vec::new()))
+        .expect("resumed turn succeeds without invoking lazy loader");
+
+    // Restore blob and trigger in-call fallback on Turn 3.
+    fs::write(&blob_path, saved_bytes).expect("restore blob");
+    service
+        .execute_turn(id, claude_turn("Turn 3", Vec::new()))
+        .expect("in-call fallback succeeds with lazy history");
+
+    let loaded = backend.loaded_histories.lock().unwrap();
+    assert_eq!(loaded.len(), 1);
+    let history = serde_json::to_value(&loaded[0]).expect("history json");
+    let entries = history.as_array().expect("entries");
+    assert_eq!(entries.len(), 4, "{history}");
+    assert_eq!(entries[0]["content"], "Turn 1");
+    assert_eq!(entries[1]["content"], "Turn 1 reply");
+    assert_eq!(entries[2]["content"], "Turn 2");
+    assert_eq!(entries[3]["content"], "Turn 2 resumed");
+    match &loaded[0][0] {
+        spark_agent_adapter::HistoryTurn::User(user) => {
+            assert_eq!(user.attachments.len(), 1);
+            assert_eq!(user.attachments[0].filename, "spec.txt");
+        }
+        other => panic!("expected first history entry to be user turn, got {other:?}"),
+    }
 }
 
 #[test]

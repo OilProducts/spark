@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
-use spark_agent_adapter::{AgentError, AgentTurnEventSink, AgentTurnOutput, AgentTurnRequest};
+use spark_agent_adapter::{
+    AgentError, AgentTurnEventSink, AgentTurnOutput, AgentTurnRequest, LazyHistoryLoader,
+};
 use spark_common::agent_settings::HarnessIdentity;
 use spark_common::debug::{codex_jsonrpc_trace_enabled, CODEX_JSONRPC_TRACE_PATH_METADATA_KEY};
 use spark_common::segments::non_empty_string;
@@ -29,6 +31,14 @@ impl WorkspaceConversationService {
         &self,
         prepared: &PreparedConversationTurn,
     ) -> WorkspaceResult<AgentTurnRequest> {
+        self.prepare_agent_turn_request_inner(prepared)
+            .map(|(request, _)| request)
+    }
+
+    fn prepare_agent_turn_request_inner(
+        &self,
+        prepared: &PreparedConversationTurn,
+    ) -> WorkspaceResult<(AgentTurnRequest, bool)> {
         let repository = self.repository();
         let (conversation_id, project_path) = (
             prepared.conversation_id.as_str(),
@@ -37,32 +47,46 @@ impl WorkspaceConversationService {
         let instructions =
             self.conversation_frame(project_path, conversation_id, &prepared.conversation_handle)?;
         let instructions_sha256 = spark_common::project::sha256_hex(instructions.as_bytes());
-        // The explicit history consumer: read once, after acceptance.
-        let snapshot = repository
-            .read_snapshot(conversation_id, Some(project_path))?
+        let resume = resume_runtime_session(&repository, conversation_id, project_path, prepared);
+        let request_context = repository
+            .read_turn_request_context(
+                conversation_id,
+                Some(project_path),
+                resume.as_ref().map(|(thread_id, _)| thread_id.as_str()),
+            )?
             .ok_or_else(|| {
                 WorkspaceError::NotFound(format!("Conversation {conversation_id} was deleted."))
             })?;
-        // Queued messages are not complete, so they are not history yet.
-        let history = agent_history_from_snapshot(
-            &repository,
-            &snapshot,
-            &[&prepared.user_turn_id, &prepared.assistant_turn_id],
-        )?;
-        let turns = snapshot["turns"].as_array().cloned().unwrap_or_default();
         // Providers that resume a thread keep its first instructions, so a change is announced once.
-        let instructions_changed = turns
-            .iter()
-            .rev()
-            .find_map(|turn| turn["instructions_sha256"].as_str())
+        let instructions_changed = request_context
+            .latest_instructions_sha256
+            .as_deref()
             .is_some_and(|previous| previous != instructions_sha256);
+        // Resumed provider sessions already hold earlier turns and attachments,
+        // so skip the full snapshot + attachment-resolution loop unless starting
+        // a fresh thread (including after a tombstoned `thread_resume_failure`).
+        let deferred_history = resume.is_some();
+        let history = if deferred_history {
+            Vec::new()
+        } else {
+            let snapshot = repository
+                .read_snapshot(conversation_id, Some(project_path))?
+                .ok_or_else(|| {
+                    WorkspaceError::NotFound(format!("Conversation {conversation_id} was deleted."))
+                })?;
+            // Queued messages are not complete, so they are not history yet.
+            agent_history_from_snapshot(
+                &repository,
+                &snapshot,
+                &[&prepared.user_turn_id, &prepared.assistant_turn_id],
+            )?
+        };
         repository.record_request_inputs(
             conversation_id,
             project_path,
             &prepared.assistant_turn_id,
             &instructions_sha256,
         )?;
-        let resume = resume_runtime_session(&repository, conversation_id, project_path, prepared);
 
         let mut metadata = BTreeMap::from([
             (
@@ -84,18 +108,13 @@ impl WorkspaceConversationService {
                 json!(prepared.attachments),
             );
         }
-        if let Some((thread_id, resume)) = resume {
+        if let Some((_thread_id, resume)) = resume {
             metadata.extend(resume);
             // The resumed session's cumulative usage, which the next turn subtracts.
-            let model_usage = turns
-                .iter()
-                .rev()
-                .filter(|turn| turn["app_thread_id"].as_str() == Some(thread_id.as_str()))
-                .find_map(|turn| turn["token_usage"].get("model_usage"));
-            if let Some(model_usage) = model_usage {
+            if let Some(model_usage) = request_context.latest_model_usage {
                 metadata.insert(
                     spark_agent_adapter::MODEL_USAGE_SNAPSHOT_METADATA_KEY.to_string(),
-                    model_usage.clone(),
+                    model_usage,
                 );
             }
         }
@@ -133,17 +152,20 @@ impl WorkspaceConversationService {
         if instructions_changed && !acp {
             prompt = format!("Your instructions changed since your last turn; the system instructions now in effect replace the earlier ones.\n\n{prompt}");
         }
-        Ok(AgentTurnRequest {
-            conversation_id: conversation_id.to_string(),
-            project_path: project_path.to_string(),
-            prompt,
-            history,
-            provider: Some(prepared.provider.clone()),
-            model: prepared.model.clone(),
-            reasoning_effort: prepared.reasoning_effort.clone(),
-            chat_mode: Some(prepared.chat_mode.clone()),
-            metadata,
-        })
+        Ok((
+            AgentTurnRequest {
+                conversation_id: conversation_id.to_string(),
+                project_path: project_path.to_string(),
+                prompt,
+                history,
+                provider: Some(prepared.provider.clone()),
+                model: prepared.model.clone(),
+                reasoning_effort: prepared.reasoning_effort.clone(),
+                chat_mode: Some(prepared.chat_mode.clone()),
+                metadata,
+            },
+            deferred_history,
+        ))
     }
 
     pub fn ingest_agent_turn_output(
@@ -457,8 +479,8 @@ impl WorkspaceConversationService {
         );
         // History, frame and prompt are prepared only now, after acceptance;
         // a failure settles the accepted turn as visibly failed.
-        let request = match self.prepare_agent_turn_request(&prepared) {
-            Ok(request) => request,
+        let (request, deferred_history) = match self.prepare_agent_turn_request_inner(&prepared) {
+            Ok(pair) => pair,
             Err(error) => {
                 let _ = self.settle_execution(
                     &mut execution,
@@ -519,9 +541,42 @@ impl WorkspaceConversationService {
                 }
             })
         };
+        let history_loader: Option<LazyHistoryLoader> = if deferred_history {
+            let repository = repository.clone();
+            let conversation_id = prepared.conversation_id.clone();
+            let project_path = prepared.project_path.clone();
+            let user_turn_id = prepared.user_turn_id.clone();
+            let assistant_turn_id = prepared.assistant_turn_id.clone();
+            Some(Arc::new(move || {
+                let snapshot = repository
+                    .read_snapshot(&conversation_id, Some(&project_path))
+                    .map_err(|error| AgentError {
+                        message: error.to_string(),
+                        retryable: true,
+                        raw: None,
+                    })?
+                    .ok_or_else(|| AgentError {
+                        message: format!("Conversation {conversation_id} was deleted."),
+                        retryable: false,
+                        raw: None,
+                    })?;
+                agent_history_from_snapshot(
+                    &repository,
+                    &snapshot,
+                    &[user_turn_id.as_str(), assistant_turn_id.as_str()],
+                )
+                .map_err(|error| AgentError {
+                    message: error.to_string(),
+                    retryable: false,
+                    raw: None,
+                })
+            }))
+        } else {
+            None
+        };
         let output = self
             .agent_turn_backend
-            .run_turn_with_event_sink(request, Some(sink));
+            .run_turn_with_event_sink_and_history_loader(request, Some(sink), history_loader);
         // The sink's lock order: its error, then the execution.
         let sink_error = sink_error.lock().unwrap_or_else(|p| p.into_inner()).take();
         let mut execution = execution.lock().unwrap_or_else(|p| p.into_inner());

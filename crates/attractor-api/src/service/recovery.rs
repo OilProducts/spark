@@ -18,8 +18,8 @@ impl AttractorApiService {
         let mut canceled: Vec<String> = Vec::new();
         let mut interrupted: Vec<String> = Vec::new();
         let mut failed: Vec<Value> = Vec::new();
-        let mut records = match store.list_run_records() {
-            Ok(records) => records,
+        let (mut records, failed_seeds) = match store.list_recovery_candidate_runs() {
+            Ok(candidates) => candidates,
             Err(error) => return json!({"error": error.to_string()}),
         };
         records.sort_by(|left, right| {
@@ -173,6 +173,14 @@ impl AttractorApiService {
             // and never enter the live-executor registry themselves; a child
             // whose parent is live is not orphaned.
             if parent_run_id.is_some_and(run_has_live_executor) {
+                continue;
+            }
+            let initial_status = attractor_runtime::normalize_run_status(&record.status);
+            if matches!(
+                initial_status.as_str(),
+                "completed" | "canceled" | "paused" | "validation_error"
+            ) || (initial_status == "failed" && !failed_seeds.contains(run_id))
+            {
                 continue;
             }
             let saved_retry = store

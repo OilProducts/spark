@@ -1319,3 +1319,515 @@ fn mark_record_canceled_clears_stale_failure_kind() {
     assert_eq!(record.outcome, None);
     assert_eq!(record.outcome_reason_code, None);
 }
+
+#[test]
+fn incremental_usage_cache_matches_cold_replay_and_skips_rescanning_stopped_children() {
+    use attractor_core::RawRuntimeEvent;
+    use attractor_runtime::CreateRunRequest;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let store = RunStore::for_home(temp.path().join("spark-home"));
+    let project_path = temp.path().join("project");
+    std::fs::create_dir_all(&project_path).expect("project dir");
+
+    let codergen = |run_id: &str, node_id: &str, event_type: &str, payload: Value| {
+        let mut event = RawRuntimeEvent::new("CodergenAdapter", run_id);
+        event.payload.insert("node_id".to_string(), json!(node_id));
+        event
+            .payload
+            .insert("adapter_event_type".to_string(), json!(event_type));
+        event.payload.insert("payload".to_string(), payload);
+        event
+    };
+
+    // 1. Multi-node run through PipelineExecutor: cached incremental breakdown
+    //    matches cold replay and survives direct SQLite event inserts.
+    let mut flow = agent_flow();
+    flow.nodes
+        .insert("verify".to_string(), agent_node("verify", "done"));
+    flow.nodes
+        .insert("build".to_string(), agent_node("build", "verify"));
+    let runner = RuntimeHandlerRunner::new()
+        .with_codergen_backend_factory(|| Box::new(UsageEmittingBackend));
+    let exec_result = PipelineExecutor::new(runner)
+        .execute(ExecuteRunRequest {
+            store: store.clone(),
+            record: record("run-multi-node", &project_path),
+            flow,
+            flow_definition_json: None,
+            launch_context: LaunchContext::empty(),
+            runtime_context: Default::default(),
+            max_steps: None,
+            start: ExecutionStart::Fresh,
+        })
+        .expect("execute multi-node");
+    assert_eq!(exec_result.status, "completed");
+    let multi_entries = store
+        .read_codergen_journal_entries("run-multi-node")
+        .expect("multi entries");
+    let cold_multi = RunUsageAccumulator::from_entries(&multi_entries, "compat-model").breakdown();
+    let cached_multi = store
+        .read_run_usage_breakdown("run-multi-node", "compat-model")
+        .expect("cached multi");
+    assert_eq!(cached_multi, cold_multi);
+    assert_eq!(cached_multi.as_ref().unwrap().totals.total_tokens, 2000);
+
+    // 2. Direct SQLite insert bypassing append_event on an active run catches
+    //    up cleanly without losing or double-counting cached state.
+    let mut active_direct = record("run-direct-sqlite", &project_path);
+    active_direct.model = "gpt-5".to_string();
+    active_direct.status = "running".to_string();
+    let active_direct_paths = store
+        .create_run(CreateRunRequest {
+            record: active_direct,
+            ..Default::default()
+        })
+        .expect("create direct run");
+    store
+        .append_event(
+            &active_direct_paths,
+            codergen(
+                "run-direct-sqlite",
+                "n1",
+                "codex_app_server_request_completed",
+                json!({"token_usage": {"input_tokens": 100, "output_tokens": 25}}),
+            ),
+        )
+        .expect("append n1");
+    assert_eq!(
+        store
+            .read_run_usage_breakdown("run-direct-sqlite", "gpt-5")
+            .expect("warm cache")
+            .unwrap()
+            .totals
+            .total_tokens,
+        125
+    );
+    // Bypass RunStore::append_event and insert directly through StateDatabase.
+    store
+        .database()
+        .expect("db")
+        .write_run::<_, spark_storage::StorageError>(|tx| {
+            tx.append_event(
+                "run-direct-sqlite",
+                "CodergenAdapter",
+                "2026-07-09T10:01:00Z",
+                &json!({
+                    "node_id": "n2",
+                    "adapter_event_type": "codex_app_server_request_completed",
+                    "payload": {"token_usage": {"input_tokens": 200, "output_tokens": 50}}
+                }),
+            )?;
+            Ok(())
+        })
+        .expect("direct insert");
+
+    let direct_entries = store
+        .read_codergen_journal_entries("run-direct-sqlite")
+        .expect("direct entries");
+    let cold_direct = RunUsageAccumulator::from_entries(&direct_entries, "gpt-5").breakdown();
+    let cached_direct = store
+        .read_run_usage_breakdown("run-direct-sqlite", "gpt-5")
+        .expect("cached after direct insert");
+    assert_eq!(cached_direct, cold_direct);
+    assert_eq!(cached_direct.as_ref().unwrap().totals.total_tokens, 375);
+
+    // 3. Nested fan-out subtree: once children stop with persisted usage,
+    //    live ancestor rollups and later ancestor stops merge stored
+    //    `subtree_usage_json` / `token_usage_breakdown` without rescanning
+    //    stopped children's `run_events`.
+    let mut parent = record("fanout-parent", &project_path);
+    parent.model = "gpt-5.5".to_string();
+    parent.status = "running".to_string();
+    let parent_paths = store
+        .create_run(CreateRunRequest {
+            record: parent,
+            ..Default::default()
+        })
+        .expect("create fanout parent");
+
+    let mut mid = record("fanout-mid", &project_path);
+    mid.model = "gpt-5".to_string();
+    mid.status = "running".to_string();
+    mid.parent_run_id = Some("fanout-parent".to_string());
+    mid.parent_node_id = Some("fan".to_string());
+    mid.root_run_id = Some("fanout-parent".to_string());
+    mid.child_invocation_index = Some(1);
+    let mid_paths = store
+        .create_run(CreateRunRequest {
+            record: mid,
+            ..Default::default()
+        })
+        .expect("create fanout mid");
+
+    let mut grand = record("fanout-grand", &project_path);
+    grand.model = "acp-default".to_string();
+    grand.status = "running".to_string();
+    grand.parent_run_id = Some("fanout-mid".to_string());
+    grand.parent_node_id = Some("leaf".to_string());
+    grand.root_run_id = Some("fanout-parent".to_string());
+    grand.child_invocation_index = Some(1);
+    let grand_paths = store
+        .create_run(CreateRunRequest {
+            record: grand,
+            ..Default::default()
+        })
+        .expect("create fanout grand");
+
+    let mut sibling_done = record("fanout-sibling-done", &project_path);
+    sibling_done.model = "gpt-5.4".to_string();
+    sibling_done.status = "running".to_string();
+    sibling_done.parent_run_id = Some("fanout-parent".to_string());
+    sibling_done.parent_node_id = Some("fan".to_string());
+    sibling_done.root_run_id = Some("fanout-parent".to_string());
+    sibling_done.child_invocation_index = Some(2);
+    let sibling_done_paths = store
+        .create_run(CreateRunRequest {
+            record: sibling_done,
+            ..Default::default()
+        })
+        .expect("create sibling done");
+
+    let mut sibling_active = record("fanout-sibling-active", &project_path);
+    sibling_active.model = "gpt-5.4".to_string();
+    sibling_active.status = "running".to_string();
+    sibling_active.parent_run_id = Some("fanout-parent".to_string());
+    sibling_active.parent_node_id = Some("fan".to_string());
+    sibling_active.root_run_id = Some("fanout-parent".to_string());
+    sibling_active.child_invocation_index = Some(3);
+    let sibling_active_paths = store
+        .create_run(CreateRunRequest {
+            record: sibling_active,
+            ..Default::default()
+        })
+        .expect("create sibling active");
+
+    // Emit usage for grand (ACP with reported cost), mid, and sibling_done, then stop them
+    // with persisted record breakdowns (matching PipelineExecutor::finalize_completed).
+    store
+        .append_event(
+            &grand_paths,
+            codergen(
+                "fanout-grand",
+                "work",
+                "agent_harness_request_completed",
+                json!({
+                    "provider": "acp:fake",
+                    "model": "m-cost",
+                    "token_usage": {"input_tokens": 60, "output_tokens": 15, "cost_usd": 0.33},
+                }),
+            ),
+        )
+        .expect("grand usage");
+    let grand_bd = store
+        .read_run_usage_breakdown("fanout-grand", "acp-default")
+        .unwrap()
+        .unwrap();
+    store
+        .update_run_record("fanout-grand", |r| {
+            r.status = "completed".to_string();
+            r.token_usage = Some(grand_bd.totals.total_tokens);
+            r.token_usage_breakdown = Some(grand_bd.to_value());
+            r.estimated_model_cost = estimate_model_cost(&grand_bd);
+        })
+        .expect("stop grand");
+
+    store
+        .append_event(
+            &mid_paths,
+            codergen(
+                "fanout-mid",
+                "work",
+                "codex_app_server_request_completed",
+                json!({"token_usage": {"input_tokens": 100, "output_tokens": 25}}),
+            ),
+        )
+        .expect("mid usage");
+    let mid_bd = store
+        .read_run_usage_breakdown("fanout-mid", "gpt-5")
+        .unwrap()
+        .unwrap();
+    store
+        .update_run_record("fanout-mid", |r| {
+            r.status = "completed".to_string();
+            r.token_usage = Some(mid_bd.totals.total_tokens);
+            r.token_usage_breakdown = Some(mid_bd.to_value());
+            r.estimated_model_cost = estimate_model_cost(&mid_bd);
+        })
+        .expect("stop mid");
+
+    store
+        .append_event(
+            &sibling_done_paths,
+            codergen(
+                "fanout-sibling-done",
+                "work",
+                "codex_app_server_request_completed",
+                json!({"token_usage": {"input_tokens": 200, "output_tokens": 50}}),
+            ),
+        )
+        .expect("sibling done usage");
+    let sibling_done_bd = store
+        .read_run_usage_breakdown("fanout-sibling-done", "gpt-5.4")
+        .unwrap()
+        .unwrap();
+    store
+        .update_run_record("fanout-sibling-done", |r| {
+            r.status = "completed".to_string();
+            r.token_usage = Some(sibling_done_bd.totals.total_tokens);
+            r.token_usage_breakdown = Some(sibling_done_bd.to_value());
+            r.estimated_model_cost = estimate_model_cost(&sibling_done_bd);
+        })
+        .expect("stop sibling done");
+
+    // Delete all run_events for the stopped children while parent and sibling_active
+    // are still active: any rescan of stopped children would drop their 450 tokens!
+    store
+        .database()
+        .expect("db")
+        .write_run::<_, spark_storage::StorageError>(|tx| {
+            for id in ["fanout-grand", "fanout-mid", "fanout-sibling-done"] {
+                tx.delete_run_events(id)?;
+            }
+            Ok(())
+        })
+        .expect("wipe stopped child events");
+
+    // Emit live usage on the still-active sibling and parent.
+    store
+        .append_event(
+            &sibling_active_paths,
+            codergen(
+                "fanout-sibling-active",
+                "work",
+                "codex_app_server_session_event",
+                json!({"token_usage": {"input_tokens": 80, "output_tokens": 20}}),
+            ),
+        )
+        .expect("sibling active usage");
+    store
+        .append_event(
+            &parent_paths,
+            codergen(
+                "fanout-parent",
+                "coord",
+                "codex_app_server_request_completed",
+                json!({"token_usage": {"input_tokens": 40, "output_tokens": 10}}),
+            ),
+        )
+        .expect("parent usage");
+
+    // Live read on the active tree merges stopped subtree_usage_json (mid: 200),
+    // stopped leaf token_usage_breakdown (sibling_done: 250), and active caches
+    // (sibling_active: 100, parent: 50) => 600 total tokens and $0.33 ACP cost.
+    let live_parent = store
+        .read_run_record_with_usage("fanout-parent")
+        .expect("live parent")
+        .expect("parent record");
+    assert_eq!(live_parent.token_usage, Some(600));
+    let live_cost = live_parent.estimated_model_cost.expect("live cost");
+    assert_eq!(
+        live_cost["by_model"]["acp:fake/m-cost"]["amount"],
+        json!(0.33)
+    );
+
+    // Completing the remaining active sibling and parent persists the same exact
+    // 600-token rollup without ever rescanning the deleted stopped-child events.
+    let active_bd = store
+        .read_run_usage_breakdown("fanout-sibling-active", "gpt-5.4")
+        .unwrap()
+        .unwrap();
+    store
+        .update_run_record("fanout-sibling-active", |r| {
+            r.status = "completed".to_string();
+            r.token_usage = Some(active_bd.totals.total_tokens);
+            r.token_usage_breakdown = Some(active_bd.to_value());
+            r.estimated_model_cost = estimate_model_cost(&active_bd);
+        })
+        .expect("stop sibling active");
+    let parent_bd = store
+        .read_run_usage_breakdown("fanout-parent", "gpt-5.5")
+        .unwrap()
+        .unwrap();
+    store
+        .update_run_record("fanout-parent", |r| {
+            r.status = "completed".to_string();
+            r.token_usage = Some(parent_bd.totals.total_tokens);
+            r.token_usage_breakdown = Some(parent_bd.to_value());
+            r.estimated_model_cost = estimate_model_cost(&parent_bd);
+        })
+        .expect("stop parent");
+
+    let final_parent = store
+        .read_run_record_with_usage("fanout-parent")
+        .expect("final parent")
+        .expect("parent");
+    assert_eq!(final_parent.token_usage, Some(600));
+    assert_eq!(
+        final_parent.estimated_model_cost.expect("final cost")["by_model"]["acp:fake/m-cost"]
+            ["amount"],
+        json!(0.33)
+    );
+}
+
+#[test]
+fn stopping_child_with_stale_or_absent_breakdown_via_update_run_record_matches_cold_replay() {
+    use attractor_core::RawRuntimeEvent;
+    use attractor_runtime::CreateRunRequest;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let store = RunStore::for_home(temp.path().join("spark-home"));
+    let project_path = temp.path().join("project");
+    std::fs::create_dir_all(&project_path).expect("project dir");
+
+    let codergen = |run_id: &str, node_id: &str, event_type: &str, payload: Value| {
+        let mut event = RawRuntimeEvent::new("CodergenAdapter", run_id);
+        event.payload.insert("node_id".to_string(), json!(node_id));
+        event
+            .payload
+            .insert("adapter_event_type".to_string(), json!(event_type));
+        event.payload.insert("payload".to_string(), payload);
+        event
+    };
+
+    let mut parent = record("stale-parent", &project_path);
+    parent.model = "gpt-5.5".to_string();
+    parent.status = "running".to_string();
+    store
+        .create_run(CreateRunRequest {
+            record: parent,
+            ..Default::default()
+        })
+        .expect("create parent");
+
+    let mut child_stale = record("stale-child", &project_path);
+    child_stale.model = "gpt-5".to_string();
+    child_stale.status = "running".to_string();
+    child_stale.parent_run_id = Some("stale-parent".to_string());
+    child_stale.parent_node_id = Some("sub".to_string());
+    child_stale.root_run_id = Some("stale-parent".to_string());
+    child_stale.child_invocation_index = Some(1);
+    let child_stale_paths = store
+        .create_run(CreateRunRequest {
+            record: child_stale,
+            ..Default::default()
+        })
+        .expect("create stale child");
+
+    let mut child_absent = record("absent-child", &project_path);
+    child_absent.model = "gpt-5.4".to_string();
+    child_absent.status = "running".to_string();
+    child_absent.parent_run_id = Some("stale-parent".to_string());
+    child_absent.parent_node_id = Some("sub".to_string());
+    child_absent.root_run_id = Some("stale-parent".to_string());
+    child_absent.child_invocation_index = Some(2);
+    let child_absent_paths = store
+        .create_run(CreateRunRequest {
+            record: child_absent,
+            ..Default::default()
+        })
+        .expect("create absent child");
+
+    // `stale-child` completes node 1 (100 tokens) and persists that breakdown
+    // onto `record_json`, then streams an in-flight node 2 session event
+    // (+70 tokens = 170 total) before crashing and being stopped via
+    // `update_run_record` (like `fail_recovery` or `finish_launch_failure`).
+    store
+        .append_event(
+            &child_stale_paths,
+            codergen(
+                "stale-child",
+                "node-1",
+                "codex_app_server_request_completed",
+                json!({"token_usage": {"input_tokens": 80, "output_tokens": 20}}),
+            ),
+        )
+        .expect("node 1 event");
+    let node1_bd = store
+        .read_run_usage_breakdown("stale-child", "gpt-5")
+        .expect("node 1 breakdown")
+        .expect("breakdown");
+    store
+        .update_run_record("stale-child", |r| {
+            r.token_usage = Some(node1_bd.totals.total_tokens);
+            r.token_usage_breakdown = Some(node1_bd.to_value());
+            r.estimated_model_cost = estimate_model_cost(&node1_bd);
+        })
+        .expect("persist stale node-1 breakdown");
+    store
+        .append_event(
+            &child_stale_paths,
+            codergen(
+                "stale-child",
+                "node-2",
+                "codex_app_server_session_event",
+                json!({"token_usage": {"input_tokens": 55, "output_tokens": 15}}),
+            ),
+        )
+        .expect("in-flight node 2 event");
+
+    // `absent-child` emits usage events with no `token_usage_breakdown` written.
+    store
+        .append_event(
+            &child_absent_paths,
+            codergen(
+                "absent-child",
+                "work",
+                "codex_app_server_session_event",
+                json!({"token_usage": {"input_tokens": 70, "output_tokens": 20}}),
+            ),
+        )
+        .expect("absent child event");
+
+    // Stop both children and the parent directly via `update_run_record` without
+    // any caller-side usage refresh.
+    store
+        .update_run_record("stale-child", |r| r.status = "failed".to_string())
+        .expect("fail stale child");
+    store
+        .update_run_record("absent-child", |r| r.status = "failed".to_string())
+        .expect("fail absent child");
+    store
+        .update_run_record("stale-parent", |r| r.status = "failed".to_string())
+        .expect("fail parent");
+
+    // Compute ground-truth cold replay across all runs in the subtree.
+    let mut cold = attractor_runtime::usage::TokenUsageBreakdown::default();
+    for (run_id, model) in [
+        ("stale-parent", "gpt-5.5"),
+        ("stale-child", "gpt-5"),
+        ("absent-child", "gpt-5.4"),
+    ] {
+        let entries = store
+            .read_codergen_journal_entries(run_id)
+            .expect("cold entries");
+        if let Some(bd) = RunUsageAccumulator::from_entries(&entries, model).breakdown() {
+            cold.merge(&bd);
+        }
+    }
+    assert_eq!(cold.totals.total_tokens, 260);
+
+    // Both children must have their exact own usage refreshed into record_json.
+    let persisted_stale = store
+        .read_run_record(&child_stale_paths)
+        .expect("read stale")
+        .expect("stale record");
+    assert_eq!(persisted_stale.token_usage, Some(170));
+    let persisted_absent = store
+        .read_run_record(&child_absent_paths)
+        .expect("read absent")
+        .expect("absent record");
+    assert_eq!(persisted_absent.token_usage, Some(90));
+
+    // Parent rollup matches cold replay identically.
+    let rolled_parent = store
+        .read_run_record_with_usage("stale-parent")
+        .expect("read parent")
+        .expect("parent record");
+    assert_eq!(rolled_parent.token_usage, Some(cold.totals.total_tokens));
+    assert_eq!(rolled_parent.token_usage_breakdown, Some(cold.to_value()));
+    assert_eq!(
+        rolled_parent.estimated_model_cost,
+        estimate_model_cost(&cold)
+    );
+}

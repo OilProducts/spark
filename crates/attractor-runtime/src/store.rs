@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use attractor_core::{
     CheckpointState, FlowDefinition, RawRuntimeEvent, RunManifest, RunRecord, RunResult,
@@ -434,10 +434,13 @@ impl RunStore {
             for event in init_events {
                 append_event_in_tx(tx, &paths.run_id, event)?;
             }
-            apply_run_write_notice_hook(tx, None, &record, &row)?;
+            apply_run_write_notice_hook(&database, tx, None, &record, &row, None)?;
             Ok(())
         })?;
         if let Some(revision) = committed {
+            if is_stopped_status(&row.status) {
+                evict_cached_run_usage(&database, &row.run_id);
+            }
             crate::signals::notify_run_status(
                 database.generation(),
                 &row.run_id,
@@ -587,8 +590,16 @@ impl RunStore {
             };
             let checkpoint = tx.run_checkpoint(&run_id)?;
             let active_roots = active_root_set(tx)?;
-            let mut cache = HashMap::new();
-            let usage = resolve_row_usage_in_tx(tx, &row, &active_roots, &mut cache)?;
+            let mut per_run_cache = HashMap::new();
+            let mut subtree_cache = HashMap::new();
+            let usage = resolve_row_usage_in_tx(
+                &database,
+                tx,
+                &row,
+                &active_roots,
+                &mut per_run_cache,
+                &mut subtree_cache,
+            )?;
             Ok(Some((row, checkpoint, usage)))
         })?;
         let Some((row, checkpoint, usage)) = data else {
@@ -614,8 +625,16 @@ impl RunStore {
                 return Ok(None);
             };
             let active_roots = active_root_set(tx)?;
-            let mut cache = HashMap::new();
-            let usage = resolve_row_usage_in_tx(tx, &row, &active_roots, &mut cache)?;
+            let mut per_run_cache = HashMap::new();
+            let mut subtree_cache = HashMap::new();
+            let usage = resolve_row_usage_in_tx(
+                &database,
+                tx,
+                &row,
+                &active_roots,
+                &mut per_run_cache,
+                &mut subtree_cache,
+            )?;
             Ok(Some((row, usage)))
         })?;
         data.map(|(row, usage)| record_with_resolved_usage(&row, usage))
@@ -718,10 +737,18 @@ impl RunStore {
                 None => tx.list_runs()?,
             };
             let active_roots = active_root_set(tx)?;
-            let mut cache = HashMap::new();
+            let mut per_run_cache = HashMap::new();
+            let mut subtree_cache = HashMap::new();
             let mut resolved = Vec::with_capacity(rows.len());
             for row in rows {
-                let usage = resolve_row_usage_in_tx(tx, &row, &active_roots, &mut cache)?;
+                let usage = resolve_row_usage_in_tx(
+                    &database,
+                    tx,
+                    &row,
+                    &active_roots,
+                    &mut per_run_cache,
+                    &mut subtree_cache,
+                )?;
                 resolved.push((row, usage));
             }
             Ok((watermark, resolved))
@@ -752,10 +779,18 @@ impl RunStore {
                 return Ok((watermark, Vec::new()));
             }
             let active_roots = active_root_set(tx)?;
-            let mut cache = HashMap::new();
+            let mut per_run_cache = HashMap::new();
+            let mut subtree_cache = HashMap::new();
             let mut resolved = Vec::with_capacity(rows.len());
             for row in rows {
-                let usage = resolve_row_usage_in_tx(tx, &row, &active_roots, &mut cache)?;
+                let usage = resolve_row_usage_in_tx(
+                    &database,
+                    tx,
+                    &row,
+                    &active_roots,
+                    &mut per_run_cache,
+                    &mut subtree_cache,
+                )?;
                 resolved.push((row, usage));
             }
             Ok((watermark, resolved))
@@ -773,6 +808,20 @@ impl RunStore {
         let database = self.database()?;
         let rows = database.read(|tx| tx.list_waiting_runs())?;
         rows.iter().map(record_from_stored_row).collect()
+    }
+
+    /// Active run trees plus failed runs eligible for startup recovery
+    /// (restart-marked or mid-retry-preparation), along with their lineage
+    /// parents and the set of failed seed run IDs. Never loads unrelated
+    /// historical terminal runs.
+    pub fn list_recovery_candidate_runs(&self) -> Result<(Vec<RunRecord>, HashSet<String>)> {
+        let database = self.database()?;
+        let (rows, failed_seeds) = database.read(|tx| tx.list_recovery_candidate_runs())?;
+        let records = rows
+            .iter()
+            .map(record_from_stored_row)
+            .collect::<Result<Vec<_>>>()?;
+        Ok((records, failed_seeds))
     }
 
     /// Every run sharing `root_run_id` via `runs_root`, omitting `launch_context`.
@@ -829,12 +878,20 @@ impl RunStore {
         let items = database.read(|tx| {
             let rows = tx.list_direct_children(parent_run_id)?;
             let active_roots = active_root_set(tx)?;
-            let mut cache = HashMap::new();
+            let mut per_run_cache = HashMap::new();
+            let mut subtree_cache = HashMap::new();
             let mut result = Vec::with_capacity(rows.len());
             for row in rows {
                 let checkpoint = tx.run_checkpoint(&row.run_id)?;
                 let event_count = tx.count_run_events(&row.run_id)?;
-                let usage = resolve_row_usage_in_tx(tx, &row, &active_roots, &mut cache)?;
+                let usage = resolve_row_usage_in_tx(
+                    &database,
+                    tx,
+                    &row,
+                    &active_roots,
+                    &mut per_run_cache,
+                    &mut subtree_cache,
+                )?;
                 result.push((row, checkpoint, event_count, usage));
             }
             Ok(result)
@@ -949,24 +1006,40 @@ impl RunStore {
             normalized.root_run_id = Some(normalized.run_id.clone());
         }
         normalize_record_for_write(&mut normalized);
-        let row = stored_run_row_for_write(paths, &normalized)?;
         let database = self.database()?;
-        let (committed, ()) = database.write_run::<_, RuntimeStorageError>(|tx| {
-            let prev_status = tx.run_status(&row.run_id)?;
+        let (committed, status) = database.write_run::<_, RuntimeStorageError>(|tx| {
+            let prev_status = tx.run_status(&normalized.run_id)?;
+            let stop_usage = refresh_record_for_stop_in_tx(
+                &database,
+                tx,
+                prev_status.as_deref(),
+                &mut normalized,
+            )?;
+            let row = stored_run_row_for_write(paths, &normalized)?;
             if prev_status.is_some() {
                 tx.write_run_record(&row)?;
             } else {
                 tx.insert_run(&row)?;
             }
-            apply_run_write_notice_hook(tx, prev_status.as_deref(), &normalized, &row)?;
-            Ok(())
+            apply_run_write_notice_hook(
+                &database,
+                tx,
+                prev_status.as_deref(),
+                &normalized,
+                &row,
+                stop_usage,
+            )?;
+            Ok(row.status)
         })?;
         if let Some(revision) = committed {
+            if is_stopped_status(&status) {
+                evict_cached_run_usage(&database, &normalized.run_id);
+            }
             crate::signals::notify_run_status(
                 database.generation(),
-                &row.run_id,
+                &normalized.run_id,
                 revision,
-                &row.status,
+                &status,
             );
         }
         Ok(())
@@ -999,12 +1072,24 @@ impl RunStore {
                 record.root_run_id = Some(record.run_id.clone());
             }
             normalize_record_for_write(&mut record);
+            let stop_usage =
+                refresh_record_for_stop_in_tx(&database, tx, Some(&prev_status), &mut record)?;
             let row = stored_run_row_for_write(&paths, &record)?;
             tx.write_run_record(&row)?;
-            apply_run_write_notice_hook(tx, Some(&prev_status), &record, &row)?;
+            apply_run_write_notice_hook(
+                &database,
+                tx,
+                Some(&prev_status),
+                &record,
+                &row,
+                stop_usage,
+            )?;
             Ok(Some(record))
         })?;
         if let (Some(revision), Some(record)) = (committed, updated.as_ref()) {
+            if is_stopped_status(&record.status) {
+                evict_cached_run_usage(&database, &record.run_id);
+            }
             crate::signals::notify_run_status(
                 database.generation(),
                 &record.run_id,
@@ -1040,33 +1125,62 @@ impl RunStore {
             normalized.root_run_id = Some(normalized.run_id.clone());
         }
         normalize_record_for_write(&mut normalized);
-        let row = stored_run_row_for_write(paths, &normalized)?;
         let database = self.database()?;
-        let (committed, outcome) = database.write_run::<_, RuntimeStorageError>(|tx| {
-            let prev_status = tx.run_status(&row.run_id)?;
-            if honor_cancel
-                && prev_status.as_deref().map(normalize_run_status).as_deref()
-                    == Some("cancel_requested")
-            {
-                return Ok(FinalizeRunResult::CancelRequested);
-            }
-            if prev_status.is_some() {
-                tx.write_run_record(&row)?;
-            } else {
-                tx.insert_run(&row)?;
-            }
-            for event in events {
-                append_event_in_tx(tx, &paths.run_id, event)?;
-            }
-            apply_run_write_notice_hook(tx, prev_status.as_deref(), &normalized, &row)?;
-            Ok(FinalizeRunResult::Finalized)
-        })?;
+        let (committed, (outcome, status, usage_updates)) = database
+            .write_run::<_, RuntimeStorageError>(|tx| {
+                let prev_status = tx.run_status(&normalized.run_id)?;
+                if honor_cancel
+                    && prev_status.as_deref().map(normalize_run_status).as_deref()
+                        == Some("cancel_requested")
+                {
+                    return Ok((
+                        FinalizeRunResult::CancelRequested,
+                        normalized.status.clone(),
+                        Vec::new(),
+                    ));
+                }
+                let stop_usage = refresh_record_for_stop_in_tx(
+                    &database,
+                    tx,
+                    prev_status.as_deref(),
+                    &mut normalized,
+                )?;
+                let row = stored_run_row_for_write(paths, &normalized)?;
+                if prev_status.is_some() {
+                    tx.write_run_record(&row)?;
+                } else {
+                    tx.insert_run(&row)?;
+                }
+                let mut updates = Vec::new();
+                for event in events {
+                    let (_, usage_update) = append_event_in_tx(tx, &paths.run_id, event)?;
+                    if let Some(update) = usage_update {
+                        updates.push(update);
+                    }
+                }
+                apply_run_write_notice_hook(
+                    &database,
+                    tx,
+                    prev_status.as_deref(),
+                    &normalized,
+                    &row,
+                    stop_usage,
+                )?;
+                Ok((FinalizeRunResult::Finalized, row.status, updates))
+            })?;
         if let Some(revision) = committed {
+            if is_stopped_status(&status) {
+                evict_cached_run_usage(&database, &normalized.run_id);
+            } else {
+                for update in usage_updates {
+                    apply_cached_usage_append(&database, update);
+                }
+            }
             crate::signals::notify_run_status(
                 database.generation(),
-                &row.run_id,
+                &normalized.run_id,
                 revision,
-                &row.status,
+                &status,
             );
         }
         Ok(outcome)
@@ -1094,7 +1208,7 @@ impl RunStore {
             normalize_record_for_write(&mut record);
             let row = stored_run_row_for_write(&paths, &record)?;
             tx.write_run_record(&row)?;
-            apply_run_write_notice_hook(tx, Some(&prev_status), &record, &row)?;
+            apply_run_write_notice_hook(&database, tx, Some(&prev_status), &record, &row, None)?;
             append_event_in_tx(tx, &run_id, cancel_requested_event(&run_id))?;
             append_event_in_tx(
                 tx,
@@ -1136,7 +1250,7 @@ impl RunStore {
             normalize_record_for_write(&mut record);
             let row = stored_run_row_for_write(&paths, &record)?;
             tx.write_run_record(&row)?;
-            apply_run_write_notice_hook(tx, Some(&prev_status), &record, &row)?;
+            apply_run_write_notice_hook(&database, tx, Some(&prev_status), &record, &row, None)?;
             Ok(Some(paths))
         })?;
         if let Some(revision) = committed {
@@ -1167,6 +1281,8 @@ impl RunStore {
             let paths = self.paths_from_stored_row(&existing)?;
             mark_record_canceled(&mut record, last_error);
             normalize_record_for_write(&mut record);
+            let stop_usage =
+                refresh_record_for_stop_in_tx(&database, tx, Some(&prev_status), &mut record)?;
             let row = stored_run_row_for_write(&paths, &record)?;
             tx.write_run_record(&row)?;
             append_event_in_tx(
@@ -1181,10 +1297,18 @@ impl RunStore {
                     Some(last_error.to_string()),
                 ),
             )?;
-            apply_run_write_notice_hook(tx, Some(&prev_status), &record, &row)?;
+            apply_run_write_notice_hook(
+                &database,
+                tx,
+                Some(&prev_status),
+                &record,
+                &row,
+                stop_usage,
+            )?;
             Ok(Some(paths))
         })?;
         if let Some(revision) = committed {
+            evict_cached_run_usage(&database, &run_id);
             crate::signals::notify_run_status(database.generation(), &run_id, revision, "canceled");
         }
         Ok(paths)
@@ -1215,7 +1339,7 @@ impl RunStore {
             normalize_record_for_write(&mut record);
             let row = stored_run_row_for_write(paths, &record)?;
             tx.write_run_record(&row)?;
-            apply_run_write_notice_hook(tx, Some(&prev_status), &record, &row)?;
+            apply_run_write_notice_hook(&database, tx, Some(&prev_status), &record, &row, None)?;
             Ok(true)
         })?;
         if let Some(revision) = committed {
@@ -1235,9 +1359,15 @@ impl RunStore {
         event: RawRuntimeEvent,
     ) -> Result<RawRuntimeEvent> {
         let database = self.database()?;
-        let (_, event) = database.write_run::<_, RuntimeStorageError>(|tx| {
-            append_event_in_tx(tx, &paths.run_id, event)
-        })?;
+        let (committed, (event, usage_update)) =
+            database.write_run::<_, RuntimeStorageError>(|tx| {
+                append_event_in_tx(tx, &paths.run_id, event)
+            })?;
+        if committed.is_some() {
+            if let Some(update) = usage_update {
+                apply_cached_usage_append(&database, update);
+            }
+        }
         Ok(event)
     }
 
@@ -1345,6 +1475,32 @@ impl RunStore {
             .into_iter()
             .filter_map(|row| journal_entry_from_event(&stored_event_to_raw(row)))
             .collect())
+    }
+
+    /// Incremental per-run usage projection backed by the in-process active
+    /// `RunUsageAccumulator` cache (lazily seeded on cold read, caught up
+    /// incrementally on direct SQLite inserts, and $O(1)$ on cache hits).
+    pub fn read_run_usage_breakdown(
+        &self,
+        run_id: &str,
+        fallback_model: &str,
+    ) -> Result<Option<TokenUsageBreakdown>> {
+        let run_id = validate_run_id(run_id)?;
+        let database = self.database()?;
+        Ok(database.read(|tx| {
+            let cache_entry = tx
+                .run_status(&run_id)?
+                .is_none_or(|status| !is_stopped_status(&normalize_run_status(&status)));
+            resolve_single_run_usage_cached(
+                &database,
+                &run_id,
+                fallback_model,
+                cache_entry,
+                |id| tx.latest_codergen_adapter_seq(id),
+                |id, after| tx.codergen_adapter_events_after(id, after),
+                |id| tx.codergen_adapter_events(id),
+            )
+        })?)
     }
 
     /// Pending `human_gate` events across `run_id`'s subtree (ordered with
@@ -1609,11 +1765,224 @@ fn is_terminal_status(status: &str) -> bool {
     )
 }
 
+#[derive(Debug, Clone)]
+struct CachedRunUsage {
+    generation: String,
+    fallback_model: String,
+    last_seq: i64,
+    accumulator: RunUsageAccumulator,
+}
+
+type RunUsageCacheKey = (PathBuf, String);
+
+fn run_usage_cache() -> &'static Mutex<HashMap<RunUsageCacheKey, CachedRunUsage>> {
+    static CACHE: OnceLock<Mutex<HashMap<RunUsageCacheKey, CachedRunUsage>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+struct CachedUsageAppend {
+    run_id: String,
+    prev_seq: i64,
+    new_seq: i64,
+    fallback_model: String,
+    entry: attractor_core::JournalEntry,
+}
+
+fn apply_cached_usage_append(database: &StateDatabase, update: CachedUsageAppend) {
+    let key = (database.path().to_path_buf(), update.run_id);
+    let generation = database.generation();
+    let mut cache = run_usage_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match cache.get_mut(&key) {
+        Some(existing)
+            if existing.generation == generation
+                && existing.fallback_model == update.fallback_model
+                && existing.last_seq == update.prev_seq =>
+        {
+            existing.accumulator.apply_entry(&update.entry);
+            existing.last_seq = update.new_seq;
+        }
+        _ if update.prev_seq == 0 => {
+            let mut accumulator = RunUsageAccumulator::new(&update.fallback_model);
+            accumulator.apply_entry(&update.entry);
+            cache.insert(
+                key,
+                CachedRunUsage {
+                    generation: generation.to_string(),
+                    fallback_model: update.fallback_model,
+                    last_seq: update.new_seq,
+                    accumulator,
+                },
+            );
+        }
+        Some(_) => {
+            // Gap or out-of-order commit notification: drop so the next read
+            // re-seeds cleanly against SQLite state.
+            cache.remove(&key);
+        }
+        None => {}
+    }
+}
+
+fn evict_cached_run_usage(database: &StateDatabase, run_id: &str) {
+    let mut cache = run_usage_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.remove(&(database.path().to_path_buf(), run_id.to_string()));
+}
+
+fn resolve_single_run_usage_cached(
+    database: &StateDatabase,
+    run_id: &str,
+    fallback_model: &str,
+    cache_entry: bool,
+    mut latest_seq_fn: impl FnMut(&str) -> spark_storage::Result<i64>,
+    mut events_after_fn: impl FnMut(&str, i64) -> spark_storage::Result<Vec<StoredRunEventRow>>,
+    mut all_events_fn: impl FnMut(&str) -> spark_storage::Result<Vec<StoredRunEventRow>>,
+) -> spark_storage::Result<Option<TokenUsageBreakdown>> {
+    let db_latest_seq = latest_seq_fn(run_id)?;
+    let key = (database.path().to_path_buf(), run_id.to_string());
+    let generation = database.generation();
+    if db_latest_seq == 0 {
+        if cache_entry {
+            let mut cache = run_usage_cache()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            cache.remove(&key);
+        }
+        return Ok(None);
+    }
+
+    enum Lookup {
+        Hit(Option<TokenUsageBreakdown>),
+        CatchUp {
+            from_seq: i64,
+            accumulator: RunUsageAccumulator,
+        },
+        Miss,
+    }
+
+    let lookup = {
+        let cache = run_usage_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match cache.get(&key) {
+            Some(cached)
+                if cached.generation == generation && cached.fallback_model == fallback_model =>
+            {
+                if cached.last_seq == db_latest_seq {
+                    Lookup::Hit(cached.accumulator.breakdown())
+                } else if cached.last_seq < db_latest_seq {
+                    Lookup::CatchUp {
+                        from_seq: cached.last_seq,
+                        accumulator: cached.accumulator.clone(),
+                    }
+                } else {
+                    Lookup::Miss
+                }
+            }
+            _ => Lookup::Miss,
+        }
+    };
+
+    let (accumulator, final_seq) = match lookup {
+        Lookup::Hit(breakdown) => return Ok(breakdown),
+        Lookup::CatchUp {
+            from_seq,
+            mut accumulator,
+        } => {
+            let delta = events_after_fn(run_id, from_seq)?;
+            let mut applied_seq = from_seq;
+            for event in delta {
+                applied_seq = applied_seq.max(event.seq);
+                if let Some(entry) = journal_entry_from_event(&stored_event_to_raw(event)) {
+                    accumulator.apply_entry(&entry);
+                }
+            }
+            (accumulator, applied_seq.max(db_latest_seq))
+        }
+        Lookup::Miss => {
+            let events = all_events_fn(run_id)?;
+            let mut accumulator = RunUsageAccumulator::new(fallback_model);
+            let mut applied_seq = 0;
+            for event in events {
+                applied_seq = applied_seq.max(event.seq);
+                if let Some(entry) = journal_entry_from_event(&stored_event_to_raw(event)) {
+                    accumulator.apply_entry(&entry);
+                }
+            }
+            (accumulator, applied_seq.max(db_latest_seq))
+        }
+    };
+
+    let breakdown = accumulator.breakdown();
+    if cache_entry {
+        let mut cache = run_usage_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let should_store = cache.get(&key).is_none_or(|existing| {
+            existing.generation != generation
+                || existing.fallback_model != fallback_model
+                || existing.last_seq < final_seq
+        });
+        if should_store {
+            cache.insert(
+                key,
+                CachedRunUsage {
+                    generation: generation.to_string(),
+                    fallback_model: fallback_model.to_string(),
+                    last_seq: final_seq,
+                    accumulator,
+                },
+            );
+        }
+    }
+    Ok(breakdown)
+}
+
+/// Refreshes a run's own persisted usage fields from the cached incremental
+/// accumulator whenever it transitions into a stopped status, so callers that
+/// stop a run directly (e.g. `fail_recovery`, `finish_launch_failure`,
+/// cancellation, or tests) never persist a stale or missing breakdown into
+/// `record_json` or ancestor `subtree_usage_json` rollups.
+///
+/// Returns `Some(breakdown)` when the transition entered a stopped status (even
+/// if `breakdown` itself is `None`), so `apply_run_write_notice_hook` can reuse
+/// the resolved value without re-querying.
+fn refresh_record_for_stop_in_tx(
+    database: &StateDatabase,
+    tx: &RunWriteTransaction<'_>,
+    prev_status: Option<&str>,
+    record: &mut RunRecord,
+) -> spark_storage::Result<Option<Option<TokenUsageBreakdown>>> {
+    let entered_stopped = is_stopped_status(&record.status)
+        && prev_status.map(normalize_run_status).as_deref() != Some(record.status.as_str());
+    if !entered_stopped {
+        return Ok(None);
+    }
+    let breakdown = resolve_single_run_usage_cached(
+        database,
+        &record.run_id,
+        &record.model,
+        false,
+        |id| tx.latest_codergen_adapter_seq(id),
+        |id, after| tx.codergen_adapter_events_after(id, after),
+        |id| tx.codergen_adapter_events(id),
+    )?;
+    if let Some(breakdown) = breakdown.as_ref() {
+        apply_usage_breakdown(record, breakdown);
+    }
+    Ok(Some(breakdown))
+}
+
 fn apply_run_write_notice_hook(
+    database: &StateDatabase,
     tx: &mut RunWriteTransaction<'_>,
     prev_status: Option<&str>,
     record: &RunRecord,
     row: &StoredRunRow,
+    stopped_own_usage: Option<Option<TokenUsageBreakdown>>,
 ) -> Result<()> {
     let prev_normalized = prev_status.map(normalize_run_status);
     let new_status = row.status.as_str();
@@ -1627,23 +1996,52 @@ fn apply_run_write_notice_hook(
     let entered_stopped =
         is_stopped_status(new_status) && prev_normalized.as_deref() != Some(new_status);
     if entered_stopped {
-        let mut usage_cache = HashMap::new();
+        let mut per_run_cache = HashMap::new();
+        let own_usage = match stopped_own_usage {
+            Some(resolved) => resolved,
+            None => resolve_single_run_usage_cached(
+                database,
+                &row.run_id,
+                &record.model,
+                false,
+                |id| tx.latest_codergen_adapter_seq(id),
+                |id, after| tx.codergen_adapter_events_after(id, after),
+                |id| tx.codergen_adapter_events(id),
+            )?,
+        };
+        per_run_cache.insert(row.run_id.clone(), own_usage);
+        let mut subtree_cache = HashMap::new();
         let own_subtree = tx.list_subtree_runs(&row.run_id)?;
         if own_subtree.len() > 1 {
-            let usage = compute_subtree_breakdown_cached(&own_subtree, &mut usage_cache, |id| {
-                tx.codergen_adapter_events(id)
-            })?
+            let usage = compute_subtree_breakdown_cached(
+                database,
+                &row.run_id,
+                &own_subtree,
+                true,
+                &mut per_run_cache,
+                &mut subtree_cache,
+                |id| tx.latest_codergen_adapter_seq(id),
+                |id, after| tx.codergen_adapter_events_after(id, after),
+                |id| tx.codergen_adapter_events(id),
+            )?
             .map(|breakdown| subtree_usage_value(&breakdown));
             tx.set_subtree_usage(&row.run_id, usage.as_ref())?;
         }
         if row.parent_run_id.is_some() {
             for ancestor_id in tx.ancestor_run_ids(&row.run_id)? {
                 let ancestor_subtree = tx.list_subtree_runs(&ancestor_id)?;
-                let usage =
-                    compute_subtree_breakdown_cached(&ancestor_subtree, &mut usage_cache, |id| {
-                        tx.codergen_adapter_events(id)
-                    })?
-                    .map(|breakdown| subtree_usage_value(&breakdown));
+                let usage = compute_subtree_breakdown_cached(
+                    database,
+                    &ancestor_id,
+                    &ancestor_subtree,
+                    true,
+                    &mut per_run_cache,
+                    &mut subtree_cache,
+                    |id| tx.latest_codergen_adapter_seq(id),
+                    |id, after| tx.codergen_adapter_events_after(id, after),
+                    |id| tx.codergen_adapter_events(id),
+                )?
+                .map(|breakdown| subtree_usage_value(&breakdown));
                 tx.set_subtree_usage(&ancestor_id, usage.as_ref())?;
             }
         }
@@ -1683,8 +2081,14 @@ fn append_event_in_tx(
     tx: &mut RunWriteTransaction<'_>,
     run_id: &str,
     mut event: RawRuntimeEvent,
-) -> Result<RawRuntimeEvent> {
+) -> Result<(RawRuntimeEvent, Option<CachedUsageAppend>)> {
     normalize_event_for_write(run_id, &mut event);
+    let is_codergen = event.event_type == "CodergenAdapter";
+    let prev_codergen_seq = if is_codergen {
+        tx.latest_codergen_adapter_seq(&event.run_id)?
+    } else {
+        0
+    };
     let payload = Value::Object(
         event
             .payload
@@ -1700,10 +2104,20 @@ fn append_event_in_tx(
     )?;
     event.sequence = u64::try_from(stored.seq).ok();
 
-    if event.event_type == "CodergenAdapter" {
-        if let Some(status) = tx.run_status(&event.run_id)? {
+    let mut usage_update = None;
+    if is_codergen {
+        if let Some((status, fallback_model)) = tx.run_status_and_model(&event.run_id)? {
             if !is_stopped_status(&normalize_run_status(&status)) {
                 tx.bump_run_and_ancestors_revision(&event.run_id)?;
+                if let Some(entry) = journal_entry_from_event(&event) {
+                    usage_update = Some(CachedUsageAppend {
+                        run_id: event.run_id.clone(),
+                        prev_seq: prev_codergen_seq,
+                        new_seq: stored.seq,
+                        fallback_model,
+                        entry,
+                    });
+                }
             }
         }
     }
@@ -1748,7 +2162,7 @@ fn append_event_in_tx(
         }
     }
 
-    Ok(event)
+    Ok((event, usage_update))
 }
 
 fn stored_run_row_for_write(paths: &RunRootPaths, record: &RunRecord) -> Result<StoredRunRow> {
@@ -1814,16 +2228,31 @@ fn active_root_set(tx: &ReadTransaction<'_>) -> spark_storage::Result<HashSet<St
 }
 
 fn resolve_row_usage_in_tx(
+    database: &StateDatabase,
     tx: &ReadTransaction<'_>,
     row: &StoredRunRow,
     active_roots: &HashSet<String>,
     per_run_cache: &mut HashMap<String, Option<TokenUsageBreakdown>>,
+    subtree_cache: &mut HashMap<String, Option<TokenUsageBreakdown>>,
 ) -> spark_storage::Result<ResolvedUsage> {
     if active_roots.contains(&row.root_run_id) {
+        if let Some(cached) = subtree_cache.get(&row.run_id) {
+            return Ok(cached
+                .clone()
+                .map_or(ResolvedUsage::None, ResolvedUsage::Live));
+        }
         let subtree = tx.list_subtree_runs(&row.run_id)?;
-        let breakdown = compute_subtree_breakdown_cached(&subtree, per_run_cache, |id| {
-            tx.codergen_adapter_events(id)
-        })?;
+        let breakdown = compute_subtree_breakdown_cached(
+            database,
+            &row.run_id,
+            &subtree,
+            false,
+            per_run_cache,
+            subtree_cache,
+            |id| tx.latest_codergen_adapter_seq(id),
+            |id, after| tx.codergen_adapter_events_after(id, after),
+            |id| tx.codergen_adapter_events(id),
+        )?;
         Ok(breakdown.map_or(ResolvedUsage::None, ResolvedUsage::Live))
     } else if let Some(subtree_usage) = row.subtree_usage_json.clone() {
         Ok(ResolvedUsage::Persisted(subtree_usage))
@@ -1832,39 +2261,262 @@ fn resolve_row_usage_in_tx(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_subtree_breakdown_cached(
+    database: &StateDatabase,
+    root_run_id: &str,
     subtree: &[StoredRunRow],
-    cache: &mut HashMap<String, Option<TokenUsageBreakdown>>,
-    mut load_codergen_events: impl FnMut(&str) -> spark_storage::Result<Vec<StoredRunEventRow>>,
+    recompute_root: bool,
+    per_run_cache: &mut HashMap<String, Option<TokenUsageBreakdown>>,
+    subtree_cache: &mut HashMap<String, Option<TokenUsageBreakdown>>,
+    mut latest_seq_fn: impl FnMut(&str) -> spark_storage::Result<i64>,
+    mut events_after_fn: impl FnMut(&str, i64) -> spark_storage::Result<Vec<StoredRunEventRow>>,
+    mut all_events_fn: impl FnMut(&str) -> spark_storage::Result<Vec<StoredRunEventRow>>,
 ) -> spark_storage::Result<Option<TokenUsageBreakdown>> {
-    let mut combined = TokenUsageBreakdown::default();
-    for row in subtree {
-        let breakdown = if let Some(cached) = cache.get(&row.run_id) {
-            cached.clone()
-        } else {
-            let events = load_codergen_events(&row.run_id)?;
-            let computed = if events.is_empty() {
-                None
+    let mut index_by_id: HashMap<&str, usize> = HashMap::with_capacity(subtree.len());
+    for (idx, row) in subtree.iter().enumerate() {
+        index_by_id.insert(row.run_id.as_str(), idx);
+    }
+    let Some(&root_idx) = index_by_id.get(root_run_id) else {
+        return Ok(None);
+    };
+
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); subtree.len()];
+    for (idx, row) in subtree.iter().enumerate() {
+        if idx == root_idx {
+            continue;
+        }
+        if let Some(parent_id) = row.parent_run_id.as_deref() {
+            if let Some(&parent_idx) = index_by_id.get(parent_id) {
+                if parent_idx != idx {
+                    children[parent_idx].push(idx);
+                }
+            }
+        }
+    }
+
+    let is_stopped: Vec<bool> = subtree
+        .iter()
+        .map(|row| is_stopped_status(&normalize_run_status(&row.status)))
+        .collect();
+    let mut all_stopped: Vec<Option<bool>> = vec![None; subtree.len()];
+    let mut visiting = vec![false; subtree.len()];
+
+    fn compute_all_stopped(
+        idx: usize,
+        children: &[Vec<usize>],
+        is_stopped: &[bool],
+        all_stopped: &mut [Option<bool>],
+        visiting: &mut [bool],
+    ) -> bool {
+        if let Some(val) = all_stopped[idx] {
+            return val;
+        }
+        if visiting[idx] {
+            return false;
+        }
+        visiting[idx] = true;
+        let mut stopped = is_stopped[idx];
+        if stopped {
+            for &child in &children[idx] {
+                if !compute_all_stopped(child, children, is_stopped, all_stopped, visiting) {
+                    stopped = false;
+                    break;
+                }
+            }
+        }
+        visiting[idx] = false;
+        all_stopped[idx] = Some(stopped);
+        stopped
+    }
+
+    for idx in 0..subtree.len() {
+        compute_all_stopped(idx, &children, &is_stopped, &mut all_stopped, &mut visiting);
+    }
+
+    let mut visited = vec![false; subtree.len()];
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_own(
+        database: &StateDatabase,
+        row: &StoredRunRow,
+        stopped: bool,
+        per_run_cache: &mut HashMap<String, Option<TokenUsageBreakdown>>,
+        latest_seq_fn: &mut impl FnMut(&str) -> spark_storage::Result<i64>,
+        events_after_fn: &mut impl FnMut(&str, i64) -> spark_storage::Result<Vec<StoredRunEventRow>>,
+        all_events_fn: &mut impl FnMut(&str) -> spark_storage::Result<Vec<StoredRunEventRow>>,
+    ) -> spark_storage::Result<Option<TokenUsageBreakdown>> {
+        if let Some(cached) = per_run_cache.get(&row.run_id) {
+            return Ok(cached.clone());
+        }
+        let breakdown = if stopped {
+            if let Some(stored) = row
+                .record_json
+                .get("token_usage_breakdown")
+                .filter(|value| !value.is_null())
+            {
+                TokenUsageBreakdown::from_value(stored)
             } else {
                 let fallback_model = row
                     .record_json
                     .get("model")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                let entries = events
-                    .into_iter()
-                    .filter_map(|event| journal_entry_from_event(&stored_event_to_raw(event)))
-                    .collect::<Vec<_>>();
-                RunUsageAccumulator::from_entries(&entries, fallback_model).breakdown()
-            };
-            cache.insert(row.run_id.clone(), computed.clone());
-            computed
+                resolve_single_run_usage_cached(
+                    database,
+                    &row.run_id,
+                    fallback_model,
+                    false,
+                    &mut *latest_seq_fn,
+                    &mut *events_after_fn,
+                    &mut *all_events_fn,
+                )?
+            }
+        } else {
+            let fallback_model = row
+                .record_json
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            resolve_single_run_usage_cached(
+                database,
+                &row.run_id,
+                fallback_model,
+                true,
+                &mut *latest_seq_fn,
+                &mut *events_after_fn,
+                &mut *all_events_fn,
+            )?
         };
-        if let Some(breakdown) = breakdown {
-            combined.merge(&breakdown);
+        per_run_cache.insert(row.run_id.clone(), breakdown.clone());
+        Ok(breakdown)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mark_descendants_visited(idx: usize, children: &[Vec<usize>], visited: &mut [bool]) {
+        for &child in &children[idx] {
+            if !visited[child] {
+                visited[child] = true;
+                mark_descendants_visited(child, children, visited);
+            }
         }
     }
-    Ok(combined.has_any_usage().then_some(combined))
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_node(
+        idx: usize,
+        root_idx: usize,
+        recompute_root: bool,
+        database: &StateDatabase,
+        subtree: &[StoredRunRow],
+        children: &[Vec<usize>],
+        is_stopped: &[bool],
+        all_stopped: &[Option<bool>],
+        visited: &mut [bool],
+        per_run_cache: &mut HashMap<String, Option<TokenUsageBreakdown>>,
+        subtree_cache: &mut HashMap<String, Option<TokenUsageBreakdown>>,
+        latest_seq_fn: &mut impl FnMut(&str) -> spark_storage::Result<i64>,
+        events_after_fn: &mut impl FnMut(&str, i64) -> spark_storage::Result<Vec<StoredRunEventRow>>,
+        all_events_fn: &mut impl FnMut(&str) -> spark_storage::Result<Vec<StoredRunEventRow>>,
+    ) -> spark_storage::Result<Option<TokenUsageBreakdown>> {
+        if visited[idx] {
+            return Ok(None);
+        }
+        visited[idx] = true;
+        let row = &subtree[idx];
+        let allow_short_circuit = !recompute_root || idx != root_idx;
+        if allow_short_circuit {
+            if let Some(cached) = subtree_cache.get(&row.run_id) {
+                mark_descendants_visited(idx, children, visited);
+                return Ok(cached.clone());
+            }
+            if all_stopped[idx] == Some(true) {
+                if let Some(persisted) = row.subtree_usage_json.as_ref() {
+                    let breakdown = TokenUsageBreakdown::from_subtree_usage(persisted);
+                    subtree_cache.insert(row.run_id.clone(), breakdown.clone());
+                    mark_descendants_visited(idx, children, visited);
+                    return Ok(breakdown);
+                }
+            }
+        }
+
+        let mut combined = TokenUsageBreakdown::default();
+        if let Some(own) = resolve_own(
+            database,
+            row,
+            is_stopped[idx],
+            per_run_cache,
+            latest_seq_fn,
+            events_after_fn,
+            all_events_fn,
+        )? {
+            combined.merge(&own);
+        }
+        for &child in &children[idx] {
+            if let Some(child_usage) = resolve_node(
+                child,
+                root_idx,
+                recompute_root,
+                database,
+                subtree,
+                children,
+                is_stopped,
+                all_stopped,
+                visited,
+                per_run_cache,
+                subtree_cache,
+                latest_seq_fn,
+                events_after_fn,
+                all_events_fn,
+            )? {
+                combined.merge(&child_usage);
+            }
+        }
+        let result = combined.has_any_usage().then_some(combined);
+        subtree_cache.insert(row.run_id.clone(), result.clone());
+        Ok(result)
+    }
+
+    let mut combined = resolve_node(
+        root_idx,
+        root_idx,
+        recompute_root,
+        database,
+        subtree,
+        &children,
+        &is_stopped,
+        &all_stopped,
+        &mut visited,
+        per_run_cache,
+        subtree_cache,
+        &mut latest_seq_fn,
+        &mut events_after_fn,
+        &mut all_events_fn,
+    )?
+    .unwrap_or_default();
+
+    // Defensive: if any row in `subtree` had a detached parent_run_id (corrupt
+    // lineage) and wasn't reached from `root_idx`, fold its own usage in so
+    // results match a flat scan.
+    for (idx, row) in subtree.iter().enumerate() {
+        if !visited[idx] {
+            if let Some(own) = resolve_own(
+                database,
+                row,
+                is_stopped[idx],
+                per_run_cache,
+                &mut latest_seq_fn,
+                &mut events_after_fn,
+                &mut all_events_fn,
+            )? {
+                combined.merge(&own);
+            }
+        }
+    }
+
+    let result = combined.has_any_usage().then_some(combined);
+    subtree_cache.insert(root_run_id.to_string(), result.clone());
+    Ok(result)
 }
 
 fn subtree_usage_value(breakdown: &TokenUsageBreakdown) -> Value {
