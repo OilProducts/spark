@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use spark_agent_adapter::{
     AgentError, AgentRequestUserInputAnswerRequest, AgentTurnBackend, AgentTurnEventSink,
-    AgentTurnOutput, AgentTurnRequest, RustLlmAgentTurnBackend,
+    AgentTurnOutput, AgentTurnRequest, LazyHistoryLoader, RustLlmAgentTurnBackend,
 };
 use spark_common::agent_settings::HarnessIdentity;
 use spark_common::segments::non_empty_string;
@@ -132,8 +132,21 @@ impl AgentTurnBackend for EnvironmentAgentTurnBackend {
         request: AgentTurnRequest,
         event_sink: Option<AgentTurnEventSink>,
     ) -> Result<AgentTurnOutput, AgentError> {
+        self.run_turn_with_event_sink_and_history_loader(request, event_sink, None)
+    }
+
+    fn run_turn_with_event_sink_and_history_loader(
+        &self,
+        request: AgentTurnRequest,
+        event_sink: Option<AgentTurnEventSink>,
+        history_loader: Option<LazyHistoryLoader>,
+    ) -> Result<AgentTurnOutput, AgentError> {
         Self::validate_captured_execution_configuration(&request.metadata)?;
-        RustLlmAgentTurnBackend::new().run_turn_with_event_sink(request, event_sink)
+        RustLlmAgentTurnBackend::new().run_turn_with_event_sink_and_history_loader(
+            request,
+            event_sink,
+            history_loader,
+        )
     }
 
     fn answer_request_user_input(

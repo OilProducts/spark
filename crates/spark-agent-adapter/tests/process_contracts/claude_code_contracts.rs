@@ -59,6 +59,97 @@ fn claude_code_chat_dispatch_resumes_then_retries_once_fresh() {
 }
 
 #[test]
+fn claude_code_lazy_history_loader_runs_only_on_resume_fallback_and_supplies_earlier_attachments() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let earlier_file = temp.path().join("earlier-notes.txt");
+    std::fs::write(&earlier_file, "earlier context").expect("write attachment");
+    let _bin_guard = EnvVarGuard::set("SPARK_CLAUDE_CODE_BIN", fake_claude_code_bin());
+
+    // 1. Successful resume never invokes the lazy history loader.
+    let _ok_mode = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "success");
+    let ok_calls = Arc::new(AtomicUsize::new(0));
+    let ok_counter = Arc::clone(&ok_calls);
+    let mut ok_request = agent_request(temp.path());
+    ok_request.metadata.insert(
+        "spark.runtime.claude_code.session_id".to_string(),
+        json!("sess-live"),
+    );
+    let ok_output = RustLlmAgentTurnBackend::new()
+        .run_turn_with_event_sink_and_history_loader(
+            ok_request,
+            None,
+            Some(Arc::new(move || {
+                ok_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(Vec::new())
+            })),
+        )
+        .expect("resumed turn succeeds");
+    assert!(ok_output.thread_resume_failure.is_none());
+    assert_eq!(
+        ok_calls.load(Ordering::SeqCst),
+        0,
+        "successful --resume must not call lazy history loader"
+    );
+
+    // 2. Rejected --resume falls back to a fresh session in the same call,
+    //    invoking the lazy loader once and forwarding earlier attachment
+    //    references into the fresh session's prompt.
+    drop(_ok_mode);
+    let _fail_mode = EnvVarGuard::set("SPARK_FAKE_CLAUDE_CODE_MODE", "resume-failure");
+    let fallback_calls = Arc::new(AtomicUsize::new(0));
+    let fallback_counter = Arc::clone(&fallback_calls);
+    let attachment = AgentAttachment {
+        id: "att-earlier".to_string(),
+        filename: "earlier-notes.txt".to_string(),
+        media_type: "text/plain".to_string(),
+        size_bytes: 15,
+        path: earlier_file.to_string_lossy().into_owned(),
+    };
+    let mut fail_request = agent_request(temp.path());
+    fail_request.metadata.insert(
+        "spark.runtime.claude_code.session_id".to_string(),
+        json!("sess-dead"),
+    );
+    let fail_output = RustLlmAgentTurnBackend::new()
+        .run_turn_with_event_sink_and_history_loader(
+            fail_request,
+            None,
+            Some(Arc::new(move || {
+                fallback_counter.fetch_add(1, Ordering::SeqCst);
+                let mut turn = UserTurn::new("Earlier question");
+                turn.attachments.push(attachment.clone());
+                Ok(vec![HistoryTurn::User(turn)])
+            })),
+        )
+        .expect("fresh fallback succeeds");
+    assert_eq!(
+        fail_output
+            .thread_resume_failure
+            .as_ref()
+            .and_then(|failure| failure.error_code.as_deref()),
+        Some("thread_resume_failure")
+    );
+    assert_eq!(
+        fallback_calls.load(Ordering::SeqCst),
+        1,
+        "fresh fallback must invoke lazy history loader once"
+    );
+    assert!(
+        fail_output
+            .raw_log_lines
+            .iter()
+            .any(|line| line.direction == "stdin" && line.line.contains("earlier-notes.txt")),
+        "fresh fallback prompt must include earlier attachment reference from lazy history: {:?}",
+        fail_output.raw_log_lines
+    );
+}
+
+#[test]
 fn claude_code_pins_instructions_on_every_spawn_as_a_system_prompt_file() {
     let _lock = ENV_LOCK
         .lock()

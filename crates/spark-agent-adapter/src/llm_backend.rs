@@ -909,9 +909,15 @@ fn run_acp_chat_turn(
     request: &AgentTurnRequest,
     harness: &str,
     event_sink: Option<AgentTurnEventSink>,
+    history_loader: Option<crate::agent::LazyHistoryLoader>,
 ) -> Result<AgentTurnOutput, AgentError> {
-    let turn = crate::acp::run_turn(request, harness, event_sink.as_ref())
-        .map_err(|failure| agent_error(failure.message))?;
+    let turn = crate::acp::run_turn_with_history_loader(
+        request,
+        harness,
+        event_sink.as_ref(),
+        history_loader,
+    )
+    .map_err(|failure| agent_error(failure.message))?;
     let mut output = turn.output;
     match turn.stop_reason {
         StopReason::EndTurn => Ok(output),
@@ -1050,6 +1056,15 @@ impl AgentTurnBackend for RustLlmAgentTurnBackend {
         request: AgentTurnRequest,
         event_sink: Option<AgentTurnEventSink>,
     ) -> Result<AgentTurnOutput, AgentError> {
+        self.run_turn_with_event_sink_and_history_loader(request, event_sink, None)
+    }
+
+    fn run_turn_with_event_sink_and_history_loader(
+        &self,
+        request: AgentTurnRequest,
+        event_sink: Option<AgentTurnEventSink>,
+        history_loader: Option<crate::agent::LazyHistoryLoader>,
+    ) -> Result<AgentTurnOutput, AgentError> {
         let owner = Owner::of(request.provider.as_deref()).map_err(agent_error)?;
         let _owned = owner
             .reserve(&request.project_path, &request.conversation_id)
@@ -1064,10 +1079,16 @@ impl AgentTurnBackend for RustLlmAgentTurnBackend {
             Owner::ClaudeCode => {
                 crate::acp::close_session(&request.project_path, &request.conversation_id);
                 ClaudeCodeBackend::new()
-                    .run_agent_turn_with_event_sink(request, event_sink)
+                    .run_agent_turn_with_event_sink_and_history_loader(
+                        request,
+                        event_sink,
+                        history_loader,
+                    )
                     .map_err(claude_code_agent_error)
             }
-            Owner::Acp(harness) => run_acp_chat_turn(&request, &harness, event_sink),
+            Owner::Acp(harness) => {
+                run_acp_chat_turn(&request, &harness, event_sink, history_loader)
+            }
         }
     }
 

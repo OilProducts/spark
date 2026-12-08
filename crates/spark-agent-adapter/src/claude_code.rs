@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use crate::agent::{
     AgentRawLogLine, AgentThreadResumeFailure, AgentTurnEventSink, AgentTurnOutput,
-    AgentTurnRequest,
+    AgentTurnRequest, LazyHistoryLoader,
 };
 use crate::file_changes::{self, prefixed, FileChange};
 
@@ -142,12 +142,24 @@ impl ClaudeCodeBackend {
         request: AgentTurnRequest,
         event_sink: Option<AgentTurnEventSink>,
     ) -> Result<AgentTurnOutput, ClaudeCodeError> {
+        self.run_agent_turn_with_event_sink_and_history_loader(request, event_sink, None)
+    }
+
+    /// Like [`Self::run_agent_turn_with_event_sink`], with an optional lazy
+    /// history loader invoked only if `--resume` is rejected and this turn
+    /// restarts on a fresh session.
+    pub fn run_agent_turn_with_event_sink_and_history_loader(
+        &self,
+        request: AgentTurnRequest,
+        event_sink: Option<AgentTurnEventSink>,
+        history_loader: Option<LazyHistoryLoader>,
+    ) -> Result<AgentTurnOutput, ClaudeCodeError> {
         let questions = if event_sink.is_some() {
             control::Questions::Chat
         } else {
             control::Questions::Deny
         };
-        self.run(request, event_sink, questions)
+        self.run(request, event_sink, questions, history_loader)
     }
 
     /// A turn nobody can answer questions in; `AskUserQuestion` is denied.
@@ -156,14 +168,15 @@ impl ClaudeCodeBackend {
         request: AgentTurnRequest,
         event_sink: Option<AgentTurnEventSink>,
     ) -> Result<AgentTurnOutput, ClaudeCodeError> {
-        self.run(request, event_sink, control::Questions::Deny)
+        self.run(request, event_sink, control::Questions::Deny, None)
     }
 
     fn run(
         &self,
-        request: AgentTurnRequest,
+        mut request: AgentTurnRequest,
         event_sink: Option<AgentTurnEventSink>,
         questions: control::Questions,
+        history_loader: Option<LazyHistoryLoader>,
     ) -> Result<AgentTurnOutput, ClaudeCodeError> {
         let resumed_session_id =
             metadata_string(&request.metadata, "spark.runtime.claude_code.session_id")
@@ -194,6 +207,12 @@ impl ClaudeCodeBackend {
             }) else {
                 return Err(error);
             };
+            if request.history.is_empty() {
+                if let Some(loader) = &history_loader {
+                    request.history =
+                        loader().map_err(|error| ClaudeCodeError::configuration(error.message))?;
+                }
+            }
             turn = Turn::new(&request, false);
             self.run_with_respawn(&request, &event_sink, None, &questions, &mut turn)?;
             thread_resume_failure = Some(AgentThreadResumeFailure {

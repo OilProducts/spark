@@ -434,7 +434,7 @@ impl RunStore {
             for event in init_events {
                 append_event_in_tx(tx, &paths.run_id, event)?;
             }
-            apply_run_write_notice_hook(&database, tx, None, &record, &row)?;
+            apply_run_write_notice_hook(&database, tx, None, &record, &row, None)?;
             Ok(())
         })?;
         if let Some(revision) = committed {
@@ -1006,27 +1006,40 @@ impl RunStore {
             normalized.root_run_id = Some(normalized.run_id.clone());
         }
         normalize_record_for_write(&mut normalized);
-        let row = stored_run_row_for_write(paths, &normalized)?;
         let database = self.database()?;
-        let (committed, ()) = database.write_run::<_, RuntimeStorageError>(|tx| {
-            let prev_status = tx.run_status(&row.run_id)?;
+        let (committed, status) = database.write_run::<_, RuntimeStorageError>(|tx| {
+            let prev_status = tx.run_status(&normalized.run_id)?;
+            let stop_usage = refresh_record_for_stop_in_tx(
+                &database,
+                tx,
+                prev_status.as_deref(),
+                &mut normalized,
+            )?;
+            let row = stored_run_row_for_write(paths, &normalized)?;
             if prev_status.is_some() {
                 tx.write_run_record(&row)?;
             } else {
                 tx.insert_run(&row)?;
             }
-            apply_run_write_notice_hook(&database, tx, prev_status.as_deref(), &normalized, &row)?;
-            Ok(())
+            apply_run_write_notice_hook(
+                &database,
+                tx,
+                prev_status.as_deref(),
+                &normalized,
+                &row,
+                stop_usage,
+            )?;
+            Ok(row.status)
         })?;
         if let Some(revision) = committed {
-            if is_stopped_status(&row.status) {
-                evict_cached_run_usage(&database, &row.run_id);
+            if is_stopped_status(&status) {
+                evict_cached_run_usage(&database, &normalized.run_id);
             }
             crate::signals::notify_run_status(
                 database.generation(),
-                &row.run_id,
+                &normalized.run_id,
                 revision,
-                &row.status,
+                &status,
             );
         }
         Ok(())
@@ -1059,9 +1072,18 @@ impl RunStore {
                 record.root_run_id = Some(record.run_id.clone());
             }
             normalize_record_for_write(&mut record);
+            let stop_usage =
+                refresh_record_for_stop_in_tx(&database, tx, Some(&prev_status), &mut record)?;
             let row = stored_run_row_for_write(&paths, &record)?;
             tx.write_run_record(&row)?;
-            apply_run_write_notice_hook(&database, tx, Some(&prev_status), &record, &row)?;
+            apply_run_write_notice_hook(
+                &database,
+                tx,
+                Some(&prev_status),
+                &record,
+                &row,
+                stop_usage,
+            )?;
             Ok(Some(record))
         })?;
         if let (Some(revision), Some(record)) = (committed, updated.as_ref()) {
@@ -1103,17 +1125,27 @@ impl RunStore {
             normalized.root_run_id = Some(normalized.run_id.clone());
         }
         normalize_record_for_write(&mut normalized);
-        let row = stored_run_row_for_write(paths, &normalized)?;
         let database = self.database()?;
-        let (committed, (outcome, usage_updates)) =
-            database.write_run::<_, RuntimeStorageError>(|tx| {
-                let prev_status = tx.run_status(&row.run_id)?;
+        let (committed, (outcome, status, usage_updates)) = database
+            .write_run::<_, RuntimeStorageError>(|tx| {
+                let prev_status = tx.run_status(&normalized.run_id)?;
                 if honor_cancel
                     && prev_status.as_deref().map(normalize_run_status).as_deref()
                         == Some("cancel_requested")
                 {
-                    return Ok((FinalizeRunResult::CancelRequested, Vec::new()));
+                    return Ok((
+                        FinalizeRunResult::CancelRequested,
+                        normalized.status.clone(),
+                        Vec::new(),
+                    ));
                 }
+                let stop_usage = refresh_record_for_stop_in_tx(
+                    &database,
+                    tx,
+                    prev_status.as_deref(),
+                    &mut normalized,
+                )?;
+                let row = stored_run_row_for_write(paths, &normalized)?;
                 if prev_status.is_some() {
                     tx.write_run_record(&row)?;
                 } else {
@@ -1132,12 +1164,13 @@ impl RunStore {
                     prev_status.as_deref(),
                     &normalized,
                     &row,
+                    stop_usage,
                 )?;
-                Ok((FinalizeRunResult::Finalized, updates))
+                Ok((FinalizeRunResult::Finalized, row.status, updates))
             })?;
         if let Some(revision) = committed {
-            if is_stopped_status(&row.status) {
-                evict_cached_run_usage(&database, &row.run_id);
+            if is_stopped_status(&status) {
+                evict_cached_run_usage(&database, &normalized.run_id);
             } else {
                 for update in usage_updates {
                     apply_cached_usage_append(&database, update);
@@ -1145,9 +1178,9 @@ impl RunStore {
             }
             crate::signals::notify_run_status(
                 database.generation(),
-                &row.run_id,
+                &normalized.run_id,
                 revision,
-                &row.status,
+                &status,
             );
         }
         Ok(outcome)
@@ -1175,7 +1208,7 @@ impl RunStore {
             normalize_record_for_write(&mut record);
             let row = stored_run_row_for_write(&paths, &record)?;
             tx.write_run_record(&row)?;
-            apply_run_write_notice_hook(&database, tx, Some(&prev_status), &record, &row)?;
+            apply_run_write_notice_hook(&database, tx, Some(&prev_status), &record, &row, None)?;
             append_event_in_tx(tx, &run_id, cancel_requested_event(&run_id))?;
             append_event_in_tx(
                 tx,
@@ -1217,7 +1250,7 @@ impl RunStore {
             normalize_record_for_write(&mut record);
             let row = stored_run_row_for_write(&paths, &record)?;
             tx.write_run_record(&row)?;
-            apply_run_write_notice_hook(&database, tx, Some(&prev_status), &record, &row)?;
+            apply_run_write_notice_hook(&database, tx, Some(&prev_status), &record, &row, None)?;
             Ok(Some(paths))
         })?;
         if let Some(revision) = committed {
@@ -1247,18 +1280,9 @@ impl RunStore {
             let prev_status = normalize_run_status(&record.status);
             let paths = self.paths_from_stored_row(&existing)?;
             mark_record_canceled(&mut record, last_error);
-            if let Some(breakdown) = resolve_single_run_usage_cached(
-                &database,
-                &run_id,
-                &record.model,
-                false,
-                |id| tx.latest_codergen_adapter_seq(id),
-                |id, after| tx.codergen_adapter_events_after(id, after),
-                |id| tx.codergen_adapter_events(id),
-            )? {
-                apply_usage_breakdown(&mut record, &breakdown);
-            }
             normalize_record_for_write(&mut record);
+            let stop_usage =
+                refresh_record_for_stop_in_tx(&database, tx, Some(&prev_status), &mut record)?;
             let row = stored_run_row_for_write(&paths, &record)?;
             tx.write_run_record(&row)?;
             append_event_in_tx(
@@ -1273,7 +1297,14 @@ impl RunStore {
                     Some(last_error.to_string()),
                 ),
             )?;
-            apply_run_write_notice_hook(&database, tx, Some(&prev_status), &record, &row)?;
+            apply_run_write_notice_hook(
+                &database,
+                tx,
+                Some(&prev_status),
+                &record,
+                &row,
+                stop_usage,
+            )?;
             Ok(Some(paths))
         })?;
         if let Some(revision) = committed {
@@ -1308,7 +1339,7 @@ impl RunStore {
             normalize_record_for_write(&mut record);
             let row = stored_run_row_for_write(paths, &record)?;
             tx.write_run_record(&row)?;
-            apply_run_write_notice_hook(&database, tx, Some(&prev_status), &record, &row)?;
+            apply_run_write_notice_hook(&database, tx, Some(&prev_status), &record, &row, None)?;
             Ok(true)
         })?;
         if let Some(revision) = committed {
@@ -1910,12 +1941,48 @@ fn resolve_single_run_usage_cached(
     Ok(breakdown)
 }
 
+/// Refreshes a run's own persisted usage fields from the cached incremental
+/// accumulator whenever it transitions into a stopped status, so callers that
+/// stop a run directly (e.g. `fail_recovery`, `finish_launch_failure`,
+/// cancellation, or tests) never persist a stale or missing breakdown into
+/// `record_json` or ancestor `subtree_usage_json` rollups.
+///
+/// Returns `Some(breakdown)` when the transition entered a stopped status (even
+/// if `breakdown` itself is `None`), so `apply_run_write_notice_hook` can reuse
+/// the resolved value without re-querying.
+fn refresh_record_for_stop_in_tx(
+    database: &StateDatabase,
+    tx: &RunWriteTransaction<'_>,
+    prev_status: Option<&str>,
+    record: &mut RunRecord,
+) -> spark_storage::Result<Option<Option<TokenUsageBreakdown>>> {
+    let entered_stopped = is_stopped_status(&record.status)
+        && prev_status.map(normalize_run_status).as_deref() != Some(record.status.as_str());
+    if !entered_stopped {
+        return Ok(None);
+    }
+    let breakdown = resolve_single_run_usage_cached(
+        database,
+        &record.run_id,
+        &record.model,
+        false,
+        |id| tx.latest_codergen_adapter_seq(id),
+        |id, after| tx.codergen_adapter_events_after(id, after),
+        |id| tx.codergen_adapter_events(id),
+    )?;
+    if let Some(breakdown) = breakdown.as_ref() {
+        apply_usage_breakdown(record, breakdown);
+    }
+    Ok(Some(breakdown))
+}
+
 fn apply_run_write_notice_hook(
     database: &StateDatabase,
     tx: &mut RunWriteTransaction<'_>,
     prev_status: Option<&str>,
     record: &RunRecord,
     row: &StoredRunRow,
+    stopped_own_usage: Option<Option<TokenUsageBreakdown>>,
 ) -> Result<()> {
     let prev_normalized = prev_status.map(normalize_run_status);
     let new_status = row.status.as_str();
@@ -1930,6 +1997,19 @@ fn apply_run_write_notice_hook(
         is_stopped_status(new_status) && prev_normalized.as_deref() != Some(new_status);
     if entered_stopped {
         let mut per_run_cache = HashMap::new();
+        let own_usage = match stopped_own_usage {
+            Some(resolved) => resolved,
+            None => resolve_single_run_usage_cached(
+                database,
+                &row.run_id,
+                &record.model,
+                false,
+                |id| tx.latest_codergen_adapter_seq(id),
+                |id, after| tx.codergen_adapter_events_after(id, after),
+                |id| tx.codergen_adapter_events(id),
+            )?,
+        };
+        per_run_cache.insert(row.run_id.clone(), own_usage);
         let mut subtree_cache = HashMap::new();
         let own_subtree = tx.list_subtree_runs(&row.run_id)?;
         if own_subtree.len() > 1 {

@@ -597,6 +597,10 @@ struct Plan {
     prompt: String,
     /// Earlier context for a session that starts fresh.
     fresh_context: Option<String>,
+    /// Byte budget for lazily built `fresh_context` on in-call resume fallback.
+    history_budget: usize,
+    /// Deferred history loader called only when a saved session cannot resume.
+    history_loader: Option<crate::agent::LazyHistoryLoader>,
 }
 
 impl Plan {
@@ -638,8 +642,20 @@ pub fn run_turn(
     harness_id: &str,
     sink: Option<&AgentTurnEventSink>,
 ) -> Result<AcpTurn, AcpFailure> {
+    run_turn_with_history_loader(request, harness_id, sink, None)
+}
+
+/// Like [`run_turn`], with an optional lazy history loader invoked only when
+/// a saved ACP session cannot continue and this call falls back to
+/// `session/new`.
+pub fn run_turn_with_history_loader(
+    request: &AgentTurnRequest,
+    harness_id: &str,
+    sink: Option<&AgentTurnEventSink>,
+    history_loader: Option<crate::agent::LazyHistoryLoader>,
+) -> Result<AcpTurn, AcpFailure> {
     let mut seen = AcpFailure::default();
-    let result = turn(request, harness_id, sink, &mut seen);
+    let result = turn(request, harness_id, sink, history_loader, &mut seen);
     result.map_err(|message| AcpFailure { message, ..seen })
 }
 
@@ -1791,6 +1807,7 @@ fn turn(
     request: &AgentTurnRequest,
     harness_id: &str,
     sink: Option<&AgentTurnEventSink>,
+    history_loader: Option<crate::agent::LazyHistoryLoader>,
     seen: &mut AcpFailure,
 ) -> Result<AcpTurn, String> {
     let config = crate::config::captured_session_config(&request.metadata)?.unwrap_or_default();
@@ -1947,6 +1964,8 @@ fn turn(
         saved: AcpSessionRecord::from_metadata(&request.metadata),
         prompt,
         fresh_context: fresh_context(&request.history, &earlier, history_budget),
+        history_budget,
+        history_loader,
         cwd: cwd.clone(),
     };
 
@@ -2931,8 +2950,26 @@ impl Turn {
         } = ready;
         self.in_prompt = in_prompt;
         let mut text = self.plan.prompt.clone();
-        if let Some(context) = self.plan.fresh_context.as_ref().filter(|_| !resumed) {
-            text = format!("{context}\n\n---\n\n{text}");
+        if !resumed {
+            let resolved_context = match &self.plan.fresh_context {
+                Some(context) => Some(context.clone()),
+                None => match &self.plan.history_loader {
+                    Some(loader) => match loader() {
+                        Ok(history) => {
+                            let earlier = crate::attachments::history_attachments(&history);
+                            fresh_context(&history, &earlier, self.plan.history_budget)
+                        }
+                        Err(error) => {
+                            let _ = self.out.messages.send(Message::Done(Err(error.message)));
+                            return Err(());
+                        }
+                    },
+                    None => None,
+                },
+            };
+            if let Some(context) = resolved_context {
+                text = format!("{context}\n\n---\n\n{text}");
+            }
         }
         // Without a system-prompt channel, send instructions on a fresh session
         // and only resend on the turn where instructions actually change.
@@ -5473,6 +5510,131 @@ done
         ]
         .map(|(method, cwd)| (json!(method), json!(cwd)));
         assert_eq!(sent, expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn acp_lazy_history_loader_skips_successful_resume_and_supplies_history_on_fresh_fallback() {
+        use crate::agent::{AssistantTurn, UserTurn};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const AGENT: &str = r#"
+log=$1
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$log"
+  id=${line#*\"id\":}
+  id=${id%%[,\}]*}
+  IFS= read -r capabilities < "$2"
+  case $line in
+    *'"method":"initialize"'*) result="{\"protocolVersion\":1,\"agentCapabilities\":$capabilities}" ;;
+    *'"method":"session/new"'*) result='{"sessionId":"shell-session","configOptions":[]}' ;;
+    *'"method":"session/resume"'*) result='{}' ;;
+    *'"method":"session/prompt"'*) result='{"stopReason":"end_turn"}' ;;
+    *) continue ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done
+"#;
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let (agent, log, capabilities) = (
+            temp.path().join("agent.sh"),
+            temp.path().join("acp.log"),
+            temp.path().join("capabilities"),
+        );
+        std::fs::write(&agent, AGENT).unwrap();
+        let harness = json!({
+            "name": "Shell agent",
+            "executable": "/bin/sh",
+            "args": [agent, log, capabilities],
+        });
+        let make_request = |saved: Option<&AcpSessionRecord>, prompt: &str| AgentTurnRequest {
+            conversation_id: "lazy-acp".to_string(),
+            project_path: project.to_string_lossy().into_owned(),
+            prompt: prompt.to_string(),
+            history: Vec::new(),
+            provider: Some("acp:shell".to_string()),
+            model: None,
+            reasoning_effort: None,
+            chat_mode: None,
+            metadata: BTreeMap::from([
+                (
+                    "spark.execution.settings".to_string(),
+                    json!({"configuration": {"agents": {"acp_harnesses": {"shell": harness}}}}),
+                ),
+                // Flow-node marker prevents pooling so every call runs a fresh process.
+                ("spark.runtime.run_id".to_string(), json!("run")),
+            ])
+            .into_iter()
+            .chain(saved.map(AcpSessionRecord::to_metadata).unwrap_or_default())
+            .collect(),
+        };
+
+        // 1. Establish initial session.
+        std::fs::write(&capabilities, "{}").unwrap();
+        let initial = run_turn(&make_request(None, "First turn"), "shell", None)
+            .map_err(|failure| failure.message)
+            .unwrap();
+        let saved = initial.record.expect("saved ACP session");
+
+        // 2. Successful session/resume skips the lazy history loader.
+        let resume_calls = Arc::new(AtomicUsize::new(0));
+        let resume_counter = Arc::clone(&resume_calls);
+        std::fs::write(&capabilities, r#"{"sessionCapabilities":{"resume":{}}}"#).unwrap();
+        let resumed = run_turn_with_history_loader(
+            &make_request(Some(&saved), "Resumed turn"),
+            "shell",
+            None,
+            Some(Arc::new(move || {
+                resume_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![HistoryTurn::User(UserTurn::new("Should not load"))])
+            })),
+        )
+        .map_err(|failure| failure.message)
+        .unwrap();
+        assert!(resumed.output.thread_resume_failure.is_none());
+        assert_eq!(resume_calls.load(Ordering::SeqCst), 0);
+
+        // 3. When the harness cannot resume (falls back to session/new in the
+        //    same call), the lazy history loader runs once and populates
+        //    fresh_context in the prompt sent to session/new.
+        let fallback_calls = Arc::new(AtomicUsize::new(0));
+        let fallback_counter = Arc::clone(&fallback_calls);
+        std::fs::write(&capabilities, "{}").unwrap();
+        let fallback = run_turn_with_history_loader(
+            &make_request(Some(&saved), "Fallback turn"),
+            "shell",
+            None,
+            Some(Arc::new(move || {
+                fallback_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![
+                    HistoryTurn::User(UserTurn::new("Earlier user question")),
+                    HistoryTurn::Assistant(AssistantTurn::new("Earlier assistant reply")),
+                ])
+            })),
+        )
+        .map_err(|failure| failure.message)
+        .unwrap();
+        assert!(fallback.output.thread_resume_failure.is_some());
+        assert_eq!(fallback_calls.load(Ordering::SeqCst), 1);
+
+        let prompts = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|message| message["method"] == "session/prompt")
+            .map(|message| message["params"]["prompt"].to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(prompts.len(), 3, "{prompts:?}");
+        assert!(!prompts[1].contains("Should not load"), "{}", prompts[1]);
+        assert!(
+            prompts[2].contains("Earlier user question")
+                && prompts[2].contains("Earlier assistant reply")
+                && prompts[2].contains("Fallback turn"),
+            "fresh ACP fallback prompt must include lazily loaded history: {}",
+            prompts[2]
+        );
     }
 
     /// A harness that never answers `initialize`, or a required

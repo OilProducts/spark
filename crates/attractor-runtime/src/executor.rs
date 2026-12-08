@@ -1801,7 +1801,6 @@ fn finalize_canceled(
         visit_counts,
     )?;
     mark_record_canceled(record, last_error);
-    refresh_record_usage(store, paths, record);
     store.finalize_run_with_events(
         paths,
         false,

@@ -125,6 +125,12 @@ pub(crate) fn agent_turn_env(metadata: &BTreeMap<String, Value>) -> BTreeMap<Str
 
 pub type AgentTurnEventSink = Arc<dyn Fn(TurnStreamEvent) + Send + Sync + 'static>;
 
+/// Deferred conversation-history builder invoked by adapters only when a
+/// resumed provider session cannot continue and falls back to a fresh session
+/// within the same turn.
+pub type LazyHistoryLoader =
+    Arc<dyn Fn() -> Result<Vec<HistoryTurn>, AgentError> + Send + Sync + 'static>;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentTurnRequest {
     pub conversation_id: String,
@@ -265,6 +271,19 @@ pub trait AgentTurnBackend: Send + Sync {
             }
         }
         Ok(output)
+    }
+
+    /// Runs the turn with an optional lazy history loader invoked only when a
+    /// resumed provider session falls back to a fresh session within the same
+    /// call.
+    fn run_turn_with_event_sink_and_history_loader(
+        &self,
+        request: AgentTurnRequest,
+        event_sink: Option<AgentTurnEventSink>,
+        history_loader: Option<LazyHistoryLoader>,
+    ) -> Result<AgentTurnOutput, AgentError> {
+        let _ = history_loader;
+        self.run_turn_with_event_sink(request, event_sink)
     }
 
     fn answer_request_user_input(

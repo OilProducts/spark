@@ -1669,3 +1669,165 @@ fn incremental_usage_cache_matches_cold_replay_and_skips_rescanning_stopped_chil
         json!(0.33)
     );
 }
+
+#[test]
+fn stopping_child_with_stale_or_absent_breakdown_via_update_run_record_matches_cold_replay() {
+    use attractor_core::RawRuntimeEvent;
+    use attractor_runtime::CreateRunRequest;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let store = RunStore::for_home(temp.path().join("spark-home"));
+    let project_path = temp.path().join("project");
+    std::fs::create_dir_all(&project_path).expect("project dir");
+
+    let codergen = |run_id: &str, node_id: &str, event_type: &str, payload: Value| {
+        let mut event = RawRuntimeEvent::new("CodergenAdapter", run_id);
+        event.payload.insert("node_id".to_string(), json!(node_id));
+        event
+            .payload
+            .insert("adapter_event_type".to_string(), json!(event_type));
+        event.payload.insert("payload".to_string(), payload);
+        event
+    };
+
+    let mut parent = record("stale-parent", &project_path);
+    parent.model = "gpt-5.5".to_string();
+    parent.status = "running".to_string();
+    store
+        .create_run(CreateRunRequest {
+            record: parent,
+            ..Default::default()
+        })
+        .expect("create parent");
+
+    let mut child_stale = record("stale-child", &project_path);
+    child_stale.model = "gpt-5".to_string();
+    child_stale.status = "running".to_string();
+    child_stale.parent_run_id = Some("stale-parent".to_string());
+    child_stale.parent_node_id = Some("sub".to_string());
+    child_stale.root_run_id = Some("stale-parent".to_string());
+    child_stale.child_invocation_index = Some(1);
+    let child_stale_paths = store
+        .create_run(CreateRunRequest {
+            record: child_stale,
+            ..Default::default()
+        })
+        .expect("create stale child");
+
+    let mut child_absent = record("absent-child", &project_path);
+    child_absent.model = "gpt-5.4".to_string();
+    child_absent.status = "running".to_string();
+    child_absent.parent_run_id = Some("stale-parent".to_string());
+    child_absent.parent_node_id = Some("sub".to_string());
+    child_absent.root_run_id = Some("stale-parent".to_string());
+    child_absent.child_invocation_index = Some(2);
+    let child_absent_paths = store
+        .create_run(CreateRunRequest {
+            record: child_absent,
+            ..Default::default()
+        })
+        .expect("create absent child");
+
+    // `stale-child` completes node 1 (100 tokens) and persists that breakdown
+    // onto `record_json`, then streams an in-flight node 2 session event
+    // (+70 tokens = 170 total) before crashing and being stopped via
+    // `update_run_record` (like `fail_recovery` or `finish_launch_failure`).
+    store
+        .append_event(
+            &child_stale_paths,
+            codergen(
+                "stale-child",
+                "node-1",
+                "codex_app_server_request_completed",
+                json!({"token_usage": {"input_tokens": 80, "output_tokens": 20}}),
+            ),
+        )
+        .expect("node 1 event");
+    let node1_bd = store
+        .read_run_usage_breakdown("stale-child", "gpt-5")
+        .expect("node 1 breakdown")
+        .expect("breakdown");
+    store
+        .update_run_record("stale-child", |r| {
+            r.token_usage = Some(node1_bd.totals.total_tokens);
+            r.token_usage_breakdown = Some(node1_bd.to_value());
+            r.estimated_model_cost = estimate_model_cost(&node1_bd);
+        })
+        .expect("persist stale node-1 breakdown");
+    store
+        .append_event(
+            &child_stale_paths,
+            codergen(
+                "stale-child",
+                "node-2",
+                "codex_app_server_session_event",
+                json!({"token_usage": {"input_tokens": 55, "output_tokens": 15}}),
+            ),
+        )
+        .expect("in-flight node 2 event");
+
+    // `absent-child` emits usage events with no `token_usage_breakdown` written.
+    store
+        .append_event(
+            &child_absent_paths,
+            codergen(
+                "absent-child",
+                "work",
+                "codex_app_server_session_event",
+                json!({"token_usage": {"input_tokens": 70, "output_tokens": 20}}),
+            ),
+        )
+        .expect("absent child event");
+
+    // Stop both children and the parent directly via `update_run_record` without
+    // any caller-side usage refresh.
+    store
+        .update_run_record("stale-child", |r| r.status = "failed".to_string())
+        .expect("fail stale child");
+    store
+        .update_run_record("absent-child", |r| r.status = "failed".to_string())
+        .expect("fail absent child");
+    store
+        .update_run_record("stale-parent", |r| r.status = "failed".to_string())
+        .expect("fail parent");
+
+    // Compute ground-truth cold replay across all runs in the subtree.
+    let mut cold = attractor_runtime::usage::TokenUsageBreakdown::default();
+    for (run_id, model) in [
+        ("stale-parent", "gpt-5.5"),
+        ("stale-child", "gpt-5"),
+        ("absent-child", "gpt-5.4"),
+    ] {
+        let entries = store
+            .read_codergen_journal_entries(run_id)
+            .expect("cold entries");
+        if let Some(bd) = RunUsageAccumulator::from_entries(&entries, model).breakdown() {
+            cold.merge(&bd);
+        }
+    }
+    assert_eq!(cold.totals.total_tokens, 260);
+
+    // Both children must have their exact own usage refreshed into record_json.
+    let persisted_stale = store
+        .read_run_record(&child_stale_paths)
+        .expect("read stale")
+        .expect("stale record");
+    assert_eq!(persisted_stale.token_usage, Some(170));
+    let persisted_absent = store
+        .read_run_record(&child_absent_paths)
+        .expect("read absent")
+        .expect("absent record");
+    assert_eq!(persisted_absent.token_usage, Some(90));
+
+    // Parent rollup matches cold replay identically.
+    let rolled_parent = store
+        .read_run_record_with_usage("stale-parent")
+        .expect("read parent")
+        .expect("parent record");
+    assert_eq!(rolled_parent.token_usage, Some(cold.totals.total_tokens));
+    assert_eq!(rolled_parent.token_usage_breakdown, Some(cold.to_value()));
+    assert_eq!(
+        rolled_parent.estimated_model_cost,
+        estimate_model_cost(&cold)
+    );
+}
