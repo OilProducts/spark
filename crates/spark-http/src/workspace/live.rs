@@ -399,6 +399,7 @@ pub(crate) async fn workspace_live_events(
                         }
                         (true, live_hub.segment_frame_envelopes(&query))
                     }
+                    Received::SegmentReplay => (false, live_hub.segment_frame_envelopes(&query)),
                     Received::Changed => (true, Vec::new()),
                 },
                 _ = interval.tick() => {

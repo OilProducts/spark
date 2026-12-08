@@ -187,7 +187,9 @@ export function useConversationStream(args: UseConversationStreamArgs) {
                     parseConversationResetResponse(detail.payload, LIVE_ENDPOINT)
                     reset()
                 } else if (detail.type === 'conversation.stream_delta') {
-                    // Transient deltas render live but are droppable and never committed.
+                    // Transient deltas render live and are never committed; if the server
+                    // drops or evicts a segment_delta under backpressure, it replays a full
+                    // segment_text snapshot so the client's delta chain heals.
                     const delta = parseConversationStreamDeltaEventResponse(detail.payload)
                     if (delta) {
                         enqueueStreamDelta(delta)

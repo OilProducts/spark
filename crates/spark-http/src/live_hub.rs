@@ -70,6 +70,11 @@ impl OpenSegmentFrame {
 pub(crate) struct QueuedFrame {
     pub(crate) event_type: Arc<str>,
     pub(crate) json: Arc<str>,
+    /// True for `segment_delta` and `segment_text` frames tracked in
+    /// `WorkspaceLiveHub::segment_frames`: dropping or evicting one requires
+    /// replaying synthesized `segment_text` snapshots so incremental
+    /// `prev_stream_sequence` chains never stall.
+    pub(crate) needs_segment_replay: bool,
 }
 
 /// The app's live transport: one bounded, filtered queue per subscriber, so a
@@ -98,18 +103,50 @@ pub(crate) enum Received {
     /// The queue overflowed and these many queued notifications were dropped;
     /// the subscriber resynchronizes from durable state.
     Lagged(#[cfg_attr(not(test), allow(dead_code))] u64),
+    /// One or more open-segment transient frames were dropped or evicted from
+    /// this subscriber's queue; replay synthesized `segment_text` frames from
+    /// the hub so delta chains resume cleanly.
+    SegmentReplay,
     /// Committed conversation rows changed in its scopes: a wakeup to read
     /// them, not the rows themselves.
     Changed,
 }
 
-/// One subscriber's queue. Publication never blocks: a full queue drops a
-/// transient token frame first, and otherwise drains itself and raises the
-/// out-of-band overflow count, which no queued item can displace.
+#[derive(Default)]
+struct SubscriberQueue {
+    frames: std::collections::VecDeque<QueuedFrame>,
+    bytes: usize,
+    segment_replay: bool,
+}
+
+impl SubscriberQueue {
+    fn is_full(&self, incoming_bytes: usize) -> bool {
+        self.frames.len() >= SUBSCRIBER_QUEUE_ENVELOPES
+            || self.bytes + incoming_bytes > SUBSCRIBER_QUEUE_BYTES
+    }
+
+    fn prune_segment_frames(&mut self) {
+        self.frames.retain(|queued| {
+            if queued.needs_segment_replay {
+                self.bytes -= queued.json.len();
+                false
+            } else {
+                true
+            }
+        });
+    }
+}
+
+/// One subscriber's queue. Publication never blocks: a full queue drops or
+/// evicts transient token frames first — marking `segment_replay` whenever a
+/// segment frame is dropped or evicted so the SSE stream replays a synthesized
+/// `segment_text` frame at the hub's latest sequence — and otherwise drains
+/// itself and raises the out-of-band overflow count, which no queued item can
+/// displace.
 pub(crate) struct LiveSubscriber {
     /// `None` receives every envelope.
     query: Option<spark_workspace::live::LiveQuery>,
-    queue: Mutex<(std::collections::VecDeque<QueuedFrame>, usize)>,
+    queue: Mutex<SubscriberQueue>,
     lagged: std::sync::atomic::AtomicU64,
     changed: std::sync::atomic::AtomicBool,
     notify: tokio::sync::Notify,
@@ -125,34 +162,56 @@ impl LiveSubscriber {
                 .queue
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            let full = |queue: &(std::collections::VecDeque<QueuedFrame>, usize)| {
-                queue.0.len() >= SUBSCRIBER_QUEUE_ENVELOPES
-                    || queue.1 + bytes > SUBSCRIBER_QUEUE_BYTES
-            };
-            while full(&queue) {
+            if frame.needs_segment_replay && queue.segment_replay {
+                // Already scheduled to replay a full segment_text snapshot
+                // from `segment_frames` (which already includes this delta).
+                return;
+            }
+            while queue.is_full(bytes) {
                 if transient {
+                    let notify_replay = frame.needs_segment_replay;
+                    if notify_replay {
+                        // Drop stale queued segment frames and schedule a full
+                        // segment_text replay at the hub's latest sequence so
+                        // chained segment_delta streams heal immediately.
+                        queue.prune_segment_frames();
+                        queue.segment_replay = true;
+                    }
+                    drop(queue);
+                    if notify_replay {
+                        self.notify.notify_one();
+                    }
                     return;
                 }
                 let Some(index) = queue
-                    .0
+                    .frames
                     .iter()
                     .position(|queued| is_transient(&queued.event_type))
                 else {
-                    let dropped = queue.0.len() as u64 + 1;
-                    queue.0.clear();
-                    queue.1 = 0;
+                    let dropped = queue.frames.len() as u64 + 1;
+                    queue.frames.clear();
+                    queue.bytes = 0;
+                    // Lagged already replays segment_frame_envelopes.
+                    queue.segment_replay = false;
                     self.lagged
                         .fetch_add(dropped, std::sync::atomic::Ordering::SeqCst);
                     drop(queue);
                     self.notify.notify_one();
                     return;
                 };
-                if let Some(dropped) = queue.0.remove(index) {
-                    queue.1 -= dropped.json.len();
+                if let Some(dropped) = queue.frames.remove(index) {
+                    queue.bytes -= dropped.json.len();
+                    if dropped.needs_segment_replay {
+                        // Evicting a segment frame breaks the subscriber's
+                        // prev_stream_sequence chain; prune remaining stale
+                        // segment frames and schedule a segment_text replay.
+                        queue.prune_segment_frames();
+                        queue.segment_replay = true;
+                    }
                 }
             }
-            queue.0.push_back(frame);
-            queue.1 += bytes;
+            queue.frames.push_back(frame);
+            queue.bytes += bytes;
         }
         self.notify.notify_one();
     }
@@ -166,6 +225,11 @@ impl LiveSubscriber {
     pub(crate) fn try_recv(&self) -> Option<Received> {
         let lagged = self.lagged.swap(0, std::sync::atomic::Ordering::SeqCst);
         if lagged > 0 {
+            let mut queue = self
+                .queue
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            queue.segment_replay = false;
             return Some(Received::Lagged(lagged));
         }
         let next = {
@@ -173,9 +237,13 @@ impl LiveSubscriber {
                 .queue
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            let next = queue.0.pop_front();
+            if queue.segment_replay {
+                queue.segment_replay = false;
+                return Some(Received::SegmentReplay);
+            }
+            let next = queue.frames.pop_front();
             if let Some(frame) = &next {
-                queue.1 -= frame.json.len();
+                queue.bytes -= frame.json.len();
             }
             next
         };
@@ -225,7 +293,7 @@ impl WorkspaceLiveHub {
     ) -> Arc<LiveSubscriber> {
         let subscriber = Arc::new(LiveSubscriber {
             query,
-            queue: Mutex::new((std::collections::VecDeque::new(), 0)),
+            queue: Mutex::new(SubscriberQueue::default()),
             lagged: Default::default(),
             changed: Default::default(),
             notify: tokio::sync::Notify::new(),
@@ -366,9 +434,15 @@ impl WorkspaceLiveHub {
                     let json: Arc<str> = serde_json::to_string(&envelope)
                         .expect("serializing Workspace live envelope for SSE cannot fail")
                         .into();
+                    let needs_segment_replay = envelope.event_type == "conversation.stream_delta"
+                        && matches!(
+                            envelope.payload["delta_kind"].as_str(),
+                            Some("segment_delta" | "segment_text")
+                        );
                     QueuedFrame {
                         event_type: Arc::from(envelope.event_type.as_str()),
                         json,
+                        needs_segment_replay,
                     }
                 });
                 subscriber.push(queued.clone());
@@ -859,7 +933,7 @@ mod live_queue_tests {
             match item {
                 Received::Lagged(count) => lagged += count,
                 Received::Frame(_) => received += 1,
-                Received::Changed => {}
+                Received::SegmentReplay | Received::Changed => {}
             }
         }
         assert!(lagged > 0);
@@ -1040,7 +1114,7 @@ mod live_queue_tests {
             match item {
                 Received::Changed => changed += 1,
                 Received::Lagged(_) => lagged = true,
-                Received::Frame(_) => {}
+                Received::Frame(_) | Received::SegmentReplay => {}
             }
         }
         assert!(lagged);
@@ -1234,5 +1308,194 @@ mod live_queue_tests {
         assert!(Arc::ptr_eq(&frame_a.event_type, &frame_b.event_type));
         let parsed: LiveEnvelope = serde_json::from_str(&frame_a.json).unwrap();
         assert_eq!(parsed, env);
+    }
+
+    /// Dropping an incoming `segment_delta` or evicting a queued one for a
+    /// durable frame signals `SegmentReplay` so the subscriber heals with a
+    /// synthesized `segment_text` snapshot instead of stalling on a broken
+    /// `prev_stream_sequence` chain.
+    #[test]
+    fn dropping_or_evicting_segment_delta_signals_segment_replay() {
+        let (_temp, hub) = hub();
+        let chat = query(spark_workspace::live::RawLiveQuery {
+            conversation_id: Some("chat".to_string()),
+            conversation_project_path: Some("/p".to_string()),
+            include_settings: Some("true".to_string()),
+            ..Default::default()
+        });
+
+        // Case 1: queue full of segment_delta frames; next incoming delta is dropped.
+        let sub_drop = hub.subscribe_with(Some(chat.clone()));
+        let mut expected = String::new();
+        for seq in 1..=(SUBSCRIBER_QUEUE_ENVELOPES as u64 + 1) {
+            let chunk = format!("{seq},");
+            expected.push_str(&chunk);
+            let prev = (seq > 1).then_some(seq - 1);
+            hub.publish(segment_delta_frame(
+                "chat",
+                "/p",
+                ("t", "a"),
+                seq,
+                prev,
+                &chunk,
+            ));
+        }
+        assert!(matches!(sub_drop.try_recv(), Some(Received::SegmentReplay)));
+        assert!(sub_drop.try_recv().is_none());
+        let replayed = hub.segment_frame_envelopes(&chat);
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(replayed[0].payload["delta_kind"], "segment_text");
+        assert_eq!(replayed[0].payload["text"], expected);
+        assert_eq!(
+            replayed[0].payload["stream_sequence"],
+            SUBSCRIBER_QUEUE_ENVELOPES as u64 + 1
+        );
+
+        // A subsequent chained delta delivers normally after replay.
+        let next_seq = SUBSCRIBER_QUEUE_ENVELOPES as u64 + 2;
+        hub.publish(segment_delta_frame(
+            "chat",
+            "/p",
+            ("t", "a"),
+            next_seq,
+            Some(next_seq - 1),
+            "tail",
+        ));
+        match sub_drop.try_recv() {
+            Some(Received::Frame(frame)) => {
+                let parsed: Value = serde_json::from_str(&frame.json).unwrap();
+                assert_eq!(parsed["payload"]["delta_kind"], "segment_delta");
+                assert_eq!(parsed["payload"]["delta"], "tail");
+                assert_eq!(parsed["payload"]["prev_stream_sequence"], next_seq - 1);
+            }
+            other => panic!("expected next segment_delta frame, got {other:?}"),
+        }
+
+        // Case 2: queue full of segment_delta frames; durable frame evicts them
+        // and triggers SegmentReplay without losing the durable frame or lagging.
+        let sub_evict = hub.subscribe_with(Some(chat.clone()));
+        let mut seq = next_seq;
+        for _ in 0..SUBSCRIBER_QUEUE_ENVELOPES {
+            seq += 1;
+            hub.publish(segment_delta_frame(
+                "chat",
+                "/p",
+                ("t", "a"),
+                seq,
+                Some(seq - 1),
+                "x",
+            ));
+        }
+        hub.publish_settings_change("workspace", "agents", None, json!("2"));
+        assert!(matches!(
+            sub_evict.try_recv(),
+            Some(Received::SegmentReplay)
+        ));
+        match sub_evict.try_recv() {
+            Some(Received::Frame(frame)) => {
+                assert_eq!(frame.event_type.as_ref(), "settings.changed");
+            }
+            other => panic!("expected preserved settings.changed frame, got {other:?}"),
+        }
+        assert!(sub_evict.try_recv().is_none());
+    }
+
+    /// End to end over SSE: a backpressured client whose queue drops and evicts
+    /// `segment_delta` frames heals with a synthesized `segment_text` snapshot
+    /// at the hub's latest sequence, keeps durable frames, and continues
+    /// applying subsequent chained `segment_delta` frames.
+    #[tokio::test]
+    async fn dropped_segment_delta_heals_with_synthesized_segment_text_over_sse() {
+        use futures_util::StreamExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let settings = Arc::new(live_lag_settings(temp.path()));
+        let project = spark_storage::ProjectRegistry::new(temp.path())
+            .ensure_project_paths(&temp.path().join("project").to_string_lossy())
+            .unwrap()
+            .project_path;
+        let store = spark_storage::ConversationStore::open(temp.path()).unwrap();
+        let hub = Arc::new(WorkspaceLiveHub::new(&store));
+
+        let response = workspace::workspace_live_events(
+            State(settings),
+            State(store),
+            State(hub.clone()),
+            Ok(axum::extract::Query(spark_workspace::live::RawLiveQuery {
+                conversation_id: Some("chat".to_string()),
+                conversation_project_path: Some(project.clone()),
+                include_settings: Some("true".to_string()),
+                ..Default::default()
+            })),
+        )
+        .await
+        .map_err(|_| "live events failed")
+        .unwrap();
+        let mut stream = response.into_body().into_data_stream();
+
+        let mut next_frame = async || -> Value {
+            loop {
+                let chunk = tokio::time::timeout(Duration::from_secs(10), stream.next())
+                    .await
+                    .expect("sse frame before timeout")
+                    .unwrap()
+                    .unwrap();
+                let text = String::from_utf8(chunk.to_vec()).unwrap();
+                if let Some(data) = text.strip_prefix("data: ") {
+                    return serde_json::from_str(data.trim()).unwrap();
+                }
+            }
+        };
+
+        // Drain initial empty conversation.window.
+        let window = next_frame().await;
+        assert_eq!(window["type"], "conversation.window");
+
+        // Overflow the subscriber's queue with chained segment_delta frames plus
+        // a durable settings frame while the client isn't reading.
+        let total = SUBSCRIBER_QUEUE_ENVELOPES as u64 + 5;
+        let mut expected = String::new();
+        for seq in 1..=total {
+            let chunk = format!("t{seq}-");
+            expected.push_str(&chunk);
+            let prev = (seq > 1).then_some(seq - 1);
+            hub.publish(segment_delta_frame(
+                "chat",
+                &project,
+                ("turn-1", "seg-1"),
+                seq,
+                prev,
+                &chunk,
+            ));
+        }
+        hub.publish_settings_change("workspace", "agents", None, json!("9"));
+
+        // The SSE stream replays a synthesized segment_text with the complete
+        // accumulated text at `total`, and still delivers settings.changed with
+        // no resync_required.
+        let replay = next_frame().await;
+        assert_eq!(replay["type"], "conversation.stream_delta");
+        assert_eq!(replay["payload"]["delta_kind"], "segment_text");
+        assert_eq!(replay["payload"]["segment_id"], "seg-1");
+        assert_eq!(replay["payload"]["stream_sequence"], total);
+        assert_eq!(replay["payload"]["text"], expected);
+
+        let durable = next_frame().await;
+        assert_eq!(durable["type"], "settings.changed");
+
+        // A new delta chained onto `total` arrives directly so streaming resumes.
+        hub.publish(segment_delta_frame(
+            "chat",
+            &project,
+            ("turn-1", "seg-1"),
+            total + 1,
+            Some(total),
+            "after-heal",
+        ));
+        let resumed = next_frame().await;
+        assert_eq!(resumed["type"], "conversation.stream_delta");
+        assert_eq!(resumed["payload"]["delta_kind"], "segment_delta");
+        assert_eq!(resumed["payload"]["delta"], "after-heal");
+        assert_eq!(resumed["payload"]["prev_stream_sequence"], total);
     }
 }
