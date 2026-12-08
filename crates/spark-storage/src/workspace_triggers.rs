@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -12,7 +13,7 @@ use toml::Value as TomlValue;
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
-use crate::conversation::{open_state_database, STATE_DATABASE_FILE_NAME};
+use crate::conversation::{StateDatabase, STATE_DATABASE_FILE_NAME};
 use crate::error::{Result, StorageError};
 use crate::ProjectRegistry;
 
@@ -318,18 +319,17 @@ pub struct TriggerRuntimeStateRepository {
 }
 
 impl TriggerRuntimeStateRepository {
-    fn connection(&self) -> Result<Connection> {
-        open_state_database(&self.home)
+    fn database(&self) -> Result<Arc<StateDatabase>> {
+        StateDatabase::open_shared(&self.home)
     }
 
     fn read_in(&self, connection: &Connection, trigger_id: &str) -> Result<Option<TriggerState>> {
         let id = validate_trigger_id(trigger_id)?;
-        let text: Option<String> = connection
-            .query_row(
-                "SELECT state FROM trigger_activations WHERE project_id = ?1 AND trigger_id = ?2",
-                params![self.project_id, id],
-                |row| row.get(0),
-            )
+        let mut statement = connection.prepare_cached(
+            "SELECT state FROM trigger_activations WHERE project_id = ?1 AND trigger_id = ?2",
+        )?;
+        let text: Option<String> = statement
+            .query_row(params![self.project_id, id], |row| row.get(0))
             .optional()?;
         text.map(|text| self.parse(&text)).transpose()
     }
@@ -362,7 +362,8 @@ impl TriggerRuntimeStateRepository {
 
     /// The stored state, or `None` when the trigger has no activation row.
     pub fn get(&self, trigger_id: &str) -> Result<Option<TriggerState>> {
-        self.read_in(&self.connection()?, trigger_id)
+        self.database()?
+            .read_connection(|connection| self.read_in(connection, trigger_id))
     }
 
     /// The stored state; a trigger without a row is inactive.
@@ -401,32 +402,35 @@ impl TriggerRuntimeStateRepository {
         F: FnOnce(&mut TriggerState),
     {
         let id = validate_trigger_id(trigger_id)?;
-        let mut connection = self.connection()?;
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Project removal deletes existing rows in its own transaction, so
-        // only a new row needs the registration check.
-        let mut state = match self.read_in(&tx, id)? {
-            Some(state) => state,
-            None if create => {
-                crate::workspace_projects::require_registered(&tx, &self.project_id)?;
-                TriggerState::default()
-            }
-            None => return Ok(None),
-        };
-        update(&mut state);
-        self.write_in(&tx, id, &state)?;
-        tx.commit()?;
-        Ok(Some(state))
+        self.database()?.write_connection(|connection| {
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Project removal deletes existing rows in its own transaction, so
+            // only a new row needs the registration check.
+            let mut state = match self.read_in(&tx, id)? {
+                Some(state) => state,
+                None if create => {
+                    crate::workspace_projects::require_registered(&tx, &self.project_id)?;
+                    TriggerState::default()
+                }
+                None => return Ok(None),
+            };
+            update(&mut state);
+            self.write_in(&tx, id, &state)?;
+            tx.commit()?;
+            Ok(Some(state))
+        })
     }
 
     /// Deletes the activation, its credentials and its delivery claims.
     pub fn delete(&self, trigger_id: &str) -> Result<()> {
         let id = validate_trigger_id(trigger_id)?;
-        self.connection()?.execute(
-            "DELETE FROM trigger_activations WHERE project_id = ?1 AND trigger_id = ?2",
-            params![self.project_id, id],
-        )?;
-        Ok(())
+        self.database()?.write_connection(|connection| {
+            connection.execute(
+                "DELETE FROM trigger_activations WHERE project_id = ?1 AND trigger_id = ?2",
+                params![self.project_id, id],
+            )?;
+            Ok(())
+        })
     }
 }
 
@@ -495,16 +499,16 @@ impl TriggerRepositories {
 
     /// The project and trigger whose webhook key is `webhook_key`.
     pub fn find_webhook_key(&self, webhook_key: &str) -> Result<Option<(String, String)>> {
-        let connection = open_state_database(&self.data_dir)?;
-        Ok(connection
-            .query_row(
+        StateDatabase::open_shared(&self.data_dir)?.read_connection(|connection| {
+            let mut statement = connection.prepare_cached(
                 "SELECT p.project_path, t.trigger_id FROM trigger_activations t \
                  JOIN projects p ON p.project_id = t.project_id \
                  WHERE json_valid(t.state) AND json_extract(t.state, '$.webhook_key') = ?1",
-                [webhook_key],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?)
+            )?;
+            Ok(statement
+                .query_row([webhook_key], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()?)
+        })
     }
 
     /// Reconciles every registered project; see [`Self::reconcile_project`].
@@ -598,60 +602,61 @@ impl TriggerRepositories {
             error,
         };
         let states = self.runtime_state(&project_path)?;
-        let mut connection = states.connection()?;
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let rows = {
-            let mut statement =
-                tx.prepare("SELECT trigger_id FROM trigger_activations WHERE project_id = ?1")?;
-            let rows = statement
-                .query_map([&states.project_id], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows
-        };
-        for trigger_id in rows {
-            // Rechecked under the write lock: a definition written after the
-            // listing, before its row, exists by now.
-            let present = match validate_trigger_id(&trigger_id) {
-                Ok(_) => repository.definition_present(&trigger_id),
-                Err(_) => Ok(false),
+        states.database()?.write_connection(|connection| {
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let rows = {
+                let mut statement =
+                    tx.prepare("SELECT trigger_id FROM trigger_activations WHERE project_id = ?1")?;
+                let rows = statement
+                    .query_map([&states.project_id], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                rows
             };
-            match present {
-                Ok(false) => {
-                    tx.execute(
-                        "DELETE FROM trigger_activations WHERE project_id = ?1 AND trigger_id = ?2",
-                        params![states.project_id, trigger_id],
-                    )?;
-                    continue;
+            for trigger_id in rows {
+                // Rechecked under the write lock: a definition written after the
+                // listing, before its row, exists by now.
+                let present = match validate_trigger_id(&trigger_id) {
+                    Ok(_) => repository.definition_present(&trigger_id),
+                    Err(_) => Ok(false),
+                };
+                match present {
+                    Ok(false) => {
+                        tx.execute(
+                            "DELETE FROM trigger_activations WHERE project_id = ?1 AND trigger_id = ?2",
+                            params![states.project_id, trigger_id],
+                        )?;
+                        continue;
+                    }
+                    Ok(true) => {}
+                    Err(error) => {
+                        result
+                            .issues
+                            .push(issue(Some(&trigger_id), error.to_string()));
+                        continue;
+                    }
                 }
-                Ok(true) => {}
-                Err(error) => {
-                    result
-                        .issues
-                        .push(issue(Some(&trigger_id), error.to_string()));
+                let Ok(Some(definition)) = repository.get(&trigger_id) else {
                     continue;
+                };
+                // Malformed state is that trigger's error, never an inactive default.
+                let mut state = match states.read_in(&tx, &trigger_id) {
+                    Ok(state) => state.unwrap_or_default(),
+                    Err(error) => {
+                        result
+                            .issues
+                            .push(issue(Some(&trigger_id), error.to_string()));
+                        continue;
+                    }
+                };
+                if state.enabled && !state.is_active_for(&definition) {
+                    state.enabled = false;
+                    state.activation_error = Some(DEFINITION_CHANGED.into());
+                    states.write_in(&tx, &trigger_id, &state)?;
                 }
             }
-            let Ok(Some(definition)) = repository.get(&trigger_id) else {
-                continue;
-            };
-            // Malformed state is that trigger's error, never an inactive default.
-            let mut state = match states.read_in(&tx, &trigger_id) {
-                Ok(state) => state.unwrap_or_default(),
-                Err(error) => {
-                    result
-                        .issues
-                        .push(issue(Some(&trigger_id), error.to_string()));
-                    continue;
-                }
-            };
-            if state.enabled && !state.is_active_for(&definition) {
-                state.enabled = false;
-                state.activation_error = Some(DEFINITION_CHANGED.into());
-                states.write_in(&tx, &trigger_id, &state)?;
-            }
-        }
-        tx.commit()?;
-        Ok(result)
+            tx.commit()?;
+            Ok(result)
+        })
     }
 }
 

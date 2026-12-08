@@ -999,6 +999,7 @@ fn read_query_plans_use_page_change_and_summary_indexes() {
         ("page_artifacts", &["artifacts_owner"]),
         ("pinned_turns", &["turns_status"]),
         ("pinned_artifacts", &["artifacts_pending"]),
+        ("inbox_events_pending", &["inbox_events_pending"]),
     ];
     let plans = database.read_query_plans().expect("plans");
     assert_eq!(plans.len(), expected.len());

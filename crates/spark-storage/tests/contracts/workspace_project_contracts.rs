@@ -1065,8 +1065,10 @@ fn registration_and_deletion_of_one_project_never_interleave() {
     assert!(!registry.project_paths(path).unwrap().root.exists());
 }
 
-/// A download that arrives while cleanup holds the conversation waits for
-/// it and reports the attachment gone, never a half-removed file.
+/// While a reader snapshot holds the WAL read mark, cleanup waits at its FULL
+/// checkpoint barrier with the blob intact, while a concurrent download sees
+/// the committed tombstone immediately without blocking and never reads a
+/// half-removed file.
 #[test]
 fn attachment_downloads_serialize_with_cleanup() {
     let temp = tempfile::tempdir().unwrap();
@@ -1077,13 +1079,18 @@ fn attachment_downloads_serialize_with_cleanup() {
     let draft = repo
         .create_attachment("chat", path, "draft.txt", b"draft bytes")
         .unwrap();
+    let (_, blob_path) = repo
+        .read_attachment("chat", path, &draft.id)
+        .unwrap()
+        .expect("readable");
     let (_, bytes) = repo
         .read_attachment_bytes("chat", path, &draft.id)
         .unwrap()
         .expect("readable");
     assert_eq!(bytes, b"draft bytes");
 
-    // Hold the database so cleanup stops inside the conversation lock.
+    // Hold a pre-prune WAL read snapshot so cleanup stops at its FULL checkpoint
+    // barrier (cannot delete the blob on disk while the snapshot is active).
     let (held_tx, held_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let holder = {
@@ -1110,7 +1117,26 @@ fn attachment_downloads_serialize_with_cleanup() {
             )
         })
     };
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    // Wait until pruning has committed the tombstone and reached the checkpoint barrier.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while repo
+        .read_attachment_bytes("chat", path, &draft.id)
+        .unwrap()
+        .is_some()
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "prune should commit tombstone while reader snapshot is held"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // Because the reader snapshot still pins the WAL read mark, the blob file
+    // stays intact on disk until the snapshot closes, yet a concurrent download
+    // completes immediately via the WAL reader pool and reports None.
+    assert!(
+        blob_path.exists(),
+        "blob must stay intact while an earlier WAL read snapshot blocks FULL checkpoint"
+    );
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let downloading = {
         let (repo, id) = (repo.clone(), draft.id.clone());
@@ -1120,13 +1146,123 @@ fn attachment_downloads_serialize_with_cleanup() {
             result
         })
     };
-    assert!(done_rx
-        .recv_timeout(std::time::Duration::from_millis(300))
-        .is_err());
+    done_rx
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .expect("WAL download must not stall behind checkpoint/writer");
+    assert_eq!(downloading.join().unwrap().unwrap(), None);
+
     release_tx.send(()).unwrap();
     holder.join().unwrap();
     assert_eq!(pruning.join().unwrap().unwrap(), vec![draft.id.clone()]);
-    assert_eq!(downloading.join().unwrap().unwrap(), None);
+    assert!(
+        !blob_path.exists(),
+        "blob is removed once checkpoint completes"
+    );
+}
+
+#[test]
+fn attachment_io_runs_outside_database_writer_lock_and_cleans_up_rejected_uploads() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let path = "/projects/attachment-io";
+    let store = ConversationStore::open(&home).unwrap();
+    let repo = ConversationRepository::new(store.clone());
+
+    let seeded = repo
+        .create_attachment("chat-io", path, "seeded.bin", b"seeded-payload")
+        .unwrap();
+
+    // 1. read_attachment_bytes runs via the WAL reader pool and reads bytes
+    //    without ever waiting for the writer mutex.
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let holder = {
+        let store = store.clone();
+        std::thread::spawn(move || {
+            store
+                .database()
+                .write_connection(|_| {
+                    held_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Ok(())
+                })
+                .unwrap();
+        })
+    };
+    held_rx.recv().unwrap();
+    let (_, bytes) = repo
+        .read_attachment_bytes("chat-io", path, &seeded.id)
+        .unwrap()
+        .expect("readable while writer lock is held");
+    assert_eq!(bytes, b"seeded-payload");
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
+
+    // 2. create_attachment writes the blob file BEFORE acquiring the writer lock,
+    //    and cleans up the written blob if the DB transaction rejects the commit.
+    repo.touch_conversation("chat-race", path).unwrap();
+    let attachments_dir = ProjectRegistry::new(&home)
+        .project_paths(path)
+        .unwrap()
+        .conversations_dir
+        .join("chat-race/attachments");
+    let (writer_ready_tx, writer_ready_rx) = std::sync::mpsc::channel();
+    let (writer_done_tx, writer_done_rx) = std::sync::mpsc::channel();
+    let writer = {
+        let store = store.clone();
+        let attachments_dir = attachments_dir.clone();
+        std::thread::spawn(move || {
+            store
+                .database()
+                .write_connection(|conn| {
+                    writer_ready_tx.send(()).unwrap();
+                    // Wait until create_attachment has written its blob to disk
+                    // WHILE this thread still holds the writer mutex.
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                    let mut saw_blob = false;
+                    while std::time::Instant::now() < deadline {
+                        if let Ok(entries) = fs::read_dir(&attachments_dir) {
+                            if entries.count() > 0 {
+                                saw_blob = true;
+                                break;
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    assert!(
+                        saw_blob,
+                        "create_attachment must write its blob before acquiring the DB writer lock"
+                    );
+                    // Now tombstone the conversation so create_attachment's DB commit rejects.
+                    conn.execute(
+                        "UPDATE conversations SET deleted = 1 WHERE id = 'chat-race'",
+                        [],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+            writer_done_tx.send(()).unwrap();
+        })
+    };
+    writer_ready_rx.recv().unwrap();
+    let upload_err = repo
+        .create_attachment("chat-race", path, "racing.bin", b"racing-bytes")
+        .expect_err("deleted conversation rejects commit");
+    assert!(
+        matches!(upload_err, StorageError::ConversationCommitRejected { .. }),
+        "{upload_err}"
+    );
+    writer_done_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap();
+    writer.join().unwrap();
+    let remaining = fs::read_dir(&attachments_dir)
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(
+        remaining, 0,
+        "rejected create_attachment must clean up its written blob directory"
+    );
 }
 
 /// Admission is fenced before running work is cancelled: a send or a

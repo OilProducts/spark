@@ -1,7 +1,7 @@
 //! A project's mission and standing-role records: JSON payload rows in the
 //! state database, keyed by project and record ID. Their inboxes live in the
 //! conversation tables.
-use crate::conversation::{open_state_database, STATE_DATABASE_FILE_NAME};
+use crate::conversation::{StateDatabase, STATE_DATABASE_FILE_NAME};
 use crate::StorageError;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
@@ -9,25 +9,45 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+struct RecordSql {
+    read: &'static str,
+    list: &'static str,
+    write: &'static str,
+}
+
+const MISSION_SQL: RecordSql = RecordSql {
+    read: "SELECT payload FROM missions WHERE project_id = ?1 AND mission_id = ?2",
+    list: "SELECT payload FROM missions WHERE project_id = ?1 ORDER BY mission_id",
+    write: "INSERT INTO missions (project_id, mission_id, payload) VALUES (?1, ?2, ?3) \
+            ON CONFLICT DO UPDATE SET payload = excluded.payload",
+};
+
+const ROLE_SQL: RecordSql = RecordSql {
+    read: "SELECT payload FROM standing_roles WHERE project_id = ?1 AND name = ?2",
+    list: "SELECT payload FROM standing_roles WHERE project_id = ?1 ORDER BY name",
+    write: "INSERT INTO standing_roles (project_id, name, payload) VALUES (?1, ?2, ?3) \
+            ON CONFLICT DO UPDATE SET payload = excluded.payload",
+};
+
 pub struct RecordRepository {
     home: PathBuf,
     project_id: String,
     table: &'static str,
-    key: &'static str,
+    sql: &'static RecordSql,
 }
 impl RecordRepository {
     pub fn missions(home: &Path, project_id: &str) -> Self {
-        Self::new(home, project_id, "missions", "mission_id")
+        Self::new(home, project_id, "missions", &MISSION_SQL)
     }
     pub fn roles(home: &Path, project_id: &str) -> Self {
-        Self::new(home, project_id, "standing_roles", "name")
+        Self::new(home, project_id, "standing_roles", &ROLE_SQL)
     }
-    fn new(home: &Path, project_id: &str, table: &'static str, key: &'static str) -> Self {
+    fn new(home: &Path, project_id: &str, table: &'static str, sql: &'static RecordSql) -> Self {
         Self {
             home: home.to_path_buf(),
             project_id: project_id.to_string(),
             table,
-            key,
+            sql,
         }
     }
     /// Record ids are mission ids and role file names alike.
@@ -40,20 +60,14 @@ impl RecordRepository {
         }
         Ok(())
     }
-    fn connection(&self) -> Result<Connection, StorageError> {
-        open_state_database(&self.home)
+    fn database(&self) -> Result<Arc<StateDatabase>, StorageError> {
+        StateDatabase::open_shared(&self.home)
     }
     fn read_in(&self, connection: &Connection, id: &str) -> Result<Option<Value>, StorageError> {
         self.checked(id)?;
-        let payload: Option<String> = connection
-            .query_row(
-                &format!(
-                    "SELECT payload FROM {} WHERE project_id = ?1 AND {} = ?2",
-                    self.table, self.key
-                ),
-                params![self.project_id, id],
-                |row| row.get(0),
-            )
+        let mut statement = connection.prepare_cached(self.sql.read)?;
+        let payload: Option<String> = statement
+            .query_row(params![self.project_id, id], |row| row.get(0))
             .optional()?;
         payload.map(|text| self.parse(&text)).transpose()
     }
@@ -64,14 +78,8 @@ impl RecordRepository {
         value: &Value,
     ) -> Result<(), StorageError> {
         self.checked(id)?;
-        connection.execute(
-            &format!(
-                "INSERT INTO {} (project_id, {}, payload) VALUES (?1, ?2, ?3) \
-                 ON CONFLICT DO UPDATE SET payload = excluded.payload",
-                self.table, self.key
-            ),
-            params![self.project_id, id, value.to_string()],
-        )?;
+        let mut statement = connection.prepare_cached(self.sql.write)?;
+        statement.execute(params![self.project_id, id, value.to_string()])?;
         Ok(())
     }
     /// A stored payload that is not JSON is corruption, never an absent record.
@@ -82,18 +90,17 @@ impl RecordRepository {
         })
     }
     pub fn read(&self, id: &str) -> Result<Option<Value>, StorageError> {
-        self.read_in(&self.connection()?, id)
+        self.database()?
+            .read_connection(|connection| self.read_in(connection, id))
     }
     pub fn list(&self) -> Result<Vec<Value>, StorageError> {
-        let connection = self.connection()?;
-        let mut statement = connection.prepare(&format!(
-            "SELECT payload FROM {} WHERE project_id = ?1 ORDER BY {}",
-            self.table, self.key
-        ))?;
-        let payloads = statement
-            .query_map([&self.project_id], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        payloads.iter().map(|text| self.parse(text)).collect()
+        self.database()?.read_connection(|connection| {
+            let mut statement = connection.prepare_cached(self.sql.list)?;
+            let payloads = statement
+                .query_map([&self.project_id], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            payloads.iter().map(|text| self.parse(text)).collect()
+        })
     }
     /// Reads the record, applies `change` and writes a changed result, all
     /// in one immediate transaction, so concurrent writers (in any process)
@@ -104,18 +111,21 @@ impl RecordRepository {
         id: &str,
         change: impl FnOnce(Option<Value>) -> Result<Value, E>,
     ) -> Result<Value, E> {
-        let mut connection = self.connection()?;
-        let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(StorageError::from)?;
-        let current = self.read_in(&tx, id)?;
-        let next = change(current.clone())?;
-        if current.as_ref() != Some(&next) {
-            crate::workspace_projects::require_registered(&tx, &self.project_id)?;
-            self.write_in(&tx, id, &next)?;
-            tx.commit().map_err(StorageError::from)?;
-        }
-        Ok(next)
+        let result: Result<Value, E> = self.database()?.write_connection(|connection| {
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let current = self.read_in(&tx, id)?;
+            let next = match change(current.clone()) {
+                Ok(next) => next,
+                Err(error) => return Ok(Err(error)),
+            };
+            if current.as_ref() != Some(&next) {
+                crate::workspace_projects::require_registered(&tx, &self.project_id)?;
+                self.write_in(&tx, id, &next)?;
+                tx.commit()?;
+            }
+            Ok(Ok(next))
+        })?;
+        result
     }
     pub fn write(&self, id: &str, value: &Value) -> Result<(), StorageError> {
         self.update(id, |_| Ok::<_, StorageError>(value.clone()))

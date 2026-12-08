@@ -2636,7 +2636,7 @@ impl ConversationRepository {
         self.store().database().read(|read| {
             query_inbox_events(
                 read.connection(),
-                "WHERE conversation_id = ?1 ORDER BY seq DESC LIMIT ?2",
+                INBOX_EVENTS_RECENT_SQL,
                 params![conversation_id, limit as i64],
             )
         })
@@ -2779,28 +2779,39 @@ fn launch_time() -> String {
     )
 }
 
+pub(crate) const INBOX_EVENTS_PENDING_SQL: &str =
+    "SELECT seq, event_id, at, kind, source, payload, delivered_at FROM inbox_events \
+     INDEXED BY inbox_events_pending \
+     WHERE conversation_id = ?1 AND seq <= ?2 AND delivered_at IS NULL ORDER BY seq";
+
+const INBOX_EVENTS_ALL_SQL: &str =
+    "SELECT seq, event_id, at, kind, source, payload, delivered_at FROM inbox_events \
+     WHERE conversation_id = ?1 AND seq <= ?2 ORDER BY seq";
+
+const INBOX_EVENTS_RECENT_SQL: &str =
+    "SELECT seq, event_id, at, kind, source, payload, delivered_at FROM inbox_events \
+     WHERE conversation_id = ?1 ORDER BY seq DESC LIMIT ?2";
+
 fn inbox_events(
     connection: &Connection,
     conversation_id: &str,
     through_seq: i64,
     pending: bool,
 ) -> Result<Vec<InboxEvent>> {
-    query_inbox_events(
-        connection,
-        "WHERE conversation_id = ?1 AND seq <= ?2 AND (NOT ?3 OR delivered_at IS NULL) \
-         ORDER BY seq",
-        params![conversation_id, through_seq, pending],
-    )
+    let sql = if pending {
+        INBOX_EVENTS_PENDING_SQL
+    } else {
+        INBOX_EVENTS_ALL_SQL
+    };
+    query_inbox_events(connection, sql, params![conversation_id, through_seq])
 }
 
 fn query_inbox_events(
     connection: &Connection,
-    filter: &str,
+    sql: &str,
     params: impl rusqlite::Params,
 ) -> Result<Vec<InboxEvent>> {
-    let mut statement = connection.prepare(&format!(
-        "SELECT seq, event_id, at, kind, source, payload, delivered_at FROM inbox_events {filter}"
-    ))?;
+    let mut statement = connection.prepare_cached(sql)?;
     let rows = statement
         .query_map(params, |row| {
             Ok((

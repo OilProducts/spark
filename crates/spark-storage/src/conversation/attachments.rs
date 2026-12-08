@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use rand::Rng;
@@ -87,66 +88,56 @@ impl ConversationRepository {
         let gate = store.project_gate(&project_path);
         let _gate = gate.read().unwrap_or_else(|poison| poison.into_inner());
         store.admit_project(&project_path)?;
-        store.database().write_if_changed(
+        // Fast pre-validation on a pooled WAL reader so invalid calls fail
+        // before touching the filesystem, and heavy disk I/O runs outside the
+        // DB writer lock.
+        store.database().read_connection(|connection| {
+            validate_attachment_target(connection, conversation_id, &project_path)
+        })?;
+        // Publish the immutable blob before acquiring the DB write transaction.
+        if let Err(error) = write_atomic(&blob, bytes) {
+            cleanup_failed_attachment_dir(&dir);
+            return Err(error);
+        }
+        let commit_result = store.database().write_if_changed(
             |tx| {
                 let connection = tx.connection();
-                let existing: Option<(String, String, bool)> = connection
-                    .query_row(
-                        "SELECT project_path, scope, deleted FROM conversations WHERE id = ?1",
-                        [conversation_id],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                    )
-                    .optional()?;
-                let (created, project_created) = match existing {
-                    Some((_, _, true)) => return Err(missing(conversation_id)),
-                    Some((_, scope, false)) if scope != ConversationScope::Workspace.as_str() => {
-                        return Err(commit_rejected(
-                            conversation_id,
-                            "Conversation belongs to a workflow run node, not a workspace thread.",
-                        ))
-                    }
-                    Some((bound, _, false)) if bound != project_path => {
-                        return Err(commit_rejected(
-                            conversation_id,
-                            "Conversation is already bound to a different project path.",
-                        ))
-                    }
-                    Some(_) => (false, false),
-                    None => {
-                        let (_, project_created) = store
-                            .registry()
-                            .ensure_project_paths_in(connection, &project_path)?;
-                        let mut meta = ConversationMeta::new(conversation_id, &project_path);
-                        let now = iso_now();
-                        meta.created_at = now.clone();
-                        meta.updated_at = now;
-                        meta.conversation_handle = crate::workspace_conversations::free_handle(
-                            connection,
-                            store.home_dir(),
-                            conversation_id,
-                            store.reserved_handle(conversation_id).as_deref(),
-                        )?;
-                        // Revision 0 in the metadata keeps a draft-only
-                        // conversation out of listings.
-                        tx.put_conversation(&ConversationRow {
-                            id: conversation_id.to_string(),
-                            project_path: project_path.clone(),
-                            scope: ConversationScope::Workspace,
-                            handle: Some(meta.conversation_handle.clone()),
-                            created_at: meta.created_at.clone(),
-                            updated_at: meta.updated_at.clone(),
-                            title: meta.title.clone(),
-                            preview: String::new(),
-                            running: false,
-                            needs_attention: false,
-                            launched_run_ids: Vec::new(),
-                            metadata: to_object(&meta)?,
-                        })?;
-                        (true, project_created)
-                    }
+                let exists =
+                    validate_attachment_target(connection, conversation_id, &project_path)?;
+                let (created, project_created) = if exists {
+                    (false, false)
+                } else {
+                    let (_, project_created) = store
+                        .registry()
+                        .ensure_project_paths_in(connection, &project_path)?;
+                    let mut meta = ConversationMeta::new(conversation_id, &project_path);
+                    let now = iso_now();
+                    meta.created_at = now.clone();
+                    meta.updated_at = now;
+                    meta.conversation_handle = crate::workspace_conversations::free_handle(
+                        connection,
+                        store.home_dir(),
+                        conversation_id,
+                        store.reserved_handle(conversation_id).as_deref(),
+                    )?;
+                    // Revision 0 in the metadata keeps a draft-only
+                    // conversation out of listings.
+                    tx.put_conversation(&ConversationRow {
+                        id: conversation_id.to_string(),
+                        project_path: project_path.clone(),
+                        scope: ConversationScope::Workspace,
+                        handle: Some(meta.conversation_handle.clone()),
+                        created_at: meta.created_at.clone(),
+                        updated_at: meta.updated_at.clone(),
+                        title: meta.title.clone(),
+                        preview: String::new(),
+                        running: false,
+                        needs_attention: false,
+                        launched_run_ids: Vec::new(),
+                        metadata: to_object(&meta)?,
+                    })?;
+                    (true, project_created)
                 };
-                // Admitted: publish the blob before the row that references it.
-                write_atomic(&blob, bytes)?;
                 tx.put_attachment(&AttachmentRow {
                     conversation_id: conversation_id.to_string(),
                     id: record.id.clone(),
@@ -169,7 +160,11 @@ impl ConversationRepository {
                     ..CommitNotice::default()
                 });
             },
-        )?;
+        );
+        if let Err(error) = commit_result {
+            cleanup_failed_attachment_dir(&dir);
+            return Err(error);
+        }
         Ok(record)
     }
 
@@ -204,12 +199,12 @@ impl ConversationRepository {
             .map(|(record, blob_path, _)| (record, home_dir.join(blob_path))))
     }
 
-    /// An attachment's record and bytes, read while the database is held, so
-    /// cleanup, which removes bytes only behind its barrier, cannot remove
-    /// them mid-download. `None` when the attachment is unknown or its bytes
-    /// are unreadable.
-    // ponytail: holds the database for one bounded upload's read; stream
-    // outside it under a per-blob pin if downloads grow large.
+    /// An attachment's record and bytes. Looks up metadata and opens the blob
+    /// file inside a pooled WAL read snapshot (so cleanup behind its FULL
+    /// checkpoint barrier cannot unlink the file before `open`), then releases
+    /// the database reader and reads the bytes from the open file handle
+    /// outside any database lock. `None` when the attachment is unknown or its
+    /// bytes are unreadable.
     pub fn read_attachment_bytes(
         &self,
         conversation_id: &str,
@@ -219,22 +214,36 @@ impl ConversationRepository {
         let store = self.store();
         let project_path = store.registry().project_paths(project_path)?.project_path;
         let home_dir = store.home_dir();
-        store.database().read(|read| {
-            let Some((record, blob_path, _)) = attachment_rows(
+        let gate = store.project_gate(&project_path);
+        let _gate = gate.read().unwrap_or_else(|poison| poison.into_inner());
+        let opened = store.database().read(|read| {
+            let rows = attachment_rows(
                 read.connection(),
                 conversation_id,
                 &project_path,
                 Some(attachment_id),
-            )?
-            .into_iter()
-            .find(|(record, blob_path, _)| readable(home_dir, blob_path, record.size_bytes)) else {
-                return Ok(None);
-            };
-            let path = home_dir.join(blob_path);
-            let bytes = fs::read(&path)
-                .map_err(|source| StorageError::io("read attachment", &path, source))?;
-            Ok(Some((record, bytes)))
-        })
+            )?;
+            for (record, blob_path, _) in rows {
+                let path = home_dir.join(blob_path);
+                let Ok(file) = fs::File::open(&path) else {
+                    continue;
+                };
+                if file
+                    .metadata()
+                    .is_ok_and(|metadata| metadata.is_file() && metadata.len() == record.size_bytes)
+                {
+                    return Ok(Some((record, path, file)));
+                }
+            }
+            Ok(None)
+        })?;
+        let Some((record, path, mut file)) = opened else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::with_capacity(record.size_bytes as usize);
+        file.read_to_end(&mut bytes)
+            .map_err(|source| StorageError::io("read attachment", &path, source))?;
+        Ok(Some((record, bytes)))
     }
 
     /// Delete one attachment no turn references. Returns whether it existed;
@@ -345,14 +354,23 @@ impl ConversationRepository {
         if candidates.is_empty() {
             return Ok(selected);
         }
-        let cleanup = store.database().after_checkpoint(|view| {
-            for candidate in &candidates {
-                if !view.has_live_reference_under(&store.home_relative(candidate))? {
+        let cleanup = store
+            .database()
+            .after_checkpoint(|view| {
+                let mut removable = Vec::new();
+                for candidate in &candidates {
+                    if !view.has_live_reference_under(&store.home_relative(candidate))? {
+                        removable.push(candidate.clone());
+                    }
+                }
+                Ok(removable)
+            })
+            .and_then(|removable| {
+                for candidate in &removable {
                     remove_dir_if_exists(candidate, "delete attachment")?;
                 }
-            }
-            Ok(())
-        });
+                Ok(())
+            });
         // The rows are gone either way; unremoved bytes are retried garbage.
         if let Err(error) = cleanup {
             eprintln!("Deferred attachment cleanup in {}: {error}", dir.display());
@@ -371,6 +389,52 @@ impl ConversationRepository {
                 }
                 ids
             }))
+    }
+}
+
+/// Validates that `conversation_id` can accept a workspace attachment in
+/// `project_path`. Returns `Ok(true)` if the conversation already exists,
+/// `Ok(false)` if it will be created, or an error if deleted, wrong scope, or
+/// bound to another project.
+fn validate_attachment_target(
+    connection: &Connection,
+    conversation_id: &str,
+    project_path: &str,
+) -> Result<bool> {
+    let mut statement = connection
+        .prepare_cached("SELECT project_path, scope, deleted FROM conversations WHERE id = ?1")?;
+    let existing: Option<(String, String, bool)> = statement
+        .query_row([conversation_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?;
+    match existing {
+        Some((_, _, true)) => Err(missing(conversation_id)),
+        Some((_, scope, false)) if scope != ConversationScope::Workspace.as_str() => {
+            Err(commit_rejected(
+                conversation_id,
+                "Conversation belongs to a workflow run node, not a workspace thread.",
+            ))
+        }
+        Some((bound, _, false)) if bound != project_path => Err(commit_rejected(
+            conversation_id,
+            "Conversation is already bound to a different project path.",
+        )),
+        Some(_) => Ok(true),
+        None => Ok(false),
+    }
+}
+
+/// Removes an attachment directory whose DB commit failed, plus its immediate
+/// `attachments/` and conversation parent directories only if now empty.
+fn cleanup_failed_attachment_dir(dir: &Path) {
+    let _ = remove_dir_if_exists(dir, "clean up failed attachment");
+    if let Some(attachments_dir) = dir.parent() {
+        if fs::remove_dir(attachments_dir).is_ok() {
+            if let Some(conversation_dir) = attachments_dir.parent() {
+                let _ = fs::remove_dir(conversation_dir);
+            }
+        }
     }
 }
 

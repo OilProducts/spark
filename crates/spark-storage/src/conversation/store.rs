@@ -354,24 +354,27 @@ impl ConversationStore {
                     reason: format!("project {project_path} has live conversations again"),
                 });
             }
-            // Conversation files are the only project storage removal deletes;
-            // memory, work, runs and unknown entries stay, and keep `root`.
-            remove_dir_if_exists(
-                &root.join("conversations"),
-                "delete project conversations directory",
-            )?;
-            match fs::remove_dir(&root) {
-                Err(source)
-                    if !matches!(
-                        source.kind(),
-                        ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty
-                    ) =>
-                {
-                    Err(StorageError::io("delete project directory", &root, source))
-                }
-                _ => Ok(()),
-            }
+            Ok(())
         })?;
+        // Conversation files are the only project storage removal deletes;
+        // memory, work, runs and unknown entries stay, and keep `root`.
+        // Performed after `after_checkpoint` releases the DB writer lock while
+        // the exclusive project gate still fences new work for this project.
+        remove_dir_if_exists(
+            &root.join("conversations"),
+            "delete project conversations directory",
+        )?;
+        match fs::remove_dir(&root) {
+            Err(source)
+                if !matches!(
+                    source.kind(),
+                    ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty
+                ) =>
+            {
+                return Err(StorageError::io("delete project directory", &root, source));
+            }
+            _ => {}
+        }
         self.database.remove_project_deletion(project_path)?;
         self.pending_deletions().remove(project_path);
         Ok(())

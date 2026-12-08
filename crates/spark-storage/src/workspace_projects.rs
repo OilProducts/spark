@@ -1,12 +1,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use spark_common::project::{build_project_id, normalize_project_path};
 use time::OffsetDateTime;
 
-use crate::conversation::open_state_database;
+use crate::conversation::StateDatabase;
 use crate::error::{Result, StorageError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,8 +54,12 @@ pub struct ProjectRecordUpdate {
     pub active_conversation_id: Option<Option<String>>,
 }
 
-const PROJECT_COLUMNS: &str = "project_id, project_path, display_name, created_at, \
-    last_opened_at, last_accessed_at, is_favorite, active_conversation_id, is_default";
+const READ_PROJECT_SQL: &str = "SELECT project_id, project_path, display_name, created_at, \
+    last_opened_at, last_accessed_at, is_favorite, active_conversation_id, is_default \
+    FROM projects WHERE project_id = ?1";
+const LIST_PROJECTS_SQL: &str = "SELECT project_id, project_path, display_name, created_at, \
+    last_opened_at, last_accessed_at, is_favorite, active_conversation_id, is_default \
+    FROM projects ORDER BY project_id";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectRegistry {
@@ -72,17 +77,18 @@ impl ProjectRegistry {
         &self.home_dir
     }
 
-    fn connection(&self) -> Result<Connection> {
-        open_state_database(&self.home_dir)
+    fn database(&self) -> Result<Arc<StateDatabase>> {
+        StateDatabase::open_shared(&self.home_dir)
     }
 
-    /// Run `work` in one immediate transaction on a fresh connection.
+    /// Run `work` in one immediate transaction on the shared writer connection.
     fn write<T>(&self, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let mut connection = self.connection()?;
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let value = work(&tx)?;
-        tx.commit()?;
-        Ok(value)
+        self.database()?.write_connection(|connection| {
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let value = work(&tx)?;
+            tx.commit()?;
+            Ok(value)
+        })
     }
 
     pub fn ensure_project_paths(&self, project_path: &str) -> Result<ProjectPaths> {
@@ -96,7 +102,8 @@ impl ProjectRegistry {
         &self,
         project_path: &str,
     ) -> Result<(ProjectPaths, bool)> {
-        self.ensure_project_paths_in(&self.connection()?, project_path)
+        self.database()?
+            .write_connection(|connection| self.ensure_project_paths_in(connection, project_path))
     }
 
     /// `ensure_project_paths` on `connection`, which a caller already inside
@@ -146,18 +153,18 @@ impl ProjectRegistry {
     }
 
     pub fn read_project_record_by_id(&self, project_id: &str) -> Result<Option<ProjectRecord>> {
-        read_record(&self.connection()?, project_id)
+        self.database()?
+            .read_connection(|connection| read_record(connection, project_id))
     }
 
     pub fn list_project_records(&self) -> Result<Vec<ProjectRecord>> {
-        let connection = self.connection()?;
-        let mut statement = connection.prepare(&format!(
-            "SELECT {PROJECT_COLUMNS} FROM projects ORDER BY project_id"
-        ))?;
-        let records = statement
-            .query_map([], project_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(records)
+        self.database()?.read_connection(|connection| {
+            let mut statement = connection.prepare_cached(LIST_PROJECTS_SQL)?;
+            let records = statement
+                .query_map([], project_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(records)
+        })
     }
 
     pub fn update_project_record(
@@ -270,13 +277,8 @@ impl ProjectRegistry {
 }
 
 fn read_record(connection: &Connection, project_id: &str) -> Result<Option<ProjectRecord>> {
-    Ok(connection
-        .query_row(
-            &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE project_id = ?1"),
-            [project_id],
-            project_row,
-        )
-        .optional()?)
+    let mut statement = connection.prepare_cached(READ_PROJECT_SQL)?;
+    Ok(statement.query_row([project_id], project_row).optional()?)
 }
 
 fn project_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRecord> {
@@ -299,11 +301,9 @@ fn project_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRecord> {
 /// transaction that creates a project's private rows, so a write racing the
 /// project's removal either precedes the removal (which deletes it) or fails.
 pub(crate) fn require_registered(connection: &Connection, project_id: &str) -> Result<()> {
-    let registered: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM projects WHERE project_id = ?1)",
-        [project_id],
-        |row| row.get(0),
-    )?;
+    let mut statement =
+        connection.prepare_cached("SELECT EXISTS(SELECT 1 FROM projects WHERE project_id = ?1)")?;
+    let registered: bool = statement.query_row([project_id], |row| row.get(0))?;
     if registered {
         Ok(())
     } else {
