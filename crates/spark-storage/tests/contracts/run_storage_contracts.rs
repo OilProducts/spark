@@ -878,3 +878,283 @@ fn run_queries_gates_trees_wakeup_and_milestones_work_end_to_end() {
         "condvar wakeup should resolve immediately"
     );
 }
+
+#[test]
+fn wal_reader_pool_allows_concurrent_reads_during_in_flight_writes_and_uses_inbox_pending_index() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("spark-home");
+    let db = StateDatabase::open_shared(&home).expect("open_shared");
+
+    // Verify EXPLAIN QUERY PLAN for inbox_events(..., pending_only = true) uses inbox_events_pending.
+    let plans = db.read_query_plans().expect("read_query_plans");
+    let (_, inbox_plan) = plans
+        .iter()
+        .find(|(name, _)| *name == "inbox_events_pending")
+        .expect("inbox_events_pending plan present");
+    assert!(
+        inbox_plan
+            .iter()
+            .any(|detail| detail.contains("INDEX inbox_events_pending (")),
+        "inbox_events_pending should use partial index: {inbox_plan:?}"
+    );
+    for detail in inbox_plan {
+        assert!(
+            !detail.starts_with("SCAN") && !detail.contains("TEMP B-TREE"),
+            "inbox_events_pending must not scan or sort: {inbox_plan:?}"
+        );
+    }
+
+    // Verify pooled WAL reader pragmas and query_only enforcement.
+    db.read_connection(|conn| {
+        let query_only: i64 = conn.pragma_query_value(None, "query_only", |row| row.get(0))?;
+        let foreign_keys: i64 =
+            conn.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
+        let busy_timeout: i64 =
+            conn.pragma_query_value(None, "busy_timeout", |row| row.get(0))?;
+        assert_eq!(query_only, 1);
+        assert_eq!(foreign_keys, 1);
+        assert_eq!(busy_timeout, 5000);
+        let write_attempt = conn.execute(
+            "INSERT INTO projects (project_id, project_path, display_name, created_at, last_opened_at) \
+             VALUES ('p', '/p', 'p', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        );
+        assert!(write_attempt.is_err(), "pooled reader must enforce query_only");
+        Ok(())
+    })
+    .expect("read_connection pragmas");
+
+    // Seed one committed run before testing concurrent WAL reads against an in-flight write.
+    db.write_run::<_, StorageError>(|tx| {
+        tx.insert_run(&run_row(
+            "r-before",
+            "/repo",
+            "running",
+            "2026-01-01T00:00:00Z",
+        ))?;
+        Ok(())
+    })
+    .expect("seed run");
+
+    // Two concurrent read transactions enter simultaneously via separate pooled WAL readers.
+    let read_barrier = Arc::new(Barrier::new(2));
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            let db = db.clone();
+            let barrier = read_barrier.clone();
+            scope.spawn(move || {
+                db.read(|read| {
+                    barrier.wait();
+                    assert!(read.run_exists("r-before")?);
+                    Ok(())
+                })
+                .expect("concurrent read")
+            });
+        }
+    });
+
+    // While a write transaction holds the writer mutex and BEGIN IMMEDIATE, concurrent
+    // reads complete immediately and see the pre-commit WAL snapshot.
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let writer_db = db.clone();
+    let writer = std::thread::spawn(move || {
+        writer_db
+            .write_connection(|conn| {
+                let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                tx.execute(
+                    "INSERT INTO projects (project_id, project_path, display_name, created_at, last_opened_at) \
+                     VALUES ('p-inflight', '/inflight', 'inflight', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                    [],
+                )?;
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                tx.commit()?;
+                Ok(())
+            })
+            .expect("writer commit");
+    });
+
+    entered_rx.recv().unwrap();
+    let started = Instant::now();
+    assert!(db.read(|read| read.run_exists("r-before")).unwrap());
+    let inflight_visible: bool = db
+        .read_connection(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE project_id = 'p-inflight')",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    assert!(
+        !inflight_visible,
+        "reader must see pre-commit WAL snapshot while write is uncommitted"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "WAL read must not block on in-flight writer"
+    );
+
+    release_tx.send(()).unwrap();
+    writer.join().unwrap();
+    assert!(db.checkpoint_pending());
+
+    let committed_visible: bool = db
+        .read_connection(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE project_id = 'p-inflight')",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    assert!(committed_visible);
+}
+
+#[test]
+fn side_repositories_reuse_open_shared_without_leaking_handles_or_server_lock() {
+    use spark_storage::environment::{EnvironmentLink, EnvironmentRepository, PeerTokenStatus};
+    use spark_storage::workspace_records::RecordRepository;
+    use spark_storage::{ProjectRegistry, TriggerRepositories};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("spark-home");
+    let store = ConversationStore::open(&home).expect("open store");
+    let weak_db = Arc::downgrade(&StateDatabase::open_shared(&home).expect("shared db"));
+
+    let registry = ProjectRegistry::new(&home);
+    let project_path = temp.path().join("proj").to_string_lossy().into_owned();
+    let project = registry
+        .register_project(&project_path)
+        .expect("register project");
+    assert!(store.database().checkpoint_pending());
+    store
+        .database()
+        .checkpoint_if_written()
+        .expect("checkpoint");
+    assert!(!store.database().checkpoint_pending());
+
+    // Writes on each side repository go through the shared writer and mark checkpoint_pending.
+    let missions = RecordRepository::missions(&home, &project.project_id);
+    missions
+        .write("m-1", &json!({"id": "m-1", "title": "Shared mission"}))
+        .expect("write mission");
+    assert!(store.database().checkpoint_pending());
+    store
+        .database()
+        .checkpoint_if_written()
+        .expect("checkpoint");
+
+    let env_repo = EnvironmentRepository::new(&home);
+    let agent_secret = env_repo.provision_agent_token().expect("provision token");
+    env_repo
+        .save_link(
+            &EnvironmentLink {
+                environment_id: "env-peer".to_string(),
+                origin: "http://127.0.0.1:9999".to_string(),
+                label: "Peer".to_string(),
+                created_at: "2026-01-01T00:00:00Z".to_string(),
+            },
+            "peer-secret",
+        )
+        .expect("save link");
+    assert!(store.database().checkpoint_pending());
+    store
+        .database()
+        .checkpoint_if_written()
+        .expect("checkpoint");
+
+    let triggers = TriggerRepositories::new(&home, &home);
+    let trigger_state = triggers
+        .runtime_state(&project_path)
+        .expect("trigger runtime state");
+    trigger_state
+        .update("trig-1", |state| {
+            state.enabled = true;
+            state.webhook_key = Some("wh-key-1".to_string());
+        })
+        .expect("update trigger state");
+    assert!(store.database().checkpoint_pending());
+
+    // On Unix, cache hit on StateDatabase::open_shared avoids prepare_private_files.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let db_file = home.join(STATE_DATABASE_FILE_NAME);
+        std::fs::set_permissions(&db_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(registry
+            .read_project_record(&project_path)
+            .unwrap()
+            .is_some());
+        assert!(missions.read("m-1").unwrap().is_some());
+        assert!(matches!(
+            env_repo.peer_token_status(&agent_secret).unwrap(),
+            PeerTokenStatus::Active(_)
+        ));
+        assert!(trigger_state.get("trig-1").unwrap().is_some());
+        assert_eq!(
+            std::fs::metadata(&db_file).unwrap().permissions().mode() & 0o777,
+            0o644,
+            "side repositories must hit StateDatabase::open_shared cache"
+        );
+    }
+
+    // While the shared writer lock is held, reads on all 4 side repositories still proceed
+    // concurrently via pooled WAL readers without blocking.
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let holder_store = store.clone();
+    let holder = std::thread::spawn(move || {
+        holder_store
+            .database()
+            .write_connection(|_| {
+                held_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(())
+            })
+            .unwrap();
+    });
+    held_rx.recv().unwrap();
+    let started = Instant::now();
+    assert_eq!(
+        registry
+            .read_project_record(&project_path)
+            .unwrap()
+            .unwrap()
+            .project_id,
+        project.project_id
+    );
+    assert_eq!(
+        missions.read("m-1").unwrap().unwrap()["title"],
+        json!("Shared mission")
+    );
+    assert!(matches!(
+        env_repo.peer_token_status(&agent_secret).unwrap(),
+        PeerTokenStatus::Active(_)
+    ));
+    assert_eq!(
+        triggers.find_webhook_key("wh-key-1").unwrap(),
+        Some((project.project_path.clone(), "trig-1".to_string()))
+    );
+    assert!(trigger_state.get("trig-1").unwrap().unwrap().enabled);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "side repository reads must not block on the writer mutex"
+    );
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
+
+    // Dropping ConversationStore drops the last StateDatabase Arc (no leaked handles or server.lock).
+    drop(store);
+    assert!(
+        weak_db.upgrade().is_none(),
+        "side repositories must not leak strong StateDatabase references"
+    );
+    let reopened = ConversationStore::open(&home).expect("reopen without leaked server.lock");
+    assert!(reopened
+        .database()
+        .read(|r| r.mission_ids())
+        .unwrap()
+        .contains("m-1"));
+}

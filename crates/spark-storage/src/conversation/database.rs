@@ -3,13 +3,15 @@
 //!
 //! One database per Spark home holds every conversation entity as a current
 //! row plus tombstones, beside the installation's private records (project
-//! registry, standing roles, missions, trigger activations and the workflow
-//! milestone log), which have their own short-lived connections. Each successful write transaction allocates exactly one
+//! registry, standing roles, missions, trigger activations, environments and
+//! the workflow milestone log), all sharing one [`StateDatabase`] per Spark
+//! home with a serialized writer and a bounded pool of read-only WAL
+//! connections. Each successful write transaction allocates exactly one
 //! home-global revision and stamps every row it changes, so `R < revision <= H`
 //! selects the replacement rows a client at cursor `R` needs to reach watermark
-//! `H`. [`super::ConversationStore`] owns the one connection per Spark home.
+//! `H`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, Weak};
@@ -425,6 +427,9 @@ const PINNED_TURNS_SQL: &str = "SELECT 'turn', conversation_id, turn_id, NULL, N
 const PINNED_ARTIFACTS_SQL: &str = "SELECT 'artifact', conversation_id, artifact_id, collection, \
      turn_id, position, NULL, revision, deleted, payload FROM artifacts INDEXED BY artifacts_pending \
      WHERE conversation_id = ?1 AND status = 'pending' AND deleted = 0";
+/// Maximum number of idle read-only WAL connections retained in the pool.
+const MAX_IDLE_READERS: usize = 8;
+
 /// Named read statements whose query plans contract checks inspect.
 const READ_STATEMENTS: &[(&str, &str)] = &[
     ("summaries_for_project", SUMMARIES_FOR_PROJECT_SQL),
@@ -437,6 +442,10 @@ const READ_STATEMENTS: &[(&str, &str)] = &[
     ("page_artifacts", PAGE_ARTIFACTS_SQL),
     ("pinned_turns", PINNED_TURNS_SQL),
     ("pinned_artifacts", PINNED_ARTIFACTS_SQL),
+    (
+        "inbox_events_pending",
+        super::operations::INBOX_EVENTS_PENDING_SQL,
+    ),
 ];
 
 /// Executions, turns and deliveries a previous process may have left
@@ -458,7 +467,11 @@ static SHARED_DATABASES: OnceLock<Mutex<HashMap<PathBuf, Weak<StateDatabase>>>> 
 /// The app-owned SQLite state database for one Spark home.
 pub struct StateDatabase {
     path: PathBuf,
+    resolved_path: PathBuf,
     generation: String,
+    /// Bounded pool of idle read-only WAL connections. Declared before
+    /// `connection` so pooled readers close before the writer on drop.
+    readers: Mutex<Vec<Connection>>,
     connection: Mutex<Connection>,
     /// Fault injection: results the next cleanup checkpoints report instead
     /// of running.
@@ -714,8 +727,8 @@ impl StateDatabase {
     /// Open or create `$SPARK_HOME/state.sqlite3`.
     pub fn open(spark_home: impl AsRef<Path>) -> Result<Self> {
         let path = spark_home.as_ref().join(STATE_DATABASE_FILE_NAME);
-        let (connection, _) = open_state_database_with_path(spark_home.as_ref())?;
-        Self::from_connection(path, connection)
+        let (connection, resolved_path) = open_state_database_with_path(spark_home.as_ref())?;
+        Self::from_connection(path, resolved_path, connection)
     }
 
     /// Open or reuse the process-shared [`StateDatabase`] for `spark_home`.
@@ -747,7 +760,11 @@ impl StateDatabase {
             }
         }
 
-        let database = Arc::new(Self::from_connection(resolved_path, connection)?);
+        let database = Arc::new(Self::from_connection(
+            resolved_path.clone(),
+            resolved_path,
+            connection,
+        )?);
         map.retain(|_, weak| weak.strong_count() > 0);
         map.insert(resolved_key.clone(), Arc::downgrade(&database));
         if normalized != resolved_key {
@@ -756,7 +773,11 @@ impl StateDatabase {
         Ok(database)
     }
 
-    fn from_connection(path: PathBuf, connection: Connection) -> Result<Self> {
+    fn from_connection(
+        path: PathBuf,
+        resolved_path: PathBuf,
+        connection: Connection,
+    ) -> Result<Self> {
         let generation = connection.query_row(
             "SELECT generation FROM store_meta WHERE singleton = 1",
             [],
@@ -765,7 +786,9 @@ impl StateDatabase {
 
         Ok(Self {
             path,
+            resolved_path,
             generation,
+            readers: Mutex::new(Vec::new()),
             connection: Mutex::new(connection),
             injected_checkpoints: Mutex::new(VecDeque::new()),
             written_since_checkpoint: AtomicBool::new(false),
@@ -848,14 +871,16 @@ impl StateDatabase {
         self.read(|read| read.workflow_milestones_after(after_seq))
     }
 
-    /// The destructive-cleanup barrier. Holding the connection, so no write
-    /// can install a reference meanwhile, run a FULL checkpoint and require it
-    /// to be complete before `cleanup` rechecks rows and removes files. A NORMAL
-    /// commit alone never authorizes deleting previously referenced bytes;
-    /// any busy, error or incomplete result defers cleanup with files intact.
+    /// The destructive-cleanup barrier. Holding the writer connection, so no
+    /// write can install a reference meanwhile, run a FULL checkpoint and
+    /// require it to be complete before `check` rechecks rows and decides what
+    /// may be removed. A NORMAL commit alone never authorizes deleting
+    /// previously referenced bytes; any busy, error or incomplete result defers
+    /// cleanup with files intact. Callers perform filesystem deletion after
+    /// `after_checkpoint` returns and releases the writer lock.
     pub fn after_checkpoint<T>(
         &self,
-        cleanup: impl FnOnce(&CheckpointedView<'_>) -> Result<T>,
+        check: impl FnOnce(&CheckpointedView<'_>) -> Result<T>,
     ) -> Result<T> {
         let connection = self.lock();
         let injected = self
@@ -880,7 +905,7 @@ impl StateDatabase {
             .map_err(|error| StorageError::CleanupDeferred {
                 reason: error.to_string(),
             })?;
-        cleanup(&CheckpointedView {
+        check(&CheckpointedView {
             connection: &connection,
         })
     }
@@ -946,7 +971,12 @@ impl StateDatabase {
 
     /// Truncating checkpoint once writers have stopped.
     pub fn checkpoint_on_shutdown(&self) -> Result<()> {
-        checkpoint(&self.lock(), "TRUNCATE")
+        let connection = self.lock();
+        self.readers
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clear();
+        checkpoint(&connection, "TRUNCATE")
     }
 
     pub fn path(&self) -> &Path {
@@ -1044,10 +1074,13 @@ impl StateDatabase {
         Ok(value)
     }
 
-    /// Run `read` against one coherent snapshot and its watermark.
+    /// Run `read` against one coherent WAL snapshot and its watermark without
+    /// contending with the writer, checkpoints, or other concurrent readers.
     pub fn read<T>(&self, read: impl FnOnce(&ReadTransaction<'_>) -> Result<T>) -> Result<T> {
-        let mut connection = self.lock();
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
+        let mut reader = self.checkout_reader()?;
+        let tx = reader
+            .connection_mut()
+            .transaction_with_behavior(TransactionBehavior::Deferred)?;
         // The first read starts the snapshot every later statement sees.
         let watermark = tx.query_row(
             "SELECT next_revision - 1 FROM store_meta WHERE singleton = 1",
@@ -1060,6 +1093,26 @@ impl StateDatabase {
             watermark,
         };
         read(&snapshot)
+    }
+
+    /// Run `f` against a pooled read-only WAL connection without contending
+    /// with the writer, checkpoints, or other concurrent readers.
+    pub fn read_connection<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let reader = self.checkout_reader()?;
+        f(reader.connection())
+    }
+
+    /// Run `f` against the shared serialized writer connection, marking the
+    /// database dirty for the periodic passive checkpoint if `total_changes()`
+    /// increased.
+    pub fn write_connection<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        let mut connection = self.lock();
+        let changes_before = connection.total_changes();
+        let result = f(&mut connection);
+        if connection.total_changes() != changes_before {
+            self.mark_written_since_checkpoint();
+        }
+        result
     }
 
     /// Current value of a connection pragma, for configuration checks.
@@ -1078,19 +1131,36 @@ impl StateDatabase {
     /// `EXPLAIN QUERY PLAN` details for each named read statement.
     #[doc(hidden)]
     pub fn read_query_plans(&self) -> Result<Vec<(&'static str, Vec<String>)>> {
-        let connection = self.lock();
-        READ_STATEMENTS
-            .iter()
-            .map(|(name, sql)| {
-                let mut statement = connection.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
-                let mut rows = statement.raw_query();
-                let mut details = Vec::new();
-                while let Some(row) = rows.next()? {
-                    details.push(row.get(3)?);
-                }
-                Ok((*name, details))
-            })
-            .collect()
+        self.read_connection(|connection| {
+            READ_STATEMENTS
+                .iter()
+                .map(|(name, sql)| {
+                    let mut statement = connection.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                    let mut rows = statement.raw_query();
+                    let mut details = Vec::new();
+                    while let Some(row) = rows.next()? {
+                        details.push(row.get(3)?);
+                    }
+                    Ok((*name, details))
+                })
+                .collect()
+        })
+    }
+
+    fn checkout_reader(&self) -> Result<PooledReader<'_>> {
+        let existing = self
+            .readers
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .pop();
+        let connection = match existing {
+            Some(connection) => connection,
+            None => open_reader_connection(&self.resolved_path)?,
+        };
+        Ok(PooledReader {
+            pool: &self.readers,
+            connection: Some(connection),
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -1102,12 +1172,52 @@ impl StateDatabase {
     }
 }
 
-/// A configured connection to `$SPARK_HOME/state.sqlite3`, creating the
-/// database on first use and refusing any other schema version. Callers
-/// without the conversation store, including other processes, use their own
-/// short-lived connection; WAL lets them read beside the store's writer.
-pub fn open_state_database(spark_home: &Path) -> Result<Connection> {
-    let (connection, _) = open_state_database_with_path(spark_home)?;
+struct PooledReader<'a> {
+    pool: &'a Mutex<Vec<Connection>>,
+    connection: Option<Connection>,
+}
+
+impl PooledReader<'_> {
+    fn connection(&self) -> &Connection {
+        self.connection
+            .as_ref()
+            .expect("pooled reader connection present")
+    }
+
+    fn connection_mut(&mut self) -> &mut Connection {
+        self.connection
+            .as_mut()
+            .expect("pooled reader connection present")
+    }
+}
+
+impl Drop for PooledReader<'_> {
+    fn drop(&mut self) {
+        if let Some(connection) = self.connection.take() {
+            if connection.is_autocommit() {
+                let mut pool = self
+                    .pool
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                if pool.len() < MAX_IDLE_READERS {
+                    pool.push(connection);
+                }
+            }
+        }
+    }
+}
+
+fn open_reader_connection(resolved_path: &Path) -> Result<Connection> {
+    use rusqlite::OpenFlags;
+    let mut flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    #[cfg(unix)]
+    {
+        flags |= OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    }
+    let connection = Connection::open_with_flags(resolved_path, flags)?;
+    connection.busy_timeout(Duration::from_secs(5))?;
+    connection.pragma_update(None, "query_only", "ON")?;
+    connection.pragma_update(None, "foreign_keys", "ON")?;
     Ok(connection)
 }
 
@@ -2199,6 +2309,13 @@ impl ReadTransaction<'_> {
             entries.push(parse(&text)?);
         }
         Ok((last_seq, entries))
+    }
+
+    /// Every stored mission id across all projects.
+    pub fn mission_ids(&self) -> Result<HashSet<String>> {
+        let mut statement = self.tx.prepare_cached("SELECT mission_id FROM missions")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn json_rows<T>(

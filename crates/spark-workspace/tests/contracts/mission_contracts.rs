@@ -2150,3 +2150,92 @@ fn a_retried_webhook_delivery_reaches_the_mission_once() {
     h.agent.release(2);
     h.wait_idle(&mission.id);
 }
+
+#[test]
+fn live_summary_envelopes_filter_missions_in_one_batched_read() {
+    use spark_workspace::live::{conversations_changes_envelope, conversations_snapshot_envelope};
+
+    let h = Harness::new();
+    let service = crate::conversations(h.settings.clone());
+    let repo = spark_storage::ConversationRepository::new(service.store().clone());
+
+    // Seed normal threads, a draft-only conversation, and multiple missions.
+    let normal_ids = ["thread-1", "thread-2", "thread-3"];
+    for id in normal_ids {
+        repo.create_conversation(id, &h.project, Default::default())
+            .unwrap();
+    }
+    repo.create_attachment("draft-only", &h.project, "note.txt", b"draft")
+        .unwrap();
+    let mission_a = h.create(json!({"title": "Mission A"}));
+    let mission_b = h.create(json!({"title": "Mission B"}));
+
+    let generation = service.store().database().generation().to_string();
+
+    // Hold the writer lock while building both snapshot and changes envelopes:
+    // proves the batched mission_ids read runs inside the single WAL read snapshot.
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let holder_store = service.store().clone();
+    let holder = std::thread::spawn(move || {
+        holder_store
+            .database()
+            .write_connection(|_| {
+                held_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(())
+            })
+            .unwrap();
+    });
+    held_rx.recv().unwrap();
+
+    let row_ids = |envelope: &spark_workspace::LiveEnvelope| -> Vec<String> {
+        let mut ids: Vec<String> = envelope.payload["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        ids
+    };
+
+    let (project_snapshot, _) =
+        conversations_snapshot_envelope(&service, Some(&h.project)).unwrap();
+    let (all_snapshot, _) = conversations_snapshot_envelope(&service, None).unwrap();
+    let (project_changes, _) =
+        conversations_changes_envelope(&service, Some(&h.project), &generation, 0).unwrap();
+    let (all_changes, _) = conversations_changes_envelope(&service, None, &generation, 0).unwrap();
+
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
+
+    let expected: Vec<String> = normal_ids.iter().map(|id| (*id).to_string()).collect();
+    for envelope in [
+        &project_snapshot,
+        &all_snapshot,
+        &project_changes,
+        &all_changes,
+    ] {
+        let ids = row_ids(envelope);
+        assert_eq!(
+            ids, expected,
+            "envelope must exclude missions and drafts: {envelope:?}"
+        );
+        assert!(!ids.contains(&mission_a.id));
+        assert!(!ids.contains(&mission_b.id));
+        assert!(!ids.contains(&"draft-only".to_string()));
+    }
+
+    // Deleting a normal conversation emits a tombstone through changes catch-up,
+    // while missions stay excluded.
+    let before_delete = service.watermark().unwrap();
+    repo.delete_conversation("thread-1", &h.project).unwrap();
+    let (after_delete, _) =
+        conversations_changes_envelope(&service, Some(&h.project), &generation, before_delete)
+            .unwrap();
+    let deleted_rows = after_delete.payload["rows"].as_array().unwrap();
+    assert_eq!(deleted_rows.len(), 1);
+    assert_eq!(deleted_rows[0]["id"], json!("thread-1"));
+    assert_eq!(deleted_rows[0]["deleted"], json!(true));
+}

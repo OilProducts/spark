@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use spark_common::project::normalize_project_path;
 use spark_common::settings::SparkSettings;
 use spark_storage::{ConversationStore, StateDatabase};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use spark_storage::conversation::{
@@ -1175,9 +1176,16 @@ pub fn conversations_snapshot_envelope(
 ) -> WorkspaceResult<(LiveEnvelope, i64)> {
     let project_path = normalize_project_path_opt(project_path)?;
     let database = service.store().database();
-    let (watermark, rows) =
-        database.read(|read| Ok((read.watermark(), read.summaries(project_path.as_deref())?)))?;
-    let rows = listed_summary_rows(service, rows);
+    let (watermark, rows, mission_ids) = database.read(|read| {
+        let rows = read.summaries(project_path.as_deref())?;
+        let mission_ids = if has_listed_candidates(&rows) {
+            read.mission_ids()?
+        } else {
+            HashSet::new()
+        };
+        Ok((read.watermark(), rows, mission_ids))
+    })?;
+    let rows = listed_summary_rows(service, rows, &mission_ids);
     let generation = database.generation();
     let payload = json!({
         "generation": generation,
@@ -1200,15 +1208,17 @@ pub fn conversations_changes_envelope(
     since: i64,
 ) -> WorkspaceResult<(LiveEnvelope, Option<i64>)> {
     let database = service.store().database();
-    let (watermark, catch_up) = database.read(|read| {
-        Ok((
-            read.watermark(),
-            read.changes(ChangeScope::Summaries { project_path }, generation, since)?,
-        ))
+    let (watermark, catch_up, mission_ids) = database.read(|read| {
+        let catch_up = read.changes(ChangeScope::Summaries { project_path }, generation, since)?;
+        let mission_ids = match &catch_up {
+            CatchUp::Batch(batch) if has_listed_candidates(&batch.rows) => read.mission_ids()?,
+            _ => HashSet::new(),
+        };
+        Ok((read.watermark(), catch_up, mission_ids))
     })?;
     Ok(match catch_up {
         CatchUp::Batch(mut batch) => {
-            batch.rows = listed_summary_rows(service, batch.rows);
+            batch.rows = listed_summary_rows(service, batch.rows, &mission_ids);
             (
                 conversations_envelope(
                     "conversations.changes",
@@ -1229,12 +1239,21 @@ pub fn conversations_changes_envelope(
     })
 }
 
+fn has_listed_candidates(rows: &[EntityRow]) -> bool {
+    rows.iter().any(|row| {
+        row.payload
+            .as_ref()
+            .is_some_and(|payload| payload["metadata"]["revision"].as_i64().unwrap_or(0) != 0)
+    })
+}
+
 /// Summary rows as thread lists show them: tombstones pass through, mission
 /// and draft-only conversations are left out, standing roles are marked and
 /// titled after the role.
 fn listed_summary_rows(
     service: &WorkspaceConversationService,
     rows: Vec<EntityRow>,
+    mission_ids: &HashSet<String>,
 ) -> Vec<EntityRow> {
     rows.into_iter()
         .filter_map(|mut row| {
@@ -1245,17 +1264,8 @@ fn listed_summary_rows(
             if payload["metadata"]["revision"].as_i64().unwrap_or(0) == 0 {
                 return None;
             }
-            let project_path = payload["project_path"].as_str()?.to_string();
-            let missions = spark_storage::ProjectRegistry::new(service.settings().data_dir.clone())
-                .project_paths(&project_path)
-                .ok()
-                .map(|paths| {
-                    spark_storage::workspace_records::RecordRepository::missions(
-                        &service.settings().data_dir,
-                        &paths.project_id,
-                    )
-                });
-            if missions.is_some_and(|missions| matches!(missions.read(&row.id), Ok(Some(_)))) {
+            payload["project_path"].as_str()?;
+            if mission_ids.contains(&row.id) {
                 return None;
             }
             service.decorate_standing_role(&mut row);

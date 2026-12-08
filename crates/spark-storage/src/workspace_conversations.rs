@@ -483,12 +483,19 @@ impl ConversationRepository {
                 })
             },
         )?;
-        let cleanup = self.store.database().after_checkpoint(|view| {
-            if view.conversation_is_live(conversation_id)? {
-                return Ok(());
-            }
-            crate::conversation::remove_dir_if_exists(&root, "delete conversation directory")
-        });
+        let cleanup = self
+            .store
+            .database()
+            .after_checkpoint(|view| Ok(!view.conversation_is_live(conversation_id)?))
+            .and_then(|should_remove| {
+                if should_remove {
+                    crate::conversation::remove_dir_if_exists(
+                        &root,
+                        "delete conversation directory",
+                    )?;
+                }
+                Ok(())
+            });
         if let Err(error) = cleanup {
             eprintln!("Unable to remove deleted conversation {conversation_id}: {error}");
         }
