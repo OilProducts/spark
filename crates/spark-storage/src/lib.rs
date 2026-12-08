@@ -45,7 +45,7 @@ pub use error::{Result, StorageError};
 pub use runs::{RunWriteTransaction, StoredRunEventRow, StoredRunOwner, StoredRunRow};
 pub use workspace_conversations::{
     normalize_conversation_handle, ConversationHandleMatch, ConversationRepository,
-    RawConversationLogLine, CONVERSATION_STATE_SCHEMA_VERSION,
+    RawConversationLogLine, TurnRequestContext, CONVERSATION_STATE_SCHEMA_VERSION,
 };
 pub use workspace_projects::{
     DeletedProjectRecord, ProjectPaths, ProjectRecord, ProjectRecordUpdate, ProjectRegistry,

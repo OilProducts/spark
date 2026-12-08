@@ -5278,7 +5278,16 @@ fn assert_delivered_history(plan: bool) {
         "plan: {plan}"
     );
 
-    let (next, _) = service.send_turn("history", request("Next")).unwrap();
+    let (next, _) = service
+        .send_turn(
+            "history",
+            ConversationTurnRequest {
+                provider: Some("claude-code".to_string()),
+                model: Some("claude-sonnet-4-6".to_string()),
+                ..request("Next")
+            },
+        )
+        .unwrap();
     service
         .complete_started_turn_with_progress_payloads(next.unwrap(), |_| {})
         .unwrap();
@@ -5448,6 +5457,128 @@ fn a_history_failure_after_acceptance_leaves_the_accepted_turn_visibly_failed() 
             .is_some_and(|error| error.contains("cannot be sent")),
         "{assistant}"
     );
+}
+
+#[test]
+fn resumed_turns_skip_history_rebuild_and_supply_full_history_after_resume_failure() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let backend = ScriptedAgentTurnBackend::new(vec![
+        AgentTurnOutput {
+            app_thread_id: Some("thread-resume-fast".to_string()),
+            final_assistant_text: Some("First reply".to_string()),
+            token_usage: Some(json!({
+                "model_usage": {"gpt-5": {"input_tokens": 10, "output_tokens": 4}}
+            })),
+            ..AgentTurnOutput::default()
+        },
+        AgentTurnOutput {
+            app_thread_id: Some("thread-resume-fast".to_string()),
+            final_assistant_text: Some("Second reply".to_string()),
+            ..AgentTurnOutput::default()
+        },
+        AgentTurnOutput {
+            thread_resume_failure: Some(AgentThreadResumeFailure {
+                message: "thread resume failed".to_string(),
+                error_code: Some("codex_app_server_resume_failed".to_string()),
+                details: Some(json!({"thread_id": "thread-resume-fast"})),
+            }),
+            ..AgentTurnOutput::default()
+        },
+        AgentTurnOutput {
+            app_thread_id: Some("thread-fresh".to_string()),
+            final_assistant_text: Some("Fresh thread reply".to_string()),
+            ..AgentTurnOutput::default()
+        },
+    ]);
+    let requests = backend.requests();
+    let service = crate::conversations_with_backend(settings.clone(), Arc::new(backend));
+    let (id, project) = ("conversation-fast-resume", "/projects/fast-resume");
+
+    let upload = service
+        .upload_attachment(id, project, "notes.txt", b"important notes")
+        .expect("upload attachment");
+    service
+        .execute_turn(
+            id,
+            ConversationTurnRequest {
+                attachment_ids: vec![upload.id.clone()],
+                ..message(project, "First message")
+            },
+        )
+        .expect("turn 1");
+
+    // Remove turn 1's attachment blob from disk: if the resumed turn called
+    // `agent_history_from_snapshot`, it would fail with WorkspaceError::Conflict.
+    let repository = ConversationRepository::new(crate::shared_store(&settings.data_dir));
+    let (_, blob_path) = repository
+        .read_attachment(id, project, &upload.id)
+        .expect("read attachment")
+        .expect("attachment exists");
+    let saved_bytes = fs::read(&blob_path).expect("read blob");
+    fs::remove_file(&blob_path).expect("remove blob");
+
+    service
+        .execute_turn(id, message(project, "Second message"))
+        .expect("resumed turn must succeed without resolving earlier history attachments");
+
+    {
+        let requests = requests.lock().expect("requests");
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[1].metadata["spark.runtime.codex_app_server.thread_id"],
+            json!("thread-resume-fast")
+        );
+        assert_eq!(
+            requests[1].metadata[spark_agent_adapter::MODEL_USAGE_SNAPSHOT_METADATA_KEY],
+            json!({"gpt-5": {"input_tokens": 10, "output_tokens": 4}})
+        );
+        assert!(
+            requests[1].history.is_empty(),
+            "resumed turn must skip full history rebuild"
+        );
+    }
+
+    // Restore the attachment blob, fail resume on turn 3 (tombstoning the
+    // session), and verify turn 4 retries on a fresh thread with full history
+    // including the earlier attachment.
+    fs::write(&blob_path, saved_bytes).expect("restore blob");
+    service
+        .execute_turn(id, message(project, "Resumed attempt that fails"))
+        .expect("resume failure settles");
+    service
+        .execute_turn(id, message(project, "Retry on fresh thread"))
+        .expect("fresh thread retry succeeds");
+
+    let requests = requests.lock().expect("requests");
+    assert_eq!(requests.len(), 4);
+    assert!(requests[2].history.is_empty());
+    assert!(
+        !requests[3]
+            .metadata
+            .contains_key("spark.runtime.codex_app_server.thread_id"),
+        "fresh-thread retry after thread_resume_failure must not reuse tombstoned thread"
+    );
+    let history = serde_json::to_value(&requests[3].history).expect("history json");
+    let entries = history.as_array().expect("history array");
+    assert_eq!(entries.len(), 5, "{history}");
+    assert_eq!(entries[0]["role"], "user");
+    assert_eq!(entries[0]["content"], "First message");
+    assert_eq!(entries[1]["role"], "assistant");
+    assert_eq!(entries[1]["content"], "First reply");
+    assert_eq!(entries[2]["role"], "user");
+    assert_eq!(entries[2]["content"], "Second message");
+    assert_eq!(entries[3]["role"], "assistant");
+    assert_eq!(entries[3]["content"], "Second reply");
+    assert_eq!(entries[4]["role"], "user");
+    assert_eq!(entries[4]["content"], "Resumed attempt that fails");
+    match &requests[3].history[0] {
+        spark_agent_adapter::HistoryTurn::User(user) => {
+            assert_eq!(user.attachments.len(), 1);
+            assert_eq!(user.attachments[0].filename, "notes.txt");
+        }
+        other => panic!("expected first history entry to be user turn, got {other:?}"),
+    }
 }
 
 #[test]

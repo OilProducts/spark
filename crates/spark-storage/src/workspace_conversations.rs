@@ -136,6 +136,12 @@ const HANDLE_NOUNS: &[&str] = &[
     "zephyr",
 ];
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TurnRequestContext {
+    pub latest_instructions_sha256: Option<String>,
+    pub latest_model_usage: Option<Value>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConversationHandleMatch {
     pub conversation_id: String,
@@ -257,6 +263,75 @@ impl ConversationRepository {
         Ok(self
             .conversation_root(conversation_id, project_path)?
             .map(|root| root.join(CODEX_JSONRPC_TRACE_FILE_NAME)))
+    }
+
+    /// Lightweight indexed read of the latest `instructions_sha256` and
+    /// (when resuming a thread) latest `token_usage.model_usage` without
+    /// loading the conversation's full history snapshot. Returns `None` when
+    /// the conversation is unknown, deleted, or bound to another project.
+    pub fn read_turn_request_context(
+        &self,
+        conversation_id: &str,
+        project_path: Option<&str>,
+        resume_thread_id: Option<&str>,
+    ) -> Result<Option<TurnRequestContext>> {
+        let expected = self.expected_project(project_path)?;
+        self.store.database().read(|read| {
+            let connection = read.connection();
+            let Some(stored_project): Option<String> = connection
+                .query_row(
+                    "SELECT project_path FROM conversations WHERE id = ?1 AND deleted = 0",
+                    [conversation_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+            else {
+                return Ok(None);
+            };
+            if expected
+                .as_deref()
+                .is_some_and(|expected| expected != stored_project)
+            {
+                return Ok(None);
+            }
+            let latest_instructions_sha256: Option<String> = connection
+                .query_row(
+                    "SELECT json_extract(payload, '$.instructions_sha256') \
+                     FROM turns \
+                     WHERE conversation_id = ?1 AND deleted = 0 \
+                       AND json_extract(payload, '$.instructions_sha256') IS NOT NULL \
+                     ORDER BY position DESC, turn_id DESC \
+                     LIMIT 1",
+                    [conversation_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            let latest_model_usage = if let Some(thread_id) = resume_thread_id {
+                let raw: Option<String> = connection
+                    .query_row(
+                        "SELECT json_extract(payload, '$.token_usage.model_usage') \
+                         FROM turns \
+                         WHERE conversation_id = ?1 AND deleted = 0 \
+                           AND json_extract(payload, '$.app_thread_id') = ?2 \
+                           AND json_extract(payload, '$.token_usage.model_usage') IS NOT NULL \
+                         ORDER BY position DESC, turn_id DESC \
+                         LIMIT 1",
+                        [conversation_id, thread_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                raw.as_deref()
+                    .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            } else {
+                None
+            };
+            Ok(Some(TurnRequestContext {
+                latest_instructions_sha256,
+                latest_model_usage,
+            }))
+        })
     }
 
     /// The full snapshot of a live conversation, from its current rows: only

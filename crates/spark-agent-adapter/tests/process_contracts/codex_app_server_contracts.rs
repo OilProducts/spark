@@ -4847,3 +4847,57 @@ fn interrupt_during_a_retry_does_not_answer_with_the_abandoned_reply() {
     assert_eq!(answer.content_delta.as_deref(), Some("Stopped."));
     assert_eq!(answer.source.item_id.as_deref(), Some("turn-test-stopped"));
 }
+
+#[test]
+fn app_server_turn_state_bounds_command_chunks_and_prunes_completed_buffers() {
+    let mut state = CodexAppServerTurnState::default();
+    let big_delta = "a".repeat(1024);
+    for _ in 0..32 {
+        process_codex_app_server_message(
+            &json!({
+                "method": "item/commandExecution/outputDelta",
+                "params": {"turnId": "turn-1", "itemId": "cmd-1", "delta": big_delta}
+            }),
+            &mut state,
+        );
+    }
+    let retained_cmd_bytes: usize = state.command_chunks.iter().map(String::len).sum();
+    assert!(
+        retained_cmd_bytes <= spark_common::segments::LIVE_TOOL_OUTPUT_LIMIT_BYTES,
+        "command_chunks must stay bounded at 8 KiB, got {retained_cmd_bytes}"
+    );
+    assert!(retained_cmd_bytes > 0);
+
+    // Completed plan clears plan_chunks while preserving resolved_plan_text().
+    process_codex_app_server_message(
+        &json!({"method": "item/plan/delta", "params": {"turnId": "turn-1", "itemId": "plan-1", "delta": "1. Draft"}}),
+        &mut state,
+    );
+    assert_eq!(state.plan_chunks, ["1. Draft"]);
+    process_codex_app_server_message(
+        &json!({"method": "item/completed", "params": {"turnId": "turn-1", "item": {"type": "plan", "id": "plan-1", "text": "1. Final plan"}}}),
+        &mut state,
+    );
+    assert!(state.plan_chunks.is_empty());
+    assert_eq!(state.resolved_plan_text(), "1. Final plan");
+
+    // Completing a later assistant message prunes earlier completed items' chunks.
+    process_codex_app_server_message(
+        &json!({"method": "item/agentMessage/delta", "params": {"turnId": "turn-1", "itemId": "msg-1", "delta": "Earlier commentary"}}),
+        &mut state,
+    );
+    process_codex_app_server_message(
+        &json!({"method": "item/completed", "params": {"turnId": "turn-1", "item": {"type": "agentMessage", "id": "msg-1", "text": "Earlier commentary"}}}),
+        &mut state,
+    );
+    process_codex_app_server_message(
+        &json!({"method": "item/agentMessage/delta", "params": {"turnId": "turn-1", "itemId": "msg-2", "delta": "Latest reply"}}),
+        &mut state,
+    );
+    process_codex_app_server_message(
+        &json!({"method": "item/completed", "params": {"turnId": "turn-1", "item": {"type": "agentMessage", "id": "msg-2", "text": "Latest reply"}}}),
+        &mut state,
+    );
+    assert_eq!(state.agent_chunks, ["Latest reply"]);
+    assert_eq!(state.resolved_agent_text(), "Latest reply");
+}

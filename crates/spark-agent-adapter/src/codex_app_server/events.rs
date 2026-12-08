@@ -12,13 +12,16 @@ use super::tool_calls::{
     file_change_tool_call_payload, status_text, tool_call_payload_from_codex_item,
 };
 use super::CODEX_APP_SERVER_BACKEND;
-use spark_common::segments::append_bounded_tool_output;
+use spark_common::segments::{
+    append_bounded_tool_output, truncate_utf8, LIVE_TOOL_OUTPUT_LIMIT_BYTES,
+};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CodexAppServerTurnState {
     pub agent_chunks: Vec<String>,
     pub plan_chunks: Vec<String>,
     pub command_chunks: Vec<String>,
+    command_chunk_bytes: usize,
     pub final_agent_message: Option<String>,
     pub final_plan_message: Option<String>,
     pub last_token_total: Option<u64>,
@@ -123,6 +126,22 @@ impl CodexAppServerTurnState {
     pub fn resolved_command_text(&self) -> String {
         self.command_chunks.join("").trim().to_string()
     }
+
+    fn push_command_chunk(&mut self, delta: &str) {
+        if self.command_chunk_bytes + 4 > LIVE_TOOL_OUTPUT_LIMIT_BYTES {
+            return;
+        }
+        let remaining = LIVE_TOOL_OUTPUT_LIMIT_BYTES - self.command_chunk_bytes;
+        let chunk = if delta.len() <= remaining {
+            delta.to_string()
+        } else {
+            truncate_utf8(delta, remaining).0
+        };
+        if !chunk.is_empty() {
+            self.command_chunk_bytes += chunk.len();
+            self.command_chunks.push(chunk);
+        }
+    }
 }
 
 pub fn parse_jsonrpc_line(line: &str) -> Option<Value> {
@@ -223,11 +242,26 @@ pub fn process_codex_app_server_message(
                 if let Some(text) = extract_agent_message_text_from_item(item) {
                     let phase = remember_agent_message_phase(item, state)
                         .or_else(|| agent_message_phase(item));
+                    if let Some(id) = item_id.as_deref() {
+                        state.agent_message_phases.remove(id);
+                    }
                     // A completed assistant message supersedes any earlier
-                    // uncompleted stream (e.g. after a silent WebSocket retry).
+                    // uncompleted stream (e.g. after a silent WebSocket retry)
+                    // and any previously completed items' buffered deltas.
                     state.streaming_agent_item = None;
                     state.final_agent_message = Some(text.clone());
                     state.final_agent_item = item_id.clone();
+                    (state.agent_chunks, state.agent_chunk_items) =
+                        std::mem::take(&mut state.agent_chunks)
+                            .into_iter()
+                            .zip(std::mem::take(&mut state.agent_chunk_items))
+                            .filter(|(_, id)| {
+                                id.as_ref().is_some_and(|id| {
+                                    item_id.as_deref() == Some(id.as_str())
+                                        || state.agent_messages_in_flight.contains(id)
+                                })
+                            })
+                            .unzip();
                     events.push(
                         event(
                             TurnStreamEventKind::ContentCompleted,
@@ -242,6 +276,7 @@ pub fn process_codex_app_server_message(
                     );
                 } else if let Some(text) = extract_plan_text_from_item(item) {
                     state.final_plan_message = Some(text.clone());
+                    state.plan_chunks.clear();
                     events.push(
                         event(TurnStreamEventKind::ContentCompleted, "plan_completed")
                             .channel(TurnStreamChannel::Plan)
@@ -364,7 +399,7 @@ pub fn process_codex_app_server_message(
         }
         "item/commandExecution/outputDelta" => {
             if let Some(delta) = object_text(&params, &["delta"]) {
-                state.command_chunks.push(delta.clone());
+                state.push_command_chunk(&delta);
                 let item_id = object_text(&params, &["itemId"]);
                 if let Some(call) = item_id
                     .as_ref()

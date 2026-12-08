@@ -37,32 +37,45 @@ impl WorkspaceConversationService {
         let instructions =
             self.conversation_frame(project_path, conversation_id, &prepared.conversation_handle)?;
         let instructions_sha256 = spark_common::project::sha256_hex(instructions.as_bytes());
-        // The explicit history consumer: read once, after acceptance.
-        let snapshot = repository
-            .read_snapshot(conversation_id, Some(project_path))?
+        let resume = resume_runtime_session(&repository, conversation_id, project_path, prepared);
+        let request_context = repository
+            .read_turn_request_context(
+                conversation_id,
+                Some(project_path),
+                resume.as_ref().map(|(thread_id, _)| thread_id.as_str()),
+            )?
             .ok_or_else(|| {
                 WorkspaceError::NotFound(format!("Conversation {conversation_id} was deleted."))
             })?;
-        // Queued messages are not complete, so they are not history yet.
-        let history = agent_history_from_snapshot(
-            &repository,
-            &snapshot,
-            &[&prepared.user_turn_id, &prepared.assistant_turn_id],
-        )?;
-        let turns = snapshot["turns"].as_array().cloned().unwrap_or_default();
         // Providers that resume a thread keep its first instructions, so a change is announced once.
-        let instructions_changed = turns
-            .iter()
-            .rev()
-            .find_map(|turn| turn["instructions_sha256"].as_str())
+        let instructions_changed = request_context
+            .latest_instructions_sha256
+            .as_deref()
             .is_some_and(|previous| previous != instructions_sha256);
+        // Resumed provider sessions already hold earlier turns and attachments,
+        // so skip the full snapshot + attachment-resolution loop unless starting
+        // a fresh thread (including after a tombstoned `thread_resume_failure`).
+        let history = if resume.is_some() {
+            Vec::new()
+        } else {
+            let snapshot = repository
+                .read_snapshot(conversation_id, Some(project_path))?
+                .ok_or_else(|| {
+                    WorkspaceError::NotFound(format!("Conversation {conversation_id} was deleted."))
+                })?;
+            // Queued messages are not complete, so they are not history yet.
+            agent_history_from_snapshot(
+                &repository,
+                &snapshot,
+                &[&prepared.user_turn_id, &prepared.assistant_turn_id],
+            )?
+        };
         repository.record_request_inputs(
             conversation_id,
             project_path,
             &prepared.assistant_turn_id,
             &instructions_sha256,
         )?;
-        let resume = resume_runtime_session(&repository, conversation_id, project_path, prepared);
 
         let mut metadata = BTreeMap::from([
             (
@@ -84,18 +97,13 @@ impl WorkspaceConversationService {
                 json!(prepared.attachments),
             );
         }
-        if let Some((thread_id, resume)) = resume {
+        if let Some((_thread_id, resume)) = resume {
             metadata.extend(resume);
             // The resumed session's cumulative usage, which the next turn subtracts.
-            let model_usage = turns
-                .iter()
-                .rev()
-                .filter(|turn| turn["app_thread_id"].as_str() == Some(thread_id.as_str()))
-                .find_map(|turn| turn["token_usage"].get("model_usage"));
-            if let Some(model_usage) = model_usage {
+            if let Some(model_usage) = request_context.latest_model_usage {
                 metadata.insert(
                     spark_agent_adapter::MODEL_USAGE_SNAPSHOT_METADATA_KEY.to_string(),
-                    model_usage.clone(),
+                    model_usage,
                 );
             }
         }

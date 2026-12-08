@@ -2418,3 +2418,90 @@ fn direct_child_retry_rejects_ambiguous_ancestor_invocations_without_mutation() 
         }
     }
 }
+
+#[test]
+fn startup_recovery_ignores_completed_runs_without_loading_their_checkpoints() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    std::fs::create_dir_all(&settings.config_dir).expect("config dir");
+    let workdir = temp.path().join("project");
+    std::fs::create_dir_all(&workdir).expect("workdir");
+
+    // Seed historical completed runs whose checkpoints are unparseable as
+    // CheckpointState (valid JSON object, invalid schema). If recovery ever
+    // loaded or deserialized completed runs' checkpoints it would touch them.
+    let store = manufacture_orphaned_waiting_run(&settings, &workdir, "completed-historical-root");
+    store
+        .update_run_record("completed-historical-root", |record| {
+            record.status = "completed".to_string();
+            record.outcome = Some("success".to_string());
+            record.ended_at = Some("2026-07-09T10:05:00Z".to_string());
+        })
+        .expect("complete historical root");
+    store
+        .database()
+        .expect("db")
+        .write_run::<_, spark_storage::StorageError>(|tx| {
+            tx.put_checkpoint("completed-historical-root", &json!({"current_node": 12345}))?;
+            Ok(())
+        })
+        .expect("corrupt completed checkpoint");
+    assert!(
+        store.read_run_meta("completed-historical-root").is_err(),
+        "sanity check: deserializing the completed run's checkpoint must fail"
+    );
+
+    // Seed an active waiting run and an active corrupt-lineage run.
+    manufacture_orphaned_waiting_run(&settings, &workdir, "active-waiting-run");
+    manufacture_orphaned_waiting_run(&settings, &workdir, "active-corrupt-lineage");
+    store
+        .update_run_record("active-corrupt-lineage", |record| {
+            record.parent_node_id = Some("review".to_string());
+        })
+        .expect("corrupt active lineage");
+
+    // Candidate query excludes historical completed runs completely.
+    let (candidates, failed_seeds) = store
+        .list_recovery_candidate_runs()
+        .expect("recovery candidates");
+    let candidate_ids: std::collections::HashSet<&str> =
+        candidates.iter().map(|r| r.run_id.as_str()).collect();
+    assert!(!candidate_ids.contains("completed-historical-root"));
+    assert!(candidate_ids.contains("active-waiting-run"));
+    assert!(candidate_ids.contains("active-corrupt-lineage"));
+    assert!(failed_seeds.is_empty());
+
+    let recovery = blocking_gate_service(&settings).recover_interrupted_runs();
+    assert_eq!(
+        recovery["resumed"],
+        json!(["active-waiting-run"]),
+        "{recovery}"
+    );
+    assert!(
+        recovery["failed"]
+            .as_array()
+            .expect("failed array")
+            .contains(&json!({
+                "run_id": "active-corrupt-lineage",
+                "code": "recovery_missing_lineage"
+            })),
+        "{recovery}"
+    );
+    assert_eq!(
+        store
+            .run_status("completed-historical-root")
+            .expect("completed status")
+            .as_deref(),
+        Some("completed")
+    );
+    let corrupt_record = store
+        .read_run_bundle("active-corrupt-lineage")
+        .expect("corrupt bundle")
+        .and_then(|bundle| bundle.record)
+        .expect("corrupt record");
+    assert_eq!(corrupt_record.status, "failed");
+    assert_eq!(
+        corrupt_record.outcome_reason_code.as_deref(),
+        Some("recovery_missing_lineage")
+    );
+}

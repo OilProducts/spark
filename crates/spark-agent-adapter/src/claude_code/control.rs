@@ -199,7 +199,7 @@ struct Control {
     failure: Option<String>,
     /// Why stdin broke: nothing more reaches the process.
     broken: Option<String>,
-    logs: Vec<AgentRawLogLine>,
+    logs: BoundedRawLog,
 }
 
 impl Control {
@@ -230,7 +230,7 @@ impl Control {
             ended: false,
             failure: None,
             broken: None,
-            logs: Vec::new(),
+            logs: BoundedRawLog::default(),
         }
     }
 
@@ -328,10 +328,8 @@ impl Control {
 
     fn log(&mut self, reason: &str) {
         tracing::warn!(reason, "Claude Code control traffic");
-        self.logs.push(AgentRawLogLine {
-            direction: "control".into(),
-            line: format!("Claude Code control: {reason}"),
-        });
+        self.logs
+            .push("control", format!("Claude Code control: {reason}"));
     }
 
     /// The first failure ends the turn; later ones only log.
@@ -346,10 +344,7 @@ impl Control {
             // Admitted: written in order behind earlier lines. A write that
             // fails later is reported through the connection's status.
             Some(Ok(_written)) => {
-                self.logs.push(AgentRawLogLine {
-                    direction: "stdin".into(),
-                    line,
-                });
+                self.logs.push("stdin", line);
                 return true;
             }
             Some(Err(refused)) => refused,
@@ -924,7 +919,7 @@ impl Worker {
             }
         }
         self.settle(promoted);
-        self.turn.raw_log_lines.append(&mut self.control.logs);
+        self.turn.raw_log_lines.extend_from(&mut self.control.logs);
         let (exit, by_itself) = reap(&mut stdout, &mut status, &stop).await;
         let outcome = if let Some(reason) = self.control.failure.take() {
             // Not resumed: the failure was not the process's.
@@ -983,10 +978,7 @@ impl Worker {
         if line.trim().is_empty() {
             return;
         }
-        self.turn.raw_log_lines.push(AgentRawLogLine {
-            direction: "stdout".to_string(),
-            line: line.clone(),
-        });
+        self.turn.raw_log_lines.push("stdout", line.clone());
         let Ok(mut message) = serde_json::from_str::<Value>(&line) else {
             self.control.log("malformed JSON on stdout");
             return;
@@ -1766,5 +1758,33 @@ mod tests {
         let result =
             json!({"errors": ["[ede_diagnostic] stop_reason=null", "", "API Error: 529", 7]});
         assert_eq!(result_errors(&result), ["API Error: 529"]);
+    }
+
+    #[test]
+    fn bounded_raw_log_caps_line_count_and_byte_budget() {
+        let mut log = BoundedRawLog::default();
+        for index in 0..400 {
+            log.push("stdout", format!("line-{index}"));
+        }
+        assert_eq!(log.lines.len(), MAX_RAW_LOG_LINES);
+        assert_eq!(log.lines.front().unwrap().line, "line-144");
+        assert_eq!(log.lines.back().unwrap().line, "line-399");
+
+        // Oversized single line and repeated large lines stay within MAX_RAW_LOG_BYTES.
+        let huge = "x".repeat(MAX_RAW_LOG_BYTES * 2);
+        log.push("stdout", huge);
+        assert_eq!(log.lines.len(), 1);
+        assert!(log.bytes <= MAX_RAW_LOG_BYTES);
+        assert!(log.lines[0].line.len() <= MAX_RAW_LOG_BYTES);
+
+        let mut other = BoundedRawLog::default();
+        for index in 0..20 {
+            other.push("control", format!("{index}:{}", "y".repeat(32 * 1024)));
+        }
+        log.extend_from(&mut other);
+        assert!(log.lines.len() <= MAX_RAW_LOG_LINES);
+        assert!(log.bytes <= MAX_RAW_LOG_BYTES);
+        let vec = log.into_vec();
+        assert!(vec.iter().map(|entry| entry.line.len()).sum::<usize>() <= MAX_RAW_LOG_BYTES);
     }
 }
