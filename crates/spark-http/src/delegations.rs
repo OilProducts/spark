@@ -75,11 +75,7 @@ pub(crate) fn router() -> Router<HttpAppState> {
 async fn blocking<T: Serialize + Send + 'static>(
     work: impl FnOnce() -> WorkspaceResult<T> + Send + 'static,
 ) -> ApiResult<T> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|error| WorkspaceApiError(WorkspaceError::Internal(error.to_string())))?
-        .map(Json)
-        .map_err(WorkspaceApiError)
+    crate::run_blocking_result(work).await.map(Json)
 }
 
 fn conversations(state: &HttpAppState) -> WorkspaceConversationService {
@@ -387,13 +383,12 @@ async fn proxy_linked_environment(
         .unwrap_or_default();
     let data_dir = state.settings.data_dir.clone();
     let env_id = environment_id.clone();
-    let link_and_token = tokio::task::spawn_blocking(move || {
+    let link_and_token = crate::run_blocking_result(move || {
         EnvironmentRepository::new(&data_dir)
             .link(&env_id)
             .map_err(WorkspaceError::from)
     })
-    .await
-    .map_err(|error| WorkspaceApiError(WorkspaceError::Internal(error.to_string())))??;
+    .await?;
     let Some((link, token)) = link_and_token else {
         return Err(WorkspaceApiError(WorkspaceError::NotFound(format!(
             "No link to environment {environment_id:?}."

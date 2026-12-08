@@ -194,19 +194,30 @@ pub(crate) async fn attractor_dispatch(
         return product_fallback().await.into_response();
     }
     let settings = state.settings.clone();
+    let method = method.to_string();
     let path = uri
         .path_and_query()
         .map(|value| value.as_str())
-        .unwrap_or_else(|| uri.path());
-    let body = String::from_utf8_lossy(&body);
-    let response = attractor_api::handle_attractor_request_with_options(
-        method.as_str(),
-        path,
-        &body,
-        is_json_content_type(&headers),
-        (*settings).clone(),
-        state.runtime_handler_runner_factory.clone(),
-    );
+        .unwrap_or_else(|| uri.path())
+        .to_string();
+    let is_json = is_json_content_type(&headers);
+    let runtime_handler_runner_factory = state.runtime_handler_runner_factory.clone();
+    let response = match crate::run_blocking(move || {
+        let body = String::from_utf8_lossy(&body);
+        attractor_api::handle_attractor_request_with_options(
+            &method,
+            &path,
+            &body,
+            is_json,
+            (*settings).clone(),
+            runtime_handler_runner_factory,
+        )
+    })
+    .await
+    {
+        Ok(response) => response,
+        Err(error) => return error.into_response(),
+    };
     if let Some((disposition, content)) = response.download {
         return (
             [

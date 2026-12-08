@@ -25,7 +25,7 @@ use spark_workspace::live::{
 use spark_workspace::WorkspaceError;
 
 use super::extract::{json_payload, optional_query_payload, query_payload, ConversationQuery};
-use super::{conversation_service, ApiResult};
+use super::{blocking_json, conversation_service, ApiResult};
 use crate::live_hub::WorkspaceLiveHub;
 use crate::{HttpAppState, WorkspaceApiError};
 
@@ -324,10 +324,11 @@ async fn delete_conversation(
     payload: Result<Query<DeleteConversationQuery>, QueryRejection>,
 ) -> ApiResult<ConversationDeleteResponse> {
     let query = query_payload(payload)?;
-    WorkspaceConversationService::new((*settings).clone(), store.clone())
-        .delete_conversation(&conversation_id, &query.project_path)
-        .map(Json)
-        .map_err(Into::into)
+    blocking_json(move || {
+        WorkspaceConversationService::new((*settings).clone(), store.clone())
+            .delete_conversation(&conversation_id, &query.project_path)
+    })
+    .await
 }
 
 async fn get_conversation_segment_tool_output(
@@ -337,10 +338,11 @@ async fn get_conversation_segment_tool_output(
     payload: Result<Query<ConversationQuery>, QueryRejection>,
 ) -> ApiResult<Value> {
     let query = optional_query_payload(payload)?;
-    WorkspaceConversationService::new((*settings).clone(), store.clone())
-        .get_segment_tool_output(&conversation_id, &segment_id, query.project_path.as_deref())
-        .map(Json)
-        .map_err(Into::into)
+    blocking_json(move || {
+        WorkspaceConversationService::new((*settings).clone(), store.clone())
+            .get_segment_tool_output(&conversation_id, &segment_id, query.project_path.as_deref())
+    })
+    .await
 }
 
 async fn pending_attention(
@@ -349,13 +351,15 @@ async fn pending_attention(
     State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
     State(agent_turn_backend): State<Arc<dyn AgentTurnBackend>>,
 ) -> ApiResult<Value> {
-    conversation_service(
-        &settings,
-        &store,
-        &runtime_handler_runner_factory,
-        &agent_turn_backend,
-    )
-    .pending_attention()
-    .map(|items| Json(serde_json::json!({ "items": items })))
-    .map_err(Into::into)
+    blocking_json(move || {
+        conversation_service(
+            &settings,
+            &store,
+            &runtime_handler_runner_factory,
+            &agent_turn_backend,
+        )
+        .pending_attention()
+        .map(|items| serde_json::json!({ "items": items }))
+    })
+    .await
 }

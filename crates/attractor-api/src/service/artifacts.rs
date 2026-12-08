@@ -52,6 +52,9 @@ impl AttractorApiService {
             Err(attractor_runtime::RuntimeStorageError::UnsafeArtifactPath { .. }) => {
                 RuntimeRouteResponse::json(400, json!({"detail": "Invalid artifact path"}))
             }
+            Err(error @ attractor_runtime::RuntimeStorageError::ArtifactTooLarge { .. }) => {
+                RuntimeRouteResponse::json(413, json!({"detail": error.to_string()}))
+            }
             Err(error) => RuntimeRouteResponse::json(500, json!({"detail": error.to_string()})),
         }
     }

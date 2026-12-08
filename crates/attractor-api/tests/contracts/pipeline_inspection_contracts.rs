@@ -515,6 +515,83 @@ fn artifact_endpoint_rejects_symlink_file_escape() {
 }
 
 #[test]
+fn artifact_endpoint_rejects_oversized_files_with_413() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_path = temp.path().join("Project Oversized Artifact");
+    let service = AttractorApiService::new(settings.clone());
+    service.start_pipeline(PipelineStartRequest {
+        wait: Some(true),
+        run_id: Some("run-oversized-artifact".to_string()),
+        flow_name: Some(crate::install_flow(&settings, simple_flow())),
+        working_directory: project_path.to_string_lossy().to_string(),
+        ..PipelineStartRequest::default()
+    });
+
+    let store = RunStore::for_settings(&settings);
+    let bundle = store
+        .read_run_bundle("run-oversized-artifact")
+        .expect("read")
+        .expect("run");
+    let oversized_len = attractor_runtime::MAX_ARTIFACT_READ_BYTES + 1;
+    let huge_path = bundle.paths.artifacts_dir().join("huge.log");
+    fs::File::create(&huge_path)
+        .expect("create")
+        .set_len(oversized_len)
+        .expect("set_len");
+
+    match store.read_artifact(&bundle.paths, "artifacts/huge.log") {
+        Err(attractor_runtime::RuntimeStorageError::ArtifactTooLarge {
+            size_bytes,
+            max_bytes,
+            ..
+        }) => {
+            assert_eq!(size_bytes, oversized_len);
+            assert_eq!(max_bytes, attractor_runtime::MAX_ARTIFACT_READ_BYTES);
+        }
+        other => panic!("expected ArtifactTooLarge, got {other:?}"),
+    }
+
+    for path in [
+        "/attractor/pipelines/run-oversized-artifact/artifacts/artifacts/huge.log",
+        "/attractor/pipelines/run-oversized-artifact/artifacts/artifacts/huge.log?download=1",
+    ] {
+        let response = handle_attractor_request("GET", path, "", settings.clone());
+        assert_eq!(response.status_code, 413, "{path}");
+        assert!(
+            response.body["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("too large")),
+            "{path}: {}",
+            response.body
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        // Containment must be checked before size so symlinks cannot probe outside file sizes.
+        let outside_huge = temp.path().join("outside-huge.bin");
+        fs::File::create(&outside_huge)
+            .expect("create outside")
+            .set_len(oversized_len)
+            .expect("set_len outside");
+        std::os::unix::fs::symlink(
+            &outside_huge,
+            bundle.paths.artifacts_dir().join("escape-huge.bin"),
+        )
+        .expect("symlink");
+        let escape = handle_attractor_request(
+            "GET",
+            "/attractor/pipelines/run-oversized-artifact/artifacts/artifacts/escape-huge.bin",
+            "",
+            settings,
+        );
+        assert_eq!(escape.status_code, 400);
+        assert_eq!(escape.body, json!({"detail": "Invalid artifact path"}));
+    }
+}
+
+#[test]
 fn journal_events_questions_and_mounted_dispatch_preserve_route_shapes() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());

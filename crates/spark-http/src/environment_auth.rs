@@ -214,17 +214,26 @@ pub(crate) async fn require_trust(
     // Resolved before the local check: a peer paired over loopback or the
     // bound host still presents its token and must not revoke it, and a
     // revoked peer token must never fall back to local-owner access.
-    if let Some(secret) = bearer(request.headers()) {
-        match EnvironmentRepository::new(&settings.data_dir).peer_token_status(secret) {
-            Ok(spark_storage::environment::PeerTokenStatus::Active(token_id)) => {
+    if let Some(secret) = bearer(request.headers()).map(str::to_string) {
+        let data_dir = settings.data_dir.clone();
+        let status = match crate::run_blocking(move || {
+            EnvironmentRepository::new(&data_dir).peer_token_status(&secret)
+        })
+        .await
+        {
+            Ok(Ok(status)) => status,
+            Ok(Err(error)) => return WorkspaceApiError(error.into()).into_response(),
+            Err(error) => return error.into_response(),
+        };
+        match status {
+            spark_storage::environment::PeerTokenStatus::Active(token_id) => {
                 request
                     .extensions_mut()
                     .insert(AuthenticatedPeerToken(token_id));
                 return next.run(request).await;
             }
-            Ok(spark_storage::environment::PeerTokenStatus::Revoked) => return unauthorized(),
-            Ok(spark_storage::environment::PeerTokenStatus::Unknown) => {}
-            Err(error) => return WorkspaceApiError(error.into()).into_response(),
+            spark_storage::environment::PeerTokenStatus::Revoked => return unauthorized(),
+            spark_storage::environment::PeerTokenStatus::Unknown => {}
         }
     }
     if is_local_owner(&request) {
@@ -233,11 +242,12 @@ pub(crate) async fn require_trust(
     unauthorized()
 }
 
+static DISPLAY_NAME: OnceLock<String> = OnceLock::new();
+
 /// The machine's name, read once.
 // ponytail: COMPUTERNAME (Windows only), then `hostname`; falls back to "Spark".
 fn display_name() -> &'static str {
-    static NAME: OnceLock<String> = OnceLock::new();
-    NAME.get_or_init(|| {
+    DISPLAY_NAME.get_or_init(|| {
         resolve_display_name(computer_name(&ProcessEnvironment), || {
             std::process::Command::new("hostname")
                 .output()
@@ -245,6 +255,13 @@ fn display_name() -> &'static str {
                 .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
         })
     })
+}
+
+async fn display_name_async() -> Result<&'static str, WorkspaceApiError> {
+    if let Some(name) = DISPLAY_NAME.get() {
+        return Ok(name.as_str());
+    }
+    crate::run_blocking(display_name).await
 }
 
 /// `COMPUTERNAME` names the machine only on Windows; elsewhere a stray value
@@ -275,9 +292,13 @@ fn resolve_display_name(
 /// `GET /environment`: public, readable from any page, so a client can check
 /// a saved origin is the environment it expects before opening it.
 pub(crate) async fn environment_descriptor(State(state): State<HttpAppState>) -> Response {
+    let display_name = match display_name_async().await {
+        Ok(name) => name,
+        Err(error) => return error.into_response(),
+    };
     let mut response = Json(json!({
         "environment_id": state.conversation_store.environment_id(),
-        "display_name": display_name(),
+        "display_name": display_name,
         "protocol_version": PROTOCOL_VERSION,
         "ui_api_version": UI_API_VERSION,
         "spark_version": env!("CARGO_PKG_VERSION"),
@@ -338,9 +359,16 @@ pub(crate) async fn pair(State(state): State<HttpAppState>, request: Request) ->
     let Ok(request) = serde_json::from_slice::<PairRequest>(&body) else {
         return detail(StatusCode::BAD_REQUEST, "Expected {\"code\", \"label\"}.");
     };
-    match EnvironmentRepository::new(&state.settings.data_dir)
-        .pair(request.code.trim(), &request.label)
+    let data_dir = state.settings.data_dir.clone();
+    let paired = match crate::run_blocking(move || {
+        EnvironmentRepository::new(&data_dir).pair(request.code.trim(), &request.label)
+    })
+    .await
     {
+        Ok(result) => result,
+        Err(error) => return error.into_response(),
+    };
+    match paired {
         Ok(Some((token, secret))) => Json(json!({
             "environment_id": state.conversation_store.environment_id(),
             "token_id": token.token_id,
@@ -386,9 +414,13 @@ async fn create_pairing_code(
             spark_workspace::WorkspaceError::Validation(format!("Invalid request: {error}"))
         })?
     };
-    let (code, expires_at) = EnvironmentRepository::new(&state.settings.data_dir)
-        .create_pairing_code(request.label.trim())
-        .map_err(spark_workspace::WorkspaceError::from)?;
+    let data_dir = state.settings.data_dir.clone();
+    let (code, expires_at) = crate::run_blocking_result(move || {
+        EnvironmentRepository::new(&data_dir)
+            .create_pairing_code(request.label.trim())
+            .map_err(spark_workspace::WorkspaceError::from)
+    })
+    .await?;
     Ok(Json(json!({
         "environment_id": state.conversation_store.environment_id(),
         "code": code,
@@ -403,17 +435,20 @@ async fn list_tokens(
     current: Option<Extension<AuthenticatedPeerToken>>,
 ) -> Result<Json<Value>, WorkspaceApiError> {
     let current = current.map(|Extension(AuthenticatedPeerToken(id))| id);
-    let tokens = EnvironmentRepository::new(&settings.data_dir)
-        .tokens()
-        .map_err(spark_workspace::WorkspaceError::from)?
-        .into_iter()
-        .map(|token| {
-            let is_current = current.as_deref() == Some(token.token_id.as_str());
-            let mut token = json!(token);
-            token["is_current"] = json!(is_current);
-            token
-        })
-        .collect::<Vec<_>>();
+    let tokens = crate::run_blocking_result(move || {
+        EnvironmentRepository::new(&settings.data_dir)
+            .tokens()
+            .map_err(spark_workspace::WorkspaceError::from)
+    })
+    .await?
+    .into_iter()
+    .map(|token| {
+        let is_current = current.as_deref() == Some(token.token_id.as_str());
+        let mut token = json!(token);
+        token["is_current"] = json!(is_current);
+        token
+    })
+    .collect::<Vec<_>>();
     Ok(Json(json!({"tokens": tokens})))
 }
 
@@ -430,22 +465,26 @@ async fn revoke_token(
         )
         .into());
     }
-    let repository = EnvironmentRepository::new(&settings.data_dir);
-    let revoked = repository
-        .revoke_token(&token_id)
-        .map_err(spark_workspace::WorkspaceError::from)?;
-    if !revoked
-        && !repository
-            .tokens()
-            .map_err(spark_workspace::WorkspaceError::from)?
-            .iter()
-            .any(|token| token.token_id == token_id)
-    {
-        return Err(spark_workspace::WorkspaceError::NotFound(format!(
-            "Unknown token: {token_id}"
-        ))
-        .into());
-    }
+    let token_id_for_work = token_id.clone();
+    crate::run_blocking_result(move || {
+        let repository = EnvironmentRepository::new(&settings.data_dir);
+        let revoked = repository
+            .revoke_token(&token_id_for_work)
+            .map_err(spark_workspace::WorkspaceError::from)?;
+        if !revoked
+            && !repository
+                .tokens()
+                .map_err(spark_workspace::WorkspaceError::from)?
+                .iter()
+                .any(|token| token.token_id == token_id_for_work)
+        {
+            return Err(spark_workspace::WorkspaceError::NotFound(format!(
+                "Unknown token: {token_id_for_work}"
+            )));
+        }
+        Ok(())
+    })
+    .await?;
     Ok(Json(json!({"token_id": token_id, "revoked": true})))
 }
 

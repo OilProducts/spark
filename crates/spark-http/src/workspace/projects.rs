@@ -14,10 +14,10 @@ use spark_storage::ConversationStore;
 use spark_storage::{DeletedProjectRecord, ProjectRecord};
 use spark_workspace::conversations::WorkspaceConversationService;
 use spark_workspace::projects::{ProjectRegistrationRequest, ProjectStateUpdate};
-use spark_workspace::{BrowseResponse, ProjectMetadata, WorkspaceError, WorkspaceProjectService};
+use spark_workspace::{BrowseResponse, ProjectMetadata, WorkspaceProjectService};
 
 use super::extract::{json_payload, query_payload};
-use super::ApiResult;
+use super::{blocking_json, ApiResult};
 use crate::HttpAppState;
 
 pub(super) fn router() -> Router<HttpAppState> {
@@ -62,10 +62,7 @@ struct ProjectStateUpdateBody {
 async fn list_projects(
     State(settings): State<Arc<SparkSettings>>,
 ) -> ApiResult<Vec<ProjectRecord>> {
-    WorkspaceProjectService::new((*settings).clone())
-        .list_projects()
-        .map(Json)
-        .map_err(Into::into)
+    blocking_json(move || WorkspaceProjectService::new((*settings).clone()).list_projects()).await
 }
 
 async fn register_project(
@@ -74,9 +71,10 @@ async fn register_project(
     payload: Result<Json<ProjectRegistrationRequest>, JsonRejection>,
 ) -> ApiResult<ProjectRecord> {
     let request = json_payload(payload)?;
-    let record =
-        WorkspaceProjectService::new((*settings).clone()).register_project(&store, request)?;
-    Ok(Json(record))
+    blocking_json(move || {
+        WorkspaceProjectService::new((*settings).clone()).register_project(&store, request)
+    })
+    .await
 }
 
 async fn update_project_state(
@@ -86,16 +84,18 @@ async fn update_project_state(
 ) -> ApiResult<ProjectRecord> {
     let request = json_payload(payload)?;
     let is_favorite = request.is_favorite.map(|value| value.unwrap_or(false));
-    let record = WorkspaceProjectService::new((*settings).clone()).update_project_state(
-        &store,
-        ProjectStateUpdate {
-            project_path: request.project_path,
-            last_accessed_at: request.last_accessed_at,
-            is_favorite,
-            active_conversation_id: request.active_conversation_id,
-        },
-    )?;
-    Ok(Json(record))
+    blocking_json(move || {
+        WorkspaceProjectService::new((*settings).clone()).update_project_state(
+            &store,
+            ProjectStateUpdate {
+                project_path: request.project_path,
+                last_accessed_at: request.last_accessed_at,
+                is_favorite,
+                active_conversation_id: request.active_conversation_id,
+            },
+        )
+    })
+    .await
 }
 
 async fn delete_project(
@@ -110,13 +110,12 @@ async fn delete_project(
         store,
         agent_turn_backend,
     );
-    let deleted = tokio::task::spawn_blocking(move || {
+    blocking_json(move || {
         WorkspaceProjectService::new((*settings).clone())
             .delete_project(&conversations, &query.project_path)
+            .map(DeletedProjectRecordWithStatus::from)
     })
     .await
-    .map_err(|error| WorkspaceError::Internal(format!("project deletion failed: {error}")))??;
-    Ok(Json(DeletedProjectRecordWithStatus::from(deleted)))
 }
 
 async fn project_metadata(
@@ -124,10 +123,10 @@ async fn project_metadata(
     payload: Result<Query<ProjectMetadataQuery>, QueryRejection>,
 ) -> ApiResult<ProjectMetadata> {
     let query = query_payload(payload)?;
-    WorkspaceProjectService::new((*settings).clone())
-        .project_metadata(&query.directory)
-        .map(Json)
-        .map_err(Into::into)
+    blocking_json(move || {
+        WorkspaceProjectService::new((*settings).clone()).project_metadata(&query.directory)
+    })
+    .await
 }
 
 async fn browse_project_directories(
@@ -135,10 +134,11 @@ async fn browse_project_directories(
     payload: Result<Query<BrowseQuery>, QueryRejection>,
 ) -> ApiResult<BrowseResponse> {
     let query = query_payload(payload)?;
-    WorkspaceProjectService::new((*settings).clone())
-        .browse_project_directories(query.path.as_deref())
-        .map(Json)
-        .map_err(Into::into)
+    blocking_json(move || {
+        WorkspaceProjectService::new((*settings).clone())
+            .browse_project_directories(query.path.as_deref())
+    })
+    .await
 }
 
 #[derive(Debug, serde::Serialize)]

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::Router;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use spark_common::settings::SparkSettings;
@@ -13,7 +13,7 @@ use spark_storage::ConversationStore;
 use spark_workspace::WorkspaceError;
 
 use super::extract::{query_payload, ProjectConversationsQuery};
-use super::ApiResult;
+use super::{blocking_json, ApiResult};
 use crate::HttpAppState;
 
 pub(super) fn router() -> Router<HttpAppState> {
@@ -31,10 +31,13 @@ async fn list_roles(
     payload: Result<Query<ProjectConversationsQuery>, QueryRejection>,
 ) -> ApiResult<Value> {
     let query = query_payload(payload)?;
-    let roles =
-        spark_workspace::roles::WorkspaceRoleService::new((*settings).clone(), store.clone())
-            .list(&query.project_path)?;
-    Ok(Json(json!({ "roles": roles })))
+    blocking_json(move || {
+        let roles =
+            spark_workspace::roles::WorkspaceRoleService::new((*settings).clone(), store.clone())
+                .list(&query.project_path)?;
+        Ok(json!({ "roles": roles }))
+    })
+    .await
 }
 
 #[derive(Debug, Deserialize)]
@@ -56,9 +59,7 @@ async fn list_definitions(
     payload: Result<Query<DefinitionsQuery>, QueryRejection>,
 ) -> ApiResult<Value> {
     let query = query_payload(payload)?;
-    Ok(Json(
-        definition_service(&settings, &store).list(&query.project_path)?,
-    ))
+    blocking_json(move || definition_service(&settings, &store).list(&query.project_path)).await
 }
 
 async fn get_role_file(
@@ -68,9 +69,10 @@ async fn get_role_file(
     payload: Result<Query<DefinitionsQuery>, QueryRejection>,
 ) -> ApiResult<spark_workspace::definitions::RoleFileDetail> {
     let query = query_payload(payload)?;
-    Ok(Json(
-        definition_service(&settings, &store).role_file(&query.project_path, &name)?,
-    ))
+    blocking_json(move || {
+        definition_service(&settings, &store).role_file(&query.project_path, &name)
+    })
+    .await
 }
 
 async fn get_role_memory(
@@ -80,11 +82,14 @@ async fn get_role_memory(
     payload: Result<Query<DefinitionsQuery>, QueryRejection>,
 ) -> ApiResult<Value> {
     let query = query_payload(payload)?;
-    Ok(Json(definition_service(&settings, &store).memory(
-        &query.project_path,
-        &name,
-        query.file.as_deref(),
-    )?))
+    blocking_json(move || {
+        definition_service(&settings, &store).memory(
+            &query.project_path,
+            &name,
+            query.file.as_deref(),
+        )
+    })
+    .await
 }
 
 async fn control_role(
@@ -94,7 +99,7 @@ async fn control_role(
     query: Result<Query<ProjectConversationsQuery>, QueryRejection>,
 ) -> ApiResult<spark_workspace::roles::RoleRecord> {
     let query = query_payload(query)?;
-    let role = tokio::task::spawn_blocking(move || {
+    blocking_json(move || {
         let service =
             spark_workspace::roles::WorkspaceRoleService::new((*settings).clone(), store.clone());
         let project = query.project_path.as_str();
@@ -105,6 +110,4 @@ async fn control_role(
         }
     })
     .await
-    .map_err(|error| WorkspaceError::Internal(format!("role task failed: {error}")))??;
-    Ok(Json(role))
 }

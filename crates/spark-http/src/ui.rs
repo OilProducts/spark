@@ -11,9 +11,12 @@ use spark_common::settings::SparkSettings;
 use crate::json::json_detail;
 
 pub(crate) async fn serve_index(State(settings): State<Arc<SparkSettings>>) -> Response {
-    let Some(resource) = spark_assets::frontend::load_index(&settings) else {
-        return json_detail(StatusCode::NOT_FOUND, "UI index not found");
-    };
+    let resource =
+        match crate::run_blocking(move || spark_assets::frontend::load_index(&settings)).await {
+            Ok(Some(resource)) => resource,
+            Ok(None) => return json_detail(StatusCode::NOT_FOUND, "UI index not found"),
+            Err(error) => return error.into_response(),
+        };
     // The index names the current build's hashed bundles, so check for a new one on every load.
     let mut response = serve_resource(resource, "text/html; charset=utf-8");
     response
@@ -23,9 +26,12 @@ pub(crate) async fn serve_index(State(settings): State<Arc<SparkSettings>>) -> R
 }
 
 pub(crate) async fn serve_favicon(State(settings): State<Arc<SparkSettings>>) -> Response {
-    let Some(resource) = spark_assets::frontend::load_favicon(&settings) else {
-        return json_detail(StatusCode::NOT_FOUND, "Asset not found");
-    };
+    let resource =
+        match crate::run_blocking(move || spark_assets::frontend::load_favicon(&settings)).await {
+            Ok(Some(resource)) => resource,
+            Ok(None) => return json_detail(StatusCode::NOT_FOUND, "Asset not found"),
+            Err(error) => return error.into_response(),
+        };
     serve_resource(resource, "image/png")
 }
 
@@ -33,7 +39,15 @@ pub(crate) async fn serve_asset(
     State(settings): State<Arc<SparkSettings>>,
     Path(asset_path): Path<String>,
 ) -> Response {
-    match spark_assets::frontend::load_asset(&settings, &format!("assets/{asset_path}")) {
+    let loaded = match crate::run_blocking(move || {
+        spark_assets::frontend::load_asset(&settings, &format!("assets/{asset_path}"))
+    })
+    .await
+    {
+        Ok(loaded) => loaded,
+        Err(error) => return error.into_response(),
+    };
+    match loaded {
         Ok(Some(resource)) => {
             let content_type = content_type_for_asset(resource.logical_path());
             // Vite puts a content hash in every bundle name, so a name never changes content.

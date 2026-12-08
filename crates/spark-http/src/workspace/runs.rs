@@ -22,7 +22,7 @@ use spark_workspace::live::mutation_ack_wire;
 use spark_workspace::WorkspaceError;
 
 use super::extract::{json_payload, raw_json_object, raw_json_payload, typed_json_object};
-use super::{conversation_service, ApiResult};
+use super::{blocking_json, conversation_service, ApiResult};
 use crate::{HttpAppState, WorkspaceApiError};
 
 pub(super) fn router() -> Router<HttpAppState> {
@@ -49,14 +49,16 @@ async fn create_flow_run_request_by_handle(
     payload: Result<Json<FlowRunRequestCreateByHandleRequest>, JsonRejection>,
 ) -> ApiResult<Value> {
     let request = json_payload(payload)?;
-    let payload = conversation_service(
-        &settings,
-        &store,
-        &runtime_handler_runner_factory,
-        &agent_turn_backend,
-    )
-    .create_flow_run_request_by_handle(&conversation_handle, request)?;
-    Ok(Json(payload))
+    blocking_json(move || {
+        conversation_service(
+            &settings,
+            &store,
+            &runtime_handler_runner_factory,
+            &agent_turn_backend,
+        )
+        .create_flow_run_request_by_handle(&conversation_handle, request)
+    })
+    .await
 }
 
 async fn review_flow_run_request(
@@ -68,15 +70,17 @@ async fn review_flow_run_request(
     payload: Result<Json<FlowRunRequestReviewRequest>, JsonRejection>,
 ) -> ApiResult<Value> {
     let request = json_payload(payload)?;
-    let service = conversation_service(
-        &settings,
-        &store,
-        &runtime_handler_runner_factory,
-        &agent_turn_backend,
-    );
-    let ack = service.review_flow_run_request(&conversation_id, &request_id, request)?;
-    let ack = mutation_ack_wire(&service, ack)?;
-    Ok(Json(ack))
+    blocking_json(move || {
+        let service = conversation_service(
+            &settings,
+            &store,
+            &runtime_handler_runner_factory,
+            &agent_turn_backend,
+        );
+        let ack = service.review_flow_run_request(&conversation_id, &request_id, request)?;
+        mutation_ack_wire(&service, ack)
+    })
+    .await
 }
 
 async fn launch_workspace_run(
@@ -93,13 +97,16 @@ async fn launch_workspace_run(
         return Err(WorkspaceError::Validation("run_id is not accepted here.".into()).into());
     }
     let request: RunLaunchRequest = typed_json_object(object)?;
-    let payload = conversation_service(
-        &settings,
-        &store,
-        &runtime_handler_runner_factory,
-        &agent_turn_backend,
-    )
-    .launch_workspace_run(request)?;
+    let payload = crate::run_blocking_result(move || {
+        conversation_service(
+            &settings,
+            &store,
+            &runtime_handler_runner_factory,
+            &agent_turn_backend,
+        )
+        .launch_workspace_run(request)
+    })
+    .await?;
     Ok(Json(payload).into_response())
 }
 
@@ -113,13 +120,16 @@ async fn retry_workspace_run(
     body: Bytes,
 ) -> Result<Response, WorkspaceApiError> {
     let request: RunRetryRequest = raw_json_payload(&headers, &body)?;
-    let payload = conversation_service(
-        &settings,
-        &store,
-        &runtime_handler_runner_factory,
-        &agent_turn_backend,
-    )
-    .retry_workspace_run(&run_id, request)?;
+    let payload = crate::run_blocking_result(move || {
+        conversation_service(
+            &settings,
+            &store,
+            &runtime_handler_runner_factory,
+            &agent_turn_backend,
+        )
+        .retry_workspace_run(&run_id, request)
+    })
+    .await?;
     Ok(Json(payload).into_response())
 }
 
@@ -133,12 +143,15 @@ async fn continue_workspace_run(
     body: Bytes,
 ) -> Result<Response, WorkspaceApiError> {
     let request: RunContinueRequest = raw_json_payload(&headers, &body)?;
-    let payload = conversation_service(
-        &settings,
-        &store,
-        &runtime_handler_runner_factory,
-        &agent_turn_backend,
-    )
-    .continue_workspace_run(&run_id, request)?;
+    let payload = crate::run_blocking_result(move || {
+        conversation_service(
+            &settings,
+            &store,
+            &runtime_handler_runner_factory,
+            &agent_turn_backend,
+        )
+        .continue_workspace_run(&run_id, request)
+    })
+    .await?;
     Ok(Json(payload).into_response())
 }
