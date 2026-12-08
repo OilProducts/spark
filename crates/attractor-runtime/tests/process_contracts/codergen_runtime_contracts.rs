@@ -1320,7 +1320,7 @@ fn node_transcripts_keep_streamed_subagent_text_and_tool_output() {
     assert!(
         mid_run
             .iter()
-            .any(|frame| frame["delta_kind"] == "segment_text" && frame["text"] == "Checking "),
+            .any(|frame| frame["delta_kind"] == "segment_delta" && frame["delta"] == "Checking "),
         "{mid_run:?}"
     );
 

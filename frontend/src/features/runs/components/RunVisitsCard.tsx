@@ -143,6 +143,10 @@ interface RunVisitsCardProps {
     timelineError: string | null
     /** The journal hasn't loaded yet, so no steps says nothing. */
     stepsLoading?: boolean
+    /** Whether older journal pages are available to load on demand. */
+    hasOlderJournal?: boolean
+    isLoadingOlderJournal?: boolean
+    onLoadOlderJournal?: () => void
     /** The node selected on the graph; its visits are highlighted. */
     selectedNodeId: string | null
     onSelectNode: (nodeId: string | null) => void
@@ -173,6 +177,9 @@ export function RunVisitsCard({
     isLive,
     timelineError,
     stepsLoading = false,
+    hasOlderJournal = false,
+    isLoadingOlderJournal = false,
+    onLoadOlderJournal,
     selectedNodeId,
     onSelectNode,
     onOpenRun,
@@ -374,7 +381,14 @@ export function RunVisitsCard({
     const details = (
         <div ref={detailsRef} data-testid="run-visit-details" className={cn('min-w-0 flex-1', isNarrowViewport ? 'scroll-mt-16' : graphPane ? 'shrink-0' : 'min-h-0 overflow-y-auto')}>
             {showJournal ? (
-                <RunJournal journal={journal} flowNodes={flowNodes} timelineError={timelineError} />
+                <RunJournal
+                    journal={journal}
+                    flowNodes={flowNodes}
+                    timelineError={timelineError}
+                    hasOlderJournal={hasOlderJournal}
+                    isLoadingOlderJournal={isLoadingOlderJournal}
+                    onLoadOlderJournal={onLoadOlderJournal}
+                />
             ) : selected === 'status' ? (
                 renderStatus(openFromDetails)
             ) : selected === 'context' ? (
@@ -502,6 +516,21 @@ export function RunVisitsCard({
                         <p data-testid="run-visits-empty" className="px-2.5 py-2 text-sm text-muted-foreground">
                             No visits have been recorded for this run yet.
                         </p>
+                    ) : null}
+                    {hasOlderJournal && onLoadOlderJournal ? (
+                        <div className="px-2 py-1">
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                data-testid="run-load-older-journal"
+                                disabled={isLoadingOlderJournal}
+                                onClick={onLoadOlderJournal}
+                                className="w-full justify-start text-xs text-muted-foreground hover:text-foreground"
+                            >
+                                {isLoadingOlderJournal ? 'Loading earlier steps…' : 'Load earlier steps'}
+                            </Button>
+                        </div>
                     ) : null}
                     {visits.map((visit) => {
                         const isSelected = !showJournal && visit === selected
@@ -1175,10 +1204,20 @@ function JournalEntryText({ line, detail, className }: { line: string; detail: s
 
 const JOURNAL_DAY = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })
 
-function RunJournal({ journal, flowNodes, timelineError }: {
+function RunJournal({
+    journal,
+    flowNodes,
+    timelineError,
+    hasOlderJournal = false,
+    isLoadingOlderJournal = false,
+    onLoadOlderJournal,
+}: {
     journal: TimelineEventEntry[]
     flowNodes: Record<string, VisitFlowNode>
     timelineError: string | null
+    hasOlderJournal?: boolean
+    isLoadingOlderJournal?: boolean
+    onLoadOlderJournal?: () => void
 }) {
     // Steps read as the Steps list names them; a child flow's nodes are not in this flow.
     const nodeLabel = (nodeId: string, scope: TimelineEventEntry['sourceScope']) => (
@@ -1214,6 +1253,20 @@ function RunJournal({ journal, flowNodes, timelineError }: {
                 ) : null}
             </div>
             {timelineError ? <InlineError data-testid="run-event-timeline-error">{timelineError}</InlineError> : null}
+            {hasOlderJournal && onLoadOlderJournal ? (
+                <div>
+                    <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        data-testid="run-journal-load-older"
+                        disabled={isLoadingOlderJournal}
+                        onClick={onLoadOlderJournal}
+                    >
+                        {isLoadingOlderJournal ? 'Loading earlier entries…' : 'Load earlier entries'}
+                    </Button>
+                </div>
+            ) : null}
             <ol className="flex flex-col gap-1 text-sm">
                 {entries.map((event) => {
                     const date = new Date(event.receivedAt)

@@ -29,7 +29,7 @@ type UseConversationStreamArgs = {
     ) => void
     applyTransientConversationEvent: (
         projectPath: string,
-        event: ConversationStreamDeltaEventResponse,
+        event: ConversationStreamDeltaEventResponse | readonly ConversationStreamDeltaEventResponse[],
         source?: string,
     ) => unknown
     resetConversation: (conversationId: string) => void
@@ -63,6 +63,54 @@ export function useConversationStream(args: UseConversationStreamArgs) {
         const thinkingKey = conversationThinkingKey(activeConversationId)
         // A conversation missing on a reopen after a reset is gone; on a first open it is a new thread.
         let afterReset = false
+        let pendingDeltas: ConversationStreamDeltaEventResponse[] = []
+        let deltaFrameId: number | null = null
+
+        const cancelDeltaFrame = () => {
+            if (deltaFrameId !== null && typeof cancelAnimationFrame === 'function') {
+                cancelAnimationFrame(deltaFrameId)
+            }
+            deltaFrameId = null
+        }
+
+        const flushPendingDeltas = () => {
+            cancelDeltaFrame()
+            if (pendingDeltas.length === 0) {
+                return
+            }
+            const batch = pendingDeltas
+            pendingDeltas = []
+            argsRef.current.applyTransientConversationEvent(activeProjectPath, batch, 'event-stream')
+        }
+
+        const scheduleDeltaFrame = () => {
+            if (deltaFrameId !== null || typeof requestAnimationFrame !== 'function') {
+                return
+            }
+            deltaFrameId = requestAnimationFrame(() => {
+                deltaFrameId = null
+                if (isCancelled || pendingDeltas.length === 0) {
+                    return
+                }
+                const batch = pendingDeltas
+                pendingDeltas = []
+                argsRef.current.applyTransientConversationEvent(activeProjectPath, batch, 'event-stream')
+                scheduleDeltaFrame()
+            })
+        }
+
+        const enqueueStreamDelta = (delta: ConversationStreamDeltaEventResponse) => {
+            if (typeof requestAnimationFrame !== 'function') {
+                argsRef.current.applyTransientConversationEvent(activeProjectPath, delta, 'event-stream')
+                return
+            }
+            if (deltaFrameId === null) {
+                argsRef.current.applyTransientConversationEvent(activeProjectPath, delta, 'event-stream')
+                scheduleDeltaFrame()
+                return
+            }
+            pendingDeltas.push(delta)
+        }
 
         const loadWindow = async () => {
             const sequence = ++issued
@@ -71,6 +119,7 @@ export function useConversationStream(args: UseConversationStreamArgs) {
                 const page = await fetchConversationPageValidated(activeConversationId, activeProjectPath)
                 if (!isCancelled && sequence === issued) {
                     afterReset = false
+                    flushPendingDeltas()
                     argsRef.current.applyConversationPage(activeProjectPath, page, 'window', 'page-fetch')
                     argsRef.current.onLoadStateChange?.(false)
                 }
@@ -90,6 +139,8 @@ export function useConversationStream(args: UseConversationStreamArgs) {
         }
 
         const reset = () => {
+            cancelDeltaFrame()
+            pendingDeltas = []
             afterReset = true
             argsRef.current.resetConversation(activeConversationId)
             void loadWindow()
@@ -121,6 +172,7 @@ export function useConversationStream(args: UseConversationStreamArgs) {
                         issued += 1
                         argsRef.current.onLoadStateChange?.(false)
                     }
+                    flushPendingDeltas()
                     argsRef.current.applyConversationPage(activeProjectPath, page, 'window', 'event-stream-window')
                 } else if (detail.type === 'conversation.changes') {
                     const batch = parseConversationBatchResponse(detail.payload, LIVE_ENDPOINT)
@@ -129,6 +181,7 @@ export function useConversationStream(args: UseConversationStreamArgs) {
                         reset()
                         return
                     }
+                    flushPendingDeltas()
                     argsRef.current.applyConversationBatch(activeProjectPath, activeConversationId, batch, 'live', 'event-stream')
                 } else if (detail.type === 'conversation.reset') {
                     parseConversationResetResponse(detail.payload, LIVE_ENDPOINT)
@@ -137,7 +190,7 @@ export function useConversationStream(args: UseConversationStreamArgs) {
                     // Transient deltas render live but are droppable and never committed.
                     const delta = parseConversationStreamDeltaEventResponse(detail.payload)
                     if (delta) {
-                        argsRef.current.applyTransientConversationEvent(activeProjectPath, delta, 'event-stream')
+                        enqueueStreamDelta(delta)
                     }
                 }
             } catch {
@@ -155,6 +208,8 @@ export function useConversationStream(args: UseConversationStreamArgs) {
 
         return () => {
             isCancelled = true
+            cancelDeltaFrame()
+            pendingDeltas = []
             argsRef.current.onLoadStateChange?.(false)
             window.removeEventListener('spark:conversation-live-event', handleLiveEvent)
         }

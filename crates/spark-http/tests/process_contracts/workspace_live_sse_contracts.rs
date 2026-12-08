@@ -996,7 +996,8 @@ async fn live_route_streams_transient_deltas_with_stream_sequence_cursors() {
             turn_completed = true;
         }
         streamed |= envelope["type"] == "conversation.stream_delta"
-            && envelope["payload"]["text"] == "Streaming.";
+            && envelope["payload"]["delta_kind"] == "segment_delta"
+            && envelope["payload"]["delta"] == "eaming.";
         envelopes.push(envelope);
         if turn_completed && streamed {
             break;
@@ -1028,13 +1029,24 @@ async fn live_route_streams_transient_deltas_with_stream_sequence_cursors() {
     sorted.sort_unstable();
     sorted.dedup();
     assert_eq!(sequences, sorted, "stream sequences strictly increase");
-    // Each frame carries its open segment's whole text so far.
-    let texts = deltas
+    // Each frame carries an incremental delta chained by prev_stream_sequence.
+    let segment_deltas: Vec<&Value> = deltas
         .iter()
-        .filter(|delta| delta["payload"]["delta_kind"] == "segment_text")
-        .map(|delta| delta["payload"]["text"].as_str().unwrap_or_default())
+        .copied()
+        .filter(|delta| delta["payload"]["delta_kind"] == "segment_delta")
+        .collect();
+    let delta_texts = segment_deltas
+        .iter()
+        .map(|delta| delta["payload"]["delta"].as_str().unwrap_or_default())
         .collect::<Vec<_>>();
-    assert_eq!(texts, ["Str", "Streaming."]);
+    assert_eq!(delta_texts, ["Str", "eaming."]);
+    assert!(segment_deltas[0]["payload"]
+        .get("prev_stream_sequence")
+        .is_none());
+    assert_eq!(
+        segment_deltas[1]["payload"]["prev_stream_sequence"],
+        segment_deltas[0]["payload"]["stream_sequence"]
+    );
 
     // The pending request-user-input mid-turn commit publishes durable
     // segment upserts with real revision cursors.
@@ -1205,7 +1217,7 @@ async fn live_turn_updates_survive_mid_turn_reads_flow_launches_and_title_commit
         last_sequence = envelope["payload"]["stream_sequence"]
             .as_i64()
             .expect("sequence");
-        if envelope["payload"]["text"] == "Half done." {
+        if envelope["payload"]["delta"] == "Half done." {
             break;
         }
     }
@@ -1292,8 +1304,9 @@ async fn live_turn_updates_survive_mid_turn_reads_flow_launches_and_title_commit
         if envelope["type"] == "conversation.stream_delta"
             && envelope["payload"]["turn_id"] == turn_id.as_str()
         {
-            streamed |= envelope["payload"]["delta_kind"] == "segment_text"
-                && envelope["payload"]["text"] == "Half done. All done.";
+            streamed |= envelope["payload"]["delta_kind"] == "segment_delta"
+                && envelope["payload"]["delta"] == " All done."
+                && envelope["payload"]["prev_stream_sequence"] == json!(last_sequence);
             late_deltas.push(envelope["payload"].clone());
         }
         completed |= carried(std::slice::from_ref(&envelope), "turn")
@@ -5444,4 +5457,258 @@ async fn startup_recovery_delivers_terminal_triggers_and_inbox_without_dropping_
             }
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_route_synthesizes_segment_text_for_late_join_from_accumulated_segment_deltas() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_path = temp.path().join("project");
+    fs::create_dir_all(&project_path).expect("project");
+    let project = project_path.to_string_lossy().to_string();
+    let conversation_id = "conversation-late-join-delta";
+    seed_conversation(&settings, &project_path, conversation_id);
+
+    let final_answer = content_completed(
+        TurnStreamChannel::Assistant,
+        "Part 1 Part 2 Part 3",
+        "app-turn-late",
+        "final-answer",
+    );
+    let (open_gate, gate) = std::sync::mpsc::channel();
+    let app = crate::store_app(
+        settings.clone(),
+        Arc::new(GatedStreamingBackend {
+            before: vec![
+                content_delta("Part 1 ", "app-turn-late", "final-answer"),
+                content_delta("Part 2", "app-turn-late", "final-answer"),
+            ],
+            after: vec![
+                content_delta(" Part 3", "app-turn-late", "final-answer"),
+                final_answer.clone(),
+            ],
+            output: AgentTurnOutput {
+                events: vec![final_answer],
+                final_assistant_text: Some("Part 1 Part 2 Part 3".to_string()),
+                ..AgentTurnOutput::default()
+            },
+            gate: std::sync::Mutex::new(gate),
+        }),
+    );
+
+    let (generation, high) = store_cursor(&settings);
+    let live_one = request(
+        app.clone(),
+        "GET",
+        &conversation_live_uri(conversation_id, &project_path, Some((&generation, high))),
+        None,
+    )
+    .await;
+    let mut stream_one = live_one.into_body().into_data_stream();
+    assert_eq!(
+        next_envelope(&mut stream_one).await["payload"]["rows"],
+        json!([])
+    );
+
+    let posted = request(
+        app.clone(),
+        "POST",
+        &format!("/workspace/api/conversations/{conversation_id}/turns"),
+        Some(json!({"project_path": project, "message": "Stream in parts."})),
+    )
+    .await;
+    assert_eq!(posted.status(), StatusCode::OK);
+
+    // First subscriber receives incremental segment_delta frames.
+    let mut saw_part2_seq = None;
+    while saw_part2_seq.is_none() {
+        let envelope = next_envelope(&mut stream_one).await;
+        if envelope["type"] == "conversation.stream_delta"
+            && envelope["payload"]["delta_kind"] == "segment_delta"
+            && envelope["payload"]["delta"] == "Part 2"
+        {
+            saw_part2_seq = envelope["payload"]["stream_sequence"].as_u64();
+        }
+    }
+    let part2_seq = saw_part2_seq.unwrap();
+
+    // Late-join subscriber receives a synthesized segment_text frame with the
+    // full accumulated text so far, then receives subsequent live segment_delta.
+    let late = request(
+        app.clone(),
+        "GET",
+        &conversation_live_uri(conversation_id, &project_path, None),
+        None,
+    )
+    .await;
+    let mut late_stream = late.into_body().into_data_stream();
+    let window = next_envelope(&mut late_stream).await;
+    assert_eq!(window["type"], "conversation.window");
+    let replay = next_envelope(&mut late_stream).await;
+    assert_eq!(replay["type"], "conversation.stream_delta");
+    assert_eq!(replay["payload"]["delta_kind"], "segment_text");
+    assert_eq!(replay["payload"]["text"], "Part 1 Part 2");
+    assert_eq!(replay["payload"]["stream_sequence"], part2_seq);
+
+    open_gate.send(()).expect("open gate");
+    let mut saw_part3 = false;
+    while !saw_part3 {
+        let envelope = next_envelope(&mut late_stream).await;
+        if envelope["type"] == "conversation.stream_delta"
+            && envelope["payload"]["delta_kind"] == "segment_delta"
+            && envelope["payload"]["delta"] == " Part 3"
+        {
+            assert_eq!(envelope["payload"]["prev_stream_sequence"], part2_seq);
+            saw_part3 = true;
+        }
+    }
+}
+
+#[tokio::test]
+async fn live_route_runs_overview_cursor_resumes_incrementally_and_falls_back_on_generation_mismatch(
+) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_path = temp.path().join("project");
+    fs::create_dir_all(&project_path).expect("project");
+    let project_str = project_path.to_string_lossy().to_string();
+
+    let run_store = RunStore::for_settings(&settings);
+    let seed_run = |run_id: &str, started_at: &str| {
+        let paths = run_store.run_root(&project_str, run_id).expect("run root");
+        run_store
+            .write_run_record(
+                &paths,
+                &RunRecord {
+                    run_id: run_id.to_string(),
+                    flow_name: "ops/live".to_string(),
+                    status: "completed".to_string(),
+                    working_directory: project_str.clone(),
+                    project_path: project_str.clone(),
+                    started_at: started_at.to_string(),
+                    ..Default::default()
+                },
+            )
+            .expect("write run");
+    };
+    seed_run("run-hist-1", "2026-01-01T00:00:00Z");
+    seed_run("run-hist-2", "2026-01-02T00:00:00Z");
+
+    let app = crate::store_app_default(settings.clone());
+
+    // Initial connect without cursor replays both runs and carries generation + watermark.
+    let initial_response = request(
+        app.clone(),
+        "GET",
+        &format!(
+            "/workspace/api/live/events?include_runs_overview=true&runs_project_path={}",
+            url_encode(&project_str)
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(initial_response.status(), StatusCode::OK);
+    let mut initial_stream = initial_response.into_body().into_data_stream();
+    let first = next_envelope(&mut initial_stream).await;
+    let second = next_envelope(&mut initial_stream).await;
+    assert_eq!(first["type"], "run.upsert");
+    assert_eq!(second["type"], "run.upsert");
+    let generation = first["payload"]["generation"]
+        .as_str()
+        .expect("runs_overview generation")
+        .to_string();
+    let watermark = first["payload"]["watermark"]
+        .as_str()
+        .expect("runs_overview watermark")
+        .to_string();
+    assert_eq!(first["cursor"]["kind"], "runs_overview_revision");
+    assert_eq!(second["payload"]["generation"], generation);
+    assert_eq!(second["payload"]["watermark"], watermark);
+
+    // Reconnecting with the current cursor when nothing changed replays zero runs.
+    let quiet_response = request(
+        app.clone(),
+        "GET",
+        &format!(
+            "/workspace/api/live/events?include_runs_overview=true&runs_project_path={}&runs_overview_generation={}&runs_overview_revision={}",
+            url_encode(&project_str),
+            url_encode(&generation),
+            url_encode(&watermark),
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(quiet_response.status(), StatusCode::OK);
+    let mut quiet_stream = quiet_response.into_body().into_data_stream();
+    let first_chunk = tokio::time::timeout(Duration::from_secs(5), quiet_stream.next())
+        .await
+        .expect("keepalive chunk")
+        .expect("stream item")
+        .expect("bytes");
+    assert_eq!(
+        String::from_utf8(first_chunk.to_vec()).unwrap(),
+        ": keepalive\n\n",
+        "no runs should be replayed when cursor is already at watermark"
+    );
+
+    // Updating only run-hist-2 and reconnecting with the saved cursor returns ONLY run-hist-2.
+    run_store
+        .update_run_record("run-hist-2", |record| {
+            record.title = Some("Updated title".to_string());
+        })
+        .expect("update run-hist-2");
+    let incremental_response = request(
+        app.clone(),
+        "GET",
+        &format!(
+            "/workspace/api/live/events?include_runs_overview=true&runs_project_path={}&runs_overview_generation={}&runs_overview_revision={}",
+            url_encode(&project_str),
+            url_encode(&generation),
+            url_encode(&watermark),
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(incremental_response.status(), StatusCode::OK);
+    let mut incremental_stream = incremental_response.into_body().into_data_stream();
+    let changed = next_envelope(&mut incremental_stream).await;
+    assert_eq!(changed["type"], "run.upsert");
+    assert_eq!(changed["payload"]["run"]["run_id"], "run-hist-2");
+    assert_eq!(changed["payload"]["run"]["title"], "Updated title");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), incremental_stream.next())
+            .await
+            .is_err(),
+        "unchanged run-hist-1 must not be replayed"
+    );
+
+    // Reconnecting with a mismatched generation falls back to a full snapshot of both runs.
+    let mismatch_response = request(
+        app.clone(),
+        "GET",
+        &format!(
+            "/workspace/api/live/events?include_runs_overview=true&runs_project_path={}&runs_overview_generation=stale-generation&runs_overview_revision={}",
+            url_encode(&project_str),
+            url_encode(&watermark),
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(mismatch_response.status(), StatusCode::OK);
+    let mut mismatch_stream = mismatch_response.into_body().into_data_stream();
+    let snap_a = next_envelope(&mut mismatch_stream).await;
+    let snap_b = next_envelope(&mut mismatch_stream).await;
+    let mut ids = vec![
+        snap_a["payload"]["run"]["run_id"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+        snap_b["payload"]["run"]["run_id"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+    ];
+    ids.sort();
+    assert_eq!(ids, ["run-hist-1", "run-hist-2"]);
+    assert_eq!(snap_a["payload"]["generation"], generation);
 }

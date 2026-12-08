@@ -138,6 +138,15 @@ describe('shared Markdown', () => {
         expect(screen.getByText('Visible after break')).toBeVisible()
     })
 
+    it('recovers many consecutive standalone breaks alongside inline and fenced breaks in one pass', () => {
+        const manyBreaks = Array.from({ length: 25 }, () => '<br>').join('\n')
+        const { container } = render(markdown(`${manyBreaks}\nInline<br />text\n\n\`\`\`text\n<br>\n\`\`\``))
+        expect(container.querySelectorAll('br')).toHaveLength(26)
+        expect(container.querySelector('pre code')?.textContent).toBe('<br>\n')
+        expect(container.textContent).toContain('Inline')
+        expect(container.textContent).toContain('text')
+    })
+
     it.each(['<br>', '<br/>', '<br />'])('resolves document references after %s, including literal paths', async (tag) => {
         const writeText = vi.fn().mockResolvedValue(undefined)
         vi.stubGlobal('navigator', { clipboard: { writeText } })

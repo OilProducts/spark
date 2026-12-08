@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { useRunsList } from '../hooks/useRunsList'
+import { mergeRunUpsert, useRunsList } from '../hooks/useRunsList'
 import { useRunDetailResources } from '../hooks/useRunDetailResources'
 import type { RunRecord } from '../model/shared'
 import { runTitle } from '../model/runOverviewModel'
@@ -214,4 +214,30 @@ it('shows detail records over list rows, follows live updates and sort, and keep
   expect(result.current.summary).toMatchObject({ total: 3, queued: 1 })
   act(() => useStore.setState({ clientRunPresentation: { sort: 'oldest' } }))
   expect(ids()).toEqual(['a', 'b', 'c'])
+})
+
+it('maintains descending sort order via binary insertion and in-place updates without full re-sort', () => {
+  const run = (runId: string, startedAt: string, status = 'completed'): RunRecord => ({
+    run_id: runId, project_path: '/one', working_directory: '/one', flow_name: 'flow.yaml',
+    status, model: '', started_at: startedAt, last_error: '',
+  })
+  let list: RunRecord[] = []
+  list = mergeRunUpsert(list, run('r2', '2026-01-02T00:00:00Z'))
+  list = mergeRunUpsert(list, run('r4', '2026-01-04T00:00:00Z'))
+  list = mergeRunUpsert(list, run('r1', '2026-01-01T00:00:00Z'))
+  list = mergeRunUpsert(list, run('r3', '2026-01-03T00:00:00Z'))
+  expect(list.map((item) => item.run_id)).toEqual(['r4', 'r3', 'r2', 'r1'])
+
+  // In-place update with unchanged sort key keeps position and updates fields.
+  list = mergeRunUpsert(list, run('r2', '2026-01-02T00:00:00Z', 'failed'))
+  expect(list.map((item) => [item.run_id, item.status])).toEqual([
+    ['r4', 'completed'],
+    ['r3', 'completed'],
+    ['r2', 'failed'],
+    ['r1', 'completed'],
+  ])
+
+  // Updating sort key repositions the run cleanly.
+  list = mergeRunUpsert(list, run('r1', '2026-01-05T00:00:00Z', 'running'))
+  expect(list.map((item) => item.run_id)).toEqual(['r1', 'r4', 'r3', 'r2'])
 })

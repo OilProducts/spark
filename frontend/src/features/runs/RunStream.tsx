@@ -241,10 +241,9 @@ export function RunStream() {
             reconcileTerminalStatus(runtimeStatus)
         }
 
-        const handleMessage = (event: { data: string }) => {
+        const handleEntry = (data: unknown) => {
             if (!isCurrent()) return
             try {
-                const data = JSON.parse(event.data)
                 const rawRecord = (
                     data
                     && typeof data === 'object'
@@ -442,7 +441,7 @@ export function RunStream() {
             if (detail?.runId !== selectedRunId || !detail.entry) {
                 return
             }
-            handleMessage({ data: JSON.stringify(detail.entry) })
+            handleEntry(detail.entry)
         }
 
         // Live-derived node state may be built on dropped frames: clear the

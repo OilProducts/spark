@@ -3411,7 +3411,7 @@ describe('RunsPanel', () => {
     })
   })
 
-  it('loads older journal pages for the visit list once and keeps exhausted history complete after reselect', async () => {
+  it('loads older journal pages lazily on demand and keeps exhausted history complete after reselect', async () => {
     const selectedRun = makeRun({
       run_id: 'run-history-exhausted',
       flow_name: 'selected.dot',
@@ -3628,6 +3628,25 @@ describe('RunsPanel', () => {
     expect(selectedRunCard).toBeTruthy()
     await user.click(selectedRunCard!)
 
+    // Opening a run only loads the latest journal page and does not eagerly fetch older pages.
+    await waitFor(() => {
+      expect(screen.getAllByTestId('run-visit-row').map((row) => row.textContent)).toEqual([
+        expect.stringContaining('Plan Current'),
+        expect.stringContaining('Done'),
+      ])
+    })
+    expect(useRunJournalStore.getState().byRunId[selectedRun.run_id]).toMatchObject({
+      hasOlder: true,
+      oldestSequence: 3,
+      newestSequence: 4,
+    })
+    expect(
+      journalRequestUrls.filter((requestUrl) => requestUrl.includes('before_sequence=')),
+    ).toHaveLength(0)
+
+    // Older pages load when requested via the manual control.
+    await user.click(screen.getByTestId('run-load-older-journal'))
+
     await waitFor(() => {
       expect(screen.getAllByTestId('run-visit-row').map((row) => row.textContent)).toEqual([
         expect.stringContaining('Prepare'),
@@ -3635,6 +3654,7 @@ describe('RunsPanel', () => {
         expect.stringContaining('Done'),
       ])
     })
+    expect(screen.queryByTestId('run-load-older-journal')).toBeNull()
 
     expect(useRunJournalStore.getState().byRunId[selectedRun.run_id]).toMatchObject({
       hasOlder: false,

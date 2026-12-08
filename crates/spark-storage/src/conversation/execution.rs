@@ -21,16 +21,22 @@ use super::commit::ConversationCommit;
 use super::operations::{growth_item_segment_id, EventOutcome, ExecutionOutcome, Settlement};
 use super::transient::{TransientStreamBody, TransientStreamEvent};
 
+/// Open segment state held in memory while a segment grows.
+struct HeldSegment {
+    segment_id: String,
+    text: String,
+    last_stream_sequence: Option<u64>,
+}
+
 /// One running execution's growing text, held in memory by the item segment
-/// its growth events name: `(open segment id, text so far)`. Everything else
-/// an event changes commits at once; held text is stored when its segment
-/// ends, on every end path.
+/// its growth events name. Everything else an event changes commits at once;
+/// held text is stored when its segment ends, on every end path.
 pub struct ExecutionState {
     repository: ConversationRepository,
     conversation_id: String,
     project_path: String,
     assistant_turn_id: String,
-    held: BTreeMap<String, (String, String)>,
+    held: BTreeMap<String, HeldSegment>,
     /// Monotonic sequence for the transient frames this execution publishes.
     stream_sequence: u64,
     /// Latest committed revision the frames build on.
@@ -79,7 +85,10 @@ impl ExecutionState {
 
     /// Held text by open segment id.
     pub fn held(&self) -> BTreeMap<String, String> {
-        self.held.values().cloned().collect()
+        self.held
+            .values()
+            .map(|held| (held.segment_id.clone(), held.text.clone()))
+            .collect()
     }
 
     /// Notes a commit and drops the text of segments it ended.
@@ -88,7 +97,7 @@ impl ExecutionState {
             self.base_revision = commit.revision;
         }
         self.held
-            .retain(|_, (segment_id, _)| !ended.contains(segment_id));
+            .retain(|_, held| !ended.contains(&held.segment_id));
     }
 
     /// Clears any active thinking frame so live clients never see stuck
@@ -118,25 +127,52 @@ impl ExecutionState {
         };
         if !self.held.contains_key(&item) {
             // Its segment opens, and commits, with what it holds so far.
-            let Some(opened) = self.record(&event)?.opened else {
+            let Some((segment_id, text)) = self.record(&event)?.opened else {
                 return Ok(());
             };
-            self.held.insert(item.clone(), opened);
+            self.held.insert(
+                item.clone(),
+                HeldSegment {
+                    segment_id,
+                    text,
+                    last_stream_sequence: None,
+                },
+            );
         }
         let Some(delta) = event.content_delta.as_deref() else {
             return Ok(());
         };
-        let (segment_id, text) = self.held.get_mut(&item).expect("held above");
-        if event.kind == TurnStreamEventKind::ToolCallUpdated {
-            append_bounded_tool_output(text, delta);
-        } else {
-            text.push_str(delta);
-        }
-        let body = TransientStreamBody::SegmentText {
-            segment_id: segment_id.clone(),
-            text: text.clone(),
+        let body = {
+            let held = self.held.get_mut(&item).expect("held above");
+            if event.kind == TurnStreamEventKind::ToolCallUpdated {
+                append_bounded_tool_output(&mut held.text, delta);
+                TransientStreamBody::SegmentText {
+                    segment_id: held.segment_id.clone(),
+                    text: held.text.clone(),
+                }
+            } else {
+                let had_committed_prefix =
+                    held.last_stream_sequence.is_none() && !held.text.is_empty();
+                held.text.push_str(delta);
+                if had_committed_prefix {
+                    TransientStreamBody::SegmentText {
+                        segment_id: held.segment_id.clone(),
+                        text: held.text.clone(),
+                    }
+                } else {
+                    TransientStreamBody::SegmentDelta {
+                        segment_id: held.segment_id.clone(),
+                        delta: delta.to_string(),
+                        prev_stream_sequence: held.last_stream_sequence,
+                    }
+                }
+            }
         };
-        self.publish(body);
+        if let Some(sequence) = self.publish(body) {
+            if let Some(held) = self.held.get_mut(&item) {
+                held.last_stream_sequence = Some(sequence);
+            }
+        }
         Ok(())
     }
 
@@ -175,21 +211,21 @@ impl ExecutionState {
         Ok(outcome)
     }
 
-    fn publish(&mut self, body: TransientStreamBody) {
-        let Some(progress) = self.progress.as_ref() else {
-            return;
-        };
+    fn publish(&mut self, body: TransientStreamBody) -> Option<u64> {
+        let progress = self.progress.as_ref()?;
         self.stream_sequence += 1;
+        let sequence = self.stream_sequence;
         progress(
             TransientStreamEvent {
                 conversation_id: self.conversation_id.clone(),
                 turn_id: self.assistant_turn_id.clone(),
-                stream_sequence: self.stream_sequence,
+                stream_sequence: sequence,
                 base_revision: self.base_revision,
                 body,
             }
             .wire_payload(),
         );
+        Some(sequence)
     }
 }
 

@@ -274,13 +274,6 @@ export function RunsPanel() {
         () => (journalSegments ? flattenRunJournalSegments(journalSegments).reverse() : []),
         [journalSegments],
     )
-    // Visits need the whole journal for timing, child runs and branches.
-    // ponytail: loads every older page up front; page lazily if journals grow large.
-    useEffect(() => {
-        if (hasOlderTimelineEvents && !isTimelineLoadingOlder && !timelineError) {
-            void loadOlderTimelineEvents()
-        }
-    }, [hasOlderTimelineEvents, isTimelineLoadingOlder, loadOlderTimelineEvents, timelineError])
     const [flowSnapshotsByRunId, setFlowSnapshotsByRunId] = useState<Record<string, { nodes: Record<string, VisitFlowNode>; title: string | null }>>({})
     useEffect(() => {
         if (!selectedRunTimelineId || flowSnapshotsByRunId[selectedRunTimelineId]) {
@@ -666,6 +659,11 @@ export function RunsPanel() {
                                 isLive={isTimelineLive && isSelectedRunActive}
                                 timelineError={timelineError}
                                 stepsLoading={isTimelineLoading}
+                                hasOlderJournal={hasOlderTimelineEvents}
+                                isLoadingOlderJournal={isTimelineLoadingOlder}
+                                onLoadOlderJournal={() => {
+                                    void loadOlderTimelineEvents()
+                                }}
                                 selectedNodeId={selectedNodeId}
                                 onSelectNode={selectNode}
                                 onOpenRun={openRun}

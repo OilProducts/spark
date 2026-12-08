@@ -13,7 +13,7 @@ import {
     applyConversationBatchToCache,
     applyConversationPageToCache,
     applySummarySnapshotToCache,
-    applyTransientConversationEventToCache,
+    applyTransientConversationEventsToCache,
     markConversationUnavailableInCache,
     resetConversationInCache,
 } from '../model/projectsHomeState'
@@ -162,21 +162,26 @@ export function useProjectConversationCache({
 
     const applyTransientConversationEvent = useCallback((
         projectPath: string,
-        event: ConversationStreamDeltaEventResponse,
+        event: ConversationStreamDeltaEventResponse | readonly ConversationStreamDeltaEventResponse[],
         source = 'unknown',
     ) => {
-        const result = applyTransientConversationEventToCache(currentCache(), event)
+        const events = Array.isArray(event) ? event : [event]
+        const result = applyTransientConversationEventsToCache(currentCache(), events)
         if (result.status === 'dropped') {
             return result
         }
         commitConversationCache(result.cache)
-        debugProjectChat('apply transient conversation stream delta', {
-            source,
-            projectPath,
-            conversationId: event.conversation_id,
-            deltaKind: event.delta_kind,
-            streamSequence: event.stream_sequence,
-        })
+        const last = events[events.length - 1]
+        if (last) {
+            debugProjectChat('apply transient conversation stream delta', {
+                source,
+                projectPath,
+                conversationId: last.conversation_id,
+                deltaKind: last.delta_kind,
+                streamSequence: last.stream_sequence,
+                batchSize: events.length,
+            })
+        }
         return result
     }, [commitConversationCache])
 
