@@ -4184,8 +4184,11 @@ fn claude_stream_interrupt_error_result_completes_shortened_turn() {
     let controller_project = project.clone();
     service
         .complete_started_turn_with_progress_payloads(prepared, move |payload| {
+            let streamed = payload["text"]
+                .as_str()
+                .or_else(|| payload["delta"].as_str());
             if payload["type"] == "stream_delta"
-                && payload["text"] == "Shortened turn."
+                && streamed == Some("Shortened turn.")
                 && !interrupted.swap(true, std::sync::atomic::Ordering::SeqCst)
             {
                 assert!(controller
@@ -4997,7 +5000,13 @@ fn output_streamed_the_moment_a_message_is_accepted_follows_it_live_and_persiste
     assert!(payloads
         .iter()
         .filter(|payload| payload["segment_id"] == ids[0])
-        .all(|payload| !payload["text"].as_str().unwrap().contains("still")));
+        .all(|payload| {
+            let chunk = payload["text"]
+                .as_str()
+                .or_else(|| payload["delta"].as_str())
+                .unwrap();
+            !chunk.contains("still")
+        }));
 }
 
 /// A turn that takes messages while it runs: it says "Looking.", waits to
