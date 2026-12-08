@@ -28,6 +28,8 @@ pub struct RawLiveQuery {
     pub run_sequence: Option<String>,
     pub include_runs_overview: Option<String>,
     pub runs_project_path: Option<String>,
+    pub runs_overview_generation: Option<String>,
+    pub runs_overview_revision: Option<String>,
     pub include_triggers: Option<String>,
     pub triggers_project_path: Option<String>,
     pub include_workflow_log: Option<String>,
@@ -52,6 +54,8 @@ pub struct LiveQuery {
     pub run_sequence: Option<u64>,
     pub include_runs_overview: bool,
     pub runs_project_path: Option<String>,
+    /// Catch-up cursor (generation, revision R) for the runs overview scope.
+    pub runs_overview_cursor: Option<(String, i64)>,
     pub include_triggers: bool,
     pub triggers_project_path: Option<String>,
     pub include_workflow_log: bool,
@@ -110,6 +114,11 @@ pub fn validate_live_query(raw: RawLiveQuery) -> WorkspaceResult<LiveQuery> {
         .map(|value| value as u64);
     let include_runs_overview = parse_bool(raw.include_runs_overview.as_deref());
     let runs_project_path = normalize_project_path_opt(raw.runs_project_path.as_deref())?;
+    let runs_overview_cursor = live_cursor(
+        raw.runs_overview_generation.as_deref(),
+        raw.runs_overview_revision.as_deref(),
+        "runs_overview",
+    )?;
     let include_triggers = parse_bool(raw.include_triggers.as_deref());
     let triggers_project_path = normalize_project_path_opt(raw.triggers_project_path.as_deref())?;
     let include_workflow_log = parse_bool(raw.include_workflow_log.as_deref());
@@ -156,6 +165,7 @@ pub fn validate_live_query(raw: RawLiveQuery) -> WorkspaceResult<LiveQuery> {
         run_sequence,
         include_runs_overview,
         runs_project_path,
+        runs_overview_cursor,
         include_triggers,
         triggers_project_path,
         include_workflow_log,
@@ -425,6 +435,11 @@ pub fn runs_overview_initial_envelopes(
     project_path: Option<&str>,
 ) -> WorkspaceResult<(Vec<LiveEnvelope>, i64)> {
     let store = RunStore::for_settings(settings);
+    let generation = store
+        .database()
+        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
+        .generation()
+        .to_string();
     let normalized_filter = normalize_project_path_opt(project_path)?;
     let (watermark, records) = store
         .list_run_records_with_usage_and_watermark(normalized_filter.as_deref())
@@ -436,9 +451,36 @@ pub fn runs_overview_initial_envelopes(
                 normalized_record_path(&record.project_path)
                     .or_else(|| normalized_record_path(&record.working_directory))
             });
-            run_upsert_envelope_from_record(record, envelope_project_path)
+            run_upsert_envelope_from_record(record, envelope_project_path, &generation, watermark)
         })
         .collect();
+    Ok((envelopes, watermark))
+}
+
+/// Resume `runs_overview` from a client `(generation, revision)` cursor: emits
+/// only runs changed strictly after `since_revision` when the store generation
+/// matches and `since_revision <= watermark`, falling back to a full snapshot
+/// on generation mismatch or ahead-of-watermark cursor.
+pub fn runs_overview_resume_envelopes(
+    settings: &SparkSettings,
+    project_path: Option<&str>,
+    generation: &str,
+    since_revision: i64,
+) -> WorkspaceResult<(Vec<LiveEnvelope>, i64)> {
+    let store = RunStore::for_settings(settings);
+    let current_generation = store
+        .database()
+        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
+        .generation()
+        .to_string();
+    if current_generation != generation {
+        return runs_overview_initial_envelopes(settings, project_path);
+    }
+    let (envelopes, watermark) =
+        runs_overview_catch_up_envelopes(settings, project_path, since_revision)?;
+    if watermark < since_revision {
+        return runs_overview_initial_envelopes(settings, project_path);
+    }
     Ok((envelopes, watermark))
 }
 
@@ -450,6 +492,11 @@ pub fn runs_overview_catch_up_envelopes(
     since_revision: i64,
 ) -> WorkspaceResult<(Vec<LiveEnvelope>, i64)> {
     let store = RunStore::for_settings(settings);
+    let generation = store
+        .database()
+        .map_err(|error| WorkspaceError::Internal(error.to_string()))?
+        .generation()
+        .to_string();
     let normalized_filter = normalize_project_path_opt(project_path)?;
     let (watermark, records) = store
         .list_changed_run_records_with_usage(since_revision, normalized_filter.as_deref())
@@ -461,7 +508,7 @@ pub fn runs_overview_catch_up_envelopes(
                 normalized_record_path(&record.project_path)
                     .or_else(|| normalized_record_path(&record.working_directory))
             });
-            run_upsert_envelope_from_record(record, envelope_project_path)
+            run_upsert_envelope_from_record(record, envelope_project_path, &generation, watermark)
         })
         .collect();
     Ok((envelopes, watermark))
@@ -497,6 +544,8 @@ pub fn workflow_log_catch_up_envelopes(
 fn run_upsert_envelope_from_record(
     record: attractor_core::RunRecord,
     project_path: Option<String>,
+    generation: &str,
+    watermark: i64,
 ) -> LiveEnvelope {
     LiveEnvelope {
         event_type: "run.upsert".to_string(),
@@ -505,8 +554,15 @@ fn run_upsert_envelope_from_record(
             kind: "runs_overview".to_string(),
             id: None,
         },
-        cursor: None,
-        payload: json!({ "run": public_run_record(record) }),
+        cursor: Some(LiveCursor {
+            kind: "runs_overview_revision".to_string(),
+            value: watermark,
+        }),
+        payload: json!({
+            "run": public_run_record(record),
+            "generation": generation,
+            "watermark": watermark.to_string(),
+        }),
         reason: None,
     }
 }

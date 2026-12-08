@@ -3328,3 +3328,115 @@ fn shared_execution_state_streams_segments_and_clears_thinking_on_settle_and_dro
     assert_eq!(drop_thinking[0]["active"], true);
     assert_eq!(drop_thinking[1]["active"], false);
 }
+
+#[test]
+fn conversation_execution_state_emits_segment_delta_for_text_and_segment_text_for_tool_output() {
+    use spark_common::events::TurnStreamEvent;
+    use spark_storage::conversation::ExecutionState;
+    use std::sync::{Arc, Mutex};
+
+    let project_path = "/projects/delta-stream-contract";
+    let (_temp, repo) = setup(project_path);
+    let conversation_id = "conversation-delta-contract";
+    start(&repo, conversation_id, project_path, "Stream deltas");
+
+    let frames = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sink = frames.clone();
+    let mut exec = ExecutionState::new(
+        repo.clone(),
+        conversation_id,
+        project_path,
+        "turn-assistant",
+        Some(Arc::new(move |payload| {
+            sink.lock().unwrap().push(payload);
+        })),
+    );
+
+    let text_delta = |chunk: &str| -> TurnStreamEvent {
+        serde_json::from_value(json!({
+            "kind": "content_delta",
+            "channel": "assistant",
+            "content_delta": chunk,
+            "source": { "item_id": "item-msg-1" }
+        }))
+        .unwrap()
+    };
+
+    exec.ingest(text_delta("Hel")).unwrap();
+    exec.ingest(text_delta("lo")).unwrap();
+    exec.ingest(text_delta(" world")).unwrap();
+
+    // Start a tool call and stream bounded tool output updates.
+    exec.ingest(
+        serde_json::from_value(json!({
+            "kind": "tool_call_started",
+            "tool_call": {
+                "id": "call-1",
+                "kind": "command",
+                "status": "running",
+                "title": "bash"
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let tool_delta = |chunk: &str| -> TurnStreamEvent {
+        serde_json::from_value(json!({
+            "kind": "tool_call_updated",
+            "content_delta": chunk,
+            "source": { "item_id": "call-1" }
+        }))
+        .unwrap()
+    };
+    exec.ingest(tool_delta("out-1\n")).unwrap();
+    exec.ingest(tool_delta("out-2\n")).unwrap();
+
+    exec.settle(ExecutionOutcome::Returned {
+        final_text: None,
+        token_usage: None,
+        token_usage_breakdown: None,
+        app_thread_id: None,
+        app_turn_id: None,
+        thread_resume_failure: None,
+        continued_question: None,
+    })
+    .unwrap();
+
+    let recorded = frames.lock().unwrap();
+    let text_frames: Vec<&Value> = recorded
+        .iter()
+        .filter(|frame| frame["delta_kind"] == "segment_delta")
+        .collect();
+    assert_eq!(text_frames.len(), 3, "{recorded:#?}");
+    assert_eq!(text_frames[0]["delta"], "Hel");
+    assert!(text_frames[0].get("prev_stream_sequence").is_none());
+    let seq1 = text_frames[0]["stream_sequence"].as_u64().unwrap();
+    assert_eq!(text_frames[1]["delta"], "lo");
+    assert_eq!(text_frames[1]["prev_stream_sequence"], seq1);
+    let seq2 = text_frames[1]["stream_sequence"].as_u64().unwrap();
+    assert!(seq2 > seq1);
+    assert_eq!(text_frames[2]["delta"], " world");
+    assert_eq!(text_frames[2]["prev_stream_sequence"], seq2);
+
+    let tool_frames: Vec<&Value> = recorded
+        .iter()
+        .filter(|frame| frame["delta_kind"] == "segment_text")
+        .collect();
+    assert_eq!(tool_frames.len(), 2, "{recorded:#?}");
+    assert_eq!(tool_frames[0]["text"], "out-1\n");
+    assert_eq!(tool_frames[1]["text"], "out-1\nout-2\n");
+
+    // Durable flush wrote the full accumulated assistant text.
+    let snapshot = repo
+        .read_snapshot(conversation_id, Some(project_path))
+        .unwrap()
+        .unwrap();
+    let record = record_from_snapshot(&snapshot).unwrap();
+    let assistant_segment = record
+        .transcript
+        .segments
+        .iter()
+        .find(|segment| segment.kind == "assistant_message")
+        .expect("assistant segment");
+    assert_eq!(assistant_segment.content, "Hello world");
+}

@@ -361,3 +361,81 @@ it('subscribes with include_projects=true and dispatches spark:projects-live-eve
         window.removeEventListener('spark:projects-live-event', onProjectsEvent)
     }
 })
+
+it('tracks runs_overview_cursor on reconnect and skips unfiltered settings refetch on routine chat/run navigation', async () => {
+    const settingsEvents = vi.fn()
+    window.addEventListener('spark:settings-live-event', settingsEvents)
+    try {
+        act(() => {
+            useStore.getState().setActiveProjectPath('/p')
+            useStore.getState().updateProjectSessionState('/p', { conversationId: 'chat-a' })
+        })
+        render(<WorkspaceLiveEventsController />)
+        const initial = latest()
+        expect(params(initial).has('runs_overview_generation')).toBe(false)
+        expect(params(initial).has('runs_overview_revision')).toBe(false)
+
+        // Initial open dispatches settings refresh once.
+        act(() => initial.onopen!())
+        expect(settingsEvents).toHaveBeenCalledTimes(1)
+
+        // run.upsert records the runs_overview generation and watermark.
+        emit({
+            type: 'run.upsert',
+            project_path: '/p',
+            resource: { kind: 'runs_overview', id: null },
+            cursor: { kind: 'runs_overview_revision', value: 14 },
+            payload: {
+                generation: TEST_GENERATION,
+                watermark: '14',
+                run: { run_id: 'run-1', status: 'running', project_path: '/p' },
+            },
+        }, initial)
+
+        // Routine navigation (switching chats while connected) passes runs_overview cursor
+        // and does NOT broadcast unfiltered spark:settings-live-event.
+        act(() => {
+            useStore.getState().updateProjectSessionState('/p', { conversationId: 'chat-b' })
+        })
+        const navigated = latest()
+        expect(navigated).not.toBe(initial)
+        expect(params(navigated).get('conversation_id')).toBe('chat-b')
+        expect(params(navigated).get('runs_overview_generation')).toBe(TEST_GENERATION)
+        expect(params(navigated).get('runs_overview_revision')).toBe('14')
+        act(() => navigated.onopen!())
+        expect(settingsEvents).toHaveBeenCalledTimes(1)
+
+        // Advancing runs_overview watermark carries forward on subsequent disconnect recovery,
+        // and disconnect recovery DOES dispatch spark:settings-live-event.
+        emit({
+            type: 'run.upsert',
+            project_path: '/p',
+            resource: { kind: 'runs_overview', id: null },
+            cursor: { kind: 'runs_overview_revision', value: 19 },
+            payload: {
+                generation: TEST_GENERATION,
+                watermark: '19',
+                run: { run_id: 'run-1', status: 'completed', project_path: '/p' },
+            },
+        }, navigated)
+
+        const recovered = await reconnect()
+        expect(params(recovered).get('runs_overview_generation')).toBe(TEST_GENERATION)
+        expect(params(recovered).get('runs_overview_revision')).toBe('19')
+        act(() => recovered.onopen!())
+        expect(settingsEvents).toHaveBeenCalledTimes(2)
+
+        // runs_overview resync_required clears the cursor for the next connection.
+        emit({
+            type: 'resync_required',
+            project_path: null,
+            resource: { kind: 'runs_overview', id: null },
+            payload: { reason: 'lagged' },
+        }, recovered)
+        const afterResync = await reconnect()
+        expect(params(afterResync).has('runs_overview_generation')).toBe(false)
+        expect(params(afterResync).has('runs_overview_revision')).toBe(false)
+    } finally {
+        window.removeEventListener('spark:settings-live-event', settingsEvents)
+    }
+})

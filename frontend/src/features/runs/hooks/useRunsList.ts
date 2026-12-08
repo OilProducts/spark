@@ -15,22 +15,47 @@ const logUnexpectedRunError = (error: unknown) => {
     console.error(error)
 }
 
-const sortRuns = (runs: RunRecord[]) => {
-    return [...runs].sort((left, right) => {
-        const leftKey = left.started_at || left.ended_at || ''
-        const rightKey = right.started_at || right.ended_at || ''
-        return rightKey.localeCompare(leftKey)
-    })
+const runSortKey = (run: RunRecord) => run.started_at || run.ended_at || ''
+
+const compareRunOrder = (left: RunRecord, right: RunRecord) => {
+    const leftKey = runSortKey(left)
+    const rightKey = runSortKey(right)
+    if (leftKey === rightKey) return 0
+    return rightKey > leftKey ? 1 : -1
 }
 
-const mergeRunUpsert = (currentRuns: RunRecord[], nextRun: RunRecord) => {
+const findInsertIndex = (runs: RunRecord[], target: RunRecord) => {
+    let low = 0
+    let high = runs.length
+    while (low < high) {
+        const mid = (low + high) >>> 1
+        if (compareRunOrder(runs[mid], target) <= 0) {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    return low
+}
+
+export const mergeRunUpsert = (currentRuns: RunRecord[], nextRun: RunRecord) => {
     const existingIndex = currentRuns.findIndex((run) => run.run_id === nextRun.run_id)
     if (existingIndex === -1) {
-        return sortRuns([...currentRuns, nextRun])
+        const insertIndex = findInsertIndex(currentRuns, nextRun)
+        const nextRuns = currentRuns.slice()
+        nextRuns.splice(insertIndex, 0, nextRun)
+        return nextRuns
     }
-    const nextRuns = [...currentRuns]
-    nextRuns[existingIndex] = nextRun
-    return sortRuns(nextRuns)
+    if (runSortKey(currentRuns[existingIndex]) === runSortKey(nextRun)) {
+        const nextRuns = currentRuns.slice()
+        nextRuns[existingIndex] = nextRun
+        return nextRuns
+    }
+    const withoutExisting = currentRuns.slice()
+    withoutExisting.splice(existingIndex, 1)
+    const insertIndex = findInsertIndex(withoutExisting, nextRun)
+    withoutExisting.splice(insertIndex, 0, nextRun)
+    return withoutExisting
 }
 
 /** Every project's runs; each run names its own project. */

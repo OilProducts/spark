@@ -18,8 +18,8 @@ use spark_workspace::live::{
     conversation_changes_envelope, conversation_window_envelope, conversations_changes_envelope,
     conversations_snapshot_envelope, initial_live_envelopes, lagged_resync_envelopes,
     run_catch_up_envelopes, run_initial_envelopes, runs_overview_catch_up_envelopes,
-    runs_overview_initial_envelopes, validate_live_query, workflow_log_catch_up_envelopes,
-    workflow_log_initial_envelopes, LiveEnvelope, RawLiveQuery,
+    runs_overview_initial_envelopes, runs_overview_resume_envelopes, validate_live_query,
+    workflow_log_catch_up_envelopes, workflow_log_initial_envelopes, LiveEnvelope, RawLiveQuery,
 };
 use spark_workspace::{WorkspaceError, WORKFLOW_LOG_TAIL_LIMIT};
 use tokio::time::{self, Duration};
@@ -117,8 +117,15 @@ fn initialize_live_scopes(
     }
     if query.include_runs_overview {
         let project_path = query.runs_project_path.clone();
-        let (overview_envelopes, watermark) =
-            runs_overview_initial_envelopes(settings, project_path.as_deref())?;
+        let (overview_envelopes, watermark) = match &query.runs_overview_cursor {
+            Some((generation, since_rev)) => runs_overview_resume_envelopes(
+                settings,
+                project_path.as_deref(),
+                generation,
+                *since_rev,
+            )?,
+            None => runs_overview_initial_envelopes(settings, project_path.as_deref())?,
+        };
         envelopes.extend(overview_envelopes);
         scopes.runs_overview = Some((project_path, watermark));
     }
@@ -379,8 +386,8 @@ pub(crate) async fn workspace_live_events(
             };
             let (catch_up, replay) = tokio::select! {
                 received = subscriber.recv() => match received {
-                    Received::Envelope(envelope) => {
-                        yield Ok::<Bytes, Infallible>(sse_data_frame(&envelope));
+                    Received::Frame(frame) => {
+                        yield Ok::<Bytes, Infallible>(sse_data_frame_json(&frame.json));
                         (false, Vec::new())
                     }
                     Received::Lagged(_) => {
@@ -392,6 +399,7 @@ pub(crate) async fn workspace_live_events(
                         }
                         (true, live_hub.segment_frame_envelopes(&query))
                     }
+                    Received::SegmentReplay => (false, live_hub.segment_frame_envelopes(&query)),
                     Received::Changed => (true, Vec::new()),
                 },
                 _ = interval.tick() => {
@@ -441,10 +449,18 @@ pub(crate) async fn workspace_live_events(
     Ok(response)
 }
 
+fn sse_data_frame_json(payload: &str) -> Bytes {
+    let mut out = Vec::with_capacity("data: ".len() + payload.len() + "\n\n".len());
+    out.extend_from_slice(b"data: ");
+    out.extend_from_slice(payload.as_bytes());
+    out.extend_from_slice(b"\n\n");
+    Bytes::from(out)
+}
+
 fn sse_data_frame(envelope: &spark_workspace::live::LiveEnvelope) -> Bytes {
     let payload = serde_json::to_string(envelope)
         .expect("serializing Workspace live envelope for SSE cannot fail");
-    Bytes::from(format!("data: {payload}\n\n"))
+    sse_data_frame_json(&payload)
 }
 
 fn live_query_subscribes(query: &spark_workspace::live::LiveQuery) -> bool {

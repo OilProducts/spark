@@ -1907,20 +1907,19 @@ fn execute_turn_streams_transient_events_without_persisting_delta_payloads() {
     assert!(crate::stored_upserts(&settings, "conversation-live-stream")
         .iter()
         .any(|event| event["turn"]["role"] == "user" && event["turn"]["content"] == "Stream this"));
-    // Streamed text is transient: each open segment's whole text so far, a
-    // per-execution stream sequence, the committed base revision, and no
-    // durable revision.
-    for (prefix, text) in [
+    // Streamed text is transient: incremental deltas with a per-execution
+    // stream sequence, the committed base revision, and no durable revision.
+    for (prefix, delta) in [
         ("segment-assistant-", "Hel"),
         ("segment-reasoning-", "Thinking"),
     ] {
         assert!(
             live_payloads.iter().any(|payload| {
-                payload["delta_kind"] == "segment_text"
+                payload["delta_kind"] == "segment_delta"
                     && payload["segment_id"]
                         .as_str()
                         .is_some_and(|id| id.starts_with(prefix))
-                    && payload["text"] == text
+                    && payload["delta"] == delta
                     && payload["base_revision"].as_i64().is_some()
                     && payload.get("revision").is_none()
             }),
@@ -2022,7 +2021,11 @@ fn claude_code_live_text_completions_update_delta_segments_in_place() {
         .expect("payloads")
         .iter()
         .filter(|payload| {
-            payload["type"] == "stream_delta" && payload["delta_kind"] == "segment_text"
+            payload["type"] == "stream_delta"
+                && matches!(
+                    payload["delta_kind"].as_str(),
+                    Some("segment_delta" | "segment_text")
+                )
         })
         .filter_map(|payload| payload["segment_id"].as_str().map(str::to_string))
         .collect::<Vec<_>>();
@@ -4841,7 +4844,10 @@ fn claude_turn_with_mid_turn_send(
     let running = service.clone();
     let handle = std::thread::spawn(move || {
         running.complete_started_turn_with_progress_payloads(prepared.unwrap(), move |payload| {
-            let streaming_text = payload["delta_kind"] == "segment_text";
+            let streaming_text = matches!(
+                payload["delta_kind"].as_str(),
+                Some("segment_delta" | "segment_text")
+            );
             live.lock().unwrap().push(payload);
             if streaming_text {
                 let _ = streaming.send(());

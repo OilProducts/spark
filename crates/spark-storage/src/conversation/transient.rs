@@ -40,6 +40,16 @@ pub enum TransientStreamBody {
     /// its content, or a tool call's output. Clients overlay it on that row
     /// until the row closes.
     SegmentText { segment_id: String, text: String },
+    /// An incremental text fragment appended to an open segment.
+    /// `prev_stream_sequence` is the stream sequence of the immediately
+    /// preceding frame for this segment, or `None` on the first delta on top
+    /// of the committed baseline.
+    SegmentDelta {
+        segment_id: String,
+        delta: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prev_stream_sequence: Option<u64>,
+    },
     /// The turn is thinking, or has stopped, with the harness's token estimate.
     Thinking {
         active: bool,

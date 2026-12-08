@@ -21,7 +21,7 @@ import { useRunDetailResources } from '@/features/runs/hooks/useRunDetailResourc
 import { useRunsList } from '@/features/runs/hooks/useRunsList'
 import { useTriggersList } from '@/features/triggers/hooks/useTriggersList'
 import { buildWorkspaceLiveEventsUrl, dispatchConversationLiveEnvelope } from '@/features/workspace/services/liveEvents'
-import type { ConversationBatch } from '@/lib/api/workspaceApi'
+import { compareRevisions, type ConversationBatch } from '@/lib/api/workspaceApi'
 import { useStore } from '@/store'
 import type { AppState } from '@/state/store-types'
 import { openByItself, opensByItself } from '@/state/homeSessionSlice'
@@ -266,6 +266,10 @@ export function WorkspaceLiveEventsController() {
     const reconnectSignal = useRunsTransportReconnectSignal(true)
     // The live connection failed since one last opened and passed its check; it outlasts restarts, such as Try again's.
     const unverified = useRef(false)
+    // Distinguishes routine URL scope changes (switching active chat/run/visit while connected) from initial connect or recovery.
+    const hasConnectedOnce = useRef(false)
+    const lastReconnectSignal = useRef(reconnectSignal)
+    const runsOverviewCursor = useRef<{ generation: string; revision: string } | null>(null)
     const viewMode = useStore((state) => state.viewMode)
     const activeProjectPath = useStore((state) => state.activeProjectPath)
     const projectSessionsByPath = useStore((state) => state.projectSessionsByPath)
@@ -359,6 +363,10 @@ export function WorkspaceLiveEventsController() {
             if (cache.summaryCursor) {
                 url.searchParams.set('conversations_generation', cache.summaryCursor.generation)
                 url.searchParams.set('conversations_revision', cache.summaryCursor.watermark)
+            }
+            if (runsOverviewCursor.current) {
+                url.searchParams.set('runs_overview_generation', runsOverviewCursor.current.generation)
+                url.searchParams.set('runs_overview_revision', runsOverviewCursor.current.revision)
             }
             awaitingSummarySnapshot = !cache.summaryCursor
             bufferedSummaryChanges = []
@@ -464,6 +472,7 @@ export function WorkspaceLiveEventsController() {
                             detail: { runId: envelope.resource.id, reason: payload.reason },
                         }))
                     } else if (envelope.resource?.kind === 'runs_overview') {
+                        runsOverviewCursor.current = null
                         window.dispatchEvent(new CustomEvent('spark:runs-overview-resync-required', {
                             detail: { projectPath: envelope.project_path ?? null, reason: payload.reason },
                         }))
@@ -488,6 +497,26 @@ export function WorkspaceLiveEventsController() {
                     return
                 }
                 if (envelope.type === 'run.upsert') {
+                    const generation = typeof payload.generation === 'string' && payload.generation.length > 0
+                        ? payload.generation
+                        : null
+                    const watermark = typeof payload.watermark === 'string' && payload.watermark.length > 0
+                        ? payload.watermark
+                        : (envelope.cursor?.kind === 'runs_overview_revision'
+                            && typeof envelope.cursor.value === 'number'
+                            && Number.isFinite(envelope.cursor.value)
+                            ? String(envelope.cursor.value)
+                            : null)
+                    if (generation && watermark) {
+                        const current = runsOverviewCursor.current
+                        if (
+                            !current
+                            || current.generation !== generation
+                            || compareRevisions(watermark, current.revision) > 0
+                        ) {
+                            runsOverviewCursor.current = { generation, revision: watermark }
+                        }
+                    }
                     window.dispatchEvent(new CustomEvent('spark:run-upsert', {
                         detail: { run: payload.run },
                     }))
@@ -564,9 +593,16 @@ export function WorkspaceLiveEventsController() {
                 if (failedConnects === 2) reportRunsTransportLost()
             }
             const connected = () => {
+                const isRoutineScopeChange = hasConnectedOnce.current
+                    && !unverified.current
+                    && lastReconnectSignal.current === reconnectSignal
+                hasConnectedOnce.current = true
+                lastReconnectSignal.current = reconnectSignal
                 // This connection's first frames restore whatever is still thinking; the rest ended unseen.
                 useLiveThinkingStore.getState().clear()
-                window.dispatchEvent(new Event('spark:settings-live-event'))
+                if (!isRoutineScopeChange) {
+                    window.dispatchEvent(new Event('spark:settings-live-event'))
+                }
                 // Reconnected after a drop/outage: refetch projects in case changes landed while disconnected.
                 if (unverified.current) {
                     window.dispatchEvent(new Event('spark:projects-live-event'))

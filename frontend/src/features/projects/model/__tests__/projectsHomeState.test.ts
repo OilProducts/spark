@@ -4,6 +4,7 @@ import {
   applyConversationPageToCache,
   applySummaryBatchToCache,
   applySummarySnapshotToCache,
+  applyTransientConversationEventsToCache,
   applyTransientConversationEventToCache,
   EMPTY_PROJECT_CONVERSATION_CACHE_STATE,
   getConversationTimelineEntries,
@@ -1235,5 +1236,98 @@ describe('run_node conversation cache isolation', () => {
     const cache = applyConversationPageToCache(EMPTY_PROJECT_CONVERSATION_CACHE_STATE, wirePage, 'window', PROJECT)
     expect(cache.conversationsById[RUN_NODE_ID]?.scope).toBe('run_node')
     expect(cache.summariesByProjectPath).toEqual({})
+  })
+})
+
+describe('segment_delta transient streaming', () => {
+  const openSegmentCache = (initialContent = '') => applyConversationPageToCache(
+    EMPTY_PROJECT_CONVERSATION_CACHE_STATE,
+    parseConversationPageResponse(conversationPage({
+      conversation_id: 'conversation-1',
+      project_path: '/tmp/project-contract-behavior',
+      revision: 3,
+      title: 'Delta test',
+      turns: [buildTurn({ id: 'turn-assistant', status: 'streaming', content: '' })],
+      segments: [buildSegment({
+        id: 'seg-1',
+        turn_id: 'turn-assistant',
+        status: 'streaming',
+        completed_at: null,
+        content: initialContent,
+      })],
+    })),
+    'window',
+    '/tmp/project-contract-behavior',
+  )
+
+  const deltaFrame = (
+    stream_sequence: number,
+    delta: string,
+    prev_stream_sequence: number | null,
+  ): ConversationStreamDeltaEventResponse => ({
+    type: 'stream_delta',
+    conversation_id: 'conversation-1',
+    turn_id: 'turn-assistant',
+    stream_sequence,
+    base_revision: 3,
+    delta_kind: 'segment_delta',
+    segment_id: 'seg-1',
+    delta,
+    prev_stream_sequence,
+  })
+
+  it('chains segment_delta frames on top of the committed baseline and rejects stale, duplicate, or gapped frames', () => {
+    let cache = openSegmentCache('Base: ')
+
+    // A delta with a non-null prev_stream_sequence before any baseline frame is dropped.
+    expect(applyTransientConversationEventToCache(cache, deltaFrame(2, 'orphan', 1)).status).toBe('dropped')
+
+    // First delta with prev_stream_sequence=null appends onto the committed baseline.
+    const first = applyTransientConversationEventToCache(cache, deltaFrame(1, 'Hel', null))
+    expect(first.status).toBe('applied')
+    cache = first.cache
+    expect(cache.conversationsById['conversation-1']?.segmentsById['seg-1']?.content).toBe('Base: Hel')
+
+    // Duplicate and older sequences are ignored.
+    expect(applyTransientConversationEventToCache(cache, deltaFrame(1, 'Hel', null)).status).toBe('dropped')
+    expect(applyTransientConversationEventToCache(cache, deltaFrame(0, 'Old', null)).status).toBe('dropped')
+
+    // Gapped prev_stream_sequence is dropped rather than corrupting text.
+    expect(applyTransientConversationEventToCache(cache, deltaFrame(3, '!', 2)).status).toBe('dropped')
+
+    // Matching prev_stream_sequence appends cleanly.
+    const second = applyTransientConversationEventToCache(cache, deltaFrame(2, 'lo', 1))
+    expect(second.status).toBe('applied')
+    cache = second.cache
+    expect(cache.conversationsById['conversation-1']?.segmentsById['seg-1']?.content).toBe('Base: Hello')
+
+    // Batched application applies sequential deltas in one derivation pass.
+    const batched = applyTransientConversationEventsToCache(cache, [
+      deltaFrame(3, ' ', 2),
+      deltaFrame(4, 'world', 3),
+      deltaFrame(4, 'duplicate', 3),
+      deltaFrame(5, '!', 4),
+    ])
+    expect(batched.status).toBe('applied')
+    expect(batched.cache.conversationsById['conversation-1']?.segmentsById['seg-1']?.content).toBe('Base: Hello world!')
+  })
+
+  it('continues appending segment_delta frames after a late-join segment_text replay', () => {
+    let cache = openSegmentCache()
+    const replay = applyTransientConversationEventToCache(cache, {
+      type: 'stream_delta',
+      conversation_id: 'conversation-1',
+      turn_id: 'turn-assistant',
+      stream_sequence: 10,
+      base_revision: 3,
+      delta_kind: 'segment_text',
+      segment_id: 'seg-1',
+      text: 'Replayed',
+    })
+    expect(replay.status).toBe('applied')
+    cache = replay.cache
+    const next = applyTransientConversationEventToCache(cache, deltaFrame(11, ' + live', 10))
+    expect(next.status).toBe('applied')
+    expect(next.cache.conversationsById['conversation-1']?.segmentsById['seg-1']?.content).toBe('Replayed + live')
   })
 })

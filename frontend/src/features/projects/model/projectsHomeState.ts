@@ -774,52 +774,111 @@ export type ApplyTransientConversationEventResult =
     }
 
 /**
- * Apply an open segment's streamed text over its committed row. Frames update only the shown
- * text, never a row, a revision, summaries or artifacts. A frame is dropped when its segment or
- * turn has ended in a committed row, or when it is not newer than the last one applied to that
- * segment; another segment's sequence never stales it. One that precedes its segment's row
- * waits for the row.
+ * Apply one or more open segments' streamed text frames over their committed rows in a single
+ * derivation pass. Frames update only the shown text, never a row, a revision, summaries or
+ * artifacts. A frame is dropped when its segment or turn has ended in a committed row, when it is
+ * not newer than the last one applied to that segment, or (for `segment_delta`) when
+ * `prev_stream_sequence` does not match the last applied sequence (or `null` on the committed
+ * baseline). Another segment's sequence never stales it; one that precedes its segment's row waits
+ * for the row.
  */
+export function applyTransientConversationEventsToCache(
+    current: ProjectConversationCacheState,
+    events: readonly ConversationStreamDeltaEventResponse[],
+): ApplyTransientConversationEventResult {
+    if (events.length === 0) {
+        return { status: 'dropped', cache: current }
+    }
+    const pendingByConversation = new Map<string, {
+        record: NormalizedConversationRecord
+        streamTextBySegmentId: Record<string, StreamText>
+    }>()
+
+    for (const event of events) {
+        const entry = pendingByConversation.get(event.conversation_id)
+        const record = entry?.record ?? current.conversationsById[event.conversation_id]
+        if (!record || record.deleted || record.resetting || event.segment_id === undefined) {
+            continue
+        }
+        const turn = record.rows[turnKey(record.conversation_id, event.turn_id)] as RowOf<'turn'> | undefined
+        const segment = record.rows[segmentKey(record.conversation_id, event.segment_id)] as RowOf<'segment'> | undefined
+        const currentStreamMap = entry?.streamTextBySegmentId ?? record.streamTextBySegmentId
+        const shown = currentStreamMap[event.segment_id]
+        if (
+            turn?.deleted
+            || turn?.payload?.status === 'complete'
+            || turn?.payload?.status === 'failed'
+            || segment?.deleted
+            || segment?.payload?.completed_at
+            || (shown && event.stream_sequence <= shown.sequence)
+        ) {
+            continue
+        }
+        let nextText: string | null = null
+        if (event.delta_kind === 'segment_text') {
+            if (event.text !== undefined) {
+                nextText = event.text
+            }
+        } else if (event.delta_kind === 'segment_delta') {
+            if (event.delta !== undefined) {
+                const prevSequence = event.prev_stream_sequence ?? null
+                if (shown) {
+                    if (prevSequence === shown.sequence) {
+                        nextText = shown.text + event.delta
+                    }
+                } else if (prevSequence === null) {
+                    const baseline = segment?.payload?.kind === 'tool_call'
+                        ? (segment.payload.tool_call?.output ?? '')
+                        : (segment?.payload?.content ?? '')
+                    nextText = baseline + event.delta
+                }
+            }
+        }
+        if (nextText === null) {
+            continue
+        }
+        const streamTextBySegmentId = entry
+            ? entry.streamTextBySegmentId
+            : { ...record.streamTextBySegmentId }
+        streamTextBySegmentId[event.segment_id] = {
+            turnId: event.turn_id,
+            text: nextText,
+            sequence: event.stream_sequence,
+        }
+        if (!entry) {
+            pendingByConversation.set(event.conversation_id, { record, streamTextBySegmentId })
+        }
+    }
+
+    if (pendingByConversation.size === 0) {
+        return { status: 'dropped', cache: current }
+    }
+
+    const nextConversations = { ...current.conversationsById }
+    let lastRecord: NormalizedConversationRecord | null = null
+    for (const [conversationId, { record, streamTextBySegmentId }] of pendingByConversation) {
+        const mergedRecord = deriveConversationRecord(conversationId, {
+            ...windowOf(record),
+            streamTextBySegmentId,
+        }, record)
+        nextConversations[conversationId] = mergedRecord
+        lastRecord = mergedRecord
+    }
+    return {
+        status: 'applied',
+        record: lastRecord!,
+        cache: {
+            ...current,
+            conversationsById: nextConversations,
+        },
+    }
+}
+
 export function applyTransientConversationEventToCache(
     current: ProjectConversationCacheState,
     event: ConversationStreamDeltaEventResponse,
 ): ApplyTransientConversationEventResult {
-    const record = current.conversationsById[event.conversation_id]
-    if (!record || record.deleted || record.resetting || event.delta_kind !== 'segment_text'
-        || event.segment_id === undefined || event.text === undefined) {
-        return { status: 'dropped', cache: current }
-    }
-    const turn = record.rows[turnKey(record.conversation_id, event.turn_id)] as RowOf<'turn'> | undefined
-    const segment = record.rows[segmentKey(record.conversation_id, event.segment_id)] as RowOf<'segment'> | undefined
-    const shown = record.streamTextBySegmentId[event.segment_id]
-    if (
-        turn?.deleted
-        || turn?.payload?.status === 'complete'
-        || turn?.payload?.status === 'failed'
-        || segment?.deleted
-        || segment?.payload?.completed_at
-        || (shown && event.stream_sequence <= shown.sequence)
-    ) {
-        return { status: 'dropped', cache: current }
-    }
-    const mergedRecord = deriveConversationRecord(record.conversation_id, {
-        ...windowOf(record),
-        streamTextBySegmentId: {
-            ...record.streamTextBySegmentId,
-            [event.segment_id]: { turnId: event.turn_id, text: event.text, sequence: event.stream_sequence },
-        },
-    }, record)
-    return {
-        status: 'applied',
-        record: mergedRecord,
-        cache: {
-            ...current,
-            conversationsById: {
-                ...current.conversationsById,
-                [event.conversation_id]: mergedRecord,
-            },
-        },
-    }
+    return applyTransientConversationEventsToCache(current, [event])
 }
 
 export function removeConversationFromCache(

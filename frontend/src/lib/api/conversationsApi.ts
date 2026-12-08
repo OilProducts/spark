@@ -288,14 +288,21 @@ export interface ConversationStreamDeltaEventResponse {
     turn_id: string
     stream_sequence: number
     base_revision: number
-    delta_kind: 'segment_text' | 'thinking'
-    /** `segment_text`: the open segment the frame's text belongs to. */
+    delta_kind: 'segment_text' | 'segment_delta' | 'thinking'
+    /** `segment_text` / `segment_delta`: the open segment the frame's text belongs to. */
     segment_id?: string
     /**
      * `segment_text`: the segment's whole display text so far, replacing what it showed: a tool
      * call's output, else its content. Never an appended fragment.
      */
     text?: string
+    /** `segment_delta`: an incremental text fragment appended to the open segment. */
+    delta?: string
+    /**
+     * `segment_delta`: stream sequence of the preceding frame for this segment, or null/undefined
+     * on the first delta on top of the committed baseline.
+     */
+    prev_stream_sequence?: number | null
     active?: boolean
     estimated_tokens?: number | null
     elapsed_ms?: number | null
@@ -1167,6 +1174,22 @@ export function parseConversationStreamDeltaEventResponse(
         return typeof record.segment_id === 'string' && typeof record.text === 'string'
             ? { ...base, delta_kind: 'segment_text', segment_id: record.segment_id, text: record.text }
             : null
+    }
+    if (record.delta_kind === 'segment_delta') {
+        if (typeof record.segment_id !== 'string' || typeof record.delta !== 'string') {
+            return null
+        }
+        const prev = record.prev_stream_sequence
+        if (prev !== undefined && prev !== null && (typeof prev !== 'number' || !Number.isFinite(prev))) {
+            return null
+        }
+        return {
+            ...base,
+            delta_kind: 'segment_delta',
+            segment_id: record.segment_id,
+            delta: record.delta,
+            prev_stream_sequence: typeof prev === 'number' ? prev : null,
+        }
     }
     if (record.delta_kind === 'thinking') {
         return typeof record.active === 'boolean'

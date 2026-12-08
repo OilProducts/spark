@@ -253,3 +253,83 @@ it('allows direct useProjectConversationCache({ scope: "run_node" }) reuse witho
     expect(cache().conversationsById[conversationId]?.turnsById['prompt']?.content).toBe('Run the check.')
     expect(cache().summariesByProjectPath).toEqual({})
 })
+
+it('coalesces rapid segment_delta frames per animation frame and flushes pending deltas before committed changes', async () => {
+    const callbacks: Array<FrameRequestCallback> = []
+    let nextId = 1
+    vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => {
+        callbacks.push(cb)
+        return nextId++
+    }))
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+
+    const streamingChat = {
+        ...chat,
+        turns: [
+            ...chat.turns,
+            { id: 'turn-2', role: 'assistant', content: '', status: 'streaming', kind: 'message', timestamp: '2026-11-01T00:00:01Z' },
+        ],
+        segments: [
+            {
+                id: 'seg-1', turn_id: 'turn-2', order: 1, kind: 'assistant_message', role: 'assistant',
+                status: 'streaming', timestamp: '2026-11-01T00:00:01Z', updated_at: '2026-11-01T00:00:01Z',
+                completed_at: null, content: '', artifact_id: null, error: null, tool_call: null, source: null,
+            },
+        ],
+    }
+    fetchMock.mockResolvedValueOnce(json(200, conversationPage(streamingChat)))
+    const appliedBatches: number[] = []
+    const cacheHook = renderHook(() => useProjectConversationCache({
+        persistProjectState: async () => {},
+        projectSessionsByPath: {},
+        updateProjectSessionState: () => {},
+    }))
+    renderHook(() => useConversationStream({
+        activeConversationId: 'chat',
+        activeProjectPath: '/p',
+        getConversationRecord: (id) => useStore.getState().homeConversationCache.conversationsById[id],
+        applyConversationPage: (...args) => cacheHook.result.current.applyConversationPage(...args),
+        applyConversationBatch: (...args) => cacheHook.result.current.applyConversationBatch(...args),
+        applyTransientConversationEvent: (projectPath, event, source) => {
+            appliedBatches.push(Array.isArray(event) ? event.length : 1)
+            return cacheHook.result.current.applyTransientConversationEvent(projectPath, event, source)
+        },
+        resetConversation: (id) => cacheHook.result.current.resetConversation(id),
+        markConversationUnavailable: (id) => cacheHook.result.current.markConversationUnavailable(id),
+        formatErrorMessage: (_error, fallback) => fallback,
+        setPanelError: () => {},
+    }))
+    await waitFor(() => expect(cache().conversationsById.chat?.segmentsById['seg-1']).toBeDefined())
+
+    const sendDelta = (seq: number, delta: string, prev: number | null) => live('conversation.stream_delta', {
+        type: 'stream_delta', conversation_id: 'chat', turn_id: 'turn-2',
+        stream_sequence: seq, base_revision: 3, delta_kind: 'segment_delta',
+        segment_id: 'seg-1', delta, prev_stream_sequence: prev,
+    })
+
+    // First delta renders immediately; the burst within the same frame queues until rAF.
+    sendDelta(1, 'Hello', null)
+    sendDelta(2, ' ', 1)
+    sendDelta(3, 'fast', 2)
+    sendDelta(4, ' stream', 3)
+    expect(appliedBatches).toEqual([1])
+    expect(cache().conversationsById.chat?.segmentsById['seg-1']?.content).toBe('Hello')
+
+    // Animation frame flushes all 3 queued deltas in one batched update.
+    act(() => { callbacks.shift()!(16) })
+    expect(appliedBatches).toEqual([1, 3])
+    expect(cache().conversationsById.chat?.segmentsById['seg-1']?.content).toBe('Hello fast stream')
+
+    // Queued deltas flush immediately when a committed batch arrives before the next frame.
+    sendDelta(5, '!', 4)
+    expect(appliedBatches).toEqual([1, 3])
+    live('conversation.changes', {
+        generation: TEST_GENERATION, from_revision: '3', watermark: '4',
+        rows: [{
+            kind: 'turn', conversation_id: 'chat', id: 'turn-2', position: '2', revision: '4', deleted: false,
+            payload: { id: 'turn-2', role: 'assistant', content: 'Hello fast stream!', status: 'streaming', kind: 'message', timestamp: '2026-11-01T00:00:01Z' },
+        }],
+    })
+    expect(appliedBatches).toEqual([1, 3, 1])
+    expect(cache().conversationsById.chat?.segmentsById['seg-1']?.content).toBe('Hello fast stream!')
+})

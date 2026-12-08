@@ -55,35 +55,95 @@ function safeBreaksAndCode(this: { parse: (source: string) => unknown }, { liter
     const parse = this.parse.bind(this)
     return (tree: Root, file: { value: unknown }) => {
         const source = String(file.value)
-        // Reparse the whole document so recovered references share its definitions.
-        // Equal-length placeholders keep original offsets intact for code copying.
-        let marker = '\uE000'
-        while (source.includes(marker) || new RegExp(`&#(?:x0*${marker.charCodeAt(0).toString(16)}|0*${marker.charCodeAt(0)});?`, 'i').test(source)) {
-            marker = String.fromCharCode(marker.charCodeAt(0) + 1)
-        }
+        // Batch all standalone <br> block breaks in one pass so we reparse the document at most
+        // once (preserving definitions and code-block offsets), and convert inline <br> directly.
         const blockBreaks = new Set<number>()
-        let recoveredSource = source
-        const recoverBreaks = (node: Root | RootContent, parent?: Root | RootContent): boolean => {
-            let changed = false
-            if (node.type === 'html') {
-                const tag = node.value.match(/^<br(?: ?\/)?>/i)?.[0]
-                const offset = node.position?.start.offset
-                if (tag && offset !== undefined) {
-                    const standalone = parent && ['root', 'blockquote', 'listItem', 'footnoteDefinition'].includes(parent.type) && /^<br(?: ?\/)?>[ \t]*(?:\r?\n|$)/i.test(node.value)
-                    const placeholder = standalone ? '***'.padEnd(tag.length) : marker + 'b'.repeat(tag.length - 2) + marker
-                    if (standalone) blockBreaks.add(offset)
-                    recoveredSource = recoveredSource.slice(0, offset) + placeholder + recoveredSource.slice(offset + tag.length)
-                    changed = true
+        if (!literalHtml) {
+            const edits: Array<{ start: number; end: number; replacement: string }> = []
+            const collectBlockBreaks = (node: Root | RootContent, parent?: Root | RootContent) => {
+                if (
+                    node.type === 'html'
+                    && parent
+                    && ['root', 'blockquote', 'listItem', 'footnoteDefinition'].includes(parent.type)
+                    && /^<br(?: ?\/)?>[ \t]*(?:\r?\n|$)/i.test(node.value)
+                    && node.position?.start.offset !== undefined
+                    && node.position?.end.offset !== undefined
+                ) {
+                    const blockStart = node.position.start.offset
+                    const blockEnd = node.position.end.offset
+                    const maxContainerIndent = (node.position.start.column ?? 1) - 1 + 3
+                    const slice = source.slice(blockStart, blockEnd)
+                    let activeFence: { char: string; length: number } | null = null
+                    let cursor = 0
+                    while (cursor < slice.length) {
+                        const nlIndex = slice.indexOf('\n', cursor)
+                        const lineEnd = nlIndex === -1 ? slice.length : nlIndex
+                        const lineText = lineEnd > cursor && slice[lineEnd - 1] === '\r'
+                            ? slice.slice(cursor, lineEnd - 1)
+                            : slice.slice(cursor, lineEnd)
+                        const nextCursor = nlIndex === -1 ? slice.length : nlIndex + 1
+
+                        let prefixLen = 0
+                        if (cursor > 0) {
+                            if (parent.type === 'blockquote') {
+                                prefixLen = /^(?:[ \t]*>[ \t]?)*[ \t]{0,3}/.exec(lineText)![0].length
+                            } else if (parent.type === 'listItem' || parent.type === 'footnoteDefinition') {
+                                const quoted = /^(?:[ \t]*>[ \t]?)*[ \t]*/.exec(lineText)![0]
+                                if (quoted.includes('>')) {
+                                    prefixLen = /^(?:[ \t]*>[ \t]?)*[ \t]{0,3}/.exec(lineText)![0].length
+                                } else {
+                                    prefixLen = Math.min(quoted.length, maxContainerIndent)
+                                }
+                            } else {
+                                prefixLen = /^[ \t]{0,3}/.exec(lineText)![0].length
+                            }
+                        }
+                        const rest = lineText.slice(prefixLen)
+
+                        if (activeFence) {
+                            if (new RegExp(`^${activeFence.char}{${activeFence.length},}[ \\t]*$`).test(rest)) {
+                                activeFence = null
+                            }
+                        } else {
+                            const fenceMatch = rest.match(/^(`{3,}|~{3,})(.*)$/)
+                            if (fenceMatch && !(fenceMatch[1][0] === '`' && fenceMatch[2].includes('`'))) {
+                                activeFence = { char: fenceMatch[1][0], length: fenceMatch[1].length }
+                            } else {
+                                const tagMatch = rest.match(/^(<br(?: ?\/)?>)[ \t]*$/i)
+                                if (tagMatch) {
+                                    const tag = tagMatch[1]
+                                    const tagOffset = blockStart + cursor + prefixLen
+                                    blockBreaks.add(tagOffset)
+                                    edits.push({
+                                        start: tagOffset,
+                                        end: tagOffset + tag.length,
+                                        replacement: '***'.padEnd(tag.length),
+                                    })
+                                }
+                            }
+                        }
+                        cursor = nextCursor
+                    }
+                    return
+                }
+                if ('children' in node) {
+                    for (const child of node.children) collectBlockBreaks(child, node)
                 }
             }
-            if ('children' in node) {
-                for (const child of node.children) changed = recoverBreaks(child, node) || changed
+            collectBlockBreaks(tree)
+            if (edits.length > 0) {
+                edits.sort((left, right) => left.start - right.start)
+                const chunks: string[] = []
+                let pos = 0
+                for (const edit of edits) {
+                    if (edit.start < pos) continue
+                    chunks.push(source.slice(pos, edit.start), edit.replacement)
+                    pos = edit.end
+                }
+                chunks.push(source.slice(pos))
+                tree.children = (parse(chunks.join('')) as Root).children
             }
-            return changed
         }
-        // ponytail: reparse per newly exposed HTML block; batch only if large messages need it.
-        while (!literalHtml && recoverBreaks(tree)) tree.children = (parse(recoveredSource) as Root).children
-        const breakPattern = new RegExp(`(${marker}b{2,4}${marker})`, 'g')
         const definitions = new Map<string, string>()
         const collectDefinitions = (node: Root | RootContent) => {
             if (node.type === 'definition' && !definitions.has(node.identifier)) definitions.set(node.identifier, node.url)
@@ -93,10 +153,7 @@ function safeBreaksAndCode(this: { parse: (source: string) => unknown }, { liter
         const walk = (parent: Root | Extract<RootContent, { children: unknown }>, source: string) => {
             parent.children = parent.children.flatMap((node): RootContent | RootContent[] => {
                 if (node.type === 'thematicBreak' && blockBreaks.has(node.position!.start.offset!)) return { type: 'break' }
-                if (node.type === 'text' && node.value.includes(marker)) {
-                    return node.value.split(breakPattern).filter(Boolean).map((value): RootContent =>
-                        value.startsWith(marker) ? { type: 'break' } : { type: 'text', value })
-                }
+                if (!literalHtml && node.type === 'html' && /^<br(?: ?\/)?>$/i.test(node.value)) return { type: 'break' }
                 if (node.type === 'link' || node.type === 'image') {
                     node.data = { ...node.data, hProperties: { literalDestination: node.url } }
                 }
