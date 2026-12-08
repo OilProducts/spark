@@ -895,3 +895,278 @@ fn settings(root: &Path) -> SparkSettings {
         project_roots: Vec::new(),
     }
 }
+
+#[tokio::test]
+async fn trigger_idle_due_sources_tick_performs_zero_sqlite_writes() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project = project(&settings, "project");
+    let service = TriggerService::new(settings.clone());
+
+    service
+        .create_trigger(TriggerCreateRequest {
+            project_path: project.clone(),
+            name: "Future once".to_string(),
+            enabled: true,
+            source_type: "schedule".to_string(),
+            action: Map::from_iter([("flow_name".to_string(), json!("ops/run.dot"))]),
+            source: Map::from_iter([
+                ("kind".to_string(), json!("once")),
+                ("run_at".to_string(), json!("2035-01-01T00:00:00Z")),
+            ]),
+        })
+        .expect("create once");
+    service
+        .create_trigger(TriggerCreateRequest {
+            project_path: project.clone(),
+            name: "Future weekly".to_string(),
+            enabled: true,
+            source_type: "schedule".to_string(),
+            action: Map::from_iter([("flow_name".to_string(), json!("ops/run.dot"))]),
+            source: Map::from_iter([
+                ("kind".to_string(), json!("weekly")),
+                ("weekdays".to_string(), json!(["mon"])),
+                ("hour".to_string(), json!(9)),
+                ("minute".to_string(), json!(0)),
+            ]),
+        })
+        .expect("create weekly");
+    let poll = service
+        .create_trigger(TriggerCreateRequest {
+            project_path: project.clone(),
+            name: "Future poll".to_string(),
+            enabled: true,
+            source_type: "poll".to_string(),
+            action: Map::from_iter([("flow_name".to_string(), json!("ops/run.dot"))]),
+            source: Map::from_iter([
+                ("url".to_string(), json!("http://127.0.0.1:9/items")),
+                ("interval_seconds".to_string(), json!(3600)),
+                ("items_path".to_string(), json!("items")),
+                ("item_id_path".to_string(), json!("id")),
+            ]),
+        })
+        .expect("create poll");
+    TriggerRepositories::from_settings(&settings)
+        .runtime_state(&project)
+        .unwrap()
+        .update(&poll.id, |state| {
+            state.next_run_at = Some("2035-01-01T00:00:00Z".to_string());
+        })
+        .expect("set poll next_run_at");
+    service
+        .create_trigger(TriggerCreateRequest {
+            project_path: project.clone(),
+            name: "Flow event".to_string(),
+            enabled: true,
+            source_type: "flow_event".to_string(),
+            action: Map::from_iter([("flow_name".to_string(), json!("ops/run.dot"))]),
+            source: Map::from_iter([
+                ("flow_name".to_string(), json!("ops/upstream.dot")),
+                ("statuses".to_string(), json!(["completed"])),
+            ]),
+        })
+        .expect("create flow_event");
+
+    let runtime =
+        spark_triggers::TriggerSourceRuntime::new(TriggerRepositories::from_settings(&settings));
+    // Run one initial tick at wall-clock `now` so any freshly created weekly
+    // next_run_at is aligned with `now`, then clear checkpoint state and verify
+    // subsequent idle ticks perform zero SQLite writes and zero double TOML reads.
+    let now = std::time::SystemTime::now();
+    let _ = runtime
+        .process_due_sources_reporting(now)
+        .await
+        .expect("warmup tick");
+
+    let db = spark_storage::StateDatabase::open_shared(&settings.data_dir).expect("db");
+    db.checkpoint_if_written().expect("checkpoint");
+    assert!(!db.checkpoint_pending());
+    let data_version = || -> i64 {
+        db.read_connection(|conn| {
+            Ok(conn.pragma_query_value(None, "data_version", |row| row.get(0))?)
+        })
+        .expect("data_version")
+    };
+    let version_before = data_version();
+
+    for _ in 0..3 {
+        spark_storage::workspace_triggers::reset_definition_read_count();
+        let (outcomes, issues) = runtime
+            .process_due_sources_reporting(now)
+            .await
+            .expect("idle tick");
+        assert!(outcomes.is_empty(), "{outcomes:?}");
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(
+            spark_storage::workspace_triggers::definition_read_count(),
+            4,
+            "each of the 4 trigger TOML files must be read only once per tick"
+        );
+    }
+
+    assert!(
+        !db.checkpoint_pending(),
+        "idle trigger ticks must not perform SQLite writes"
+    );
+    assert_eq!(
+        data_version(),
+        version_before,
+        "PRAGMA data_version must not advance on idle trigger ticks"
+    );
+}
+
+#[test]
+fn trigger_emit_flow_event_reconciles_only_target_project_and_skips_duplicate_writes() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_a = project(&settings, "project-a");
+    let project_b = project(&settings, "project-b");
+    let service = TriggerService::new(settings.clone());
+
+    let trigger_a = service
+        .create_trigger(TriggerCreateRequest {
+            project_path: project_a.clone(),
+            name: "Project A flow event".to_string(),
+            enabled: true,
+            source_type: "flow_event".to_string(),
+            action: Map::from_iter([("flow_name".to_string(), json!("ops/run.dot"))]),
+            source: Map::from_iter([
+                ("flow_name".to_string(), json!("ops/upstream.dot")),
+                ("statuses".to_string(), json!(["completed"])),
+            ]),
+        })
+        .expect("create trigger_a");
+    let trigger_b = service
+        .create_trigger(TriggerCreateRequest {
+            project_path: project_b.clone(),
+            name: "Project B trigger".to_string(),
+            enabled: true,
+            source_type: "schedule".to_string(),
+            action: Map::from_iter([("flow_name".to_string(), json!("ops/run.dot"))]),
+            source: Map::from_iter([
+                ("kind".to_string(), json!("once")),
+                ("run_at".to_string(), json!("2035-01-01T00:00:00Z")),
+            ]),
+        })
+        .expect("create trigger_b");
+
+    // Remove project_b's definition file on disk. If emit_flow_event reconciled
+    // all registered projects, project_b's activation row would be deleted.
+    let repos = TriggerRepositories::from_settings(&settings);
+    let path_b = repos
+        .definitions(&project_b)
+        .unwrap()
+        .definition_path(&trigger_b.id)
+        .unwrap();
+    std::fs::remove_file(&path_b).expect("remove trigger_b toml");
+
+    let runtime = spark_triggers::TriggerSourceRuntime::new(repos.clone());
+    let event = Map::from_iter([
+        ("run_id".to_string(), json!("run-target-only")),
+        ("flow_name".to_string(), json!("ops/upstream.dot")),
+        ("project_path".to_string(), json!(project_a)),
+        ("status".to_string(), json!("completed")),
+    ]);
+
+    let first = runtime.emit_flow_event(event.clone()).expect("first emit");
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].trigger_id, trigger_a.id);
+
+    // project_b was NOT reconciled by project_a's flow event.
+    let state_b = repos
+        .runtime_state(&project_b)
+        .unwrap()
+        .get(&trigger_b.id)
+        .expect("get state_b");
+    assert!(
+        state_b.as_ref().is_some_and(|state| state.enabled),
+        "emit_flow_event for project_a must not reconcile project_b"
+    );
+
+    // Re-emitting the same delivery and emitting a non-matching event must
+    // perform zero SQLite writes.
+    let db = spark_storage::StateDatabase::open_shared(&settings.data_dir).expect("db");
+    db.checkpoint_if_written().expect("checkpoint");
+    let data_version = || -> i64 {
+        db.read_connection(|conn| {
+            Ok(conn.pragma_query_value(None, "data_version", |row| row.get(0))?)
+        })
+        .expect("data_version")
+    };
+    let version_before = data_version();
+
+    assert!(runtime.emit_flow_event(event).unwrap().is_empty());
+    assert!(runtime
+        .emit_flow_event(Map::from_iter([
+            ("run_id".to_string(), json!("run-other-flow")),
+            ("flow_name".to_string(), json!("ops/other.dot")),
+            ("project_path".to_string(), json!(project_a)),
+            ("status".to_string(), json!("completed")),
+        ]))
+        .unwrap()
+        .is_empty());
+    assert!(
+        !db.checkpoint_pending(),
+        "duplicate and non-matching flow events must perform zero SQLite writes"
+    );
+    assert_eq!(data_version(), version_before);
+}
+
+#[tokio::test]
+async fn trigger_poll_source_enforces_response_byte_cap() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project = project(&settings, "project");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().unwrap();
+    let oversized_len = spark_triggers::MAX_POLL_RESPONSE_BYTES + 1;
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut req = [0u8; 1024];
+            let _ = stream.read(&mut req);
+            let header = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {oversized_len}\r\nconnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(header.as_bytes());
+        }
+    });
+
+    let created = TriggerService::new(settings.clone())
+        .create_trigger(TriggerCreateRequest {
+            project_path: project.clone(),
+            name: "Oversized poll".to_string(),
+            enabled: true,
+            source_type: "poll".to_string(),
+            action: Map::from_iter([("flow_name".to_string(), json!("ops/run.dot"))]),
+            source: Map::from_iter([
+                ("url".to_string(), json!(format!("http://{addr}/items"))),
+                ("interval_seconds".to_string(), json!(60)),
+                ("items_path".to_string(), json!("items")),
+                ("item_id_path".to_string(), json!("id")),
+            ]),
+        })
+        .expect("create poll");
+    let repos = TriggerRepositories::from_settings(&settings);
+    let definition = repos
+        .definitions(&project)
+        .unwrap()
+        .get(&created.id)
+        .unwrap()
+        .unwrap();
+    let runtime = spark_triggers::TriggerSourceRuntime::new(repos);
+    let now = spark_triggers::state::parse_iso_datetime(Some("2035-01-01T00:00:00Z")).unwrap();
+    let outcomes = runtime
+        .process_poll_source(&definition, now)
+        .await
+        .expect("process oversized poll");
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].status, "failed");
+    assert!(
+        outcomes[0].message.contains("maximum size"),
+        "expected size-cap error, got: {}",
+        outcomes[0].message
+    );
+}

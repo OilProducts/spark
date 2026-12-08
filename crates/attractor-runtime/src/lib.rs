@@ -22,6 +22,7 @@ pub mod records;
 pub mod results;
 pub mod retry;
 pub mod routing;
+pub mod signals;
 pub mod store;
 pub mod terminal;
 pub mod usage;
@@ -92,6 +93,7 @@ pub use routing::{
     is_exit_node, outgoing_routing_edges, resolve_start_node, select_transition, Transition,
     NO_MATCHING_ROUTE, VISIT_LIMIT_REACHED,
 };
+pub use signals::RunStopSignal;
 pub use spark_common::project::RunsRoot;
 pub use store::{
     execution_conversation_id, ChildRunMeta, CreateRunRequest, JournalPage, NodeExecution,

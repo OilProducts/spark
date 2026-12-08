@@ -150,6 +150,33 @@ impl WorkspaceTriggerService {
             .map_err(Into::into)
     }
 
+    /// Synchronous reconciliation, schedule execution, and poll claim step for
+    /// a background tick; callers on an async runtime run this via
+    /// `spawn_blocking`, await [`Self::fetch_due_poll`] for each claimed poll,
+    /// then finish via [`Self::finish_due_poll`] in `spawn_blocking`.
+    pub fn prepare_due_trigger_sources(&self) -> WorkspaceResult<spark_triggers::DueTriggerTick> {
+        self.source_runtime()
+            .prepare_due_sources(OffsetDateTime::now_utc())
+            .map_err(Into::into)
+    }
+
+    pub async fn fetch_due_poll(
+        &self,
+        due: &spark_triggers::DuePollTrigger,
+    ) -> Result<Value, String> {
+        self.source_runtime().fetch_due_poll(due).await
+    }
+
+    pub fn finish_due_poll(
+        &self,
+        due: spark_triggers::DuePollTrigger,
+        fetch_result: Result<Value, String>,
+    ) -> WorkspaceResult<Vec<TriggerActivationOutcome>> {
+        self.source_runtime()
+            .finish_due_poll(due, fetch_result)
+            .map_err(Into::into)
+    }
+
     pub async fn process_due_trigger_sources_at(
         &self,
         now: OffsetDateTime,

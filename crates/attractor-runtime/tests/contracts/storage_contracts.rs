@@ -1447,3 +1447,182 @@ fn atomic_finalize_honors_concurrent_cancel_requests() {
         }
     }
 }
+
+#[test]
+fn in_process_run_stop_signal_flips_on_run_writes_avoids_sqlite_reads_and_drops_cleanly() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let store = store(&temp);
+    let project_path = temp.path().join("Project Signals");
+    std::fs::create_dir_all(&project_path).expect("project dir");
+    let project_str = project_path.to_string_lossy().to_string();
+
+    // 1. Subscribe on an active run: initially unsignaled, zero SQLite reads
+    //    during polling, flips immediately on request_cancel_atomic, and drops cleanly.
+    let cancel_paths = store
+        .create_run(CreateRunRequest {
+            record: record("run-signal-cancel", &project_str),
+            checkpoint: Some(checkpoint("work", &["start"])),
+            ..CreateRunRequest::default()
+        })
+        .expect("create cancel run");
+    let signal = store
+        .subscribe_stop_signal("run-signal-cancel")
+        .expect("subscribe");
+    let mut control = attractor_runtime::disk_execution_control(cancel_paths.clone());
+    assert!(store.has_active_stop_signal("run-signal-cancel").unwrap());
+    assert!(!signal.is_stopped());
+    assert!(!signal.is_canceled());
+    assert!(!signal.is_cancel_requested());
+    assert_eq!(control(), None);
+
+    // Bypass RunStore with a raw SQL update to prove polling reads only memory
+    // and never queries SQLite on every tick.
+    store
+        .database()
+        .unwrap()
+        .write_connection(|conn| {
+            conn.execute(
+                "UPDATE runs SET status = 'cancel_requested' WHERE run_id = 'run-signal-cancel'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(
+        !signal.is_stopped() && control().is_none(),
+        "polling must read the in-memory atomic flag, not SQLite"
+    );
+    // Restore raw status back to running, then cancel through RunStore.
+    store
+        .database()
+        .unwrap()
+        .write_connection(|conn| {
+            conn.execute(
+                "UPDATE runs SET status = 'running' WHERE run_id = 'run-signal-cancel'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    assert_eq!(
+        store.request_cancel_atomic("run-signal-cancel").unwrap(),
+        attractor_runtime::store::CancelRequestResult::Requested
+    );
+    assert!(signal.is_stopped());
+    assert!(signal.is_canceled());
+    assert!(signal.is_cancel_requested());
+    assert_eq!(
+        control(),
+        Some(attractor_runtime::ExecutionControlAction::Cancel)
+    );
+
+    drop(signal);
+    assert!(
+        store.has_active_stop_signal("run-signal-cancel").unwrap(),
+        "control closure still holds a live subscription"
+    );
+    drop(control);
+    assert!(
+        !store.has_active_stop_signal("run-signal-cancel").unwrap(),
+        "registry entry drops automatically once all active guards drop"
+    );
+
+    // Subscribing to an already-canceled run starts signaled immediately from
+    // the one-time initial DB status read.
+    let resubscribed = store
+        .subscribe_stop_signal("run-signal-cancel")
+        .expect("resubscribe");
+    assert!(resubscribed.is_stopped());
+    assert!(resubscribed.is_canceled());
+    assert!(resubscribed.is_cancel_requested());
+    drop(resubscribed);
+    assert!(!store.has_active_stop_signal("run-signal-cancel").unwrap());
+
+    // 2. write_run_record(pause_requested) flips is_stopped() immediately while
+    //    keeping is_canceled() / disk_execution_control false.
+    let pause_paths = store
+        .create_run(CreateRunRequest {
+            record: record("run-signal-pause", &project_str),
+            checkpoint: Some(checkpoint("work", &["start"])),
+            ..CreateRunRequest::default()
+        })
+        .expect("create pause run");
+    let pause_signal = store
+        .subscribe_stop_signal("run-signal-pause")
+        .expect("subscribe pause");
+    let mut pause_control = attractor_runtime::disk_execution_control(pause_paths.clone());
+    assert!(!pause_signal.is_stopped());
+    let mut paused_record = record("run-signal-pause", &project_str);
+    paused_record.status = "pause_requested".to_string();
+    store
+        .write_run_record(&pause_paths, &paused_record)
+        .expect("write pause_requested");
+    assert!(pause_signal.is_stopped());
+    assert!(!pause_signal.is_canceled());
+    assert!(!pause_signal.is_cancel_requested());
+    assert_eq!(pause_control(), None);
+    drop(pause_signal);
+    drop(pause_control);
+    assert!(!store.has_active_stop_signal("run-signal-pause").unwrap());
+
+    // 3. update_run_record(failed), finalize_run_with_events(completed),
+    //    mark_cancel_requested_atomic, and finalize_canceled_atomic all trigger signals.
+    let fail_paths = store
+        .create_run(CreateRunRequest {
+            record: record("run-signal-fail", &project_str),
+            checkpoint: Some(checkpoint("work", &["start"])),
+            ..CreateRunRequest::default()
+        })
+        .expect("create fail run");
+    let fail_signal = store.subscribe_stop_signal("run-signal-fail").unwrap();
+    store
+        .update_run_record("run-signal-fail", |r| r.status = "failed".to_string())
+        .unwrap();
+    assert!(fail_signal.is_stopped());
+    assert!(!fail_signal.is_canceled());
+    drop(fail_signal);
+    let _ = fail_paths;
+
+    let complete_paths = store
+        .create_run(CreateRunRequest {
+            record: record("run-signal-complete", &project_str),
+            checkpoint: Some(checkpoint("work", &["start"])),
+            ..CreateRunRequest::default()
+        })
+        .expect("create complete run");
+    let complete_signal = store.subscribe_stop_signal("run-signal-complete").unwrap();
+    let mut completed = record("run-signal-complete", &project_str);
+    completed.status = "completed".to_string();
+    assert_eq!(
+        store
+            .finalize_run_with_events(&complete_paths, true, &completed, Vec::new())
+            .unwrap(),
+        attractor_runtime::store::FinalizeRunResult::Finalized
+    );
+    assert!(complete_signal.is_stopped());
+    drop(complete_signal);
+
+    store
+        .create_run(CreateRunRequest {
+            record: record("run-signal-orphan", &project_str),
+            checkpoint: Some(checkpoint("work", &["start"])),
+            ..CreateRunRequest::default()
+        })
+        .expect("create orphan run");
+    let orphan_signal = store.subscribe_stop_signal("run-signal-orphan").unwrap();
+    store
+        .mark_cancel_requested_atomic("run-signal-orphan")
+        .unwrap();
+    assert!(orphan_signal.is_stopped() && orphan_signal.is_cancel_requested());
+    store
+        .finalize_canceled_atomic("run-signal-orphan", "aborted")
+        .unwrap();
+    assert!(
+        orphan_signal.is_stopped()
+            && orphan_signal.is_canceled()
+            && !orphan_signal.is_cancel_requested()
+    );
+    drop(orphan_signal);
+    assert!(!store.has_active_stop_signal("run-signal-orphan").unwrap());
+}

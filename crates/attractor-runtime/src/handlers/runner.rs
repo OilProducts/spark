@@ -89,6 +89,8 @@ pub struct HandlerRuntime {
     /// cancellation or the run's, so its error is the cancellation and not
     /// an execution error of its own.
     pub interrupted: Arc<AtomicBool>,
+    /// Live in-process stop/cancel signal subscribed once for `run_paths`.
+    pub(crate) run_stop: Option<crate::signals::RunStopSignal>,
 }
 
 impl HandlerRuntime {
@@ -101,6 +103,11 @@ impl HandlerRuntime {
             .run_paths
             .as_ref()
             .map(crate::paths::RunRootPaths::artifacts_dir);
+        let run_stop = request.run_paths.as_ref().and_then(|paths| {
+            RunStore::for_paths(paths)
+                .subscribe_stop_signal(&paths.run_id)
+                .ok()
+        });
         Self {
             node_id: request.node_id,
             node: request.node,
@@ -121,6 +128,7 @@ impl HandlerRuntime {
             agent_settings: request.agent_settings,
             cancel: None,
             interrupted: Arc::new(AtomicBool::new(false)),
+            run_stop,
         }
     }
 
@@ -130,15 +138,37 @@ impl HandlerRuntime {
             .is_some_and(|cancel| cancel.load(Ordering::SeqCst))
     }
 
+    /// Whether this run has entered `cancel_requested` or `canceled`,
+    /// observed via the in-process signal without touching SQLite.
+    pub(super) fn run_canceled(&self) -> bool {
+        self.run_stop
+            .as_ref()
+            .is_some_and(crate::signals::RunStopSignal::is_canceled)
+    }
+
+    /// Whether this run has entered any stop or terminal status
+    /// (`cancel_requested`, `pause_requested`, `canceled`, `paused`, `failed`,
+    /// `completed`, or `validation_error`), observed in memory.
+    pub(super) fn run_stop_signaled(&self) -> bool {
+        self.run_stop
+            .as_ref()
+            .is_some_and(crate::signals::RunStopSignal::is_stopped)
+    }
+
+    /// Checks whether a different database connection (e.g., another process)
+    /// committed a change since the last sync, refreshing the in-memory signal
+    /// if so. Used at low-frequency boundaries (hooks, branch transitions).
+    pub(super) fn sync_external_stop(&self) {
+        if let Some(signal) = self.run_stop.as_ref() {
+            signal.sync_external();
+        }
+    }
+
     /// Whether the owning fork or the user asked this invocation to stop.
     /// This is not evidence it was interrupted: work it merely observes, such
     /// as a child run, can still end on its own account.
     pub(crate) fn stop_signaled(&self) -> bool {
-        self.canceled_by_owner()
-            || self
-                .run_paths
-                .as_ref()
-                .is_some_and(|paths| run_record_cancel_requested(paths))
+        self.canceled_by_owner() || self.run_canceled()
     }
 
     /// For a caller that stops its work when told to: a positive answer marks
@@ -495,17 +525,4 @@ fn execute_switch(runtime: &HandlerRuntime) -> Outcome {
             Some(false),
         ),
     }
-}
-
-pub(super) fn run_record_cancel_requested(paths: &RunRootPaths) -> bool {
-    RunStore::for_paths(paths)
-        .run_status(&paths.run_id)
-        .ok()
-        .flatten()
-        .is_some_and(|status| {
-            matches!(
-                crate::records::normalize_run_status(&status).as_str(),
-                "cancel_requested" | "canceled"
-            )
-        })
 }

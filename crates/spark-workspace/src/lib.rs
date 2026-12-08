@@ -37,8 +37,9 @@ pub use projects::{
 };
 pub use settings::workspace_settings;
 pub use spark_triggers::{
-    SerializedTrigger, TriggerActivationOutcome, TriggerCreateRequest, TriggerDeleteResponse,
-    TriggerUpdateRequest, WebhookDispatchOutcome, WebhookHandleRequest, WebhookHandleResponse,
+    DuePollTrigger, DueTriggerTick, SerializedTrigger, TriggerActivationOutcome,
+    TriggerCreateRequest, TriggerDeleteResponse, TriggerUpdateRequest, WebhookDispatchOutcome,
+    WebhookHandleRequest, WebhookHandleResponse,
 };
 pub use triggers::WorkspaceTriggerService;
 pub use workflow_log::{

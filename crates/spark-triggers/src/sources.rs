@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use jiff::{SignedDuration, Timestamp};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -42,11 +42,37 @@ impl TriggerActivationSink for AcceptAllTriggerActivationSink {
 /// endpoint cannot hold up the trigger loop.
 const POLL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-fn poll_client(timeout: std::time::Duration) -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(timeout)
-        .build()
-        .expect("build poll client")
+/// Maximum poll response body size (4 MiB, matching `delegations::MAX_RESPONSE_BYTES`).
+pub const MAX_POLL_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+fn shared_poll_client() -> reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(POLL_TIMEOUT)
+                .build()
+                .expect("build poll client")
+        })
+        .clone()
+}
+
+/// A claimed poll trigger ready for its async HTTP fetch and synchronous
+/// completion pass.
+#[derive(Debug, Clone)]
+pub struct DuePollTrigger {
+    definition: TriggerDefinition,
+    bound: TriggerDefinition,
+    now: Timestamp,
+}
+
+/// Result of the synchronous half of a trigger tick: schedule outcomes,
+/// reconciliation issues, and any due poll triggers to fetch asynchronously.
+#[derive(Debug, Clone, Default)]
+pub struct DueTriggerTick {
+    pub outcomes: Vec<TriggerActivationOutcome>,
+    pub issues: Vec<spark_storage::TriggerIssue>,
+    pub due_polls: Vec<DuePollTrigger>,
 }
 
 #[derive(Clone)]
@@ -54,6 +80,7 @@ pub struct TriggerSourceRuntime {
     repositories: TriggerRepositories,
     sink: Arc<dyn TriggerActivationSink>,
     poll_client: reqwest::Client,
+    poll_timeout: Option<std::time::Duration>,
 }
 
 impl TriggerSourceRuntime {
@@ -68,7 +95,8 @@ impl TriggerSourceRuntime {
         Self {
             repositories,
             sink: Arc::new(sink),
-            poll_client: poll_client(POLL_TIMEOUT),
+            poll_client: shared_poll_client(),
+            poll_timeout: None,
         }
     }
 
@@ -79,7 +107,8 @@ impl TriggerSourceRuntime {
         Self {
             repositories,
             sink,
-            poll_client: poll_client(POLL_TIMEOUT),
+            poll_client: shared_poll_client(),
+            poll_timeout: None,
         }
     }
 
@@ -88,7 +117,7 @@ impl TriggerSourceRuntime {
     #[doc(hidden)]
     pub fn with_poll_timeout(self, timeout: std::time::Duration) -> Self {
         Self {
-            poll_client: poll_client(timeout),
+            poll_timeout: Some(timeout),
             ..self
         }
     }
@@ -101,6 +130,97 @@ impl TriggerSourceRuntime {
         Ok(self.process_due_sources_reporting(now).await?.0)
     }
 
+    /// Synchronous half of a trigger tick: reconciles definitions, runs due
+    /// schedule triggers, and claims due poll triggers without performing any
+    /// network I/O. Async callers can run this inside `spawn_blocking` and
+    /// await only [`Self::fetch_due_poll`] on the async runtime.
+    pub fn prepare_due_sources(
+        &self,
+        now: impl Into<std::time::SystemTime>,
+    ) -> TriggerResult<DueTriggerTick> {
+        let now = Timestamp::try_from(now.into())
+            .map_err(|error| TriggerError::Validation(format!("Invalid trigger time: {error}")))?;
+        let mut outcomes = Vec::new();
+        let mut due_polls = Vec::new();
+        // ponytail: reconciles every registered project's triggers each tick,
+        // so hand edits and removals apply without a restart; cache by
+        // directory mtime if projects or triggers grow large.
+        let reconciliation = self.repositories.reconcile()?;
+        for definition in reconciliation.definitions {
+            match definition.source_type.as_str() {
+                SOURCE_SCHEDULE => {
+                    outcomes.extend(self.process_schedule_source(&definition, now)?);
+                }
+                SOURCE_POLL => {
+                    if let Some(due) = self.claim_due_poll_source(&definition, now)? {
+                        due_polls.push(due);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(DueTriggerTick {
+            outcomes,
+            issues: reconciliation.issues,
+            due_polls,
+        })
+    }
+
+    /// Async HTTP fetch for a claimed poll trigger.
+    pub async fn fetch_due_poll(&self, due: &DuePollTrigger) -> Result<Value, String> {
+        self.fetch_poll_payload(&due.bound).await
+    }
+
+    /// Synchronous completion for a fetched poll trigger.
+    pub fn finish_due_poll(
+        &self,
+        due: DuePollTrigger,
+        fetch_result: Result<Value, String>,
+    ) -> TriggerResult<Vec<TriggerActivationOutcome>> {
+        let payload = match fetch_result {
+            Ok(payload) => payload,
+            Err(message) => {
+                return self
+                    .record_source_failure(
+                        &due.definition,
+                        due.now,
+                        format!("Polling failed: {message}"),
+                        Value::Null,
+                    )
+                    .map(|outcome| vec![outcome]);
+            }
+        };
+        let items_path = string_source_field(&due.definition, "items_path");
+        let item_id_path = string_source_field(&due.definition, "item_id_path");
+        let Some(Value::Array(items)) = extract_json_path(&payload, &items_path) else {
+            return self
+                .record_source_failure(
+                    &due.definition,
+                    due.now,
+                    "Polling failed: Poll source items_path did not resolve to a JSON array.",
+                    Value::Null,
+                )
+                .map(|outcome| vec![outcome]);
+        };
+
+        let mut outcomes = Vec::new();
+        for item in items {
+            let Some(item_id) = extract_json_path(item, &item_id_path) else {
+                continue;
+            };
+            if item_id.is_null() {
+                continue;
+            }
+            outcomes.extend(self.execute_activation(
+                &due.definition,
+                json!({ "poll_item": item.clone() }),
+                due.now,
+                None,
+            )?);
+        }
+        Ok(outcomes)
+    }
+
     /// [`Self::process_due_sources`], also returning what the tick's
     /// reconciliation could not read.
     pub async fn process_due_sources_reporting(
@@ -110,27 +230,15 @@ impl TriggerSourceRuntime {
         Vec<TriggerActivationOutcome>,
         Vec<spark_storage::TriggerIssue>,
     )> {
-        let now = Timestamp::try_from(now.into())
-            .map_err(|error| TriggerError::Validation(format!("Invalid trigger time: {error}")))?;
-        let mut outcomes = Vec::new();
-        // ponytail: reconciles every registered project's triggers each tick,
-        // so hand edits and removals apply without a restart; cache by
-        // directory mtime if projects or triggers grow large.
         // ponytail: polls run one at a time, each bounded by POLL_TIMEOUT;
         // run them concurrently if there are many.
-        let reconciliation = self.repositories.reconcile()?;
-        for definition in reconciliation.definitions {
-            match definition.source_type.as_str() {
-                SOURCE_SCHEDULE => {
-                    outcomes.extend(self.process_schedule_source(&definition, now)?);
-                }
-                SOURCE_POLL => {
-                    outcomes.extend(self.process_poll_source(&definition, now).await?);
-                }
-                _ => {}
-            }
+        let tick = self.prepare_due_sources(now)?;
+        let mut outcomes = tick.outcomes;
+        for due in tick.due_polls {
+            let payload = self.fetch_due_poll(&due).await;
+            outcomes.extend(self.finish_due_poll(due, payload)?);
         }
-        Ok((outcomes, reconciliation.issues))
+        Ok((outcomes, tick.issues))
     }
 
     pub fn process_schedule_source(
@@ -142,6 +250,19 @@ impl TriggerSourceRuntime {
             return Ok(Vec::new());
         }
         let states = self.repositories.runtime_state(&definition.project_path)?;
+        // Fast path on a pooled read: skip BEGIN IMMEDIATE when the trigger is
+        // inactive, not due, and its stored next_run_at already matches.
+        let Some(current) = states.get(&definition.id)? else {
+            return Ok(Vec::new());
+        };
+        if !current.is_active_for(definition) {
+            return Ok(Vec::new());
+        }
+        let expected_due = state::schedule_due_at(definition, &current, now);
+        let expected_next = state::compute_next_run_at_at(definition, &current, now);
+        if expected_due.is_none() && current.next_run_at == expected_next {
+            return Ok(Vec::new());
+        }
         let mut due_at = None;
         // Claimed in one transaction, on an existing active row only.
         states.update_existing(&definition.id, |trigger_state| {
@@ -163,13 +284,13 @@ impl TriggerSourceRuntime {
         .map(|outcome| outcome.into_iter().collect())
     }
 
-    pub async fn process_poll_source(
+    fn claim_due_poll_source(
         &self,
         definition: &TriggerDefinition,
         now: Timestamp,
-    ) -> TriggerResult<Vec<TriggerActivationOutcome>> {
+    ) -> TriggerResult<Option<DuePollTrigger>> {
         if definition.source_type != SOURCE_POLL {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         let interval_seconds = definition
             .source
@@ -180,6 +301,16 @@ impl TriggerSourceRuntime {
             .checked_add(SignedDuration::from_secs(interval_seconds))
             .map_err(|_| TriggerError::Validation("Poll interval is too large.".to_string()))?;
         let states = self.repositories.runtime_state(&definition.project_path)?;
+        // Fast path on a pooled read: skip BEGIN IMMEDIATE when inactive or not yet due.
+        let Some(current) = states.get(&definition.id)? else {
+            return Ok(None);
+        };
+        if !current.is_active_for(definition)
+            || state::parse_iso_datetime(current.next_run_at.as_deref())
+                .is_some_and(|next_run_at| now < next_run_at)
+        {
+            return Ok(None);
+        }
         let mut due = None;
         states.update_existing(&definition.id, |trigger_state| {
             if trigger_state.is_active_for(definition)
@@ -191,52 +322,23 @@ impl TriggerSourceRuntime {
                 due = Some(trigger_state.bind(definition.clone()));
             }
         })?;
-        let Some(bound) = due else {
+        Ok(due.map(|bound| DuePollTrigger {
+            definition: definition.clone(),
+            bound,
+            now,
+        }))
+    }
+
+    pub async fn process_poll_source(
+        &self,
+        definition: &TriggerDefinition,
+        now: Timestamp,
+    ) -> TriggerResult<Vec<TriggerActivationOutcome>> {
+        let Some(due) = self.claim_due_poll_source(definition, now)? else {
             return Ok(Vec::new());
         };
-
-        let payload = match self.fetch_poll_payload(&bound).await {
-            Ok(payload) => payload,
-            Err(message) => {
-                return self
-                    .record_source_failure(
-                        definition,
-                        now,
-                        format!("Polling failed: {message}"),
-                        Value::Null,
-                    )
-                    .map(|outcome| vec![outcome])
-            }
-        };
-        let items_path = string_source_field(definition, "items_path");
-        let item_id_path = string_source_field(definition, "item_id_path");
-        let Some(Value::Array(items)) = extract_json_path(&payload, &items_path) else {
-            return self
-                .record_source_failure(
-                    definition,
-                    now,
-                    "Polling failed: Poll source items_path did not resolve to a JSON array.",
-                    Value::Null,
-                )
-                .map(|outcome| vec![outcome]);
-        };
-
-        let mut outcomes = Vec::new();
-        for item in items {
-            let Some(item_id) = extract_json_path(item, &item_id_path) else {
-                continue;
-            };
-            if item_id.is_null() {
-                continue;
-            }
-            outcomes.extend(self.execute_activation(
-                definition,
-                json!({ "poll_item": item.clone() }),
-                now,
-                None,
-            )?);
-        }
-        Ok(outcomes)
+        let payload = self.fetch_due_poll(&due).await;
+        self.finish_due_poll(due, payload)
     }
 
     /// Fires the enabled `flow_event` triggers that match a terminal run, each
@@ -268,16 +370,24 @@ impl TriggerSourceRuntime {
             return Ok(Vec::new());
         }
         let delivery_id = format!("{run_id}:{status}");
-        let run_project = payload
+        let Some(run_project) = payload
             .get("project_path")
             .and_then(Value::as_str)
-            .and_then(|path| normalize_project_path(path).ok().flatten());
+            .and_then(|path| normalize_project_path(path).ok().flatten())
+        else {
+            return Ok(Vec::new());
+        };
+        let run_project_str = run_project.to_string_lossy();
 
         let now = Timestamp::now();
         let mut outcomes = Vec::new();
-        for definition in self.repositories.reconcile()?.definitions {
+        for definition in self
+            .repositories
+            .reconcile_project(&run_project_str)?
+            .definitions
+        {
             if definition.source_type != SOURCE_FLOW_EVENT
-                || run_project.as_deref() != Some(Path::new(&definition.project_path))
+                || run_project.as_path() != Path::new(&definition.project_path)
             {
                 continue;
             }
@@ -305,23 +415,32 @@ impl TriggerSourceRuntime {
             {
                 continue;
             }
+            let states = self.repositories.runtime_state(&definition.project_path)?;
+            // Fast path on a pooled read: skip BEGIN IMMEDIATE when inactive or
+            // already delivered.
+            let Some(current) = states.get(&definition.id)? else {
+                continue;
+            };
+            if !current.is_active_for(&definition)
+                || current.flow_event_deliveries.contains(&delivery_id)
+            {
+                continue;
+            }
             // Claimed in one immediate transaction before firing: every
             // publish path re-emits a terminal run, and only the first claim
             // fires.
             let mut claimed = false;
-            self.repositories
-                .runtime_state(&definition.project_path)?
-                .update_existing(&definition.id, |trigger_state| {
-                    claimed = trigger_state.is_active_for(&definition)
-                        && !trigger_state.flow_event_deliveries.contains(&delivery_id);
-                    // ponytail: the list grows by one key per fired run, kept until
-                    // the trigger is deleted; move keys to their own rows if it grows large.
-                    if claimed {
-                        trigger_state
-                            .flow_event_deliveries
-                            .push(delivery_id.clone());
-                    }
-                })?;
+            states.update_existing(&definition.id, |trigger_state| {
+                claimed = trigger_state.is_active_for(&definition)
+                    && !trigger_state.flow_event_deliveries.contains(&delivery_id);
+                // ponytail: the list grows by one key per fired run, kept until
+                // the trigger is deleted; move keys to their own rows if it grows large.
+                if claimed {
+                    trigger_state
+                        .flow_event_deliveries
+                        .push(delivery_id.clone());
+                }
+            })?;
             if !claimed {
                 continue;
             }
@@ -488,18 +607,33 @@ impl TriggerSourceRuntime {
     async fn fetch_poll_payload(&self, definition: &TriggerDefinition) -> Result<Value, String> {
         let url = string_source_field(definition, "url");
         let mut request = self.poll_client.get(url);
+        if let Some(timeout) = self.poll_timeout {
+            request = request.timeout(timeout);
+        }
         let headers = poll_headers(definition)?;
         if !headers.is_empty() {
             request = request.headers(headers);
         }
         let response = request.send().await.map_err(|error| error.to_string())?;
-        let response = response
+        let mut response = response
             .error_for_status()
             .map_err(|error| error.to_string())?;
-        response
-            .json::<Value>()
-            .await
-            .map_err(|error| error.to_string())
+        let too_large =
+            || format!("Poll response exceeded maximum size of {MAX_POLL_RESPONSE_BYTES} bytes.");
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_POLL_RESPONSE_BYTES as u64)
+        {
+            return Err(too_large());
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+            if body.len().saturating_add(chunk.len()) > MAX_POLL_RESPONSE_BYTES {
+                return Err(too_large());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice::<Value>(&body).map_err(|error| error.to_string())
     }
 }
 

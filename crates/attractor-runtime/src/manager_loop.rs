@@ -608,16 +608,20 @@ fn bundle_restart_marked(runtime: &HandlerRuntime, run_id: &str) -> bool {
         .is_some_and(|record| restart_marked_record(&record))
 }
 
-/// The child executor's controls, read from the child's own run record, so
-/// a cancel request against the child stops it at its next boundary.
+/// The child executor's controls, observing the child's in-process stop signal
+/// so a cancel request against the child stops it at its next boundary without
+/// polling SQLite.
 fn child_control(
     store: &RunStore,
     child_run_id: &str,
 ) -> impl FnMut() -> Option<crate::executor::ExecutionControlAction> + Send + 'static {
-    let (store, child_run_id) = (store.clone(), child_run_id.to_string());
+    let signal = store.subscribe_stop_signal(child_run_id).ok();
     move || {
-        let paths = store.find_run_root(&child_run_id).ok().flatten()?;
-        crate::controls::disk_execution_control(paths)()
+        let signal = signal.as_ref()?;
+        signal.sync_external();
+        signal
+            .is_cancel_requested()
+            .then_some(crate::executor::ExecutionControlAction::Cancel)
     }
 }
 

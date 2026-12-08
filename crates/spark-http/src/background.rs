@@ -75,6 +75,7 @@ async fn run_trigger_source_loop(
     cancellation: CancellationToken,
 ) {
     let mut interval = time::interval(Duration::from_secs(1));
+    interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
     // Each tick logs the trigger issues the previous tick did not report.
     let mut reported = Vec::new();
     loop {
@@ -85,11 +86,30 @@ async fn run_trigger_source_loop(
                     break;
                 };
                 let service = WorkspaceTriggerService::new((*settings).clone(), store);
-                if let Ok((outcomes, issues)) = service.process_due_trigger_sources().await {
-                    publish_trigger_upserts(&live_hub, outcomes);
-                    log_trigger_issues(&issues, &reported);
-                    reported = issues;
+                let prepare_service = service.clone();
+                let Ok(Ok(tick)) = tokio::task::spawn_blocking(move || {
+                    prepare_service.prepare_due_trigger_sources()
+                })
+                .await
+                else {
+                    continue;
+                };
+                let mut outcomes = tick.outcomes;
+                let issues = tick.issues;
+                for due in tick.due_polls {
+                    let payload = service.fetch_due_poll(&due).await;
+                    let finish_service = service.clone();
+                    if let Ok(Ok(poll_outcomes)) = tokio::task::spawn_blocking(move || {
+                        finish_service.finish_due_poll(due, payload)
+                    })
+                    .await
+                    {
+                        outcomes.extend(poll_outcomes);
+                    }
                 }
+                publish_trigger_upserts(&live_hub, outcomes);
+                log_trigger_issues(&issues, &reported);
+                reported = issues;
             }
         }
     }

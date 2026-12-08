@@ -3,8 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use attractor_core::{
     attr_text, ContextMap, DotAttribute, DotValue, FailureKind, NodeConfig, Outcome,
@@ -45,21 +44,10 @@ impl RuntimeHandlerRunner {
         };
 
         // Tools and their hooks stop when their fork or the user cancels, at the
-        // root and in a child as in a branch; the run record is read at most
-        // every 250 ms. A stop of the invocation's own work marks it interrupted;
-        // a stop of a post-hook does not, since the tool's result already stands.
-        let mut last_check = Instant::now();
-        let mut stop_check = |marks_interrupted: bool| {
-            if runtime.canceled_by_owner() {
-                if marks_interrupted {
-                    runtime.interrupted.store(true, Ordering::SeqCst);
-                }
-                return true;
-            }
-            if last_check.elapsed() < Duration::from_millis(250) {
-                return false;
-            }
-            last_check = Instant::now();
+        // root and in a child as in a branch, observed via the in-process stop
+        // signal. A stop of the invocation's own work marks it interrupted; a
+        // stop of a post-hook does not, since the tool's result already stands.
+        let stop_check = |marks_interrupted: bool| {
             if marks_interrupted {
                 runtime.stop_requested()
             } else {
@@ -108,6 +96,7 @@ impl RuntimeHandlerRunner {
             }
             // The hook succeeded, and a stop since then starts no tool. Only here:
             // a hook that failed on its own keeps that error whatever came after.
+            runtime.sync_external_stop();
             if runtime.stop_requested() {
                 write_tool_output_if_available(&runtime, "")?;
                 return Ok(tool_stopped_outcome(""));
@@ -158,6 +147,9 @@ impl RuntimeHandlerRunner {
 
         // A stop means no further work, and a hook it stops did not fail. Either
         // way the tool's own result stands: completed or its own error.
+        if !command_output.interrupted {
+            runtime.sync_external_stop();
+        }
         if let Some(post_hook) = resolve_hook_command(&runtime, "tool.hooks.post")
             .filter(|_| !command_output.interrupted && !runtime.stop_signaled())
         {
