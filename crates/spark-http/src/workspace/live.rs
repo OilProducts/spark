@@ -341,7 +341,7 @@ pub(crate) async fn workspace_live_events(
     payload: Result<Query<RawLiveQuery>, QueryRejection>,
 ) -> Result<Response, WorkspaceApiError> {
     let raw_query = optional_query_payload(payload)?;
-    let query = validate_live_query(raw_query)?;
+    let query = crate::run_blocking_result(move || validate_live_query(raw_query)).await?;
     // Subscribe before reading initial state: a commit in between wakes this
     // subscriber, and its catch-up selects only rows after the initial
     // watermark, so nothing is missed or applied twice.

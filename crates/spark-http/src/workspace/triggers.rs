@@ -20,7 +20,7 @@ use spark_workspace::{
 };
 
 use super::extract::{json_payload, query_payload};
-use super::ApiResult;
+use super::{blocking_json, ApiResult};
 use crate::live_hub::WorkspaceLiveHub;
 use crate::run_side_effects::publish_trigger_upserts;
 use crate::{HttpAppState, WorkspaceApiError};
@@ -49,15 +49,15 @@ async fn list_triggers(
     payload: Result<Query<TriggerListQuery>, QueryRejection>,
 ) -> ApiResult<Vec<SerializedTrigger>> {
     let query = query_payload(payload)?;
-    WorkspaceTriggerService::new((*settings).clone(), store.clone())
-        .list_triggers(
+    blocking_json(move || {
+        WorkspaceTriggerService::new((*settings).clone(), store.clone()).list_triggers(
             query
                 .project_path
                 .as_deref()
                 .filter(|path| !path.trim().is_empty()),
         )
-        .map(Json)
-        .map_err(Into::into)
+    })
+    .await
 }
 
 /// Definitions that cannot run (unreadable or invalid), which the trigger
@@ -68,15 +68,15 @@ async fn list_trigger_issues(
     payload: Result<Query<TriggerListQuery>, QueryRejection>,
 ) -> ApiResult<Vec<spark_storage::TriggerIssue>> {
     let query = query_payload(payload)?;
-    WorkspaceTriggerService::new((*settings).clone(), store.clone())
-        .trigger_issues(
+    blocking_json(move || {
+        WorkspaceTriggerService::new((*settings).clone(), store.clone()).trigger_issues(
             query
                 .project_path
                 .as_deref()
                 .filter(|path| !path.trim().is_empty()),
         )
-        .map(Json)
-        .map_err(Into::into)
+    })
+    .await
 }
 
 async fn create_trigger(
@@ -86,8 +86,10 @@ async fn create_trigger(
     payload: Result<Json<TriggerCreateRequest>, JsonRejection>,
 ) -> ApiResult<SerializedTrigger> {
     let request = json_payload(payload)?;
-    let trigger =
-        WorkspaceTriggerService::new((*settings).clone(), store.clone()).create_trigger(request)?;
+    let trigger = crate::run_blocking_result(move || {
+        WorkspaceTriggerService::new((*settings).clone(), store.clone()).create_trigger(request)
+    })
+    .await?;
     if let Ok(value) = serde_json::to_value(&trigger) {
         live_hub.publish(trigger_upsert_envelope(&value));
     }
@@ -108,10 +110,11 @@ async fn get_trigger(
     payload: Result<Query<TriggerQuery>, QueryRejection>,
 ) -> ApiResult<SerializedTrigger> {
     let query = query_payload(payload)?;
-    WorkspaceTriggerService::new((*settings).clone(), store.clone())
-        .get_trigger(&query.project_path, &trigger_id)
-        .map(Json)
-        .map_err(Into::into)
+    blocking_json(move || {
+        WorkspaceTriggerService::new((*settings).clone(), store.clone())
+            .get_trigger(&query.project_path, &trigger_id)
+    })
+    .await
 }
 
 async fn update_trigger(
@@ -124,11 +127,14 @@ async fn update_trigger(
 ) -> ApiResult<SerializedTrigger> {
     let query = query_payload(query)?;
     let request = json_payload(payload)?;
-    let trigger = WorkspaceTriggerService::new((*settings).clone(), store.clone()).update_trigger(
-        &query.project_path,
-        &trigger_id,
-        request,
-    )?;
+    let trigger = crate::run_blocking_result(move || {
+        WorkspaceTriggerService::new((*settings).clone(), store.clone()).update_trigger(
+            &query.project_path,
+            &trigger_id,
+            request,
+        )
+    })
+    .await?;
     if let Ok(value) = serde_json::to_value(&trigger) {
         live_hub.publish(trigger_upsert_envelope(&value));
     }
@@ -150,11 +156,14 @@ async fn delete_trigger(
     payload: Result<Query<TriggerDeleteQuery>, QueryRejection>,
 ) -> ApiResult<TriggerDeleteResponse> {
     let query = query_payload(payload)?;
-    let deleted = WorkspaceTriggerService::new((*settings).clone(), store.clone()).delete_trigger(
-        &query.project_path,
-        &trigger_id,
-        &query.expected_revision,
-    )?;
+    let deleted = crate::run_blocking_result(move || {
+        WorkspaceTriggerService::new((*settings).clone(), store.clone()).delete_trigger(
+            &query.project_path,
+            &trigger_id,
+            &query.expected_revision,
+        )
+    })
+    .await?;
     if let Ok(value) = serde_json::to_value(&deleted) {
         live_hub.publish(trigger_delete_envelope(
             &value,
@@ -190,13 +199,16 @@ async fn post_trigger_webhook(
     let payload = value.as_object().cloned().ok_or_else(|| {
         WorkspaceError::Validation("Webhook payload must be a JSON object.".to_string())
     })?;
-    let service = WorkspaceTriggerService::new((*settings).clone(), store.clone());
-    let dispatch = service.dispatch_webhook(WebhookHandleRequest {
-        webhook_key,
-        webhook_secret,
-        request_id: (!request_id.is_empty()).then_some(request_id),
-        payload,
-    })?;
+    let dispatch = crate::run_blocking_result(move || {
+        let service = WorkspaceTriggerService::new((*settings).clone(), store.clone());
+        service.dispatch_webhook(WebhookHandleRequest {
+            webhook_key,
+            webhook_secret,
+            request_id: (!request_id.is_empty()).then_some(request_id),
+            payload,
+        })
+    })
+    .await?;
     publish_trigger_upserts(&live_hub, vec![dispatch.activation]);
     Ok(Json(dispatch.response).into_response())
 }

@@ -13,6 +13,13 @@ pub enum RuntimeStorageError {
     #[error("Unsafe artifact path {path:?}: {reason}")]
     UnsafeArtifactPath { path: String, reason: String },
 
+    #[error("Artifact {path:?} is too large ({size_bytes} bytes; limit is {max_bytes} bytes)")]
+    ArtifactTooLarge {
+        path: String,
+        size_bytes: u64,
+        max_bytes: u64,
+    },
+
     #[error("Invalid runtime graph: {reason}")]
     InvalidRuntimeGraph { reason: String },
 

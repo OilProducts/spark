@@ -98,6 +98,7 @@ pub use spark_common::project::RunsRoot;
 pub use store::{
     execution_conversation_id, ChildRunMeta, CreateRunRequest, JournalPage, NodeExecution,
     PendingSubtreeGates, RunArtifactFile, RunBundle, RunMeta, RunStore, FLOW_FILES_MANIFEST,
+    MAX_ARTIFACT_READ_BYTES,
 };
 pub use terminal::{exit_terminal_outcome, TerminalWorkflowOutcome};
 pub use workflow_log::WorkflowLogEntry;

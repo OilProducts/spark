@@ -746,3 +746,265 @@ fn wait_for_codergen_calls<T>(calls: &std::sync::Arc<std::sync::Mutex<Vec<T>>>, 
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
+
+struct BlockingCodergenBackend {
+    entered: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    release: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
+}
+
+impl CodergenBackend for BlockingCodergenBackend {
+    fn run(
+        &mut self,
+        _request: CodergenBackendRequest,
+    ) -> Result<CodergenBackendOutput, CodergenError> {
+        if let Some(tx) = self.entered.lock().expect("entered").take() {
+            let _ = tx.send(());
+        }
+        if let Some(rx) = self.release.lock().expect("release").take() {
+            let _ = rx.recv();
+        }
+        Ok(CodergenBackendOutput {
+            response: CodergenBackendResponse::Text(r#"{"decision": "done"}"#.to_string()),
+            events: Vec::new(),
+            usage: None,
+            resume_metadata: Default::default(),
+        })
+    }
+}
+
+#[test]
+fn blocking_attractor_and_workspace_handlers_do_not_starve_single_worker_runtime() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("single-worker runtime");
+    runtime.block_on(async {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let settings = settings(temp.path());
+        let project_path = temp.path().join("project");
+        fs::create_dir_all(&project_path).expect("project dir");
+        let flow_name = crate::install_flow(&settings, simple_flow());
+
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let entered = Arc::new(Mutex::new(Some(entered_tx)));
+        let release = Arc::new(Mutex::new(Some(release_rx)));
+        let app = build_app_with_runtime_handler_runner_factory(
+            settings.clone(),
+            Arc::new(move || {
+                let entered = Arc::clone(&entered);
+                let release = Arc::clone(&release);
+                attractor_runtime::RuntimeHandlerRunner::new().with_codergen_backend_factory(
+                    move || {
+                        Box::new(BlockingCodergenBackend {
+                            entered: Arc::clone(&entered),
+                            release: Arc::clone(&release),
+                        })
+                    },
+                )
+            }),
+        )
+        .expect("app");
+
+        // 1. A synchronous `/attractor/pipelines` (`wait: true`) request blocks on
+        //    its barrier; unrelated routes still complete on the single worker.
+        let blocking_attractor = tokio::spawn({
+            let app = app.clone();
+            let flow_name = flow_name.clone();
+            let working_directory = project_path.to_string_lossy().to_string();
+            async move {
+                request_json(
+                    app,
+                    "POST",
+                    "/attractor/pipelines",
+                    Some(json!({
+                        "flow_name": flow_name,
+                        "working_directory": working_directory,
+                        "wait": true,
+                        "run_id": "run-single-worker-non-starvation"
+                    })),
+                )
+                .await
+            }
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), entered_rx)
+            .await
+            .expect("blocking attractor handler entered")
+            .expect("entered signal");
+
+        for uri in [
+            "/environment",
+            "/workspace/api/projects",
+            "/workspace/api/settings",
+            "/attractor/runs",
+        ] {
+            let (status, _) = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                request_json(app.clone(), "GET", uri, None),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{uri} starved behind blocking attractor handler"));
+            assert_eq!(status, StatusCode::OK, "{uri}");
+        }
+
+        assert!(
+            !blocking_attractor.is_finished(),
+            "POST /attractor/pipelines with wait=true should still be blocked on its barrier"
+        );
+        release_tx.send(()).expect("release attractor handler");
+        let (attractor_status, attractor_body) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), blocking_attractor)
+                .await
+                .expect("attractor task finished")
+                .expect("attractor join");
+        assert_eq!(attractor_status, StatusCode::OK);
+        assert_eq!(attractor_body["terminal_status"], json!("completed"));
+
+        // 2. A blocking `/workspace/api/settings` PATCH waiting on the exclusive
+        //    settings file lock does not starve unrelated routes either.
+        let (settings_status, current_settings) =
+            request_json(app.clone(), "GET", "/workspace/api/settings", None).await;
+        assert_eq!(settings_status, StatusCode::OK);
+        let revision = current_settings["runtime"]["revision"]
+            .as_str()
+            .expect("runtime revision")
+            .to_string();
+        let runtime_value = current_settings["runtime"]["stored"].clone();
+
+        let lock_path = settings.config_dir.join("spark.toml.lock");
+        let lock_file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .expect("settings lock file");
+        lock_file.lock().expect("hold settings lock");
+
+        let blocking_patch = tokio::spawn({
+            let app = app.clone();
+            async move {
+                request_json(
+                    app,
+                    "PATCH",
+                    "/workspace/api/settings",
+                    Some(json!({
+                        "section": "runtime",
+                        "expected_revision": revision,
+                        "value": runtime_value
+                    })),
+                )
+                .await
+            }
+        });
+
+        // Give the spawned PATCH task a turn to reach `lock_exclusive()`.
+        tokio::task::yield_now().await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            !blocking_patch.is_finished(),
+            "PATCH /workspace/api/settings should still be waiting on the settings lock"
+        );
+
+        for uri in ["/environment", "/workspace/api/projects"] {
+            let (status, _) = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                request_json(app.clone(), "GET", uri, None),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{uri} starved behind blocking workspace settings PATCH"));
+            assert_eq!(status, StatusCode::OK, "{uri}");
+        }
+
+        drop(lock_file);
+        let (patch_status, _) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), blocking_patch)
+                .await
+                .expect("settings PATCH finished after unlock")
+                .expect("settings PATCH join");
+        assert_eq!(patch_status, StatusCode::OK);
+    });
+}
+
+#[tokio::test]
+async fn oversized_run_artifact_read_returns_413_without_loading_into_memory() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let settings = settings(temp.path());
+    let project_path = temp.path().join("project");
+    fs::create_dir_all(&project_path).expect("project dir");
+    let flow_name = crate::install_flow(&settings, simple_flow());
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let factory_calls = Arc::clone(&calls);
+    let app = build_app_with_runtime_handler_runner_factory(
+        settings.clone(),
+        Arc::new(move || {
+            let calls = Arc::clone(&factory_calls);
+            attractor_runtime::RuntimeHandlerRunner::new().with_codergen_backend_factory(
+                move || Box::new(RecordingCodergenBackend::new(Arc::clone(&calls))),
+            )
+        }),
+    )
+    .expect("app");
+
+    let (started_status, _) = request_json(
+        app.clone(),
+        "POST",
+        "/attractor/pipelines",
+        Some(json!({
+            "flow_name": flow_name,
+            "working_directory": project_path.to_string_lossy(),
+            "wait": true,
+            "run_id": "run-oversized-artifact"
+        })),
+    )
+    .await;
+    assert_eq!(started_status, StatusCode::OK);
+
+    let bundle = attractor_runtime::RunStore::for_settings(&settings)
+        .read_run_bundle("run-oversized-artifact")
+        .expect("read bundle")
+        .expect("run bundle");
+    let huge_path = bundle.paths.artifacts_dir().join("huge.bin");
+    let huge_file = fs::File::create(&huge_path).expect("create huge artifact");
+    // On Unix `set_len` creates a sparse file consuming zero disk blocks, so a
+    // multi-GiB length proves the server fails from metadata without reading it.
+    let huge_size = if cfg!(unix) {
+        4 * 1024 * 1024 * 1024
+    } else {
+        attractor_runtime::MAX_ARTIFACT_READ_BYTES + 1
+    };
+    huge_file.set_len(huge_size).expect("set huge artifact len");
+    fs::write(bundle.paths.artifacts_dir().join("ok.txt"), "ok").expect("write small artifact");
+
+    for uri in [
+        "/attractor/pipelines/run-oversized-artifact/artifacts/artifacts/huge.bin",
+        "/attractor/pipelines/run-oversized-artifact/artifacts/artifacts/huge.bin?download=1",
+    ] {
+        let (status, body) = request_json(app.clone(), "GET", uri, None).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{uri}");
+        assert!(
+            body["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("too large")),
+            "expected size limit detail for {uri}, got {body}"
+        );
+    }
+
+    let ok_response = app
+        .oneshot(crate::local(
+            Request::builder()
+                .method("GET")
+                .uri("/attractor/pipelines/run-oversized-artifact/artifacts/artifacts/ok.txt")
+                .body(Body::empty())
+                .expect("ok request"),
+        ))
+        .await
+        .expect("ok response");
+    assert_eq!(ok_response.status(), StatusCode::OK);
+    let ok_bytes = to_bytes(ok_response.into_body(), usize::MAX)
+        .await
+        .expect("ok body");
+    assert_eq!(&ok_bytes[..], b"ok");
+}

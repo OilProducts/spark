@@ -30,6 +30,12 @@ pub(crate) use live::workspace_live_events;
 
 type ApiResult<T> = std::result::Result<Json<T>, WorkspaceApiError>;
 
+pub(super) async fn blocking_json<T: serde::Serialize + Send + 'static>(
+    work: impl FnOnce() -> spark_workspace::WorkspaceResult<T> + Send + 'static,
+) -> ApiResult<T> {
+    crate::run_blocking_result(work).await.map(Json)
+}
+
 pub(crate) fn conversation_service(
     settings: &SparkSettings,
     store: &Arc<ConversationStore>,

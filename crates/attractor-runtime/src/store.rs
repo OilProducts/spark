@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -55,6 +56,9 @@ impl std::fmt::Debug for RunStore {
 
 /// The run manifest beside `flow-definition.json`: every file the run used.
 pub const FLOW_FILES_MANIFEST: &str = "files.json";
+
+/// Maximum run artifact size read into memory (50 MiB).
+pub const MAX_ARTIFACT_READ_BYTES: u64 = 50 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default)]
 pub struct CreateRunRequest {
@@ -1496,16 +1500,39 @@ impl RunStore {
         let canonical_artifact = fs::canonicalize(&absolute_path).map_err(|source| {
             RuntimeStorageError::io("canonicalize artifact", &absolute_path, source)
         })?;
+        let relative_display = relative.to_string_lossy().replace('\\', "/");
         if !canonical_artifact.starts_with(&canonical_run_root) {
             return Err(RuntimeStorageError::UnsafeArtifactPath {
-                path: relative.to_string_lossy().replace('\\', "/"),
+                path: relative_display,
                 reason: "resolved path must stay within the run root".to_string(),
             });
         }
-        let content = fs::read(&canonical_artifact)
+        let file = fs::File::open(&canonical_artifact)
             .map_err(|source| RuntimeStorageError::io("read artifact", &absolute_path, source))?;
+        let file_size = file
+            .metadata()
+            .map_err(|source| RuntimeStorageError::io("stat artifact", &absolute_path, source))?
+            .len();
+        if file_size > MAX_ARTIFACT_READ_BYTES {
+            return Err(RuntimeStorageError::ArtifactTooLarge {
+                path: relative_display,
+                size_bytes: file_size,
+                max_bytes: MAX_ARTIFACT_READ_BYTES,
+            });
+        }
+        let mut content = Vec::new();
+        file.take(MAX_ARTIFACT_READ_BYTES + 1)
+            .read_to_end(&mut content)
+            .map_err(|source| RuntimeStorageError::io("read artifact", &absolute_path, source))?;
+        if content.len() as u64 > MAX_ARTIFACT_READ_BYTES {
+            return Err(RuntimeStorageError::ArtifactTooLarge {
+                path: relative_display,
+                size_bytes: content.len() as u64,
+                max_bytes: MAX_ARTIFACT_READ_BYTES,
+            });
+        }
         Ok(Some(RunArtifactFile {
-            relative_path: relative.to_string_lossy().replace('\\', "/"),
+            relative_path: relative_display,
             absolute_path,
             content,
         }))

@@ -8,7 +8,7 @@ use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::Router;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use spark_common::settings::SparkSettings;
@@ -17,7 +17,7 @@ use spark_workspace::conversations::WorkspaceConversationService;
 use spark_workspace::WorkspaceError;
 
 use super::extract::{optional_query_payload, query_payload, ConversationQuery};
-use super::ApiResult;
+use super::{blocking_json, ApiResult};
 use crate::{HttpAppState, WorkspaceApiError};
 
 pub(super) fn router() -> Router<HttpAppState> {
@@ -54,18 +54,17 @@ async fn upload_conversation_attachment(
     let body = body.map_err(|_| {
         WorkspaceError::Validation("Attachments are limited to 20 MiB per file.".to_string())
     })?;
-    tokio::task::spawn_blocking(move || {
-        WorkspaceConversationService::new((*settings).clone(), store.clone()).upload_attachment(
-            &conversation_id,
-            &query.project_path,
-            &query.filename,
-            &body,
-        )
+    blocking_json(move || {
+        WorkspaceConversationService::new((*settings).clone(), store.clone())
+            .upload_attachment(
+                &conversation_id,
+                &query.project_path,
+                &query.filename,
+                &body,
+            )
+            .map(|attachment| json!(attachment))
     })
     .await
-    .map_err(|error| WorkspaceError::Internal(format!("attachment upload task failed: {error}")))?
-    .map(|attachment| Json(json!(attachment)))
-    .map_err(Into::into)
 }
 
 /// Native images display inline; every other type downloads, so uploaded
@@ -77,12 +76,14 @@ async fn download_conversation_attachment(
     payload: Result<Query<ConversationQuery>, QueryRejection>,
 ) -> Result<Response, WorkspaceApiError> {
     let query = optional_query_payload(payload)?;
-    let (attachment, bytes) = WorkspaceConversationService::new((*settings).clone(), store.clone())
-        .read_attachment(
+    let (attachment, bytes) = crate::run_blocking_result(move || {
+        WorkspaceConversationService::new((*settings).clone(), store.clone()).read_attachment(
             &conversation_id,
             query.project_path.as_deref().unwrap_or_default(),
             &attachment_id,
-        )?;
+        )
+    })
+    .await?;
     let inline = spark_agent_adapter::attachments::NATIVE_IMAGE_MEDIA_TYPES
         .contains(&attachment.media_type.as_str());
     let content_type = if inline {
@@ -129,12 +130,13 @@ async fn delete_conversation_attachment(
     payload: Result<Query<ConversationQuery>, QueryRejection>,
 ) -> ApiResult<Value> {
     let query = optional_query_payload(payload)?;
-    WorkspaceConversationService::new((*settings).clone(), store.clone())
-        .delete_draft_attachment(
-            &conversation_id,
-            query.project_path.as_deref().unwrap_or_default(),
-            &attachment_id,
-        )
-        .map(Json)
-        .map_err(Into::into)
+    blocking_json(move || {
+        WorkspaceConversationService::new((*settings).clone(), store.clone())
+            .delete_draft_attachment(
+                &conversation_id,
+                query.project_path.as_deref().unwrap_or_default(),
+                &attachment_id,
+            )
+    })
+    .await
 }

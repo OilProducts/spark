@@ -85,10 +85,12 @@ async fn run_trigger_source_loop(
                 let Some(store) = live_hub.conversation_store() else {
                     break;
                 };
-                let service = WorkspaceTriggerService::new((*settings).clone(), store);
-                let prepare_service = service.clone();
+                // Move `store` into the blocking task so this suspended future
+                // never holds `server.lock` across `.await` after `app` drops.
+                let prepare_settings = (*settings).clone();
                 let Ok(Ok(tick)) = tokio::task::spawn_blocking(move || {
-                    prepare_service.prepare_due_trigger_sources()
+                    WorkspaceTriggerService::new(prepare_settings, store)
+                        .prepare_due_trigger_sources()
                 })
                 .await
                 else {
@@ -97,10 +99,19 @@ async fn run_trigger_source_loop(
                 let mut outcomes = tick.outcomes;
                 let issues = tick.issues;
                 for due in tick.due_polls {
-                    let payload = service.fetch_due_poll(&due).await;
-                    let finish_service = service.clone();
+                    let Some(store) = live_hub.conversation_store() else {
+                        break;
+                    };
+                    let payload = WorkspaceTriggerService::new((*settings).clone(), store)
+                        .fetch_due_poll(&due)
+                        .await;
+                    let Some(store) = live_hub.conversation_store() else {
+                        break;
+                    };
+                    let finish_settings = (*settings).clone();
                     if let Ok(Ok(poll_outcomes)) = tokio::task::spawn_blocking(move || {
-                        finish_service.finish_due_poll(due, payload)
+                        WorkspaceTriggerService::new(finish_settings, store)
+                            .finish_due_poll(due, payload)
                     })
                     .await
                     {
