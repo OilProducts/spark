@@ -724,6 +724,14 @@ impl TriggerRepositories {
                 }
             }
             for (trigger_id, def_index) in to_deactivate {
+                // Re-read the definition under the write lock only for this rare
+                // deactivation candidate: an API edit + re-activation between
+                // `scan()` and here may have already written and armed a newer
+                // definition, which must not be disarmed against the stale scan.
+                let Ok(Some(definition)) = repository.get(&trigger_id) else {
+                    continue;
+                };
+                result.definitions[def_index] = definition;
                 let definition = &result.definitions[def_index];
                 match states.read_in(&tx, &trigger_id) {
                     Ok(Some(mut state)) if state.enabled && !state.is_active_for(definition) => {
@@ -1331,5 +1339,76 @@ fn invalid_trigger(path: &Path, reason: impl Into<String>) -> StorageError {
     StorageError::InvalidRepositoryPath {
         path: path.to_path_buf(),
         reason: reason.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconcile_rows_rereads_deactivation_candidate_and_preserves_concurrent_activation() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = temp.path().join("spark-home");
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(&project).expect("project dir");
+        let project = project
+            .canonicalize()
+            .expect("canonical")
+            .to_string_lossy()
+            .into_owned();
+        ProjectRegistry::new(home.clone())
+            .ensure_project_paths(&project)
+            .expect("register");
+        let repos = TriggerRepositories::new(home.join("config"), home.clone());
+        let defs = repos.definitions(&project).expect("defs");
+
+        let mut d1 = TriggerDefinition {
+            revision: String::new(),
+            project_path: project.clone(),
+            id: "trigger-race".to_string(),
+            name: "Race".to_string(),
+            protected: false,
+            source_type: SOURCE_WEBHOOK.to_string(),
+            action: TriggerAction {
+                mode: ACTION_MODE_STATIC.to_string(),
+                flow_name: "ops/v1.dot".to_string(),
+                mission_id: None,
+                role: None,
+                static_context: Map::new(),
+            },
+            source: Map::new(),
+            created_at: "2026-06-22T16:16:08Z".to_string(),
+            updated_at: "2026-06-22T16:16:08Z".to_string(),
+        };
+        d1.revision = defs.put(&d1).expect("put d1");
+        let stale_scan = TriggerRepositories::scan(&defs);
+        assert_eq!(stale_scan.definitions[0].action.flow_name, "ops/v1.dot");
+
+        // Concurrent API edit + activation updates both the TOML file and the
+        // activation row to D2 before reconcile_rows inspects stored_rows.
+        let mut d2 = defs.get("trigger-race").unwrap().unwrap();
+        d2.action.flow_name = "ops/v2.dot".to_string();
+        d2.revision = defs.put(&d2).expect("put d2");
+        let loaded_d2 = defs.get("trigger-race").unwrap().unwrap();
+        let states = repos.runtime_state(&project).expect("states");
+        states
+            .update("trigger-race", |state| {
+                state.enabled = true;
+                state.fingerprint = Some(definition_fingerprint(&loaded_d2));
+                state.activation_error = None;
+            })
+            .expect("activate d2");
+
+        let reconciled = repos
+            .reconcile_rows(&defs, stale_scan)
+            .expect("reconcile_rows");
+        assert_eq!(reconciled.definitions[0].action.flow_name, "ops/v2.dot");
+        let state = states.load("trigger-race").expect("load state");
+        assert!(
+            state.enabled,
+            "reconcile_rows must not disarm a trigger concurrently edited and re-activated to D2"
+        );
+        assert_eq!(state.activation_error, None);
     }
 }

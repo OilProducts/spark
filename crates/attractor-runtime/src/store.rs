@@ -450,7 +450,7 @@ impl RunStore {
     pub fn subscribe_stop_signal(&self, run_id: &str) -> Result<crate::signals::RunStopSignal> {
         let run_id = validate_run_id(run_id)?;
         let database = self.database()?;
-        let signal = crate::signals::register_signal(database.generation(), &run_id);
+        let signal = crate::signals::register_signal(&database, &run_id);
         let (watermark, status) =
             database.read(|tx| Ok((tx.watermark(), tx.run_status(&run_id)?)))?;
         signal.apply_snapshot(watermark, status.as_deref());

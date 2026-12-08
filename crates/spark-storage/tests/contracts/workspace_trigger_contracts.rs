@@ -858,8 +858,9 @@ fn trigger_reconcile_skips_writes_and_double_reads_when_unchanged() {
         "unchanged reconcile_project must perform zero SQLite write transactions"
     );
 
-    // Editing the operational content deactivates the row while still reading
-    // the TOML file only once (in scan, not again inside BEGIN IMMEDIATE).
+    // Editing the operational content deactivates the row cleanly (re-reading
+    // only the rare deactivation candidate under the write lock to avoid
+    // disarming a concurrent edit + re-activation).
     let path = defs.definition_path("trigger-steady").unwrap();
     let edited = std::fs::read_to_string(&path)
         .unwrap()
@@ -873,8 +874,8 @@ fn trigger_reconcile_skips_writes_and_double_reads_when_unchanged() {
     assert_eq!(reconciled.definitions.len(), 1);
     assert_eq!(
         spark_storage::workspace_triggers::definition_read_count(),
-        1,
-        "deactivation must still reuse the scanned definition without a second TOML read"
+        2,
+        "only the rare deactivation candidate is re-read under BEGIN IMMEDIATE"
     );
     let state = states.load("trigger-steady").unwrap();
     assert!(!state.enabled);

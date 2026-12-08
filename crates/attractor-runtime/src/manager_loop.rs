@@ -617,9 +617,10 @@ fn child_control(
 ) -> impl FnMut() -> Option<crate::executor::ExecutionControlAction> + Send + 'static {
     let signal = store.subscribe_stop_signal(child_run_id).ok();
     move || {
+        let signal = signal.as_ref()?;
+        signal.sync_external();
         signal
-            .as_ref()
-            .is_some_and(crate::signals::RunStopSignal::is_cancel_requested)
+            .is_cancel_requested()
             .then_some(crate::executor::ExecutionControlAction::Cancel)
     }
 }

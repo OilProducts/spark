@@ -988,6 +988,22 @@ impl StateDatabase {
         &self.generation
     }
 
+    /// Current `PRAGMA data_version` of the serialized writer connection.
+    /// SQLite increments this only when a *different* connection (such as
+    /// another process) commits a write to the database; writes through this
+    /// `StateDatabase` never change it. When `try_only` is true, returns
+    /// `None` if the writer mutex is currently held.
+    pub fn external_data_version(&self, try_only: bool) -> Option<i64> {
+        let guard = if try_only {
+            self.connection.try_lock().ok()?
+        } else {
+            self.lock()
+        };
+        guard
+            .pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))
+            .ok()
+    }
+
     /// Run `apply` in one immediate transaction with one newly allocated
     /// revision. An error from `apply` or the commit rolls everything back,
     /// including the revision allocation. Low-level unit tests only:

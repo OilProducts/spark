@@ -96,6 +96,7 @@ impl RuntimeHandlerRunner {
             }
             // The hook succeeded, and a stop since then starts no tool. Only here:
             // a hook that failed on its own keeps that error whatever came after.
+            runtime.sync_external_stop();
             if runtime.stop_requested() {
                 write_tool_output_if_available(&runtime, "")?;
                 return Ok(tool_stopped_outcome(""));
@@ -146,6 +147,9 @@ impl RuntimeHandlerRunner {
 
         // A stop means no further work, and a hook it stops did not fail. Either
         // way the tool's own result stands: completed or its own error.
+        if !command_output.interrupted {
+            runtime.sync_external_stop();
+        }
         if let Some(post_hook) = resolve_hook_command(&runtime, "tool.hooks.post")
             .filter(|_| !command_output.interrupted && !runtime.stop_signaled())
         {

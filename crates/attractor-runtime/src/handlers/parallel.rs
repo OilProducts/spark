@@ -943,6 +943,7 @@ pub fn fork_branch_requiring_recovery_decision(
 
 /// Whether the user asked to cancel the run this branch belongs to.
 fn run_cancel_requested(runtime: &HandlerRuntime) -> bool {
+    runtime.sync_external_stop();
     runtime.run_canceled()
 }
 

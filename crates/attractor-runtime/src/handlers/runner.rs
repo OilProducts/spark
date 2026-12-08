@@ -155,6 +155,15 @@ impl HandlerRuntime {
             .is_some_and(crate::signals::RunStopSignal::is_stopped)
     }
 
+    /// Checks whether a different database connection (e.g., another process)
+    /// committed a change since the last sync, refreshing the in-memory signal
+    /// if so. Used at low-frequency boundaries (hooks, branch transitions).
+    pub(super) fn sync_external_stop(&self) {
+        if let Some(signal) = self.run_stop.as_ref() {
+            signal.sync_external();
+        }
+    }
+
     /// Whether the owning fork or the user asked this invocation to stop.
     /// This is not evidence it was interrupted: work it merely observes, such
     /// as a child run, can still end on its own account.
