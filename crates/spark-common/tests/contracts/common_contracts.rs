@@ -983,18 +983,18 @@ fn windows_home_tilde_and_verbatim_prefix_helpers_normalize_cleanly() {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
-    let env_profile = BTreeMap::from([("USERPROFILE".to_string(), r"C:\Users\chris".to_string())]);
+    let env_profile = BTreeMap::from([("USERPROFILE".to_string(), r"C:\Users\alice".to_string())]);
     assert_eq!(
         user_home_dir_with_env(&env_profile),
-        Some(PathBuf::from(r"C:\Users\chris"))
+        Some(PathBuf::from(r"C:\Users\alice"))
     );
     assert_eq!(
         expand_tilde_with_env(Path::new(r"~\.spark"), &env_profile),
-        PathBuf::from(r"C:\Users\chris").join(".spark")
+        PathBuf::from(r"C:\Users\alice").join(".spark")
     );
     assert_eq!(
         expand_tilde_with_env(Path::new("~/.spark"), &env_profile),
-        PathBuf::from(r"C:\Users\chris").join(".spark")
+        PathBuf::from(r"C:\Users\alice").join(".spark")
     );
 
     let env_drive = BTreeMap::from([
@@ -1007,16 +1007,16 @@ fn windows_home_tilde_and_verbatim_prefix_helpers_normalize_cleanly() {
     );
 
     assert_eq!(
-        strip_verbatim_prefix(PathBuf::from(r"\\?\C:\Users\chris\repo")),
-        PathBuf::from(r"C:\Users\chris\repo")
+        strip_verbatim_prefix(PathBuf::from(r"\\?\C:\Users\alice\repo")),
+        PathBuf::from(r"C:\Users\alice\repo")
     );
     assert_eq!(
         strip_verbatim_prefix(PathBuf::from(r"\\?\UNC\fileserver\share\repo")),
         PathBuf::from(r"\\fileserver\share\repo")
     );
     assert_eq!(
-        strip_verbatim_prefix(PathBuf::from("/Users/chris/repo")),
-        PathBuf::from("/Users/chris/repo")
+        strip_verbatim_prefix(PathBuf::from("/Users/alice/repo")),
+        PathBuf::from("/Users/alice/repo")
     );
 }
 
@@ -1030,8 +1030,8 @@ fn verbatim_prefixes_are_kept_wherever_win32_would_name_another_target() {
     for (verbatim, conventional) in [
         (r"\\?\C:\".to_string(), r"C:\".to_string()),
         (
-            r"\\?\d:\Users\chris\notes.v2".into(),
-            r"d:\Users\chris\notes.v2".into(),
+            r"\\?\d:\Users\alice\notes.v2".into(),
+            r"d:\Users\alice\notes.v2".into(),
         ),
         (
             r"\\?\UNC\fileserver\share".into(),
@@ -1110,10 +1110,10 @@ fn home_resolution_skips_empty_values_before_each_fallback() {
             .map(|(key, value)| (key.to_string(), value.to_string()))
             .collect::<BTreeMap<_, _>>()
     };
-    let profile = vars(&[("HOME", ""), ("USERPROFILE", r"C:\Users\chris")]);
+    let profile = vars(&[("HOME", ""), ("USERPROFILE", r"C:\Users\alice")]);
     assert_eq!(
         user_home_dir_with_env(&profile),
-        Some(PathBuf::from(r"C:\Users\chris"))
+        Some(PathBuf::from(r"C:\Users\alice"))
     );
     let drive = vars(&[
         ("HOME", ""),
@@ -1130,10 +1130,10 @@ fn home_resolution_skips_empty_values_before_each_fallback() {
         PathBuf::from(r"D:\Users\builder").join(".spark")
     );
     // HOME still comes first when set.
-    let both = vars(&[("HOME", "/home/chris"), ("USERPROFILE", r"C:\Users\chris")]);
+    let both = vars(&[("HOME", "/home/alice"), ("USERPROFILE", r"C:\Users\alice")]);
     assert_eq!(
         user_home_dir_with_env(&both),
-        Some(PathBuf::from("/home/chris"))
+        Some(PathBuf::from("/home/alice"))
     );
     let none = vars(&[("HOME", ""), ("HOMEDRIVE", "D:"), ("HOMEPATH", "")]);
     assert_eq!(user_home_dir_with_env(&none), None);
@@ -1235,12 +1235,12 @@ fn a_backslash_tilde_expands_a_non_utf8_rest_like_a_slash() {
     use spark_common::paths::expand_tilde_with_env;
     use std::os::unix::ffi::OsStrExt;
 
-    let home = BTreeMap::from([("HOME".to_string(), "/home/chris".to_string())]);
+    let home = BTreeMap::from([("HOME".to_string(), "/home/alice".to_string())]);
     for prefix in [&b"~/"[..], b"~\\"] {
         let path = std::ffi::OsStr::from_bytes(&[prefix, &b"data-\xff"[..]].concat()).to_owned();
         assert_eq!(
             expand_tilde_with_env(Path::new(&path), &home),
-            Path::new("/home/chris").join(std::ffi::OsStr::from_bytes(b"data-\xff")),
+            Path::new("/home/alice").join(std::ffi::OsStr::from_bytes(b"data-\xff")),
             "{path:?}"
         );
     }

@@ -676,14 +676,14 @@ describe('summary snapshots', () => {
   })
 
   it('files native-path summaries from the all-projects snapshot and live feed under the normalized registry key', () => {
-    let cache = applySummarySnapshotToCache(EMPTY_PROJECT_CONVERSATION_CACHE_STATE, snapshot([summary('w1', 'C:\\Users\\chris\\repo', 1)], null, '1'), 'http')
+    let cache = applySummarySnapshotToCache(EMPTY_PROJECT_CONVERSATION_CACHE_STATE, snapshot([summary('w1', 'C:\\Users\\alice\\repo', 1)], null, '1'), 'http')
     cache = applySummaryBatchToCache(cache, parseConversationBatchResponse(conversationBatch(
-      [conversationRow(summary('w2', 'C:\\Users\\chris\\repo', 2)), conversationRow(summary('u1', '\\\\fileserver\\share\\home', 3))],
+      [conversationRow(summary('w2', 'C:\\Users\\alice\\repo', 2)), conversationRow(summary('u1', '\\\\fileserver\\share\\home', 3))],
       { from_revision: '1', watermark: '3' },
     )))
-    expect(ids(cache, 'C:/Users/chris/repo')).toEqual(['w2', 'w1'])
+    expect(ids(cache, 'C:/Users/alice/repo')).toEqual(['w2', 'w1'])
     expect(ids(cache, '//fileserver/share/home')).toEqual(['u1'])
-    expect(Object.keys(cache.summariesByProjectPath).sort()).toEqual(['//fileserver/share/home', 'C:/Users/chris/repo'])
+    expect(Object.keys(cache.summariesByProjectPath).sort()).toEqual(['//fileserver/share/home', 'C:/Users/alice/repo'])
   })
 
   it('a reset keeps the generation, so a new store\'s snapshot replaces reused ids, absent rows and tombstones', () => {

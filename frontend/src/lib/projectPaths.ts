@@ -9,7 +9,7 @@ export const normalizeProjectPath = (path: string): string => {
   // UNC starts \\ or //, so a POSIX /\Team stays a POSIX path rather than a share.
   // An explicit \\server\share is always UNC (never climbs above the share). A leading //server/share
   // stays UNC only while server and share are neither . nor .. and no `..` climbs above the share,
-  // so POSIX doubled-slash paths like //tmp/../repo or //Users/chris/../chris/repo normalize to /...
+  // so POSIX doubled-slash paths like //tmp/../repo or //Users/alice/../alice/repo normalize to /...
   const explicitBackslashUnc = trimmed.startsWith("\\\\")
   const uncMatch = /^(?:\\\\|\/\/)/.test(trimmed) ? trimmed.replace(/\\/g, "/").match(/^\/\/([^/]+)\/+([^/]+)/) : null
   const uncCandidate = uncMatch && ![uncMatch[1], uncMatch[2]].some((part) => part === "." || part === "..") ? uncMatch : null

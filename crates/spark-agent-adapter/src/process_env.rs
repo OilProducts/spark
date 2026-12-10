@@ -813,10 +813,10 @@ mod tests {
                 .join("runtime")
                 .join(agent)
         };
-        let profile = vars(&[("HOME", "   "), ("USERPROFILE", r"C:\Users\chris")]);
+        let profile = vars(&[("HOME", "   "), ("USERPROFILE", r"C:\Users\alice")]);
         assert_eq!(
             spark_runtime_dir(&profile, "codex"),
-            runtime(r"C:\Users\chris", "codex")
+            runtime(r"C:\Users\alice", "codex")
         );
         let drive = vars(&[
             ("SPARK_HOME", " "),
@@ -836,7 +836,7 @@ mod tests {
             ("HOMEPATH", r"\Users\builder"),
         ]);
         assert_eq!(spark_runtime_dir(&blank, "codex"), runtime("", "codex"));
-        let spark = vars(&[("SPARK_HOME", "/srv/spark"), ("HOME", "/home/chris")]);
+        let spark = vars(&[("SPARK_HOME", "/srv/spark"), ("HOME", "/home/alice")]);
         assert_eq!(
             spark_runtime_dir(&spark, "codex"),
             PathBuf::from("/srv/spark/runtime/codex")

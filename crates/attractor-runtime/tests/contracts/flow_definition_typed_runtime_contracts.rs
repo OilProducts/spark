@@ -1821,7 +1821,7 @@ fn resume_of_a_completed_switch_visit_takes_its_stored_decision() {
 }
 
 // ---------------------------------------------------------------------------
-// Manager-loop child invocation reset (CR-2026-0102)
+// Manager-loop child invocation reset
 // ---------------------------------------------------------------------------
 
 fn reentry_parent_flow() -> FlowDefinition {

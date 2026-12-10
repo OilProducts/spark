@@ -26,9 +26,9 @@ function breadcrumbPaths(currentPath: string) {
 }
 
 it('roots a drive path at its drive and keeps its own separator', () => {
-    expect(breadcrumbPaths('C:\\Users\\chris\\repo')).toEqual(['C:\\', 'C:\\Users', 'C:\\Users\\chris', 'C:\\Users\\chris\\repo'])
+    expect(breadcrumbPaths('C:\\Users\\alice\\repo')).toEqual(['C:\\', 'C:\\Users', 'C:\\Users\\alice', 'C:\\Users\\alice\\repo'])
     cleanup()
-    expect(breadcrumbPaths('C:/Users/chris/repo')).toEqual(['C:/', 'C:/Users', 'C:/Users/chris', 'C:/Users/chris/repo'])
+    expect(breadcrumbPaths('C:/Users/alice/repo')).toEqual(['C:/', 'C:/Users', 'C:/Users/alice', 'C:/Users/alice/repo'])
 })
 
 it('roots a UNC path at its share', () => {
@@ -40,7 +40,7 @@ it('roots a UNC path at its share', () => {
 })
 
 it('keeps the POSIX Root breadcrumb', () => {
-    expect(breadcrumbPaths('/Users/chris/repo')).toEqual(['/', '/Users', '/Users/chris', '/Users/chris/repo'])
+    expect(breadcrumbPaths('/Users/alice/repo')).toEqual(['/', '/Users', '/Users/alice', '/Users/alice/repo'])
     expect(within(screen.getByTestId('project-browser-breadcrumbs')).getAllByRole('button')[0]).toHaveTextContent('Root')
 })
 

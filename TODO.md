@@ -3,12 +3,11 @@
 ## Known issues
 
 - [ ] **Agent tool processes share the desktop's process scope; a runaway
-  child can OOM the whole product.** 2026-07-22: a loam validation test
-  (`loam_server-*` integration binary, spawned by a milestone child's
-  `cargo test --workspace`) allocated 116 GB, the kernel OOM killer fired
-  inside the hosting terminal scope, and the scope teardown SIGKILLed
+  child can OOM the whole product.** A runaway test binary spawned by a
+  milestone child's `cargo test --workspace` allocated 116 GB, triggering the
+  kernel OOM killer inside the hosting terminal scope and SIGKILLing
   spark-desktop along with it — GNOME then blamed "Spark Desktop" for the
-  memory use. The desktop itself was at ~3.2 GB. Fix direction: run
+  memory use (the desktop itself was at ~3.2 GB). Fix direction: run
   node tool/agent commands in their own transient systemd scope with
   MemoryHigh/MemoryMax so a child's death is a node failure, not a
   product crash.
@@ -18,13 +17,11 @@
   `run-advanced-toggle-button`, which no longer exist anywhere in
   `frontend/src`.
 - [ ] **Manual desktop verification of blocking human gates**
-  (`just run-release`). Narrowed 2026-07-21: live chat streaming and live run
-  streaming were verified extensively in production desktop use during the
-  2026-07-19..21 loam build (conversation nimble-stream, multi-hour milestone
-  runs); blocking `human_gate` nodes were never exercised on the desktop in
-  that period and still need a manual pass.
+  (`just run-release`). Live chat streaming and live run streaming have been
+  verified extensively in production desktop use (multi-hour milestone runs);
+  blocking `human_gate` nodes still need a manual pass on the desktop.
 - [ ] **ACP harnesses: paths not yet exercised against a real harness.**
-  CR-2026-0198 was checked live with OpenCode 1.19.5 on 2026-11-17 (discovery,
+  Checked live with OpenCode 1.19.5 on 2026-11-17 (discovery,
   pinned instructions through a declared channel, chat, resume after restart,
   a flow step, per-prompt usage). Still covered only by the fake ACP agent:
   typed form elicitation (OpenCode never sends one; try Antigravity

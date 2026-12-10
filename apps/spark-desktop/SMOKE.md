@@ -1,7 +1,6 @@
 # Spark Desktop Smoke
 
-This smoke validates the Tauri desktop surface required by
-`CR-2026-0064-tauri-desktop-app-for-rust-spark`.
+This smoke validates the Tauri desktop surface.
 
 ## Deterministic Headless Checks
 
@@ -47,7 +46,7 @@ in-process loopback URL. Enabling remote access must show the warning and, after
 confirmation, persist `remote_access_enabled: true` in the app config while
 indicating that restart is required for the bind-host change.
 
-## Markdown external links (CR-2026-0116)
+## Markdown external links
 
 In an assistant reply, activate HTTP and HTTPS links with lowercase, uppercase,
 and mixed-case schemes by mouse and keyboard. Confirm they open the system browser and the Spark window stays on

@@ -3755,8 +3755,8 @@ describe('RunsPanel', () => {
 
     it('matches runs recorded with a native Windows path to the normalized project filter', () => {
       const state = useStore.getState()
-      const windowsRun = makeRun({ run_id: 'windows-run', flow_name: 'windows.dot', project_path: 'C:\\Users\\chris\\repo' })
-      state.updateRunsListSession({ status: 'ready', fetched: true, projectFilter: 'C:/Users/chris/repo', runs: [finishedLate, windowsRun] })
+      const windowsRun = makeRun({ run_id: 'windows-run', flow_name: 'windows.dot', project_path: 'C:\\Users\\alice\\repo' })
+      state.updateRunsListSession({ status: 'ready', fetched: true, projectFilter: 'C:/Users/alice/repo', runs: [finishedLate, windowsRun] })
       render(<DialogProvider><RunsPanel /></DialogProvider>)
       expect(selected()).toBe('windows-run')
       expect(screen.getAllByTestId('run-history-row')).toHaveLength(1)
@@ -3764,7 +3764,7 @@ describe('RunsPanel', () => {
       // Picking the run keeps the filter that lists it.
       act(() => state.setRunsSelectedRunId(null))
       act(() => useStore.getState().setRunsSelectedRunId('windows-run'))
-      expect(useStore.getState().runsListSession.projectFilter).toBe('C:/Users/chris/repo')
+      expect(useStore.getState().runsListSession.projectFilter).toBe('C:/Users/alice/repo')
     })
 
     it('keeps a POSIX run from /tmp/team\\repo out of the /tmp/team/repo filter', () => {

@@ -515,7 +515,7 @@ describe('conversationsApi parsing', () => {
     })
 
     it('parses a run recovery segment and its artifact', () => {
-        const conversationId = 'conversation-users-chris-projects-spark-431aef86'
+        const conversationId = 'conversation-users-alice-projects-spark-431aef86'
         const at = '2026-11-10T02:54:49Z'
         const recovery = {
             id: 'run-recovery-fafa28ed0684',
@@ -527,7 +527,7 @@ describe('conversationsApi parsing', () => {
             flow_source_mode: 'snapshot',
             flow_name: null,
             model: null, llm_provider: null, reasoning_effort: null,
-            project_path: '/Users/chris/projects/spark',
+            project_path: '/Users/alice/projects/spark',
             conversation_id: conversationId,
             source_turn_id: 'turn-1fb2f664677e450284fafbc616388304',
             source_segment_id: 'segment-artifact-run-recovery-fafa28ed0684',
