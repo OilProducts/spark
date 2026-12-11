@@ -3,8 +3,10 @@ use std::path::Path;
 
 use spark_common::project::sha256_hex;
 use spark_storage::environment::{
-    ensure_environment_id, DelegationListFilter, DelegationOut, EnvironmentLink,
-    EnvironmentRepository, ENVIRONMENT_ID_FILE_NAME, PAIRING_CODE_TTL,
+    ensure_environment_id, ensure_environment_tls_identity, environment_tls_dns_name,
+    normalize_cert_sha256, DelegationListFilter, DelegationOut, EnvironmentLink,
+    EnvironmentRepository, ENVIRONMENT_ID_FILE_NAME, ENVIRONMENT_TLS_CERT_FILE_NAME,
+    ENVIRONMENT_TLS_KEY_FILE_NAME, PAIRING_CODE_TTL,
 };
 use spark_storage::ConversationStore;
 
@@ -221,6 +223,7 @@ fn a_paused_delegation_seals_locally_only_if_never_submitted_when_it_seals() {
         environment_id: "environment-b".into(),
         origin: "https://b.example".into(),
         label: "B".into(),
+        cert_sha256: None,
         created_at: String::new(),
     };
     repository.save_link(&link, "token").expect("link");
@@ -402,6 +405,7 @@ fn delegation_lists_filter_in_sql_newest_first() {
         environment_id: "environment-c".into(),
         origin: "https://c.example".into(),
         label: "C".into(),
+        cert_sha256: None,
         created_at: String::new(),
     };
     repository.save_link(&link, "token").expect("relink");
@@ -543,6 +547,7 @@ mod private_state_files {
             environment_id: uuid::Uuid::new_v4().to_string(),
             origin: "http://peer.example:8000".to_string(),
             label: "Peer".to_string(),
+            cert_sha256: None,
             created_at: spark_storage::environment::now(),
         };
         repository
@@ -764,4 +769,170 @@ mod private_state_files {
         tx.commit().expect("the held transaction still commits");
         assert!(repository.links().expect("links").is_empty());
     }
+}
+
+#[test]
+fn environment_tls_identity_is_persistent_private_and_validates_on_reload() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("spark-home");
+    let store = ConversationStore::open(&home).expect("store");
+    let environment_id = store.environment_id().to_string();
+    drop(store);
+
+    let first = ensure_environment_tls_identity(&home).expect("first tls identity");
+    assert_eq!(first.cert_sha256.len(), 64);
+    assert!(first
+        .cert_sha256
+        .bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
+    assert_eq!(first.cert_sha256, sha256_hex(&first.cert_der));
+    assert!(first.cert_pem.contains("-----BEGIN CERTIFICATE-----"));
+    assert!(first.key_pem.contains("-----BEGIN PRIVATE KEY-----"));
+    assert!(!first.key_der.is_empty());
+    let expected_dns = environment_tls_dns_name(&environment_id);
+    assert!(
+        first
+            .cert_der
+            .windows(expected_dns.len())
+            .any(|window| window == expected_dns.as_bytes()),
+        "expected deterministic DNS SAN {expected_dns:?} in leaf cert DER"
+    );
+    let debug = format!("{first:?}");
+    assert!(debug.contains(&first.cert_sha256));
+    assert!(!debug.contains(&first.key_pem));
+
+    let cert_path = home.join(ENVIRONMENT_TLS_CERT_FILE_NAME);
+    let key_path = home.join(ENVIRONMENT_TLS_KEY_FILE_NAME);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            fs::metadata(&cert_path)
+                .expect("cert meta")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(&key_path)
+                .expect("key meta")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    let second = ensure_environment_tls_identity(&home).expect("reloaded tls identity");
+    assert_eq!(second, first);
+
+    // Corrupted certificate fails clearly without regenerating.
+    fs::write(&cert_path, "not-a-pem-cert\n").expect("corrupt cert");
+    assert!(ensure_environment_tls_identity(&home).is_err());
+    assert_eq!(fs::read_to_string(&cert_path).unwrap(), "not-a-pem-cert\n");
+    fs::write(&cert_path, &first.cert_pem).expect("restore cert");
+
+    // Corrupted private key fails clearly without regenerating.
+    fs::write(&key_path, "not-a-pem-key\n").expect("corrupt key");
+    assert!(ensure_environment_tls_identity(&home).is_err());
+    assert_eq!(fs::read_to_string(&key_path).unwrap(), "not-a-pem-key\n");
+    fs::write(&key_path, &first.key_pem).expect("restore key");
+
+    // Missing one half fails clearly rather than regenerating.
+    fs::remove_file(&cert_path).expect("remove cert");
+    assert!(ensure_environment_tls_identity(&home).is_err());
+    assert!(!cert_path.exists());
+    fs::write(&cert_path, &first.cert_pem).expect("restore cert");
+
+    fs::remove_file(&key_path).expect("remove key");
+    assert!(ensure_environment_tls_identity(&home).is_err());
+    assert!(!key_path.exists());
+
+    // Mismatched certificate and private key fail clearly.
+    let other_home = temp.path().join("other-home");
+    fs::create_dir_all(&other_home).expect("other home");
+    let other = ensure_environment_tls_identity(&other_home).expect("other tls identity");
+    assert_ne!(other.cert_sha256, first.cert_sha256);
+    fs::write(&key_path, &other.key_pem).expect("mismatched key");
+    assert!(ensure_environment_tls_identity(&home).is_err());
+    assert_eq!(fs::read_to_string(&key_path).unwrap(), other.key_pem);
+}
+
+#[test]
+fn environment_links_persist_and_validate_cert_sha256() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("spark-home");
+    let _store = ConversationStore::open(&home).expect("store");
+    let repository = EnvironmentRepository::new(&home);
+
+    let unpinned = EnvironmentLink {
+        environment_id: "env-unpinned".into(),
+        origin: "http://127.0.0.1:8001".into(),
+        label: "Unpinned".into(),
+        cert_sha256: None,
+        created_at: "2026-01-01T00:00:01Z".into(),
+    };
+    repository
+        .save_link(&unpinned, "secret-unpinned")
+        .expect("save unpinned");
+
+    let upper_pin = "ABCDEF0123456789".repeat(4);
+    let lower_pin = normalize_cert_sha256(&upper_pin).expect("normalized");
+    assert_eq!(lower_pin, upper_pin.to_ascii_lowercase());
+
+    let pinned = EnvironmentLink {
+        environment_id: "env-pinned".into(),
+        origin: "https://127.0.0.1:8443".into(),
+        label: "Pinned".into(),
+        cert_sha256: Some(format!("  {upper_pin}  ")),
+        created_at: "2026-01-01T00:00:02Z".into(),
+    };
+    repository
+        .save_link(&pinned, "secret-pinned")
+        .expect("save pinned");
+
+    let listed = repository.links().expect("list links");
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].environment_id, "env-unpinned");
+    assert_eq!(listed[0].cert_sha256, None);
+    assert_eq!(listed[1].environment_id, "env-pinned");
+    assert_eq!(listed[1].cert_sha256.as_deref(), Some(lower_pin.as_str()));
+
+    let (fetched, token) = repository
+        .link("env-pinned")
+        .expect("get link")
+        .expect("present");
+    assert_eq!(fetched.cert_sha256.as_deref(), Some(lower_pin.as_str()));
+    assert_eq!(token, "secret-pinned");
+
+    let unpinned_json = serde_json::to_value(&listed[0]).expect("json");
+    assert!(unpinned_json.get("cert_sha256").is_none());
+    let listed_text = serde_json::to_string(&listed).expect("json");
+    assert!(!listed_text.contains("secret-unpinned"));
+    assert!(!listed_text.contains("secret-pinned"));
+    assert!(listed_text.contains(&lower_pin));
+
+    // Malformed pins and http:// origins with pins are rejected at the storage boundary.
+    for bad_pin in ["", "   ", "abc", &"z".repeat(64), &"a".repeat(65)] {
+        let bad = EnvironmentLink {
+            environment_id: "env-bad".into(),
+            origin: "https://127.0.0.1:8443".into(),
+            label: "Bad".into(),
+            cert_sha256: Some(bad_pin.into()),
+            created_at: "2026-01-01T00:00:03Z".into(),
+        };
+        assert!(
+            repository.save_link(&bad, "tok").is_err(),
+            "expected bad pin {bad_pin:?} to be rejected"
+        );
+    }
+    let http_pinned = EnvironmentLink {
+        environment_id: "env-http-pinned".into(),
+        origin: "http://127.0.0.1:8443".into(),
+        label: "HttpPinned".into(),
+        cert_sha256: Some(lower_pin),
+        created_at: "2026-01-01T00:00:04Z".into(),
+    };
+    assert!(repository.save_link(&http_pinned, "tok").is_err());
 }

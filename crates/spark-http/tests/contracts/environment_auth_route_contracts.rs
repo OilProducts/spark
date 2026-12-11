@@ -1604,6 +1604,7 @@ fn link(settings: &SparkSettings, environment_id: &str, origin: &str, token: &st
                 environment_id: environment_id.into(),
                 origin: origin.into(),
                 label: environment_id.into(),
+                cert_sha256: None,
                 created_at: spark_storage::environment::now(),
             },
             token,
@@ -2580,6 +2581,7 @@ async fn delegation_routes_refuse_dot_identifiers_before_contacting_the_peer() {
                 environment_id: "env-b".into(),
                 origin,
                 label: "B".into(),
+                cert_sha256: None,
                 created_at: spark_storage::environment::now(),
             },
             "stored-peer-token",
@@ -2813,5 +2815,333 @@ fn settings(root: &Path) -> SparkSettings {
         runs_dir: None,
         ui_dir: Some(ui_dir),
         project_roots: Vec::<PathBuf>::new(),
+    }
+}
+
+mod tls_proxy_pinning_contracts {
+    use super::*;
+    use hyper_util::rt::TokioIo;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use spark_storage::environment::{ensure_environment_tls_identity, EnvironmentTlsIdentity};
+    use std::sync::RwLock;
+    use tokio_rustls::TlsAcceptor;
+
+    fn tls_acceptor(identity: &EnvironmentTlsIdentity) -> TlsAcceptor {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let cert = CertificateDer::from(identity.cert_der.clone());
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(identity.key_der.clone()));
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("tls versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .expect("server cert");
+        TlsAcceptor::from(Arc::new(config))
+    }
+
+    struct TlsAppServer {
+        origin: String,
+        acceptor: Arc<RwLock<TlsAcceptor>>,
+        seen_paths: Arc<Mutex<Vec<String>>>,
+        shutdown: Option<oneshot::Sender<()>>,
+    }
+
+    impl TlsAppServer {
+        async fn start(app: Router, identity: &EnvironmentTlsIdentity) -> Self {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let local_addr = listener.local_addr().expect("addr");
+            let origin = format!("https://127.0.0.1:{}", local_addr.port());
+            let acceptor = Arc::new(RwLock::new(tls_acceptor(identity)));
+            let seen_paths = Arc::new(Mutex::new(Vec::new()));
+            let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+
+            let app = app.layer(axum::Extension(spark_http::ListenerAddr(local_addr)));
+            let acceptor_bg = acceptor.clone();
+            let seen_bg = seen_paths.clone();
+            tokio::spawn(async move {
+                loop {
+                    let (stream, peer_addr) = tokio::select! {
+                        _ = &mut shutdown_rx => break,
+                        accepted = listener.accept() => match accepted {
+                            Ok(pair) => pair,
+                            Err(_) => break,
+                        }
+                    };
+                    let acceptor = acceptor_bg.read().unwrap().clone();
+                    let app = app.clone();
+                    let seen = seen_bg.clone();
+                    tokio::spawn(async move {
+                        let Ok(tls) = acceptor.accept(stream).await else {
+                            return;
+                        };
+                        let service = hyper::service::service_fn(
+                            move |req: hyper::Request<hyper::body::Incoming>| {
+                                let app = app.clone();
+                                let seen = seen.clone();
+                                async move {
+                                    seen.lock().unwrap().push(format!(
+                                        "{} {}",
+                                        req.method(),
+                                        req.uri().path()
+                                    ));
+                                    let (mut parts, incoming) = req.into_parts();
+                                    parts.extensions.insert(ConnectInfo(peer_addr));
+                                    let axum_req = Request::from_parts(parts, Body::new(incoming));
+                                    Ok::<_, std::convert::Infallible>(
+                                        app.oneshot(axum_req).await.expect("app response"),
+                                    )
+                                }
+                            },
+                        );
+                        let _ = hyper::server::conn::http1::Builder::new()
+                            .serve_connection(TokioIo::new(tls), service)
+                            .await;
+                    });
+                }
+            });
+
+            Self {
+                origin,
+                acceptor,
+                seen_paths,
+                shutdown: Some(shutdown_tx),
+            }
+        }
+
+        fn set_identity(&self, identity: &EnvironmentTlsIdentity) {
+            *self.acceptor.write().unwrap() = tls_acceptor(identity);
+        }
+
+        fn seen_paths(&self) -> Vec<String> {
+            self.seen_paths.lock().unwrap().clone()
+        }
+
+        fn clear_seen(&self) {
+            self.seen_paths.lock().unwrap().clear();
+        }
+    }
+
+    impl Drop for TlsAppServer {
+        fn drop(&mut self) {
+            if let Some(tx) = self.shutdown.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pinned_tls_linking_and_http_proxy_enforce_per_link_pins_and_reject_cert_rotation() {
+        let temp_a = tempfile::tempdir().expect("temp a");
+        let temp_b = tempfile::tempdir().expect("temp b");
+        let temp_c = tempfile::tempdir().expect("temp c");
+        let temp_rot = tempfile::tempdir().expect("temp rotated");
+
+        let cfg_a = settings(temp_a.path());
+        let cfg_b = settings(temp_b.path());
+        let cfg_c = settings(temp_c.path());
+
+        let app_a = crate::store_app_default(cfg_a.clone());
+        let app_b = crate::store_app_default(cfg_b.clone());
+        let app_c = crate::store_app_default(cfg_c.clone());
+
+        let env_b =
+            spark_storage::environment::ensure_environment_id(&cfg_b.data_dir).expect("env b id");
+        let env_c =
+            spark_storage::environment::ensure_environment_id(&cfg_c.data_dir).expect("env c id");
+        let tls_b = ensure_environment_tls_identity(&cfg_b.data_dir).expect("tls b");
+        let tls_c = ensure_environment_tls_identity(&cfg_c.data_dir).expect("tls c");
+        let tls_rotated = ensure_environment_tls_identity(temp_rot.path()).expect("tls rotated");
+
+        let server_b = TlsAppServer::start(app_b, &tls_b).await;
+        let server_c = TlsAppServer::start(app_c, &tls_c).await;
+
+        let (code_b, _) = EnvironmentRepository::new(&cfg_b.data_dir)
+            .create_pairing_code("from-a-to-b")
+            .expect("code b");
+        let (code_c, _) = EnvironmentRepository::new(&cfg_c.data_dir)
+            .create_pairing_code("from-a-to-c")
+            .expect("code c");
+
+        // 1. Mismatched pin fails during TLS handshake before POST /environment/pair,
+        // leaving Peer B's pairing code unconsumed.
+        let bad_body = json!({
+            "origin": server_b.origin,
+            "expected_id": env_b,
+            "code": code_b,
+            "label": "Peer B",
+            "cert_sha256": tls_c.cert_sha256,
+        })
+        .to_string();
+        let bad_resp = send(
+            &app_a,
+            "POST",
+            "/workspace/api/environments/links",
+            Some(LOCAL),
+            &[],
+            Some(&bad_body),
+        )
+        .await;
+        assert_eq!(bad_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            server_b.seen_paths().is_empty(),
+            "no HTTP request may reach Peer B on pin mismatch: {:?}",
+            server_b.seen_paths()
+        );
+
+        // 2. Matching pin succeeds with the exact same (still-unconsumed) pairing code,
+        // persists cert_sha256, and never leaks the bearer token.
+        let link_b_body = json!({
+            "origin": server_b.origin,
+            "expected_id": env_b,
+            "code": code_b,
+            "label": "Peer B",
+            "cert_sha256": tls_b.cert_sha256,
+        })
+        .to_string();
+        let ok_b = send(
+            &app_a,
+            "POST",
+            "/workspace/api/environments/links",
+            Some(LOCAL),
+            &[],
+            Some(&link_b_body),
+        )
+        .await;
+        assert_eq!(ok_b.status(), StatusCode::OK);
+        let ok_b_json = json(ok_b).await;
+        assert_eq!(ok_b_json["cert_sha256"], tls_b.cert_sha256);
+
+        let listed = send(
+            &app_a,
+            "GET",
+            "/workspace/api/environments/links",
+            Some(LOCAL),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(listed.status(), StatusCode::OK);
+        let listed_json = json(listed).await;
+        assert_eq!(listed_json["links"][0]["cert_sha256"], tls_b.cert_sha256);
+        assert!(listed_json["links"][0].get("token").is_none());
+
+        // Link Peer C with Peer C's own pin.
+        let link_c_body = json!({
+            "origin": server_c.origin,
+            "expected_id": env_c,
+            "code": code_c,
+            "label": "Peer C",
+            "cert_sha256": tls_c.cert_sha256,
+        })
+        .to_string();
+        let ok_c = send(
+            &app_a,
+            "POST",
+            "/workspace/api/environments/links",
+            Some(LOCAL),
+            &[],
+            Some(&link_c_body),
+        )
+        .await;
+        assert_eq!(ok_c.status(), StatusCode::OK);
+
+        // 3. Both blocking link_projects and async HTTP proxy succeed over pinned self-signed TLS.
+        let projects_b = send(
+            &app_a,
+            "GET",
+            &format!("/workspace/api/environments/links/{env_b}/projects"),
+            Some(LOCAL),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(projects_b.status(), StatusCode::OK);
+
+        let proxied_b = send(
+            &app_a,
+            "GET",
+            &format!("/workspace/api/environments/links/{env_b}/proxy/workspace/api/projects"),
+            Some(LOCAL),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(proxied_b.status(), StatusCode::OK);
+        assert_sandboxed(&proxied_b);
+
+        let proxied_c = send(
+            &app_a,
+            "GET",
+            &format!("/workspace/api/environments/links/{env_c}/proxy/workspace/api/projects"),
+            Some(LOCAL),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(proxied_c.status(), StatusCode::OK);
+        assert_sandboxed(&proxied_c);
+
+        // 4. Per-link isolation on the async proxy client:
+        // Peer C presenting Peer B's cert is rejected without sending Peer C's bearer token.
+        server_c.clear_seen();
+        server_c.set_identity(&tls_b);
+        let isolated = send(
+            &app_a,
+            "GET",
+            &format!("/workspace/api/environments/links/{env_c}/proxy/workspace/api/projects"),
+            Some(LOCAL),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(isolated.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            server_c.seen_paths().is_empty(),
+            "proxy must not send bearer token when Peer C presents Peer B's cert: {:?}",
+            server_c.seen_paths()
+        );
+        // Peer B's own proxy still works.
+        let still_ok_b = send(
+            &app_a,
+            "GET",
+            &format!("/workspace/api/environments/links/{env_b}/proxy/workspace/api/projects"),
+            Some(LOCAL),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(still_ok_b.status(), StatusCode::OK);
+
+        // 5. Replacing Peer B's TLS cert causes subsequent proxy and RPC calls to fail
+        // without transmitting the bearer token.
+        server_b.clear_seen();
+        server_b.set_identity(&tls_rotated);
+        let rotated_proxy = send(
+            &app_a,
+            "GET",
+            &format!("/workspace/api/environments/links/{env_b}/proxy/workspace/api/projects"),
+            Some(LOCAL),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(rotated_proxy.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let rotated_rpc = send(
+            &app_a,
+            "GET",
+            &format!("/workspace/api/environments/links/{env_b}/projects"),
+            Some(LOCAL),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(rotated_rpc.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            server_b.seen_paths().is_empty(),
+            "no bearer-authenticated HTTP request may reach Peer B after cert replacement: {:?}",
+            server_b.seen_paths()
+        );
     }
 }

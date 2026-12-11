@@ -858,6 +858,7 @@ pub(crate) fn route(
                 ("expected-id", "expected_id"),
                 ("code", "code"),
                 ("label", "label"),
+                ("cert-sha256", "cert_sha256"),
             ] {
                 put(&mut link, key, value_of(m, flag));
             }

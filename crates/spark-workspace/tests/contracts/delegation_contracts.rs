@@ -63,6 +63,7 @@ impl Home {
             environment_id: LINKED.into(),
             origin: "https://b.example".into(),
             label: "B".into(),
+            cert_sha256: None,
             created_at: String::new(),
         };
         self.environments().save_link(&link, "token").unwrap();
@@ -1075,6 +1076,7 @@ fn follower_polls_distinct_environments_in_parallel() {
                     environment_id: env_id.into(),
                     origin,
                     label: env_id.into(),
+                    cert_sha256: None,
                     created_at: String::new(),
                 },
                 "token",
@@ -1239,6 +1241,7 @@ fn a_lists_outgoing_delegations_with_filters() {
                 environment_id: "env-other".into(),
                 origin: "https://other.example".into(),
                 label: "Other".into(),
+                cert_sha256: None,
                 created_at: String::new(),
             },
             "token-2",
@@ -1351,6 +1354,7 @@ fn a_proxies_project_and_flow_discovery_to_a_linked_environment() {
                 environment_id: "env-b".into(),
                 origin: format!("http://127.0.0.1:{port}"),
                 label: "B".into(),
+                cert_sha256: None,
                 created_at: String::new(),
             },
             "peer-secret",
@@ -1551,6 +1555,7 @@ impl Home {
             environment_id: environment_id.into(),
             origin: peer.origin.clone(),
             label: environment_id.into(),
+            cert_sha256: None,
             created_at: String::new(),
         };
         self.environments().save_link(&link, "token").unwrap();
@@ -2411,4 +2416,473 @@ fn follower_seals_a_never_submitted_canceled_delegation_when_pausing() {
     assert_eq!(unlinked.result.as_ref().unwrap()["status"], "canceled");
     assert_eq!(home.results("chat-owner", &refused_id).len(), 1);
     assert_eq!(home.results("chat-owner", &unlinked_id).len(), 1);
+}
+
+mod tls_pinning_contracts {
+    use super::*;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use spark_storage::environment::{
+        ensure_environment_tls_identity, EnvironmentTlsIdentity, PROTOCOL_VERSION,
+    };
+    use spark_workspace::delegations::LinkAddRequest;
+    use std::sync::RwLock;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::TlsAcceptor;
+
+    fn tls_acceptor(identity: &EnvironmentTlsIdentity) -> TlsAcceptor {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let cert = CertificateDer::from(identity.cert_der.clone());
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(identity.key_der.clone()));
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("tls versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .expect("server cert");
+        TlsAcceptor::from(Arc::new(config))
+    }
+
+    #[derive(Clone, Debug)]
+    struct RecordedHttpRequest {
+        method: String,
+        path: String,
+        authorization: Option<String>,
+    }
+
+    struct TlsPeer {
+        origin: String,
+        acceptor: Arc<RwLock<TlsAcceptor>>,
+        requests: Arc<Mutex<Vec<RecordedHttpRequest>>>,
+        pair_code_consumed: Arc<AtomicBool>,
+        shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl TlsPeer {
+        fn start(
+            env_id: &str,
+            pair_code: &str,
+            issued_token: &str,
+            identity: &EnvironmentTlsIdentity,
+        ) -> Self {
+            let acceptor = Arc::new(RwLock::new(tls_acceptor(identity)));
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let pair_code_consumed = Arc::new(AtomicBool::new(false));
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+
+            let env_id = env_id.to_string();
+            let pair_code = pair_code.to_string();
+            let issued_token = issued_token.to_string();
+            let acceptor_bg = acceptor.clone();
+            let requests_bg = requests.clone();
+            let consumed_bg = pair_code_consumed.clone();
+
+            let thread = std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("runtime");
+                runtime.block_on(async move {
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                        .await
+                        .expect("bind");
+                    let port = listener.local_addr().expect("addr").port();
+                    ready_tx.send(format!("https://127.0.0.1:{port}")).unwrap();
+
+                    loop {
+                        let stream = tokio::select! {
+                            _ = &mut shutdown_rx => break,
+                            accepted = listener.accept() => match accepted {
+                                Ok((stream, _)) => stream,
+                                Err(_) => break,
+                            }
+                        };
+                        let acceptor = acceptor_bg.read().unwrap().clone();
+                        let requests = requests_bg.clone();
+                        let consumed = consumed_bg.clone();
+                        let env_id = env_id.clone();
+                        let pair_code = pair_code.clone();
+                        let issued_token = issued_token.clone();
+                        tokio::spawn(async move {
+                            let Ok(mut tls) = acceptor.accept(stream).await else {
+                                return;
+                            };
+                            let mut buf = Vec::new();
+                            let mut chunk = [0u8; 4096];
+                            let header_end = loop {
+                                match tls.read(&mut chunk).await {
+                                    Ok(0) | Err(_) => return,
+                                    Ok(n) => {
+                                        buf.extend_from_slice(&chunk[..n]);
+                                        if let Some(pos) =
+                                            buf.windows(4).position(|window| window == b"\r\n\r\n")
+                                        {
+                                            break pos + 4;
+                                        }
+                                    }
+                                }
+                            };
+                            let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                            let mut lines = head.lines();
+                            let first = lines.next().unwrap_or_default();
+                            let mut parts = first.split_whitespace();
+                            let method = parts.next().unwrap_or_default().to_string();
+                            let path = parts.next().unwrap_or_default().to_string();
+                            let mut content_length = 0usize;
+                            let mut authorization = None;
+                            for line in lines {
+                                if let Some((name, value)) = line.split_once(':') {
+                                    if name.eq_ignore_ascii_case("content-length") {
+                                        content_length = value.trim().parse().unwrap_or(0);
+                                    } else if name.eq_ignore_ascii_case("authorization") {
+                                        authorization = Some(value.trim().to_string());
+                                    }
+                                }
+                            }
+                            while buf.len() < header_end + content_length {
+                                match tls.read(&mut chunk).await {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                                }
+                            }
+                            let body_bytes = &buf[header_end..buf.len().min(header_end + content_length)];
+                            requests.lock().unwrap().push(RecordedHttpRequest {
+                                method: method.clone(),
+                                path: path.clone(),
+                                authorization: authorization.clone(),
+                            });
+
+                            let (status, payload) = match (method.as_str(), path.as_str()) {
+                                ("GET", "/environment") => (
+                                    200,
+                                    json!({
+                                        "environment_id": env_id,
+                                        "display_name": format!("Peer {env_id}"),
+                                        "protocol_version": PROTOCOL_VERSION,
+                                    }),
+                                ),
+                                ("POST", "/environment/pair") => {
+                                    let body: Value =
+                                        serde_json::from_slice(body_bytes).unwrap_or_default();
+                                    if body["code"].as_str() == Some(pair_code.as_str())
+                                        && !consumed.swap(true, Ordering::SeqCst)
+                                    {
+                                        (
+                                            200,
+                                            json!({
+                                                "environment_id": env_id,
+                                                "token": issued_token,
+                                            }),
+                                        )
+                                    } else {
+                                        (403, json!({"detail": "Invalid or used pairing code."}))
+                                    }
+                                }
+                                ("GET", "/workspace/api/projects") => {
+                                    if authorization.as_deref()
+                                        == Some(&format!("Bearer {issued_token}"))
+                                    {
+                                        (200, json!({"projects": [{"path": "/remote/proj"}]}))
+                                    } else {
+                                        (401, json!({"detail": "Unauthorized"}))
+                                    }
+                                }
+                                ("POST", "/workspace/api/delegations/incoming") => {
+                                    if authorization.as_deref()
+                                        == Some(&format!("Bearer {issued_token}"))
+                                    {
+                                        let body: Value =
+                                            serde_json::from_slice(body_bytes).unwrap_or_default();
+                                        let id = body["delegation_id"]
+                                            .as_str()
+                                            .unwrap_or_default();
+                                        (
+                                            200,
+                                            json!({
+                                                "delegation_id": id,
+                                                "phase": "sealed",
+                                                "target_kind": "run",
+                                                "target_id": "run-tls-1",
+                                                "result": {"status": "completed"},
+                                            }),
+                                        )
+                                    } else {
+                                        (401, json!({"detail": "Unauthorized"}))
+                                    }
+                                }
+                                _ => (404, json!({"detail": "Not found"})),
+                            };
+                            let response_body = payload.to_string();
+                            let response = format!(
+                                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                                response_body.len()
+                            );
+                            let _ = tls.write_all(response.as_bytes()).await;
+                            let _ = tls.shutdown().await;
+                        });
+                    }
+                });
+            });
+
+            let origin = ready_rx.recv().expect("tls server origin");
+            Self {
+                origin,
+                acceptor,
+                requests,
+                pair_code_consumed,
+                shutdown: Some(shutdown_tx),
+                thread: Some(thread),
+            }
+        }
+
+        fn set_identity(&self, identity: &EnvironmentTlsIdentity) {
+            *self.acceptor.write().unwrap() = tls_acceptor(identity);
+        }
+
+        fn requests(&self) -> Vec<RecordedHttpRequest> {
+            self.requests.lock().unwrap().clone()
+        }
+
+        fn clear_requests(&self) {
+            self.requests.lock().unwrap().clear();
+        }
+    }
+
+    impl Drop for TlsPeer {
+        fn drop(&mut self) {
+            if let Some(tx) = self.shutdown.take() {
+                let _ = tx.send(());
+            }
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    fn fresh_identity() -> (tempfile::TempDir, EnvironmentTlsIdentity) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let identity = ensure_environment_tls_identity(dir.path()).expect("tls identity");
+        (dir, identity)
+    }
+
+    #[test]
+    fn add_link_enforces_pin_before_pairing_and_supports_pinned_delegation_rpcs() {
+        let home = Home::new();
+        let store = crate::shared_store(&home.settings.data_dir);
+        let (_peer_dir, peer_id) = fresh_identity();
+        let (_wrong_dir, wrong_id) = fresh_identity();
+        let peer = TlsPeer::start("env-tls-b", "pair-code-once", "token-tls-b", &peer_id);
+
+        // Reject http:// origin with cert_sha256 before making any network call.
+        let http_err = delegations::add_link(
+            &home.settings,
+            &store,
+            LinkAddRequest {
+                origin: "http://127.0.0.1:9999".into(),
+                expected_id: "env-tls-b".into(),
+                code: "pair-code-once".into(),
+                label: "B".into(),
+                cert_sha256: Some(peer_id.cert_sha256.clone()),
+            },
+        )
+        .expect_err("http with pin must be rejected");
+        assert!(
+            matches!(http_err, WorkspaceError::Validation(_)),
+            "{http_err}"
+        );
+
+        // Reject malformed cert_sha256 before making any network call.
+        let bad_pin_err = delegations::add_link(
+            &home.settings,
+            &store,
+            LinkAddRequest {
+                origin: peer.origin.clone(),
+                expected_id: "env-tls-b".into(),
+                code: "pair-code-once".into(),
+                label: "B".into(),
+                cert_sha256: Some("not-a-sha256".into()),
+            },
+        )
+        .expect_err("malformed pin must be rejected");
+        assert!(
+            matches!(bad_pin_err, WorkspaceError::Validation(_)),
+            "{bad_pin_err}"
+        );
+        assert!(peer.requests().is_empty());
+
+        // Mismatched pin fails during TLS handshake BEFORE GET /environment or POST /environment/pair.
+        let mismatch = delegations::add_link(
+            &home.settings,
+            &store,
+            LinkAddRequest {
+                origin: peer.origin.clone(),
+                expected_id: "env-tls-b".into(),
+                code: "pair-code-once".into(),
+                label: "B".into(),
+                cert_sha256: Some(wrong_id.cert_sha256.clone()),
+            },
+        )
+        .expect_err("mismatched pin must fail TLS handshake");
+        assert!(
+            matches!(mismatch, WorkspaceError::ServiceUnavailable(_)),
+            "{mismatch}"
+        );
+        assert!(
+            peer.requests().is_empty(),
+            "no HTTP request may be sent before verifying the pinned certificate: {:?}",
+            peer.requests()
+        );
+        assert!(
+            !peer.pair_code_consumed.load(Ordering::SeqCst),
+            "pairing code must remain unconsumed after pin mismatch"
+        );
+
+        // Matching pin (uppercase hex normalized to lowercase) succeeds with the still-unconsumed code.
+        let linked = delegations::add_link(
+            &home.settings,
+            &store,
+            LinkAddRequest {
+                origin: peer.origin.clone(),
+                expected_id: "env-tls-b".into(),
+                code: "pair-code-once".into(),
+                label: "Pinned B".into(),
+                cert_sha256: Some(peer_id.cert_sha256.to_ascii_uppercase()),
+            },
+        )
+        .expect("add_link with matching pin");
+        assert_eq!(
+            linked.cert_sha256.as_deref(),
+            Some(peer_id.cert_sha256.as_str())
+        );
+        assert!(peer.pair_code_consumed.load(Ordering::SeqCst));
+        let stored = delegations::links(&home.settings).expect("links");
+        assert_eq!(stored.len(), 1);
+        assert_eq!(
+            stored[0].cert_sha256.as_deref(),
+            Some(peer_id.cert_sha256.as_str())
+        );
+
+        // Subsequent authenticated RPCs and follower delegation submission succeed over pinned TLS.
+        peer.clear_requests();
+        let projects =
+            delegations::link_projects(&home.settings, "env-tls-b").expect("link_projects");
+        assert_eq!(projects["projects"][0]["path"], "/remote/proj");
+        let seen = peer.requests();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].method, "GET");
+        assert_eq!(seen[0].path, "/workspace/api/projects");
+        assert_eq!(seen[0].authorization.as_deref(), Some("Bearer token-tls-b"));
+
+        let started = home
+            .start(DelegationStartRequest {
+                environment_id: "env-tls-b".into(),
+                project_path: "/remote/proj".into(),
+                kind: "flow".into(),
+                request_key: "pinned-tls-run".into(),
+                flow_name: Some("ops/run".into()),
+                summary: Some("Pinned run".into()),
+                ..Default::default()
+            })
+            .expect("start delegation");
+        let diagnostics = home.tick(&mut delegations::Follower::default());
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let sealed = home.out(&started.delegation_id);
+        assert_eq!(sealed.phase, "sealed");
+        assert_eq!(sealed.result.as_ref().unwrap()["status"], "completed");
+    }
+
+    #[test]
+    fn tls_pins_are_isolated_per_link_and_reject_rotated_peer_certs_without_sending_token() {
+        let home = Home::new();
+        let store = crate::shared_store(&home.settings.data_dir);
+        let (_b_dir, id_b) = fresh_identity();
+        let (_c_dir, id_c) = fresh_identity();
+        let (_rotated_dir, id_rotated) = fresh_identity();
+
+        let peer_b = TlsPeer::start("env-b", "code-b", "secret-token-b", &id_b);
+        let peer_c = TlsPeer::start("env-c", "code-c", "secret-token-c", &id_c);
+
+        delegations::add_link(
+            &home.settings,
+            &store,
+            LinkAddRequest {
+                origin: peer_b.origin.clone(),
+                expected_id: "env-b".into(),
+                code: "code-b".into(),
+                label: "B".into(),
+                cert_sha256: Some(id_b.cert_sha256.clone()),
+            },
+        )
+        .expect("link B");
+        delegations::add_link(
+            &home.settings,
+            &store,
+            LinkAddRequest {
+                origin: peer_c.origin.clone(),
+                expected_id: "env-c".into(),
+                code: "code-c".into(),
+                label: "C".into(),
+                cert_sha256: Some(id_c.cert_sha256.clone()),
+            },
+        )
+        .expect("link C");
+
+        // Both links work initially.
+        assert!(delegations::link_projects(&home.settings, "env-b").is_ok());
+        assert!(delegations::link_projects(&home.settings, "env-c").is_ok());
+
+        // Per-link isolation: Peer C presents Peer B's (trusted-for-B) certificate -> MUST be rejected!
+        peer_c.clear_requests();
+        peer_c.set_identity(&id_b);
+        let err = delegations::link_projects(&home.settings, "env-c")
+            .expect_err("Peer B's cert must never be accepted for Peer C's link");
+        assert!(
+            matches!(err, WorkspaceError::ServiceUnavailable(_)),
+            "{err}"
+        );
+        assert!(
+            peer_c.requests().is_empty(),
+            "bearer token must not be sent when Peer C presents Peer B's cert: {:?}",
+            peer_c.requests()
+        );
+        // Peer B's own link still succeeds.
+        assert!(delegations::link_projects(&home.settings, "env-b").is_ok());
+
+        // Rotating Peer B's TLS cert breaks subsequent link_projects and follower delegation calls
+        // without transmitting Peer B's bearer token.
+        peer_b.clear_requests();
+        peer_b.set_identity(&id_rotated);
+        let err = delegations::link_projects(&home.settings, "env-b")
+            .expect_err("rotated cert must be rejected");
+        assert!(
+            matches!(err, WorkspaceError::ServiceUnavailable(_)),
+            "{err}"
+        );
+        assert!(
+            peer_b.requests().is_empty(),
+            "bearer token must not be sent after peer cert rotation: {:?}",
+            peer_b.requests()
+        );
+
+        let started = home
+            .start(DelegationStartRequest {
+                environment_id: "env-b".into(),
+                project_path: "/remote/proj".into(),
+                kind: "flow".into(),
+                request_key: "after-cert-rotation".into(),
+                flow_name: Some("ops/run".into()),
+                summary: Some("Should fail TLS".into()),
+                ..Default::default()
+            })
+            .expect("start delegation");
+        let diagnostics = home.tick(&mut delegations::Follower::default());
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert!(
+            peer_b.requests().is_empty(),
+            "follower must not send bearer token after peer cert rotation: {:?}",
+            peer_b.requests()
+        );
+        assert_eq!(home.out(&started.delegation_id).phase, "created");
+    }
 }

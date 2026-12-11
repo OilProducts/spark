@@ -19,8 +19,8 @@ use spark_common::settings::SparkSettings;
 use spark_storage::conversation::NewInboxEvent;
 pub use spark_storage::environment::DelegationListFilter;
 use spark_storage::environment::{
-    now, seal_out_on, DelegationIn, DelegationOut, EnvironmentLink, EnvironmentRepository,
-    PROTOCOL_VERSION,
+    normalize_cert_sha256, now, seal_out_on, DelegationIn, DelegationOut, EnvironmentLink,
+    EnvironmentRepository, PROTOCOL_VERSION,
 };
 use spark_storage::{ConversationRepository, ConversationStore};
 
@@ -117,6 +117,8 @@ pub struct LinkAddRequest {
     pub code: String,
     #[serde(default)]
     pub label: String,
+    #[serde(default)]
+    pub cert_sha256: Option<String>,
 }
 
 /// An origin A may call: `https://host[:port]`, or `http://` to a literal
@@ -158,6 +160,17 @@ pub fn add_link(
     request: LinkAddRequest,
 ) -> WorkspaceResult<EnvironmentLink> {
     let origin = normalize_origin(&request.origin)?;
+    let cert_sha256 = request
+        .cert_sha256
+        .as_deref()
+        .map(normalize_cert_sha256)
+        .transpose()
+        .map_err(validation)?;
+    if cert_sha256.is_some() && !origin.starts_with("https://") {
+        return Err(validation(
+            "A link with cert_sha256 must use an https:// origin.",
+        ));
+    }
     let expected = request.expected_id.trim();
     let code = request.code.trim();
     if expected.is_empty() || code.is_empty() {
@@ -174,7 +187,15 @@ pub fn add_link(
         PeerError::Status(403, detail) => WorkspaceError::Forbidden(detail),
         error => WorkspaceError::ServiceUnavailable(format!("{origin}: {error}")),
     };
-    let descriptor = call(Method::GET, &origin, "/environment", None, None).map_err(unreachable)?;
+    let descriptor = call(
+        Method::GET,
+        &origin,
+        "/environment",
+        None,
+        None,
+        cert_sha256.as_deref(),
+    )
+    .map_err(unreachable)?;
     let found = descriptor["environment_id"].as_str().unwrap_or_default();
     if found != expected {
         return Err(validation(format!(
@@ -195,6 +216,7 @@ pub fn add_link(
         "/environment/pair",
         None,
         Some(&pair),
+        cert_sha256.as_deref(),
     )
     .map_err(unreachable)?;
     let token = paired["token"].as_str().unwrap_or_default();
@@ -209,6 +231,7 @@ pub fn add_link(
         label: non_empty(Some(&request.label))
             .or_else(|| non_empty(descriptor["display_name"].as_str()))
             .unwrap_or_else(|| expected.to_string()),
+        cert_sha256,
         created_at: now(),
     };
     environments(settings).save_link(&link, token)?;
@@ -243,7 +266,15 @@ fn linked_get(
             ))
         })?;
     check_route(&link.origin, path)?;
-    call(Method::GET, &link.origin, path, Some(&token), None).map_err(|error| match error {
+    call(
+        Method::GET,
+        &link.origin,
+        path,
+        Some(&token),
+        None,
+        link.cert_sha256.as_deref(),
+    )
+    .map_err(|error| match error {
         PeerError::Status(404, detail) => WorkspaceError::NotFound(detail),
         PeerError::Status(409, detail) => WorkspaceError::Conflict(detail),
         PeerError::Status(400 | 422, detail) => WorkspaceError::Validation(detail),
@@ -300,6 +331,181 @@ pub fn link_flow_files(
 // ---- Calls to another environment --------------------------------------------
 
 #[derive(Debug)]
+struct PinMismatchError {
+    expected: String,
+    actual: String,
+}
+
+impl std::fmt::Display for PinMismatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "peer TLS certificate SHA-256 {} does not match pinned {}",
+            self.actual, self.expected
+        )
+    }
+}
+
+impl std::error::Error for PinMismatchError {}
+
+#[derive(Debug)]
+struct PinnedCertVerifier {
+    expected_sha256: [u8; 32],
+    expected_hex: String,
+    supported_schemes: rustls::crypto::WebPkiSupportedAlgorithms,
+}
+
+fn decode_sha256_hex(hex: &str) -> Result<[u8; 32], String> {
+    let normalized = normalize_cert_sha256(hex)?;
+    let bytes = normalized.as_bytes();
+    let mut out = [0u8; 32];
+    for (index, slot) in out.iter_mut().enumerate() {
+        let hi = (bytes[index * 2] as char).to_digit(16).unwrap_or(0) as u8;
+        let lo = (bytes[index * 2 + 1] as char).to_digit(16).unwrap_or(0) as u8;
+        *slot = (hi << 4) | lo;
+    }
+    Ok(out)
+}
+
+impl rustls::client::danger::ServerCertVerifier for PinnedCertVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls_pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls_pki_types::CertificateDer<'_>],
+        _server_name: &rustls_pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls_pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        let actual_hex = spark_common::project::sha256_hex(end_entity.as_ref());
+        let actual_bytes = decode_sha256_hex(&actual_hex).map_err(|_| {
+            rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding)
+        })?;
+        let mut diff = 0u8;
+        for (a, b) in actual_bytes.iter().zip(self.expected_sha256.iter()) {
+            diff |= a ^ b;
+        }
+        if diff != 0 {
+            return Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::Other(rustls::OtherError(Arc::new(PinMismatchError {
+                    expected: self.expected_hex.clone(),
+                    actual: actual_hex,
+                }))),
+            ));
+        }
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls_pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.supported_schemes)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls_pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.supported_schemes)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.supported_schemes.supported_schemes()
+    }
+}
+
+/// Builds a strict per-pin `rustls::ClientConfig` that accepts only the leaf
+/// certificate whose DER SHA-256 matches `cert_sha256` and verifies TLS
+/// handshake signatures via `rustls`'s `ring` crypto provider.
+pub fn pinned_tls_client_config(cert_sha256: &str) -> WorkspaceResult<rustls::ClientConfig> {
+    let expected_hex = normalize_cert_sha256(cert_sha256).map_err(validation)?;
+    let expected_sha256 = decode_sha256_hex(&expected_hex).map_err(validation)?;
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = Arc::new(PinnedCertVerifier {
+        expected_sha256,
+        expected_hex,
+        supported_schemes: provider.signature_verification_algorithms,
+    });
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(internal)?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.resumption = rustls::client::Resumption::disabled();
+    Ok(config)
+}
+
+/// Formats an error with its causal source chain so TLS verification failures
+/// remain visible instead of collapsing to a generic transport message.
+pub fn format_transport_error(error: &dyn std::error::Error) -> String {
+    let mut out = error.to_string();
+    let mut current = error.source();
+    while let Some(source) = current {
+        out.push_str(": ");
+        out.push_str(&source.to_string());
+        current = source.source();
+    }
+    out
+}
+
+fn peer_client(cert_sha256: Option<&str>) -> Result<reqwest::blocking::Client, PeerError> {
+    match cert_sha256 {
+        None => {
+            static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
+            CLIENT
+                .get_or_init(|| {
+                    reqwest::blocking::Client::builder()
+                        .no_proxy()
+                        .redirect(reqwest::redirect::Policy::none())
+                        .connect_timeout(Duration::from_secs(10))
+                        .build()
+                        .map_err(|error| error.to_string())
+                })
+                .as_ref()
+                .map_err(|error| PeerError::Network(error.clone()))
+                .cloned()
+        }
+        Some(pin) => {
+            let pin = normalize_cert_sha256(pin).map_err(PeerError::Network)?;
+            static PINNED_CLIENTS: OnceLock<Mutex<HashMap<String, reqwest::blocking::Client>>> =
+                OnceLock::new();
+            let cache = PINNED_CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
+            if let Some(client) = cache
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .get(&pin)
+                .cloned()
+            {
+                return Ok(client);
+            }
+            let tls = pinned_tls_client_config(&pin)
+                .map_err(|error| PeerError::Network(error.to_string()))?;
+            let client = reqwest::blocking::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(10))
+                .pool_max_idle_per_host(0)
+                .use_preconfigured_tls(tls)
+                .build()
+                .map_err(|error| PeerError::Network(error.to_string()))?;
+            let mut guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
+            // ponytail: small bounded cache keyed strictly by normalized pin;
+            // evict all entries if a long-lived process ever cycles many pins.
+            if guard.len() >= 64 {
+                guard.clear();
+            }
+            Ok(guard.entry(pin).or_insert(client).clone())
+        }
+    }
+}
+
+#[derive(Debug)]
 enum PeerError {
     /// No usable answer: the request may or may not have taken effect.
     Network(String),
@@ -324,8 +530,9 @@ fn call(
     path: &str,
     token: Option<&str>,
     body: Option<&Value>,
+    cert_sha256: Option<&str>,
 ) -> Result<Value, PeerError> {
-    call_with_timeout(method, origin, path, token, body, PEER_TIMEOUT)
+    call_with_timeout(method, origin, path, token, body, cert_sha256, PEER_TIMEOUT)
 }
 
 fn call_with_timeout(
@@ -334,21 +541,15 @@ fn call_with_timeout(
     path: &str,
     token: Option<&str>,
     body: Option<&Value>,
+    cert_sha256: Option<&str>,
     timeout: Duration,
 ) -> Result<Value, PeerError> {
-    static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
-    let client = CLIENT
-        .get_or_init(|| {
-            reqwest::blocking::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(10))
-                .build()
-                .map_err(|error| error.to_string())
-        })
-        .as_ref()
-        .map_err(|error| PeerError::Network(error.clone()))?
-        .clone();
+    if cert_sha256.is_some() && !origin.starts_with("https://") {
+        return Err(PeerError::Network(
+            "A link with cert_sha256 must use an https:// origin.".to_string(),
+        ));
+    }
+    let client = peer_client(cert_sha256)?;
     let url = format!("{origin}{path}");
     let mut request = client.request(method, url).timeout(timeout);
     if let Some(token) = token {
@@ -370,7 +571,7 @@ fn call_with_timeout(
                 PeerError::Network(if error.is_timeout() {
                     format!("{path_owned} did not answer within {timeout:?}.")
                 } else {
-                    error.to_string()
+                    format_transport_error(&error)
                 })
             })?;
             let status = response.status().as_u16();
@@ -774,7 +975,15 @@ pub fn answer(
         })?;
     check_route(&link.origin, &path)?;
     let body = serde_json::to_value(&request).map_err(internal)?;
-    call(Method::POST, &link.origin, &path, Some(&token), Some(&body)).map_err(|error| match error {
+    call(
+        Method::POST,
+        &link.origin,
+        &path,
+        Some(&token),
+        Some(&body),
+        link.cert_sha256.as_deref(),
+    )
+    .map_err(|error| match error {
         PeerError::Status(404, detail) => WorkspaceError::NotFound(detail),
         PeerError::Status(409, detail) => WorkspaceError::Conflict(detail),
         PeerError::Status(400 | 422, detail) => WorkspaceError::Validation(detail),
@@ -993,7 +1202,14 @@ fn follow(
     };
     let path = format!("{INCOMING_PATH}/{id}");
     let peer = |method: Method, path: &str, body: Option<Value>| {
-        call(method, &link.origin, path, Some(&token), body.as_ref())
+        call(
+            method,
+            &link.origin,
+            path,
+            Some(&token),
+            body.as_ref(),
+            link.cert_sha256.as_deref(),
+        )
     };
     // A created record with a cancel is never submitted: its cancel is sent
     // again until B's answer moves it on, even once acknowledged.
@@ -1866,6 +2082,7 @@ mod tests {
             &format!("http://{addr}"),
             "/slow",
             Some("test-token"),
+            None,
             None,
             Duration::from_millis(200),
         );

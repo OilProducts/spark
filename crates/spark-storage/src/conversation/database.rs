@@ -28,7 +28,7 @@ use super::store::{CommitListener, CommitNotice};
 /// File name of the state database inside the Spark home.
 pub const STATE_DATABASE_FILE_NAME: &str = "state.sqlite3";
 /// Schema version written to `store_meta`; any other stored version fails closed.
-pub const STATE_DATABASE_SCHEMA_VERSION: i64 = 12;
+pub const STATE_DATABASE_SCHEMA_VERSION: i64 = 13;
 /// Maximum rows returned by one catch-up before a resync is required.
 pub const CATCH_UP_MAX_ROWS: usize = 1000;
 /// Maximum payload bytes returned by one catch-up before a resync is required.
@@ -304,6 +304,9 @@ CREATE TABLE environment_links (
     origin TEXT NOT NULL,
     label TEXT NOT NULL,
     token TEXT NOT NULL,
+    cert_sha256 TEXT CHECK (
+        cert_sha256 IS NULL OR (length(cert_sha256) = 64 AND cert_sha256 NOT GLOB '*[^0-9a-f]*')
+    ),
     created_at TEXT NOT NULL
 ) WITHOUT ROWID;
 CREATE TABLE delegations_out (

@@ -179,20 +179,40 @@ async fn list_delegations(
     .await
 }
 
-fn proxy_client() -> Result<&'static reqwest::Client, WorkspaceError> {
-    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
+fn proxy_client(cert_sha256: Option<&str>) -> Result<reqwest::Client, WorkspaceError> {
+    match cert_sha256 {
+        None => {
+            static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+            CLIENT
+                .get_or_init(|| {
+                    reqwest::Client::builder()
+                        // No ambient `HTTP_PROXY`/`ALL_PROXY` may relay a peer's token.
+                        .no_proxy()
+                        .redirect(reqwest::redirect::Policy::none())
+                        .connect_timeout(Duration::from_secs(10))
+                        .build()
+                        .map_err(|error| error.to_string())
+                })
+                .as_ref()
+                .map_err(|error| WorkspaceError::Internal(error.clone()))
+                .cloned()
+        }
+        Some(pin) => {
+            let tls = delegations::pinned_tls_client_config(pin)?;
+            // ponytail: fresh async client per pinned proxy request avoids
+            // cross-link or stale-socket reuse; cache per link if proxy RPS
+            // ever makes TLS handshakes hot.
             reqwest::Client::builder()
                 // No ambient `HTTP_PROXY`/`ALL_PROXY` may relay a peer's token.
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10))
+                .pool_max_idle_per_host(0)
+                .use_preconfigured_tls(tls)
                 .build()
-                .map_err(|error| error.to_string())
-        })
-        .as_ref()
-        .map_err(|error| WorkspaceError::Internal(error.clone()))
+                .map_err(|error| WorkspaceError::Internal(error.to_string()))
+        }
+    }
 }
 
 /// How long the linked-environment proxy waits on its upstream. Tests insert
@@ -420,7 +440,12 @@ async fn proxy_linked_environment(
             "The proxied request cannot be forwarded exactly as sent.".to_string(),
         )));
     }
-    let client = proxy_client().map_err(WorkspaceApiError)?;
+    if link.cert_sha256.is_some() && origin.scheme() != "https" {
+        return Err(WorkspaceApiError(WorkspaceError::Validation(
+            "A link with cert_sha256 must use an https:// origin.".to_string(),
+        )));
+    }
+    let client = proxy_client(link.cert_sha256.as_deref()).map_err(WorkspaceApiError)?;
     let mut upstream = client
         .request(request.method().clone(), url)
         .bearer_auth(&token)
@@ -444,7 +469,11 @@ async fn proxy_linked_environment(
         Ok(Ok(response)) => response,
         Ok(Err(error)) => {
             return Err(WorkspaceApiError(WorkspaceError::ServiceUnavailable(
-                format!("{}: {error}", link.origin),
+                format!(
+                    "{}: {}",
+                    link.origin,
+                    delegations::format_transport_error(&error)
+                ),
             )))
         }
         Err(_) => {

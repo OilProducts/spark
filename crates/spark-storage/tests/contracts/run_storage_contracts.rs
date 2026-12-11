@@ -39,7 +39,7 @@ fn schema_v12_drops_workflow_projection_sets_busy_timeout_and_fails_closed_on_v1
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("spark-home");
     let db = StateDatabase::open_shared(&home).expect("open_shared");
-    assert_eq!(STATE_DATABASE_SCHEMA_VERSION, 12);
+    assert_eq!(STATE_DATABASE_SCHEMA_VERSION, 13);
     assert_eq!(db.pragma("busy_timeout").unwrap(), "5000");
 
     let raw = rusqlite::Connection::open(home.join(STATE_DATABASE_FILE_NAME)).unwrap();
@@ -98,7 +98,7 @@ fn schema_v12_drops_workflow_projection_sets_busy_timeout_and_fails_closed_on_v1
             error,
             StorageError::UnsupportedConversationDatabase {
                 found: 11,
-                expected: 12,
+                expected: STATE_DATABASE_SCHEMA_VERSION,
                 ..
             }
         ),
@@ -1054,6 +1054,7 @@ fn side_repositories_reuse_open_shared_without_leaking_handles_or_server_lock() 
                 environment_id: "env-peer".to_string(),
                 origin: "http://127.0.0.1:9999".to_string(),
                 label: "Peer".to_string(),
+                cert_sha256: None,
                 created_at: "2026-01-01T00:00:00Z".to_string(),
             },
             "peer-secret",

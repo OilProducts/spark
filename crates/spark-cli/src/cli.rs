@@ -806,6 +806,11 @@ fn environment_command() -> Command {
                 )
                 .required(true),
                 text_value("label", "TEXT", "Label for the link"),
+                value(
+                    "cert-sha256",
+                    "SHA256",
+                    "Pinned TLS certificate SHA-256 hex fingerprint",
+                ),
             ]),
             leaf("list", "List linked environments."),
             leaf(

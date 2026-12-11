@@ -391,6 +391,7 @@ fn link(settings: &SparkSettings, environment_id: &str, origin: &str) {
                 environment_id: environment_id.into(),
                 origin: origin.into(),
                 label: environment_id.into(),
+                cert_sha256: None,
                 created_at: spark_storage::environment::now(),
             },
             "peer-token",

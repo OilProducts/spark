@@ -2,11 +2,13 @@
 //! pairing codes it issues, its links to other homes, and the delegations it
 //! sends (`delegations_out`) and admits (`delegations_in`). Rows live in the
 //! shared state database.
+use std::fmt;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
+use rustls_pki_types::pem::PemObject as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -15,6 +17,10 @@ use crate::error::{Result, StorageError};
 
 /// The home's environment ID, written once.
 pub const ENVIRONMENT_ID_FILE_NAME: &str = "environment_id";
+/// The home's persistent self-signed TLS certificate (PEM).
+pub const ENVIRONMENT_TLS_CERT_FILE_NAME: &str = "environment_tls_cert.pem";
+/// The home's persistent self-signed TLS private key (PEM).
+pub const ENVIRONMENT_TLS_KEY_FILE_NAME: &str = "environment_tls_key.pem";
 /// Peers require an exact match.
 pub const PROTOCOL_VERSION: u32 = 1;
 /// Frontend↔backend HTTP/SSE contract version for remote UI views; bump on
@@ -58,6 +64,240 @@ pub fn ensure_environment_id(home: &Path) -> Result<String> {
         })
 }
 
+/// Deterministic DNS SAN embedded in a home's self-signed TLS certificate.
+pub fn environment_tls_dns_name(environment_id: &str) -> String {
+    format!("{environment_id}.spark.internal")
+}
+
+/// Validates and normalizes a leaf TLS certificate SHA-256 fingerprint to
+/// 64 lowercase ASCII hex characters.
+pub fn normalize_cert_sha256(value: &str) -> std::result::Result<String, String> {
+    let trimmed = value.trim();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(
+            "cert_sha256 must be a 64-character hexadecimal SHA-256 fingerprint.".to_string(),
+        );
+    }
+    Ok(trimmed.to_ascii_lowercase())
+}
+
+/// The home's persistent self-signed TLS certificate, private key, and leaf
+/// certificate DER SHA-256 fingerprint.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EnvironmentTlsIdentity {
+    pub cert_pem: String,
+    pub key_pem: String,
+    pub cert_der: Vec<u8>,
+    pub key_der: Vec<u8>,
+    pub cert_sha256: String,
+}
+
+impl fmt::Debug for EnvironmentTlsIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EnvironmentTlsIdentity")
+            .field("cert_sha256", &self.cert_sha256)
+            .field("cert_der_len", &self.cert_der.len())
+            .field("key_pem", &"<redacted>")
+            .field("key_der", &"<redacted>")
+            .finish()
+    }
+}
+
+fn write_private_temp_file(home: &Path, contents: &[u8]) -> Result<tempfile::NamedTempFile> {
+    let mut temp = tempfile::NamedTempFile::new_in(home)
+        .map_err(|source| StorageError::io("create", home, source))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        temp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|source| {
+                StorageError::io("set permissions", temp.path().to_path_buf(), source)
+            })?;
+    }
+    temp.write_all(contents)
+        .and_then(|()| temp.as_file().sync_all())
+        .map_err(|source| StorageError::io("write", temp.path().to_path_buf(), source))?;
+    Ok(temp)
+}
+
+fn generate_self_signed_tls_pem(environment_id: &str) -> Result<(String, String)> {
+    let dns_name = environment_tls_dns_name(environment_id);
+    let mut params = rcgen::CertificateParams::new(vec![dns_name.clone()]).map_err(|error| {
+        StorageError::InvalidConversationState {
+            path: PathBuf::from(ENVIRONMENT_TLS_CERT_FILE_NAME),
+            reason: format!("Failed to construct TLS certificate parameters: {error}"),
+        }
+    })?;
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, dns_name);
+    params.is_ca = rcgen::IsCa::ExplicitNoCa;
+    params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    let now = time::OffsetDateTime::now_utc();
+    params.not_before = now - time::Duration::hours(1);
+    params.not_after = now + time::Duration::days(3650);
+    let key_pair =
+        rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(|error| {
+            StorageError::InvalidConversationState {
+                path: PathBuf::from(ENVIRONMENT_TLS_KEY_FILE_NAME),
+                reason: format!("Failed to generate TLS private key: {error}"),
+            }
+        })?;
+    let cert =
+        params
+            .self_signed(&key_pair)
+            .map_err(|error| StorageError::InvalidConversationState {
+                path: PathBuf::from(ENVIRONMENT_TLS_CERT_FILE_NAME),
+                reason: format!("Failed to self-sign TLS certificate: {error}"),
+            })?;
+    Ok((cert.pem(), key_pair.serialize_pem()))
+}
+
+fn load_and_validate_tls_identity(
+    cert_path: &Path,
+    key_path: &Path,
+) -> Result<EnvironmentTlsIdentity> {
+    let cert_exists = cert_path.exists();
+    let key_exists = key_path.exists();
+    if !cert_exists || !key_exists {
+        let missing = if !cert_exists { cert_path } else { key_path };
+        return Err(StorageError::InvalidConversationState {
+            path: missing.to_path_buf(),
+            reason: format!(
+                "Incomplete environment TLS identity: {} is missing while its pair file exists; refusing to regenerate.",
+                missing.display()
+            ),
+        });
+    }
+    let cert_pem = std::fs::read_to_string(cert_path)
+        .map_err(|source| StorageError::io("read", cert_path, source))?;
+    let key_pem = std::fs::read_to_string(key_path)
+        .map_err(|source| StorageError::io("read", key_path, source))?;
+
+    let mut certs = rustls_pki_types::CertificateDer::pem_slice_iter(cert_pem.as_bytes());
+    let cert = match certs.next() {
+        Some(Ok(cert)) => cert,
+        Some(Err(error)) => {
+            return Err(StorageError::InvalidConversationState {
+                path: cert_path.to_path_buf(),
+                reason: format!(
+                    "The environment TLS certificate {} is malformed: {error}",
+                    cert_path.display()
+                ),
+            });
+        }
+        None => {
+            return Err(StorageError::InvalidConversationState {
+                path: cert_path.to_path_buf(),
+                reason: format!(
+                    "The environment TLS certificate {} contains no PEM certificate.",
+                    cert_path.display()
+                ),
+            });
+        }
+    };
+    if certs.next().is_some() {
+        return Err(StorageError::InvalidConversationState {
+            path: cert_path.to_path_buf(),
+            reason: format!(
+                "The environment TLS certificate {} must contain exactly one PEM certificate.",
+                cert_path.display()
+            ),
+        });
+    }
+
+    let mut keys = rustls_pki_types::PrivateKeyDer::pem_slice_iter(key_pem.as_bytes());
+    let key = match keys.next() {
+        Some(Ok(key)) => key,
+        Some(Err(error)) => {
+            return Err(StorageError::InvalidConversationState {
+                path: key_path.to_path_buf(),
+                reason: format!(
+                    "The environment TLS private key {} is malformed: {error}",
+                    key_path.display()
+                ),
+            });
+        }
+        None => {
+            return Err(StorageError::InvalidConversationState {
+                path: key_path.to_path_buf(),
+                reason: format!(
+                    "The environment TLS private key {} contains no PEM private key.",
+                    key_path.display()
+                ),
+            });
+        }
+    };
+    if keys.next().is_some() {
+        return Err(StorageError::InvalidConversationState {
+            path: key_path.to_path_buf(),
+            reason: format!(
+                "The environment TLS private key {} must contain exactly one PEM private key.",
+                key_path.display()
+            ),
+        });
+    }
+
+    let cert_der = cert.as_ref().to_vec();
+    let key_der = key.secret_der().to_vec();
+    let provider = rustls::crypto::ring::default_provider();
+    let certified =
+        rustls::sign::CertifiedKey::from_der(vec![cert], key, &provider).map_err(|error| {
+            StorageError::InvalidConversationState {
+                path: cert_path.to_path_buf(),
+                reason: format!(
+                    "The environment TLS certificate and private key in {} are invalid or do not match: {error}",
+                    cert_path.display()
+                ),
+            }
+        })?;
+    certified
+        .keys_match()
+        .map_err(|error| StorageError::InvalidConversationState {
+            path: cert_path.to_path_buf(),
+            reason: format!(
+                "The environment TLS certificate and private key in {} do not match: {error}",
+                cert_path.display()
+            ),
+        })?;
+    let cert_sha256 = spark_common::project::sha256_hex(&cert_der);
+    Ok(EnvironmentTlsIdentity {
+        cert_pem,
+        key_pem,
+        cert_der,
+        key_der,
+        cert_sha256,
+    })
+}
+
+/// The home's persistent self-signed TLS identity, created atomically on first
+/// use with owner-only (`0600`) permissions on Unix. Corrupted, incomplete, or
+/// mismatched files fail clearly rather than being silently regenerated.
+pub fn ensure_environment_tls_identity(home: &Path) -> Result<EnvironmentTlsIdentity> {
+    let environment_id = ensure_environment_id(home)?;
+    let cert_path = home.join(ENVIRONMENT_TLS_CERT_FILE_NAME);
+    let key_path = home.join(ENVIRONMENT_TLS_KEY_FILE_NAME);
+    if !cert_path.exists() && !key_path.exists() {
+        let _lock = crate::settings::lock_document(&cert_path)?;
+        if !cert_path.exists() && !key_path.exists() {
+            let (cert_pem, key_pem) = generate_self_signed_tls_pem(&environment_id)?;
+            let key_temp = write_private_temp_file(home, key_pem.as_bytes())?;
+            let cert_temp = write_private_temp_file(home, cert_pem.as_bytes())?;
+            key_temp
+                .persist_noclobber(&key_path)
+                .map_err(|error| StorageError::io("create", &key_path, error.error))?;
+            if let Err(error) = cert_temp.persist_noclobber(&cert_path) {
+                let _ = std::fs::remove_file(&key_path);
+                return Err(StorageError::io("create", &cert_path, error.error));
+            }
+        }
+    }
+    load_and_validate_tls_identity(&cert_path, &key_path)
+}
+
 /// A token this home issued. Its secret is never stored or listed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PeerToken {
@@ -73,6 +313,8 @@ pub struct EnvironmentLink {
     pub environment_id: String,
     pub origin: String,
     pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cert_sha256: Option<String>,
     pub created_at: String,
 }
 
@@ -409,18 +651,30 @@ impl EnvironmentRepository {
     /// Saves the link to `link.environment_id`, replacing any earlier one,
     /// and resumes that environment's paused delegations.
     pub fn save_link(&self, link: &EnvironmentLink, token: &str) -> Result<()> {
+        let cert_sha256 = link
+            .cert_sha256
+            .as_deref()
+            .map(normalize_cert_sha256)
+            .transpose()
+            .map_err(|reason| StorageError::InvalidConversationInput { reason })?;
+        if cert_sha256.is_some() && !link.origin.starts_with("https://") {
+            return Err(StorageError::InvalidConversationInput {
+                reason: "A link with cert_sha256 must use an https:// origin.".to_string(),
+            });
+        }
         self.database()?.write_connection(|connection| {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute(
-                "INSERT INTO environment_links (environment_id, origin, label, token, created_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (environment_id) DO UPDATE SET \
+                "INSERT INTO environment_links (environment_id, origin, label, token, cert_sha256, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (environment_id) DO UPDATE SET \
                  origin = excluded.origin, label = excluded.label, token = excluded.token, \
-                 created_at = excluded.created_at",
+                 cert_sha256 = excluded.cert_sha256, created_at = excluded.created_at",
                 params![
                     link.environment_id,
                     link.origin,
                     link.label,
                     token,
+                    cert_sha256,
                     link.created_at
                 ],
             )?;
@@ -437,7 +691,7 @@ impl EnvironmentRepository {
     pub fn links(&self) -> Result<Vec<EnvironmentLink>> {
         self.database()?.read_connection(|connection| {
             let mut statement = connection.prepare_cached(
-                "SELECT environment_id, origin, label, created_at FROM environment_links \
+                "SELECT environment_id, origin, label, cert_sha256, created_at FROM environment_links \
                  ORDER BY created_at",
             )?;
             let links = statement
@@ -446,7 +700,8 @@ impl EnvironmentRepository {
                         environment_id: row.get(0)?,
                         origin: row.get(1)?,
                         label: row.get(2)?,
-                        created_at: row.get(3)?,
+                        cert_sha256: row.get(3)?,
+                        created_at: row.get(4)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -458,8 +713,8 @@ impl EnvironmentRepository {
     pub fn link(&self, environment_id: &str) -> Result<Option<(EnvironmentLink, String)>> {
         self.database()?.read_connection(|connection| {
             let mut statement = connection.prepare_cached(
-                "SELECT environment_id, origin, label, created_at, token FROM environment_links \
-                 WHERE environment_id = ?1",
+                "SELECT environment_id, origin, label, cert_sha256, created_at, token \
+                 FROM environment_links WHERE environment_id = ?1",
             )?;
             Ok(statement
                 .query_row([environment_id], |row| {
@@ -468,9 +723,10 @@ impl EnvironmentRepository {
                             environment_id: row.get(0)?,
                             origin: row.get(1)?,
                             label: row.get(2)?,
-                            created_at: row.get(3)?,
+                            cert_sha256: row.get(3)?,
+                            created_at: row.get(4)?,
                         },
-                        row.get(4)?,
+                        row.get(5)?,
                     ))
                 })
                 .optional()?)

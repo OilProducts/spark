@@ -31,6 +31,11 @@ attractor-dsl = { path = "../attractor-dsl" }
 attractor-core = { path = "../attractor-core" }
 attractor-runtime = { path = "../attractor-runtime" }
 futures-util = "0.3"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server", "tokio"] }
 rusqlite = "0.41"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = { version = "1", features = ["std"] }
 tempfile = "3.10"
 time = "0.3"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
