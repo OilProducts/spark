@@ -502,14 +502,7 @@ export function useProjectsHomeController() {
     }, [setRunsSelectedRunId, setViewMode])
 
     const onOpenPeerConversation = useCallback((sender: PeerMessageSender) => {
-        if (!sender.conversationId || !sender.projectPath) {
-            return
-        }
-        if (sender.conversationKind === 'mission') {
-            openPeerConversation(sender)
-            return
-        }
-        onSelectConversationThread(sender.projectPath, sender.conversationId)
+        openPeerConversation(sender, onSelectConversationThread)
     }, [onSelectConversationThread])
 
     const onStopTurn = useCallback(async () => {

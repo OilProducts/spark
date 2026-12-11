@@ -1,5 +1,7 @@
 import { memo } from 'react'
-import { Flag, MessageSquare, Network, Send } from 'lucide-react'
+import { Flag, MessageSquare, Monitor, Network, Send } from 'lucide-react'
+import { useActiveEnvironment } from '@/lib/activeEnvironment'
+import { peerEnvironment } from '@/lib/peerEnvironment'
 import { Badge } from '@/components/ui/badge'
 import { ProjectConversationMarkdown } from '@/features/projects/components/ProjectConversationMarkdown'
 import type { ConversationPeerIdentity } from '@/features/projects/model/types'
@@ -53,7 +55,8 @@ export const PeerMessageRow = memo(function PeerMessageRow({
     const showHandle = Boolean(handle && handle !== displayName)
     const { label: kindLabel, variant: kindVariant, Icon: KindIcon } = peerKindMeta(peer.conversationKind)
     const modelPill = formatModelPill(peer.provider, peer.model)
-    const canOpen = Boolean(onOpenPeer && peer.conversationId && peer.projectPath)
+    const environment = peerEnvironment(peer, useActiveEnvironment())
+    const canOpen = Boolean(onOpenPeer && peer.conversationId && peer.projectPath && (!environment || environment.reachable))
     const formattedTime = timestamp ? (formatTimestamp(timestamp) || timestamp) : ''
     const openTitle = `Open ${displayName}${showHandle ? ` (${handle})` : ''}`
     const ariaLabel = outgoing ? `Message sent to ${displayName}` : `Message from ${displayName}`
@@ -105,6 +108,13 @@ export const PeerMessageRow = memo(function PeerMessageRow({
                     {kindLabel ? (
                         <Badge variant={kindVariant}>{kindLabel}</Badge>
                     ) : null}
+                    {environment && (
+                        <Badge variant="secondary" className="max-w-full" title={environment.label}>
+                            <Monitor aria-hidden="true" />
+                            <span className="truncate">{environment.label}</span>
+                            {!environment.reachable && ' · Unavailable'}
+                        </Badge>
+                    )}
                     {modelPill ? (
                         <Badge variant="secondary" className="max-w-full truncate font-mono">
                             {modelPill}
