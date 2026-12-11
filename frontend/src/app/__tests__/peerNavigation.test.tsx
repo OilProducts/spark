@@ -1,9 +1,10 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { DialogProvider } from '@/components/app/dialog-controller'
 import { PeerMessageRow } from '@/components/app/transcript/PeerMessageRow'
 import { MissionsPanel } from '@/features/missions/MissionsPanel'
 import { useProjectsHomeController } from '@/features/projects/hooks/useProjectsHomeController'
+import { useSettingsNavigationProtection } from '@/features/settings/hooks/useSettingsNavigationProtection'
 import { EXPECTED_PROTOCOL_VERSION, EXPECTED_UI_API_VERSION, getActiveEnvironmentState, useActiveEnvironment, type NavigationRequest } from '@/lib/activeEnvironment'
 import { useStore } from '@/store'
 import { EnvironmentBootstrap } from '../EnvironmentSwitcher'
@@ -61,6 +62,25 @@ it('opens a linked role from Chats across a reset and remount, then a chat back 
     fireEvent.click(screen.getByRole('button', { name: 'Reviewer' }))
     expect(getActiveEnvironmentState().activeEnvironmentId).toBeNull()
     expect(useStore.getState().projectSessionsByPath['/repo'].conversationId).toBe('host')
+})
+
+it.each([
+    ['/other', null],
+    ['/repo', 'some-flow'],
+])('opens a host chat after discarding remote edits with a saved flow in %s', async (activeProjectPath, expectedFlow) => {
+    useStore.setState({ activeProjectPath, activeFlow: 'some-flow' })
+    openPeerConversation(peer)
+    await waitFor(() => expect(getActiveEnvironmentState().activeEnvironmentId).toBe('B'))
+    renderHook(() => useSettingsNavigationProtection(true), { wrapper: DialogProvider })
+    render(<PeerMessageRow {...row} peer={{ ...peer, conversationKind: 'chat', environmentId: 'A', conversationId: 'host' }} onOpenPeer={openPeerConversation} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Reviewer' }))
+    expect(getActiveEnvironmentState().activeEnvironmentId).toBe('B')
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard and leave' }))
+    await waitFor(() => expect(getActiveEnvironmentState().activeEnvironmentId).toBeNull())
+    expect(useStore.getState()).toMatchObject({
+        viewMode: 'home', activeProjectPath: '/repo', activeFlow: expectedFlow,
+        projectSessionsByPath: { '/repo': { conversationId: 'host' } },
+    })
 })
 
 async function followMission() {

@@ -219,8 +219,13 @@ export function openPeerConversation(
                 // MissionsPanel loads the destination's board on mount.
                 useStore.setState({ viewMode: 'missions', selectedMission: null, pendingPeerMission: { conversationId, projectPath } })
             } else {
-                // The switch already approved leaving. A restored project page has no editor to guard.
-                useStore.setState({ viewMode: 'home', projectPagePath: null })
+                // The switch already approved leaving. Don't ask the outgoing editors again for a restored page or flow.
+                const { activeProjectPath, activeFlow } = useStore.getState()
+                useStore.setState({
+                    viewMode: 'home',
+                    projectPagePath: null,
+                    activeFlow: activeProjectPath === normalizeProjectPath(projectPath) ? activeFlow : null,
+                })
                 openChat(projectPath, conversationId)
             }
         },
