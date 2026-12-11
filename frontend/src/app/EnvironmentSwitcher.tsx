@@ -8,7 +8,6 @@ import { resetModelOptionsCache } from '@/components/model-chooser/useModelOptio
 import { useRunJournalStore } from '@/features/runs/state/runJournalStore'
 import {
     describeEnvironmentVersion,
-    ENVIRONMENT_LINKS_CHANGED_EVENT,
     machineLabelFor,
     refreshLocalEnvironments,
     registerEnvironmentResetHandler,
@@ -39,16 +38,8 @@ function ensureEnvironmentResetHandler() {
 export function EnvironmentBootstrap() {
     useEffect(() => {
         ensureEnvironmentResetHandler()
-        const refresh = () => {
-            void refreshLocalEnvironments()
-        }
-        refresh()
-        window.addEventListener(ENVIRONMENT_LINKS_CHANGED_EVENT, refresh)
-        const stopFocus = registerLocalRefreshListener('bootstrap')
-        return () => {
-            window.removeEventListener(ENVIRONMENT_LINKS_CHANGED_EVENT, refresh)
-            stopFocus()
-        }
+        void refreshLocalEnvironments()
+        return registerLocalRefreshListener('bootstrap')
     }, [])
     return null
 }

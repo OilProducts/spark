@@ -193,7 +193,7 @@ export function fetchLocalEnvironmentLinks(): Promise<EnvironmentLink[]> {
     )
 }
 
-export function fetchLocalLanSharing(): Promise<LanSharingStatus> {
+function fetchLocalLanSharing(): Promise<LanSharingStatus> {
     return fetchJsonWithValidation(
         '/environment/sharing',
         undefined,
@@ -202,7 +202,7 @@ export function fetchLocalLanSharing(): Promise<LanSharingStatus> {
     )
 }
 
-export function fetchLocalPeerTokens(): Promise<PeerToken[]> {
+function fetchLocalPeerTokens(): Promise<PeerToken[]> {
     return fetchJsonWithValidation(
         '/workspace/api/environment/tokens',
         undefined,
@@ -246,6 +246,8 @@ let linkTicketSeq = 0
 let bootstrapListeners = 0
 let localMachinesListeners = 0
 let focusListening = false
+let linksChangedListening = false
+let suppressBootstrapLinksRefresh = false
 let resetHandler: ((targetEnvironmentId: string | null) => void) | null = null
 // The link the latest switch chose, as it was then: one linked anew in its place is another destination. Whether it is
 // still current is `unconfirmed` while a change made in Settings leaves that unknown, until a listing tells.
@@ -425,18 +427,19 @@ export function selectActiveMachineName(
     env: Pick<ActiveEnvironmentState, 'activeEnvironmentId' | 'localDescriptor' | 'remoteDescriptor' | 'links'>,
     fetchedDescriptor?: EnvironmentDescriptor | null,
 ): ActiveMachineName {
+    const effective = fetchedDescriptor
+        ? env.activeEnvironmentId === null
+            ? { ...env, localDescriptor: env.localDescriptor?.display_name ? env.localDescriptor : fetchedDescriptor }
+            : { ...env, remoteDescriptor: fetchedDescriptor }
+        : env
+    const name = machineLabelFor(effective, env.activeEnvironmentId)
     if (env.activeEnvironmentId === null) {
-        return {
-            name: env.localDescriptor?.display_name || fetchedDescriptor?.display_name || 'This machine',
-            isRemote: false,
-            reportedName: null,
-        }
+        return { name, isRemote: false, reportedName: null }
     }
     const saved = env.links.find((entry) => entry.environment_id === env.activeEnvironmentId)?.label?.trim() || ''
     const selfReported = fetchedDescriptor?.display_name?.trim()
         || (env.remoteDescriptor?.environment_id === env.activeEnvironmentId ? env.remoteDescriptor.display_name.trim() : '')
         || ''
-    const name = saved || selfReported || 'Remote machine'
     return {
         name,
         isRemote: true,
@@ -445,7 +448,10 @@ export function selectActiveMachineName(
 }
 
 /** Tells the switcher this machine's links changed; `update` shows the change in its tabs at once, before they reload. */
-export function notifyEnvironmentLinksChanged(update?: (links: EnvironmentLink[]) => EnvironmentLink[]) {
+export function notifyEnvironmentLinksChanged(
+    update?: (links: EnvironmentLink[]) => EnvironmentLink[],
+    skipBootstrapRefresh = false,
+) {
     if (update) {
         // A listing already in flight may predate the change; the reload this event starts replaces it.
         refreshSequence += 1
@@ -466,7 +472,12 @@ export function notifyEnvironmentLinksChanged(update?: (links: EnvironmentLink[]
         updateState({ links })
         dropRemovedDestination(previous, false)
     }
-    window.dispatchEvent(new Event(ENVIRONMENT_LINKS_CHANGED_EVENT))
+    suppressBootstrapLinksRefresh = skipBootstrapRefresh
+    try {
+        window.dispatchEvent(new Event(ENVIRONMENT_LINKS_CHANGED_EVENT))
+    } finally {
+        suppressBootstrapLinksRefresh = false
+    }
 }
 
 /**
@@ -687,7 +698,7 @@ export async function refreshLocalTokens(): Promise<PeerToken[] | null> {
 }
 
 /** Refreshes local LAN sharing status in the shared local store; withdraws active state on failure. */
-export async function refreshLocalSharing(): Promise<LanSharingStatus | null> {
+async function refreshLocalSharing(): Promise<LanSharingStatus | null> {
     const seq = ++localSharingSeq
     if (state.localSharingStatus === 'idle') updateState({ localSharingStatus: 'loading' })
     try {
@@ -734,11 +745,9 @@ export async function refreshLocalMachines(): Promise<void> {
 /** Direct local sharing update from a confirmed enable/disable, surviving card unmount. */
 export function setLocalSharing(next: LanSharingStatus) {
     localSharingSeq += 1
-    localMachinesSeq += 1
     updateState({
         localSharing: next,
         localSharingStatus: 'ready',
-        localMachinesLoading: false,
     })
 }
 
@@ -759,21 +768,26 @@ export function localLinksSeenBefore(sent: number): EnvironmentLink[] {
 }
 
 /** Direct local link add update with race safety, notifying the switcher immediately. */
-export function applyLocalLinkAdded(created: EnvironmentLink, sent: number, before: EnvironmentLink[]) {
+export function applyLocalLinkAdded(
+    created: EnvironmentLink,
+    sent: number,
+    before: EnvironmentLink[],
+    skipBootstrapRefresh = false,
+) {
     const next = localLinkTracker.applyAdded(state.links, created, sent, before)
     if (!next) {
-        notifyEnvironmentLinksChanged()
+        notifyEnvironmentLinksChanged(undefined, skipBootstrapRefresh)
         return
     }
-    notifyEnvironmentLinksChanged(() => next)
+    notifyEnvironmentLinksChanged(() => next, skipBootstrapRefresh)
 }
 
 /** Direct local link removal update with race safety, notifying the switcher immediately. */
-export function applyLocalLinkRemoved(removed: EnvironmentLink) {
+export function applyLocalLinkRemoved(removed: EnvironmentLink, skipBootstrapRefresh = false) {
     recordConfirmedLinkRemoval(null, removed)
     const next = localLinkTracker.applyRemoved(state.links, removed)
     updateState({ linksLoaded: false })
-    notifyEnvironmentLinksChanged(() => next)
+    notifyEnvironmentLinksChanged(() => next, skipBootstrapRefresh)
 }
 
 /** Reconciles local links when a removal check finds the confirmed link already replaced or gone. */
@@ -796,6 +810,11 @@ function handleWindowFocus() {
     }
 }
 
+function handleLinksChanged() {
+    if (suppressBootstrapLinksRefresh) return
+    void refreshLocalEnvironments()
+}
+
 function syncFocusListener() {
     const needed = bootstrapListeners > 0 || localMachinesListeners > 0
     if (needed && !focusListening) {
@@ -804,6 +823,14 @@ function syncFocusListener() {
     } else if (!needed && focusListening) {
         window.removeEventListener('focus', handleWindowFocus)
         focusListening = false
+    }
+    const wantLinksChanged = bootstrapListeners > 0
+    if (wantLinksChanged && !linksChangedListening) {
+        window.addEventListener(ENVIRONMENT_LINKS_CHANGED_EVENT, handleLinksChanged)
+        linksChangedListening = true
+    } else if (!wantLinksChanged && linksChangedListening) {
+        window.removeEventListener(ENVIRONMENT_LINKS_CHANGED_EVENT, handleLinksChanged)
+        linksChangedListening = false
     }
 }
 
@@ -1010,6 +1037,7 @@ export function resetActiveEnvironmentForTests() {
     unconfirmed = false
     bootstrapListeners = 0
     localMachinesListeners = 0
+    suppressBootstrapLinksRefresh = false
     syncFocusListener()
     state = { ...INITIAL_STATE }
     emit()

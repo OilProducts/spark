@@ -1,38 +1,85 @@
-import type { FormEvent, RefObject } from 'react'
+import { useEffect, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
 import { Laptop, Send, Server } from 'lucide-react'
 import { DisclosureSummary } from '@/components/app/disclosure-summary'
+import type { useDialogController } from '@/components/app/dialog-controller'
 import { StatusPill } from '@/components/app/status'
 import { Button } from '@/components/ui/button'
 import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
-import type { ActiveMachineName, EnvironmentDescriptor, LanSharingStatus, ResourceStatus } from '@/lib/activeEnvironment'
-import type { LanInviteReceipt } from '@/lib/api/environmentsApi'
-import { formatLocalDateTime, isBusyPortError, revealElement } from './machineHelpers'
-import { CopyButton, SectionFeedback, type FeedbackState } from './SectionFeedback'
+import {
+    refreshLocalTokens,
+    setLocalSharing,
+    useActiveEnvironment,
+    type ActiveMachineName,
+} from '@/lib/activeEnvironment'
+import { createLanInvite, updateLanSharing, type LanInviteReceipt } from '@/lib/api/environmentsApi'
+import {
+    armExpiryTimer,
+    expireInviteReceipt,
+    formatLocalDateTime,
+    formField,
+    friendlyMachineError,
+    isBusyPortError,
+    revealElement,
+} from './machineHelpers'
+import { CopyButton, EMPTY_FEEDBACK, SectionFeedback, type FeedbackState } from './SectionFeedback'
+
+type ConfirmOptions = Parameters<ReturnType<typeof useDialogController>['confirm']>[0]
 
 type SharingSectionProps = {
+    active: boolean
     activeMachine: ActiveMachineName
-    descriptor: EnvironmentDescriptor | null
-    sharing: LanSharingStatus | null
-    sharingStatus: ResourceStatus
-    loading: boolean
     busy: boolean
-    switchRef: RefObject<HTMLButtonElement | null>
-    inviteReceipt: LanInviteReceipt | null
-    feedback: FeedbackState
     resetKey: number
-    onToggleSharing: (nextEnabled: boolean, trigger?: HTMLElement | null) => void
-    onCreateInvite: (event: FormEvent<HTMLFormElement>) => void
-    onGetInviteToCopy: () => string | null
-    onCopyError: (message: string) => void
-    onCopySuccess: () => void
+    feedback: FeedbackState
+    onFeedbackChange: Dispatch<SetStateAction<FeedbackState>>
+    onBusyChange: (busy: boolean) => void
+    onReportError: (message: string) => void
+    onConfirmAction: (
+        trigger: HTMLElement | null,
+        options: ConfirmOptions,
+        progress: string,
+        formatError: (error: unknown) => string,
+        action: () => Promise<void>,
+    ) => Promise<void>
 }
 
 export function SharingSection({
-    activeMachine, descriptor, sharing, sharingStatus, loading, busy, switchRef,
-    inviteReceipt, feedback, resetKey, onToggleSharing, onCreateInvite, onGetInviteToCopy, onCopyError, onCopySuccess,
+    active, activeMachine, busy, resetKey, feedback, onFeedbackChange, onBusyChange, onReportError, onConfirmAction,
 }: SharingSectionProps) {
+    const env = useActiveEnvironment()
+    const descriptor = env.localDescriptor
+    const sharing = env.localSharing
+    const sharingStatus = env.localSharingStatus
+    const loading = env.localMachinesLoading
+
+    const [inviteReceipt, setInviteReceipt] = useState<LanInviteReceipt | null>(null)
+    const switchRef = useRef<HTMLButtonElement | null>(null)
+    const mountedRef = useRef(true)
+
+    useEffect(() => {
+        mountedRef.current = true
+        return () => { mountedRef.current = false }
+    }, [])
+
+    useEffect(() => {
+        if (active) setInviteReceipt(expireInviteReceipt)
+    }, [active, resetKey])
+
+    useEffect(() => {
+        if (activeMachine.isRemote) return
+        if (sharingStatus === 'failed' || (sharingStatus === 'ready' && !sharing?.active)) setInviteReceipt(null)
+    }, [activeMachine.isRemote, sharingStatus, sharing?.active])
+
+    useEffect(() => {
+        if (!inviteReceipt?.invite) {
+            onFeedbackChange((prev) => (prev.srOnlyStatus ? { ...prev, status: null, srOnlyStatus: false } : prev))
+            return
+        }
+        return armExpiryTimer(inviteReceipt.expires_at, () => setInviteReceipt(expireInviteReceipt))
+    }, [inviteReceipt, onFeedbackChange])
+
     if (activeMachine.isRemote) {
         return (
             <section className="flex items-start gap-3 rounded-xl bg-info/10 p-4">
@@ -49,7 +96,69 @@ export function SharingSection({
         )
     }
 
-    const checking = sharingStatus === 'loading' || (sharingStatus === 'idle' && loading)
+    const handleToggleSharing = async (nextEnabled: boolean, trigger: HTMLElement | null = switchRef.current) => {
+        const options: ConfirmOptions = nextEnabled
+            ? {
+                title: sharing?.enabled ? 'Restart network sharing?' : 'Share this machine on your network?',
+                description: 'Paired Spark machines on your local network will be able to open projects and run tasks on this machine. You can turn sharing off at any time.',
+                confirmLabel: sharing?.enabled ? 'Start sharing' : 'Turn on sharing',
+                cancelLabel: 'Cancel',
+            }
+            : {
+                title: 'Turn off sharing?',
+                description: !sharing?.active
+                    ? 'Sharing will stay off when Spark restarts. Saved permissions will be kept.'
+                    : 'Paired machines will no longer be able to connect through network sharing. Their permissions will be saved for when you turn it back on.',
+                confirmLabel: 'Turn off sharing',
+                cancelLabel: 'Cancel',
+            }
+        await onConfirmAction(
+            trigger,
+            options,
+            nextEnabled ? 'Starting sharing…' : 'Stopping sharing…',
+            (err) => friendlyMachineError(err, nextEnabled ? 'enable-sharing' : 'disable-sharing'),
+            async () => {
+                const next = await updateLanSharing(nextEnabled ? { enabled: true, confirmed: true } : { enabled: false })
+                setLocalSharing(next)
+                if (mountedRef.current) {
+                    if (!next.active) setInviteReceipt(null)
+                    onFeedbackChange(next.enabled ? EMPTY_FEEDBACK : { status: 'Network sharing stopped. Saved permissions are unchanged.' })
+                    await refreshLocalTokens()
+                }
+            },
+        )
+    }
+
+    const handleCreateInvite = async (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault()
+        if (sharingStatus !== 'ready' || !sharing?.active) return
+        const form = event.currentTarget
+        onBusyChange(true)
+        onFeedbackChange({ progress: 'Creating invite…' })
+        try {
+            const receipt = await createLanInvite(formField(new FormData(form), 'invite_label'))
+            if (!mountedRef.current) return
+            const checked = expireInviteReceipt(receipt)
+            setInviteReceipt(checked)
+            onFeedbackChange(checked?.invite ? { status: 'Created a single-use invite.', srOnlyStatus: true } : EMPTY_FEEDBACK)
+            form.reset()
+        } catch (err) {
+            onReportError(friendlyMachineError(err, 'create-invite'))
+        } finally {
+            onBusyChange(false)
+            if (mountedRef.current) onFeedbackChange((prev) => (prev.progress ? { ...prev, progress: null } : prev))
+        }
+    }
+
+    const handleGetInviteToCopy = () => {
+        const current = expireInviteReceipt(inviteReceipt)
+        if (current?.invite) return current.invite
+        setInviteReceipt(current)
+        onFeedbackChange((prev) => (prev.status ? { ...prev, status: null } : prev))
+        return null
+    }
+
+    const checking = sharingStatus === 'loading' || sharingStatus === 'idle'
     const available = sharingStatus === 'ready' && sharing !== null
     const localName = descriptor?.display_name || sharing?.display_name || (loading ? 'Loading…' : 'Name unavailable')
 
@@ -90,7 +199,7 @@ export function SharingSection({
                                 ) : 'Turn on sharing to invite another machine on the same network.'}
                     </p>
                     {available && sharing.enabled && !sharing.active ? (
-                        <Button type="button" variant="outline" size="sm" className="mt-2" disabled={busy} onClick={(e) => onToggleSharing(true, e.currentTarget)}>
+                        <Button type="button" variant="outline" size="sm" className="mt-2" disabled={busy} onClick={(e) => void handleToggleSharing(true, e.currentTarget)}>
                             Retry sharing
                         </Button>
                     ) : null}
@@ -104,13 +213,13 @@ export function SharingSection({
                     aria-describedby="sharing-help"
                     checked={Boolean(available && sharing.enabled)}
                     disabled={busy || !available}
-                    onCheckedChange={(checked) => onToggleSharing(checked)}
+                    onCheckedChange={(checked) => void handleToggleSharing(checked)}
                 />
             </div>
 
             {available && sharing.active ? (
                 <>
-                    <form className="flex flex-col gap-2 border-t border-border pt-3 sm:flex-row sm:items-end" aria-label="Create invite" onSubmit={onCreateInvite}>
+                    <form className="flex flex-col gap-2 border-t border-border pt-3 sm:flex-row sm:items-end" aria-label="Create invite" onSubmit={(event) => void handleCreateInvite(event)}>
                         <Field className="min-w-0 flex-1">
                             <FieldLabel htmlFor="lan-invite-label">Invited machine’s name (optional)</FieldLabel>
                             <Input className="bg-background" id="lan-invite-label" name="invite_label" placeholder="e.g. Kitchen laptop" autoComplete="off" />
@@ -133,10 +242,10 @@ export function SharingSection({
                                     label="Copy invite"
                                     subject="invite"
                                     showIcon
-                                    getValue={onGetInviteToCopy}
+                                    getValue={handleGetInviteToCopy}
                                     errorHint="Open Show invite and copy it manually."
-                                    onError={onCopyError}
-                                    onCopied={onCopySuccess}
+                                    onError={(message) => onFeedbackChange({ error: message })}
+                                    onCopied={() => onFeedbackChange((prev) => (prev.error ? { ...prev, error: null } : prev))}
                                     resetKey={resetKey}
                                 />
                             </div>

@@ -2034,3 +2034,62 @@ it('revokes only the selected permission when a machine name appears twice', asy
     expect(screen.getAllByRole('button', { name: 'Revoke Home laptop' })).toHaveLength(1)
     expect(backend.mutations).toEqual([`POST ${TOKENS}/second/revoke`])
 })
+
+it('shows Checking… while idle before the first sharing fetch starts instead of flashing Unavailable', () => {
+    render(card(false))
+    expect(screen.getByText('Checking…')).toBeVisible()
+    expect(screen.queryByText('Unavailable')).not.toBeInTheDocument()
+})
+
+it('does not double-fetch local links when removing a link with EnvironmentBootstrap mounted', async () => {
+    const user = userEvent.setup()
+    let linksGets = 0
+    const backend = stubBackend({ links: [link('env-build', 'Build box')] })
+    backend.replies[LINKS] = () => {
+        linksGets += 1
+        return undefined
+    }
+    render(<DialogProvider><EnvironmentBootstrap /><EnvironmentSwitcherBar /><EnvironmentLinksCard /></DialogProvider>)
+    const removeButton = await screen.findByRole('button', { name: 'Remove Build box' })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
+
+    const beforeRemoveGets = linksGets
+    await user.click(removeButton)
+    await confirmDialogButton(user, 'Remove')
+    await screen.findByText('Removed Build box.')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
+
+    // One pre-delete freshness check + one post-delete refreshLocalMachines (no duplicate bootstrap reload).
+    expect(linksGets - beforeRemoveGets).toBe(2)
+})
+
+it('keeps Refresh disabled while an in-flight refresh finishes after toggling sharing', async () => {
+    const user = userEvent.setup()
+    let finishLinksRefresh: (() => void) | null = null
+    let linksCalls = 0
+    const backend = stubBackend({ sharing: { enabled: false, active: false } })
+    backend.replies[LINKS] = () => {
+        linksCalls += 1
+        if (linksCalls === 2) {
+            return new Promise<Response>((resolve) => {
+                finishLinksRefresh = () => resolve(json({ links: backend.links }))
+            })
+        }
+        return undefined
+    }
+    render(card())
+    const toggle = await screen.findByRole('switch', { name: 'Share this machine on my network' })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
+
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => expect(finishLinksRefresh).not.toBeNull())
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled()
+
+    await user.click(toggle)
+    await confirmDialogButton(user, 'Turn on sharing')
+    await screen.findByText('Sharing on')
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled()
+
+    await act(async () => finishLinksRefresh?.())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
+})

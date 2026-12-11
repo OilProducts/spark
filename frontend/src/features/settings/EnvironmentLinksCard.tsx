@@ -21,12 +21,10 @@ import {
     recordConfirmedLinkRemoval,
     refreshLocalLinks,
     refreshLocalMachines,
-    refreshLocalTokens,
     registerLocalRefreshListener,
     sameLink,
     selectActiveMachineName,
     selectEnvironment,
-    setLocalSharing,
     takeLinkTicket,
     useActiveEnvironment,
     type EnvironmentDescriptor,
@@ -37,7 +35,6 @@ import {
 } from '@/lib/activeEnvironment'
 import {
     addEnvironmentLink,
-    createLanInvite,
     createPairingCode,
     fetchEnvironmentDescriptor,
     fetchEnvironmentLinks,
@@ -45,16 +42,13 @@ import {
     fetchPeerTokens,
     removeEnvironmentLink,
     revokePeerToken,
-    updateLanSharing,
     type AddEnvironmentLinkInput,
-    type LanInviteReceipt,
     type PairingCodeReceipt,
 } from '@/lib/api/environmentsApi'
 import { useStore } from '@/store'
 import { ConnectMachineSection } from './machines/ConnectMachineSection'
 import {
     armExpiryTimer,
-    expireInviteReceipt,
     expirePairingReceipt,
     formatLocalDateTime,
     formField,
@@ -126,13 +120,11 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
     const [manualLinkFeedback, setManualLinkFeedback] = useState<FeedbackState>(EMPTY_FEEDBACK)
     const [resetKey, setResetKey] = useState(0)
 
-    const [inviteReceipt, setInviteReceipt] = useState<LanInviteReceipt | null>(null)
     const [pairingCode, setPairingCode] = useState<PairingCodeReceipt | null>(null)
     const [busy, setBusy] = useState(false)
     const [projectsByEnv, setProjectsByEnv] = useState<Record<string, ProjectLookup>>({})
     const lookupsRef = useRef(new Map<string, EnvironmentLink>())
     const liveCardRef = useRef<LiveCard | null>(null)
-    const sharingSwitchRef = useRef<HTMLButtonElement | null>(null)
     const { confirm } = useDialogController()
 
     const setSectionFeedback = useCallback((section: SectionKey, updater: FeedbackState | ((prev: FeedbackState) => FeedbackState)) => {
@@ -165,11 +157,6 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
             if (!links.some((row) => sameLink(row, lookup))) forgetProjects(environmentId)
         }
     }, [links, forgetProjects])
-
-    useEffect(() => {
-        if (!isLocalEnvironment) return
-        if (sharingStatus === 'failed' || (sharingStatus === 'ready' && !sharing?.active)) setInviteReceipt(null)
-    }, [isLocalEnvironment, sharingStatus, sharing?.active])
 
     const showRemoteLinks = useCallback((next: EnvironmentLink[]) => {
         remoteLinksRef.current = next
@@ -211,7 +198,6 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
 
     const refresh = useCallback(async () => {
         setPairingCode(expirePairingReceipt)
-        setInviteReceipt(expireInviteReceipt)
         await (isLocalEnvironment ? refreshLocalMachines() : refreshRemote())
     }, [isLocalEnvironment, refreshRemote])
 
@@ -233,6 +219,13 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
             setRemoteLinksLoaded(false)
         }
     }, [forgetProjects, showRemoteLinks])
+
+    const settleLocalMutation = async (apply: (willRefresh: boolean) => void, section?: SectionKey, status?: string) => {
+        const willRefresh = hasActiveCard(null)
+        apply(willRefresh)
+        if (liveCardRef.current && section && status) setSectionFeedback(section, { status })
+        if (willRefresh) await refreshLocalMachines()
+    }
 
     const settleRemoteMutation = async (mutation: RemoteMutation, section?: SectionKey, status?: string) => {
         applyRemoteMutation(mutation)
@@ -282,14 +275,6 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
         return armExpiryTimer(pairingCode.expires_at, () => setPairingCode(expirePairingReceipt))
     }, [pairingCode])
 
-    useEffect(() => {
-        if (!inviteReceipt?.invite) {
-            setSharingFeedback((prev) => (prev.srOnlyStatus ? { ...prev, status: null, srOnlyStatus: false } : prev))
-            return
-        }
-        return armExpiryTimer(inviteReceipt.expires_at, () => setInviteReceipt(expireInviteReceipt))
-    }, [inviteReceipt])
-
     const reportSectionError = (section: SectionKey, message: string, targetEnv: string | null = activeEnvironmentId) => {
         if (liveCardRef.current && targetEnv === activeEnvironmentId) {
             setSectionFeedback(section, (prev) => appendError(prev, message))
@@ -328,70 +313,6 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
                 target?.focus()
             }
         }
-    }
-
-    const handleToggleSharing = async (nextEnabled: boolean, trigger: HTMLElement | null = sharingSwitchRef.current) => {
-        if (!isLocalEnvironment) return
-        const options = nextEnabled
-            ? {
-                title: sharing?.enabled ? 'Restart network sharing?' : 'Share this machine on your network?',
-                description: 'Paired Spark machines on your local network will be able to open projects and run tasks on this machine. You can turn sharing off at any time.',
-                confirmLabel: sharing?.enabled ? 'Start sharing' : 'Turn on sharing',
-                cancelLabel: 'Cancel',
-            }
-            : {
-                title: 'Turn off sharing?',
-                description: !sharing?.active
-                    ? 'Sharing will stay off when Spark restarts. Saved permissions will be kept.'
-                    : 'Paired machines will no longer be able to connect through network sharing. Their permissions will be saved for when you turn it back on.',
-                confirmLabel: 'Turn off sharing',
-                cancelLabel: 'Cancel',
-            }
-        await confirmThenRun(
-            trigger,
-            options,
-            'sharing',
-            nextEnabled ? 'Starting sharing…' : 'Stopping sharing…',
-            (err) => friendlyMachineError(err, nextEnabled ? 'enable-sharing' : 'disable-sharing'),
-            async () => {
-                const next = await updateLanSharing(nextEnabled ? { enabled: true, confirmed: true } : { enabled: false })
-                setLocalSharing(next)
-                if (liveCardRef.current) {
-                    if (!next.active) setInviteReceipt(null)
-                    setSharingFeedback(next.enabled ? EMPTY_FEEDBACK : { status: 'Network sharing stopped. Saved permissions are unchanged.' })
-                }
-                if (hasActiveCard(null)) await refreshLocalTokens()
-            },
-        )
-    }
-
-    const handleCreateInvite = async (event: FormEvent<HTMLFormElement>) => {
-        event.preventDefault()
-        if (!isLocalEnvironment || sharingStatus !== 'ready' || !sharing?.active) return
-        const form = event.currentTarget
-        setBusy(true)
-        setSharingFeedback({ progress: 'Creating invite…' })
-        try {
-            const receipt = await createLanInvite(formField(new FormData(form), 'invite_label'))
-            if (!liveCardRef.current) return
-            const checked = expireInviteReceipt(receipt)
-            setInviteReceipt(checked)
-            setSharingFeedback(checked?.invite ? { status: 'Created a single-use invite.', srOnlyStatus: true } : EMPTY_FEEDBACK)
-            form.reset()
-        } catch (err) {
-            reportSectionError('sharing', friendlyMachineError(err, 'create-invite'))
-        } finally {
-            setBusy(false)
-            if (liveCardRef.current) setSharingFeedback((prev) => (prev.progress ? { ...prev, progress: null } : prev))
-        }
-    }
-
-    const handleGetInviteToCopy = () => {
-        const current = expireInviteReceipt(inviteReceipt)
-        if (current?.invite) return current.invite
-        setInviteReceipt(current)
-        setSharingFeedback((prev) => (prev.status ? { ...prev, status: null } : prev))
-        return null
     }
 
     const handleCreateCode = async (event: FormEvent<HTMLFormElement>) => {
@@ -441,9 +362,7 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
                 await revokePeerToken(token.token_id)
                 const status = `Revoked one permission for ${name}.`
                 if (isLocalEnvironment) {
-                    applyLocalTokenRevoked(token)
-                    if (liveCardRef.current) setAccessFeedback({ status })
-                    if (hasActiveCard(null)) await refreshLocalMachines()
+                    await settleLocalMutation(() => applyLocalTokenRevoked(token), 'access', status)
                 } else {
                     await settleRemoteMutation({ revoked: token }, 'access', status)
                 }
@@ -457,8 +376,7 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
         const created = await addEnvironmentLink(input)
         forgetProjects(created.environment_id)
         if (isLocalEnvironment) {
-            applyLocalLinkAdded(created, sent, before)
-            if (hasActiveCard(null)) await refreshLocalMachines()
+            await settleLocalMutation((willRefresh) => applyLocalLinkAdded(created, sent, before, willRefresh))
         } else {
             await settleRemoteMutation({ linked: created, sent, before })
         }
@@ -538,9 +456,7 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
                 await removeEnvironmentLink(link.environment_id)
                 const status = `Removed ${name}.`
                 if (isLocalEnvironment) {
-                    applyLocalLinkRemoved(link)
-                    if (liveCardRef.current) setLinksFeedback({ status })
-                    if (hasActiveCard(null)) await refreshLocalMachines()
+                    await settleLocalMutation((willRefresh) => applyLocalLinkRemoved(link, willRefresh), 'links', status)
                 } else {
                     recordConfirmedLinkRemoval(activeEnvironmentId, link)
                     await settleRemoteMutation({ unlinked: link }, 'links', status)
@@ -593,21 +509,16 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
 
             <CardContent className="space-y-5 px-4 pt-0">
                 <SharingSection
+                    active={active}
                     activeMachine={activeMachine}
-                    descriptor={descriptor}
-                    sharing={sharing}
-                    sharingStatus={sharingStatus}
-                    loading={loading}
                     busy={busy}
-                    switchRef={sharingSwitchRef}
-                    inviteReceipt={inviteReceipt}
-                    feedback={sharingFeedback}
                     resetKey={resetKey}
-                    onToggleSharing={(nextEnabled, trigger) => void handleToggleSharing(nextEnabled, trigger)}
-                    onCreateInvite={(event) => void handleCreateInvite(event)}
-                    onGetInviteToCopy={handleGetInviteToCopy}
-                    onCopyError={(message) => setSharingFeedback({ error: message })}
-                    onCopySuccess={() => setSharingFeedback((prev) => (prev.error ? { ...prev, error: null } : prev))}
+                    feedback={sharingFeedback}
+                    onFeedbackChange={setSharingFeedback}
+                    onBusyChange={setBusy}
+                    onReportError={(message) => reportSectionError('sharing', message)}
+                    onConfirmAction={(trigger, options, progress, formatError, action) =>
+                        confirmThenRun(trigger, options, 'sharing', progress, formatError, action)}
                 />
 
                 <ConnectMachineSection
