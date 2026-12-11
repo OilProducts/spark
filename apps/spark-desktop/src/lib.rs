@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use desktop_core::{
     bootstrap_desktop_runtime, load_desktop_settings, read_desktop_settings_view, start_app_server,
-    DesktopPaths, DesktopServer, DesktopServerSettingsView,
+    DesktopPaths, DesktopServer, DesktopServerSettingsView, LanSharingStatus,
 };
 use spark_common::paths::ProcessEnvironment;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
@@ -46,6 +46,20 @@ fn set_desktop_remote_access_enabled(
     read_desktop_settings_view(&state.paths, &state.current_bind_host, &state.server_url)
 }
 
+#[tauri::command]
+fn set_desktop_lan_sharing_enabled(
+    state: tauri::State<'_, DesktopAppState>,
+    enabled: bool,
+    confirmed_warning: bool,
+    port: Option<u16>,
+) -> Result<LanSharingStatus, String> {
+    state
+        .server
+        .lock()
+        .map_err(|_| "Desktop server state is unavailable.".to_string())?
+        .set_lan_sharing(enabled, confirmed_warning, port)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -57,7 +71,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             desktop_client_identity,
             desktop_server_settings,
-            set_desktop_remote_access_enabled
+            set_desktop_remote_access_enabled,
+            set_desktop_lan_sharing_enabled
         ])
         .setup(|app| {
             let paths = tauri_desktop_paths(app.handle()).map_err(boxed_error)?;

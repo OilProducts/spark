@@ -26,7 +26,7 @@ pub use app::{
 pub use delegations::ProxyTimeouts;
 pub use environment_auth::{ListenerAddr, RequirePeerToken};
 pub use json::WorkspaceApiError;
-pub use lan_share::{LanShareController, LanShareRuntime, LanShareStatus};
+pub use lan_share::{collect_lan_origins, LanShareController, LanShareRuntime, LanShareStatus};
 
 pub(crate) use app::ENVIRONMENT_ID_HEADER;
 pub(crate) use json::{is_json_content_type, unsupported_media_type};

@@ -769,6 +769,7 @@ fn run_serve_process(
             settings,
             local_addr,
             companion_addr,
+            false,
             spark_agent_adapter::configure_agent_api,
         )
         .map_err(|error| {

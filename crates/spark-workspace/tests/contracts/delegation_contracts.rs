@@ -2447,6 +2447,7 @@ mod tls_pinning_contracts {
         method: String,
         path: String,
         authorization: Option<String>,
+        body: Value,
     }
 
     struct TlsPeer {
@@ -2547,10 +2548,13 @@ mod tls_pinning_contracts {
                                 }
                             }
                             let body_bytes = &buf[header_end..buf.len().min(header_end + content_length)];
+                            let body_json: Value =
+                                serde_json::from_slice(body_bytes).unwrap_or(Value::Null);
                             requests.lock().unwrap().push(RecordedHttpRequest {
                                 method: method.clone(),
                                 path: path.clone(),
                                 authorization: authorization.clone(),
+                                body: body_json.clone(),
                             });
 
                             let (status, payload) = match (method.as_str(), path.as_str()) {
@@ -2967,6 +2971,49 @@ mod tls_pinning_contracts {
         })
         .is_err());
 
+        // 2b. Reject oversized invites (> MAX_INVITE_BYTES) and > MAX_INVITE_ORIGINS
+        // without echoing secrets or input.
+        let oversized_invite = format!(
+            "{INVITE_PREFIX}{}{secret_code}",
+            "A".repeat(spark_workspace::delegations::MAX_INVITE_BYTES + 32)
+        );
+        let oversized_err =
+            parse_invite(&oversized_invite).expect_err("oversized invite must fail");
+        let oversized_msg = oversized_err.to_string();
+        assert!(matches!(oversized_err, WorkspaceError::Validation(_)));
+        assert!(!oversized_msg.contains(secret_code));
+        assert!(!oversized_msg.contains(&oversized_invite));
+
+        let too_many_origins: Vec<String> = (1..=spark_workspace::delegations::MAX_INVITE_ORIGINS
+            + 1)
+            .map(|i| format!("https://127.0.0.1:{}", 40000 + i))
+            .collect();
+        let too_many_err = encode_invite(&EnvironmentInvite {
+            v: INVITE_VERSION,
+            environment_id: "env-invite-b".into(),
+            display_name: "Studio Mac".into(),
+            cert_sha256: id_b.cert_sha256.clone(),
+            code: secret_code.into(),
+            origins: too_many_origins.clone(),
+        })
+        .expect_err(">8 origins must be rejected by encode_invite");
+        assert!(matches!(too_many_err, WorkspaceError::Validation(_)));
+        // Also ensure parse_invite rejects raw base64url JSON with >8 origins.
+        let raw_too_many_json = serde_json::to_vec(&json!({
+            "v": INVITE_VERSION,
+            "environment_id": "env-invite-b",
+            "display_name": "Studio Mac",
+            "cert_sha256": id_b.cert_sha256,
+            "code": secret_code,
+            "origins": too_many_origins,
+        }))
+        .expect("json");
+        let raw_too_many = format!("{INVITE_PREFIX}{}", base64url_no_pad(&raw_too_many_json));
+        let raw_too_many_err =
+            parse_invite(&raw_too_many).expect_err(">8 origins must be rejected by parse_invite");
+        assert!(matches!(raw_too_many_err, WorkspaceError::Validation(_)));
+        assert!(!raw_too_many_err.to_string().contains(secret_code));
+
         // 3. Reject self-linking and mixing invite with manual fields.
         let self_invite = encode_invite(&EnvironmentInvite {
             v: INVITE_VERSION,
@@ -3001,16 +3048,15 @@ mod tls_pinning_contracts {
         .expect_err("mixing invite and manual fields must fail");
         assert!(matches!(mixed_err, WorkspaceError::Validation(_)));
 
-        // 4. Wrong cert pin fails immediately without sending POST /environment/pair
-        // and without trying later origins; pairing code stays unconsumed.
-        let peer_other_ok = TlsPeer::start("env-invite-b", secret_code, "tok", &id_wrong);
+        // 4. When NO candidate matches the TLS pin, fails with security-identity error
+        // without sending POST /environment/pair; pairing code stays unconsumed.
         let wrong_pin_invite = encode_invite(&EnvironmentInvite {
             v: INVITE_VERSION,
             environment_id: "env-invite-b".into(),
             display_name: "Studio Mac".into(),
             cert_sha256: id_wrong.cert_sha256.clone(),
             code: secret_code.into(),
-            origins: vec![peer_b.origin.clone(), peer_other_ok.origin.clone()],
+            origins: vec![peer_b.origin.clone(), closed_origin.clone()],
         })
         .expect("wrong pin invite");
         let pin_err = delegations::add_link(
@@ -3021,7 +3067,7 @@ mod tls_pinning_contracts {
                 ..Default::default()
             },
         )
-        .expect_err("wrong pin must fail immediately");
+        .expect_err("wrong pin on all reachable origins must fail");
         let pin_msg = pin_err.to_string();
         assert!(
             matches!(pin_err, WorkspaceError::Validation(_)),
@@ -3034,13 +3080,10 @@ mod tls_pinning_contracts {
         assert!(!pin_msg.contains(secret_code));
         assert!(!pin_msg.contains(&wrong_pin_invite));
         assert!(peer_b.requests().is_empty());
-        assert!(
-            peer_other_ok.requests().is_empty(),
-            "must not continue to next origin after TLS pin mismatch"
-        );
         assert!(!peer_b.pair_code_consumed.load(Ordering::SeqCst));
 
-        // 5. Wrong environment_id reported by GET /environment fails immediately without pairing.
+        // 5. Wrong environment_id reported by GET /environment on all reachable origins
+        // fails without pairing.
         let wrong_env_invite = encode_invite(&EnvironmentInvite {
             v: INVITE_VERSION,
             environment_id: "env-expected-different".into(),
@@ -3058,7 +3101,7 @@ mod tls_pinning_contracts {
                 ..Default::default()
             },
         )
-        .expect_err("mismatched environment_id must fail immediately");
+        .expect_err("mismatched environment_id must fail");
         assert!(matches!(env_err, WorkspaceError::Validation(_)));
         assert!(env_err.to_string().contains("security identity"));
         assert!(!peer_b.pair_code_consumed.load(Ordering::SeqCst));
@@ -3070,7 +3113,7 @@ mod tls_pinning_contracts {
             display_name: "Studio Mac".into(),
             cert_sha256: id_b.cert_sha256.clone(),
             code: secret_code.into(),
-            origins: vec![closed_origin],
+            origins: vec![closed_origin.clone()],
         })
         .expect("unreachable invite");
         let net_err = delegations::add_link(
@@ -3091,17 +3134,71 @@ mod tls_pinning_contracts {
         assert!(!net_msg.contains(secret_code));
         assert!(!net_msg.contains(&unreachable_invite));
 
-        // 7. Valid invite with unreachable first origin falls back to live origin,
-        // defaults label to display_name, and saves cert_sha256.
+        // 7. Concurrent probing succeeds when earlier candidates have a wrong TLS pin,
+        // a wrong environment_id, or stall silently on TCP (blackhole), finishes well
+        // within the shared deadline, never sends POST /environment/pair to mismatched
+        // candidates, and sends this machine's friendly display name as peer label.
+        let peer_wrong_pin =
+            TlsPeer::start("env-invite-b", secret_code, "tok-wrong-pin", &id_wrong);
+        let peer_wrong_env = TlsPeer::start("env-other", secret_code, "tok-wrong-env", &id_b);
+
+        // Spawn 4 stalling TCP listeners that accept connections and hold them silent
+        // (simulating multi-interface / Docker bridge blackholes). Sequential 5s probes
+        // would take >20s; concurrent probing finishes almost immediately.
+        let mut stall_guards = Vec::new();
+        let mut stall_origins = Vec::new();
+        for _ in 0..4 {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("stall listener");
+            let port = listener.local_addr().expect("stall addr").port();
+            stall_origins.push(format!("https://127.0.0.1:{port}"));
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_bg = stop.clone();
+            listener.set_nonblocking(true).expect("nonblocking");
+            let handle = std::thread::spawn(move || {
+                let mut held = Vec::new();
+                while !stop_bg.load(Ordering::Relaxed) {
+                    if let Ok((stream, _)) = listener.accept() {
+                        held.push(stream);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            });
+            stall_guards.push((stop, handle));
+        }
+
+        let mut concurrent_origins =
+            vec![peer_wrong_pin.origin.clone(), peer_wrong_env.origin.clone()];
+        concurrent_origins.extend(stall_origins);
+        concurrent_origins.push(peer_b.origin.clone());
+        let concurrent_invite = encode_invite(&EnvironmentInvite {
+            v: INVITE_VERSION,
+            environment_id: "env-invite-b".into(),
+            display_name: "Studio Mac".into(),
+            cert_sha256: id_b.cert_sha256.clone(),
+            code: secret_code.into(),
+            origins: concurrent_origins,
+        })
+        .expect("concurrent invite");
+
+        let probe_started = std::time::Instant::now();
         let linked = delegations::add_link(
             &home.settings,
             &store,
             LinkAddRequest {
-                invite: Some(raw_invite.clone()),
+                invite: Some(concurrent_invite),
                 ..Default::default()
             },
         )
-        .expect("invite redemption should succeed");
+        .expect("concurrent invite redemption should succeed");
+        let probe_elapsed = probe_started.elapsed();
+        for (stop, handle) in stall_guards {
+            stop.store(true, Ordering::Relaxed);
+            let _ = handle.join();
+        }
+        assert!(
+            probe_elapsed < std::time::Duration::from_secs(4),
+            "concurrent invite probing should not wait sequentially on stalling candidates ({probe_elapsed:?})"
+        );
         assert_eq!(linked.environment_id, "env-invite-b");
         assert_eq!(linked.origin, peer_b.origin);
         assert_eq!(linked.label, "Studio Mac");
@@ -3110,6 +3207,37 @@ mod tls_pinning_contracts {
             Some(id_b.cert_sha256.as_str())
         );
         assert!(peer_b.pair_code_consumed.load(Ordering::SeqCst));
+        assert!(
+            !peer_wrong_pin.pair_code_consumed.load(Ordering::SeqCst)
+                && peer_wrong_pin.requests().is_empty(),
+            "wrong-pin candidate must never receive any HTTP request or pair code"
+        );
+        assert!(
+            !peer_wrong_env.pair_code_consumed.load(Ordering::SeqCst)
+                && peer_wrong_env
+                    .requests()
+                    .iter()
+                    .all(|req| req.path != "/environment/pair"),
+            "wrong-env candidate must never receive POST /environment/pair"
+        );
+        let pair_req = peer_b
+            .requests()
+            .into_iter()
+            .find(|req| req.method == "POST" && req.path == "/environment/pair")
+            .expect("peer_b received POST /environment/pair");
+        assert_eq!(
+            pair_req.body["label"].as_str(),
+            Some(spark_common::machine_display_name()),
+            "pair label should default to the connecting machine's display name: {:?}",
+            pair_req.body
+        );
+        assert!(
+            !pair_req.body["label"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("Spark environment "),
+            "pair label must not fall back to Spark environment <uuid>"
+        );
 
         // 8. Reusing the already-consumed invite returns 403 Forbidden without echoing secret.
         let reused_err = delegations::add_link(
@@ -3129,5 +3257,25 @@ mod tls_pinning_contracts {
         assert!(reused_msg.contains("expired") || reused_msg.contains("already been used"));
         assert!(!reused_msg.contains(secret_code));
         assert!(!reused_msg.contains(&raw_invite));
+    }
+
+    fn base64url_no_pad(bytes: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        for chunk in bytes.chunks(3) {
+            let n = (u32::from(chunk[0]) << 16)
+                | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+                | u32::from(*chunk.get(2).unwrap_or(&0));
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            if chunk.len() > 1 {
+                out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+            }
+            if chunk.len() > 2 {
+                out.push(TABLE[(n & 0x3f) as usize] as char);
+            }
+        }
+        out
     }
 }

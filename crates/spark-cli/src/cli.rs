@@ -821,7 +821,7 @@ fn environment_command() -> Command {
                 value(
                     "invite",
                     "INVITE",
-                    "Single-use invite string from spark environment invite there",
+                    "Single-use invite string from spark environment invite there; - reads it from stdin",
                 )
                 .conflicts_with_all(["origin", "expected-id", "code", "cert-sha256"]),
                 value("origin", "URL", "The other environment's address")

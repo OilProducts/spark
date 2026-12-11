@@ -28,7 +28,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt as _;
 
-use crate::environment_auth::{display_name_async, raw_hostname, ListenerAddr, RequirePeerToken};
+use crate::environment_auth::{display_name_async, ListenerAddr, RequirePeerToken};
 use crate::WorkspaceApiError;
 
 /// Maximum time a LAN client has to finish its TLS handshake before dropping it.
@@ -56,33 +56,15 @@ struct RunningLanListener {
 struct LanShareInner {
     running: Option<RunningLanListener>,
     last_error: Option<String>,
+    origin_resolver: Option<fn(SocketAddr) -> Vec<String>>,
 }
 
 /// Controls the live-toggled LAN TLS listener for one Spark home.
 pub struct LanShareController {
     data_dir: PathBuf,
     bind_host: IpAddr,
-    /// Synchronous mirror of the active cancellation token so dropping the
-    /// primary app guard tears down the LAN listener without awaiting a lock.
-    active_cancel: std::sync::Mutex<Option<CancellationToken>>,
+    require_native_enable: bool,
     inner: tokio::sync::Mutex<LanShareInner>,
-}
-
-/// Owned by the primary `Router`'s state (and omitted from the LAN listener's
-/// own router clone) so dropping the primary app always stops the LAN listener
-/// and breaks any task-held `Router` references.
-pub(crate) struct LanShareShutdownGuard(Arc<LanShareController>);
-
-impl LanShareShutdownGuard {
-    pub(crate) fn new(controller: Arc<LanShareController>) -> Self {
-        Self(controller)
-    }
-}
-
-impl Drop for LanShareShutdownGuard {
-    fn drop(&mut self) {
-        self.0.cancel_active();
-    }
 }
 
 /// Startup/shutdown handle for the LAN TLS listener alongside a served app.
@@ -108,6 +90,18 @@ impl LanShareRuntime {
             .await;
     }
 
+    /// Enables LAN sharing live on the embedded server (used by native host surfaces
+    /// such as Spark Desktop after user confirmation).
+    pub async fn enable(&self, port: Option<u16>) -> Result<LanShareStatus, WorkspaceApiError> {
+        self.controller.enable(self.lan_router.clone(), port).await
+    }
+
+    /// Disables LAN sharing live on the embedded server, immediately closing active
+    /// remote TLS connections and streams.
+    pub async fn disable(&self) -> Result<LanShareStatus, WorkspaceApiError> {
+        self.controller.disable().await
+    }
+
     /// Stops the LAN TLS listener and waits for active connections and the TCP
     /// socket to close.
     pub async fn shutdown(&self) {
@@ -120,24 +114,22 @@ impl LanShareRuntime {
 }
 
 impl LanShareController {
-    pub(crate) fn new(data_dir: PathBuf, bind_host: IpAddr) -> Self {
+    pub(crate) fn new(data_dir: PathBuf, bind_host: IpAddr, require_native_enable: bool) -> Self {
         Self {
             data_dir,
             bind_host,
-            active_cancel: std::sync::Mutex::new(None),
+            require_native_enable,
             inner: tokio::sync::Mutex::new(LanShareInner::default()),
         }
     }
 
-    pub(crate) fn cancel_active(&self) {
-        if let Some(cancel) = self
-            .active_cancel
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .take()
-        {
-            cancel.cancel();
-        }
+    pub fn require_native_enable(&self) -> bool {
+        self.require_native_enable
+    }
+
+    #[doc(hidden)]
+    pub async fn set_origin_resolver_for_tests(&self, resolver: fn(SocketAddr) -> Vec<String>) {
+        self.inner.lock().await.origin_resolver = Some(resolver);
     }
 
     /// Starts the LAN TLS listener on server startup when persisted as enabled.
@@ -231,15 +223,11 @@ impl LanShareController {
         self.build_status_locked(&inner).await
     }
 
-    /// Disables LAN sharing, immediately stopping the listener and aborting all
-    /// active remote TLS connections and SSE streams while preserving the saved
-    /// port for future re-enables.
+    /// Disables LAN sharing, persisting the disabled state before stopping the
+    /// listener and aborting all active remote TLS connections and SSE streams
+    /// while preserving the saved port for future re-enables.
     pub(crate) async fn disable(&self) -> Result<LanShareStatus, WorkspaceApiError> {
         let mut inner = self.inner.lock().await;
-        if let Some(running) = inner.running.take() {
-            self.stop_running(running).await;
-        }
-        inner.last_error = None;
         let data_dir = self.data_dir.clone();
         crate::run_blocking_result(move || {
             let repo = EnvironmentRepository::new(&data_dir);
@@ -248,6 +236,10 @@ impl LanShareController {
                 .map_err(WorkspaceError::from)
         })
         .await?;
+        if let Some(running) = inner.running.take() {
+            self.stop_running(running).await;
+        }
+        inner.last_error = None;
         self.build_status_locked(&inner).await
     }
 
@@ -271,9 +263,12 @@ impl LanShareController {
     pub(crate) async fn active_invite_info(
         &self,
     ) -> Result<Option<(Vec<String>, String)>, WorkspaceApiError> {
-        let bound_addr = {
+        let (bound_addr, origin_resolver) = {
             let inner = self.inner.lock().await;
-            inner.running.as_ref().map(|running| running.bound_addr)
+            (
+                inner.running.as_ref().map(|running| running.bound_addr),
+                inner.origin_resolver.unwrap_or(candidate_lan_origins),
+            )
         };
         let Some(bound_addr) = bound_addr else {
             return Ok(None);
@@ -282,7 +277,7 @@ impl LanShareController {
         let (origins, cert_sha256) = crate::run_blocking_result(move || {
             let identity =
                 ensure_environment_tls_identity(&data_dir).map_err(WorkspaceError::from)?;
-            let origins = candidate_lan_origins(bound_addr);
+            let origins = origin_resolver(bound_addr);
             Ok((origins, identity.cert_sha256))
         })
         .await?;
@@ -334,13 +329,6 @@ impl LanShareController {
         }
 
         let cancel = CancellationToken::new();
-        {
-            let mut slot = self
-                .active_cancel
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            *slot = Some(cancel.clone());
-        }
         let task = spawn_lan_listener(listener, bound_addr, acceptor, lan_router, cancel.clone());
         inner.running = Some(RunningLanListener {
             bound_addr,
@@ -351,13 +339,6 @@ impl LanShareController {
     }
 
     async fn stop_running(&self, running: RunningLanListener) {
-        {
-            let mut slot = self
-                .active_cancel
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            *slot = None;
-        }
         running.cancel.cancel();
         let _ = running.task.await;
     }
@@ -368,6 +349,7 @@ impl LanShareController {
     ) -> Result<LanShareStatus, WorkspaceApiError> {
         let display_name = display_name_async().await?.to_string();
         let bound_addr = inner.running.as_ref().map(|running| running.bound_addr);
+        let origin_resolver = inner.origin_resolver.unwrap_or(candidate_lan_origins);
         let error = inner.last_error.clone();
         let data_dir = self.data_dir.clone();
         crate::run_blocking_result(move || {
@@ -380,7 +362,7 @@ impl LanShareController {
             let port = bound_addr
                 .map(|addr| addr.port())
                 .or(saved.lan_sharing_port);
-            let origins = bound_addr.map(candidate_lan_origins).unwrap_or_default();
+            let origins = bound_addr.map(origin_resolver).unwrap_or_default();
             Ok(LanShareStatus {
                 enabled: saved.lan_sharing_enabled,
                 active,
@@ -503,7 +485,7 @@ pub(crate) fn candidate_lan_origins(bound_addr: SocketAddr) -> Vec<String> {
     if !bound_addr.ip().is_unspecified() {
         return vec![format_https_origin(bound_addr.ip(), bound_addr.port())];
     }
-    let hostname = raw_hostname();
+    let hostname = spark_common::raw_hostname();
     let ips = discover_lan_ipv4s();
     collect_lan_origins(bound_addr, hostname.as_deref(), &ips)
 }
@@ -551,7 +533,8 @@ fn is_candidate_lan_ipv4(ip: Ipv4Addr) -> bool {
         && !ip.is_multicast()
 }
 
-fn collect_lan_origins(
+#[doc(hidden)]
+pub fn collect_lan_origins(
     bound_addr: SocketAddr,
     hostname: Option<&str>,
     lan_ipv4s: &[Ipv4Addr],
@@ -565,19 +548,15 @@ fn collect_lan_origins(
         origins.push(format!("https://{label}.local:{port}"));
     }
     for &ip in lan_ipv4s {
+        if origins.len() >= spark_workspace::delegations::MAX_INVITE_ORIGINS {
+            break;
+        }
         if is_candidate_lan_ipv4(ip) {
             let origin = format!("https://{ip}:{port}");
             if !origins.contains(&origin) {
                 origins.push(origin);
             }
         }
-    }
-    if origins.is_empty() {
-        let fallback = match bound_addr.ip() {
-            IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
-            IpAddr::V6(_) => IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
-        };
-        origins.push(format_https_origin(fallback, port));
     }
     origins
 }
@@ -690,10 +669,17 @@ mod tests {
             &[Ipv4Addr::new(192, 168, 1, 20)],
         );
         assert_eq!(origins, vec!["https://127.0.0.1:45678"]);
+
+        let v6_origins = collect_lan_origins(
+            SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 45678)),
+            Some("my-laptop"),
+            &[Ipv4Addr::new(192, 168, 1, 20)],
+        );
+        assert_eq!(v6_origins, vec!["https://[::1]:45678"]);
     }
 
     #[test]
-    fn collect_lan_origins_orders_mdns_then_filtered_lan_ipv4s() {
+    fn collect_lan_origins_orders_mdns_then_filtered_lan_ipv4s_and_caps_at_max() {
         let origins = collect_lan_origins(
             SocketAddr::from(([0, 0, 0, 0], 45678)),
             Some("My-Workstation.local."),
@@ -715,18 +701,35 @@ mod tests {
                 "https://10.0.0.7:45678",
             ]
         );
+
+        let many_ips: Vec<Ipv4Addr> = (1..=12).map(|i| Ipv4Addr::new(10, 0, 0, i)).collect();
+        let capped = collect_lan_origins(
+            SocketAddr::from(([0, 0, 0, 0], 45678)),
+            Some("my-workstation"),
+            &many_ips,
+        );
+        assert_eq!(
+            capped.len(),
+            spark_workspace::delegations::MAX_INVITE_ORIGINS
+        );
+        assert_eq!(capped[0], "https://my-workstation.local:45678");
+        assert_eq!(capped[7], "https://10.0.0.7:45678");
     }
 
     #[test]
-    fn collect_lan_origins_skips_invalid_or_localhost_hostnames_and_falls_back_when_empty() {
-        assert_eq!(
-            collect_lan_origins(
-                SocketAddr::from(([0, 0, 0, 0], 45678)),
-                Some("localhost"),
-                &[Ipv4Addr::LOCALHOST, Ipv4Addr::new(169, 254, 1, 1)],
-            ),
-            vec!["https://127.0.0.1:45678"]
-        );
+    fn collect_lan_origins_returns_empty_on_wildcard_bind_without_lan_address() {
+        assert!(collect_lan_origins(
+            SocketAddr::from(([0, 0, 0, 0], 45678)),
+            Some("localhost"),
+            &[Ipv4Addr::LOCALHOST, Ipv4Addr::new(169, 254, 1, 1)],
+        )
+        .is_empty());
+        assert!(collect_lan_origins(
+            SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 45678)),
+            None,
+            &[Ipv4Addr::LOCALHOST],
+        )
+        .is_empty());
         assert_eq!(valid_mdns_label("bad host!"), None);
         assert_eq!(valid_mdns_label("-leading"), None);
         assert_eq!(valid_mdns_label("trailing-"), None);

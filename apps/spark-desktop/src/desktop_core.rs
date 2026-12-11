@@ -1,11 +1,12 @@
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::thread;
 
 use serde::Serialize;
 use spark_common::paths::Environment;
 use spark_common::settings::SparkSettings;
+pub use spark_http::LanShareStatus as LanSharingStatus;
 use spark_server::RuntimeInitializationOptions;
 use tokio::sync::oneshot;
 
@@ -59,6 +60,8 @@ pub struct DesktopBootstrap {
 pub struct DesktopServer {
     notify_settings_changed: Box<dyn Fn(&str) + Send + Sync>,
     url: String,
+    runtime_handle: Option<tokio::runtime::Handle>,
+    lan_share: Option<Arc<spark_http::LanShareRuntime>>,
     shutdown: Option<oneshot::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -81,7 +84,37 @@ impl DesktopServer {
         Ok(())
     }
 
+    pub fn set_lan_sharing(
+        &self,
+        enabled: bool,
+        confirmed_warning: bool,
+        port: Option<u16>,
+    ) -> Result<LanSharingStatus, String> {
+        if enabled && !confirmed_warning {
+            return Err("Enabling LAN sharing requires explicit warning confirmation.".to_string());
+        }
+        let (Some(runtime_handle), Some(lan_share)) = (&self.runtime_handle, &self.lan_share)
+        else {
+            return Err("Desktop server is shutting down.".to_string());
+        };
+        let (tx, rx) = mpsc::sync_channel(1);
+        let lan_share = lan_share.clone();
+        runtime_handle.spawn(async move {
+            let result = if enabled {
+                lan_share.enable(port).await
+            } else {
+                lan_share.disable().await
+            };
+            let _ = tx.send(result.map_err(|error| error.0.to_string()));
+        });
+        rx.recv().map_err(|_| {
+            "Desktop server runtime stopped before completing LAN sharing update.".to_string()
+        })?
+    }
+
     pub fn request_shutdown(&mut self) {
+        let _ = self.lan_share.take();
+        let _ = self.runtime_handle.take();
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());
         }
@@ -89,6 +122,8 @@ impl DesktopServer {
     }
 
     pub fn shutdown(&mut self) {
+        let _ = self.lan_share.take();
+        let _ = self.runtime_handle.take();
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());
         }
@@ -273,9 +308,13 @@ pub fn start_desktop_server_with_before_build(
     settings.connections.server_host = Some(bind_host.to_owned());
     settings.connections.server_port = Some(local_addr.port());
     settings.connections.client_api_base_url = Some(url.clone());
+    type StartupPayload = (
+        Box<dyn Fn(&str) + Send + Sync>,
+        tokio::runtime::Handle,
+        Arc<spark_http::LanShareRuntime>,
+    );
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-    let (startup_tx, startup_rx) =
-        mpsc::channel::<Result<Box<dyn Fn(&str) + Send + Sync>, String>>();
+    let (startup_tx, startup_rx) = mpsc::channel::<Result<StartupPayload, String>>();
     let thread = thread::Builder::new()
         .name("spark-desktop-http".to_string())
         .spawn(move || {
@@ -291,6 +330,7 @@ pub fn start_desktop_server_with_before_build(
                     return;
                 }
             };
+            let runtime_handle = runtime.handle().clone();
             runtime.block_on(async move {
                 let listener = match tokio::net::TcpListener::from_std(listener) {
                     Ok(listener) => listener,
@@ -302,17 +342,23 @@ pub fn start_desktop_server_with_before_build(
                     }
                 };
                 // A failed build has already released the home lock and database.
-                let (app, notify, lan_share) =
-                    match spark_http::build_served_app(settings, local_addr, None, before_build) {
-                        Ok(built) => built,
-                        Err(error) => {
-                            let _ = startup_tx
-                                .send(Err(format!("Unable to initialize desktop server: {error}")));
-                            return;
-                        }
-                    };
+                let (app, notify, lan_share) = match spark_http::build_served_app(
+                    settings,
+                    local_addr,
+                    None,
+                    true,
+                    before_build,
+                ) {
+                    Ok(built) => built,
+                    Err(error) => {
+                        let _ = startup_tx
+                            .send(Err(format!("Unable to initialize desktop server: {error}")));
+                        return;
+                    }
+                };
+                let lan_share = Arc::new(lan_share);
                 lan_share.start_if_enabled().await;
-                let _ = startup_tx.send(Ok(Box::new(notify)));
+                let _ = startup_tx.send(Ok((Box::new(notify), runtime_handle, lan_share.clone())));
                 let _ = spark_http::serve(listener, app, async {
                     let _ = shutdown_rx.await;
                 })
@@ -321,12 +367,14 @@ pub fn start_desktop_server_with_before_build(
             });
         })
         .map_err(|error| format!("Unable to spawn desktop server thread: {error}"))?;
-    let notify_settings_changed = startup_rx
+    let (notify_settings_changed, runtime_handle, lan_share) = startup_rx
         .recv()
         .map_err(|error| format!("Desktop server startup channel closed: {error}"))??;
     Ok(DesktopServer {
         notify_settings_changed,
         url,
+        runtime_handle: Some(runtime_handle),
+        lan_share: Some(lan_share),
         shutdown: Some(shutdown_tx),
         thread: Some(thread),
     })

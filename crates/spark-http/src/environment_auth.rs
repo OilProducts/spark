@@ -8,22 +8,27 @@
 //! proxy on this host adds a forwarded header to what it relays, so its
 //! requests need a token.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use hyper::body::{Body as _, Frame, SizeHint};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use spark_common::paths::{Environment, ProcessEnvironment};
 use spark_common::settings::SparkSettings;
 use spark_storage::environment::{EnvironmentRepository, PROTOCOL_VERSION, UI_API_VERSION};
+use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
 use crate::{HttpAppState, WorkspaceApiError};
 
@@ -209,9 +214,131 @@ fn unauthorized() -> Response {
         .into_response()
 }
 
+/// Tracks live responses authenticated by each peer `token_id` so revoking a
+/// token immediately terminates its open streams without affecting other peers
+/// or the local owner.
+#[derive(Default)]
+struct PeerTokenStreamsInner {
+    active: HashMap<String, Weak<CancellationToken>>,
+    // ponytail: process-lifetime set of explicitly revoked token UUIDs so a
+    // revoke racing between DB lookup and stream subscription still cancels.
+    revoked: HashSet<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct PeerTokenStreams {
+    inner: Mutex<PeerTokenStreamsInner>,
+}
+
+impl PeerTokenStreams {
+    pub(crate) fn subscribe(&self, token_id: &str) -> Arc<CancellationToken> {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if inner.revoked.contains(token_id) {
+            let token = CancellationToken::new();
+            token.cancel();
+            return Arc::new(token);
+        }
+        if let Some(existing) = inner.active.get(token_id).and_then(Weak::upgrade) {
+            return existing;
+        }
+        if inner.active.len() >= 64 {
+            inner.active.retain(|_, weak| weak.strong_count() > 0);
+        }
+        let token = Arc::new(CancellationToken::new());
+        inner
+            .active
+            .insert(token_id.to_string(), Arc::downgrade(&token));
+        token
+    }
+
+    pub(crate) fn revoke(&self, token_id: &str) {
+        let cancel = {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            inner.revoked.insert(token_id.to_string());
+            inner
+                .active
+                .remove(token_id)
+                .and_then(|weak| weak.upgrade())
+        };
+        if let Some(cancel) = cancel {
+            cancel.cancel();
+        }
+    }
+}
+
+struct RevocableBody {
+    inner: Option<Body>,
+    _token: Arc<CancellationToken>,
+    cancelled: Pin<Box<WaitForCancellationFutureOwned>>,
+}
+
+impl hyper::body::Body for RevocableBody {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        if self.cancelled.as_mut().poll(cx).is_ready() {
+            let truncated = self
+                .inner
+                .as_ref()
+                .is_some_and(|body| body.size_hint().exact().is_some());
+            self.inner = None;
+            return if truncated {
+                Poll::Ready(Some(Err(axum::Error::new(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionAborted,
+                    "peer token revoked",
+                )))))
+            } else {
+                Poll::Ready(None)
+            };
+        }
+        let Some(inner) = self.inner.as_mut() else {
+            return Poll::Ready(None);
+        };
+        Pin::new(inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner
+            .as_ref()
+            .is_none_or(hyper::body::Body::is_end_stream)
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner
+            .as_ref()
+            .map_or_else(SizeHint::default, hyper::body::Body::size_hint)
+    }
+}
+
+fn revoke_body_on_cancel(response: Response, cancel: Arc<CancellationToken>) -> Response {
+    let (parts, body) = response.into_parts();
+    if body.is_end_stream() {
+        return Response::from_parts(parts, body);
+    }
+    let cancelled = Box::pin((*cancel).clone().cancelled_owned());
+    Response::from_parts(
+        parts,
+        Body::new(RevocableBody {
+            inner: Some(body),
+            _token: cancel,
+            cancelled,
+        }),
+    )
+}
+
 /// The trust rule, applied before any handler reads the request body.
 pub(crate) async fn require_trust(
-    State(settings): State<Arc<SparkSettings>>,
+    State(state): State<HttpAppState>,
     mut request: Request,
     next: Next,
 ) -> Response {
@@ -223,7 +350,7 @@ pub(crate) async fn require_trust(
     // bound host still presents its token and must not revoke it, and a
     // revoked peer token must never fall back to local-owner access.
     if let Some(secret) = bearer(request.headers()).map(str::to_string) {
-        let data_dir = settings.data_dir.clone();
+        let data_dir = state.settings.data_dir.clone();
         let status = match crate::run_blocking(move || {
             EnvironmentRepository::new(&data_dir).peer_token_status(&secret)
         })
@@ -235,10 +362,15 @@ pub(crate) async fn require_trust(
         };
         match status {
             spark_storage::environment::PeerTokenStatus::Active(token_id) => {
+                let cancel = state.peer_streams.subscribe(&token_id);
+                if cancel.is_cancelled() {
+                    return unauthorized();
+                }
                 request
                     .extensions_mut()
                     .insert(AuthenticatedPeerToken(token_id));
-                return next.run(request).await;
+                let response = next.run(request).await;
+                return revoke_body_on_cancel(response, cancel);
             }
             spark_storage::environment::PeerTokenStatus::Revoked => return unauthorized(),
             spark_storage::environment::PeerTokenStatus::Unknown => {}
@@ -250,64 +382,11 @@ pub(crate) async fn require_trust(
     unauthorized()
 }
 
-static RAW_HOSTNAME: OnceLock<Option<String>> = OnceLock::new();
-static DISPLAY_NAME: OnceLock<String> = OnceLock::new();
-
-/// The machine's raw OS hostname, read once without the `"Spark"` fallback.
-pub(crate) fn raw_hostname() -> Option<String> {
-    RAW_HOSTNAME
-        .get_or_init(|| {
-            let nonempty =
-                |name: String| Some(name.trim().to_string()).filter(|name| !name.is_empty());
-            computer_name(&ProcessEnvironment)
-                .and_then(nonempty)
-                .or_else(|| {
-                    std::process::Command::new("hostname")
-                        .output()
-                        .ok()
-                        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-                        .and_then(nonempty)
-                })
-        })
-        .clone()
-}
-
-/// The machine's name, read once.
-// ponytail: COMPUTERNAME (Windows only), then `hostname`; falls back to "Spark".
-fn display_name() -> &'static str {
-    DISPLAY_NAME.get_or_init(|| resolve_display_name(raw_hostname(), || None))
-}
-
 pub(crate) async fn display_name_async() -> Result<&'static str, WorkspaceApiError> {
-    if let Some(name) = DISPLAY_NAME.get() {
-        return Ok(name.as_str());
+    if let Some(name) = spark_common::cached_machine_display_name() {
+        return Ok(name);
     }
-    crate::run_blocking(display_name).await
-}
-
-/// `COMPUTERNAME` names the machine only on Windows; elsewhere a stray value
-/// must never override `hostname`.
-#[cfg(windows)]
-fn computer_name(env: &impl Environment) -> Option<String> {
-    env.get_var("COMPUTERNAME")
-}
-
-#[cfg(not(windows))]
-fn computer_name(_env: &impl Environment) -> Option<String> {
-    None
-}
-
-/// The first trimmed, nonempty name of `computer_name`, then `hostname`;
-/// otherwise "Spark".
-fn resolve_display_name(
-    computer_name: Option<String>,
-    hostname: impl FnOnce() -> Option<String>,
-) -> String {
-    let nonempty = |name: String| Some(name.trim().to_string()).filter(|name| !name.is_empty());
-    computer_name
-        .and_then(nonempty)
-        .or_else(|| hostname().and_then(nonempty))
-        .unwrap_or_else(|| "Spark".to_string())
+    crate::run_blocking(spark_common::machine_display_name).await
 }
 
 /// `GET /environment`: public, readable from any page, so a client can check
@@ -452,6 +531,13 @@ pub(crate) async fn put_sharing(
     let request = serde_json::from_slice::<UpdateLanSharingRequest>(&body).map_err(|error| {
         spark_workspace::WorkspaceError::Validation(format!("Invalid request: {error}"))
     })?;
+    if request.enabled && state.lan_share.require_native_enable() {
+        return Err(spark_workspace::WorkspaceError::Forbidden(
+            "Enabling LAN sharing in Spark Desktop requires confirming in the Spark Desktop app."
+                .to_string(),
+        )
+        .into());
+    }
     if request.enabled && request.confirmed != Some(true) {
         return Err(spark_workspace::WorkspaceError::Validation(
             "Enabling LAN sharing requires explicit confirmation (confirmed: true).".to_string(),
@@ -459,7 +545,7 @@ pub(crate) async fn put_sharing(
         .into());
     }
     let status = if request.enabled {
-        let lan_router = crate::app::router_from_state(state.without_lan_share_guard());
+        let lan_router = crate::app::router_from_state(state.clone());
         state.lan_share.enable(lan_router, request.port).await?
     } else {
         state.lan_share.disable().await?
@@ -498,6 +584,12 @@ pub(crate) async fn create_invite(
         )
         .into());
     };
+    if origins.is_empty() {
+        return Err(spark_workspace::WorkspaceError::Validation(
+            "No reachable local network address was found for this machine.".to_string(),
+        )
+        .into());
+    }
     let display_name = display_name_async().await?.to_string();
     let environment_id = state.conversation_store.environment_id().to_string();
     let label = request.label.trim().to_string();
@@ -548,9 +640,17 @@ pub(crate) fn workspace_router() -> Router<HttpAppState> {
 
 async fn create_pairing_code(
     State(state): State<HttpAppState>,
+    current: Option<Extension<AuthenticatedPeerToken>>,
+    require_peer: Option<Extension<RequirePeerToken>>,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Response, WorkspaceApiError> {
+    if current.is_some() || require_peer.is_some() {
+        return Err(spark_workspace::WorkspaceError::Forbidden(
+            "Only the local machine owner can create pairing codes.".to_string(),
+        )
+        .into());
+    }
     let request = if body.is_empty() {
         PairingCodeRequest::default()
     } else if !crate::is_json_content_type(&headers) {
@@ -601,7 +701,7 @@ async fn list_tokens(
 /// A peer cannot revoke the token its own connection uses; the owner, or
 /// another peer, can.
 async fn revoke_token(
-    State(settings): State<Arc<SparkSettings>>,
+    State(state): State<HttpAppState>,
     current: Option<Extension<AuthenticatedPeerToken>>,
     Path(token_id): Path<String>,
 ) -> Result<Json<Value>, WorkspaceApiError> {
@@ -611,9 +711,10 @@ async fn revoke_token(
         )
         .into());
     }
+    let data_dir = state.settings.data_dir.clone();
     let token_id_for_work = token_id.clone();
     crate::run_blocking_result(move || {
-        let repository = EnvironmentRepository::new(&settings.data_dir);
+        let repository = EnvironmentRepository::new(&data_dir);
         let revoked = repository
             .revoke_token(&token_id_for_work)
             .map_err(spark_workspace::WorkspaceError::from)?;
@@ -631,35 +732,6 @@ async fn revoke_token(
         Ok(())
     })
     .await?;
+    state.peer_streams.revoke(&token_id);
     Ok(Json(json!({"token_id": token_id, "revoked": true})))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn display_name_prefers_a_nonempty_computer_name_then_hostname_then_spark() {
-        let host = || Some(" host-box\n".to_string());
-        assert_eq!(
-            resolve_display_name(Some(" win-box ".into()), host),
-            "win-box"
-        );
-        assert_eq!(resolve_display_name(Some(" \t".into()), host), "host-box");
-        assert_eq!(resolve_display_name(None, host), "host-box");
-        assert_eq!(resolve_display_name(Some(String::new()), || None), "Spark");
-        assert_eq!(resolve_display_name(None, || Some("\n".into())), "Spark");
-    }
-
-    #[test]
-    fn only_windows_reads_computer_name() {
-        let env = [("COMPUTERNAME".to_string(), "other-box".to_string())];
-        let name = resolve_display_name(computer_name(&env), || Some("host-box".into()));
-        let expected = if cfg!(windows) {
-            "other-box"
-        } else {
-            "host-box"
-        };
-        assert_eq!(name, expected);
-    }
 }

@@ -3703,4 +3703,313 @@ mod tls_proxy_pinning_contracts {
         let _ = task_a.await;
         lan_a.shutdown().await;
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn revoking_peer_token_closes_only_its_open_sse_streams_and_pairing_codes_are_owner_only()
+    {
+        let temp = tempfile::tempdir().expect("temp");
+        let cfg = settings(temp.path());
+        let http = plain_async_client();
+        let (base, lan_share, stop, task) = start_loopback_server(&cfg).await;
+
+        let enabled: Value = http
+            .put(format!("{base}/environment/sharing"))
+            .json(&json!({"enabled": true, "confirmed": true}))
+            .send()
+            .await
+            .expect("enable sharing")
+            .json()
+            .await
+            .expect("enabled json");
+        let cert = enabled["cert_sha256"].as_str().expect("cert").to_string();
+        let lan_origin = enabled["origins"][0]
+            .as_str()
+            .expect("lan origin")
+            .to_string();
+        let pinned = pinned_async_client(&cert);
+
+        // Pair two independent peer tokens (A and B).
+        let pair_peer = |label: &'static str| {
+            let http = http.clone();
+            let base = base.clone();
+            async move {
+                let code: Value = http
+                    .post(format!("{base}/workspace/api/environment/pairing-codes"))
+                    .json(&json!({"label": label}))
+                    .send()
+                    .await
+                    .expect("create code")
+                    .json()
+                    .await
+                    .expect("code json");
+                let paired: Value = http
+                    .post(format!("{base}/environment/pair"))
+                    .json(&json!({"code": code["code"]}))
+                    .send()
+                    .await
+                    .expect("pair")
+                    .json()
+                    .await
+                    .expect("paired json");
+                (
+                    paired["token_id"].as_str().expect("token_id").to_string(),
+                    paired["token"].as_str().expect("token").to_string(),
+                )
+            }
+        };
+        let (token_a_id, token_a_secret) = pair_peer("peer-a").await;
+        let (_token_b_id, token_b_secret) = pair_peer("peer-b").await;
+
+        // Peer tokens cannot create pairing codes (403 Forbidden), whether on LAN TLS or loopback.
+        for (url_base, client) in [(lan_origin.as_str(), &pinned), (base.as_str(), &http)] {
+            let resp = client
+                .post(format!(
+                    "{url_base}/workspace/api/environment/pairing-codes"
+                ))
+                .bearer_auth(&token_a_secret)
+                .json(&json!({"label": "unauthorized-escalation"}))
+                .send()
+                .await
+                .expect("peer pairing-code request");
+            assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+            let body: Value = resp.json().await.expect("403 json");
+            assert_eq!(
+                body["detail"],
+                "Only the local machine owner can create pairing codes."
+            );
+        }
+
+        // Open 3 live SSE streams: Token A (LAN TLS), Token B (LAN TLS), and local owner (HTTP).
+        let sse_query = "/workspace/api/live/events?include_projects=true";
+        let mut stream_a = pinned
+            .get(format!("{lan_origin}{sse_query}"))
+            .bearer_auth(&token_a_secret)
+            .send()
+            .await
+            .expect("open stream A");
+        assert_eq!(stream_a.status(), reqwest::StatusCode::OK);
+        let mut stream_b = pinned
+            .get(format!("{lan_origin}{sse_query}"))
+            .bearer_auth(&token_b_secret)
+            .send()
+            .await
+            .expect("open stream B");
+        assert_eq!(stream_b.status(), reqwest::StatusCode::OK);
+        let mut stream_owner = http
+            .get(format!("{base}{sse_query}"))
+            .send()
+            .await
+            .expect("open owner stream");
+        assert_eq!(stream_owner.status(), reqwest::StatusCode::OK);
+
+        // Drain initial snapshot frame from all three streams so all three are actively streaming.
+        for (name, stream) in [
+            ("token A", &mut stream_a),
+            ("token B", &mut stream_b),
+            ("owner", &mut stream_owner),
+        ] {
+            let initial = tokio::time::timeout(Duration::from_secs(5), stream.chunk())
+                .await
+                .unwrap_or_else(|_| panic!("{name} initial chunk timed out"))
+                .unwrap_or_else(|e| panic!("{name} initial chunk error: {e}"))
+                .unwrap_or_else(|| panic!("{name} stream closed prematurely"));
+            assert!(!initial.is_empty(), "{name} initial frame empty");
+        }
+
+        // Revoke Token A.
+        let revoke = http
+            .post(format!(
+                "{base}/workspace/api/environment/tokens/{token_a_id}/revoke"
+            ))
+            .send()
+            .await
+            .expect("revoke token A");
+        assert_eq!(revoke.status(), reqwest::StatusCode::OK);
+
+        // Token A's open SSE stream MUST close immediately (well below the 15s keepalive).
+        let started = Instant::now();
+        let closed_a = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match stream_a.chunk().await {
+                    Ok(Some(_)) => continue,
+                    Ok(None) | Err(_) => break,
+                }
+            }
+        })
+        .await;
+        assert!(
+            closed_a.is_ok(),
+            "revoked token A SSE stream did not close immediately ({:?})",
+            started.elapsed()
+        );
+
+        // Trigger a live projects update and verify both Token B's and local owner's open SSE
+        // streams remain alive and receive the new event frame.
+        let project_dir = temp.path().join("live-project");
+        fs::create_dir_all(&project_dir).expect("project dir");
+        let reg = http
+            .post(format!("{base}/workspace/api/projects/register"))
+            .json(&json!({"project_path": project_dir}))
+            .send()
+            .await
+            .expect("register project");
+        assert_eq!(reg.status(), reqwest::StatusCode::OK);
+
+        for (name, stream) in [("token B", &mut stream_b), ("owner", &mut stream_owner)] {
+            let next_chunk = tokio::time::timeout(Duration::from_secs(5), stream.chunk())
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("{name} did not receive live event after token A revoke")
+                })
+                .unwrap_or_else(|e| panic!("{name} stream error after token A revoke: {e}"))
+                .unwrap_or_else(|| {
+                    panic!("{name} stream closed unexpectedly after token A revoke")
+                });
+            let text = String::from_utf8_lossy(&next_chunk);
+            assert!(
+                text.contains("projects"),
+                "{name} expected live projects event, got: {text}"
+            );
+        }
+
+        drop(stream_b);
+        drop(stream_owner);
+        let _ = stop.send(());
+        let _ = task.await;
+        lan_share.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wildcard_lan_bind_without_lan_address_fails_invite_creation_cleanly() {
+        let temp = tempfile::tempdir().expect("temp");
+        let cfg = settings(temp.path());
+        let store = spark_storage::ConversationStore::open(&cfg.data_dir).expect("open store");
+        let backend =
+            spark_workspace::WorkspaceConversationService::default_agent_turn_backend(&cfg);
+        let (app, lan_share) = spark_http::build_app_with_lan_share(
+            cfg.clone(),
+            store,
+            backend,
+            std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+        )
+        .expect("build app with wildcard lan share");
+        lan_share
+            .controller()
+            .set_origin_resolver_for_tests(|addr| {
+                spark_http::collect_lan_origins(
+                    addr,
+                    Some("localhost"),
+                    &[std::net::Ipv4Addr::LOCALHOST],
+                )
+            })
+            .await;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let base = spark_http::listener_url(listener.local_addr().expect("addr"));
+        let (stop, stop_rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _ = spark_http::serve(listener, app, async move {
+                let _ = stop_rx.await;
+            })
+            .await;
+        });
+
+        let http = plain_async_client();
+        let enabled: Value = http
+            .put(format!("{base}/environment/sharing"))
+            .json(&json!({"enabled": true, "confirmed": true}))
+            .send()
+            .await
+            .expect("enable sharing")
+            .json()
+            .await
+            .expect("enabled json");
+        assert_eq!(enabled["enabled"], true);
+        assert_eq!(enabled["active"], true);
+        assert_eq!(
+            enabled["origins"],
+            json!([]),
+            "wildcard bind with no LAN address must not fall back to 127.0.0.1"
+        );
+
+        let invite_resp = http
+            .post(format!("{base}/environment/invites"))
+            .json(&json!({}))
+            .send()
+            .await
+            .expect("create invite");
+        assert_eq!(invite_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+        let detail: Value = invite_resp.json().await.expect("invite error json");
+        assert_eq!(
+            detail["detail"],
+            "No reachable local network address was found for this machine."
+        );
+
+        let _ = stop.send(());
+        let _ = task.await;
+        lan_share.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unlabeled_invite_redemption_defaults_peer_token_label_to_connecting_display_name() {
+        let temp_a = tempfile::tempdir().expect("temp a");
+        let temp_b = tempfile::tempdir().expect("temp b");
+        let cfg_a = settings(temp_a.path());
+        let cfg_b = settings(temp_b.path());
+        let http = plain_async_client();
+        let (base_a, lan_a, stop_a, task_a) = start_loopback_server(&cfg_a).await;
+        let (base_b, lan_b, stop_b, task_b) = start_loopback_server(&cfg_b).await;
+
+        let enabled = http
+            .put(format!("{base_b}/environment/sharing"))
+            .json(&json!({"enabled": true, "confirmed": true}))
+            .send()
+            .await
+            .expect("enable sharing on B");
+        assert_eq!(enabled.status(), reqwest::StatusCode::OK);
+
+        // Create invite on B WITHOUT setting a label.
+        let invite_json: Value = http
+            .post(format!("{base_b}/environment/invites"))
+            .json(&json!({}))
+            .send()
+            .await
+            .expect("create unlabeled invite")
+            .json()
+            .await
+            .expect("invite json");
+        let raw_invite = invite_json["invite"].as_str().expect("invite string");
+
+        // Redeem on A without --label.
+        let link_resp = http
+            .post(format!("{base_a}/workspace/api/environments/links"))
+            .json(&json!({"invite": raw_invite}))
+            .send()
+            .await
+            .expect("redeem invite");
+        assert_eq!(link_resp.status(), reqwest::StatusCode::OK);
+
+        let tokens_json: Value = http
+            .get(format!("{base_b}/workspace/api/environment/tokens"))
+            .send()
+            .await
+            .expect("list tokens on B")
+            .json()
+            .await
+            .expect("tokens json");
+        let label = tokens_json["tokens"][0]["label"]
+            .as_str()
+            .expect("token label");
+        assert_eq!(label, spark_common::machine_display_name());
+        assert!(!label.starts_with("Spark environment "));
+
+        let _ = stop_b.send(());
+        let _ = task_b.await;
+        lan_b.shutdown().await;
+        let _ = stop_a.send(());
+        let _ = task_a.await;
+        lan_a.shutdown().await;
+    }
 }

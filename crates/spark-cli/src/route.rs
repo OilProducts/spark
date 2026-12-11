@@ -10,7 +10,7 @@ use crate::cli::{CONNECTION_PROVIDERS, USAGE_PROVIDERS};
 use crate::conversations::new_conversation_id;
 use crate::input::{
     env_conversation_handle, env_mission_id, env_project_path, env_run_id, json_input, launch_body,
-    message_input, model_fields, put, switch_of, value_of, RuntimeStdin,
+    message_input, model_fields, put, switch_of, text_from_flag_or_stdin, value_of, RuntimeStdin,
 };
 use crate::output::{usage_error, CommandOutput};
 use crate::plan::{encode, encode_path_segments, query};
@@ -870,8 +870,12 @@ pub(crate) fn route(
         ),
         ["environment", "link", "add"] => {
             let mut link = Map::new();
+            put(
+                &mut link,
+                "invite",
+                text_from_flag_or_stdin(m, "invite", stdin)?,
+            );
             for (flag, key) in [
-                ("invite", "invite"),
                 ("origin", "origin"),
                 ("expected-id", "expected_id"),
                 ("code", "code"),

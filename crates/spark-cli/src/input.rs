@@ -168,23 +168,35 @@ pub(crate) fn value_of(m: &ArgMatches, id: &str) -> Option<String> {
     m.try_get_one::<String>(id).ok().flatten().cloned()
 }
 
+/// Reads `--{flag}`, resolving `-` from stdin (trimming surrounding whitespace)
+/// and rejecting empty/whitespace-only stdin with a usage error.
+pub(crate) fn text_from_flag_or_stdin(
+    m: &ArgMatches,
+    flag: &str,
+    stdin: &mut RuntimeStdin,
+) -> Result<Option<String>, CommandOutput> {
+    match value_of(m, flag) {
+        None => Ok(None),
+        Some(value) if value == "-" => {
+            let text = stdin.read(flag)?;
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Err(usage_error(format!(
+                    "--{flag} from stdin must not be empty."
+                )));
+            }
+            Ok(Some(trimmed.to_string()))
+        }
+        Some(value) => Ok(Some(value)),
+    }
+}
+
 /// Reads `--message`, resolving `-` from stdin and rejecting empty/whitespace stdin.
 pub(crate) fn message_input(
     m: &ArgMatches,
     stdin: &mut RuntimeStdin,
 ) -> Result<Option<String>, CommandOutput> {
-    match value_of(m, "message") {
-        None => Ok(None),
-        Some(message) if message == "-" => {
-            let text = stdin.read("message")?;
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                return Err(usage_error("--message from stdin must not be empty."));
-            }
-            Ok(Some(trimmed.to_string()))
-        }
-        Some(message) => Ok(Some(message)),
-    }
+    text_from_flag_or_stdin(m, "message", stdin)
 }
 
 pub(crate) fn switch_of(m: &ArgMatches, id: &str) -> bool {

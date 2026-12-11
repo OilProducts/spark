@@ -5195,4 +5195,31 @@ fn environment_sharing_invite_and_link_invite_commands_route_and_enforce_exclusi
         assert_eq!(err.exit_code, 2);
         assert!(!err.stderr.contains(secret_invite), "{}", err.stderr);
     }
+
+    // --invite - reads the invite from stdin, trims surrounding whitespace, and rejects empty stdin.
+    let stdin_invite = request_plan_with_args_env_and_stdin(
+        ["spark", "environment", "link", "add", "--invite", "-"],
+        &env,
+        "  spark-invite-v1:eyJ2IjoxfQ \n",
+    )
+    .expect("link add --invite - plan");
+    assert_eq!(stdin_invite.method, HttpMethod::Post);
+    assert_eq!(stdin_invite.path, "/workspace/api/environments/links");
+    assert_eq!(
+        stdin_invite.body,
+        Some(serde_json::json!({
+            "invite": "spark-invite-v1:eyJ2IjoxfQ"
+        }))
+    );
+
+    for empty_stdin in ["", "   \n\t  "] {
+        let err = request_plan_with_args_env_and_stdin(
+            ["spark", "environment", "link", "add", "--invite", "-"],
+            &env,
+            empty_stdin,
+        )
+        .expect_err("empty stdin for --invite - must fail");
+        assert_eq!(err.exit_code, 2);
+        assert!(err.stderr.contains("--invite"), "{}", err.stderr);
+    }
 }

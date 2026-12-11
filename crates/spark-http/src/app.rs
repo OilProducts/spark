@@ -15,7 +15,8 @@ use tower_http::compression::CompressionLayer;
 
 use crate::attractor::attractor_dispatch;
 use crate::background::log_trigger_issues;
-use crate::lan_share::{LanShareController, LanShareRuntime, LanShareShutdownGuard};
+use crate::environment_auth::PeerTokenStreams;
+use crate::lan_share::{LanShareController, LanShareRuntime};
 use crate::live_hub::WorkspaceLiveHub;
 use crate::run_side_effects::{RunSideEffectBatch, RunSideEffectTask};
 use crate::state::HttpAppState;
@@ -62,6 +63,7 @@ pub fn build_served_app(
     settings: SparkSettings,
     listener: std::net::SocketAddr,
     companion: Option<std::net::SocketAddr>,
+    require_native_lan_enable: bool,
     install_agent_api: impl FnOnce(spark_agent_adapter::AgentApi) -> Result<(), String>,
 ) -> Result<
     (
@@ -97,6 +99,7 @@ pub fn build_served_app(
         attractor_api::harness_runtime_handler_runner_factory(),
         Arc::new(RustLlmAgentTurnBackend::new()),
         IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        require_native_lan_enable,
     );
     Ok((
         app,
@@ -210,6 +213,7 @@ pub fn build_app_with_lan_share(
         attractor_api::default_runtime_handler_runner_factory(),
         agent_turn_backend,
         lan_bind_host,
+        false,
     );
     Ok((app, lan_share))
 }
@@ -227,6 +231,7 @@ pub(crate) fn build_app_with_live_hub(
         runtime_handler_runner_factory,
         agent_turn_backend,
         IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        false,
     );
     Ok((app, live_hub))
 }
@@ -237,6 +242,7 @@ fn build_app_on_store(
     runtime_handler_runner_factory: attractor_api::RuntimeHandlerRunnerFactory,
     agent_turn_backend: Arc<dyn AgentTurnBackend>,
     lan_bind_host: IpAddr,
+    require_native_lan_enable: bool,
 ) -> (Router, Arc<WorkspaceLiveHub>, LanShareRuntime) {
     let live_hub = Arc::new(WorkspaceLiveHub::new(&conversation_store));
     let settings = Arc::new(settings);
@@ -326,8 +332,8 @@ fn build_app_on_store(
     let lan_share = Arc::new(LanShareController::new(
         settings.data_dir.clone(),
         lan_bind_host,
+        require_native_lan_enable,
     ));
-    let lan_share_guard = Arc::new(LanShareShutdownGuard::new(lan_share.clone()));
     let state = HttpAppState {
         claude_connection: Arc::new(Mutex::new(Default::default())),
         codex_connection: Arc::new(Mutex::new(Default::default())),
@@ -339,7 +345,7 @@ fn build_app_on_store(
         trigger_source_loop: None,
         run_side_effects,
         lan_share: lan_share.clone(),
-        lan_share_guard: Some(lan_share_guard),
+        peer_streams: Arc::new(PeerTokenStreams::default()),
     };
 
     // 4. Start background trigger/delegation loops and run startup recovery.
@@ -366,16 +372,14 @@ fn build_app_on_store(
             eprintln!("Unable to launch admitted delegations: {error}");
         }
     }
-    let lan_router = router_from_state(state.without_lan_share_guard());
+    let lan_router = router_from_state(state.clone());
     let app = router_from_state(state);
     (app, live_hub, LanShareRuntime::new(lan_share, lan_router))
 }
 
 pub(crate) fn router_from_state(state: HttpAppState) -> Router {
-    let trust = axum::middleware::from_fn_with_state(
-        state.settings.clone(),
-        environment_auth::require_trust,
-    );
+    let trust =
+        axum::middleware::from_fn_with_state(state.clone(), environment_auth::require_trust);
     let environment_id = HeaderValue::from_str(state.conversation_store.environment_id())
         .expect("the environment ID is a UUID");
     Router::new()

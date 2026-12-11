@@ -377,7 +377,12 @@ fn desktop_permissions_are_restricted_to_expected_commands_and_origins() {
     assert_eq!(
         desktop["permission"][0]["commands"],
         serde_json::json!({
-            "allow": ["desktop_client_identity", "desktop_server_settings", "set_desktop_remote_access_enabled"]
+            "allow": [
+                "desktop_client_identity",
+                "desktop_server_settings",
+                "set_desktop_remote_access_enabled",
+                "set_desktop_lan_sharing_enabled"
+            ]
         })
     );
     assert_eq!(
@@ -740,6 +745,97 @@ fn the_app_server_gives_an_agent_launched_at_startup_its_home_and_url() {
         "{env}"
     );
     assert!(has(format!("SPARK_HOME={}", data_dir.display())), "{env}");
+    server.shutdown();
+}
+
+#[test]
+fn desktop_server_enforces_native_lan_sharing_confirmation_boundary() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = DesktopPaths::new(temp.path().join("data"), temp.path().join("config"));
+    let bootstrap =
+        bootstrap_desktop_runtime(&DesktopServerSettings::default(), &spark_home(&paths)).unwrap();
+    let mut server = start_desktop_server(bootstrap.settings, LOCAL_BIND_HOST).unwrap();
+    let client = http_client();
+
+    // HTTP PUT /environment/sharing with enabled: true MUST return 403 Forbidden in Desktop mode
+    // and leave LAN sharing disabled.
+    let forbidden = client
+        .put(format!("{}environment/sharing", server.url()))
+        .json(&serde_json::json!({"enabled": true, "confirmed": true}))
+        .send()
+        .unwrap();
+    assert_eq!(forbidden.status(), reqwest::StatusCode::FORBIDDEN);
+    let forbidden_body: serde_json::Value = forbidden.json().unwrap();
+    assert_eq!(
+        forbidden_body["detail"],
+        "Enabling LAN sharing in Spark Desktop requires confirming in the Spark Desktop app."
+    );
+    let status: serde_json::Value = client
+        .get(format!("{}environment/sharing", server.url()))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(status["enabled"], false);
+    assert_eq!(status["active"], false);
+
+    // Native enable without warning confirmation fails and leaves sharing disabled.
+    let unconfirmed_err = server
+        .set_lan_sharing(true, false, None)
+        .expect_err("unconfirmed native enable must fail");
+    assert!(
+        unconfirmed_err.to_ascii_lowercase().contains("confirm"),
+        "{unconfirmed_err}"
+    );
+    let status: serde_json::Value = client
+        .get(format!("{}environment/sharing", server.url()))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(status["enabled"], false);
+    assert_eq!(status["active"], false);
+
+    // Native enable with confirmation activates LAN sharing live without restart.
+    let enabled = server
+        .set_lan_sharing(true, true, None)
+        .expect("confirmed native enable should succeed");
+    assert!(enabled.enabled);
+    assert!(enabled.active);
+    assert!(enabled.port.is_some());
+
+    let live_status: serde_json::Value = client
+        .get(format!("{}environment/sharing", server.url()))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(live_status["enabled"], true);
+    assert_eq!(live_status["active"], true);
+    assert_eq!(live_status["port"], serde_json::json!(enabled.port));
+
+    // HTTP PUT /environment/sharing with enabled: false still works for local-owner requests.
+    let disabled = client
+        .put(format!("{}environment/sharing", server.url()))
+        .json(&serde_json::json!({"enabled": false}))
+        .send()
+        .unwrap();
+    assert_eq!(disabled.status(), reqwest::StatusCode::OK);
+    let disabled_body: serde_json::Value = disabled.json().unwrap();
+    assert_eq!(disabled_body["enabled"], false);
+    assert_eq!(disabled_body["active"], false);
+
+    // Native enable & disable round-trip also works cleanly.
+    let reenabled = server
+        .set_lan_sharing(true, true, None)
+        .expect("re-enable via native command");
+    assert!(reenabled.active);
+    let redisabled = server
+        .set_lan_sharing(false, false, None)
+        .expect("disable via native command");
+    assert!(!redisabled.enabled);
+    assert!(!redisabled.active);
+
     server.shutdown();
 }
 

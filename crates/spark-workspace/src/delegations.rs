@@ -37,8 +37,12 @@ pub const FOLLOW_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// The longest one `wait` request holds.
 pub const MAX_WAIT: Duration = Duration::from_secs(30);
-/// How long invite redemption waits on each candidate origin probe.
-const INVITE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Shared wall-clock deadline across all concurrent candidate origin probes during invite redemption.
+const INVITE_PROBE_DEADLINE: Duration = Duration::from_secs(10);
+/// Maximum length in bytes of an encoded invite string.
+pub const MAX_INVITE_BYTES: usize = 4096;
+/// Maximum number of candidate origins permitted in an invite.
+pub const MAX_INVITE_ORIGINS: usize = 8;
 /// Prefix for opaque copyable LAN invite strings.
 pub const INVITE_PREFIX: &str = "spark-invite-v1:";
 /// Supported invite payload schema version.
@@ -161,6 +165,11 @@ fn validate_and_normalize_invite(invite: &EnvironmentInvite) -> WorkspaceResult<
     if code.is_empty() {
         return Err(validation("Invite is missing a pairing code."));
     }
+    if invite.origins.len() > MAX_INVITE_ORIGINS {
+        return Err(validation(format!(
+            "Invite contains too many origins; at most {MAX_INVITE_ORIGINS} are allowed."
+        )));
+    }
     let mut origins = Vec::with_capacity(invite.origins.len());
     for raw_origin in &invite.origins {
         let normalized = normalize_origin(raw_origin).map_err(|_| {
@@ -196,16 +205,24 @@ pub fn encode_invite(invite: &EnvironmentInvite) -> WorkspaceResult<String> {
     let normalized = validate_and_normalize_invite(invite)?;
     let json = serde_json::to_vec(&normalized)
         .map_err(|_| WorkspaceError::Internal("Failed to serialize invite.".to_string()))?;
-    Ok(format!(
-        "{INVITE_PREFIX}{}",
-        crate::live::base64url_encode(&json)
-    ))
+    let encoded = format!("{INVITE_PREFIX}{}", crate::live::base64url_encode(&json));
+    if encoded.len() > MAX_INVITE_BYTES {
+        return Err(validation(format!(
+            "Invite exceeds maximum size of {MAX_INVITE_BYTES} bytes."
+        )));
+    }
+    Ok(encoded)
 }
 
 /// Parses and validates an opaque `spark-invite-v1:<base64url_no_pad(json)>`
 /// string. Error messages never echo the invite string or pairing code.
 pub fn parse_invite(raw: &str) -> WorkspaceResult<EnvironmentInvite> {
     let trimmed = raw.trim();
+    if trimmed.len() > MAX_INVITE_BYTES {
+        return Err(validation(format!(
+            "Invalid invite: exceeds maximum size of {MAX_INVITE_BYTES} bytes."
+        )));
+    }
     let Some(encoded) = trimmed.strip_prefix(INVITE_PREFIX) else {
         return Err(validation(
             "Invalid invite format; expected a spark-invite-v1 invite string.",
@@ -351,8 +368,7 @@ pub fn add_link(
             descriptor["protocol_version"]
         )));
     }
-    let pair =
-        json!({"code": code, "label": format!("Spark environment {}", store.environment_id())});
+    let pair = json!({"code": code, "label": spark_common::machine_display_name()});
     let paired = call(
         Method::POST,
         &origin,
@@ -381,6 +397,118 @@ pub fn add_link(
     Ok(link)
 }
 
+enum ProbeOutcome {
+    Matched(String, Value),
+    IdentityMismatch(String),
+    ProtocolMismatch(String),
+    Unreachable,
+}
+
+fn probe_invite_origins(
+    invite: &EnvironmentInvite,
+    timeout: Duration,
+) -> WorkspaceResult<(String, Value)> {
+    let client = peer_client(Some(&invite.cert_sha256))
+        .map_err(|error| WorkspaceError::ServiceUnavailable(error.to_string()))?;
+    let deadline = Instant::now() + timeout;
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, ProbeOutcome)>();
+    let total = invite.origins.len();
+    for (index, origin) in invite.origins.iter().cloned().enumerate() {
+        let client = client.clone();
+        let expected_id = invite.environment_id.clone();
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let outcome = match execute_peer_request(
+                &client,
+                Method::GET,
+                &origin,
+                "/environment",
+                None,
+                None,
+                timeout,
+                deadline,
+            ) {
+                Ok(descriptor) => {
+                    let found = descriptor["environment_id"].as_str().unwrap_or_default();
+                    if found != expected_id {
+                        ProbeOutcome::IdentityMismatch(format!(
+                            "The machine at {origin} did not match the invite's security identity \
+                             (answered as environment {found:?}, expected {expected_id:?}). Verify \
+                             you are connecting to the right machine and request a fresh invite."
+                        ))
+                    } else if descriptor["protocol_version"] != json!(PROTOCOL_VERSION) {
+                        ProbeOutcome::ProtocolMismatch(format!(
+                            "{origin} speaks protocol {}, this environment {PROTOCOL_VERSION}; upgrade both together.",
+                            descriptor["protocol_version"]
+                        ))
+                    } else {
+                        ProbeOutcome::Matched(origin, descriptor)
+                    }
+                }
+                Err(PeerError::TlsPinMismatch(_)) => ProbeOutcome::IdentityMismatch(format!(
+                    "The machine at {origin} did not match the invite's security identity \
+                     (TLS certificate verification failed). Verify you are connecting to the \
+                     right machine and request a fresh invite."
+                )),
+                Err(PeerError::Network(_) | PeerError::Status(_, _)) => ProbeOutcome::Unreachable,
+            };
+            let _ = tx.send((index, outcome));
+        });
+    }
+    drop(tx);
+
+    let mut remaining = total;
+    let mut protocol_mismatch: Option<(usize, String)> = None;
+    let mut identity_mismatch: Option<(usize, String)> = None;
+    while remaining > 0 {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(wait) {
+            Ok((_, ProbeOutcome::Matched(origin, descriptor))) => {
+                return Ok((origin, descriptor));
+            }
+            Ok((index, ProbeOutcome::ProtocolMismatch(message))) => {
+                if protocol_mismatch
+                    .as_ref()
+                    .is_none_or(|(best, _)| index < *best)
+                {
+                    protocol_mismatch = Some((index, message));
+                }
+                remaining -= 1;
+            }
+            Ok((index, ProbeOutcome::IdentityMismatch(message))) => {
+                if identity_mismatch
+                    .as_ref()
+                    .is_none_or(|(best, _)| index < *best)
+                {
+                    identity_mismatch = Some((index, message));
+                }
+                remaining -= 1;
+            }
+            Ok((_, ProbeOutcome::Unreachable)) => {
+                remaining -= 1;
+            }
+            Err(
+                std::sync::mpsc::RecvTimeoutError::Timeout
+                | std::sync::mpsc::RecvTimeoutError::Disconnected,
+            ) => break,
+        }
+    }
+
+    if let Some((_, message)) = protocol_mismatch {
+        return Err(validation(message));
+    }
+    if let Some((_, message)) = identity_mismatch {
+        return Err(validation(message));
+    }
+    Err(WorkspaceError::ServiceUnavailable(format!(
+        "Could not reach {} over the local network (tried {}). Check that both machines are \
+         on the same LAN, LAN sharing is enabled on that machine, and no firewall is blocking \
+         the port.",
+        invite.display_name,
+        invite.origins.join(", ")
+    )))
+}
+
 fn add_link_from_invite(
     settings: &SparkSettings,
     store: &ConversationStore,
@@ -393,60 +521,10 @@ fn add_link_from_invite(
             "That is this environment's own ID; an environment cannot link to itself.",
         ));
     }
-    let mut matched: Option<(String, Value)> = None;
-    for origin in &invite.origins {
-        match call_with_timeout(
-            Method::GET,
-            origin,
-            "/environment",
-            None,
-            None,
-            Some(&invite.cert_sha256),
-            INVITE_PROBE_TIMEOUT,
-        ) {
-            Ok(descriptor) => {
-                let found = descriptor["environment_id"].as_str().unwrap_or_default();
-                if found != invite.environment_id {
-                    return Err(validation(format!(
-                        "The machine at {origin} did not match the invite's security identity \
-                         (answered as environment {found:?}, expected {:?}). Verify you are \
-                         connecting to the right machine and request a fresh invite.",
-                        invite.environment_id
-                    )));
-                }
-                if descriptor["protocol_version"] != json!(PROTOCOL_VERSION) {
-                    return Err(validation(format!(
-                        "{origin} speaks protocol {}, this environment {PROTOCOL_VERSION}; upgrade both together.",
-                        descriptor["protocol_version"]
-                    )));
-                }
-                matched = Some((origin.clone(), descriptor));
-                break;
-            }
-            Err(PeerError::TlsPinMismatch(_)) => {
-                return Err(validation(format!(
-                    "The machine at {origin} did not match the invite's security identity \
-                     (TLS certificate verification failed). Verify you are connecting to the \
-                     right machine and request a fresh invite."
-                )));
-            }
-            Err(PeerError::Network(_) | PeerError::Status(_, _)) => {
-                continue;
-            }
-        }
-    }
-    let Some((origin, descriptor)) = matched else {
-        return Err(WorkspaceError::ServiceUnavailable(format!(
-            "Could not reach {} over the local network (tried {}). Check that both machines are \
-             on the same LAN, LAN sharing is enabled on that machine, and no firewall is blocking \
-             the port.",
-            invite.display_name,
-            invite.origins.join(", ")
-        )));
-    };
+    let (origin, descriptor) = probe_invite_origins(&invite, INVITE_PROBE_DEADLINE)?;
     let pair = json!({
         "code": invite.code,
-        "label": format!("Spark environment {}", store.environment_id()),
+        "label": spark_common::machine_display_name(),
     });
     let paired = call(
         Method::POST,
@@ -782,30 +860,23 @@ fn is_tls_pin_mismatch(error: &(dyn std::error::Error + 'static)) -> bool {
         if err.downcast_ref::<PinMismatchError>().is_some() {
             return true;
         }
-        if matches!(
-            err.downcast_ref::<rustls::Error>(),
-            Some(rustls::Error::InvalidCertificate(_))
-        ) {
-            return true;
+        if let Some(rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other))) =
+            err.downcast_ref::<rustls::Error>()
+        {
+            if other.0.downcast_ref::<PinMismatchError>().is_some() {
+                return true;
+            }
         }
         if let Some(io_err) = err.downcast_ref::<std::io::Error>() {
             if let Some(inner) = io_err.get_ref() {
-                if inner.downcast_ref::<PinMismatchError>().is_some()
-                    || matches!(
-                        inner.downcast_ref::<rustls::Error>(),
-                        Some(rustls::Error::InvalidCertificate(_))
-                    )
-                {
+                if is_tls_pin_mismatch(inner) {
                     return true;
                 }
             }
         }
         current = err.source();
     }
-    let formatted = format_transport_error(error);
-    formatted.contains("PinMismatchError")
-        || formatted.contains("peer TLS certificate SHA-256")
-        || formatted.contains("invalid peer certificate")
+    false
 }
 
 /// One JSON request to another environment. Redirects are not followed, ambient
@@ -820,6 +891,90 @@ fn call(
     cert_sha256: Option<&str>,
 ) -> Result<Value, PeerError> {
     call_with_timeout(method, origin, path, token, body, cert_sha256, PEER_TIMEOUT)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_peer_request(
+    client: &reqwest::blocking::Client,
+    method: Method,
+    origin: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&Value>,
+    timeout: Duration,
+    deadline: Instant,
+) -> Result<Value, PeerError> {
+    let url = format!("{origin}{path}");
+    let mut request = client.request(method, url).timeout(timeout);
+    if let Some(token) = token {
+        request = request
+            .bearer_auth(token)
+            // Marks the call as relayed so a loopback peer always checks the token.
+            .header(reqwest::header::FORWARDED, "by=spark-peer");
+    }
+    if let Some(body) = body {
+        request = request.json(body);
+    }
+    let mut response = request.send().map_err(|error| {
+        if is_tls_pin_mismatch(&error) {
+            PeerError::TlsPinMismatch(format_transport_error(&error))
+        } else if error.is_timeout() {
+            PeerError::Network(format!("{path} did not answer within {timeout:?}."))
+        } else {
+            PeerError::Network(format_transport_error(&error))
+        }
+    })?;
+    let status = response.status().as_u16();
+    let too_large = || {
+        PeerError::Network(format!(
+            "{origin}{path} answered with more than {MAX_RESPONSE_BYTES} bytes; the answer was refused."
+        ))
+    };
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_RESPONSE_BYTES)
+    {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        if Instant::now() >= deadline {
+            return Err(PeerError::Network(format!(
+                "{path} did not answer within {timeout:?}."
+            )));
+        }
+        let read = response.read(&mut chunk).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::TimedOut || Instant::now() >= deadline {
+                PeerError::Network(format!("{path} did not answer within {timeout:?}."))
+            } else {
+                PeerError::Network(error.to_string())
+            }
+        })?;
+        if read == 0 {
+            break;
+        }
+        if (bytes.len() as u64).saturating_add(read as u64) > MAX_RESPONSE_BYTES {
+            return Err(too_large());
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let value = serde_json::from_str::<Value>(&text);
+    if (200..300).contains(&status) {
+        // Every Spark route answers JSON: any other success is no answer.
+        return value.map_err(|_| {
+            PeerError::Network(format!(
+                "{path} answered {status} with a body that is not JSON: {:?}",
+                text.chars().take(200).collect::<String>()
+            ))
+        });
+    }
+    let detail = value
+        .ok()
+        .and_then(|value| value["detail"].as_str().map(str::to_string))
+        .unwrap_or_else(|| text.chars().take(500).collect());
+    Err(PeerError::Status(status, detail))
 }
 
 fn call_with_timeout(
@@ -837,103 +992,35 @@ fn call_with_timeout(
         ));
     }
     let client = peer_client(cert_sha256)?;
-    let url = format!("{origin}{path}");
-    let mut request = client.request(method, url).timeout(timeout);
-    if let Some(token) = token {
-        request = request
-            .bearer_auth(token)
-            // Marks the call as relayed so a loopback peer always checks the token.
-            .header(reqwest::header::FORWARDED, "by=spark-peer");
-    }
-    if let Some(body) = body {
-        request = request.json(body);
-    }
     let deadline = Instant::now() + timeout;
     let origin_owned = origin.to_string();
     let path_owned = path.to_string();
+    let token_owned = token.map(str::to_string);
+    let body_owned = body.cloned();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
-        let outcome = (|| -> Result<(u16, Vec<u8>), PeerError> {
-            let mut response = request.send().map_err(|error| {
-                if is_tls_pin_mismatch(&error) {
-                    PeerError::TlsPinMismatch(format_transport_error(&error))
-                } else if error.is_timeout() {
-                    PeerError::Network(format!("{path_owned} did not answer within {timeout:?}."))
-                } else {
-                    PeerError::Network(format_transport_error(&error))
-                }
-            })?;
-            let status = response.status().as_u16();
-            let too_large = || {
-                PeerError::Network(format!(
-                    "{origin_owned}{path_owned} answered with more than {MAX_RESPONSE_BYTES} bytes; the answer was refused."
-                ))
-            };
-            if response
-                .content_length()
-                .is_some_and(|length| length > MAX_RESPONSE_BYTES)
-            {
-                return Err(too_large());
-            }
-            let mut bytes = Vec::new();
-            let mut chunk = [0u8; 8192];
-            loop {
-                if Instant::now() >= deadline {
-                    return Err(PeerError::Network(format!(
-                        "{path_owned} did not answer within {timeout:?}."
-                    )));
-                }
-                let read = response.read(&mut chunk).map_err(|error| {
-                    if error.kind() == std::io::ErrorKind::TimedOut || Instant::now() >= deadline {
-                        PeerError::Network(format!(
-                            "{path_owned} did not answer within {timeout:?}."
-                        ))
-                    } else {
-                        PeerError::Network(error.to_string())
-                    }
-                })?;
-                if read == 0 {
-                    break;
-                }
-                if (bytes.len() as u64).saturating_add(read as u64) > MAX_RESPONSE_BYTES {
-                    return Err(too_large());
-                }
-                bytes.extend_from_slice(&chunk[..read]);
-            }
-            Ok((status, bytes))
-        })();
+        let outcome = execute_peer_request(
+            &client,
+            method,
+            &origin_owned,
+            &path_owned,
+            token_owned.as_deref(),
+            body_owned.as_ref(),
+            timeout,
+            deadline,
+        );
         let _ = tx.send(outcome);
     });
     let remaining = deadline.saturating_duration_since(Instant::now());
-    let (status, bytes) = match rx.recv_timeout(remaining) {
-        Ok(result) => result?,
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            return Err(PeerError::Network(format!(
-                "{path} did not answer within {timeout:?}."
-            )));
-        }
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            return Err(PeerError::Network(format!(
-                "{path} request worker stopped unexpectedly."
-            )));
-        }
-    };
-    let text = String::from_utf8_lossy(&bytes);
-    let value = serde_json::from_str::<Value>(&text);
-    if (200..300).contains(&status) {
-        // Every Spark route answers JSON: any other success is no answer.
-        return value.map_err(|_| {
-            PeerError::Network(format!(
-                "{path} answered {status} with a body that is not JSON: {:?}",
-                text.chars().take(200).collect::<String>()
-            ))
-        });
+    match rx.recv_timeout(remaining) {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(PeerError::Network(format!(
+            "{path} did not answer within {timeout:?}."
+        ))),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(PeerError::Network(format!(
+            "{path} request worker stopped unexpectedly."
+        ))),
     }
-    let detail = value
-        .ok()
-        .and_then(|value| value["detail"].as_str().map(str::to_string))
-        .unwrap_or_else(|| text.chars().take(500).collect());
-    Err(PeerError::Status(status, detail))
 }
 
 // ---- Outgoing delegations (A) -------------------------------------------------
@@ -2391,5 +2478,28 @@ mod tests {
             "expected relay marker in headers: {headers}"
         );
         let _ = server.join();
+    }
+
+    #[test]
+    fn is_tls_pin_mismatch_matches_only_typed_pin_mismatch_error() {
+        let pin_err = rustls::Error::InvalidCertificate(rustls::CertificateError::Other(
+            rustls::OtherError(Arc::new(PinMismatchError {
+                expected: "aa".into(),
+                actual: "bb".into(),
+            })),
+        ));
+        assert!(is_tls_pin_mismatch(&pin_err));
+
+        let wrapped = std::io::Error::new(std::io::ErrorKind::InvalidData, pin_err);
+        assert!(is_tls_pin_mismatch(&wrapped));
+
+        let unpinned_cert_err =
+            rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer);
+        assert!(!is_tls_pin_mismatch(&unpinned_cert_err));
+
+        let fake_string_err = std::io::Error::other(
+            "PinMismatchError: peer TLS certificate SHA-256 invalid peer certificate",
+        );
+        assert!(!is_tls_pin_mismatch(&fake_string_err));
     }
 }

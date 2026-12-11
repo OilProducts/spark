@@ -17,6 +17,10 @@ pub mod segments;
 pub mod settings;
 pub mod source_checkout;
 
+use std::sync::OnceLock;
+
+use crate::paths::{Environment, ProcessEnvironment};
+
 pub use error::{Result, SparkCommonError};
 
 /// The current UTC time as RFC 3339 with whole seconds, such as
@@ -32,4 +36,92 @@ pub fn iso_now() -> String {
         now.minute(),
         now.second()
     )
+}
+
+static RAW_HOSTNAME: OnceLock<Option<String>> = OnceLock::new();
+static MACHINE_DISPLAY_NAME: OnceLock<String> = OnceLock::new();
+
+/// The machine's raw OS hostname, read once without the `"Spark"` fallback.
+pub fn raw_hostname() -> Option<String> {
+    RAW_HOSTNAME
+        .get_or_init(|| {
+            let nonempty =
+                |name: String| Some(name.trim().to_string()).filter(|name| !name.is_empty());
+            computer_name(&ProcessEnvironment)
+                .and_then(nonempty)
+                .or_else(|| {
+                    std::process::Command::new("hostname")
+                        .output()
+                        .ok()
+                        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+                        .and_then(nonempty)
+                })
+        })
+        .clone()
+}
+
+/// The machine's friendly display name, read once.
+// ponytail: COMPUTERNAME (Windows only), then `hostname`; falls back to "Spark".
+pub fn machine_display_name() -> &'static str {
+    MACHINE_DISPLAY_NAME.get_or_init(|| resolve_display_name(raw_hostname(), || None))
+}
+
+/// Returns the cached machine display name if already initialized.
+pub fn cached_machine_display_name() -> Option<&'static str> {
+    MACHINE_DISPLAY_NAME.get().map(String::as_str)
+}
+
+/// `COMPUTERNAME` names the machine only on Windows; elsewhere a stray value
+/// must never override `hostname`.
+#[cfg(windows)]
+fn computer_name(env: &impl Environment) -> Option<String> {
+    env.get_var("COMPUTERNAME")
+}
+
+#[cfg(not(windows))]
+fn computer_name(_env: &impl Environment) -> Option<String> {
+    None
+}
+
+/// The first trimmed, nonempty name of `computer_name`, then `hostname`;
+/// otherwise `"Spark"`.
+pub fn resolve_display_name(
+    computer_name: Option<String>,
+    hostname: impl FnOnce() -> Option<String>,
+) -> String {
+    let nonempty = |name: String| Some(name.trim().to_string()).filter(|name| !name.is_empty());
+    computer_name
+        .and_then(nonempty)
+        .or_else(|| hostname().and_then(nonempty))
+        .unwrap_or_else(|| "Spark".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_name_prefers_a_nonempty_computer_name_then_hostname_then_spark() {
+        let host = || Some(" host-box\n".to_string());
+        assert_eq!(
+            resolve_display_name(Some(" win-box ".into()), host),
+            "win-box"
+        );
+        assert_eq!(resolve_display_name(Some(" \t".into()), host), "host-box");
+        assert_eq!(resolve_display_name(None, host), "host-box");
+        assert_eq!(resolve_display_name(Some(String::new()), || None), "Spark");
+        assert_eq!(resolve_display_name(None, || Some("\n".into())), "Spark");
+    }
+
+    #[test]
+    fn only_windows_reads_computer_name() {
+        let env = [("COMPUTERNAME".to_string(), "other-box".to_string())];
+        let name = resolve_display_name(computer_name(&env), || Some("host-box".into()));
+        let expected = if cfg!(windows) {
+            "other-box"
+        } else {
+            "host-box"
+        };
+        assert_eq!(name, expected);
+    }
 }
