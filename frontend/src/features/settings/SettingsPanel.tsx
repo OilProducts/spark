@@ -1,4 +1,4 @@
-import { SettingsSummary } from './SettingsSummary'
+import { DisclosureSummary } from '@/components/app/disclosure-summary'
 import { ModelChooser } from '@/components/model-chooser/ModelChooser'
 import { EMPTY_MODEL_SETTINGS, modelRequirement } from '@/components/model-chooser/modelSelection'
 import { useModelOptions } from '@/components/model-chooser/useModelOptions'
@@ -209,7 +209,7 @@ export function SettingsPanel() {
                 <EnvironmentLinksCard active={category === 'system'} />
                 {getTauriInvoke() && !isRemoteEnvironment ? (
                     <details className="rounded-xl bg-muted/60 px-3 py-1">
-                        <SettingsSummary>Advanced desktop access</SettingsSummary>
+                        <DisclosureSummary>Advanced desktop access</DisclosureSummary>
                         <div className="mb-2 mt-1">
                             <Card className="gap-4 rounded-lg py-4">
                                 <CardHeader className="gap-1 px-4">
@@ -248,7 +248,7 @@ export function SettingsPanel() {
                     </details>
                 ) : null}
                 <details className="rounded-xl bg-muted/60 px-3 py-1">
-                    <SettingsSummary>Advanced connections and delegated work</SettingsSummary>
+                    <DisclosureSummary>Advanced connections and delegated work</DisclosureSummary>
                     <div className="mb-2 mt-1 space-y-3">
                         <ConnectionSettingsEditor />
                         <DelegationsCard active={category === 'system'} />

@@ -1,24 +1,6 @@
 import { ApiHttpError } from '@/lib/api/shared'
 import type { LanInviteReceipt, PairingCodeReceipt } from '@/lib/api/environmentsApi'
 
-export {
-    addEnvironmentLink,
-    createLanInvite,
-    createPairingCode,
-    fetchEnvironmentDescriptor,
-    fetchEnvironmentLinks,
-    fetchLinkProjects,
-    fetchPeerTokens,
-    parseInvitePreview,
-    removeEnvironmentLink,
-    revokePeerToken,
-    updateLanSharing,
-    type AddEnvironmentLinkInput,
-    type InvitePreview,
-    type LanInviteReceipt,
-    type PairingCodeReceipt,
-} from '@/lib/api/environmentsApi'
-
 export type MachineErrorContext =
     | 'enable-sharing'
     | 'disable-sharing'
@@ -34,30 +16,23 @@ export type MachineErrorContext =
 const BUSY_PORT_RE = /address already in use|port.*(?:in use|busy)|busy port|addrinuse/i
 const UNREACHABLE_RE = /could not reach|unreachable|connection refused|timed out|failed to fetch|networkerror/i
 
-function extractRawErrorDetail(error: unknown): string {
-    if (error instanceof ApiHttpError) return error.detail ?? error.message
-    if (error instanceof Error) return error.message
-    return typeof error === 'string' ? error : ''
-}
+const rawErrorDetail = (error: unknown): string =>
+    error instanceof ApiHttpError ? error.detail ?? error.message
+        : error instanceof Error ? error.message
+            : typeof error === 'string' ? error : ''
 
-export function isBusyPortError(errorOrMessage: unknown): boolean {
-    const text = typeof errorOrMessage === 'string' ? errorOrMessage : extractRawErrorDetail(errorOrMessage)
-    return BUSY_PORT_RE.test(text)
-}
+export const isBusyPortError = (errorOrMessage: unknown): boolean =>
+    BUSY_PORT_RE.test(typeof errorOrMessage === 'string' ? errorOrMessage : rawErrorDetail(errorOrMessage))
 
 /** True when a connect attempt failed due to transient network/reachability issues and can be retried safely. */
-export function isTransientConnectError(error: unknown): boolean {
-    if (error instanceof ApiHttpError && error.status >= 502 && error.status <= 504) return true
-    if (error instanceof TypeError) return true
-    return UNREACHABLE_RE.test(extractRawErrorDetail(error))
-}
+export const isTransientConnectError = (error: unknown): boolean =>
+    (error instanceof ApiHttpError && error.status >= 502 && error.status <= 504)
+    || error instanceof TypeError
+    || UNREACHABLE_RE.test(rawErrorDetail(error))
 
-/**
- * Maps raw backend, Tauri, and network errors to plain language without ever echoing server error
- * details (which may contain submitted invite or pairing secrets).
- */
+/** Maps raw backend, Tauri, and network errors to plain language without ever echoing server error details. */
 export function friendlyMachineError(error: unknown, context: MachineErrorContext): string {
-    const detail = extractRawErrorDetail(error)
+    const detail = rawErrorDetail(error)
     switch (context) {
         case 'enable-sharing':
             return isBusyPortError(detail)
@@ -101,15 +76,13 @@ export function friendlyMachineError(error: unknown, context: MachineErrorContex
 
 export function formatLocalDateTime(value: string): string {
     const parsed = new Date(value)
-    if (Number.isNaN(parsed.getTime())) return value
-    return parsed.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+    return Number.isNaN(parsed.getTime())
+        ? value
+        : parsed.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
 export const formField = (data: FormData, name: string) => String(data.get(name) ?? '').trim()
-
-export const revealElement = (element: HTMLElement | null) => {
-    element?.scrollIntoView({ block: 'nearest' })
-}
+export const revealElement = (element: HTMLElement | null) => { element?.scrollIntoView({ block: 'nearest' }) }
 
 const msLeft = (expiresAt: string) => Date.parse(expiresAt) - Date.now()
 
@@ -125,7 +98,6 @@ export function armExpiryTimer(expiresAt: string, onExpire: () => void) {
     let timer = 0
     const check = () => {
         const left = msLeft(expiresAt)
-        // setTimeout fires at once for delays past 2^31-1 ms.
         if (left > 0) timer = window.setTimeout(check, Math.min(left, 2 ** 31 - 1))
         else onExpire()
     }

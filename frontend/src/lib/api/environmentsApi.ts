@@ -295,10 +295,6 @@ function parseDelegations(payload: unknown, endpoint: string): DelegationOut[] {
     return items.map((item) => parseDelegation(item, endpoint))
 }
 
-export function fetchLanSharing(): Promise<LanSharingStatus> {
-    return fetchJsonWithValidation('/environment/sharing', undefined, 'GET /environment/sharing', parseLanSharingStatus)
-}
-
 export async function updateLanSharing(input: { enabled: boolean; confirmed?: boolean; port?: number }): Promise<LanSharingStatus> {
     const invoke = window.__TAURI__?.core?.invoke
     if (invoke) {

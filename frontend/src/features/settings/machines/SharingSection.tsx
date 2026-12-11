@@ -7,7 +7,8 @@ import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import type { ActiveMachineName, EnvironmentDescriptor, LanSharingStatus, ResourceStatus } from '@/lib/activeEnvironment'
-import { formatLocalDateTime, isBusyPortError, revealElement, type LanInviteReceipt } from '../services/machinesService'
+import type { LanInviteReceipt } from '@/lib/api/environmentsApi'
+import { formatLocalDateTime, isBusyPortError, revealElement } from './machineHelpers'
 import { CopyButton, SectionFeedback, type FeedbackState } from './SectionFeedback'
 
 type SharingSectionProps = {
@@ -29,21 +30,8 @@ type SharingSectionProps = {
 }
 
 export function SharingSection({
-    activeMachine,
-    descriptor,
-    sharing,
-    sharingStatus,
-    loading,
-    busy,
-    switchRef,
-    inviteReceipt,
-    feedback,
-    resetKey,
-    onToggleSharing,
-    onCreateInvite,
-    onGetInviteToCopy,
-    onCopyError,
-    onCopySuccess,
+    activeMachine, descriptor, sharing, sharingStatus, loading, busy, switchRef,
+    inviteReceipt, feedback, resetKey, onToggleSharing, onCreateInvite, onGetInviteToCopy, onCopyError, onCopySuccess,
 }: SharingSectionProps) {
     if (activeMachine.isRemote) {
         return (
@@ -52,9 +40,7 @@ export function SharingSection({
                 <div className="min-w-0">
                     <p className="text-xs font-medium text-info">Managing a remote machine</p>
                     <h3 className="font-semibold text-foreground">{activeMachine.name}</h3>
-                    {activeMachine.reportedName ? (
-                        <p className="text-xs text-muted-foreground">Reported name: {activeMachine.reportedName}</p>
-                    ) : null}
+                    {activeMachine.reportedName ? <p className="text-xs text-muted-foreground">Reported name: {activeMachine.reportedName}</p> : null}
                     <p className="mt-1 text-xs text-muted-foreground">
                         Changes here affect {activeMachine.name}. Open Spark on that machine to manage sharing and invites.
                     </p>
@@ -76,59 +62,35 @@ export function SharingSection({
                     <h3 className="font-semibold text-foreground">{localName}</h3>
                 </div>
                 <div aria-live="polite">
-                    {checking ? (
-                        <StatusPill tone="neutral" className="bg-background">Checking…</StatusPill>
-                    ) : !available ? (
-                        <StatusPill tone="warning">Unavailable</StatusPill>
-                    ) : sharing.active ? (
-                        <StatusPill tone="success">Sharing on</StatusPill>
-                    ) : sharing.enabled ? (
-                        <StatusPill tone="warning">Not active</StatusPill>
-                    ) : (
-                        <StatusPill tone="neutral" className="bg-background">Sharing off</StatusPill>
-                    )}
+                    {checking ? <StatusPill tone="neutral" className="bg-background">Checking…</StatusPill>
+                        : !available ? <StatusPill tone="warning">Unavailable</StatusPill>
+                            : sharing.active ? <StatusPill tone="success">Sharing on</StatusPill>
+                                : sharing.enabled ? <StatusPill tone="warning">Not active</StatusPill>
+                                    : <StatusPill tone="neutral" className="bg-background">Sharing off</StatusPill>}
                 </div>
             </div>
 
             <div className="flex items-center justify-between gap-4 border-t border-border pt-3">
                 <div className="min-w-0 space-y-1">
-                    <label htmlFor="lan-sharing-switch" className="font-medium text-foreground">
-                        Share this machine on my network
-                    </label>
+                    <label htmlFor="lan-sharing-switch" className="font-medium text-foreground">Share this machine on my network</label>
                     <p id="sharing-help" className="text-xs leading-relaxed text-muted-foreground">
-                        {checking ? (
-                            'Checking sharing status…'
-                        ) : !available ? (
-                            'Could not check sharing. Refresh to try again.'
-                        ) : sharing.active ? (
-                            <>
-                                Invite a machine on the same network to open projects and run tasks here.
-                                {sharing.port != null ? (
+                        {checking ? 'Checking sharing status…'
+                            : !available ? 'Could not check sharing. Refresh to try again.'
+                                : sharing.active ? (
                                     <>
-                                        {' '}
-                                        <span className="inline-block rounded-md bg-background px-1.5 py-0.5 font-medium tabular-nums text-foreground">
-                                            Port {sharing.port}
-                                        </span>
+                                        Invite a machine on the same network to open projects and run tasks here.
+                                        {sharing.port != null ? (
+                                            <> <span className="inline-block rounded-md bg-background px-1.5 py-0.5 font-medium tabular-nums text-foreground">Port {sharing.port}</span></>
+                                        ) : null}
                                     </>
-                                ) : null}
-                            </>
-                        ) : sharing.enabled ? (
-                            isBusyPortError(sharing.error)
-                                ? `Sharing is enabled but could not start. Another app is using ${sharing.port ? `port ${sharing.port}` : 'the sharing port'}. Check for another copy of Spark, then retry.`
-                                : 'Sharing is enabled but could not start. Try again or restart Spark.'
-                        ) : (
-                            'Turn on sharing to invite another machine on the same network.'
-                        )}
+                                ) : sharing.enabled ? (
+                                    isBusyPortError(sharing.error)
+                                        ? `Sharing is enabled but could not start. Another app is using ${sharing.port ? `port ${sharing.port}` : 'the sharing port'}. Check for another copy of Spark, then retry.`
+                                        : 'Sharing is enabled but could not start. Try again or restart Spark.'
+                                ) : 'Turn on sharing to invite another machine on the same network.'}
                     </p>
                     {available && sharing.enabled && !sharing.active ? (
-                        <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="mt-2"
-                            disabled={busy}
-                            onClick={(event) => onToggleSharing(true, event.currentTarget)}
-                        >
+                        <Button type="button" variant="outline" size="sm" className="mt-2" disabled={busy} onClick={(e) => onToggleSharing(true, e.currentTarget)}>
                             Retry sharing
                         </Button>
                     ) : null}
@@ -148,24 +110,13 @@ export function SharingSection({
 
             {available && sharing.active ? (
                 <>
-                    <form
-                        className="flex flex-col gap-2 border-t border-border pt-3 sm:flex-row sm:items-end"
-                        aria-label="Create invite"
-                        onSubmit={onCreateInvite}
-                    >
+                    <form className="flex flex-col gap-2 border-t border-border pt-3 sm:flex-row sm:items-end" aria-label="Create invite" onSubmit={onCreateInvite}>
                         <Field className="min-w-0 flex-1">
                             <FieldLabel htmlFor="lan-invite-label">Invited machine’s name (optional)</FieldLabel>
-                            <Input
-                                className="bg-background"
-                                id="lan-invite-label"
-                                name="invite_label"
-                                placeholder="e.g. Kitchen laptop"
-                                autoComplete="off"
-                            />
+                            <Input className="bg-background" id="lan-invite-label" name="invite_label" placeholder="e.g. Kitchen laptop" autoComplete="off" />
                         </Field>
                         <Button type="submit" variant="outline" disabled={busy}>
-                            <Send aria-hidden="true" />
-                            Create invite
+                            <Send aria-hidden="true" />Create invite
                         </Button>
                     </form>
 
@@ -189,14 +140,10 @@ export function SharingSection({
                                     resetKey={resetKey}
                                 />
                             </div>
-                            <p>
-                                On the other machine, open Settings → System → Machines and paste this invite under Connect. Keep it private.
-                            </p>
+                            <p>On the other machine, open Settings → System → Machines and paste this invite under Connect. Keep it private.</p>
                             <details>
                                 <DisclosureSummary className="py-1 text-xs">Show invite</DisclosureSummary>
-                                <div className="select-all break-all font-mono" data-testid="lan-invite-value">
-                                    {inviteReceipt.invite}
-                                </div>
+                                <div className="select-all break-all font-mono" data-testid="lan-invite-value">{inviteReceipt.invite}</div>
                             </details>
                         </div>
                     ) : inviteReceipt ? (

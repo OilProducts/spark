@@ -6,37 +6,22 @@ import { SectionHeading } from '@/components/app/section-heading'
 import { Button } from '@/components/ui/button'
 import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import {
-    friendlyMachineError,
-    isTransientConnectError,
-    parseInvitePreview,
-    revealElement,
-    type InvitePreview,
-} from '../services/machinesService'
+import { parseInvitePreview, type InvitePreview } from '@/lib/api/environmentsApi'
+import { friendlyMachineError, isTransientConnectError, revealElement } from './machineHelpers'
 import { EMPTY_FEEDBACK, SectionFeedback, type FeedbackState } from './SectionFeedback'
 
-type StagedInvite = {
-    invite: string
-    preview: InvitePreview
-}
+type StagedInvite = { invite: string; preview: InvitePreview }
 
-type ConnectMachineSectionProps = {
+export function ConnectMachineSection({
+    isLocalEnvironment, machineName, busy, resetKey, onBusyChange, onConnect,
+}: {
     isLocalEnvironment: boolean
     machineName: string
     busy: boolean
     resetKey: number
     onBusyChange: (busy: boolean) => void
     onConnect: (invite: string) => Promise<string>
-}
-
-export function ConnectMachineSection({
-    isLocalEnvironment,
-    machineName,
-    busy,
-    resetKey,
-    onBusyChange,
-    onConnect,
-}: ConnectMachineSectionProps) {
+}) {
     const { confirm } = useDialogController()
     const [rawInput, setRawInput] = useState('')
     const [staged, setStaged] = useState<StagedInvite | null>(null)
@@ -47,9 +32,7 @@ export function ConnectMachineSection({
 
     useEffect(() => {
         mountedRef.current = true
-        return () => {
-            mountedRef.current = false
-        }
+        return () => { mountedRef.current = false }
     }, [])
 
     useEffect(() => {
@@ -72,9 +55,7 @@ export function ConnectMachineSection({
 
     const confirmAndConnect = async (candidate: StagedInvite, trigger: HTMLElement | null) => {
         const confirmed = await confirm({
-            title: isLocalEnvironment
-                ? `Connect to ${candidate.preview.display_name}?`
-                : `Connect ${machineName} to ${candidate.preview.display_name}?`,
+            title: isLocalEnvironment ? `Connect to ${candidate.preview.display_name}?` : `Connect ${machineName} to ${candidate.preview.display_name}?`,
             description: isLocalEnvironment
                 ? `You will be able to open projects and run tasks on ${candidate.preview.display_name} from here. ${candidate.preview.display_name} will not get access to this machine.`
                 : `You will be able to open projects and run tasks on ${candidate.preview.display_name} from ${machineName}. ${candidate.preview.display_name} will not get access to ${machineName}.`,
@@ -103,9 +84,7 @@ export function ConnectMachineSection({
             const message = friendlyMachineError(err, 'connect-invite')
             if (isTransientConnectError(err)) {
                 // Keep the parsed invite in React state for retry without rendering the secret in the DOM.
-                flushSync(() => {
-                    setFeedback({ error: message })
-                })
+                flushSync(() => setFeedback({ error: message }))
                 focusTarget = 'connect'
             } else {
                 // Clear expired, used, or rejected invite secrets immediately.
@@ -158,41 +137,18 @@ export function ConnectMachineSection({
             <SectionHeading as="h3">
                 {isLocalEnvironment ? 'Connect to another machine' : `Connect ${machineName} to another machine`}
             </SectionHeading>
-            <p className="text-xs text-muted-foreground">
-                Create an invite on the other machine in Settings → System → Machines.
-            </p>
-
+            <p className="text-xs text-muted-foreground">Create an invite on the other machine in Settings → System → Machines.</p>
             {staged ? (
-                <div
-                    ref={revealElement}
-                    aria-live="polite"
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-info/30 bg-info/10 p-3"
-                >
+                <div ref={revealElement} aria-live="polite" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-info/30 bg-info/10 p-3">
                     <div className="flex min-w-0 items-center gap-2">
                         <Server aria-hidden="true" className="size-4 shrink-0 text-info" />
-                        <span className="text-sm text-foreground">
-                            Invite from <strong>{staged.preview.display_name}</strong>
-                        </span>
+                        <span className="text-sm text-foreground">Invite from <strong>{staged.preview.display_name}</strong></span>
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center gap-2">
-                        <Button
-                            ref={connectButtonRef}
-                            type="button"
-                            size="sm"
-                            disabled={busy}
-                            onClick={(event) => void confirmAndConnect(staged, event.currentTarget)}
-                        >
+                        <Button ref={connectButtonRef} type="button" size="sm" disabled={busy} onClick={(e) => void confirmAndConnect(staged, e.currentTarget)}>
                             Connect
                         </Button>
-                        <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            disabled={busy}
-                            onClick={handleClear}
-                        >
-                            Clear
-                        </Button>
+                        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={handleClear}>Clear</Button>
                     </div>
                 </div>
             ) : (
@@ -212,13 +168,12 @@ export function ConnectMachineSection({
                             disabled={busy}
                             aria-invalid={Boolean(feedback.error)}
                             aria-describedby={feedback.error ? 'connect-invite-error' : undefined}
-                            onChange={(event) => handleInputChange(event.target.value)}
+                            onChange={(e) => handleInputChange(e.target.value)}
                         />
                     </Field>
                     <Button type="submit" disabled={busy}>Connect</Button>
                 </form>
             )}
-
             <SectionFeedback feedback={feedback} errorId="connect-invite-error" />
         </section>
     )

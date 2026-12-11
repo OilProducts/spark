@@ -14,7 +14,7 @@ import { TranscriptCopyButton } from '@/components/app/transcript/TranscriptCopy
 import { useStore } from '@/store'
 import { CodexConnectionControls } from './CodexConnectionSettings'
 import { ClaudeCodeConnectionControls } from './ClaudeCodeConnectionSettings'
-import { SettingsSummary } from './SettingsSummary'
+import { DisclosureSummary } from '@/components/app/disclosure-summary'
 import { SaveStatus } from './SaveStatus'
 import { useSettingsNavigationProtection } from './hooks/useSettingsNavigationProtection'
 import { cancelAcpSignIn, fetchAgentSettings, fetchHarnessCatalog, HIDDEN_ENV_VALUE, saveAcpHarness, saveAgentSettings, signInAcpHarness, type AcpHarnessEntry, type AcpHarnessRegistration, type AgentSettingsView,
@@ -315,7 +315,7 @@ function NativeHarness({ id, view, provider, status, onConnection, checking, che
             </p>}
         </Field>}
         <details open={hasInvalidPath || undefined}>
-            <SettingsSummary>Paths and diagnostics</SettingsSummary>
+            <DisclosureSummary>Paths and diagnostics</DisclosureSummary>
             <div className="space-y-3 pt-2">
                 {pathKeys.map((field) => {
                     const invalid = current[field] != null && !String(current[field]).trim()
@@ -469,7 +469,7 @@ function HarnessRow({ anchor, name, kind, command, status, problem, next, fix, a
         </div>}
         <div className="flex flex-wrap gap-2">{actions}</div>
         {more && <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-            <SettingsSummary>{more}</SettingsSummary>
+            <DisclosureSummary>{more}</DisclosureSummary>
             <div className="space-y-3 pt-2">{children}</div>
         </details>}
     </Well>

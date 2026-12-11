@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Check, Copy, Loader2 } from 'lucide-react'
 import { InlineError } from '@/components/app/inline-error'
 import { Button } from '@/components/ui/button'
-import { revealElement } from '../services/machinesService'
+import { revealElement } from './machineHelpers'
 
 export type FeedbackState = {
     progress?: string | null
@@ -24,18 +24,11 @@ export function SectionFeedback({
     errorId?: string
     scroll?: boolean
 }) {
-    const progress = feedback?.progress ?? null
-    const status = feedback?.status ?? null
-    const srOnlyStatus = feedback?.srOnlyStatus === true
-    const error = feedback?.error ?? null
+    const { progress = null, status = null, srOnlyStatus = false, error = null } = feedback ?? EMPTY_FEEDBACK
     return (
         <>
             {progress && !status && !error ? (
-                <p
-                    role="status"
-                    ref={scroll ? revealElement : undefined}
-                    className="flex items-center gap-2 text-xs text-muted-foreground"
-                >
+                <p role="status" ref={scroll ? revealElement : undefined} className="flex items-center gap-2 text-xs text-muted-foreground">
                     <Loader2 aria-hidden="true" className="size-4 shrink-0 animate-spin" />
                     {progress}
                 </p>
@@ -51,11 +44,7 @@ export function SectionFeedback({
                 </p>
             ) : null}
             {error || listingError ? (
-                <InlineError
-                    dense
-                    id={errorId}
-                    ref={scroll && error ? revealElement : undefined}
-                >
+                <InlineError dense id={errorId} ref={scroll && error ? revealElement : undefined}>
                     {error ? <p className="whitespace-pre-line">{error}</p> : null}
                     {listingError ? <p>{listingError}</p> : null}
                 </InlineError>
@@ -64,10 +53,7 @@ export function SectionFeedback({
     )
 }
 
-/**
- * Self-resetting copy button that switches to a brief "Copied" confirmation for 2.5s, announces
- * the copy to assistive technology, and reports clipboard failures to the owning section.
- */
+/** Self-resetting copy button (2.5s "Copied" state + screen-reader status + clipboard failure callback). */
 export function CopyButton({
     label,
     copiedLabel = 'Copied',
@@ -94,11 +80,7 @@ export function CopyButton({
     showIcon?: boolean
 }) {
     const [copied, setCopied] = useState(false)
-
-    useEffect(() => {
-        setCopied(false)
-    }, [resetKey])
-
+    useEffect(() => { setCopied(false) }, [resetKey])
     useEffect(() => {
         if (!copied) return
         const timer = window.setTimeout(() => setCopied(false), 2500)
@@ -127,17 +109,8 @@ export function CopyButton({
     return (
         <>
             <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={() => void handleClick()}>
-                {copied ? (
-                    <>
-                        {showIcon ? <Check aria-hidden="true" className="size-3.5" /> : null}
-                        {copiedLabel}
-                    </>
-                ) : (
-                    <>
-                        {showIcon ? <Copy aria-hidden="true" className="size-3.5" /> : null}
-                        {label}
-                    </>
-                )}
+                {showIcon ? (copied ? <Check aria-hidden="true" className="size-3.5" /> : <Copy aria-hidden="true" className="size-3.5" />) : null}
+                {copied ? copiedLabel : label}
             </Button>
             {copied ? <span role="status" className="sr-only">Copied {subject}.</span> : null}
         </>
