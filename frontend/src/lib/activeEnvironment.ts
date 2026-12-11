@@ -1,7 +1,10 @@
 import { useSyncExternalStore } from 'react'
 import {
     ApiHttpError,
+    ApiSchemaError,
+    asOptionalNullableString,
     asOptionalString,
+    asOptionalStringArray,
     expectObjectRecord,
     expectString,
     fetchJsonWithValidation,
@@ -29,6 +32,38 @@ export type EnvironmentLink = {
     created_at: string
 }
 
+export type LanSharingStatus = {
+    enabled: boolean
+    active: boolean
+    port: number | null
+    display_name: string
+    cert_sha256: string | null
+    origins: string[]
+    error: string | null
+}
+
+export type PeerToken = {
+    token_id: string
+    label: string
+    created_at: string
+    revoked_at: string | null
+    /** The token authenticating the request that listed it. */
+    is_current: boolean
+}
+
+/** `revoked` marks a revoke the server confirmed before a listing supplied its time. */
+export type PeerTokenRow = PeerToken & { revoked?: boolean }
+
+export type ResourceStatus = 'idle' | 'loading' | 'ready' | 'failed'
+
+export type ActiveMachineName = {
+    /** Display name used consistently across the switcher and Machines settings. */
+    name: string
+    isRemote: boolean
+    /** Remote's self-reported display_name only when a saved link nickname differs. */
+    reportedName: string | null
+}
+
 // `refused`: the link no longer reaches the Spark it paired with, which revoked this Spark's credential or was replaced
 // by another environment, or this Spark no longer links it, until it is paired again; or, linked anew since a check
 // failed, until Retry checks the new link.
@@ -43,10 +78,17 @@ type ActiveEnvironmentState = {
     /** What the mounted environment's own last check found: while it failed, its workspace stays hidden, whatever else is checked. */
     activeCheck: Check
     localDescriptor: EnvironmentDescriptor | null
+    localDescriptorStatus: ResourceStatus
     remoteDescriptor: EnvironmentDescriptor | null
     error: string | null
     links: EnvironmentLink[]
     linksLoaded: boolean
+    linksError: string | null
+    localSharing: LanSharingStatus | null
+    localSharingStatus: ResourceStatus
+    localTokens: PeerTokenRow[]
+    localTokensStatus: ResourceStatus
+    localMachinesLoading: boolean
 }
 
 export const ENVIRONMENT_LINKS_CHANGED_EVENT = 'spark:environment-links-changed'
@@ -86,6 +128,47 @@ export function parseEnvironmentLinks(payload: unknown, endpoint: string): Envir
     return items.map((item) => parseEnvironmentLink(item, endpoint))
 }
 
+export function parseLanSharingStatus(payload: unknown, endpoint: string): LanSharingStatus {
+    const record = expectObjectRecord(payload, endpoint)
+    if (typeof record.enabled !== 'boolean') {
+        throw new ApiSchemaError(endpoint, 'Expected "enabled" to be a boolean.')
+    }
+    if (typeof record.active !== 'boolean') {
+        throw new ApiSchemaError(endpoint, 'Expected "active" to be a boolean.')
+    }
+    if (record.port !== null && record.port !== undefined && typeof record.port !== 'number') {
+        throw new ApiSchemaError(endpoint, 'Expected "port" to be a number or null.')
+    }
+    const origins = record.origins === undefined ? [] : asOptionalStringArray(record.origins)
+    if (!origins) {
+        throw new ApiSchemaError(endpoint, 'Expected "origins" to be an array of strings.')
+    }
+    return {
+        enabled: record.enabled,
+        active: record.active,
+        port: record.port ?? null,
+        display_name: asOptionalString(record.display_name) ?? '',
+        cert_sha256: asOptionalNullableString(record.cert_sha256) ?? null,
+        origins,
+        error: asOptionalNullableString(record.error) ?? null,
+    }
+}
+
+export function parsePeerTokens(payload: unknown, endpoint: string): PeerToken[] {
+    const record = expectObjectRecord(payload, endpoint)
+    const items = Array.isArray(record.tokens) ? record.tokens : []
+    return items.map((item) => {
+        const row = expectObjectRecord(item, endpoint)
+        return {
+            token_id: expectString(row.token_id, endpoint, 'token_id'),
+            label: asOptionalString(row.label) ?? '',
+            created_at: asOptionalString(row.created_at) ?? '',
+            revoked_at: asOptionalNullableString(row.revoked_at) ?? null,
+            is_current: row.is_current === true,
+        }
+    })
+}
+
 /**
  * An environment's descriptor (`environmentId` `null`: this machine), by default the active one's: the public
  * `/environment`, or the authenticated `/workspace/api/environment`, which also checks the link's credential. This
@@ -110,6 +193,24 @@ export function fetchLocalEnvironmentLinks(): Promise<EnvironmentLink[]> {
     )
 }
 
+export function fetchLocalLanSharing(): Promise<LanSharingStatus> {
+    return fetchJsonWithValidation(
+        '/environment/sharing',
+        undefined,
+        'GET /environment/sharing',
+        parseLanSharingStatus,
+    )
+}
+
+export function fetchLocalPeerTokens(): Promise<PeerToken[]> {
+    return fetchJsonWithValidation(
+        '/workspace/api/environment/tokens',
+        undefined,
+        'GET /workspace/api/environment/tokens',
+        parsePeerTokens,
+    )
+}
+
 type Check = Pick<ActiveEnvironmentState, 'status' | 'error' | 'remoteDescriptor'>
 const READY_LOCAL: Check = { status: 'ready', error: null, remoteDescriptor: null }
 
@@ -119,16 +220,32 @@ const INITIAL_STATE: ActiveEnvironmentState = {
     status: 'ready',
     activeCheck: READY_LOCAL,
     localDescriptor: null,
+    localDescriptorStatus: 'idle',
     remoteDescriptor: null,
     error: null,
     links: [],
     linksLoaded: false,
+    linksError: null,
+    localSharing: null,
+    localSharingStatus: 'idle',
+    localTokens: [],
+    localTokensStatus: 'idle',
+    localMachinesLoading: false,
 }
 
 let state: ActiveEnvironmentState = { ...INITIAL_STATE }
 const listeners = new Set<() => void>()
 let switchSequence = 0
 let refreshSequence = 0
+let localDescriptorSeq = 0
+let localSharingSeq = 0
+let localTokensSeq = 0
+let localMachinesSeq = 0
+let localLinksErrorTicket = 0
+let linkTicketSeq = 0
+let bootstrapListeners = 0
+let localMachinesListeners = 0
+let focusListening = false
 let resetHandler: ((targetEnvironmentId: string | null) => void) | null = null
 // The link the latest switch chose, as it was then: one linked anew in its place is another destination. Whether it is
 // still current is `unconfirmed` while a change made in Settings leaves that unknown, until a listing tells.
@@ -139,6 +256,94 @@ let unconfirmed = false
 let reverifySequence = 0
 let outdated = 0
 let reverifying = false
+// Link removals the server confirmed, with the environment they were made on and the last ticket taken then.
+// ponytail: grows by one per confirmed removal while the page is open.
+const confirmedRemovals: { environmentId: string | null; link: EnvironmentLink; at: number }[] = []
+
+export const takeLinkTicket = () => ++linkTicketSeq
+
+export function recordConfirmedLinkRemoval(environmentId: string | null, link: EnvironmentLink) {
+    confirmedRemovals.push({ environmentId, link, at: linkTicketSeq })
+}
+
+/**
+ * Tracks link listing/mutation ordering for one environment so stale listings never resurrect
+ * removed links or overwrite newer saves. Used for local links here and for remote links in Settings.
+ */
+export class LinkListTracker {
+    shownTicket = 0
+    listed: { link: EnvironmentLink; first: number }[] = []
+    superseded: { link: EnvironmentLink; until: number }[] = []
+    readonly environmentId: string | null
+
+    constructor(environmentId: string | null) {
+        this.environmentId = environmentId
+    }
+
+    reset() {
+        this.shownTicket = 0
+        this.listed = []
+        this.superseded = []
+    }
+
+    acceptListing(ticket: number, rows: EnvironmentLink[]): boolean {
+        if (ticket <= this.shownTicket) return false
+        if (this.superseded.some((old) => ticket <= old.until && rows.some((row) => sameLink(row, old.link)))) {
+            return false
+        }
+        this.shownTicket = ticket
+        for (const row of rows) {
+            if (!this.listed.some((seen) => sameLink(seen.link, row))) {
+                this.listed.push({ link: row, first: linkTicketSeq })
+            }
+        }
+        return true
+    }
+
+    seenBefore(sent: number): EnvironmentLink[] {
+        return this.listed.filter((seen) => seen.first < sent).map((seen) => seen.link)
+    }
+
+    applyAdded(current: EnvironmentLink[], created: EnvironmentLink, sent: number, before: EnvironmentLink[]): EnvironmentLink[] | null {
+        const older = (row: EnvironmentLink) =>
+            before.some((seen) => sameLink(seen, row))
+            || this.listed.some((seen) => seen.first < sent && sameLink(seen.link, row))
+        const since = this.listed.some((seen) => seen.first >= sent && sameLink(seen.link, created))
+            || confirmedRemovals.some(
+                (removal) => removal.environmentId === this.environmentId && removal.at >= sent && sameLink(removal.link, created),
+            )
+        if (since && !older(created)) return null
+        const shown = current.find((row) => row.environment_id === created.environment_id)
+        if (shown && !older(shown) && shown.created_at > created.created_at) return null
+        this.shownTicket = takeLinkTicket()
+        return [...current.filter((row) => row.environment_id !== created.environment_id), created]
+    }
+
+    applyRemoved(current: EnvironmentLink[], removed: EnvironmentLink): EnvironmentLink[] {
+        this.shownTicket = takeLinkTicket()
+        return current.filter((row) => !sameLink(row, removed))
+    }
+
+    applySuperseded(
+        current: EnvironmentLink[],
+        ticket: number,
+        latest: EnvironmentLink[],
+        oldLink: EnvironmentLink,
+        replacement?: EnvironmentLink,
+    ): { links: EnvironmentLink[]; acceptedLatest: boolean } {
+        this.superseded.push({ link: oldLink, until: linkTicketSeq })
+        if (this.acceptListing(ticket, latest)) return { links: latest, acceptedLatest: true }
+        if (current.some((row) => sameLink(row, oldLink))) {
+            return {
+                links: [...current.filter((row) => !sameLink(row, oldLink)), ...(replacement ? [replacement] : [])],
+                acceptedLatest: false,
+            }
+        }
+        return { links: current, acceptedLatest: false }
+    }
+}
+
+const localLinkTracker = new LinkListTracker(null)
 
 function emit() {
     listeners.forEach((listener) => listener())
@@ -191,8 +396,53 @@ export function isRemoteEnvironmentActive(): boolean {
 /** Linking an environment again, even with the same origin and label, makes another row: no field changes in place. */
 // ponytail: a listing shows a link's fields, not its credential (spark-storage's EnvironmentLink), so a relink the same
 // to the second passes as unchanged; list a credential identity if that matters.
-const sameLink = (a: EnvironmentLink, b: EnvironmentLink) =>
+export const sameLink = (a: EnvironmentLink, b: EnvironmentLink) =>
     a.environment_id === b.environment_id && a.origin === b.origin && a.label === b.label && a.cert_sha256 === b.cert_sha256 && a.created_at === b.created_at
+
+/** Resolves a machine's display name for tabs, gates, and fallback labels. */
+export function machineLabelFor(
+    env: Pick<ActiveEnvironmentState, 'localDescriptor' | 'remoteDescriptor' | 'links'>,
+    environmentId: string | null,
+    fallback = 'Remote machine',
+): string {
+    if (environmentId === null) {
+        return env.localDescriptor?.display_name || 'This machine'
+    }
+    const saved = env.links.find((entry) => entry.environment_id === environmentId)?.label?.trim()
+    if (saved) return saved
+    if (env.remoteDescriptor?.environment_id === environmentId && env.remoteDescriptor.display_name.trim()) {
+        return env.remoteDescriptor.display_name.trim()
+    }
+    return fallback
+}
+
+/**
+ * Single source of truth for the active machine's display name across EnvironmentSwitcher and
+ * EnvironmentLinksCard. For remote machines, prefers the saved link nickname so both views agree,
+ * and exposes the remote's self-reported display_name as secondary context only when it differs.
+ */
+export function selectActiveMachineName(
+    env: Pick<ActiveEnvironmentState, 'activeEnvironmentId' | 'localDescriptor' | 'remoteDescriptor' | 'links'>,
+    fetchedDescriptor?: EnvironmentDescriptor | null,
+): ActiveMachineName {
+    if (env.activeEnvironmentId === null) {
+        return {
+            name: env.localDescriptor?.display_name || fetchedDescriptor?.display_name || 'This machine',
+            isRemote: false,
+            reportedName: null,
+        }
+    }
+    const saved = env.links.find((entry) => entry.environment_id === env.activeEnvironmentId)?.label?.trim() || ''
+    const selfReported = fetchedDescriptor?.display_name?.trim()
+        || (env.remoteDescriptor?.environment_id === env.activeEnvironmentId ? env.remoteDescriptor.display_name.trim() : '')
+        || ''
+    const name = saved || selfReported || 'Remote machine'
+    return {
+        name,
+        isRemote: true,
+        reportedName: saved && selfReported && saved !== selfReported ? selfReported : null,
+    }
+}
 
 /** Tells the switcher this machine's links changed; `update` shows the change in its tabs at once, before they reload. */
 export function notifyEnvironmentLinksChanged(update?: (links: EnvironmentLink[]) => EnvironmentLink[]) {
@@ -238,7 +488,7 @@ function dropRemovedDestination(previous: EnvironmentLink[], listed = true) {
         outdated = reverifySequence
         if (state.selectedEnvironmentId === active) switchSequence += 1
         // Failures they found for the old link no longer apply; this Spark's own mismatch still wins.
-        if (gone) applyActiveCheck(unlinked(active))
+        if (gone) applyActiveCheck(unlinked())
         else if (now && state.activeCheck.status !== 'ready') applyActiveCheck(relinked(now.label || now.environment_id))
     }
     const pending = state.selectedEnvironmentId
@@ -285,8 +535,8 @@ function describeCompatibilityMismatch(name: string, local: EnvironmentDescripto
 const unreachable = (error: string): Check => ({ status: 'unreachable', error, remoteDescriptor: null })
 const stalePage = (local: EnvironmentDescriptor, remote: EnvironmentDescriptor | null = null): Check =>
     ({ status: 'incompatible', error: describeStalePage(local), remoteDescriptor: remote })
-const unlinked = (name: string): Check => ({ status: 'refused', remoteDescriptor: null, error: `This Spark no longer links ${name}. Link it again in Settings with a new pairing code from ${name}, then Retry.` })
-const relinked = (name: string): Check => ({ status: 'refused', remoteDescriptor: null, error: `${name} was linked anew since it was last checked. Retry to check the current link.` })
+const unlinked = (): Check => ({ status: 'refused', remoteDescriptor: null, error: 'This connection was removed. Return to this machine and reconnect in Settings with a new invite.' })
+const relinked = (name: string): Check => ({ status: 'refused', remoteDescriptor: null, error: `${name} has a new connection. Retry to check it.` })
 /** This Spark's own mismatch, once it reports one, wins over whatever a check of a linked environment found. */
 const overStalePage = (check: Check): Check => {
     const local = state.localDescriptor
@@ -350,7 +600,7 @@ async function checkRemoteEnvironment(environmentId: string): Promise<Check> {
     // A refused credential, another environment answering at the link's origin, or a peer speaking other versions is
     // final whatever this machine answers.
     if (status === 401) {
-        return { status: 'refused', remoteDescriptor: null, error: `${name} refused this Spark’s credential (HTTP 401): its peer token was revoked or is invalid. Remove the link in Settings and pair again with a new pairing code from ${name}.` }
+        return { status: 'refused', remoteDescriptor: null, error: `${name} denied access. Remove the connection in Settings and reconnect with a new invite from ${name}.` }
     }
     // An older peer has no authenticated descriptor (404); an answer naming no environment (502) may be a gateway's while
     // the peer is down. The public descriptor tells which environment, if any, is there.
@@ -358,11 +608,11 @@ async function checkRemoteEnvironment(environmentId: string): Promise<Check> {
     const [found] = fallback ? await Promise.allSettled([fetchEnvironmentDescriptor(environmentId)]) : [authenticated]
     const other = answeredAs(found)
     if (other !== undefined && other !== environmentId) {
-        return { status: 'refused', remoteDescriptor: null, error: `${name} answered as environment ${other}, not the linked ${environmentId}. Remove the link in Settings and pair again with the Spark you mean.` }
+        return { status: 'refused', remoteDescriptor: null, error: `A different machine answered instead of ${name}. Check the machine, then remove the connection in Settings and reconnect with a new invite.` }
     }
     // This Spark's proxy answers both with a 404 once it no longer links the environment.
     const missing = status === 404 && found.status === 'rejected' && found.reason instanceof ApiHttpError && found.reason.status === 404
-    if (missing) return unlinked(name)
+    if (missing) return unlinked()
     const remote = found.status === 'fulfilled' ? found.value : null
     const incompatible = (peer: EnvironmentDescriptor, local: EnvironmentDescriptor | null): Check =>
         ({ status: 'incompatible', error: describeCompatibilityMismatch(name, local, peer), remoteDescriptor: peer })
@@ -380,23 +630,196 @@ async function checkRemoteEnvironment(environmentId: string): Promise<Check> {
 
 /** Silently loads this machine's descriptor and linked environments for the top-level switcher, each applied as it answers. */
 export async function refreshLocalEnvironments(): Promise<void> {
+    await Promise.all([
+        fetchEnvironmentDescriptor(null).catch(() => {}),
+        refreshLocalLinks().catch(() => {}),
+    ])
+}
+
+/** Shared local links listing used by both the switcher and Machines settings. */
+export async function refreshLocalLinks(options?: { recordError?: boolean }): Promise<EnvironmentLink[]> {
     const seq = ++refreshSequence
-    const descriptor = fetchEnvironmentDescriptor(null).catch(() => {})
-    const links = await fetchLocalEnvironmentLinks().catch(() => null)
-    if (seq === refreshSequence) {
-        // A listing tells whether the row a switch awaits is current; one it can't tell for doesn't go ahead.
-        const unknown = unconfirmed && !links
-        unconfirmed = false
-        if (links) {
-            const previous = state.links
-            updateState({ links, linksLoaded: true })
-            dropRemovedDestination(previous)
-        } else if (unknown) {
+    const ticket = takeLinkTicket()
+    const links = await fetchLocalEnvironmentLinks().catch((error) => {
+        if (seq === refreshSequence && unconfirmed) {
+            unconfirmed = false
             switchSequence += 1
             showActiveEnvironment()
         }
+        if (options?.recordError && ticket > localLinkTracker.shownTicket) {
+            localLinksErrorTicket = ticket
+            updateState({
+                linksLoaded: false,
+                linksError: 'Could not load connected machines. Try refreshing.',
+            })
+        }
+        throw error
+    })
+    if (seq === refreshSequence) {
+        unconfirmed = false
+        if (localLinkTracker.acceptListing(ticket, links)) {
+            const previous = state.links
+            updateState({
+                links,
+                linksLoaded: true,
+                ...(localLinksErrorTicket < ticket ? { linksError: null } : {}),
+            })
+            dropRemovedDestination(previous)
+        }
     }
-    await descriptor
+    return links
+}
+
+/** Refreshes local peer tokens (machines granted access to this machine) in the shared local store. */
+export async function refreshLocalTokens(): Promise<PeerToken[] | null> {
+    const seq = ++localTokensSeq
+    if (state.localTokensStatus === 'idle') updateState({ localTokensStatus: 'loading' })
+    try {
+        const rows = await fetchLocalPeerTokens()
+        if (seq !== localTokensSeq) return null
+        updateState({ localTokens: rows, localTokensStatus: 'ready' })
+        return rows
+    } catch {
+        if (seq !== localTokensSeq) return null
+        updateState({ localTokensStatus: 'failed' })
+        return null
+    }
+}
+
+/** Refreshes local LAN sharing status in the shared local store; withdraws active state on failure. */
+export async function refreshLocalSharing(): Promise<LanSharingStatus | null> {
+    const seq = ++localSharingSeq
+    if (state.localSharingStatus === 'idle') updateState({ localSharingStatus: 'loading' })
+    try {
+        const next = await fetchLocalLanSharing()
+        if (seq !== localSharingSeq) return null
+        updateState({ localSharing: next, localSharingStatus: 'ready' })
+        return next
+    } catch {
+        if (seq !== localSharingSeq) return null
+        updateState({ localSharing: null, localSharingStatus: 'failed' })
+        return null
+    }
+}
+
+/**
+ * Unified refresh for local machine state (descriptor, links, sharing, tokens) shared by
+ * EnvironmentSwitcher and EnvironmentLinksCard.
+ */
+export async function refreshLocalMachines(): Promise<void> {
+    const seq = ++localMachinesSeq
+    const descSeq = ++localDescriptorSeq
+    updateState({
+        localMachinesLoading: true,
+        ...(state.localDescriptorStatus === 'idle' ? { localDescriptorStatus: 'loading' as const } : {}),
+    })
+    const [descriptorResult] = await Promise.allSettled([
+        fetchEnvironmentDescriptor(null),
+        refreshLocalLinks({ recordError: true }),
+        refreshLocalSharing(),
+        refreshLocalTokens(),
+    ])
+    if (descSeq === localDescriptorSeq) {
+        if (descriptorResult.status === 'fulfilled') {
+            updateState({ localDescriptor: descriptorResult.value, localDescriptorStatus: 'ready' })
+        } else {
+            updateState({ localDescriptorStatus: 'failed' })
+        }
+    }
+    if (seq === localMachinesSeq) {
+        updateState({ localMachinesLoading: false })
+    }
+}
+
+/** Direct local sharing update from a confirmed enable/disable, surviving card unmount. */
+export function setLocalSharing(next: LanSharingStatus) {
+    localSharingSeq += 1
+    localMachinesSeq += 1
+    updateState({
+        localSharing: next,
+        localSharingStatus: 'ready',
+        localMachinesLoading: false,
+    })
+}
+
+/** Direct local token revoke update, surviving card unmount and retiring older listings. */
+export function applyLocalTokenRevoked(token: PeerToken) {
+    localTokensSeq += 1
+    const id = token.token_id
+    const prev = state.localTokens
+    const localTokens = prev.some((row) => row.token_id === id)
+        ? prev.map((row) => (row.token_id === id ? { ...row, revoked: true } : row))
+        : [...prev, { ...token, revoked: true }]
+    updateState({ localTokens })
+}
+
+/** Snapshot of local link versions seen before `sent`, for race-safe local link adds. */
+export function localLinksSeenBefore(sent: number): EnvironmentLink[] {
+    return localLinkTracker.seenBefore(sent)
+}
+
+/** Direct local link add update with race safety, notifying the switcher immediately. */
+export function applyLocalLinkAdded(created: EnvironmentLink, sent: number, before: EnvironmentLink[]) {
+    const next = localLinkTracker.applyAdded(state.links, created, sent, before)
+    if (!next) {
+        notifyEnvironmentLinksChanged()
+        return
+    }
+    notifyEnvironmentLinksChanged(() => next)
+}
+
+/** Direct local link removal update with race safety, notifying the switcher immediately. */
+export function applyLocalLinkRemoved(removed: EnvironmentLink) {
+    recordConfirmedLinkRemoval(null, removed)
+    const next = localLinkTracker.applyRemoved(state.links, removed)
+    updateState({ linksLoaded: false })
+    notifyEnvironmentLinksChanged(() => next)
+}
+
+/** Reconciles local links when a removal check finds the confirmed link already replaced or gone. */
+export function applyLocalLinkSuperseded(ticket: number, latest: EnvironmentLink[], oldLink: EnvironmentLink, replacement?: EnvironmentLink) {
+    const previous = state.links
+    const { links, acceptedLatest } = localLinkTracker.applySuperseded(previous, ticket, latest, oldLink, replacement)
+    updateState({
+        links,
+        ...(acceptedLatest ? { linksLoaded: true, ...(localLinksErrorTicket < ticket ? { linksError: null } : {}) } : {}),
+    })
+    dropRemovedDestination(previous)
+}
+
+function handleWindowFocus() {
+    if (document.hidden) return
+    if (localMachinesListeners > 0 && state.activeEnvironmentId === null) {
+        void refreshLocalMachines()
+    } else if (bootstrapListeners > 0) {
+        void refreshLocalEnvironments()
+    }
+}
+
+function syncFocusListener() {
+    const needed = bootstrapListeners > 0 || localMachinesListeners > 0
+    if (needed && !focusListening) {
+        window.addEventListener('focus', handleWindowFocus)
+        focusListening = true
+    } else if (!needed && focusListening) {
+        window.removeEventListener('focus', handleWindowFocus)
+        focusListening = false
+    }
+}
+
+/**
+ * Registers a single shared window.focus refresh listener for EnvironmentBootstrap and/or the
+ * active local Machines card so focusing the window refreshes once without duplicate fetches.
+ */
+export function registerLocalRefreshListener(kind: 'bootstrap' | 'machines'): () => void {
+    if (kind === 'bootstrap') bootstrapListeners += 1
+    else localMachinesListeners += 1
+    syncFocusListener()
+    return () => {
+        if (kind === 'bootstrap') bootstrapListeners = Math.max(0, bootstrapListeners - 1)
+        else localMachinesListeners = Math.max(0, localMachinesListeners - 1)
+        syncFocusListener()
+    }
 }
 
 /** Resolves once no change made in Settings leaves the row switch `seq` awaits in doubt, or another switch came first. */
@@ -575,9 +998,19 @@ export function useActiveEnvironment(): ActiveEnvironmentState {
 export function resetActiveEnvironmentForTests() {
     switchSequence += 1
     refreshSequence += 1
+    localDescriptorSeq += 1
+    localSharingSeq += 1
+    localTokensSeq += 1
+    localMachinesSeq += 1
+    localLinksErrorTicket = 0
+    localLinkTracker.reset()
+    confirmedRemovals.length = 0
     outdated = reverifySequence
     reverifying = false
     unconfirmed = false
+    bootstrapListeners = 0
+    localMachinesListeners = 0
+    syncFocusListener()
     state = { ...INITIAL_STATE }
     emit()
 }

@@ -64,6 +64,7 @@ it('leaves the System cards unfetched on other tabs and loads them on entering S
     expect(card('Machines').getByText('CI runner')).toBeVisible()
     expect(card('Machines').getByText('Build box')).toBeVisible()
     expect(screen.queryByRole('heading', { name: 'Environments', exact: true })).toBeNull()
+    await user.click(screen.getByText('Advanced connections and delegated work'))
     expect(await card('Outgoing delegations').findByText('No matching delegations.')).toBeVisible()
     expect(systemRequests()).toEqual(Object.keys(replies).sort())
 })
@@ -77,7 +78,7 @@ it('has local default selection, semantic headings, keyboard tabs, and mounted h
     expect(screen.getAllByRole('tabpanel')).toHaveLength(1)
     expect(screen.getAllByRole('tabpanel', { hidden: true })).toHaveLength(4)
     expect(screen.queryByRole('heading', { name: 'Project model defaults' })).toBeNull()
-    first.focus()
+    act(() => first.focus())
     await user.keyboard('{ArrowDown}')
     expect(screen.getByRole('tab', { name: 'Preferences' })).toHaveFocus()
     // Under the category's h1, each preference group is a section heading.
@@ -88,7 +89,7 @@ it('has local default selection, semantic headings, keyboard tabs, and mounted h
     expect(screen.getByRole('tab', { name: 'System' })).toHaveFocus()
     // Settings reopens on the category it was left on.
     view.unmount()
-    render(<DialogProvider><SettingsPanel /></DialogProvider>)
+    await act(async () => { render(<DialogProvider><SettingsPanel /></DialogProvider>) })
     expect(screen.getByRole('tab', { name: 'System' })).toHaveAttribute('aria-selected', 'true')
 })
 
@@ -301,7 +302,7 @@ it('tucks legacy Desktop server remote access inside a collapsed disclosure belo
     await user.click(screen.getByRole('tab', { name: 'System' }))
 
     const machinesHeading = screen.getByRole('heading', { name: 'Machines', exact: true })
-    const summary = screen.getByText('Advanced server access (legacy plain-HTTP remote access)')
+    const summary = screen.getByText('Advanced desktop access')
     const details = summary.closest('details')!
     expect(details.open).toBe(false)
     expect(machinesHeading.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()

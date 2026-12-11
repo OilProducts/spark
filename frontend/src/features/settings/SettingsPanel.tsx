@@ -1,3 +1,4 @@
+import { SettingsSummary } from './SettingsSummary'
 import { ModelChooser } from '@/components/model-chooser/ModelChooser'
 import { EMPTY_MODEL_SETTINGS, modelRequirement } from '@/components/model-chooser/modelSelection'
 import { useModelOptions } from '@/components/model-chooser/useModelOptions'
@@ -54,7 +55,7 @@ const categories = {
     models: { title: 'Models & accounts', intro: 'The agents that run chats and flows, provider sign-ins, and the models new work uses by default.' },
     preferences: { title: 'Preferences', intro: 'Appearance and editor defaults for this browser or desktop app.' },
     execution: { title: 'Execution', intro: 'Environment inheritance and diagnostic logging for agent sessions.' },
-    system: { title: 'System', intro: 'How the Spark server listens, connects and stores its files.' },
+    system: { title: 'System', intro: 'Manage your machines, server connections and storage.' },
 }
 
 // Category rows look like the other side panels' rows.
@@ -163,14 +164,14 @@ export function SettingsPanel() {
                 </TabsList>
             )}
         >
-        <div ref={paneRef} data-testid="settings-panel" className="absolute inset-0 overflow-auto p-3 sm:p-6 [overflow-wrap:anywhere] [&_fieldset]:min-w-0 [&_summary]:cursor-pointer [&_summary]:rounded [&_summary]:py-2 [&_summary]:focus-visible:outline-2 [&_details>div]:min-w-0 [&_[data-slot=button]]:max-w-full [&_[data-slot=button]]:whitespace-normal [&_[data-slot=button]]:h-auto [&_[data-slot=button]]:min-h-8 [&_[data-slot=card]]:border-0 [&_[data-slot=card]]:gap-2 [&_[data-slot=card]]:py-4 [&_[data-slot=card-header]]:grid-rows-none [&_[data-slot=card-header]]:px-0 [&_[data-slot=card-content]]:px-0">
+        <div ref={paneRef} data-testid="settings-panel" className="absolute inset-0 overflow-auto p-3 sm:p-6 [overflow-wrap:anywhere] [&_fieldset]:min-w-0 [&_summary]:cursor-pointer [&_summary]:rounded [&_summary]:py-2 [&_summary]:focus-visible:outline-2 [&_details>div]:min-w-0 [&_[data-slot=button]]:max-w-full [&_[data-slot=button]]:whitespace-normal [&_[data-slot=button]]:h-auto [&_[data-slot=button]]:min-h-8 [&_[data-slot=card]]:border-0 [&_[data-slot=card]]:gap-2 [&_[data-slot=card]]:py-4 [&_[data-slot=card-header]]:grid-rows-none">
             <div className="w-full max-w-3xl space-y-6">
-                <header className="space-y-1">
+                <header className={category === 'system' ? 'space-y-1 max-sm:sr-only' : 'space-y-1'}>
                     <h1 className="text-xl font-semibold tracking-tight">{categories[category].title}</h1>
                     <p className="text-sm text-muted-foreground">
                         {categories[category].intro}
                         {/* Preferences are this client's own; the rest are server settings that overrides can shadow. */}
-                        {category !== 'preferences' && ' Saved changes apply to new work; environment and command-line overrides take precedence.'}
+                        {category !== 'preferences' && category !== 'system' && ' Saved changes apply to new work; environment and command-line overrides take precedence.'}
                     </p>
                 </header>
 
@@ -205,46 +206,54 @@ export function SettingsPanel() {
                 <AgentSettingsEditor />
                 </TabsContent>
                 <TabsContent value="system" forceMount hidden={category !== 'system'} className="space-y-6">
-                <ConnectionSettingsEditor />
                 <EnvironmentLinksCard active={category === 'system'} />
                 {getTauriInvoke() && !isRemoteEnvironment ? (
-                    <details className="border-t border-border pt-2">
-                        <summary className="text-sm font-medium text-muted-foreground hover:text-foreground">
-                            Advanced server access (legacy plain-HTTP remote access)
-                        </summary>
-                        <Card className="gap-4 py-4">
-                            <CardHeader className="gap-1 px-4"><h2 className="text-base font-semibold">Desktop server</h2></CardHeader>
-                            <CardContent className="space-y-4 px-4 pt-0">
-                                {desktopSettings ? <>
-                                <Well className="flex items-center justify-between gap-4 px-3 py-2">
-                                    <div className="min-w-0 space-y-1">
-                                        <div className="text-sm font-medium text-foreground">Remote access</div>
-                                        <div className="break-all text-xs text-muted-foreground">{desktopSettings.bind_host} - {desktopSettings.server_url}</div>
+                    <details className="rounded-xl bg-muted/60 px-3 py-1">
+                        <SettingsSummary>Advanced desktop access</SettingsSummary>
+                        <div className="mb-2 mt-1">
+                            <Card className="gap-4 rounded-lg py-4">
+                                <CardHeader className="gap-1 px-4">
+                                    <h2 className="text-base font-semibold">Desktop server</h2>
+                                    <p className="text-sm text-muted-foreground">Legacy remote access uses unencrypted HTTP. To connect your own machines, use an invite instead.</p>
+                                </CardHeader>
+                                <CardContent className="space-y-4 px-4 pt-0">
+                                    {desktopSettings ? <>
+                                    <Well className="flex items-center justify-between gap-4 px-3 py-2">
+                                        <div className="min-w-0 space-y-1">
+                                            <div className="text-sm font-medium text-foreground">Remote access</div>
+                                            <div className="break-all text-xs text-muted-foreground">{desktopSettings.bind_host} - {desktopSettings.server_url}</div>
+                                        </div>
+                                        <Switch data-testid="desktop-remote-access-toggle" checked={remoteDraft ?? desktopSettings.remote_access_enabled}
+                                            disabled={isSavingDesktopSettings} onCheckedChange={setRemoteDraft} aria-label="Remote desktop server access" />
+                                    </Well>
+                                    <div className="flex flex-wrap gap-2">
+                                        <Button size="sm" aria-label="Save Desktop Server settings" disabled={!desktopDirty || isSavingDesktopSettings} onClick={() => void updateRemoteAccess(remoteDraft ?? false)}>Save</Button>
+                                        <Button size="sm" aria-label="Discard Desktop Server changes" variant="ghost" disabled={isSavingDesktopSettings || (!desktopDirty && !desktopSettingsError)} onClick={() => {
+                                            const invoke = getTauriInvoke()
+                                            if (!invoke) return
+                                            setIsSavingDesktopSettings(true)
+                                            void invoke<DesktopServerSettings>('desktop_server_settings').then((value) => {
+                                                setDesktopSettings(value); setRemoteDraft(null); setDesktopSettingsError(null); setDesktopMessage('')
+                                            }).catch(() => setDesktopSettingsError('Unable to reload Desktop settings.'))
+                                                .finally(() => setIsSavingDesktopSettings(false))
+                                        }}>Discard</Button>
                                     </div>
-                                    <Switch data-testid="desktop-remote-access-toggle" checked={remoteDraft ?? desktopSettings.remote_access_enabled}
-                                        disabled={isSavingDesktopSettings} onCheckedChange={setRemoteDraft} aria-label="Remote desktop server access" />
-                                </Well>
-                                <div className="flex flex-wrap gap-2">
-                                    <Button size="sm" aria-label="Save Desktop Server settings" disabled={!desktopDirty || isSavingDesktopSettings} onClick={() => void updateRemoteAccess(remoteDraft ?? false)}>Save</Button>
-                                    <Button size="sm" aria-label="Discard Desktop Server changes" variant="ghost" disabled={isSavingDesktopSettings || (!desktopDirty && !desktopSettingsError)} onClick={() => {
-                                        const invoke = getTauriInvoke()
-                                        if (!invoke) return
-                                        setIsSavingDesktopSettings(true)
-                                        void invoke<DesktopServerSettings>('desktop_server_settings').then((value) => {
-                                            setDesktopSettings(value); setRemoteDraft(null); setDesktopSettingsError(null); setDesktopMessage('')
-                                        }).catch(() => setDesktopSettingsError('Unable to reload Desktop settings.'))
-                                            .finally(() => setIsSavingDesktopSettings(false))
-                                    }}>Discard</Button>
-                                </div>
-                                {isSavingDesktopSettings && <p role="status">Updating…</p>}
-                                {desktopSettings.requires_restart ? <div className="border-0 border-l border-warning px-3 py-2 text-xs text-warning">Restart Spark Desktop to apply the server binding change.</div> : null}
-                                </> : desktopSettingsError ? <Button variant="outline" onClick={() => { setDesktopSettingsError(null); setDesktopRetry((value) => value + 1) }}>Retry Desktop settings</Button> : <p role="status">Loading Desktop settings…</p>}
-                                <SaveStatus message={desktopMessage} error={desktopSettingsError} dirty={desktopDirty} />
-                            </CardContent>
-                        </Card>
+                                    {isSavingDesktopSettings && <p role="status">Updating…</p>}
+                                    {desktopSettings.requires_restart ? <div className="border-0 border-l border-warning px-3 py-2 text-xs text-warning">Restart Spark Desktop to apply the server binding change.</div> : null}
+                                    </> : desktopSettingsError ? <Button variant="outline" onClick={() => { setDesktopSettingsError(null); setDesktopRetry((value) => value + 1) }}>Retry Desktop settings</Button> : <p role="status">Loading Desktop settings…</p>}
+                                    <SaveStatus message={desktopMessage} error={desktopSettingsError} dirty={desktopDirty} />
+                                </CardContent>
+                            </Card>
+                        </div>
                     </details>
                 ) : null}
-                <DelegationsCard active={category === 'system'} />
+                <details className="rounded-xl bg-muted/60 px-3 py-1">
+                    <SettingsSummary>Advanced connections and delegated work</SettingsSummary>
+                    <div className="mb-2 mt-1 space-y-3">
+                        <ConnectionSettingsEditor />
+                        <DelegationsCard active={category === 'system'} />
+                    </div>
+                </details>
                 <RuntimeSettingsEditor />
                 </TabsContent>
             </div>

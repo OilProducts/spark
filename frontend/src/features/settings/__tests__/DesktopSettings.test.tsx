@@ -11,7 +11,7 @@ vi.mock('../RuntimeSettingsEditor', () => ({ RuntimeSettingsEditor: () => null }
 afterEach(() => { cleanup(); delete window.__TAURI__ })
 
 const openDesktopServerDisclosure = async (user: ReturnType<typeof userEvent.setup>) => {
-    const summary = screen.getByText('Advanced server access (legacy plain-HTTP remote access)')
+    const summary = screen.getByText('Advanced desktop access')
     const details = summary.closest('details')!
     expect(details.open).toBe(false)
     await user.click(summary)

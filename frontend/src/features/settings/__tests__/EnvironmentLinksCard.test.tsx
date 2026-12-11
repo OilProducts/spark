@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { EnvironmentBootstrap, EnvironmentSwitcherBar } from '@/app/EnvironmentSwitcher'
@@ -159,9 +159,9 @@ type User = ReturnType<typeof userEvent.setup>
 const card = (active = true) => <DialogProvider><EnvironmentLinksCard active={active} /></DialogProvider>
 const stubClipboard = (clipboard: Partial<Clipboard> | undefined) =>
     vi.spyOn(navigator, 'clipboard', 'get').mockReturnValue(clipboard as Clipboard)
-const statusText = () => screen.queryByRole('status')?.textContent ?? ''
+const statusText = () => screen.queryAllByRole('status').map((el) => el.textContent?.trim() ?? '').filter(Boolean).join(' ')
 const openAdvanced = async (user: User) => {
-    const summary = screen.getByText('Advanced')
+    const summary = screen.getByText('Advanced pairing & machine IDs')
     const details = summary.closest('details')
     if (details && !details.open) await user.click(summary)
 }
@@ -171,6 +171,7 @@ const confirmDialogButton = async (user: User, name: string) => {
 }
 
 afterEach(() => {
+    cleanup()
     vi.useRealTimers()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
@@ -194,7 +195,7 @@ it('lists the projects a linked peer relays as a JSON array and rejects any othe
     expect(screen.getByText('/srv/worker')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Projects on Old box' }))
-    expect(await screen.findByText(/Expected an array of projects/)).toBeInTheDocument()
+    expect(await screen.findByText(/Could not load projects/)).toBeInTheDocument()
     expect(screen.queryByText('/srv/legacy')).not.toBeInTheDocument()
 })
 
@@ -202,7 +203,7 @@ it('keeps the token authenticating this connection from being revoked', async ()
     stubBackend({ tokens: [token('tok-self', 'This laptop', true), token('tok-ci', 'CI runner')] })
     render(card())
 
-    expect(await screen.findByRole('button', { name: 'Cannot revoke This laptop: it authenticates this connection' })).toBeDisabled()
+    expect(await screen.findByText('This laptop')).toBeVisible()
     expect(screen.getByText('Current connection')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Revoke This laptop' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Revoke CI runner' })).toBeEnabled()
@@ -272,9 +273,8 @@ it.each(mutations)('shows a successful %s even when the follow-up listing fails'
     backend.replies[TOKENS] = () => backend.mutations.length ? json({ detail: 'token listing failed' }, 500) : undefined
     backend.replies[LINKS] = () => backend.mutations.length ? json({ detail: 'link listing failed' }, 500) : undefined
     const postMutationRows = await mutate(user)
-    const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('Could not load peer tokens: Token listing failed')
-    expect(alert).toHaveTextContent('Could not load linked environments: Link listing failed')
+    expect(await screen.findByText(/Could not check which machines have access/)).toBeVisible()
+    expect(await screen.findByText(/Could not load connected machines/)).toBeVisible()
     postMutationRows()
     expect(screen.queryByText(/· revoked/)).not.toBeInTheDocument()
     expect(backend.mutations).toHaveLength(1)
@@ -308,9 +308,8 @@ it.each(mutations.flatMap(([name, mutate]) => (['succeeds', 'fails'] as const).m
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
     postMutationRows()
     if (listing === 'fails') {
-        const alert = screen.getByRole('alert')
-        expect(alert).toHaveTextContent('Could not load peer tokens: Token listing failed')
-        expect(alert).toHaveTextContent('Could not load linked environments: Link listing failed')
+        expect(await screen.findByText(/Could not check which machines have access/)).toBeVisible()
+        expect(await screen.findByText(/Could not load connected machines/)).toBeVisible()
     } else {
         expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     }
@@ -336,18 +335,17 @@ it('shows a revoke that succeeds before a reopened card first lists its tokens, 
     }
     render(card())
     await waitFor(() => expect(held).toHaveLength(1))
-    expect(screen.queryByText('CI runner')).not.toBeInTheDocument()
 
     await act(async () => finishRevoke())
     expect(await screen.findByText('Revoked')).toBeInTheDocument()
     expect(screen.getByText(/tok-ci · CI runner/)).toBeInTheDocument()
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load peer tokens: Token listing failed')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not check which machines have access.')
 
     await act(async () => held[0]())
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
     expect(screen.getByText('Revoked')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Revoke CI runner' })).not.toBeInTheDocument()
-    expect(screen.getByRole('alert')).toHaveTextContent('Could not load peer tokens: Token listing failed')
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not check which machines have access.')
 })
 
 it('keeps a replacement a reopened card listed when the removal of the old link succeeds late, beside a failed follow-up listing', async () => {
@@ -370,7 +368,7 @@ it('keeps a replacement a reopened card listed when the removal of the old link 
 
     backend.replies[LINKS] = () => json({ detail: 'link listing failed' }, 500)
     await act(async () => finishDelete())
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load linked environments: Link listing failed')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load connected machines')
     expect(screen.getByText(/https:\/\/new-build\.example:8000/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Remove Build box' })).toBeInTheDocument()
 })
@@ -419,7 +417,7 @@ it('shows a late add in a reopened card in place of the link it replaced, even o
 
     backend.replies[LINKS] = () => json({ detail: 'link listing failed' }, 500)
     await act(async () => finishAdd())
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load linked environments: Link listing failed')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load connected machines')
     expect(screen.getByRole('button', { name: 'Remove GPU' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Remove Old GPU' })).not.toBeInTheDocument()
 })
@@ -443,7 +441,7 @@ it('keeps a link a reopened card listed and then removed absent when its add suc
 
     backend.replies[LINKS] = () => json({ detail: 'link listing failed' }, 500)
     await act(async () => finishAdd(json(link('env-gpu', 'GPU'))))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load linked environments: Link listing failed')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load connected machines')
     expect(screen.queryByRole('button', { name: 'Remove GPU' })).not.toBeInTheDocument()
     expect(backend.links).toEqual([])
 })
@@ -475,7 +473,7 @@ it.each([
     expect(backend.bodies.map((body) => (body as { code: string }).code)).toEqual(['code-a', 'code-b'])
     expect(backend.links).toEqual([link('env-gpu', saved)])
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
-    expect(screen.getByRole('alert')).toHaveTextContent('Could not load linked environments: Link listing failed')
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not load connected machines')
     expect(screen.getByRole('button', { name: `Remove ${saved}` })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: `Remove ${replaced}` })).not.toBeInTheDocument()
 })
@@ -522,7 +520,7 @@ it.each([
     const [saved, replaced] = addSavedFirst ? ['GPU 2', 'GPU'] : ['GPU', 'GPU 2']
     expect(backend.links).toEqual([addSavedFirst ? gpu2 : gpu])
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
-    expect(screen.getByRole('alert')).toHaveTextContent('Could not load linked environments: Link listing failed')
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not load connected machines')
     expect(screen.getByRole('button', { name: `Remove ${saved}` })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: `Remove ${replaced}` })).not.toBeInTheDocument()
 })
@@ -556,14 +554,14 @@ it.each([
     reopened.unmount()
     backend.replies[LINKS] = () => json({ detail: 'link listing failed' }, 500)
     render(card())
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load linked environments: Link listing failed')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load connected machines')
     await act(async () => finishDelete())
     expect(backend.links).toEqual([])
     if (!addSavedFirst) backend.links = [later]
     await act(async () => finishAdd(json(addSavedFirst ? first : later)))
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
-    expect(screen.getByRole('alert')).toHaveTextContent('Could not load linked environments: Link listing failed')
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not load connected machines')
     if (addSavedFirst) expect(screen.queryByRole('button', { name: 'Remove GPU' })).not.toBeInTheDocument()
     else expect(screen.getByRole('button', { name: 'Remove GPU' })).toBeInTheDocument()
     expect(backend.links).toEqual(addSavedFirst ? [] : [later])
@@ -598,7 +596,7 @@ it.each([
 
     backend.replies[LINKS] = () => json({ detail: 'link listing failed' }, 500)
     await act(async () => finishAdd())
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load linked environments: Link listing failed')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load connected machines')
     expect(screen.getByRole('button', { name: 'Remove GPU' })).toBeInTheDocument()
     expect(backend.links).toEqual([link('env-gpu', 'GPU')])
     expect(backend.mutations).toEqual(removeHere ? [`POST ${LINKS}`, `DELETE ${LINKS}/env-gpu`] : [`POST ${LINKS}`])
@@ -610,7 +608,7 @@ it('drops a Projects result from the previous pairing once a relink with the sam
     backend.replies[`${LINKS}/env-gpu/projects`] = () => json({ detail: 'peer rejected token' }, 502)
     render(card())
     await user.click(await screen.findByRole('button', { name: 'Projects on GPU' }))
-    expect(await screen.findByText(/Peer rejected token/)).toBeInTheDocument()
+    expect(await screen.findByText(/Could not load projects/)).toBeInTheDocument()
 
     // The user pairs env-gpu again with a new code; the server saves it within the same second as the earlier pairing.
     await addGpu(user, 'GPU', 'code-b')
@@ -618,7 +616,7 @@ it('drops a Projects result from the previous pairing once a relink with the sam
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
     expect(backend.links).toEqual([link('env-gpu', 'GPU')])
     expect(screen.getByRole('button', { name: 'Remove GPU' })).toBeInTheDocument()
-    expect(screen.queryByText(/Peer rejected token/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Could not load projects/)).not.toBeInTheDocument()
 })
 
 it.each(['add', 'removal'] as const)('keeps a pending %s confirmed in a reopened card when its removal check started earlier finds another link replaced, beside a failed follow-up listing', async (change) => {
@@ -653,11 +651,11 @@ it.each(['add', 'removal'] as const)('keeps a pending %s confirmed in a reopened
 
     // The pending change is saved and confirmed, and its follow-up listing fails; then the check returns.
     await act(async () => finishChange())
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load linked environments: Link listing failed')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load connected machines')
     await act(async () => held[0]())
 
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('The link to Build box changed since you chose to remove it, so nothing was removed.'))
-    expect(screen.getByRole('alert')).toHaveTextContent('Could not load linked environments: Link listing failed')
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not load connected machines')
     expect(screen.getByText(/https:\/\/new-build\.example:8000/)).toBeInTheDocument()
     expect(screen.queryByText(/https:\/\/env-build\.example:8000/)).not.toBeInTheDocument()
     if (change === 'add') expect(screen.getByRole('button', { name: 'Remove GPU' })).toBeInTheDocument()
@@ -680,7 +678,7 @@ it('shows a failure that lands while Settings is closed in the next card to open
     settings.unmount()
     await act(async () => failDelete())
     render(card())
-    expect(await screen.findByRole('alert')).toHaveTextContent('Database is locked')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not remove machine.')
     // The undelivered failure shows on mount, before the card's own listing returns.
     expect(await screen.findByText('Build box')).toBeInTheDocument()
 })
@@ -723,16 +721,16 @@ it('confirms revoking a token and removing a link, naming each, and sends nothin
     await user.click(screen.getByRole('button', { name: 'Revoke CI runner' }))
     await confirmDialogButton(user, 'Revoke access')
     expect(await screen.findByText('Revoked')).toBeInTheDocument()
-    expect(await screen.findByText(/· revoked 2026-11-24T00:00:00Z/)).toBeInTheDocument()
+    expect(await screen.findByText(/· revoked /)).toBeInTheDocument()
     expect(backend.mutations).toEqual([`POST ${TOKENS}/tok-ci/revoke`])
 
     backend.mutations.length = 0
     await user.click(screen.getByRole('button', { name: 'Remove Build box' }))
     const removeDialog = await screen.findByRole('alertdialog')
     expect(removeDialog).toHaveTextContent('Remove Build box?')
-    expect(removeDialog).toHaveTextContent('Build box (https://env-build.example:8000)')
-    expect(removeDialog).toHaveTextContent('forgets this connection on this machine')
-    expect(removeDialog).toHaveTextContent('does not revoke access on Build box')
+    expect(removeDialog).not.toHaveTextContent('https://')
+    expect(removeDialog).toHaveTextContent('forgets the connection on this machine')
+    expect(removeDialog).toHaveTextContent('To revoke access too, open Machines on Build box')
     await user.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     expect(backend.mutations).toEqual([])
@@ -764,7 +762,7 @@ it.each([
     }
     await user.click(screen.getByRole('button', { name: 'Remove Build box' }))
     const staleDialog = await screen.findByRole('alertdialog')
-    expect(staleDialog).toHaveTextContent('Build box (https://env-build.example:8000)')
+    expect(staleDialog).not.toHaveTextContent('https://')
     // Another tab relinks env-build at a new origin.
     backend.links = [relinked]
     await act(async () => finishRefresh())
@@ -779,7 +777,7 @@ it.each([
     // The current link can be reviewed and removed.
     await user.click(screen.getByRole('button', { name: 'Remove Build box' }))
     const currentDialog = await screen.findByRole('alertdialog')
-    expect(currentDialog).toHaveTextContent('Build box (https://new-build.example:8000)')
+    expect(currentDialog).not.toHaveTextContent('https://')
     await user.click(within(currentDialog).getByRole('button', { name: 'Remove' }))
     expect(await screen.findByText('No machines connected yet.')).toBeInTheDocument()
     expect(backend.mutations).toEqual([`DELETE ${LINKS}/env-build`])
@@ -872,7 +870,7 @@ it.each([
         await user.click(await screen.findByRole('button', { name: 'Revoke GPU runner' }))
         const dialog = await screen.findByRole('alertdialog')
         await act(async () => finishCheck())
-        expect(await screen.findByText('You switched environments before the link to Build box on mac-studio was removed, so nothing was removed.')).toBeInTheDocument()
+        expect(await screen.findByText('You switched machines before the link to Build box on mac-studio was removed, so nothing was removed.')).toBeInTheDocument()
         expect(dialog).toHaveTextContent('Revoke access?')
         expect(backend.mutations).toEqual([])
         await user.click(within(dialog).getByRole('button', { name: 'Revoke access' }))
@@ -961,19 +959,18 @@ it.each([
         await act(async () => finishRefresh())
     } else {
         await act(async () => finishRefresh())
-        expect(await screen.findByRole('alert')).toHaveTextContent('Could not load this environment: Server restarting')
-        if (listingsFail) expect(screen.getByRole('alert')).toHaveTextContent('Could not load linked environments: Link listing failed')
+        expect(await screen.findByText(/Could not load the machine name/)).toBeVisible()
+        if (listingsFail) expect(screen.getByText(/Could not load connected machines/)).toBeVisible()
         await act(async () => finishCheck())
     }
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
-    const alert = screen.getByRole('alert')
-    expect(alert).toHaveTextContent('The link to Build box changed since you chose to remove it')
-    expect(alert).toHaveTextContent('Could not load this environment: Server restarting')
+    expect(screen.getByText(/The link to Build box changed since you chose to remove it/)).toBeVisible()
+    expect(screen.getByText(/Could not load the machine name/)).toBeVisible()
     if (listingsFail) {
-        expect(alert).toHaveTextContent('Could not load peer tokens: Token listing failed')
-        expect(alert).not.toHaveTextContent('Could not load linked environments')
+        expect(screen.getByText(/Could not check which machines have access/)).toBeVisible()
+        expect(screen.queryByText(/Could not load connected machines/)).toBeNull()
     } else {
-        expect(screen.getByText(/· revoked 2026-11-24T00:00:00Z/)).toBeInTheDocument()
+        expect(screen.getByText(/· revoked /)).toBeInTheDocument()
         expect(screen.queryByRole('button', { name: 'Revoke CI runner' })).not.toBeInTheDocument()
     }
     expect(screen.getByText(/https:\/\/new-build\.example:8000/)).toBeInTheDocument()
@@ -995,15 +992,15 @@ it('keeps a replacement saved at the same origin in the same second under anothe
     await waitFor(() => expect(screen.getByRole('button', { name: 'Remove Build box 2' })).toHaveFocus())
 })
 
-it('leaves focus on a usable control in the card after revoking the last token that can be revoked', async () => {
+it('focuses the success message after revoking the last token that can be revoked', async () => {
     const user = userEvent.setup()
     stubBackend({ tokens: [token('tok-self', 'This laptop', true), token('tok-ci', 'CI runner')] })
     render(card())
 
     await user.click(await screen.findByRole('button', { name: 'Revoke CI runner' }))
     await confirmDialogButton(user, 'Revoke access')
-    await waitFor(() => expect(statusText()).toBe('Revoked access for CI runner.'))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toHaveFocus())
+    await waitFor(() => expect(statusText()).toBe('Revoked one permission for CI runner.'))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveFocus())
 })
 
 it('keeps focus on the control behind a failed revoke or removal, or in its section once that control is gone', async () => {
@@ -1015,7 +1012,7 @@ it('keeps focus on the control behind a failed revoke or removal, or in its sect
 
     await user.click(await screen.findByRole('button', { name: 'Revoke CI runner' }))
     await confirmDialogButton(user, 'Revoke access')
-    expect(await screen.findByRole('alert')).toHaveTextContent('Database is locked')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not revoke access.')
     await waitFor(() => expect(screen.getByRole('button', { name: 'Revoke CI runner' })).toHaveFocus())
 
     await user.click(screen.getByRole('button', { name: 'Remove GPU' }))
@@ -1027,14 +1024,14 @@ it('keeps focus on the control behind a failed revoke or removal, or in its sect
     await user.click(screen.getByRole('button', { name: 'Remove Build box' }))
     backend.links = backend.links.filter((row) => row.environment_id !== 'env-build')
     await confirmDialogButton(user, 'Remove')
-    expect(await screen.findByRole('alert')).toHaveTextContent('The link to Build box changed since you chose to remove it')
+    expect(await screen.findByText(/The link to Build box changed since you chose to remove it/)).toBeVisible()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Switch to GPU' })).toHaveFocus())
     expect(backend.mutations).toEqual([`POST ${TOKENS}/tok-ci/revoke`, `DELETE ${LINKS}/env-gpu`])
 })
 
 it.each([
     ['succeeds', null],
-    ['fails', 'Could not load peer tokens: Tokens table missing'],
+    ['fails', 'Could not check which machines have access.'],
 ])('keeps a copy failure visible when a refresh started before the copy %s', async (_name, listingError) => {
     const user = userEvent.setup()
     const backend = stubBackend({ tokens: [token('tok-ci', 'CI runner')] })
@@ -1055,21 +1052,21 @@ it.each([
 
     await act(async () => finishRefresh())
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
-    expect(screen.getByRole('alert')).toHaveTextContent('Could not copy environment ID.')
-    if (listingError) expect(screen.getByRole('alert')).toHaveTextContent(listingError)
+    expect(screen.getByText('Could not copy environment ID.')).toBeVisible()
+    if (listingError) expect(screen.getByText(/Could not check which machines have access/)).toBeVisible()
 })
 
-it('clears an earlier listing alert once a copy succeeds', async () => {
+it('keeps a listing alert in its section when a copy succeeds', async () => {
     const user = userEvent.setup()
     stubBackend({ replies: { [TOKENS]: () => json({ detail: 'tokens table missing' }, 500) } })
     stubClipboard({ writeText: vi.fn().mockResolvedValue(undefined) })
     render(card())
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load peer tokens: Tokens table missing')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not check which machines have access.')
     await openAdvanced(user)
     await user.click(screen.getByRole('button', { name: 'Copy ID' }))
     await waitFor(() => expect(statusText()).toBe('Copied environment ID.'))
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not check which machines have access.')
 })
 
 it.each([
@@ -1178,15 +1175,15 @@ it.each([
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('The link to Build box changed since you chose to remove it, so nothing was removed.')
     if (outcome === 'fails to list links') {
-        expect(alert).toHaveTextContent('Could not load linked environments: Link listing failed')
+        expect(alert).toHaveTextContent('Could not load connected machines')
     } else {
-        expect(alert).not.toHaveTextContent('Could not load linked environments')
+        expect(alert).not.toHaveTextContent('Could not load connected machines')
     }
     if (outcome === 'lists newer links') expect(screen.getByRole('button', { name: 'Remove GPU' })).toBeInTheDocument()
     expect(screen.getByText(/https:\/\/new-build\.example:8000/)).toBeInTheDocument()
     expect(screen.queryByText(/https:\/\/env-build\.example:8000/)).not.toBeInTheDocument()
     expect(screen.getByText('mac-studio-renamed')).toBeInTheDocument()
-    expect(screen.getByText(/· revoked 2026-11-24T00:00:00Z/)).toBeInTheDocument()
+    expect(screen.getByText(/· revoked /)).toBeInTheDocument()
     expect(backend.mutations).toEqual([])
 })
 
@@ -1195,7 +1192,7 @@ it('updates the environment switcher without a reload when links are added and r
     const backend = stubBackend({ links: [link('env-build', 'Build box')] })
     render(<DialogProvider><EnvironmentBootstrap /><EnvironmentSwitcherBar /><EnvironmentLinksCard /></DialogProvider>)
     const tabs = () => within(screen.getByRole('tablist', { name: 'Spark environments' })).getAllByRole('tab').map((tab) => tab.textContent)
-    await waitFor(() => expect(tabs()).toEqual(['mac-studio(local)', 'Build box']))
+    await waitFor(() => expect(tabs()).toEqual(['Local · mac-studio', 'Build box']))
 
     await openAdvanced(user)
     await user.type(await screen.findByLabelText('Remote origin'), '  https://env-gpu.example:8000 ')
@@ -1205,17 +1202,22 @@ it('updates the environment switcher without a reload when links are added and r
     await user.click(screen.getByRole('button', { name: 'Add link' }))
     expect(await screen.findByRole('button', { name: 'Remove GPU' })).toBeInTheDocument()
     expect(backend.bodies).toEqual([{ origin: 'https://env-gpu.example:8000', expected_id: 'env-gpu', code: 'code-xyz', label: 'GPU' }])
-    await waitFor(() => expect(tabs()).toEqual(['mac-studio(local)', 'Build box', 'GPU']))
+    await waitFor(() => expect(tabs()).toEqual(['Local · mac-studio', 'Build box', 'GPU']))
 
     await user.click(screen.getByRole('button', { name: 'Remove Build box' }))
     await confirmDialogButton(user, 'Remove')
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove Build box' })).not.toBeInTheDocument())
-    await waitFor(() => expect(tabs()).toEqual(['mac-studio(local)', 'GPU']))
+    await waitFor(() => expect(tabs()).toEqual(['Local · mac-studio', 'GPU']))
+
+    backend.links = []
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
+    await screen.findByText('No machines connected yet.')
+    expect(screen.queryByRole('tablist')).toBeNull()
 })
 
 it.each([
-    ['an HTML page', () => new Response('<!doctype html><title>Spark</title>', { status: 200, headers: { 'Content-Type': 'text/html' } }), 'Could not load this environment: GET /environment: Expected JSON response body.'],
-    ['a server error', () => json({ detail: 'database is locked' }, 500), 'Could not load this environment: Database is locked'],
+    ['an HTML page', () => new Response('<!doctype html><title>Spark</title>', { status: 200, headers: { 'Content-Type': 'text/html' } }), 'Could not load the machine name.'],
+    ['a server error', () => json({ detail: 'database is locked' }, 500), 'Could not load the machine name.'],
 ])('keeps the token and link rows when the descriptor load returns %s', async (_name, reply, message) => {
     stubBackend({ tokens: [token('tok-ci', 'CI runner')], links: [link('env-build', 'Build box')], replies: { '/environment': reply } })
     render(card())
@@ -1229,19 +1231,18 @@ it.each([
 it('shows empty states only after a section loads, and errors instead when it fails', async () => {
     stubBackend()
     const view = render(card())
-    expect(screen.queryByText('No other machines have access to this machine.')).not.toBeInTheDocument()
+    expect(screen.queryByText('No machines have been granted access.')).not.toBeInTheDocument()
     expect(screen.queryByText('No machines connected yet.')).not.toBeInTheDocument()
-    expect(await screen.findByText('No other machines have access to this machine.')).toBeInTheDocument()
+    expect(await screen.findByText('No machines have been granted access.')).toBeInTheDocument()
     expect(screen.getByText('No machines connected yet.')).toBeInTheDocument()
     view.unmount()
 
     stubBackend({ replies: { [TOKENS]: () => json({ detail: 'tokens table missing' }, 500), [LINKS]: () => json({ detail: 'links table missing' }, 500) } })
     render(card())
-    const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('Could not load peer tokens: Tokens table missing')
-    expect(alert).toHaveTextContent('Could not load linked environments: Links table missing')
+    expect(await screen.findByText(/Could not check which machines have access/)).toBeVisible()
+    expect(await screen.findByText(/Could not load connected machines/)).toBeVisible()
     expect(screen.getByText('mac-studio')).toBeInTheDocument()
-    expect(screen.queryByText('No other machines have access to this machine.')).not.toBeInTheDocument()
+    expect(screen.queryByText('No machines have been granted access.')).not.toBeInTheDocument()
     expect(screen.queryByText('No machines connected yet.')).not.toBeInTheDocument()
 })
 
@@ -1254,7 +1255,7 @@ it('clears an earlier success status when Projects discovery fails', async () =>
     await user.click(await screen.findByRole('button', { name: 'Create pairing code' }))
     await waitFor(() => expect(statusText()).toBe('Created a single-use pairing code.'))
     await user.click(screen.getByRole('button', { name: 'Projects on Build box' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Peer unreachable')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load projects')
     expect(statusText()).toBe('')
 })
 
@@ -1289,14 +1290,14 @@ it('ignores a Projects lookup that finishes after its link was removed and linke
     await user.type(screen.getByLabelText('Pairing code'), 'code-xyz')
     await user.type(screen.getByLabelText('Link label (optional)'), 'Build box')
     await user.click(screen.getByRole('button', { name: 'Add link' }))
-    await waitFor(() => expect(statusText()).toBe('Linked Build box.'))
+    await waitFor(() => expect(statusText()).toContain('Linked Build box.'))
     await user.click(await screen.findByRole('button', { name: 'Projects on Build box' }))
     expect(await screen.findByText('/srv/current')).toBeInTheDocument()
 
     await act(async () => obsolete.fail())
     expect(screen.getByText('/srv/current')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    expect(statusText()).toBe('Linked Build box.')
+    expect(statusText()).toContain('Linked Build box.')
 })
 
 it('ignores a Projects lookup that finishes after its link was removed', async () => {
@@ -1325,7 +1326,7 @@ it('clears an earlier success status when a later refresh fails', async () => {
 
     backend.replies['/environment'] = () => json({ detail: 'server restarting' }, 503)
     await user.click(screen.getByRole('button', { name: 'Refresh' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load this environment:')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the machine name.')
     expect(statusText()).toBe('')
 })
 
@@ -1347,7 +1348,7 @@ it.each([
     await user.click(screen.getByRole('button', { name: 'Create pairing code' }))
     await waitFor(() => expect(statusText()).toBe('Created a single-use pairing code.'))
     await user.click(screen.getByRole('button', { name: 'Copy code' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(message('pairing code'))
+    expect(await screen.findByText(message('pairing code'))).toBeVisible()
     expect(statusText()).toBe('')
 })
 
@@ -1361,7 +1362,7 @@ it('copies the environment ID and pairing code and announces it only once writte
     await screen.findByText('mac-studio')
     await openAdvanced(user)
     await user.click(await screen.findByRole('button', { name: 'Copy ID' }))
-    await waitFor(() => expect(statusText()).toBe('Copied environment ID.'))
+    await waitFor(() => expect(statusText()).toContain('Copied environment ID.'))
     expect(writeText).toHaveBeenLastCalledWith('env-local-1')
 
     await user.type(screen.getByLabelText('Token label (optional)'), ' CI runner ')
@@ -1369,7 +1370,7 @@ it('copies the environment ID and pairing code and announces it only once writte
     expect(backend.bodies).toEqual([{ label: 'CI runner' }])
     const code = (await screen.findByTestId('pairing-code-value')).textContent
     await user.click(screen.getByRole('button', { name: 'Copy code' }))
-    await waitFor(() => expect(statusText()).toBe('Copied pairing code.'))
+    await waitFor(() => expect(statusText()).toContain('Copied pairing code.'))
     expect(writeText).toHaveBeenLastCalledWith(code)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 })
@@ -1394,11 +1395,15 @@ it('stops offering an expired pairing code: on time, at copy time, on returning 
     const expectExpired = () => {
         expect(screen.queryByRole('button', { name: 'Copy code' })).not.toBeInTheDocument()
         expect(screen.queryByTestId('pairing-code-value')).not.toBeInTheDocument()
+        expect(statusText()).toBe('')
         expect(screen.getByText(/The pairing code expired at/)).toBeInTheDocument()
     }
-    const leaveAndReturn = () => {
+    const leaveAndReturn = async () => {
         view.rerender(card(false))
-        view.rerender(card(true))
+        await act(async () => {
+            view.rerender(card(true))
+        })
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
     }
 
     // A live code copies; its timer expires it, and neither returning to the tab nor refreshing brings it back.
@@ -1407,9 +1412,8 @@ it('stops offering an expired pairing code: on time, at copy time, on returning 
     expect(writeText).toHaveBeenCalledTimes(1)
     act(() => vi.advanceTimersByTime(10 * 60_000))
     expectExpired()
-    leaveAndReturn()
+    await leaveAndReturn()
     expectExpired()
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
     await user.click(screen.getByRole('button', { name: 'Refresh' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
     expectExpired()
@@ -1432,7 +1436,7 @@ it('stops offering an expired pairing code: on time, at copy time, on returning 
     // Returning to the System tab re-checks it.
     await createCode()
     skipPastExpiry()
-    leaveAndReturn()
+    await leaveAndReturn()
     expectExpired()
 
     // So does Refresh.
@@ -1467,14 +1471,14 @@ it('keeps a local action failure off a remote card after switching and shows it 
     await user.click(screen.getByRole('button', { name: 'Create pairing code' }))
     await user.click(await screen.findByTestId('environment-tab-env-gpu'))
     await waitFor(() => expect(getActiveEnvironmentId()).toBe('env-gpu'))
-    await screen.findByText('GPU box')
+    await screen.findByText(/GPU box/)
 
     await act(async () => failCode())
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 
     await user.click(screen.getByTestId('environment-tab-local'))
     await waitFor(() => expect(getActiveEnvironmentId()).toBeNull())
-    expect(await screen.findByRole('alert')).toHaveTextContent('Local pairing store locked')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not create pairing code.')
 })
 
 it('loads sharing status, shows inline sharing errors, confirms enabling live, and disables live', async () => {
@@ -1487,9 +1491,9 @@ it('loads sharing status, shows inline sharing errors, confirms enabling live, a
     const toggle = await screen.findByRole('switch', { name: 'Share this machine on my network' })
     await waitFor(() => expect(toggle).toBeEnabled())
     expect(toggle).not.toBeChecked()
-    expect(screen.getByText('LAN sharing is off')).toBeInTheDocument()
+    expect(screen.getByText('Sharing off')).toBeInTheDocument()
     expect(screen.queryByText(/Only this machine can access Spark/i)).not.toBeInTheDocument()
-    expect(screen.getByText('Previous bind failed on port 42123.')).toBeInTheDocument()
+    expect(screen.getByText('Sharing failed to start last time.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Create invite' })).not.toBeInTheDocument()
 
     // Cancelling confirmation leaves sharing off and sends nothing.
@@ -1508,16 +1512,18 @@ it('loads sharing status, shows inline sharing errors, confirms enabling live, a
     await waitFor(() => expect(toggle).toBeChecked())
     expect(backend.mutations).toEqual([`PUT ${SHARING}`])
     expect(backend.bodies).toEqual([{ enabled: true, confirmed: true }])
-    expect(screen.getByText('LAN sharing is on (port 42123)')).toBeInTheDocument()
+    expect(screen.getByText('Sharing on')).toBeVisible()
+    expect(screen.getByText('Port 42123')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Create invite' })).toBeInTheDocument()
-    expect(screen.queryByText('Previous bind failed on port 42123.')).not.toBeInTheDocument()
+    expect(screen.queryByText('Sharing failed to start last time.')).not.toBeInTheDocument()
 
-    // Toggling off disables sharing immediately without a confirmation dialog.
+    // Turning off also confirms and explains what happens to paired machines.
     await user.click(toggle)
+    await confirmDialogButton(user, 'Turn off sharing')
     await waitFor(() => expect(toggle).not.toBeChecked())
     expect(backend.mutations).toEqual([`PUT ${SHARING}`, `PUT ${SHARING}`])
     expect(backend.bodies[1]).toEqual({ enabled: false })
-    expect(screen.getByText('LAN sharing is off')).toBeInTheDocument()
+    expect(screen.getByText('Sharing off')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Create invite' })).not.toBeInTheDocument()
 })
 
@@ -1534,7 +1540,7 @@ it('creates, copies, and expires a single-use invite on timer, copy, tab return,
     await screen.findByRole('button', { name: 'Create invite' })
 
     const createInvite = async (label?: string) => {
-        if (label) await user.type(screen.getByLabelText('Machine name (optional)'), label)
+        if (label) await user.type(screen.getByLabelText('Invited machine’s name (optional)'), label)
         await user.click(screen.getByRole('button', { name: 'Create invite' }))
         return (await screen.findByTestId('lan-invite-value')).textContent!
     }
@@ -1546,11 +1552,14 @@ it('creates, copies, and expires a single-use invite on timer, copy, tab return,
     }
 
     const firstInvite = await createInvite('Laptop')
+    expect(screen.getByText('Single-use invite for Laptop')).toBeVisible()
     expect(firstInvite).toMatch(/^spark-invite-v1:/)
     expect(backend.bodies).toEqual([{ label: 'Laptop' }])
     await user.click(screen.getByRole('button', { name: 'Copy invite' }))
-    await waitFor(() => expect(statusText()).toBe('Copied invite.'))
+    await waitFor(() => expect(statusText()).toContain('Copied invite.'))
     expect(writeText).toHaveBeenLastCalledWith(firstInvite)
+    act(() => vi.advanceTimersByTime(3000))
+    expect(screen.getByRole('button', { name: 'Copy invite' })).toBeVisible()
 
     // Timer expires the invite and clears it.
     act(() => vi.advanceTimersByTime(10 * 60_000))
@@ -1567,7 +1576,8 @@ it('creates, copies, and expires a single-use invite on timer, copy, tab return,
     await createInvite()
     skipPastExpiry()
     view.rerender(card(false))
-    view.rerender(card(true))
+    await act(async () => { view.rerender(card(true)) })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
     expectExpired()
 
     // Refresh re-checks expiry.
@@ -1586,12 +1596,14 @@ it('previews a pasted invite, confirms one-way connection, redeems { invite }, u
     expect(screen.queryByRole('tablist', { name: 'Spark environments' })).not.toBeInTheDocument()
 
     const inviteInput = screen.getByLabelText('Paste an invite')
+    expect(inviteInput).toHaveAttribute('type', 'text')
     const malformedSecret = 'spark-invite-v1:SUPER_SECRET_RAW_INVITE_VALUE!!!'
     await user.type(inviteInput, malformedSecret)
     await user.click(screen.getByRole('button', { name: 'Connect' }))
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).not.toContain('SUPER_SECRET_RAW_INVITE_VALUE')
     expect(alert.textContent).not.toContain(malformedSecret)
+    expect(inviteInput).toHaveValue(malformedSecret)
     expect(backend.mutations).toEqual([])
 
     const validInvite = makeInvite({
@@ -1602,18 +1614,24 @@ it('previews a pasted invite, confirms one-way connection, redeems { invite }, u
     })
     await user.clear(inviteInput)
     await user.type(inviteInput, validInvite)
+    // Valid invite replaces the input with the staged preview card and keeps the secret out of the DOM.
+    expect(screen.getByText('Chris’s Laptop')).toBeVisible()
+    expect(screen.queryByLabelText('Paste an invite')).not.toBeInTheDocument()
+    expect(document.body.textContent).not.toContain(validInvite)
     await user.click(screen.getByRole('button', { name: 'Connect' }))
 
     const dialog = await screen.findByRole('alertdialog')
     expect(dialog).toHaveTextContent('Connect to Chris’s Laptop?')
+    expect(within(dialog).getByRole('button', { name: 'Connect' })).toHaveFocus()
     expect(dialog).toHaveTextContent('open projects and run tasks on Chris’s Laptop')
     expect(dialog).toHaveTextContent('will not get access to this machine')
     expect(dialog.textContent).not.toContain('very-secret-code-123')
 
-    // Cancel sends nothing.
+    // Cancel sends nothing and preserves the staged preview.
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     expect(backend.mutations).toEqual([])
+    expect(screen.getByText('Chris’s Laptop')).toBeVisible()
 
     // Confirm sends { invite } and updates both the list and the top-level switcher.
     await user.click(screen.getByRole('button', { name: 'Connect' }))
@@ -1621,7 +1639,7 @@ it('previews a pasted invite, confirms one-way connection, redeems { invite }, u
     expect(await screen.findByRole('button', { name: 'Remove Chris’s Laptop' })).toBeInTheDocument()
     expect(backend.mutations).toEqual([`POST ${LINKS}`])
     expect(backend.bodies).toEqual([{ invite: validInvite }])
-    await waitFor(() => expect(tabs()).toEqual(['mac-studio(local)', 'Chris’s Laptop']))
+    await waitFor(() => expect(tabs()).toEqual(['Local · mac-studio', 'Chris’s Laptop']))
 })
 
 it('parses valid invites client-side and rejects malformed invites without echoing secrets', () => {
@@ -1670,7 +1688,7 @@ it('tucks power-user controls inside the collapsed Advanced disclosure and suppo
     render(card())
     await screen.findByText('mac-studio')
 
-    const details = screen.getByText('Advanced').closest('details')!
+    const details = screen.getByText('Advanced pairing & machine IDs').closest('details')!
     expect(details.open).toBe(false)
     // Default view shows active token cleanly and hides revoked token from Section 2.
     expect(screen.getByRole('button', { name: 'Revoke Active laptop' })).toBeInTheDocument()
@@ -1725,11 +1743,13 @@ it('hides local-owner-only sharing and invite controls when switched to a remote
     const fetchBeforeSwitch = vi.mocked(fetch).mock.calls.length
     await user.click(await screen.findByTestId('environment-tab-env-gpu'))
     await waitFor(() => expect(getActiveEnvironmentId()).toBe('env-gpu'))
-    await screen.findByText('GPU box')
+    await screen.findByText(/GPU box/)
 
     expect(screen.queryByRole('switch', { name: 'Share this machine on my network' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Create invite' })).not.toBeInTheDocument()
-    expect(screen.getByText('Sharing and invites are managed directly on that machine.')).toBeInTheDocument()
+    expect(screen.getByText('Managing a remote machine')).toBeVisible()
+    await openAdvanced(user)
+    expect(screen.queryByRole('button', { name: 'Create pairing code' })).toBeNull()
     const urlsAfterSwitch = vi.mocked(fetch).mock.calls.slice(fetchBeforeSwitch).map(([url]) => String(url))
     expect(urlsAfterSwitch.some((url) => url.includes('/environment/sharing') || url.includes('/environment/invites'))).toBe(false)
 })
@@ -1754,7 +1774,7 @@ it('invokes set_desktop_lan_sharing_enabled via Tauri instead of PUT /environmen
 
     const toggle = await screen.findByRole('switch', { name: 'Share this machine on my network' })
     await waitFor(() => expect(toggle).toBeEnabled())
-    expect(screen.getByText('LAN sharing is off')).toBeInTheDocument()
+    expect(screen.getByText('Sharing off')).toBeInTheDocument()
 
     await user.click(toggle)
     await confirmDialogButton(user, 'Turn on sharing')
@@ -1765,10 +1785,12 @@ it('invokes set_desktop_lan_sharing_enabled via Tauri instead of PUT /environmen
         port: null,
     })
     expect(backend.mutations).toEqual([])
-    expect(screen.getByText('LAN sharing is on (port 42123)')).toBeInTheDocument()
+    expect(screen.getByText('Sharing on')).toBeVisible()
+    expect(screen.getByText('Port 42123')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Create invite' })).toBeInTheDocument()
 
     await user.click(toggle)
+    await confirmDialogButton(user, 'Turn off sharing')
     await waitFor(() => expect(toggle).not.toBeChecked())
     expect(invoke).toHaveBeenLastCalledWith('set_desktop_lan_sharing_enabled', {
         enabled: false,
@@ -1776,13 +1798,13 @@ it('invokes set_desktop_lan_sharing_enabled via Tauri instead of PUT /environmen
         port: null,
     })
     expect(backend.mutations).toEqual([])
-    expect(screen.getByText('LAN sharing is off')).toBeInTheDocument()
+    expect(screen.getByText('Sharing off')).toBeInTheDocument()
 
-    // String rejections from Tauri surface their message instead of a generic fallback.
+    // A Tauri rejection leaves the switch off and maps busy-port errors to plain language.
     invoke.mockRejectedValueOnce('Port 42123 is already in use.')
     await user.click(toggle)
     await confirmDialogButton(user, 'Turn on sharing')
-    expect(await screen.findByRole('alert')).toHaveTextContent('Port 42123 is already in use.')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Another app is using the sharing port.')
     expect(backend.mutations).toEqual([])
 })
 
@@ -1794,8 +1816,8 @@ it('reports accurate LAN sharing status when enabled-but-inactive and when GET /
     const enabledToggle = await screen.findByRole('switch', { name: 'Share this machine on my network' })
     await waitFor(() => expect(enabledToggle).toBeEnabled())
     expect(enabledToggle).toBeChecked()
-    expect(screen.getByText('LAN sharing is enabled, but not active')).toBeInTheDocument()
-    expect(screen.getByText('Bind failed on port 42123.')).toBeInTheDocument()
+    expect(screen.getByText('Not active')).toBeInTheDocument()
+    expect(screen.getByText(/Sharing is enabled but could not start/)).toBeInTheDocument()
     expect(screen.queryByText(/Only this machine can access Spark/i)).not.toBeInTheDocument()
     activeView.unmount()
 
@@ -1806,12 +1828,12 @@ it('reports accurate LAN sharing status when enabled-but-inactive and when GET /
     })
     render(card())
     const unavailableToggle = await screen.findByRole('switch', { name: 'Share this machine on my network' })
-    expect(await screen.findByText('LAN sharing status unavailable')).toBeInTheDocument()
+    expect(await screen.findByText('Unavailable')).toBeInTheDocument()
     expect(unavailableToggle).toBeDisabled()
     expect(screen.queryByText(/Only this machine can access Spark/i)).not.toBeInTheDocument()
 })
 
-it('names the active remote machine in the Connect confirmation dialog when switched to a remote environment', async () => {
+it('agrees with EnvironmentSwitcher on the active remote machine name and shows self-reported name as secondary context', async () => {
     const user = userEvent.setup()
     const backend = stubBackend({
         links: [link('env-gpu', 'GPU')],
@@ -1831,7 +1853,9 @@ it('names the active remote machine in the Connect confirmation dialog when swit
 
     await user.click(await screen.findByTestId('environment-tab-env-gpu'))
     await waitFor(() => expect(getActiveEnvironmentId()).toBe('env-gpu'))
-    await screen.findByText('GPU box')
+    expect(await screen.findByTestId('remote-environment-indicator')).toHaveTextContent('Remote · GPU')
+    expect(await screen.findByText('Reported name: GPU box')).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'GPU', level: 3 })).toBeVisible()
 
     const validInvite = makeInvite({
         environment_id: 'env-laptop',
@@ -1843,8 +1867,170 @@ it('names the active remote machine in the Connect confirmation dialog when swit
     await user.click(screen.getByRole('button', { name: 'Connect' }))
 
     const dialog = await screen.findByRole('alertdialog')
-    expect(dialog).toHaveTextContent('Connect GPU box to Chris’s Laptop?')
-    expect(dialog).toHaveTextContent('open projects and run tasks on Chris’s Laptop from GPU box')
-    expect(dialog).toHaveTextContent('Chris’s Laptop will not get access to GPU box')
+    expect(dialog).toHaveTextContent('Connect GPU to Chris’s Laptop?')
+    expect(dialog).toHaveTextContent('open projects and run tasks on Chris’s Laptop from GPU')
+    expect(dialog).toHaveTextContent('Chris’s Laptop will not get access to GPU')
     expect(dialog.textContent).not.toContain('this machine')
+})
+
+it('clears rejected secrets and never displays server echoes, while allowing retry on transient unreachable errors', async () => {
+    const user = userEvent.setup()
+    const invite = makeInvite()
+    const code = 'rejected-code'
+    let attempt = 0
+    const backend = stubBackend({
+        replies: {
+            [`POST ${LINKS}`]: () => {
+                attempt += 1
+                if (attempt === 1) return json({ detail: `Could not reach peer for ${invite}` }, 503)
+                if (attempt === 2) return json({ detail: `Expired ${invite} ${code}` }, 400)
+                return json({ detail: `Rejected ${code}` }, 400)
+            },
+        },
+    })
+    render(card())
+    const input = await screen.findByLabelText('Paste an invite')
+    await user.click(input)
+    await user.paste(invite)
+    expect(screen.getByText('Chris Laptop')).toBeVisible()
+    expect(document.body.textContent).not.toContain(invite)
+
+    // Clear returns to an empty text input.
+    await user.click(screen.getByRole('button', { name: 'Clear' }))
+    const clearedInput = screen.getByLabelText('Paste an invite')
+    expect(clearedInput).toHaveValue('')
+    await user.click(clearedInput)
+    await user.paste(invite)
+
+    // Transient unreachable failure keeps the staged preview card ready to retry without leaking the secret.
+    await user.click(screen.getByRole('button', { name: 'Connect' }))
+    await confirmDialogButton(user, 'Connect')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not reach the other machine.')
+    expect(screen.getByText('Chris Laptop')).toBeVisible()
+    expect(document.body.textContent).not.toContain(invite)
+
+    // Rejected/expired error clears the staged secret and returns to an empty input.
+    await user.click(screen.getByRole('button', { name: 'Connect' }))
+    await confirmDialogButton(user, 'Connect')
+    expect(await screen.findByRole('alert')).toHaveTextContent('This invite expired or has already been used.')
+    const resetInput = screen.getByLabelText('Paste an invite')
+    expect(resetInput).toHaveValue('')
+    expect(document.body.textContent).not.toContain(invite)
+
+    // Manual link pairing code is also cleared and never echoed on rejection.
+    await openAdvanced(user)
+    await user.type(screen.getByLabelText('Remote origin'), 'https://build.example')
+    await user.type(screen.getByLabelText('Remote environment ID'), 'env-build')
+    const codeInput = screen.getByLabelText('Pairing code')
+    await user.type(codeInput, code)
+    await user.click(screen.getByRole('button', { name: 'Add link' }))
+    expect(await screen.findByText(/try a new pairing code/)).toBeVisible()
+    expect(codeInput).toHaveValue('')
+    expect(document.body.textContent).not.toContain(code)
+    expect(backend.mutations).toHaveLength(3)
+})
+
+it('withdraws invite controls and receipt when a refresh cannot confirm sharing', async () => {
+    const user = userEvent.setup()
+    const backend = stubBackend({ sharing: { enabled: true, active: true } })
+    render(card())
+    await user.click(await screen.findByRole('button', { name: 'Create invite' }))
+    await screen.findByRole('button', { name: 'Copy invite' })
+    backend.replies[SHARING] = () => json({ detail: 'Unavailable' }, 503)
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(await screen.findByText('Unavailable')).toBeVisible()
+    expect(screen.queryByRole('button', { name: /^(Create|Copy) invite$/ })).toBeNull()
+    expect(screen.queryByTestId('lan-invite-value')).toBeNull()
+})
+
+it('refreshes access on window focus and after stopping sharing without losing saved permissions', async () => {
+    const user = userEvent.setup()
+    const backend = stubBackend({ sharing: { active: true, enabled: true } })
+    render(card())
+    await user.click(await screen.findByRole('button', { name: 'Create invite' }))
+    backend.tokens.push(token('t1', 'Study'))
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(await screen.findByRole('button', { name: 'Revoke Study' })).toBeVisible()
+    await user.click(screen.getByRole('switch'))
+    expect(backend.sharing.active).toBe(true)
+    backend.tokens.push(token('t2', 'Phone'))
+    await confirmDialogButton(user, 'Turn off sharing')
+    expect(await screen.findByRole('button', { name: 'Revoke Phone' })).toBeVisible()
+    expect(screen.getByText(/Network sharing is inactive/)).toBeVisible()
+    expect(screen.queryByTestId('lan-invite-value')).toBeNull()
+})
+
+it('persists sharing enable completed while unmounted into the unified local store', async () => {
+    const user = userEvent.setup()
+    const backend = stubBackend({ sharing: { enabled: false, active: false } })
+    let finishEnable = () => {}
+    backend.replies[`PUT ${SHARING}`] = () => new Promise<Response>((resolve) => {
+        finishEnable = () => {
+            backend.sharing = defaultSharing({ enabled: true, active: true, port: 42123, origins: ['https://192.168.1.10:42123'] })
+            resolve(json(backend.sharing))
+        }
+    })
+    const view = render(card())
+    const toggle = await screen.findByRole('switch', { name: 'Share this machine on my network' })
+    await waitFor(() => expect(toggle).toBeEnabled())
+    await user.click(toggle)
+    await confirmDialogButton(user, 'Turn on sharing')
+    await waitFor(() => expect(backend.mutations).toEqual([`PUT ${SHARING}`]))
+
+    // Unmount Settings before the enable resolves, then resolve and reopen with GET held.
+    view.unmount()
+    await act(async () => finishEnable())
+    backend.replies[SHARING] = () => new Promise<Response>(() => {})
+    await act(async () => { render(card()) })
+    expect(screen.getByText('Sharing on')).toBeVisible()
+    expect(screen.getByText('Port 42123')).toBeVisible()
+})
+
+it('shows matching section counts and honest loading status without falsely reporting sharing errors', async () => {
+    let finishSharing = () => {}
+    const backend = stubBackend({
+        links: [link('env-build', 'Build box')],
+        tokens: [token('t1', 'Laptop'), token('t2', 'Workstation')],
+        replies: {
+            [SHARING]: () => new Promise<Response>((resolve) => {
+                finishSharing = () => resolve(json(defaultSharing({ enabled: false, active: false })))
+            }),
+        },
+    })
+    render(card())
+
+    const checkingPill = await screen.findByText('Checking…')
+    expect(checkingPill).toHaveClass('bg-background')
+    expect(await screen.findByRole('heading', { name: /Machines I can use\s*1/ })).toBeVisible()
+    expect(screen.getByRole('heading', { name: /Machines with access to this machine\s*2/ })).toBeVisible()
+    // While sharing is still loading, must NOT falsely claim Spark could not check sharing.
+    expect(screen.queryByText(/could not check whether sharing is active/i)).not.toBeInTheDocument()
+
+    await act(async () => finishSharing())
+    expect(await screen.findByText('Sharing off')).toBeVisible()
+    expect(screen.getByText(/Network sharing is inactive/)).toBeVisible()
+    expect(backend.links).toHaveLength(1)
+})
+
+it('retries inactive sharing with a single confirmed enable', async () => {
+    const user = userEvent.setup()
+    const backend = stubBackend({ sharing: { enabled: true, active: false, port: 41123, error: 'Address already in use' } })
+    render(card())
+    await user.click(await screen.findByRole('button', { name: 'Retry sharing' }))
+    expect(backend.mutations).toEqual([])
+    await confirmDialogButton(user, 'Start sharing')
+    expect(await screen.findByText('Sharing on')).toBeVisible()
+    expect(backend.bodies).toEqual([{ enabled: true, confirmed: true }])
+})
+
+it('revokes only the selected permission when a machine name appears twice', async () => {
+    const user = userEvent.setup()
+    const backend = stubBackend({ tokens: [token('first', 'Home laptop'), token('second', 'Home laptop')] })
+    render(card())
+    await user.click((await screen.findAllByRole('button', { name: 'Revoke Home laptop' }))[1])
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent('Other permissions still work')
+    await confirmDialogButton(user, 'Revoke access')
+    expect(await screen.findByText('Revoked one permission for Home laptop.')).toBeVisible()
+    expect(screen.getAllByRole('button', { name: 'Revoke Home laptop' })).toHaveLength(1)
+    expect(backend.mutations).toEqual([`POST ${TOKENS}/second/revoke`])
 })

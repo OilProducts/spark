@@ -40,6 +40,7 @@ type ConfirmDialogOptions = {
   title: string
   description?: string | null
   confirmLabel?: string
+  focusConfirm?: boolean
   cancelLabel?: string
   confirmVariant?: ButtonVariant
   /** Asks whether to leave the current view, such as for a switch to another environment awaiting approval. */
@@ -269,7 +270,14 @@ export function DialogProvider({ children }: PropsWithChildren) {
               <AlertDialogContent
                 data-testid="shared-dialog"
                 onKeyDown={ownKeys}
-                className="sm:max-w-md"
+                onOpenAutoFocus={(event) => {
+                  if (dialog.kind === 'confirm' && dialog.focusConfirm) {
+                    event.preventDefault()
+                    const content = event.target as HTMLElement
+                    content.querySelector<HTMLButtonElement>('[data-slot="alert-dialog-action"]')?.focus()
+                  }
+                }}
+                className="max-h-[calc(100dvh-2rem)] overflow-y-auto [overflow-wrap:anywhere] sm:max-w-md"
               >
                 <AlertDialogHeader>
                   <AlertDialogTitle data-testid="shared-dialog-title">

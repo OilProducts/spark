@@ -178,11 +178,12 @@ test('connection settings validate, save, preserve running binding, and reload',
     const original = (await read()).connections
     await page.goto('/')
     await page.getByTestId('activity-settings').click()
-        await page.getByRole('tab', { name: 'System', exact: true }).click()
+    await page.getByRole('tab', { name: 'System', exact: true }).click()
+    await page.getByText('Advanced connections and delegated work').click()
     const port = page.getByLabel('Server port', { exact: true })
     const target = page.getByLabel('Command-line server URL', { exact: true })
     await expect(port).toBeVisible()
-    await expect(page.getByRole('heading', { name: 'Environments', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Machines', exact: true })).toBeVisible()
     try {
         await port.fill('70000')
         await expect(card(page, 'Server and client connections').getByRole('button', { name: /^Save\b/ })).toBeDisabled()
@@ -196,6 +197,7 @@ test('connection settings validate, save, preserve running binding, and reload',
         expect(saved.effective.server_port).toBe(original.effective.server_port)
         await page.reload()
         await page.getByRole('tab', { name: 'System', exact: true }).click()
+        await page.getByText('Advanced connections and delegated work').click()
         await expect(port).toHaveValue('8123')
         await expect(target).toHaveValue('https://spark.example')
         await target.fill('https://discard.example')

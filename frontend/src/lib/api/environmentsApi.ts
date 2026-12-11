@@ -3,8 +3,12 @@ import { fetchWorkspaceJsonValidated } from './apiClient'
 import {
     parseEnvironmentLink,
     parseEnvironmentLinks,
+    parseLanSharingStatus,
+    parsePeerTokens,
     type EnvironmentDescriptor,
     type EnvironmentLink,
+    type LanSharingStatus,
+    type PeerToken,
 } from '../activeEnvironment'
 import {
     ApiSchemaError,
@@ -18,22 +22,12 @@ import {
 } from './shared'
 
 export { fetchEnvironmentDescriptor } from '../activeEnvironment'
-export { type EnvironmentDescriptor, type EnvironmentLink }
+export { type EnvironmentDescriptor, type EnvironmentLink, type LanSharingStatus, type PeerToken }
 
 export type PairingCodeReceipt = {
     environment_id: string
     code: string
     expires_at: string
-}
-
-export type LanSharingStatus = {
-    enabled: boolean
-    active: boolean
-    port: number | null
-    display_name: string
-    cert_sha256: string | null
-    origins: string[]
-    error: string | null
 }
 
 export type LanInviteReceipt = {
@@ -54,15 +48,6 @@ export type InvitePreview = {
 export type AddEnvironmentLinkInput =
     | { invite: string; label?: string }
     | { origin: string; expected_id: string; code: string; label?: string; cert_sha256?: string }
-
-export type PeerToken = {
-    token_id: string
-    label: string
-    created_at: string
-    revoked_at: string | null
-    /** The token authenticating the request that listed it. */
-    is_current: boolean
-}
 
 type DelegationQuestionOption = {
     label: string
@@ -129,32 +114,6 @@ export type DelegationAnswerBody = {
 
 const INVITE_PREFIX = 'spark-invite-v1:'
 
-function parseLanSharingStatus(payload: unknown, endpoint: string): LanSharingStatus {
-    const record = expectObjectRecord(payload, endpoint)
-    if (typeof record.enabled !== 'boolean') {
-        throw new ApiSchemaError(endpoint, 'Expected "enabled" to be a boolean.')
-    }
-    if (typeof record.active !== 'boolean') {
-        throw new ApiSchemaError(endpoint, 'Expected "active" to be a boolean.')
-    }
-    if (record.port !== null && record.port !== undefined && typeof record.port !== 'number') {
-        throw new ApiSchemaError(endpoint, 'Expected "port" to be a number or null.')
-    }
-    const origins = record.origins === undefined ? [] : asOptionalStringArray(record.origins)
-    if (!origins) {
-        throw new ApiSchemaError(endpoint, 'Expected "origins" to be an array of strings.')
-    }
-    return {
-        enabled: record.enabled,
-        active: record.active,
-        port: record.port ?? null,
-        display_name: asOptionalString(record.display_name) ?? '',
-        cert_sha256: asOptionalNullableString(record.cert_sha256) ?? null,
-        origins,
-        error: asOptionalNullableString(record.error) ?? null,
-    }
-}
-
 function parseLanInviteReceipt(payload: unknown, endpoint: string): LanInviteReceipt {
     const record = expectObjectRecord(payload, endpoint)
     const origins = record.origins === undefined ? [] : asOptionalStringArray(record.origins)
@@ -181,11 +140,11 @@ export function parseInvitePreview(raw: string): InvitePreview {
         throw new Error('Paste an invite from the other machine first.')
     }
     if (!trimmed.startsWith(INVITE_PREFIX)) {
-        throw new Error('That does not look like a Spark invite. Paste the full invite starting with "spark-invite-v1:".')
+        throw new Error('That doesn’t look like a Spark invite. Use Copy invite on the other machine and paste it here.')
     }
     const encoded = trimmed.slice(INVITE_PREFIX.length)
     if (!encoded || !/^[A-Za-z0-9_-]+$/.test(encoded) || encoded.length % 4 === 1) {
-        throw new Error('That invite is incomplete or malformed. Ask the other machine for a fresh invite.')
+        throw new Error('That invite looks incomplete. Copy the full invite from the other machine and try again.')
     }
     let decoded: unknown
     try {
@@ -195,11 +154,11 @@ export function parseInvitePreview(raw: string): InvitePreview {
         const jsonText = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
         decoded = JSON.parse(jsonText) as unknown
     } catch {
-        throw new Error('That invite is incomplete or malformed. Ask the other machine for a fresh invite.')
+        throw new Error('That invite looks incomplete. Copy the full invite from the other machine and try again.')
     }
     const record = asUnknownRecord(decoded)
     if (!record) {
-        throw new Error('That invite is malformed. Ask the other machine for a fresh invite.')
+        throw new Error('That invite is invalid. Create a new invite on the other machine.')
     }
     if (record.v !== 1) {
         throw new Error('This invite version is not supported. Update Spark on both machines and try again.')
@@ -237,21 +196,6 @@ function parsePairingCode(payload: unknown, endpoint: string): PairingCodeReceip
         code: expectString(record.code, endpoint, 'code'),
         expires_at: expectString(record.expires_at, endpoint, 'expires_at'),
     }
-}
-
-function parsePeerTokens(payload: unknown, endpoint: string): PeerToken[] {
-    const record = expectObjectRecord(payload, endpoint)
-    const items = Array.isArray(record.tokens) ? record.tokens : []
-    return items.map((item) => {
-        const row = expectObjectRecord(item, endpoint)
-        return {
-            token_id: expectString(row.token_id, endpoint, 'token_id'),
-            label: asOptionalString(row.label) ?? '',
-            created_at: asOptionalString(row.created_at) ?? '',
-            revoked_at: asOptionalNullableString(row.revoked_at) ?? null,
-            is_current: row.is_current === true,
-        }
-    })
 }
 
 /** A peer relays its `GET /workspace/api/projects`: an array of project records. */

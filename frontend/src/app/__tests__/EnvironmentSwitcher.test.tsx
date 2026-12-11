@@ -1,4 +1,4 @@
-import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '@/App'
@@ -12,7 +12,9 @@ import {
     EXPECTED_UI_API_VERSION,
     getActiveEnvironmentId,
     getActiveEnvironmentState,
+    refreshLocalLinks,
     resetActiveEnvironmentForTests,
+    selectEnvironment,
 } from '@/lib/activeEnvironment'
 import { workspaceLiveEventsUrl, workspaceUrl } from '@/lib/api/apiClient'
 import { attractorUrl } from '@/lib/api/attractorApi'
@@ -121,6 +123,7 @@ function stubBackend(routes: Record<string, Route> = {}, links = [WIN_LINK]) {
         if (remote && path === '/workspace/api/environment') return json(remote[1] === 'env-win' ? WIN_ENV : descriptor(remote[1]))
         if (remote && path === '/environment') return json(descriptor(remote[1]))
         if (path.startsWith('/workspace/api/definitions?')) return json({ items: [] })
+        if (path.split('?')[0] === '/attractor/api/flows') return json([])
         if (path === '/attractor/runs') return json({ runs: [] })
         if (path === '/workspace/api/projects') return json(remote ? [] : [LOCAL_PROJECT])
         if (path === '/workspace/api/projects/metadata' || path.startsWith('/workspace/api/projects/metadata?')) return json({ branch: 'main' })
@@ -150,6 +153,8 @@ async function openSystemSettings() {
         useStore.getState().setViewMode('settings')
     })
     expect(await screen.findByTestId('settings-panel')).toBeVisible()
+    const connections = screen.getByText('Advanced connections and delegated work')
+    if (!connections.closest('details')?.open) fireEvent.click(connections)
 }
 
 describe('Same-window multi-environment switching', () => {
@@ -173,6 +178,7 @@ describe('Same-window multi-environment switching', () => {
     })
 
     afterEach(() => {
+        cleanup()
         resetActiveEnvironmentForTests()
         MockEventSource.instances.length = 0
         delete window.__TAURI__
@@ -224,9 +230,15 @@ describe('Same-window multi-environment switching', () => {
         expect(attractorUrl('/runs')).toBe('/attractor/runs')
         const localShell = workspaceMounted()
 
-        await user.click(remoteTab)
+        act(() => tab('local').focus())
+        await user.keyboard('{ArrowRight}')
+        expect(remoteTab).toHaveFocus()
+        expect(getActiveEnvironmentId()).toBeNull()
+        await user.keyboard('{Enter}')
         // Checking shows in the switcher bar; this machine's workspace stays mounted and visible meanwhile.
         expect(await screen.findByTestId('environment-checking')).toHaveTextContent('Connecting to Windows Workstation…')
+        expect(tab('local')).toHaveAttribute('aria-selected', 'true')
+        expect(remoteTab).toHaveAttribute('aria-selected', 'false')
         expect(workspaceMounted()).toBe(localShell)
         expect(localShell).toBeVisible()
         expect(getActiveEnvironmentId()).toBeNull()
@@ -234,10 +246,9 @@ describe('Same-window multi-environment switching', () => {
         await act(async () => check.resolve())
         await waitFor(() => {
             expect(remoteTab).toHaveAttribute('aria-selected', 'true')
-            expect(screen.getByTestId('remote-environment-indicator')).toHaveTextContent(/^Remote · http:\/\/env-win:8000\s*· UI API v3$/)
+            expect(screen.getByTestId('remote-environment-indicator')).toHaveTextContent('Remote · Windows Workstation')
         })
-        // The authenticated descriptor's build shows in the indicator's tooltip.
-        expect(screen.getByTestId('remote-environment-indicator')).toHaveAttribute('title', expect.stringContaining('build 0.3.0+00ff'))
+        expect(screen.getByTestId('remote-environment-indicator')).not.toHaveTextContent('UI API')
         expect(workspaceMounted()).not.toBe(localShell)
 
         expect(workspaceUrl('/projects')).toBe('/workspace/api/environments/links/env-win/proxy/workspace/api/projects')
@@ -323,11 +334,11 @@ describe('Same-window multi-environment switching', () => {
         ['a mismatched protocol_version', remoteAnswers(json(descriptor('env-win', { protocol_version: 2 }))), 'Version mismatch with', /UI API v3 · protocol v2/],
         ['an older peer without the authenticated descriptor', remoteAnswers(null, descriptor('env-win', { ui_api_version: undefined, protocol_version: 1 })), 'Version mismatch with', /Windows Workstation runs unversioned UI API/],
         ['an older peer the proxy refuses for its missing identity', remoteAnswers(proxyRefusal(null), descriptor('env-win', { ui_api_version: 1 })), 'Version mismatch with', /UI API v1/],
-        ['another environment the proxy refuses at the link\'s origin', { [WIN_AUTH]: () => proxyRefusal('env-other'), [WIN_PUBLIC]: () => proxyRefusal('env-other') }, 'Couldn’t connect to', /answered as environment env-other, not the linked env-win\. Remove the link in Settings and pair again/],
-        ['a peer whose only compatible descriptor is the public one', remoteAnswers(null), 'Couldn’t connect to', /Not Found/],
-        ['a wrong environment_id', remoteAnswers(json(descriptor('env-other'))), 'Couldn’t connect to', /answered as environment env-other, not the linked env-win\. Remove the link in Settings and pair again/],
-        ['a revoked bearer', remoteAnswers(json({ detail: 'Unauthorized' }, 401)), 'Couldn’t connect to', /refused this Spark’s credential \(HTTP 401\).*pair again with a new pairing code/],
-        ['a revoked bearer while this machine gives no descriptor', { ...remoteAnswers(json({ detail: 'Unauthorized' }, 401)), '/environment': () => json({ detail: 'unavailable' }, 503) }, 'Couldn’t connect to', /refused this Spark’s credential \(HTTP 401\)/],
+        ['another environment the proxy refuses at the link\'s origin', { [WIN_AUTH]: () => proxyRefusal('env-other'), [WIN_PUBLIC]: () => proxyRefusal('env-other') }, 'Couldn’t connect to', /different machine answered/],
+        ['a peer whose only compatible descriptor is the public one', remoteAnswers(null), 'Couldn’t connect to', /same network/],
+        ['a wrong environment_id', remoteAnswers(json(descriptor('env-other'))), 'Couldn’t connect to', /different machine answered/],
+        ['a revoked bearer', remoteAnswers(json({ detail: 'Unauthorized' }, 401)), 'Couldn’t connect to', /denied access/],
+        ['a revoked bearer while this machine gives no descriptor', { ...remoteAnswers(json({ detail: 'Unauthorized' }, 401)), '/environment': () => json({ detail: 'unavailable' }, 503) }, 'Couldn’t connect to', /denied access/],
     ])('refuses %s, never mounting the remote and keeping this machine\'s workspace', async (_name, routes, heading, detail) => {
         const user = userEvent.setup()
         const backend = stubBackend(routes)
@@ -382,7 +393,7 @@ describe('Same-window multi-environment switching', () => {
 
         const gate = await screen.findByTestId('remote-environment-gate')
         expect(gate).toHaveTextContent('Couldn’t connect to Windows Workstation')
-        expect(gate).toHaveTextContent(/connection refused/i)
+        expect(gate).toHaveTextContent(/same network/i)
 
         remoteOnline = true
         await user.click(screen.getByRole('button', { name: 'Retry' }))
@@ -396,10 +407,10 @@ describe('Same-window multi-environment switching', () => {
     it.each([
         // Restarted as an upgrade: down for one reconnect, which keeps the workspace, then open again.
         ['comes back upgraded past this bundle', WIN_AUTH, () => json(descriptor('env-win', { ui_api_version: 4 })), true, 'Version mismatch with Windows Workstation'],
-        ['comes back re-paired as another environment', WIN_AUTH, () => json(descriptor('env-other')), true, 'answered as environment env-other'],
+        ['comes back re-paired as another environment', WIN_AUTH, () => json(descriptor('env-other')), true, 'different machine answered'],
         ['comes back after this Spark was upgraded under the page', '/environment', upgradedLocal, true, 'Reload the page'],
         // A revoked credential refuses the reconnect's handshake itself, which never opens.
-        ['is refused for a revoked credential', WIN_AUTH, () => json({ detail: 'Unauthorized' }, 401), false, 'refused this Spark’s credential'],
+        ['is refused for a revoked credential', WIN_AUTH, () => json({ detail: 'Unauthorized' }, 401), false, 'denied access'],
     ])('leaves ready for the gate when the remote\'s live connection %s', async (_name, route, answer, reopens, message) => {
         const user = userEvent.setup()
         const routes: Record<string, Route> = {}
@@ -461,13 +472,13 @@ describe('Same-window multi-environment switching', () => {
     }
 
     it.each([
-        ['refuse a revoked credential, though this machine gives no descriptor', { [WIN_AUTH]: () => json({ detail: 'Unauthorized' }, 401), '/environment': () => json({ detail: 'unavailable' }, 503) }, 'refused this Spark’s credential'],
+        ['refuse a revoked credential, though this machine gives no descriptor', { [WIN_AUTH]: () => json({ detail: 'Unauthorized' }, 401), '/environment': () => json({ detail: 'unavailable' }, 503) }, 'denied access'],
         ['speak a version this bundle doesn\'t', { [WIN_AUTH]: () => json(descriptor('env-win', { ui_api_version: 4 })) }, 'Version mismatch with Windows Workstation'],
-        ['answer as another environment', { [WIN_AUTH]: () => json(descriptor('env-other')) }, 'answered as environment env-other'],
-        ['are refused by the proxy for another environment answering', { [WIN_AUTH]: () => proxyRefusal('env-other'), [WIN_PUBLIC]: () => proxyRefusal('env-other') }, 'answered as environment env-other'],
+        ['answer as another environment', { [WIN_AUTH]: () => json(descriptor('env-other')) }, 'different machine answered'],
+        ['are refused by the proxy for another environment answering', { [WIN_AUTH]: () => proxyRefusal('env-other'), [WIN_PUBLIC]: () => proxyRefusal('env-other') }, 'different machine answered'],
         ['speak a version this bundle doesn\'t, though this machine gives no descriptor', { [WIN_AUTH]: () => json(descriptor('env-win', { ui_api_version: 4 })), '/environment': () => json({ detail: 'unavailable' }, 503) }, 'Version mismatch with Windows Workstation'],
-        ['answer with no identity, while the public descriptor names another environment', { [WIN_AUTH]: () => proxyRefusal(null), [WIN_PUBLIC]: () => json(descriptor('env-other')) }, 'answered as environment env-other'],
-        ['answer with no identity, while the proxy refuses the public descriptor for another environment', { [WIN_AUTH]: () => proxyRefusal(null), [WIN_PUBLIC]: () => proxyRefusal('env-other') }, 'answered as environment env-other'],
+        ['answer with no identity, while the public descriptor names another environment', { [WIN_AUTH]: () => proxyRefusal(null), [WIN_PUBLIC]: () => json(descriptor('env-other')) }, 'different machine answered'],
+        ['answer with no identity, while the proxy refuses the public descriptor for another environment', { [WIN_AUTH]: () => proxyRefusal(null), [WIN_PUBLIC]: () => proxyRefusal('env-other') }, 'different machine answered'],
     ])('stops reconnecting a remote whose live handshakes never open and whose checks %s, until Retry passes a check', async (_finding, failures: Record<string, Route>, message) => {
         const routes: Record<string, Route> = {}
         const { user, remoteShell, checks } = await mountWindows(routes)
@@ -504,9 +515,9 @@ describe('Same-window multi-environment switching', () => {
     })
 
     it.each([
-        ['refuses a revoked credential', () => json({ detail: 'Unauthorized' }, 401), 'refused this Spark’s credential'],
+        ['refuses a revoked credential', () => json({ detail: 'Unauthorized' }, 401), 'denied access'],
         ['speaks a version this bundle doesn\'t', () => json(descriptor('env-win', { ui_api_version: 4 })), 'Version mismatch with Windows Workstation'],
-        ['is refused by the proxy for another environment answering', () => proxyRefusal('env-other'), 'answered as environment env-other'],
+        ['is refused by the proxy for another environment answering', () => proxyRefusal('env-other'), 'different machine answered'],
     ])('checks a remote a gateway outage hid again as its handshakes keep failing, and stops reconnecting once it %s, until Retry passes', async (_finding, answer, message) => {
         const routes: Record<string, Route> = {}
         const { user, remoteShell, checks } = await mountWindows(routes)
@@ -611,8 +622,8 @@ describe('Same-window multi-environment switching', () => {
     })
 
     it.each([
-        ['a version mismatch only Windows has, then the unlink', 'peer-then-unlink', 'This Spark no longer links env-win', 'refused'],
-        ['the unlink, while a check that finds a version mismatch only Windows has still runs', 'unlink-during-peer-check', 'This Spark no longer links env-win', 'refused'],
+        ['a version mismatch only Windows has, then the unlink', 'peer-then-unlink', 'This connection was removed', 'refused'],
+        ['the unlink, while a check that finds a version mismatch only Windows has still runs', 'unlink-during-peer-check', 'This connection was removed', 'refused'],
         ['this Spark\'s own version mismatch, then the unlink', 'local-then-unlink', 'Reload the page', 'incompatible'],
         ['the unlink, then this Spark\'s own version mismatch', 'unlink-then-local', 'Reload the page', 'incompatible'],
     ])('shows the guidance that still applies to a mounted remote after %s, its live connection closed', async (_order, order, message, status) => {
@@ -648,7 +659,7 @@ describe('Same-window multi-environment switching', () => {
             await unlink()
         } else {
             await unlink()
-            await waitFor(() => expect(gate()).toHaveTextContent('This Spark no longer links'))
+            await waitFor(() => expect(gate()).toHaveTextContent('This connection was removed'))
             routes['/environment'] = upgradedLocal
             act(() => { window.dispatchEvent(new Event('focus')) })
         }
@@ -704,7 +715,7 @@ describe('Same-window multi-environment switching', () => {
         }
         const gate = await screen.findByTestId('remote-environment-gate')
         expect(gate).toHaveTextContent('Couldn’t connect to')
-        expect(gate).toHaveTextContent('This Spark no longer links')
+        expect(gate).toHaveTextContent('This connection was removed')
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'refused', activeCheck: { status: 'refused' } })
         expect(remoteShell).not.toBeVisible()
 
@@ -734,7 +745,7 @@ describe('Same-window multi-environment switching', () => {
         links = []
         act(() => { window.dispatchEvent(new Event('focus')) })
         const gate = await screen.findByTestId('remote-environment-gate')
-        expect(gate).toHaveTextContent('This Spark no longer links')
+        expect(gate).toHaveTextContent('This connection was removed')
 
         // Linked again, then Retry: its check answers only later.
         links = [WIN_LINK]
@@ -754,7 +765,7 @@ describe('Same-window multi-environment switching', () => {
         await act(async () => late.resolve())
         await act(() => new Promise((resolve) => window.setTimeout(resolve, 600)))
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'refused', activeCheck: { status: 'refused' } })
-        expect(gate).toHaveTextContent('This Spark no longer links')
+        expect(gate).toHaveTextContent('This connection was removed')
         expect(remoteShell).not.toBeVisible()
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
@@ -792,13 +803,13 @@ describe('Same-window multi-environment switching', () => {
         routes[WIN_AUTH] = noLink
         routes[WIN_PUBLIC] = noLink
         act(() => winLive()!.onerror?.(new Event('error')))
-        await waitFor(() => expect(gate).toHaveTextContent('This Spark no longer links'))
+        await waitFor(() => expect(gate).toHaveTextContent('This connection was removed'))
 
         await act(async () => late.resolve())
         const tried = connects()
         await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'refused', activeCheck: { status: 'refused' } })
-        expect(gate).toHaveTextContent('This Spark no longer links')
+        expect(gate).toHaveTextContent('This connection was removed')
         expect(remoteShell).not.toBeVisible()
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
@@ -834,12 +845,12 @@ describe('Same-window multi-environment switching', () => {
 
         await act(async () => gone.resolve())
         const gate = await screen.findByTestId('remote-environment-gate')
-        await waitFor(() => expect(gate).toHaveTextContent('This Spark no longer links'))
+        await waitFor(() => expect(gate).toHaveTextContent('This connection was removed'))
         const tried = connects()
         await act(async () => passes.resolve())
         await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'refused', activeCheck: { status: 'refused' } })
-        expect(gate).toHaveTextContent('This Spark no longer links')
+        expect(gate).toHaveTextContent('This connection was removed')
         expect(remoteShell).not.toBeVisible()
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
@@ -875,13 +886,13 @@ describe('Same-window multi-environment switching', () => {
         await waitFor(() => expect(checks()).toBe(before + 1))
         await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
         expect(gate).toHaveTextContent('Reload the page')
-        expect(gate).not.toHaveTextContent('This Spark no longer links')
+        expect(gate).not.toHaveTextContent('This connection was removed')
         await act(async () => local.resolve())
         const tried = connects()
         await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible', activeCheck: { status: 'incompatible' } })
         expect(gate).toHaveTextContent('this Spark now runs UI API v4')
-        expect(gate).not.toHaveTextContent('This Spark no longer links')
+        expect(gate).not.toHaveTextContent('This connection was removed')
         expect(remoteShell).not.toBeVisible()
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
@@ -917,7 +928,7 @@ describe('Same-window multi-environment switching', () => {
         await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible', activeCheck: { status: 'incompatible' } })
         expect(gate).toHaveTextContent('this Spark now runs UI API v4')
-        expect(gate).not.toHaveTextContent('This Spark no longer links')
+        expect(gate).not.toHaveTextContent('This connection was removed')
         expect(remoteShell).not.toBeVisible()
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
@@ -948,7 +959,7 @@ describe('Same-window multi-environment switching', () => {
         links = []
         act(() => { window.dispatchEvent(new Event('focus')) })
         const gate = await screen.findByTestId('remote-environment-gate')
-        await waitFor(() => expect(gate).toHaveTextContent('This Spark no longer links'))
+        await waitFor(() => expect(gate).toHaveTextContent('This connection was removed'))
         expect(localAsked()).toBe(asked + 1)
         await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
         const tried = connects()
@@ -959,7 +970,7 @@ describe('Same-window multi-environment switching', () => {
         await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible', activeCheck: { status: 'incompatible' } })
         expect(gate).toHaveTextContent('this Spark now runs UI API v4')
-        expect(gate).not.toHaveTextContent('This Spark no longer links')
+        expect(gate).not.toHaveTextContent('This connection was removed')
         expect(remoteShell).not.toBeVisible()
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
@@ -980,7 +991,7 @@ describe('Same-window multi-environment switching', () => {
 
         // This Spark's descriptor is still on its way.
         const gate = await screen.findByTestId('remote-environment-gate')
-        await waitFor(() => expect(gate).toHaveTextContent('This Spark no longer links'))
+        await waitFor(() => expect(gate).toHaveTextContent('This connection was removed'))
         expect(localAsked()).toBe(asked + 1)
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'refused', activeCheck: { status: 'refused' } })
         expect(remoteShell).not.toBeVisible()
@@ -993,7 +1004,7 @@ describe('Same-window multi-environment switching', () => {
         await waitFor(() => expect(gate).toHaveTextContent('Reload the page'))
         await act(() => new Promise((resolve) => window.setTimeout(resolve, 600)))
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'incompatible', activeCheck: { status: 'incompatible' } })
-        expect(gate).not.toHaveTextContent('This Spark no longer links')
+        expect(gate).not.toHaveTextContent('This connection was removed')
         expect(remoteShell).not.toBeVisible()
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
@@ -1197,7 +1208,7 @@ describe('Same-window multi-environment switching', () => {
         const tried = connects()
         await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'refused', activeCheck: { status: 'refused' } })
-        expect(gate).toHaveTextContent('linked anew since it was last checked')
+        expect(gate).toHaveTextContent('has a new connection')
         expect(remoteShell).not.toBeVisible()
         expect(connects()).toBe(tried)
         expect(winLive()).toBeUndefined()
@@ -1259,8 +1270,8 @@ describe('Same-window multi-environment switching', () => {
     const gatewayDown = { [WIN_AUTH]: () => proxyRefusal(null), [WIN_PUBLIC]: () => json({ detail: 'Bad gateway' }, 502) }
     it.each([
         ['finds a version this bundle doesn\'t speak', 'a gateway\'s answer for no Spark', () => json(descriptor('env-win', { ui_api_version: 4 })), 'Version mismatch with Windows Workstation', gatewayDown],
-        ['finds its credential refused', 'a gateway\'s answer for no Spark', () => json({ detail: 'Unauthorized' }, 401), 'refused this Spark’s credential', gatewayDown],
-        ['finds its credential refused', 'no answer', () => json({ detail: 'Unauthorized' }, 401), 'refused this Spark’s credential', { [WIN_AUTH]: () => json({ detail: 'connection refused' }, 503) }],
+        ['finds its credential refused', 'a gateway\'s answer for no Spark', () => json({ detail: 'Unauthorized' }, 401), 'denied access', gatewayDown],
+        ['finds its credential refused', 'no answer', () => json({ detail: 'Unauthorized' }, 401), 'denied access', { [WIN_AUTH]: () => json({ detail: 'connection refused' }, 503) }],
     ])('keeps a remote\'s live connection closed after a check %s, through a Retry that gets %s and a Run\'s journal, answered late, that moves it, until Retry passes', async (_finding, _inconclusive, failure, message, inconclusive: Record<string, Route>) => {
         const run = { run_id: 'win-run', flow_name: 'review.dot', status: 'running', outcome: null, working_directory: '/win/project', project_path: '/win/project', started_at: '2026-11-24T00:00:00Z', ended_at: null }
         const routes: Record<string, Route> = {
@@ -1341,7 +1352,7 @@ describe('Same-window multi-environment switching', () => {
 
         await act(async () => refusal.resolve())
         const gate = await screen.findByTestId('remote-environment-gate')
-        expect(gate).toHaveTextContent('refused this Spark’s credential')
+        expect(gate).toHaveTextContent('denied access')
         expect(replacement.closed).toBe(true)
         const tried = connects()
         await act(() => new Promise((resolve) => window.setTimeout(resolve, 1200)))
@@ -1386,7 +1397,7 @@ describe('Same-window multi-environment switching', () => {
         // The earlier check's refusal still takes effect: the credential gate shows, and nothing is tried or checked again.
         await act(async () => refusal.resolve())
         const gate = await screen.findByTestId('remote-environment-gate')
-        expect(gate).toHaveTextContent('refused this Spark’s credential')
+        expect(gate).toHaveTextContent('denied access')
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'refused', activeCheck: { status: 'refused' } })
         expect(remoteShell).not.toBeVisible()
         const tried = connects()
@@ -1403,7 +1414,7 @@ describe('Same-window multi-environment switching', () => {
     })
 
     it.each([
-        ['refused credential', () => json({ detail: 'Unauthorized' }, 401), 'refused this Spark’s credential', 'refused'],
+        ['refused credential', () => json({ detail: 'Unauthorized' }, 401), 'denied access', 'refused'],
         ['version mismatch', () => json(descriptor('env-win', { ui_api_version: 4 })), 'Version mismatch with Windows Workstation', 'incompatible'],
     ])('shows a mounted remote\'s %s and stops reconnecting at once, while this machine\'s descriptor is still asked for, and keeps them when that answers 503', async (_finding, answer, message, status) => {
         const routes: Record<string, Route> = {}
@@ -1470,11 +1481,11 @@ describe('Same-window multi-environment switching', () => {
         // Meanwhile a Retry gets only a gateway's answer and this machine's 503.
         routes[WIN_AUTH] = gatewayDown[WIN_AUTH]
         await user.click(within(gate).getByRole('button', { name: 'Retry' }))
-        await waitFor(() => expect(gate).toHaveTextContent('Could not verify this Spark server’s version'))
+        await waitFor(() => expect(gate).toHaveTextContent('Check that Spark is open'))
 
         // The automatic check lands after it: the credential gate shows, and nothing is tried or checked again.
         await act(async () => refusal.resolve())
-        expect(gate).toHaveTextContent('refused this Spark’s credential')
+        expect(gate).toHaveTextContent('denied access')
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', status: 'refused', activeCheck: { status: 'refused' } })
         const tried = connects()
         const checked = checks()
@@ -1634,7 +1645,7 @@ describe('Same-window multi-environment switching', () => {
 
         // It came back re-paired as another environment: the frame never applies and the connection stays closed.
         await act(async () => check.resolve(json(descriptor('env-other'))))
-        expect(await screen.findByTestId('remote-environment-gate')).toHaveTextContent('answered as environment env-other')
+        expect(await screen.findByTestId('remote-environment-gate')).toHaveTextContent('different machine answered')
         expect(failing.closed).toBe(true)
         await act(() => new Promise((resolve) => setTimeout(resolve, 600)))
         expect(winLive()).toBeUndefined()
@@ -1685,7 +1696,7 @@ describe('Same-window multi-environment switching', () => {
         expect(gate).toHaveTextContent('Couldn’t connect to GPU')
         await user.click(within(gate).getByRole('button', { name: 'Return to Windows Workstation' }))
 
-        expect(await screen.findByTestId('remote-environment-gate')).toHaveTextContent('refused this Spark’s credential')
+        expect(await screen.findByTestId('remote-environment-gate')).toHaveTextContent('denied access')
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', selectedEnvironmentId: 'env-win', status: 'refused' })
         expect(workspaceMounted()).toBe(remoteShell)
         expect(remoteShell).not.toBeVisible()
@@ -1702,7 +1713,7 @@ describe('Same-window multi-environment switching', () => {
         const { user, remoteShell } = await mountWindows(routes, [WIN_LINK, GPU_LINK])
         routes[WIN_AUTH] = () => json({ detail: 'Unauthorized' }, 401)
         act(() => winLive()!.onerror?.(new Event('error')))
-        expect(await screen.findByTestId('remote-environment-gate')).toHaveTextContent('refused this Spark’s credential')
+        expect(await screen.findByTestId('remote-environment-gate')).toHaveTextContent('denied access')
 
         await user.click(tab('env-gpu'))
         const checking = screen.getByRole('dialog', { name: 'Connecting to GPU…' })
@@ -1721,7 +1732,7 @@ describe('Same-window multi-environment switching', () => {
         expect(await screen.findByTestId('remote-environment-gate')).toHaveTextContent('Couldn’t connect to GPU')
         expect(remoteShell).not.toBeVisible()
         await user.click(screen.getByRole('button', { name: 'Return to Windows Workstation' }))
-        expect(screen.getByTestId('remote-environment-gate')).toHaveTextContent('refused this Spark’s credential')
+        expect(screen.getByTestId('remote-environment-gate')).toHaveTextContent('denied access')
         expect(remoteShell).not.toBeVisible()
 
         delete routes[WIN_AUTH]
@@ -1733,7 +1744,7 @@ describe('Same-window multi-environment switching', () => {
 
     it.each([
         ['the Run Flow dialog', async () => {
-            act(() => { window.dispatchEvent(new CustomEvent('spark:run-flow', { detail: {} })) })
+            await act(async () => { window.dispatchEvent(new CustomEvent('spark:run-flow', { detail: {} })) })
             await screen.findByTestId('run-flow-dialog')
         }, () => screen.getByTestId('run-flow-dialog')],
         ['a confirmation', async (user: ReturnType<typeof userEvent.setup>) => {
@@ -1744,7 +1755,7 @@ describe('Same-window multi-environment switching', () => {
         const routes: Record<string, Route> = { [`${WIN}${LINKS}`]: () => json({ links: [GPU_LINK] }) }
         const { user, remoteShell } = await mountWindows(routes)
         await openSystemSettings()
-        await user.type(await screen.findByLabelText('Command-line server URL'), 'http://draft.example')
+        fireEvent.change(await screen.findByLabelText('Command-line server URL'), { target: { value: 'http://draft.example' } })
         await openDialog(user)
 
         routes[WIN_AUTH] = () => json({ detail: 'Unauthorized' }, 401)
@@ -1980,7 +1991,7 @@ describe('Same-window multi-environment switching', () => {
             // The check starts with nothing unsaved; the workspace stays usable while it runs.
             await requestSwitch(user)
             expect(await screen.findByTestId('environment-checking')).toBeInTheDocument()
-            await user.type(draftField(), 'http://draft.example')
+            fireEvent.change(draftField(), { target: { value: 'http://draft.example' } })
             await act(async () => check.resolve())
 
             const dialog = await screen.findByRole('alertdialog')
@@ -2050,7 +2061,7 @@ describe('Same-window multi-environment switching', () => {
 
         if (answer === 'Keep editing') {
             expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: 'env-win', selectedEnvironmentId: 'env-win', status: 'refused' })
-            expect(screen.getByTestId('remote-environment-gate')).toHaveTextContent('refused this Spark’s credential')
+            expect(screen.getByTestId('remote-environment-gate')).toHaveTextContent('denied access')
             expect(remoteShell).not.toBeVisible()
             expect(screen.getByLabelText('Command-line server URL')).toHaveValue('http://draft.example')
             expect(commits()).toBe(0)
@@ -2092,7 +2103,7 @@ describe('Same-window multi-environment switching', () => {
             held.splice(0).forEach((resolve) => resolve())
         }
         render(<App />)
-        await waitFor(() => expect(tabs()).toEqual(['mac-studio(local)', 'Windows Workstation']))
+        await waitFor(() => expect(tabs()).toEqual(['Local · mac-studio', 'Windows Workstation']))
         await openSystemSettings()
 
         await user.type(await screen.findByLabelText('Remote origin'), 'http://env-gpu:8000')
@@ -2101,15 +2112,15 @@ describe('Same-window multi-environment switching', () => {
         await user.type(screen.getByLabelText('Link label (optional)'), 'GPU')
         await user.click(screen.getByRole('button', { name: 'Add link' }))
         await waitFor(() => expect(held.length).toBeGreaterThan(0))
-        expect(tabs()).toEqual(['mac-studio(local)', 'Windows Workstation', 'GPU'])
+        expect(tabs()).toEqual(['Local · mac-studio', 'Windows Workstation', 'GPU'])
         await act(async () => release())
 
         await user.click(await screen.findByRole('button', { name: 'Remove Windows Workstation' }))
         await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
         await waitFor(() => expect(held.length).toBeGreaterThan(0))
-        expect(tabs()).toEqual(['mac-studio(local)', 'GPU'])
+        expect(tabs()).toEqual(['Local · mac-studio', 'GPU'])
         await act(async () => release())
-        expect(tabs()).toEqual(['mac-studio(local)', 'GPU'])
+        expect(tabs()).toEqual(['Local · mac-studio', 'GPU'])
     })
 
     it.each([
@@ -2137,7 +2148,7 @@ describe('Same-window multi-environment switching', () => {
         await screen.findByTestId('environment-checking')
         await user.click(await screen.findByRole('button', { name: 'Remove Windows Workstation' }))
         await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
-        await waitFor(() => expect(tabs()).toEqual(['mac-studio(local)', 'GPU']))
+        await waitFor(() => expect(tabs()).toEqual(['Local · mac-studio', 'GPU']))
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: null, selectedEnvironmentId: null, status: 'ready' })
         expect(screen.queryByTestId('environment-checking')).not.toBeInTheDocument()
 
@@ -2225,7 +2236,7 @@ describe('Same-window multi-environment switching', () => {
         // Linked anew elsewhere once that removal went: the switcher lists the new link, and a switch to it starts.
         links = [WIN_RELINKED]
         act(() => { window.dispatchEvent(new Event('focus')) })
-        await waitFor(() => expect(tab('env-win')).toHaveAttribute('title', 'Windows Workstation (http://env-win-new:8000)'))
+        await waitFor(() => expect(getActiveEnvironmentState().links).toContainEqual(WIN_RELINKED))
         await user.click(tab('env-win'))
         await screen.findByTestId('environment-checking')
 
@@ -2258,13 +2269,17 @@ describe('Same-window multi-environment switching', () => {
         await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
         await waitFor(() => expect(backend.requests.some((request) => request.method === 'DELETE')).toBe(true))
 
-        // Linked anew elsewhere: Settings, opened again, lists the new link before the switcher does, and switches to it.
+        // Linked anew elsewhere: Settings, opened again, lists the new link.
         links = [WIN_RELINKED]
         act(() => useStore.getState().setViewMode('runs'))
         await openSystemSettings()
-        expect(await screen.findByText('http://env-win-new:8000')).toBeVisible()
+        expect(await screen.findByText('http://env-win-new:8000')).not.toBeVisible()
+        // Opening Settings now refreshes the shared local store. Simulate a stale switcher listing before switching to WIN_RELINKED.
+        links = [WIN_LINK]
+        await act(async () => { await refreshLocalLinks() })
+        links = [WIN_RELINKED]
         expect(getActiveEnvironmentState().links).toEqual([WIN_LINK])
-        await user.click(screen.getByRole('button', { name: 'Switch to Windows Workstation' }))
+        await act(async () => { void selectEnvironment('env-win', { link: WIN_RELINKED }) })
         await screen.findByTestId('environment-checking')
 
         // The removal answers late: the new link and the switch to it stay.
@@ -2277,36 +2292,35 @@ describe('Same-window multi-environment switching', () => {
         window.removeEventListener(ENVIRONMENT_LINKS_CHANGED_EVENT, changed)
     })
 
-    it('drops a switch from Settings to the row it still shows once the switcher lists the link made anew, keeping that listing and never mounting the new link under the old origin', async () => {
-        const user = userEvent.setup()
+    it('keeps Settings and the switcher in sync on focus and drops a stale switch to the replaced link', async () => {
         const check = deferred<void>()
         let links = [WIN_LINK]
         stubBackend({ [LINKS]: () => json({ links }), [WIN_AUTH]: () => check.promise.then(() => json(WIN_ENV)) })
         render(<App />)
         await screen.findByTestId('environment-tab-env-win')
         await openSystemSettings()
-        expect(await screen.findByText('http://env-win:8000')).toBeVisible()
+        expect(await screen.findByText('http://env-win:8000')).not.toBeVisible()
         const shell = workspaceMounted()
 
-        // Linked anew in another tab: the switcher lists it once focused, while Settings still shows the old row.
+        // Linked anew in another tab: focusing refreshes the shared local store for both the switcher and Settings.
         links = [WIN_RELINKED]
         act(() => { window.dispatchEvent(new Event('focus')) })
-        await waitFor(() => expect(tab('env-win')).toHaveAttribute('title', 'Windows Workstation (http://env-win-new:8000)'))
-        expect(screen.getByText('http://env-win:8000')).toBeVisible()
+        await waitFor(() => expect(getActiveEnvironmentState().links).toContainEqual(WIN_RELINKED))
+        expect(await screen.findByText('http://env-win-new:8000')).not.toBeVisible()
 
-        await user.click(screen.getByRole('button', { name: 'Switch to Windows Workstation' }))
+        // A stale switch carrying the replaced row is dropped rather than mounting the new link under the old origin.
+        await act(async () => { void selectEnvironment('env-win', { link: WIN_LINK }) })
         expect(getActiveEnvironmentState().links).toEqual([WIN_RELINKED])
         await waitFor(() => expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: null, selectedEnvironmentId: null, status: 'ready' }))
         await act(async () => check.resolve())
         await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: null, selectedEnvironmentId: null, status: 'ready', links: [WIN_RELINKED] })
-        expect(tab('env-win')).toHaveAttribute('title', 'Windows Workstation (http://env-win-new:8000)')
+        expect(tab('env-win')).toHaveTextContent('Windows Workstation')
         expect(workspaceMounted()).toBe(shell)
         expect(shell).toBeVisible()
     })
 
-    it('drops a switch from Settings to the row it still shows once the latest listing, answering after an outdated one and the check, shows the link made anew', async () => {
-        const user = userEvent.setup()
+    it('drops a stale switch once the latest listing, answering after an outdated one and the check, shows the link made anew', async () => {
         let links = [WIN_LINK]
         let hold = false
         const held: Array<() => void> = []
@@ -2314,16 +2328,16 @@ describe('Same-window multi-environment switching', () => {
         render(<App />)
         await screen.findByTestId('environment-tab-env-win')
         await openSystemSettings()
-        expect(await screen.findByText('http://env-win:8000')).toBeVisible()
+        expect(await screen.findByText('http://env-win:8000')).not.toBeVisible()
         const shell = workspaceMounted()
         links = [WIN_RELINKED]
         act(() => { window.dispatchEvent(new Event('focus')) })
-        await waitFor(() => expect(tab('env-win')).toHaveAttribute('title', 'Windows Workstation (http://env-win-new:8000)'))
+        await waitFor(() => expect(getActiveEnvironmentState().links).toContainEqual(WIN_RELINKED))
 
-        // Another reload outdates the one the switch started before either answers; the check passes meanwhile, and
+        // Another reload outdates the one the stale switch started before either answers; the check passes meanwhile, and
         // the outdated reload answers first: the switch waits for the latest.
         hold = true
-        await user.click(screen.getByRole('button', { name: 'Switch to Windows Workstation' }))
+        await act(async () => { void selectEnvironment('env-win', { link: WIN_LINK }) })
         act(() => { window.dispatchEvent(new Event('focus')) })
         await waitFor(() => expect(held).toHaveLength(2))
         await act(async () => held[0]())
@@ -2362,7 +2376,7 @@ describe('Same-window multi-environment switching', () => {
         // Paired again from another tab before that answer arrives: the switcher lists the later link, and a switch to it starts.
         links = [GPU_LINK, WIN_RELINKED]
         act(() => { window.dispatchEvent(new Event('focus')) })
-        await waitFor(() => expect(tab('env-win')).toHaveAttribute('title', 'Windows Workstation (http://env-win-new:8000)'))
+        await waitFor(() => expect(getActiveEnvironmentState().links).toContainEqual(WIN_RELINKED))
         await user.click(tab('env-win'))
         await screen.findByTestId('environment-checking')
 
@@ -2370,7 +2384,7 @@ describe('Same-window multi-environment switching', () => {
         await act(async () => added.resolve())
         await waitFor(() => expect(changed).toHaveBeenCalled())
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: null, selectedEnvironmentId: 'env-win', status: 'checking' })
-        expect(tab('env-win')).toHaveAttribute('title', 'Windows Workstation (http://env-win-new:8000)')
+        expect(getActiveEnvironmentState().links).toContainEqual(WIN_RELINKED)
         await act(async () => check.resolve())
         await waitFor(() => expect(getActiveEnvironmentId()).toBe('env-win'))
         expect(getActiveEnvironmentState().links).toEqual([GPU_LINK, WIN_RELINKED])
@@ -2399,15 +2413,18 @@ describe('Same-window multi-environment switching', () => {
         await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
         await waitFor(() => expect(backend.requests.some((request) => request.method === 'DELETE')).toBe(true))
 
-        // Linked anew at once: Settings, opened again, lists the new row and switches to it, while the switcher, its
-        // reloads unanswered, still lists the row removed.
+        // Linked anew at once: Settings, opened again, lists the new row and switches to it.
         links = [relabeled]
         act(() => useStore.getState().setViewMode('runs'))
         await openSystemSettings()
-        const switchTo = await screen.findByRole('button', { name: 'Switch to Windows Laptop' })
+        await screen.findByRole('button', { name: 'Switch to Windows Laptop' })
+        // Opening Settings refreshes the shared local store. Simulate a stale switcher listing before switching to relabeled.
+        links = [WIN_LINK]
+        await act(async () => { await refreshLocalLinks() })
+        links = [relabeled]
         expect(getActiveEnvironmentState().links).toEqual([WIN_LINK])
         hold = true
-        await user.click(switchTo)
+        await act(async () => { void selectEnvironment('env-win', { link: relabeled }) })
         await screen.findByTestId('environment-checking')
         await act(async () => removal.resolve())
         await waitFor(() => expect(changed).toHaveBeenCalled())
@@ -2444,13 +2461,17 @@ describe('Same-window multi-environment switching', () => {
         await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
         await waitFor(() => expect(backend.requests.some((request) => request.method === 'DELETE')).toBe(true))
 
-        // Linked anew elsewhere: Settings, opened again, lists the new link before the switcher does, and switches to it.
+        // Linked anew elsewhere: Settings, opened again, lists the new link.
         links = [WIN_RELINKED]
         act(() => useStore.getState().setViewMode('runs'))
         await openSystemSettings()
-        expect(await screen.findByText('http://env-win-new:8000')).toBeVisible()
+        expect(await screen.findByText('http://env-win-new:8000')).not.toBeVisible()
+        // Opening Settings refreshes the shared local store. Simulate a stale switcher listing before switching to WIN_RELINKED.
+        links = [WIN_LINK]
+        await act(async () => { await refreshLocalLinks() })
+        links = [WIN_RELINKED]
         hold = true
-        await user.click(screen.getByRole('button', { name: 'Switch to Windows Workstation' }))
+        await act(async () => { void selectEnvironment('env-win', { link: WIN_RELINKED }) })
         await screen.findByTestId('environment-checking')
         await waitFor(() => expect(held).toHaveLength(1))
 
@@ -2525,7 +2546,6 @@ describe('Same-window multi-environment switching', () => {
     })
 
     it('finishes a switch from Settings to a link listed anew once a newer listing shows it and its check passes, though the listing the switch started never answers', async () => {
-        const user = userEvent.setup()
         const check = deferred<void>()
         let links = [WIN_LINK]
         let hold = false
@@ -2538,13 +2558,17 @@ describe('Same-window multi-environment switching', () => {
         await screen.findByTestId('environment-tab-env-win')
         await openSystemSettings()
 
-        // Linked anew elsewhere: Settings, opened again, lists the new link before the switcher does, and switches to it.
+        // Linked anew elsewhere: Settings, opened again, lists the new link.
         links = [WIN_RELINKED]
         act(() => useStore.getState().setViewMode('runs'))
         await openSystemSettings()
-        expect(await screen.findByText('http://env-win-new:8000')).toBeVisible()
+        expect(await screen.findByText('http://env-win-new:8000')).not.toBeVisible()
+        // Opening Settings refreshes the shared local store. Simulate a stale switcher listing before switching to WIN_RELINKED.
+        links = [WIN_LINK]
+        await act(async () => { await refreshLocalLinks() })
+        links = [WIN_RELINKED]
         hold = true
-        await user.click(screen.getByRole('button', { name: 'Switch to Windows Workstation' }))
+        await act(async () => { void selectEnvironment('env-win', { link: WIN_RELINKED }) })
         await screen.findByTestId('environment-checking')
         await waitFor(() => expect(held).toHaveLength(1))
 
