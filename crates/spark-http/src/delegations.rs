@@ -88,7 +88,13 @@ fn conversations(state: &HttpAppState) -> WorkspaceConversationService {
 }
 
 async fn list_links(State(state): State<HttpAppState>) -> ApiResult<Value> {
-    blocking(move || Ok(json!({"links": delegations::links(&state.settings)?}))).await
+    blocking(move || {
+        Ok(json!({
+            "environment_id": state.conversation_store.environment_id(),
+            "links": delegations::links(&state.settings)?,
+        }))
+    })
+    .await
 }
 
 async fn add_link(

@@ -40,9 +40,13 @@ pub struct StandingRoleSummary {
     pub state: crate::roles::RoleState,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateConversationRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+    #[serde(default)]
+    pub detached: bool,
     /// Empty or omitted means the Home project.
     #[serde(default)]
     pub project_path: Option<String>,
@@ -59,12 +63,20 @@ pub struct CreateConversationRequest {
     #[serde(default)]
     pub message: Option<String>,
     /// Sender conversation handle for the opening `thread.message`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_conversation_handle: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConversationCreateResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can_reply: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<Value>,
     pub conversation_id: String,
     pub conversation_handle: String,
     pub project_path: String,

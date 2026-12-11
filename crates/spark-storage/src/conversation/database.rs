@@ -287,6 +287,7 @@ CREATE INDEX run_events_type ON run_events(run_id, event_type, seq);
 -- delegations it sent and admitted. Secrets are stored only as hashes,
 -- except a link's token, which this home presents to its peer.
 CREATE TABLE peer_tokens (
+    environment_id TEXT,
     token_id TEXT PRIMARY KEY,
     label TEXT NOT NULL,
     token_sha256 TEXT NOT NULL UNIQUE,

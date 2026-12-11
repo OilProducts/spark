@@ -817,6 +817,7 @@ fn create_conversation_creates_idle_chat_and_delivers_peer_opening_message_via_i
             chat_mode: Some("plan".into()),
             message: Some("Please audit the migration.".into()),
             from_conversation_handle: Some(idle.conversation_handle.clone()),
+            ..Default::default()
         })
         .expect("peer create");
     assert_eq!(peer.message_accepted, Some(true));
@@ -1414,4 +1415,65 @@ fn send_message_records_outgoing_peer_message_segment_with_recipient_provenance_
         .expect("self-send on empty idle chat must succeed");
     assert_eq!(self_empty["ok"], true);
     h.wait_prompt(&brand_new.conversation_id, "Self-ping on empty idle chat.");
+}
+
+#[test]
+fn remote_sessions_respect_stopped_roles_and_wake_missions() {
+    use spark_storage::environment::{EnvironmentLink, EnvironmentRepository};
+    let h = Harness::new();
+    h.agent.gated.release(100);
+    let store = crate::shared_store(&h.settings.data_dir);
+    let roles = crate::roles(h.settings.clone());
+    let role = roles.start(&h.project, "coordinator").unwrap();
+    roles.stop(&h.project, "coordinator").unwrap();
+    let peer = spark_workspace::inbox::RemotePeer {
+        environment_id: "dc1a5cb4-cb85-43ea-9e04-8d3f4b822cdc".into(),
+        label: "desk".into(),
+    };
+    let deliver = |id: &str| {
+        peer.receive(&h.settings,&store,&h.handle(id),serde_json::from_value(json!({
+            "message":"remote check", "sender":{"conversation_id":"caller","conversation_handle":"blue-fox","conversation_kind":"chat","project_path":"/remote"}
+        })).unwrap()).unwrap()
+    };
+    assert_eq!(deliver(&role.conversation_id)["can_reply"], false);
+    assert_eq!(
+        h.repository()
+            .pending_inbox_events(&role.conversation_id)
+            .unwrap()
+            .len(),
+        1
+    );
+    EnvironmentRepository::new(&h.settings.data_dir)
+        .save_link(
+            &EnvironmentLink {
+                environment_id: peer.environment_id.clone(),
+                label: "Reverse".into(),
+                origin: "http://127.0.0.1:9".into(),
+                cert_sha256: None,
+                created_at: spark_storage::environment::now(),
+            },
+            "token",
+        )
+        .unwrap();
+    roles.start(&h.project, "coordinator").unwrap();
+    let reply = format!(
+        "spark send --to blue-fox@{} --message -",
+        peer.environment_id
+    );
+    h.wait_prompt(&role.conversation_id, &reply);
+    let missions = crate::missions(h.settings.clone());
+    let mission = missions
+        .create(
+            &h.project,
+            serde_json::from_value(json!({"fields":{"title":"Ship"}})).unwrap(),
+        )
+        .unwrap();
+    missions.start(&h.project, &mission.id).unwrap();
+    missions.wait(&h.project, &mission.id, "waiting").unwrap();
+    assert_eq!(deliver(&mission.id)["can_reply"], true);
+    let prompt = h.wait_prompt(&mission.id, "remote check").prompt;
+    assert!(
+        prompt.contains(&reply) && prompt.contains("Reverse"),
+        "{prompt}"
+    );
 }

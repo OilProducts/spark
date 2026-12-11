@@ -798,7 +798,13 @@ fn request_user_input_lines(request: &Value) -> Vec<String> {
 fn peer_message_lines(segment: &Value, status: Option<&str>) -> Vec<String> {
     let recipient = &segment["recipient"];
     let title = text_of(&recipient["title"]);
-    let handle = text_of(&recipient["conversation_handle"]);
+    let address = text_of(&recipient["conversation_handle"]).map(|handle| {
+        match text_of(&recipient["environment_id"]) {
+            Some(id) if !handle.contains('@') => format!("{handle}@{id}"),
+            _ => handle.to_owned(),
+        }
+    });
+    let handle = address.as_deref();
     let label = text_of(&recipient["label"]);
     let conversation_id = text_of(&recipient["conversation_id"]);
     let kind = text_of(&recipient["conversation_kind"]);

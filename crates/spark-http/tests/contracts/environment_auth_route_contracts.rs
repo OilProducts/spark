@@ -3012,6 +3012,14 @@ mod tls_proxy_pinning_contracts {
         assert_eq!(ok_b.status(), StatusCode::OK);
         let ok_b_json = json(ok_b).await;
         assert_eq!(ok_b_json["cert_sha256"], tls_b.cert_sha256);
+        assert_eq!(
+            EnvironmentRepository::new(&cfg_b.data_dir)
+                .tokens()
+                .unwrap()[0]
+                .environment_id
+                .as_deref(),
+            Some(crate::shared_store(&cfg_a.data_dir).environment_id())
+        );
 
         let listed = send(
             &app_a,
@@ -3999,6 +4007,10 @@ mod tls_proxy_pinning_contracts {
             .json()
             .await
             .expect("tokens json");
+        assert_eq!(
+            tokens_json["tokens"][0]["environment_id"],
+            spark_storage::environment::ensure_environment_id(&cfg_a.data_dir).unwrap()
+        );
         let label = tokens_json["tokens"][0]["label"]
             .as_str()
             .expect("token label");
@@ -4011,5 +4023,322 @@ mod tls_proxy_pinning_contracts {
         let _ = stop_a.send(());
         let _ = task_a.await;
         lan_a.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_sessions_bind_tokens_and_reject_spoofing_before_delivery() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg = settings(home.path());
+    let app = crate::store_app_default(cfg.clone());
+    let repo = EnvironmentRepository::new(&cfg.data_dir);
+    let (code, _) = repo.create_pairing_code("caller").unwrap();
+    let caller = "11c0768b-65cc-4467-bbda-ddeb379289a9";
+    let pair_body = |id: &str| json!({"code":code,"environment_id":id}).to_string();
+    let peer = Some("10.45.51.2:8000");
+    for id in [" ", "bad@id"] {
+        let resp = send(
+            &app,
+            "POST",
+            "/environment/pair",
+            peer,
+            &[],
+            Some(&pair_body(id)),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+    let resp = send(
+        &app,
+        "POST",
+        "/environment/pair",
+        peer,
+        &[],
+        Some(&pair_body(caller)),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json(resp).await;
+    let token = body["token"].as_str().unwrap();
+    assert_eq!(
+        repo.tokens().unwrap()[0].environment_id.as_deref(),
+        Some(caller)
+    );
+    let (other, _) = repo.create_pairing_code("").unwrap();
+    let (_, unbound) = repo.pair(&other, "").unwrap().unwrap();
+    let agent = repo.provision_agent_token().unwrap();
+    let create = "/workspace/api/conversations/remote";
+    let message = "/workspace/api/conversations/by-handle/amber-fox/messages/remote";
+    let auth = format!("Bearer {token}");
+    for path in [create, message] {
+        for bearer in [None, Some(&unbound), Some(&agent)] {
+            let headers = bearer.map(|token| ("authorization", format!("Bearer {token}")));
+            let headers: Vec<_> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            assert_eq!(
+                send(&app, "POST", path, Some(LOCAL), &headers, Some("{"))
+                    .await
+                    .status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        let valid = json!({"sender":{"conversation_id":"peer","conversation_handle":"amber-fox","project_path":"/peer","conversation_kind":"chat"},"message":"hello"});
+        for (key, value) in [
+            ("environment_id", json!(caller)),
+            ("conversation_handle", json!("bad-fox@hop")),
+            ("conversation_handle", json!("bad-fox; echo")),
+            ("title", json!("x".repeat(513))),
+        ] {
+            let mut invalid = valid.clone();
+            invalid["sender"][key] = value;
+            let response = send(
+                &app,
+                "POST",
+                path,
+                Some(LOCAL),
+                &[("authorization", &auth)],
+                Some(&invalid.to_string()),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path} {key}");
+        }
+    }
+    for (path, body) in [
+        (create, json!({"environment":"third"})),
+        (create, json!({"source":"fake"})),
+        (
+            create,
+            json!({"message":"impersonate","from_conversation_handle":"amber-fox"}),
+        ),
+        (
+            "/workspace/api/conversations/by-handle/amber-fox@hop/messages/remote",
+            json!({"sender":{"conversation_id":"peer","conversation_handle":"amber-fox","project_path":"/peer","conversation_kind":"chat"},"message":"hi"}),
+        ),
+    ] {
+        assert_eq!(
+            send(
+                &app,
+                "POST",
+                path,
+                Some(LOCAL),
+                &[("authorization", &auth)],
+                Some(&body.to_string())
+            )
+            .await
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    repo.revoke_token(body["token_id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            create,
+            Some(LOCAL),
+            &[("authorization", &auth)],
+            Some("{}")
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+async fn session_post(app: &Router, path: &str, body: Value) -> Value {
+    let response = send(app, "POST", path, Some(LOCAL), &[], Some(&body.to_string())).await;
+    let status = response.status();
+    let payload = json(response).await;
+    assert!(status.is_success(), "{path} {status}: {payload}");
+    payload
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remote_sessions_cross_identical_handles_and_create_in_all_modes() {
+    use super::workspace_conversation_turn_route_contracts::ScriptedAgentTurnBackend;
+    use spark_storage::ConversationRepository;
+    let homes = [(); 2].map(|_| tempfile::tempdir().unwrap());
+    let [a, b] = homes.each_ref().map(|home| settings(home.path()));
+    let [app_a, app_b] = [&a, &b].map(|cfg| {
+        fs::create_dir_all(&cfg.config_dir).unwrap();
+        fs::create_dir_all(&cfg.project_root).unwrap();
+        fs::write(
+            cfg.config_dir.join("spark.toml"),
+            "[models]\nprovider='codex'\nmodel='test-model'\n",
+        )
+        .unwrap();
+        crate::store_app(
+            cfg.clone(),
+            Arc::new(ScriptedAgentTurnBackend::new(vec![
+                    spark_agent_adapter::AgentTurnOutput {
+                        final_assistant_text: Some("Done".into()),
+                        ..Default::default()
+                    };
+                    10
+                ])),
+        )
+    });
+    let [sa, sb] = [&a, &b].map(|cfg| crate::shared_store(&cfg.data_dir));
+    let (aid, bid) = (sa.environment_id(), sb.environment_id());
+    let [ra, rb] = [sa.clone(), sb.clone()].map(ConversationRepository::new);
+    let [ea, eb] = [&a, &b].map(|cfg| EnvironmentRepository::new(&cfg.data_dir));
+    let handle = "amber-fox";
+    for (repo, cfg, id) in [(&ra, &a, "local-chat"), (&rb, &b, "remote-chat")] {
+        repo.conversation_handle(id, Some(handle)).unwrap();
+        repo.touch_conversation(id, cfg.project_root.to_str().unwrap())
+            .unwrap();
+    }
+    let (oa, ob) = (serve(app_a.clone()).await, serve(app_b.clone()).await);
+    // Pair in storage so this test doesn't exhaust the process-wide loopback pairing limit.
+    let pair_link = |from: &EnvironmentRepository,
+                     to: &EnvironmentRepository,
+                     caller: &str,
+                     target: &str,
+                     origin: &str,
+                     label: &str| {
+        let (code, _) = to.create_pairing_code("").unwrap();
+        let (_, token) = to
+            .pair_environment(&code, "Home A", Some(caller.into()))
+            .unwrap()
+            .unwrap();
+        from.save_link(
+            &EnvironmentLink {
+                environment_id: target.into(),
+                origin: origin.into(),
+                label: label.into(),
+                cert_sha256: None,
+                created_at: spark_storage::environment::now(),
+            },
+            &token,
+        )
+        .unwrap();
+    };
+    pair_link(&ea, &eb, aid, bid, &ob, "Home B");
+    let path =
+        |env: &str| format!("/workspace/api/conversations/by-handle/{handle}@{env}/messages");
+    let body = json!({"conversation_handle":handle,"message":"first"});
+    let sent = session_post(&app_a, &path("home%20b"), body.clone()).await;
+    assert_eq!(sent["conversation_handle"], format!("{handle}@{bid}"));
+    assert_eq!(sent["can_reply"], false);
+    assert!(ra.inbox_events("local-chat").unwrap().is_empty());
+    let event = &rb.inbox_events("remote-chat").unwrap()[0];
+    assert_eq!(event.payload["sender"]["environment_id"], aid);
+    assert_eq!(event.payload["sender"]["conversation_id"], "local-chat");
+    assert_eq!(
+        event.payload["sender"]["conversation_handle"],
+        format!("{handle}@{aid}")
+    );
+    let snapshot = |repo: &ConversationRepository, id: &str| {
+        repo.read_snapshot(id, None).unwrap().unwrap().to_string()
+    };
+    let first = snapshot(&rb, "remote-chat");
+    assert!(
+        first.contains("remote project") && first.contains(&format!("no link to Home A ({aid})")),
+        "{first}"
+    );
+    pair_link(&eb, &ea, bid, aid, &oa, "A");
+    let reply = session_post(
+        &app_b,
+        &path(&aid[..10]),
+        json!({"conversation_handle":handle,"message":"reply"}),
+    )
+    .await;
+    assert_eq!(reply["can_reply"], true);
+    assert_eq!(
+        ra.inbox_events("local-chat").unwrap()[0].payload["sender"]["environment_id"],
+        bid
+    );
+    let local = snapshot(&ra, "local-chat");
+    assert!(
+        local.contains(&format!("spark send --to {handle}@{bid} --message -")),
+        "{local}"
+    );
+    let create = "/workspace/api/conversations";
+    for mut request in [
+        json!({}),
+        json!({"detached":true,"message":"human opening"}),
+        json!({"from_conversation_handle":handle,"message":"peer opening"}),
+    ] {
+        request["environment"] = json!(bid);
+        request["project_path"] = json!(b.project_root);
+        let result = session_post(&app_a, create, request.clone()).await;
+        assert!(result["conversation_handle"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("@{bid}")));
+        assert_eq!(result["can_reply"], true);
+        assert_eq!(result["environment_label"], "Home B");
+        let id = result["conversation_id"].as_str().unwrap();
+        let events = rb.inbox_events(id).unwrap();
+        assert_eq!(
+            events.len(),
+            usize::from(request["from_conversation_handle"].is_string())
+        );
+        if let Some(message) = request["message"].as_str() {
+            assert_eq!(result["message_accepted"], true);
+            assert!(snapshot(&rb, id).contains(message));
+        } else {
+            assert!(result.get("message_accepted").is_none())
+        }
+    }
+    let outgoing = || {
+        let spark_workspace::live::ConversationReadOutcome::Rows(page) =
+            spark_workspace::live::read_conversation_page(
+                &a,
+                &sa,
+                "local-chat",
+                a.project_root.to_str().unwrap(),
+                50,
+                None,
+            )
+            .unwrap()
+        else {
+            panic!("unexpected reset")
+        };
+        page["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["payload"]["kind"] == "peer_message")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        outgoing()
+            .iter()
+            .any(|row| row["payload"]["content"] == "peer opening"),
+        "{:?}",
+        snapshot(&ra, "local-chat")
+    );
+    let sent = session_post(&app_a, &path(bid), body.clone()).await;
+    assert_eq!(sent["can_reply"], true);
+    let recorded = json!(outgoing()).to_string();
+    assert!(recorded.contains("peer_message") && recorded.contains(&format!("{handle}@{bid}")));
+    let (_, token) = ea.link(bid).unwrap().unwrap();
+    link(&a, "mismatch", &ob, &token);
+    let failed = send(
+        &app_a,
+        "POST",
+        &path("mismatch"),
+        Some(LOCAL),
+        &[],
+        Some(&json!({"conversation_handle":handle,"message":"unverified"}).to_string()),
+    )
+    .await;
+    assert!(!failed.status().is_success());
+    assert!(text(failed).await.contains("identity"));
+    assert_eq!(recorded, json!(outgoing()).to_string());
+    link(&a, "missing", &ob, &token);
+    for selector in ["mi", "unknown", "a@b", ""] {
+        let failed = send(
+            &app_a,
+            "POST",
+            &path(selector),
+            Some(LOCAL),
+            &[],
+            Some(&body.to_string()),
+        )
+        .await;
+        assert!(!failed.status().is_success());
     }
 }

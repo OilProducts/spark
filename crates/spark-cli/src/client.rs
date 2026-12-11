@@ -71,6 +71,7 @@ pub(crate) fn execute(
             endpoint,
             text,
         } => return provider_statuses(plan, providers, endpoint, *text, token),
+        _ if plan.environment.is_some() => environment_read(plan, token),
         _ => request_json(plan, token),
     };
     let payload = match payload {
@@ -137,6 +138,74 @@ pub(crate) fn execute(
         }
         _ => success_json(&payload),
     }
+}
+
+fn environment_read(plan: &ApiRequestPlan, token: &Tokens) -> Result<Value, Failure> {
+    let selector = plan.environment.as_deref().unwrap().trim();
+    let mut read = plan.clone();
+    read.path = "/workspace/api/environments/links".into();
+    let links = request_json(&read, token)?;
+    if links["environment_id"] == selector {
+        return request_json(plan, token);
+    }
+    let links = links["links"]
+        .as_array()
+        .ok_or_else(|| Failure::Transport("Invalid environment link list.".into()))?;
+    let id = spark_storage::environment::resolve_link_id(
+        selector,
+        links.iter().filter_map(|link| {
+            Some((
+                link["environment_id"].as_str()?,
+                link["label"].as_str().unwrap_or_default(),
+            ))
+        }),
+    )
+    .map_err(Failure::Transport)?;
+    read.path = format!(
+        "/workspace/api/environments/links/{}/proxy{}",
+        crate::plan::encode(id),
+        plan.path
+    );
+    let mut result = request_json(&read, token)?;
+    let qualify = |record: &mut Value, key: &str| {
+        if let Some(handle) = record[key]
+            .as_str()
+            .filter(|h| !h.is_empty() && !h.contains('@'))
+        {
+            let target = record["environment_id"].as_str().unwrap_or(id);
+            record[key] = Value::String(format!("{handle}@{target}"));
+        }
+    };
+    qualify(&mut result, "conversation_handle");
+    for key in ["roles", "missions"] {
+        if let Some(items) = result.get_mut(key).and_then(Value::as_array_mut) {
+            for item in items {
+                qualify(item, "conversation_handle");
+            }
+        }
+    }
+    if let Some(rows) = result.get_mut("rows").and_then(Value::as_array_mut) {
+        for row in rows {
+            if row["kind"] == "conversation" {
+                qualify(&mut row["payload"], "handle");
+                qualify(&mut row["payload"], "conversation_handle");
+            }
+            if row["payload"]["kind"] == "peer_message" {
+                qualify(&mut row["payload"]["recipient"], "conversation_handle");
+            }
+            if let Some(events) = row
+                .pointer_mut("/payload/inbox_events")
+                .and_then(Value::as_array_mut)
+            {
+                for event in events {
+                    if let Some(sender) = event.pointer_mut("/payload/sender") {
+                        qualify(sender, "conversation_handle");
+                    }
+                }
+            }
+        }
+    }
+    Ok(result)
 }
 
 /// The text with control characters other than newline and tab escaped

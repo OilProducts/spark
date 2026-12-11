@@ -16,6 +16,10 @@ use spark_storage::{ConversationRepository, ConversationStore};
 use std::sync::Arc;
 
 pub use spark_storage::conversation::{InboxEvent, InboxRun as RosterEntry, TERMINAL_RUN_STATUSES};
+mod remote;
+pub(crate) use remote::post_remote;
+pub use remote::{RemoteCreate, RemoteMessage, RemotePeer};
+
 pub const OWNER_CONTEXT_KEY: &str = "context.spark_owner";
 
 /// A mission's or role's inbox as its responses show it, read from its
@@ -222,11 +226,12 @@ pub struct ThreadMessageRequest {
 
 fn peer_identity(
     settings: &SparkSettings,
-    repository: &ConversationRepository,
-    missions: &crate::missions::WorkspaceMissionService,
-    roles: &crate::roles::WorkspaceRoleService,
+    store: &Arc<ConversationStore>,
     peer: &spark_storage::ConversationHandleMatch,
 ) -> WorkspaceResult<Value> {
+    let repository = ConversationRepository::new(store.clone());
+    let missions = crate::missions::WorkspaceMissionService::new(settings.clone(), store.clone());
+    let roles = crate::roles::WorkspaceRoleService::new(settings.clone(), store.clone());
     let head = repository.read_head(&peer.conversation_id, Some(&peer.project_path))?;
     let (conversation_kind, label, title, role_model) = if let Some(mission) =
         missions.conversation_mission(&peer.project_path, &peer.conversation_id)
@@ -323,15 +328,30 @@ pub fn send_message(
                 WorkspaceError::NotFound(format!("Unknown conversation handle: {handle}"))
             })
     };
-    let recipient = resolve(to)?;
+    let (handle, env) = if to.contains('@') {
+        spark_storage::split_conversation_address(to).map_err(invalid)?
+    } else {
+        (to.to_owned(), None)
+    };
     let sender = resolve(&request.conversation_handle)?;
-    let missions = crate::missions::WorkspaceMissionService::new(settings.clone(), store.clone());
-    let roles = crate::roles::WorkspaceRoleService::new(settings.clone(), store.clone());
-    let sender_identity = peer_identity(settings, &repository, &missions, &roles, &sender)?;
+    if let Some(env) = env {
+        if let Some(link) = crate::delegations::resolve_environment(settings, store, env)? {
+            return post_remote(
+                settings,
+                store,
+                &link,
+                json!({"message": message}),
+                Some(&sender),
+                Some(&handle),
+            );
+        }
+    }
+    let recipient = resolve(&handle)?;
+    let sender_identity = peer_identity(settings, store, &sender)?;
     let recipient_identity = if recipient.conversation_id == sender.conversation_id {
         sender_identity.clone()
     } else {
-        peer_identity(settings, &repository, &missions, &roles, &recipient)?
+        peer_identity(settings, store, &recipient)?
     };
     let post = InboxPost {
         id: None,

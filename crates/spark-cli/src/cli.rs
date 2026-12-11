@@ -302,6 +302,14 @@ fn conversation_model_args() -> [Arg; 4] {
     ]
 }
 
+fn environment_arg() -> Arg {
+    value(
+        "environment",
+        "ENV",
+        "Environment ID, unique ID prefix or link label. Ignores SPARK_PROJECT_PATH",
+    )
+}
+
 fn conversation_command() -> Command {
     // ponytail: only settings defaults to SPARK_CONVERSATION_HANDLE; acting on
     // your own live conversation's turns, questions or record needs its handle.
@@ -313,6 +321,7 @@ fn conversation_command() -> Command {
     };
     domain("conversation", "List, read, start and control conversations.").subcommands([
         leaf("list", "List conversations.").args([
+            environment_arg(),
             project(
                 "Only this project's conversations; defaults to SPARK_PROJECT_PATH unless --all-projects is set",
             ),
@@ -320,7 +329,8 @@ fn conversation_command() -> Command {
             switch("text", "Print a readable list instead of JSON"),
         ]),
         leaf("read", "Read a conversation's turns by handle.").args([
-            primary("HANDLE", "Conversation handle, from spark conversation list"),
+            environment_arg(),
+            primary("HANDLE[@ENV]", "Conversation handle, optionally qualified by environment"),
             Arg::new("last")
                 .long("last")
                 .value_name("N")
@@ -338,6 +348,7 @@ fn conversation_command() -> Command {
             "Create a new conversation, optionally with its first message.",
         )
         .args([
+            environment_arg(),
             text_value(
                 "message",
                 "TEXT",
@@ -519,7 +530,7 @@ fn send_command() -> Command {
     leaf("send", "Message another conversation by handle.")
         .arg_required_else_help(true)
         .args([
-            value("to", "HANDLE", "Conversation to message").required(true),
+            value("to", "HANDLE[@ENV]", "Conversation to message").required(true),
             value(
                 "from",
                 "HANDLE",
@@ -539,6 +550,7 @@ fn mission_command() -> Command {
     let project = || project("The mission's project; defaults to SPARK_PROJECT_PATH");
     domain("mission", "Manage a project's missions.").subcommands([
         leaf("list", "List missions.").args([
+            environment_arg(),
             self::project(
                 "Only this project's missions; defaults to SPARK_PROJECT_PATH unless --all-projects is set",
             ),
@@ -623,7 +635,8 @@ fn role_command() -> Command {
     let project = || project("The role's project; defaults to SPARK_PROJECT_PATH");
     let text = |help| switch("text", help);
     domain("role", "Start, stop and inspect a project's roles.").subcommands([
-        leaf("list", "List a project's roles.").arg(project()),
+        leaf("list", "List a project's roles.")
+            .args([project(), environment_arg().requires("project")]),
         leaf("start", "Start a role.").args([name(), project()]),
         leaf("stop", "Stop a role.").args([name(), project()]),
         leaf("get", "Print a role's file as the project resolves it.").args([

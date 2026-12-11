@@ -192,49 +192,59 @@ impl WorkspaceConversationService {
     /// deliver an opening `thread.message` from `from_conversation_handle`.
     pub fn create_conversation(
         &self,
-        request: CreateConversationRequest,
+        mut request: CreateConversationRequest,
     ) -> WorkspaceResult<ConversationCreateResponse> {
-        let opening_message = match (
-            request.message.as_deref(),
-            request.from_conversation_handle.as_deref(),
+        if request
+            .message
+            .as_deref()
+            .is_some_and(|m| m.trim().is_empty())
+        {
+            return Err(WorkspaceError::Validation("Message is required.".into()));
+        }
+        let sender = match (
+            request.from_conversation_handle.take(),
+            request.message.is_some(),
+            request.detached,
         ) {
-            (None, None) => None,
-            (None, Some(_)) => {
+            (None, false, false) | (None, true, true) => None,
+            (Some(handle), true, false) if !handle.trim().is_empty() => Some(
+                self.repository()
+                    .find_conversation_by_handle(&handle)?
+                    .ok_or_else(|| {
+                        WorkspaceError::NotFound(format!("Unknown conversation handle: {handle}"))
+                    })?,
+            ),
+            _ => {
                 return Err(WorkspaceError::Validation(
-                    "from_conversation_handle requires message.".to_string(),
-                ));
-            }
-            (Some(_), None) => {
-                return Err(WorkspaceError::Validation(
-                    "from_conversation_handle is required when sending an opening message on conversation create.".to_string(),
-                ));
-            }
-            (Some(message), Some(from_handle)) => {
-                let message = message.trim();
-                if message.is_empty() {
-                    return Err(WorkspaceError::Validation(
-                        "Message is required.".to_string(),
-                    ));
-                }
-                let from_handle = from_handle.trim();
-                if from_handle.is_empty() {
-                    return Err(WorkspaceError::Validation(
-                        "Sender conversation handle is required.".to_string(),
-                    ));
-                }
-                if self
-                    .repository()
-                    .find_conversation_by_handle(from_handle)?
-                    .is_none()
-                {
-                    return Err(WorkspaceError::NotFound(format!(
-                        "Unknown conversation handle: {from_handle}"
-                    )));
-                }
-                Some((from_handle.to_string(), message.to_string()))
+                    "An opening message requires either from_conversation_handle or detached."
+                        .into(),
+                ))
             }
         };
+        if let Some(env) = request.environment.take() {
+            if let Some(link) =
+                crate::delegations::resolve_environment(&self.settings, &self.store, &env)?
+            {
+                return crate::inbox::post_remote(
+                    &self.settings,
+                    &self.store,
+                    &link,
+                    json!(request),
+                    sender.as_ref(),
+                    None,
+                );
+            }
+        }
+        request.from_conversation_handle = sender.map(|s| s.conversation_handle);
+        self.create_local(request, None)
+    }
 
+    pub(crate) fn create_local(
+        &self,
+        request: CreateConversationRequest,
+        event: Option<spark_storage::conversation::NewInboxEvent>,
+    ) -> WorkspaceResult<ConversationCreateResponse> {
+        let peer_opening = event.is_some();
         let mut created = {
             let project_path = match request
                 .project_path
@@ -249,52 +259,79 @@ impl WorkspaceConversationService {
                         .project_path
                 }
             };
-            let chat_mode = request
-                .chat_mode
-                .as_deref()
-                .map(validate_chat_mode)
-                .transpose()?;
-            let provider = request
-                .provider
-                .as_deref()
-                .and_then(non_empty_string)
-                .map(|value| validate_provider(&value))
-                .transpose()?;
-            let normalized_model = request.model.as_deref().and_then(non_empty_string);
             let conversation_id = new_conversation_id(&project_path);
-            let snapshot = shell_snapshot(&conversation_id, &project_path);
-            let group_patch = self
-                .explicit_model_group(
-                    &snapshot,
+            let commit = if request.detached {
+                let runtime = crate::inbox::runtime(&self.settings).ok_or_else(|| {
+                    WorkspaceError::ServiceUnavailable("No conversation runtime.".into())
+                })?;
+                let service = crate::inbox::conversations(&self.settings, &self.store, &runtime);
+                let (prepared, accepted) = service.start_turn(
+                    &conversation_id,
+                    super::ConversationTurnRequest {
+                        project_path: project_path.clone(),
+                        message: request.message.clone().unwrap_or_default(),
+                        provider: request.provider,
+                        model: request.model,
+                        reasoning_effort: request.reasoning_effort,
+                        chat_mode: request.chat_mode,
+                        ..Default::default()
+                    },
+                )?;
+                crate::inbox::complete_in_background(runtime.publish, service, prepared);
+                spark_storage::conversation::ConversationCommit {
+                    revision: accepted.revision,
+                    changes: accepted.changes,
+                }
+            } else {
+                let chat_mode = request
+                    .chat_mode
+                    .as_deref()
+                    .map(validate_chat_mode)
+                    .transpose()?;
+                let provider = request
+                    .provider
+                    .as_deref()
+                    .and_then(non_empty_string)
+                    .map(|value| validate_provider(&value))
+                    .transpose()?;
+                let normalized_model = request.model.as_deref().and_then(non_empty_string);
+                let snapshot = shell_snapshot(&conversation_id, &project_path);
+                let group_patch = self
+                    .explicit_model_group(
+                        &snapshot,
+                        &project_path,
+                        provider.as_deref(),
+                        request.model.as_deref(),
+                        request.reasoning_effort.as_deref(),
+                    )?
+                    .map(Some);
+                let mut patch = ConversationMetadataPatch {
+                    model_settings: group_patch,
+                    chat_mode,
+                    ..Default::default()
+                };
+                if let Some(provider) = provider {
+                    patch.provider = Some(provider);
+                }
+                if request.model.is_some() {
+                    patch.model = Some(normalized_model);
+                }
+                if request.reasoning_effort.is_some() {
+                    patch.reasoning_effort = Some(
+                        patch
+                            .model_settings
+                            .clone()
+                            .flatten()
+                            .and_then(|group| group.reasoning_effort),
+                    );
+                }
+                self.repository().create_with_opening_event(
+                    &conversation_id,
                     &project_path,
-                    provider.as_deref(),
-                    request.model.as_deref(),
-                    request.reasoning_effort.as_deref(),
+                    patch,
+                    event,
                 )?
-                .map(Some);
-            let mut patch = ConversationMetadataPatch {
-                model_settings: group_patch,
-                chat_mode,
-                ..Default::default()
             };
-            if let Some(provider) = provider {
-                patch.provider = Some(provider);
-            }
-            if request.model.is_some() {
-                patch.model = Some(normalized_model);
-            }
-            if request.reasoning_effort.is_some() {
-                patch.reasoning_effort = Some(
-                    patch
-                        .model_settings
-                        .clone()
-                        .flatten()
-                        .and_then(|group| group.reasoning_effort),
-                );
-            }
-            let commit =
-                self.repository()
-                    .create_conversation(&conversation_id, &project_path, patch)?;
             let mut row = commit
                 .changes
                 .rows
@@ -324,11 +361,24 @@ impl WorkspaceConversationService {
                 settings: payload["settings"].clone(),
                 effective: payload["effective"].clone(),
                 revision: commit.revision,
-                message_accepted: None,
+                message_accepted: (peer_opening || request.detached).then_some(true),
+                environment_id: None,
+                environment_label: None,
+                can_reply: None,
+                recipient: None,
             }
         };
 
-        if let Some((from_handle, message)) = opening_message {
+        if peer_opening {
+            let _ = crate::inbox::process_conversation(
+                &self.settings,
+                &self.store,
+                &created.conversation_id,
+            );
+        }
+        if let (Some(from_handle), Some(message)) =
+            (request.from_conversation_handle, request.message)
+        {
             crate::inbox::send_message(
                 &self.settings,
                 &self.store,

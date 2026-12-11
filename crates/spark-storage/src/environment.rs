@@ -31,7 +31,7 @@ pub const UI_API_VERSION: u32 = 3;
 pub const PAIRING_CODE_TTL: time::Duration = time::Duration::minutes(10);
 /// The `peer_tokens` ID of the local agents' token, outside the UUIDs pairing
 /// issues. It is internal: never listed or revoked by users.
-const AGENT_TOKEN_ID: &str = "spark-agent";
+pub const AGENT_TOKEN_ID: &str = "spark-agent";
 
 /// The home's environment ID, created on first use by exclusive creation of a
 /// complete file. The caller holds the home lock. A file that is not a UUID
@@ -53,15 +53,13 @@ pub fn ensure_environment_id(home: &Path) -> Result<String> {
     }
     let text =
         std::fs::read_to_string(&path).map_err(|source| StorageError::io("read", &path, source))?;
-    uuid::Uuid::parse_str(text.trim())
-        .map(|id| id.to_string())
-        .map_err(|_| StorageError::InvalidConversationState {
-            path: path.clone(),
-            reason: format!(
-                "The environment ID file {} is malformed; it must hold one UUID.",
-                path.display()
-            ),
-        })
+    canonical_environment_id(text.trim()).ok_or_else(|| StorageError::InvalidConversationState {
+        path: path.clone(),
+        reason: format!(
+            "The environment ID file {} is malformed; it must hold one UUID.",
+            path.display()
+        ),
+    })
 }
 
 /// Deterministic DNS SAN embedded in a home's self-signed TLS certificate.
@@ -301,6 +299,7 @@ pub fn ensure_environment_tls_identity(home: &Path) -> Result<EnvironmentTlsIden
 /// A token this home issued. Its secret is never stored or listed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PeerToken {
+    pub environment_id: Option<String>,
     pub token_id: String,
     pub label: String,
     pub created_at: String,
@@ -323,6 +322,32 @@ pub struct EnvironmentLink {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cert_sha256: Option<String>,
     pub created_at: String,
+}
+
+/// Exact ids take precedence. A prefix and a label matching different links are ambiguous.
+pub fn resolve_link_id<'a>(
+    selector: &str,
+    links: impl Iterator<Item = (&'a str, &'a str)>,
+) -> std::result::Result<&'a str, String> {
+    let selector = selector.trim();
+    if selector.is_empty() {
+        return Err("Environment is required.".into());
+    }
+    let mut found = None;
+    let mut ambiguous = false;
+    for (id, label) in links {
+        if id == selector {
+            return Ok(id);
+        }
+        if id.starts_with(selector) || label.to_lowercase() == selector.to_lowercase() {
+            ambiguous |= found.is_some();
+            found = Some(id);
+        }
+    }
+    if ambiguous {
+        return Err(format!("Ambiguous environment {selector:?}."));
+    }
+    found.ok_or_else(|| format!("No link to environment {selector:?}."))
 }
 
 /// A delegation this home sent.
@@ -496,9 +521,23 @@ pub struct EnvironmentRepository {
 /// Result of looking up a presented bearer secret against `peer_tokens`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PeerTokenStatus {
-    Active(String),
+    Active(PeerToken),
     Revoked,
     Unknown,
+}
+
+fn read_peer_token(row: &rusqlite::Row<'_>) -> rusqlite::Result<PeerToken> {
+    Ok(PeerToken {
+        token_id: row.get(0)?,
+        label: row.get(1)?,
+        created_at: row.get(2)?,
+        revoked_at: row.get(3)?,
+        environment_id: row.get(4)?,
+    })
+}
+
+pub fn canonical_environment_id(value: &str) -> Option<String> {
+    uuid::Uuid::parse_str(value).ok().map(|id| id.to_string())
 }
 
 impl EnvironmentRepository {
@@ -534,6 +573,15 @@ impl EnvironmentRepository {
     /// transaction. Returns the token and its secret, or `None` for a code
     /// that is unknown, used or expired.
     pub fn pair(&self, code: &str, label: &str) -> Result<Option<(PeerToken, String)>> {
+        self.pair_environment(code, label, None)
+    }
+
+    pub fn pair_environment(
+        &self,
+        code: &str,
+        label: &str,
+        environment_id: Option<String>,
+    ) -> Result<Option<(PeerToken, String)>> {
         self.database()?.write_connection(|connection| {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let now = now();
@@ -549,6 +597,7 @@ impl EnvironmentRepository {
                 return Ok(None);
             };
             let token = PeerToken {
+                environment_id,
                 token_id: uuid::Uuid::new_v4().to_string(),
                 label: if code_label.trim().is_empty() {
                     label.trim().to_string()
@@ -560,9 +609,9 @@ impl EnvironmentRepository {
             };
             let secret = secret();
             tx.execute(
-                "INSERT INTO peer_tokens (token_id, label, token_sha256, created_at) \
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![token.token_id, token.label, hash(&secret), token.created_at],
+                "INSERT INTO peer_tokens (token_id, label, token_sha256, created_at, environment_id) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![token.token_id, token.label, hash(&secret), token.created_at, token.environment_id],
             )?;
             tx.commit()?;
             Ok(Some((token, secret)))
@@ -572,18 +621,11 @@ impl EnvironmentRepository {
     pub fn tokens(&self) -> Result<Vec<PeerToken>> {
         self.database()?.read_connection(|connection| {
             let mut statement = connection.prepare_cached(
-                "SELECT token_id, label, created_at, revoked_at FROM peer_tokens \
+                "SELECT token_id, label, created_at, revoked_at, environment_id FROM peer_tokens \
                  WHERE token_id != ?1 ORDER BY created_at",
             )?;
             let tokens = statement
-                .query_map([AGENT_TOKEN_ID], |row| {
-                    Ok(PeerToken {
-                        token_id: row.get(0)?,
-                        label: row.get(1)?,
-                        created_at: row.get(2)?,
-                        revoked_at: row.get(3)?,
-                    })
-                })?
+                .query_map([AGENT_TOKEN_ID], read_peer_token)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(tokens)
         })
@@ -631,7 +673,7 @@ impl EnvironmentRepository {
     /// The ID of the unrevoked token whose secret is `secret`.
     pub fn token_for_secret(&self, secret: &str) -> Result<Option<String>> {
         match self.peer_token_status(secret)? {
-            PeerTokenStatus::Active(token_id) => Ok(Some(token_id)),
+            PeerTokenStatus::Active(token) => Ok(Some(token.token_id)),
             PeerTokenStatus::Revoked | PeerTokenStatus::Unknown => Ok(None),
         }
     }
@@ -640,14 +682,13 @@ impl EnvironmentRepository {
     pub fn peer_token_status(&self, secret: &str) -> Result<PeerTokenStatus> {
         self.database()?.read_connection(|connection| {
             let mut statement = connection.prepare_cached(
-                "SELECT token_id, revoked_at FROM peer_tokens WHERE token_sha256 = ?1",
+                "SELECT token_id,label,created_at,revoked_at,environment_id FROM peer_tokens WHERE token_sha256 = ?1",
             )?;
-            let row: Option<(String, Option<String>)> = statement
-                .query_row([hash(secret)], |row| Ok((row.get(0)?, row.get(1)?)))
+            let row = statement.query_row([hash(secret)],read_peer_token)
                 .optional()?;
             Ok(match row {
-                Some((token_id, None)) => PeerTokenStatus::Active(token_id),
-                Some((_, Some(_))) => PeerTokenStatus::Revoked,
+                Some(token) if token.revoked_at.is_none()=>PeerTokenStatus::Active(token),
+                Some(_) => PeerTokenStatus::Revoked,
                 None => PeerTokenStatus::Unknown,
             })
         })

@@ -19,6 +19,8 @@ pub enum HttpMethod {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApiRequestPlan {
     pub method: HttpMethod,
+    /// Resolve this read against the local server’s links before sending it.
+    pub environment: Option<String>,
     pub base_url: String,
     /// Where `base_url` came from: `flag`, `env`, `companion`, `saved` or
     /// `default`.

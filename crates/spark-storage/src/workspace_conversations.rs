@@ -849,6 +849,23 @@ pub(crate) fn free_handle(
     })
 }
 
+pub fn split_conversation_address(
+    address: &str,
+) -> std::result::Result<(String, Option<&str>), String> {
+    let (handle, env) = match address.split_once('@') {
+        Some((handle, env)) if !env.trim().is_empty() && !env.contains('@') => {
+            (handle, Some(env.trim()))
+        }
+        Some(_) => return Err("Expected <handle>@<environment>.".into()),
+        None => (address, None),
+    };
+    let handle = normalize_conversation_handle(handle);
+    if handle.is_empty() {
+        return Err("Invalid conversation handle.".into());
+    }
+    Ok((handle, env))
+}
+
 pub fn normalize_conversation_handle(value: &str) -> String {
     let trimmed = value.trim().to_lowercase();
     if trimmed.is_empty() {

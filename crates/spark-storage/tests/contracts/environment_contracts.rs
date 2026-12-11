@@ -977,3 +977,27 @@ fn lan_sharing_config_defaults_persists_and_validates_port() {
     assert!(!persisted.lan_sharing_enabled);
     assert_eq!(persisted.lan_sharing_port, Some(48123));
 }
+
+#[test]
+fn remote_sessions_opening_event_failure_rolls_back_creation() {
+    let home = tempfile::tempdir().unwrap();
+    let store = ConversationStore::open(home.path()).unwrap();
+    let repo = spark_storage::ConversationRepository::new(store);
+    let project = tempfile::tempdir().unwrap();
+    let event = spark_storage::conversation::NewInboxEvent {
+        id: String::new(),
+        kind: "thread.message".into(),
+        source: "peer".into(),
+        payload: serde_json::json!({}),
+    };
+    let error = repo
+        .create_with_opening_event(
+            "opening",
+            project.path().to_str().unwrap(),
+            Default::default(),
+            Some(event),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("event_id"), "{error}");
+    assert!(repo.conversation_project_path("opening").unwrap().is_none());
+}
