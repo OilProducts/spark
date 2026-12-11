@@ -12,8 +12,12 @@ path = "src/lib.rs"
 async-stream = "0.3"
 attractor-api = { path = "../attractor-api" }
 axum = "0.8"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server", "tokio"] }
 mime = "0.3.17"
 reqwest = { version = "0.12", default-features = false, features = ["stream", "rustls-tls"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = { version = "1", features = ["std"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 spark-assets = { path = "../spark-assets" }
@@ -22,6 +26,7 @@ spark-common = { path = "../spark-common" }
 spark-storage = { path = "../spark-storage" }
 spark-workspace = { path = "../spark-workspace" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-util = "0.7"
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["compression-gzip"] }
@@ -31,11 +36,6 @@ attractor-dsl = { path = "../attractor-dsl" }
 attractor-core = { path = "../attractor-core" }
 attractor-runtime = { path = "../attractor-runtime" }
 futures-util = "0.3"
-hyper = { version = "1", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["http1", "server", "tokio"] }
 rusqlite = "0.41"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-pki-types = { version = "1", features = ["std"] }
 tempfile = "3.10"
 time = "0.3"
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

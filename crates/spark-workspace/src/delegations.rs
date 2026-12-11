@@ -37,6 +37,12 @@ pub const FOLLOW_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// The longest one `wait` request holds.
 pub const MAX_WAIT: Duration = Duration::from_secs(30);
+/// How long invite redemption waits on each candidate origin probe.
+const INVITE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Prefix for opaque copyable LAN invite strings.
+pub const INVITE_PREFIX: &str = "spark-invite-v1:";
+/// Supported invite payload schema version.
+pub const INVITE_VERSION: u32 = 1;
 /// The longest one request to another environment takes, answer included:
 /// under the `spark` CLI's 30 s request limit, so a stalled peer's error,
 /// naming it, reaches the CLI before the CLI gives up on this server.
@@ -107,18 +113,142 @@ pub fn request_digest(project_path: &str, kind: &str, request: &Value) -> String
     spark_common::project::sha256_hex(content.to_string().as_bytes())
 }
 
-// ---- Links ------------------------------------------------------------------
+// ---- Invites & Links --------------------------------------------------------
 
-#[derive(Debug, Clone, Default, Deserialize)]
+/// Payload encoded inside a `spark-invite-v1:<base64url>` invite string.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnvironmentInvite {
+    pub v: u32,
+    pub environment_id: String,
+    pub display_name: String,
+    pub cert_sha256: String,
+    pub code: String,
+    pub origins: Vec<String>,
+}
+
+impl std::fmt::Debug for EnvironmentInvite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EnvironmentInvite")
+            .field("v", &self.v)
+            .field("environment_id", &self.environment_id)
+            .field("display_name", &self.display_name)
+            .field("cert_sha256", &self.cert_sha256)
+            .field("code", &"<redacted>")
+            .field("origins", &self.origins)
+            .finish()
+    }
+}
+
+fn validate_and_normalize_invite(invite: &EnvironmentInvite) -> WorkspaceResult<EnvironmentInvite> {
+    if invite.v != INVITE_VERSION {
+        return Err(validation(format!(
+            "Unsupported invite version {}; expected {INVITE_VERSION}.",
+            invite.v
+        )));
+    }
+    let environment_id = invite.environment_id.trim().to_string();
+    if environment_id.is_empty() {
+        return Err(validation("Invite is missing environment_id."));
+    }
+    let display_name = invite.display_name.trim().to_string();
+    if display_name.is_empty() {
+        return Err(validation("Invite is missing display_name."));
+    }
+    let cert_sha256 = normalize_cert_sha256(&invite.cert_sha256)
+        .map_err(|_| validation("Invite has an invalid TLS certificate fingerprint."))?;
+    let code = invite.code.trim().to_string();
+    if code.is_empty() {
+        return Err(validation("Invite is missing a pairing code."));
+    }
+    let mut origins = Vec::with_capacity(invite.origins.len());
+    for raw_origin in &invite.origins {
+        let normalized = normalize_origin(raw_origin).map_err(|_| {
+            validation(
+                "Invite contains an invalid origin; every origin must be an https:// address.",
+            )
+        })?;
+        if !normalized.starts_with("https://") {
+            return Err(validation("Invite origins must use https://."));
+        }
+        if !origins.contains(&normalized) {
+            origins.push(normalized);
+        }
+    }
+    if origins.is_empty() {
+        return Err(validation(
+            "Invite must contain at least one https:// origin.",
+        ));
+    }
+    Ok(EnvironmentInvite {
+        v: INVITE_VERSION,
+        environment_id,
+        display_name,
+        cert_sha256,
+        code,
+        origins,
+    })
+}
+
+/// Validates and encodes an invite into the opaque copyable
+/// `spark-invite-v1:<base64url_no_pad(json)>` string format.
+pub fn encode_invite(invite: &EnvironmentInvite) -> WorkspaceResult<String> {
+    let normalized = validate_and_normalize_invite(invite)?;
+    let json = serde_json::to_vec(&normalized)
+        .map_err(|_| WorkspaceError::Internal("Failed to serialize invite.".to_string()))?;
+    Ok(format!(
+        "{INVITE_PREFIX}{}",
+        crate::live::base64url_encode(&json)
+    ))
+}
+
+/// Parses and validates an opaque `spark-invite-v1:<base64url_no_pad(json)>`
+/// string. Error messages never echo the invite string or pairing code.
+pub fn parse_invite(raw: &str) -> WorkspaceResult<EnvironmentInvite> {
+    let trimmed = raw.trim();
+    let Some(encoded) = trimmed.strip_prefix(INVITE_PREFIX) else {
+        return Err(validation(
+            "Invalid invite format; expected a spark-invite-v1 invite string.",
+        ));
+    };
+    if encoded.is_empty() {
+        return Err(validation("Invalid invite: payload is empty."));
+    }
+    let bytes = crate::live::base64url_decode(encoded)
+        .ok_or_else(|| validation("Invalid invite: payload is not valid base64url."))?;
+    let parsed: EnvironmentInvite = serde_json::from_slice(&bytes)
+        .map_err(|_| validation("Invalid invite: payload is malformed."))?;
+    validate_and_normalize_invite(&parsed)
+}
+
+#[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkAddRequest {
+    #[serde(default)]
     pub origin: String,
+    #[serde(default)]
     pub expected_id: String,
+    #[serde(default)]
     pub code: String,
     #[serde(default)]
     pub label: String,
     #[serde(default)]
     pub cert_sha256: Option<String>,
+    #[serde(default)]
+    pub invite: Option<String>,
+}
+
+impl std::fmt::Debug for LinkAddRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkAddRequest")
+            .field("origin", &self.origin)
+            .field("expected_id", &self.expected_id)
+            .field("code", &"<redacted>")
+            .field("label", &self.label)
+            .field("cert_sha256", &self.cert_sha256)
+            .field("invite", &self.invite.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// An origin A may call: `https://host[:port]`, or `http://` to a literal
@@ -152,13 +282,26 @@ pub fn normalize_origin(origin: &str) -> WorkspaceResult<String> {
     Ok(url.origin().ascii_serialization())
 }
 
-/// Checks `origin` is the expected environment, exchanges the pairing code
-/// for a token, and saves the link.
+/// Checks `origin` is the expected environment (or redeems a single-string
+/// `invite` across its candidate origins), exchanges the pairing code for a
+/// token, and saves the link.
 pub fn add_link(
     settings: &SparkSettings,
     store: &ConversationStore,
     request: LinkAddRequest,
 ) -> WorkspaceResult<EnvironmentLink> {
+    if let Some(raw_invite) = request.invite.as_deref() {
+        if !request.origin.trim().is_empty()
+            || !request.expected_id.trim().is_empty()
+            || !request.code.trim().is_empty()
+            || request.cert_sha256.is_some()
+        {
+            return Err(validation(
+                "Provide either an invite or manual origin, expected_id, and code fields, not both.",
+            ));
+        }
+        return add_link_from_invite(settings, store, raw_invite, &request.label);
+    }
     let origin = normalize_origin(&request.origin)?;
     let cert_sha256 = request
         .cert_sha256
@@ -232,6 +375,116 @@ pub fn add_link(
             .or_else(|| non_empty(descriptor["display_name"].as_str()))
             .unwrap_or_else(|| expected.to_string()),
         cert_sha256,
+        created_at: now(),
+    };
+    environments(settings).save_link(&link, token)?;
+    Ok(link)
+}
+
+fn add_link_from_invite(
+    settings: &SparkSettings,
+    store: &ConversationStore,
+    raw_invite: &str,
+    label_override: &str,
+) -> WorkspaceResult<EnvironmentLink> {
+    let invite = parse_invite(raw_invite)?;
+    if invite.environment_id == store.environment_id() {
+        return Err(validation(
+            "That is this environment's own ID; an environment cannot link to itself.",
+        ));
+    }
+    let mut matched: Option<(String, Value)> = None;
+    for origin in &invite.origins {
+        match call_with_timeout(
+            Method::GET,
+            origin,
+            "/environment",
+            None,
+            None,
+            Some(&invite.cert_sha256),
+            INVITE_PROBE_TIMEOUT,
+        ) {
+            Ok(descriptor) => {
+                let found = descriptor["environment_id"].as_str().unwrap_or_default();
+                if found != invite.environment_id {
+                    return Err(validation(format!(
+                        "The machine at {origin} did not match the invite's security identity \
+                         (answered as environment {found:?}, expected {:?}). Verify you are \
+                         connecting to the right machine and request a fresh invite.",
+                        invite.environment_id
+                    )));
+                }
+                if descriptor["protocol_version"] != json!(PROTOCOL_VERSION) {
+                    return Err(validation(format!(
+                        "{origin} speaks protocol {}, this environment {PROTOCOL_VERSION}; upgrade both together.",
+                        descriptor["protocol_version"]
+                    )));
+                }
+                matched = Some((origin.clone(), descriptor));
+                break;
+            }
+            Err(PeerError::TlsPinMismatch(_)) => {
+                return Err(validation(format!(
+                    "The machine at {origin} did not match the invite's security identity \
+                     (TLS certificate verification failed). Verify you are connecting to the \
+                     right machine and request a fresh invite."
+                )));
+            }
+            Err(PeerError::Network(_) | PeerError::Status(_, _)) => {
+                continue;
+            }
+        }
+    }
+    let Some((origin, descriptor)) = matched else {
+        return Err(WorkspaceError::ServiceUnavailable(format!(
+            "Could not reach {} over the local network (tried {}). Check that both machines are \
+             on the same LAN, LAN sharing is enabled on that machine, and no firewall is blocking \
+             the port.",
+            invite.display_name,
+            invite.origins.join(", ")
+        )));
+    };
+    let pair = json!({
+        "code": invite.code,
+        "label": format!("Spark environment {}", store.environment_id()),
+    });
+    let paired = call(
+        Method::POST,
+        &origin,
+        "/environment/pair",
+        None,
+        Some(&pair),
+        Some(&invite.cert_sha256),
+    )
+    .map_err(|error| match error {
+        PeerError::Status(403, _) => WorkspaceError::Forbidden(
+            "This invite has expired or has already been used. Create a new invite on the other machine and try again."
+                .to_string(),
+        ),
+        PeerError::TlsPinMismatch(_) => validation(format!(
+            "The machine at {origin} did not match the invite's security identity \
+             (TLS certificate verification failed). Verify you are connecting to the \
+             right machine and request a fresh invite."
+        )),
+        PeerError::Status(429, detail) => WorkspaceError::ServiceUnavailable(detail),
+        error => WorkspaceError::ServiceUnavailable(format!("{origin}: {error}")),
+    })?;
+    let token = paired["token"].as_str().unwrap_or_default();
+    if paired["environment_id"].as_str() != Some(invite.environment_id.as_str()) || token.is_empty()
+    {
+        return Err(internal(format!(
+            "{origin} answered pairing without its token."
+        )));
+    }
+    let label = non_empty(Some(label_override))
+        .or_else(|| non_empty(Some(&invite.display_name)))
+        .or_else(|| non_empty(descriptor["display_name"].as_str()))
+        .unwrap_or_else(|| invite.environment_id.clone());
+    let link = EnvironmentLink {
+        environment_id: invite.environment_id,
+        origin,
+        label,
+        cert_sha256: Some(invite.cert_sha256),
         created_at: now(),
     };
     environments(settings).save_link(&link, token)?;
@@ -509,16 +762,50 @@ fn peer_client(cert_sha256: Option<&str>) -> Result<reqwest::blocking::Client, P
 enum PeerError {
     /// No usable answer: the request may or may not have taken effect.
     Network(String),
+    /// Peer TLS certificate verification failed (pin mismatch or invalid cert).
+    TlsPinMismatch(String),
     Status(u16, String),
 }
 
 impl std::fmt::Display for PeerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Network(error) => write!(f, "{error}"),
+            Self::Network(error) | Self::TlsPinMismatch(error) => write!(f, "{error}"),
             Self::Status(status, detail) => write!(f, "answered {status}: {detail}"),
         }
     }
+}
+
+fn is_tls_pin_mismatch(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(err) = current {
+        if err.downcast_ref::<PinMismatchError>().is_some() {
+            return true;
+        }
+        if matches!(
+            err.downcast_ref::<rustls::Error>(),
+            Some(rustls::Error::InvalidCertificate(_))
+        ) {
+            return true;
+        }
+        if let Some(io_err) = err.downcast_ref::<std::io::Error>() {
+            if let Some(inner) = io_err.get_ref() {
+                if inner.downcast_ref::<PinMismatchError>().is_some()
+                    || matches!(
+                        inner.downcast_ref::<rustls::Error>(),
+                        Some(rustls::Error::InvalidCertificate(_))
+                    )
+                {
+                    return true;
+                }
+            }
+        }
+        current = err.source();
+    }
+    let formatted = format_transport_error(error);
+    formatted.contains("PinMismatchError")
+        || formatted.contains("peer TLS certificate SHA-256")
+        || formatted.contains("invalid peer certificate")
 }
 
 /// One JSON request to another environment. Redirects are not followed, ambient
@@ -568,11 +855,13 @@ fn call_with_timeout(
     std::thread::spawn(move || {
         let outcome = (|| -> Result<(u16, Vec<u8>), PeerError> {
             let mut response = request.send().map_err(|error| {
-                PeerError::Network(if error.is_timeout() {
-                    format!("{path_owned} did not answer within {timeout:?}.")
+                if is_tls_pin_mismatch(&error) {
+                    PeerError::TlsPinMismatch(format_transport_error(&error))
+                } else if error.is_timeout() {
+                    PeerError::Network(format!("{path_owned} did not answer within {timeout:?}."))
                 } else {
-                    format_transport_error(&error)
-                })
+                    PeerError::Network(format_transport_error(&error))
+                }
             })?;
             let status = response.status().as_u16();
             let too_large = || {
@@ -1238,7 +1527,7 @@ fn follow(
     };
     let state = match response {
         Ok(state) => state,
-        Err(PeerError::Network(error)) => return Err(error),
+        Err(PeerError::Network(error) | PeerError::TlsPinMismatch(error)) => return Err(error),
         Err(PeerError::Status(status, detail)) if status >= 500 || status == 429 => {
             return Err(detail)
         }

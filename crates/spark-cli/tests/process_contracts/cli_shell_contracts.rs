@@ -5083,3 +5083,116 @@ fn inbox_trigger_issues_usage_connection_project_and_role_text_views() {
         "# Index\n"
     );
 }
+
+#[test]
+fn environment_sharing_invite_and_link_invite_commands_route_and_enforce_exclusivity() {
+    let env = BTreeMap::from([(
+        "SPARK_API_BASE_URL".to_string(),
+        "http://127.0.0.1:8010".to_string(),
+    )]);
+
+    let show =
+        request_plan_with_args_env_and_stdin(["spark", "environment", "sharing", "show"], &env, "")
+            .expect("sharing show plan");
+    assert_eq!(show.method, HttpMethod::Get);
+    assert_eq!(show.path, "/environment/sharing");
+    assert_eq!(show.body, None);
+
+    let enable = request_plan_with_args_env_and_stdin(
+        ["spark", "environment", "sharing", "enable"],
+        &env,
+        "",
+    )
+    .expect("sharing enable plan");
+    assert_eq!(enable.method, HttpMethod::Put);
+    assert_eq!(enable.path, "/environment/sharing");
+    assert_eq!(
+        enable.body,
+        Some(serde_json::json!({"enabled": true, "confirmed": true}))
+    );
+
+    let disable = request_plan_with_args_env_and_stdin(
+        ["spark", "environment", "sharing", "disable"],
+        &env,
+        "",
+    )
+    .expect("sharing disable plan");
+    assert_eq!(disable.method, HttpMethod::Put);
+    assert_eq!(disable.path, "/environment/sharing");
+    assert_eq!(disable.body, Some(serde_json::json!({"enabled": false})));
+
+    let invite = request_plan_with_args_env_and_stdin(
+        ["spark", "environment", "invite", "--label", "Laptop"],
+        &env,
+        "",
+    )
+    .expect("invite plan");
+    assert_eq!(invite.method, HttpMethod::Post);
+    assert_eq!(invite.path, "/environment/invites");
+    assert_eq!(invite.body, Some(serde_json::json!({"label": "Laptop"})));
+
+    let link_invite = request_plan_with_args_env_and_stdin(
+        [
+            "spark",
+            "environment",
+            "link",
+            "add",
+            "--invite",
+            "spark-invite-v1:eyJ2IjoxfQ",
+            "--label",
+            "Studio",
+        ],
+        &env,
+        "",
+    )
+    .expect("link add --invite plan");
+    assert_eq!(link_invite.method, HttpMethod::Post);
+    assert_eq!(link_invite.path, "/workspace/api/environments/links");
+    assert_eq!(
+        link_invite.body,
+        Some(serde_json::json!({
+            "invite": "spark-invite-v1:eyJ2IjoxfQ",
+            "label": "Studio"
+        }))
+    );
+
+    // --invite is mutually exclusive with manual linking flags and never echoes the invite value.
+    let secret_invite = "spark-invite-v1:secret-do-not-echo-payload";
+    for conflicting in [
+        vec![
+            "spark",
+            "environment",
+            "link",
+            "add",
+            "--invite",
+            secret_invite,
+            "--origin",
+            "https://192.168.1.10:8443",
+        ],
+        vec![
+            "spark",
+            "environment",
+            "link",
+            "add",
+            "--invite",
+            secret_invite,
+            "--expected-id",
+            "env-b",
+        ],
+        vec![
+            "spark",
+            "environment",
+            "link",
+            "add",
+            "--invite",
+            secret_invite,
+            "--code",
+            "abc",
+        ],
+    ] {
+        let err = request_plan_with_args_env_and_stdin(conflicting, &env, "")
+            .expect_err("conflicting invite + manual args must fail");
+        assert_eq!(err.exit_code, 2);
+        assert!(!err.stderr.contains(secret_invite), "{}", err.stderr);
+    }
+}

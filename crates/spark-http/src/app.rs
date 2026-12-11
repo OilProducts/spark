@@ -1,11 +1,12 @@
 //! The app a process serves: builders, startup recovery, and the route table
 //! that composes every surface behind the trust and environment-ID layers.
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use serde_json::json;
 use spark_agent_adapter::{AgentTurnBackend, RustLlmAgentTurnBackend};
@@ -14,6 +15,7 @@ use tower_http::compression::CompressionLayer;
 
 use crate::attractor::attractor_dispatch;
 use crate::background::log_trigger_issues;
+use crate::lan_share::{LanShareController, LanShareRuntime, LanShareShutdownGuard};
 use crate::live_hub::WorkspaceLiveHub;
 use crate::run_side_effects::{RunSideEffectBatch, RunSideEffectTask};
 use crate::state::HttpAppState;
@@ -61,7 +63,14 @@ pub fn build_served_app(
     listener: std::net::SocketAddr,
     companion: Option<std::net::SocketAddr>,
     install_agent_api: impl FnOnce(spark_agent_adapter::AgentApi) -> Result<(), String>,
-) -> Result<(Router, impl Fn(&str) + Send + Sync + 'static), String> {
+) -> Result<
+    (
+        Router,
+        impl Fn(&str) + Send + Sync + 'static,
+        LanShareRuntime,
+    ),
+    String,
+> {
     let conversation_store =
         spark_storage::ConversationStore::open(&settings.data_dir).map_err(|e| e.to_string())?;
     let base_url = listener_url(listener);
@@ -82,20 +91,25 @@ pub fn build_served_app(
         token,
         loopback_url: companion.map(listener_url),
     })?;
-    let (app, publisher) = build_app_on_store(
+    let (app, publisher, lan_share) = build_app_on_store(
         settings,
         conversation_store,
         attractor_api::harness_runtime_handler_runner_factory(),
         Arc::new(RustLlmAgentTurnBackend::new()),
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED),
     );
-    Ok((app, move |revision: &str| {
-        publisher.publish_settings_change(
-            "workspace",
-            "desktop",
-            None,
-            serde_json::json!(revision),
-        );
-    }))
+    Ok((
+        app,
+        move |revision: &str| {
+            publisher.publish_settings_change(
+                "workspace",
+                "desktop",
+                None,
+                serde_json::json!(revision),
+            );
+        },
+        lan_share,
+    ))
 }
 
 /// Names the environment that answered, on every response, so a linking
@@ -159,6 +173,24 @@ pub fn build_app_with_conversation_store(
     conversation_store: Arc<spark_storage::ConversationStore>,
     agent_turn_backend: Arc<dyn AgentTurnBackend>,
 ) -> Result<Router, spark_storage::StorageError> {
+    build_app_with_lan_share(
+        settings,
+        conversation_store,
+        agent_turn_backend,
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+    )
+    .map(|(app, _)| app)
+}
+
+/// Builds the app on an existing conversation store with a custom LAN sharing
+/// bind host (e.g. `127.0.0.1` in contract tests) and returns its
+/// [`LanShareRuntime`] for startup/shutdown control.
+pub fn build_app_with_lan_share(
+    settings: SparkSettings,
+    conversation_store: Arc<spark_storage::ConversationStore>,
+    agent_turn_backend: Arc<dyn AgentTurnBackend>,
+    lan_bind_host: IpAddr,
+) -> Result<(Router, LanShareRuntime), spark_storage::StorageError> {
     let normalized = |path: &std::path::Path| {
         spark_common::paths::canonicalize_clean(path).unwrap_or_else(|_| path.to_path_buf())
     };
@@ -172,13 +204,14 @@ pub fn build_app_with_conversation_store(
             ),
         });
     }
-    Ok(build_app_on_store(
+    let (app, _, lan_share) = build_app_on_store(
         settings,
         conversation_store,
         attractor_api::default_runtime_handler_runner_factory(),
         agent_turn_backend,
-    )
-    .0)
+        lan_bind_host,
+    );
+    Ok((app, lan_share))
 }
 
 pub(crate) fn build_app_with_live_hub(
@@ -188,12 +221,14 @@ pub(crate) fn build_app_with_live_hub(
 ) -> Result<(Router, Arc<WorkspaceLiveHub>), spark_storage::StorageError> {
     // Before any recovery or request: the home lock and its database.
     let conversation_store = spark_storage::ConversationStore::open(&settings.data_dir)?;
-    Ok(build_app_on_store(
+    let (app, live_hub, _) = build_app_on_store(
         settings,
         conversation_store,
         runtime_handler_runner_factory,
         agent_turn_backend,
-    ))
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+    );
+    Ok((app, live_hub))
 }
 
 fn build_app_on_store(
@@ -201,7 +236,8 @@ fn build_app_on_store(
     conversation_store: Arc<spark_storage::ConversationStore>,
     runtime_handler_runner_factory: attractor_api::RuntimeHandlerRunnerFactory,
     agent_turn_backend: Arc<dyn AgentTurnBackend>,
-) -> (Router, Arc<WorkspaceLiveHub>) {
+    lan_bind_host: IpAddr,
+) -> (Router, Arc<WorkspaceLiveHub>, LanShareRuntime) {
     let live_hub = Arc::new(WorkspaceLiveHub::new(&conversation_store));
     let settings = Arc::new(settings);
     let inner_factory = runtime_handler_runner_factory;
@@ -287,6 +323,11 @@ fn build_app_on_store(
         }
     }));
 
+    let lan_share = Arc::new(LanShareController::new(
+        settings.data_dir.clone(),
+        lan_bind_host,
+    ));
+    let lan_share_guard = Arc::new(LanShareShutdownGuard::new(lan_share.clone()));
     let state = HttpAppState {
         claude_connection: Arc::new(Mutex::new(Default::default())),
         codex_connection: Arc::new(Mutex::new(Default::default())),
@@ -297,6 +338,8 @@ fn build_app_on_store(
         agent_turn_backend,
         trigger_source_loop: None,
         run_side_effects,
+        lan_share: lan_share.clone(),
+        lan_share_guard: Some(lan_share_guard),
     };
 
     // 4. Start background trigger/delegation loops and run startup recovery.
@@ -323,21 +366,32 @@ fn build_app_on_store(
             eprintln!("Unable to launch admitted delegations: {error}");
         }
     }
+    let lan_router = router_from_state(state.without_lan_share_guard());
+    let app = router_from_state(state);
+    (app, live_hub, LanShareRuntime::new(lan_share, lan_router))
+}
+
+pub(crate) fn router_from_state(state: HttpAppState) -> Router {
     let trust = axum::middleware::from_fn_with_state(
         state.settings.clone(),
         environment_auth::require_trust,
     );
     let environment_id = HeaderValue::from_str(state.conversation_store.environment_id())
         .expect("the environment ID is a UUID");
-    let app = Router::new()
+    Router::new()
         .route("/", get(serve_index).layer(CompressionLayer::new()))
         .route(
             "/environment",
             get(environment_auth::environment_descriptor),
         )
+        .route("/environment/pair", post(environment_auth::pair))
         .route(
-            "/environment/pair",
-            axum::routing::post(environment_auth::pair),
+            "/environment/sharing",
+            get(environment_auth::get_sharing).put(environment_auth::put_sharing),
+        )
+        .route(
+            "/environment/invites",
+            post(environment_auth::create_invite),
         )
         .route("/favicon.ico", get(serve_favicon))
         .route(
@@ -372,8 +426,7 @@ fn build_app_on_store(
                     response
                 }
             },
-        ));
-    (app, live_hub)
+        ))
 }
 
 async fn workspace_api_fallback() -> impl IntoResponse {

@@ -836,6 +836,23 @@ pub(crate) fn route(
             }
         }
         ["environment", "show"] => request(Get, "/environment".to_string()),
+        ["environment", "sharing", "show"] => request(Get, "/environment/sharing".to_string()),
+        ["environment", "sharing", "enable"] => ApiRequestPlan {
+            body: Some(json!({"enabled": true, "confirmed": true})),
+            ..request(Put, "/environment/sharing".to_string())
+        },
+        ["environment", "sharing", "disable"] => ApiRequestPlan {
+            body: Some(json!({"enabled": false})),
+            ..request(Put, "/environment/sharing".to_string())
+        },
+        ["environment", "invite"] => {
+            let mut invite = Map::new();
+            put(&mut invite, "label", value_of(m, "label"));
+            ApiRequestPlan {
+                body: body(invite),
+                ..request(Post, "/environment/invites".to_string())
+            }
+        }
         ["environment", "pair-code"] => {
             let mut code = Map::new();
             put(&mut code, "label", value_of(m, "label"));
@@ -854,6 +871,7 @@ pub(crate) fn route(
         ["environment", "link", "add"] => {
             let mut link = Map::new();
             for (flag, key) in [
+                ("invite", "invite"),
                 ("origin", "origin"),
                 ("expected-id", "expected_id"),
                 ("code", "code"),

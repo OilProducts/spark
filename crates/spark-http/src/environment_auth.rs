@@ -38,6 +38,13 @@ const PAIR_WINDOW: Duration = Duration::from_secs(60);
 #[derive(Clone, Copy, Debug)]
 pub struct ListenerAddr(pub SocketAddr);
 
+/// Marker extension attached to every request arriving on the LAN TLS
+/// listener. Requests carrying this marker are never granted local-owner trust
+/// (even from loopback) and must present an active peer token on all
+/// non-exempt routes.
+#[derive(Clone, Copy, Debug)]
+pub struct RequirePeerToken;
+
 /// Routes anyone may call: the page shell, the environment descriptor,
 /// pairing, and the webhook, which checks its own key and secret.
 fn is_exempt(method: &Method, path: &str) -> bool {
@@ -192,7 +199,7 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// The ID of the peer token a bearer-authenticated request used. Never the
 /// secret.
 #[derive(Clone)]
-struct AuthenticatedPeerToken(String);
+pub(crate) struct AuthenticatedPeerToken(String);
 
 fn unauthorized() -> Response {
     (
@@ -211,6 +218,7 @@ pub(crate) async fn require_trust(
     if is_exempt(request.method(), request.uri().path()) {
         return next.run(request).await;
     }
+    let require_peer_token = request.extensions().get::<RequirePeerToken>().is_some();
     // Resolved before the local check: a peer paired over loopback or the
     // bound host still presents its token and must not revoke it, and a
     // revoked peer token must never fall back to local-owner access.
@@ -236,28 +244,41 @@ pub(crate) async fn require_trust(
             spark_storage::environment::PeerTokenStatus::Unknown => {}
         }
     }
-    if is_local_owner(&request) {
+    if !require_peer_token && is_local_owner(&request) {
         return next.run(request).await;
     }
     unauthorized()
 }
 
+static RAW_HOSTNAME: OnceLock<Option<String>> = OnceLock::new();
 static DISPLAY_NAME: OnceLock<String> = OnceLock::new();
+
+/// The machine's raw OS hostname, read once without the `"Spark"` fallback.
+pub(crate) fn raw_hostname() -> Option<String> {
+    RAW_HOSTNAME
+        .get_or_init(|| {
+            let nonempty =
+                |name: String| Some(name.trim().to_string()).filter(|name| !name.is_empty());
+            computer_name(&ProcessEnvironment)
+                .and_then(nonempty)
+                .or_else(|| {
+                    std::process::Command::new("hostname")
+                        .output()
+                        .ok()
+                        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+                        .and_then(nonempty)
+                })
+        })
+        .clone()
+}
 
 /// The machine's name, read once.
 // ponytail: COMPUTERNAME (Windows only), then `hostname`; falls back to "Spark".
 fn display_name() -> &'static str {
-    DISPLAY_NAME.get_or_init(|| {
-        resolve_display_name(computer_name(&ProcessEnvironment), || {
-            std::process::Command::new("hostname")
-                .output()
-                .ok()
-                .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-        })
-    })
+    DISPLAY_NAME.get_or_init(|| resolve_display_name(raw_hostname(), || None))
 }
 
-async fn display_name_async() -> Result<&'static str, WorkspaceApiError> {
+pub(crate) async fn display_name_async() -> Result<&'static str, WorkspaceApiError> {
     if let Some(name) = DISPLAY_NAME.get() {
         return Ok(name.as_str());
     }
@@ -382,6 +403,131 @@ pub(crate) async fn pair(State(state): State<HttpAppState>, request: Request) ->
         ),
         Err(error) => WorkspaceApiError(error.into()).into_response(),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateLanSharingRequest {
+    enabled: bool,
+    #[serde(default)]
+    confirmed: Option<bool>,
+    #[serde(default)]
+    port: Option<u16>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateInviteRequest {
+    #[serde(default)]
+    label: String,
+}
+
+/// `GET /environment/sharing`: returns this home's current LAN sharing status
+/// and candidate `https://` LAN origins when active.
+pub(crate) async fn get_sharing(
+    State(state): State<HttpAppState>,
+) -> Result<Json<Value>, WorkspaceApiError> {
+    let status = state.lan_share.status().await?;
+    Ok(Json(json!(status)))
+}
+
+/// `PUT /environment/sharing`: local-owner only. Toggles LAN sharing live,
+/// persisting state and bound port.
+pub(crate) async fn put_sharing(
+    State(state): State<HttpAppState>,
+    current: Option<Extension<AuthenticatedPeerToken>>,
+    require_peer: Option<Extension<RequirePeerToken>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Response, WorkspaceApiError> {
+    if current.is_some() || require_peer.is_some() {
+        return Err(spark_workspace::WorkspaceError::Forbidden(
+            "Only the local machine owner can change LAN sharing settings.".to_string(),
+        )
+        .into());
+    }
+    if !crate::is_json_content_type(&headers) {
+        return Ok(crate::unsupported_media_type());
+    }
+    let request = serde_json::from_slice::<UpdateLanSharingRequest>(&body).map_err(|error| {
+        spark_workspace::WorkspaceError::Validation(format!("Invalid request: {error}"))
+    })?;
+    if request.enabled && request.confirmed != Some(true) {
+        return Err(spark_workspace::WorkspaceError::Validation(
+            "Enabling LAN sharing requires explicit confirmation (confirmed: true).".to_string(),
+        )
+        .into());
+    }
+    let status = if request.enabled {
+        let lan_router = crate::app::router_from_state(state.without_lan_share_guard());
+        state.lan_share.enable(lan_router, request.port).await?
+    } else {
+        state.lan_share.disable().await?
+    };
+    Ok(Json(json!(status)).into_response())
+}
+
+/// `POST /environment/invites`: local-owner only. Creates a single-use opaque
+/// `spark-invite-v1:...` invite string while LAN sharing is active.
+pub(crate) async fn create_invite(
+    State(state): State<HttpAppState>,
+    current: Option<Extension<AuthenticatedPeerToken>>,
+    require_peer: Option<Extension<RequirePeerToken>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Response, WorkspaceApiError> {
+    if current.is_some() || require_peer.is_some() {
+        return Err(spark_workspace::WorkspaceError::Forbidden(
+            "Only the local machine owner can create LAN sharing invites.".to_string(),
+        )
+        .into());
+    }
+    let request = if body.is_empty() {
+        CreateInviteRequest::default()
+    } else if !crate::is_json_content_type(&headers) {
+        return Ok(crate::unsupported_media_type());
+    } else {
+        serde_json::from_slice::<CreateInviteRequest>(&body).map_err(|error| {
+            spark_workspace::WorkspaceError::Validation(format!("Invalid request: {error}"))
+        })?
+    };
+    let Some((origins, cert_sha256)) = state.lan_share.active_invite_info().await? else {
+        return Err(spark_workspace::WorkspaceError::Validation(
+            "LAN sharing is not active on this machine. Enable sharing on this machine first before creating an invite."
+                .to_string(),
+        )
+        .into());
+    };
+    let display_name = display_name_async().await?.to_string();
+    let environment_id = state.conversation_store.environment_id().to_string();
+    let label = request.label.trim().to_string();
+    let data_dir = state.settings.data_dir.clone();
+    let label_for_db = label.clone();
+    let (code, expires_at) = crate::run_blocking_result(move || {
+        EnvironmentRepository::new(&data_dir)
+            .create_pairing_code(&label_for_db)
+            .map_err(spark_workspace::WorkspaceError::from)
+    })
+    .await?;
+    let invite = spark_workspace::delegations::encode_invite(
+        &spark_workspace::delegations::EnvironmentInvite {
+            v: spark_workspace::delegations::INVITE_VERSION,
+            environment_id: environment_id.clone(),
+            display_name: display_name.clone(),
+            cert_sha256,
+            code,
+            origins: origins.clone(),
+        },
+    )?;
+    Ok(Json(json!({
+        "invite": invite,
+        "environment_id": environment_id,
+        "display_name": display_name,
+        "label": label,
+        "expires_at": expires_at,
+        "origins": origins,
+    }))
+    .into_response())
 }
 
 #[derive(Default, Deserialize)]

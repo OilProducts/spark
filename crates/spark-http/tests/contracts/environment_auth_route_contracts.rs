@@ -3144,4 +3144,563 @@ mod tls_proxy_pinning_contracts {
             server_b.seen_paths()
         );
     }
+
+    async fn start_loopback_server(
+        settings: &SparkSettings,
+    ) -> (
+        String,
+        spark_http::LanShareRuntime,
+        oneshot::Sender<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let store = spark_storage::ConversationStore::open(&settings.data_dir)
+            .expect("open dedicated conversation store");
+        let backend =
+            spark_workspace::WorkspaceConversationService::default_agent_turn_backend(settings);
+        let (app, lan_share) = spark_http::build_app_with_lan_share(
+            settings.clone(),
+            store,
+            backend,
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        )
+        .expect("build app with lan share");
+        lan_share.start_if_enabled().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let base_url = spark_http::listener_url(listener.local_addr().expect("addr"));
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let handle = tokio::spawn(async move {
+            let _ = spark_http::serve(listener, app, async move {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+        });
+        (base_url, lan_share, shutdown_tx, handle)
+    }
+
+    fn pinned_async_client(cert_sha256: &str) -> reqwest::Client {
+        let tls = spark_workspace::delegations::pinned_tls_client_config(cert_sha256)
+            .expect("pinned tls config");
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .pool_max_idle_per_host(0)
+            .use_preconfigured_tls(tls)
+            .build()
+            .expect("pinned async client")
+    }
+
+    fn plain_async_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+            .expect("plain async client")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn lan_sharing_end_to_end_lifecycle_auth_invites_proxy_delegation_restart_abort_and_revoke(
+    ) {
+        use spark_workspace::delegations::{encode_invite, parse_invite};
+
+        let temp_a = tempfile::tempdir().expect("temp a");
+        let temp_b = tempfile::tempdir().expect("temp b");
+        let temp_other = tempfile::tempdir().expect("temp other");
+
+        let cfg_a = settings(temp_a.path());
+        let cfg_b = settings(temp_b.path());
+        let wrong_tls = ensure_environment_tls_identity(temp_other.path()).expect("wrong tls");
+
+        // Configure a real project on B for delegated discovery/tasks.
+        let project_b = temp_b.path().join("remote-project");
+        fs::create_dir_all(&project_b).expect("project b dir");
+        fs::create_dir_all(&cfg_b.config_dir).expect("cfg b dir");
+        fs::write(
+            cfg_b.config_dir.join("spark.toml"),
+            "[models]\nprovider = \"codex\"\nmodel = \"test-model\"\n",
+        )
+        .expect("spark.toml");
+
+        let http = plain_async_client();
+        let (base_a, lan_a, stop_a, task_a) = start_loopback_server(&cfg_a).await;
+        let (base_b, lan_b, stop_b, task_b) = start_loopback_server(&cfg_b).await;
+
+        let desc_b: Value = http
+            .get(format!("{base_b}/environment"))
+            .send()
+            .await
+            .expect("desc b")
+            .json()
+            .await
+            .expect("desc b json");
+        let env_b = desc_b["environment_id"]
+            .as_str()
+            .expect("env_b")
+            .to_string();
+        let display_name_b = desc_b["display_name"]
+            .as_str()
+            .expect("display_name")
+            .to_string();
+
+        // Register a project on B so discovery and proxy have data.
+        let reg = http
+            .post(format!("{base_b}/workspace/api/projects/register"))
+            .json(&json!({"project_path": project_b}))
+            .send()
+            .await
+            .expect("register project b");
+        assert_eq!(reg.status(), reqwest::StatusCode::OK);
+
+        // 1. Initial GET /environment/sharing reports disabled & inactive.
+        let initial_sharing: Value = http
+            .get(format!("{base_b}/environment/sharing"))
+            .send()
+            .await
+            .expect("initial sharing")
+            .json()
+            .await
+            .expect("initial sharing json");
+        assert_eq!(initial_sharing["enabled"], false);
+        assert_eq!(initial_sharing["active"], false);
+        assert!(initial_sharing["port"].is_null());
+        assert_eq!(initial_sharing["origins"], json!([]));
+        assert!(initial_sharing["error"].is_null());
+        assert_eq!(initial_sharing["display_name"], display_name_b);
+        let cert_b = initial_sharing["cert_sha256"]
+            .as_str()
+            .expect("cert_sha256")
+            .to_string();
+        assert_eq!(cert_b.len(), 64);
+
+        // 2. Enabling without confirmed: true is rejected (400), and POST /environment/invites
+        // while disabled fails cleanly (400).
+        let unconfirmed = http
+            .put(format!("{base_b}/environment/sharing"))
+            .json(&json!({"enabled": true}))
+            .send()
+            .await
+            .expect("unconfirmed enable");
+        assert_eq!(unconfirmed.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let invite_disabled = http
+            .post(format!("{base_b}/environment/invites"))
+            .json(&json!({}))
+            .send()
+            .await
+            .expect("invite while disabled");
+        assert_eq!(invite_disabled.status(), reqwest::StatusCode::BAD_REQUEST);
+        let disabled_detail = invite_disabled
+            .json::<Value>()
+            .await
+            .expect("disabled json")["detail"]
+            .as_str()
+            .expect("detail")
+            .to_string();
+        assert!(
+            disabled_detail.to_ascii_lowercase().contains("enable"),
+            "{disabled_detail}"
+        );
+
+        // 3. Enabling sharing live-starts the TLS LAN listener without restart and persists port.
+        let enabled_resp = http
+            .put(format!("{base_b}/environment/sharing"))
+            .json(&json!({"enabled": true, "confirmed": true}))
+            .send()
+            .await
+            .expect("enable sharing");
+        assert_eq!(enabled_resp.status(), reqwest::StatusCode::OK);
+        let enabled_json: Value = enabled_resp.json().await.expect("enabled json");
+        assert_eq!(enabled_json["enabled"], true);
+        assert_eq!(enabled_json["active"], true);
+        assert!(enabled_json["error"].is_null());
+        assert_eq!(enabled_json["cert_sha256"], cert_b);
+        let saved_port = enabled_json["port"].as_u64().expect("port") as u16;
+        assert!(saved_port > 0);
+        let lan_origin_b = format!("https://127.0.0.1:{saved_port}");
+        assert_eq!(enabled_json["origins"], json!([lan_origin_b]));
+
+        // 4. Requests on the LAN TLS listener without a bearer token are ALWAYS rejected (401)
+        // even from 127.0.0.1 with matching Host and no Forwarded header.
+        let pinned_b = pinned_async_client(&cert_b);
+        let unauth_lan = pinned_b
+            .get(format!("{lan_origin_b}/workspace/api/projects"))
+            .send()
+            .await
+            .expect("unauth lan request");
+        assert_eq!(unauth_lan.status(), reqwest::StatusCode::UNAUTHORIZED);
+        let unauth_sharing = pinned_b
+            .get(format!("{lan_origin_b}/environment/sharing"))
+            .send()
+            .await
+            .expect("unauth lan sharing");
+        assert_eq!(unauth_sharing.status(), reqwest::StatusCode::UNAUTHORIZED);
+        // Public exempt route /environment still succeeds on the LAN TLS listener.
+        let pub_lan = pinned_b
+            .get(format!("{lan_origin_b}/environment"))
+            .send()
+            .await
+            .expect("public lan descriptor");
+        assert_eq!(pub_lan.status(), reqwest::StatusCode::OK);
+
+        // 5. Create invite on B, verify wrong pin fails before pairing (leaving code unconsumed),
+        // then redeem multi-origin invite (unreachable first origin + real origin) on A.
+        let invite_resp = http
+            .post(format!("{base_b}/environment/invites"))
+            .json(&json!({"label": "Machine A"}))
+            .send()
+            .await
+            .expect("create invite");
+        assert_eq!(invite_resp.status(), reqwest::StatusCode::OK);
+        let invite_json: Value = invite_resp.json().await.expect("invite json");
+        let raw_invite = invite_json["invite"]
+            .as_str()
+            .expect("invite string")
+            .to_string();
+        assert!(raw_invite.starts_with("spark-invite-v1:"));
+        assert_eq!(invite_json["environment_id"], env_b);
+        assert_eq!(invite_json["display_name"], display_name_b);
+        assert_eq!(invite_json["label"], "Machine A");
+        assert_eq!(invite_json["origins"], json!([lan_origin_b]));
+        let parsed_invite = parse_invite(&raw_invite).expect("parse generated invite");
+
+        // Wrong pin fails before consuming B's pairing code and never echoes the code.
+        let mut wrong_pin_payload = parsed_invite.clone();
+        wrong_pin_payload.cert_sha256 = wrong_tls.cert_sha256.clone();
+        let wrong_pin_invite = encode_invite(&wrong_pin_payload).expect("wrong pin invite");
+        let wrong_pin_resp = http
+            .post(format!("{base_a}/workspace/api/environments/links"))
+            .json(&json!({"invite": wrong_pin_invite}))
+            .send()
+            .await
+            .expect("wrong pin redeem");
+        assert_eq!(wrong_pin_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+        let wrong_pin_text = wrong_pin_resp.text().await.expect("wrong pin body");
+        assert!(
+            wrong_pin_text.contains("security identity"),
+            "{wrong_pin_text}"
+        );
+        assert!(!wrong_pin_text.contains(&parsed_invite.code));
+        assert!(!wrong_pin_text.contains(&wrong_pin_invite));
+
+        // Prepend a guaranteed-unreachable first origin to verify multi-origin fallback.
+        let closed_port = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("closed port")
+            .local_addr()
+            .expect("addr")
+            .port();
+        let mut fallback_payload = parsed_invite.clone();
+        fallback_payload.origins = vec![
+            format!("https://127.0.0.1:{closed_port}"),
+            lan_origin_b.clone(),
+        ];
+        let fallback_invite = encode_invite(&fallback_payload).expect("fallback invite");
+
+        let link_resp = http
+            .post(format!("{base_a}/workspace/api/environments/links"))
+            .json(&json!({"invite": fallback_invite}))
+            .send()
+            .await
+            .expect("redeem invite");
+        assert_eq!(link_resp.status(), reqwest::StatusCode::OK);
+        let linked: Value = link_resp.json().await.expect("linked json");
+        assert_eq!(linked["environment_id"], env_b);
+        assert_eq!(linked["origin"], lan_origin_b);
+        assert_eq!(linked["cert_sha256"], cert_b);
+        assert_eq!(linked["label"], display_name_b);
+
+        // Reusing the already-consumed invite returns 403 without echoing secret/invite.
+        let reused_resp = http
+            .post(format!("{base_a}/workspace/api/environments/links"))
+            .json(&json!({"invite": raw_invite}))
+            .send()
+            .await
+            .expect("reused invite");
+        assert_eq!(reused_resp.status(), reqwest::StatusCode::FORBIDDEN);
+        let reused_text = reused_resp.text().await.expect("reused text");
+        assert!(!reused_text.contains(&parsed_invite.code));
+        assert!(!reused_text.contains(&raw_invite));
+
+        // 6. Remote peer token cannot call PUT /environment/sharing or POST /environment/invites (403).
+        let (_, peer_token) = EnvironmentRepository::new(&cfg_a.data_dir)
+            .link(&env_b)
+            .expect("read saved link")
+            .expect("saved link");
+        for (url_base, client) in [(lan_origin_b.as_str(), &pinned_b), (base_b.as_str(), &http)] {
+            let forbidden_put = client
+                .put(format!("{url_base}/environment/sharing"))
+                .bearer_auth(&peer_token)
+                .json(&json!({"enabled": false}))
+                .send()
+                .await
+                .expect("peer put sharing");
+            assert_eq!(forbidden_put.status(), reqwest::StatusCode::FORBIDDEN);
+
+            let forbidden_invite = client
+                .post(format!("{url_base}/environment/invites"))
+                .bearer_auth(&peer_token)
+                .json(&json!({}))
+                .send()
+                .await
+                .expect("peer create invite");
+            assert_eq!(forbidden_invite.status(), reqwest::StatusCode::FORBIDDEN);
+        }
+
+        // 7. Subsequent UI proxy requests and delegations work from A -> B over the live LAN TLS listener.
+        let proxy_projects = http
+            .get(format!(
+                "{base_a}/workspace/api/environments/links/{env_b}/proxy/workspace/api/projects"
+            ))
+            .send()
+            .await
+            .expect("proxy projects");
+        assert_eq!(proxy_projects.status(), reqwest::StatusCode::OK);
+        let projects_json: Value = proxy_projects.json().await.expect("projects json");
+        assert!(projects_json
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| {
+                row["project_path"].as_str() == Some(project_b.to_string_lossy().as_ref())
+            })));
+
+        // Start a flow delegation (missing flow seals cleanly on B without spawning external models).
+        let started_delegation: Value = http
+            .post(format!("{base_a}/workspace/api/delegations"))
+            .json(&json!({
+                "environment_id": env_b,
+                "project_path": project_b,
+                "kind": "flow",
+                "request_key": "lan-tls-delegation-1",
+                "flow_name": "missing/lan-test-flow",
+                "summary": "Verify delegation over live LAN TLS"
+            }))
+            .send()
+            .await
+            .expect("start delegation")
+            .json()
+            .await
+            .expect("delegation json");
+        let delegation_id = started_delegation["delegation_id"]
+            .as_str()
+            .expect("delegation id")
+            .to_string();
+        let sealed_deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let current: Value = http
+                .get(format!(
+                    "{base_a}/workspace/api/delegations/{delegation_id}"
+                ))
+                .send()
+                .await
+                .expect("poll delegation")
+                .json()
+                .await
+                .expect("poll json");
+            if current["phase"] == "sealed" {
+                assert!(current["submitted_at"].is_string());
+                break;
+            }
+            assert!(
+                Instant::now() < sealed_deadline,
+                "delegation did not seal over LAN TLS: {current}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        // 8. Restart server B: reuses persisted sharing port and A reconnects without re-pairing.
+        let _ = stop_b.send(());
+        let _ = task_b.await;
+        lan_b.shutdown().await;
+        drop(lan_b);
+
+        let (base_b2, lan_b2, stop_b2, task_b2) = start_loopback_server(&cfg_b).await;
+        let restarted_sharing: Value = http
+            .get(format!("{base_b2}/environment/sharing"))
+            .send()
+            .await
+            .expect("restarted sharing")
+            .json()
+            .await
+            .expect("restarted sharing json");
+        assert_eq!(restarted_sharing["enabled"], true);
+        assert_eq!(restarted_sharing["active"], true);
+        assert_eq!(restarted_sharing["port"], saved_port);
+        assert_eq!(restarted_sharing["origins"], json!([lan_origin_b]));
+
+        let reconnected = http
+            .get(format!(
+                "{base_a}/workspace/api/environments/links/{env_b}/proxy/workspace/api/projects"
+            ))
+            .send()
+            .await
+            .expect("proxy after restart");
+        assert_eq!(reconnected.status(), reqwest::StatusCode::OK);
+
+        // 9. Disabling sharing on B immediately closes an active remote SSE proxy stream and
+        // rejects new LAN connections, while local loopback HTTP on B keeps working normally.
+        let mut sse_stream = http
+            .get(format!(
+                "{base_a}/workspace/api/environments/links/{env_b}/proxy/workspace/api/live/events"
+            ))
+            .send()
+            .await
+            .expect("open proxied sse stream");
+        assert_eq!(sse_stream.status(), reqwest::StatusCode::OK);
+        let initial_chunk = tokio::time::timeout(Duration::from_secs(5), sse_stream.chunk())
+            .await
+            .expect("initial sse chunk timeout")
+            .expect("initial sse chunk ok")
+            .expect("initial sse bytes");
+        assert!(
+            !initial_chunk.is_empty(),
+            "expected initial SSE event frame"
+        );
+
+        let disabled_resp = http
+            .put(format!("{base_b2}/environment/sharing"))
+            .json(&json!({"enabled": false}))
+            .send()
+            .await
+            .expect("disable sharing");
+        assert_eq!(disabled_resp.status(), reqwest::StatusCode::OK);
+        let disabled_json: Value = disabled_resp.json().await.expect("disabled json");
+        assert_eq!(disabled_json["enabled"], false);
+        assert_eq!(disabled_json["active"], false);
+        assert_eq!(disabled_json["port"], saved_port);
+        assert_eq!(disabled_json["origins"], json!([]));
+
+        // The active proxied SSE stream MUST close immediately (not wait for 45s idle timeout).
+        let close_started = Instant::now();
+        let closed = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match sse_stream.chunk().await {
+                    Ok(Some(_)) => continue,
+                    Ok(None) | Err(_) => break,
+                }
+            }
+        })
+        .await;
+        assert!(
+            closed.is_ok(),
+            "active remote SSE stream did not close immediately after disabling sharing ({:?})",
+            close_started.elapsed()
+        );
+
+        // New LAN connections are rejected immediately.
+        assert!(
+            pinned_b
+                .get(format!("{lan_origin_b}/environment"))
+                .send()
+                .await
+                .is_err(),
+            "disabled LAN listener must reject new connections"
+        );
+        // Local loopback HTTP on B continues working normally.
+        let local_still_ok = http
+            .get(format!("{base_b2}/workspace/api/projects"))
+            .send()
+            .await
+            .expect("local loopback still works");
+        assert_eq!(local_still_ok.status(), reqwest::StatusCode::OK);
+
+        // 10. Re-enable sharing (reuses saved port), then revoke A's peer token on B and
+        // verify subsequent requests from A are rejected.
+        let reenabled: Value = http
+            .put(format!("{base_b2}/environment/sharing"))
+            .json(&json!({"enabled": true, "confirmed": true}))
+            .send()
+            .await
+            .expect("re-enable sharing")
+            .json()
+            .await
+            .expect("re-enable json");
+        assert_eq!(reenabled["active"], true);
+        assert_eq!(reenabled["port"], saved_port);
+
+        let ok_again = http
+            .get(format!(
+                "{base_a}/workspace/api/environments/links/{env_b}/proxy/workspace/api/projects"
+            ))
+            .send()
+            .await
+            .expect("proxy after re-enable");
+        assert_eq!(ok_again.status(), reqwest::StatusCode::OK);
+
+        let tokens_json: Value = http
+            .get(format!("{base_b2}/workspace/api/environment/tokens"))
+            .send()
+            .await
+            .expect("list tokens")
+            .json()
+            .await
+            .expect("tokens json");
+        let token_id = tokens_json["tokens"][0]["token_id"]
+            .as_str()
+            .expect("token_id")
+            .to_string();
+        let revoke = http
+            .post(format!(
+                "{base_b2}/workspace/api/environment/tokens/{token_id}/revoke"
+            ))
+            .send()
+            .await
+            .expect("revoke token");
+        assert_eq!(revoke.status(), reqwest::StatusCode::OK);
+
+        let after_revoke_proxy = http
+            .get(format!(
+                "{base_a}/workspace/api/environments/links/{env_b}/proxy/workspace/api/projects"
+            ))
+            .send()
+            .await
+            .expect("proxy after revoke");
+        assert_eq!(
+            after_revoke_proxy.status(),
+            reqwest::StatusCode::UNAUTHORIZED
+        );
+        let after_revoke_rpc = http
+            .get(format!(
+                "{base_a}/workspace/api/environments/links/{env_b}/projects"
+            ))
+            .send()
+            .await
+            .expect("rpc after revoke");
+        assert_eq!(after_revoke_rpc.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 11. Startup bind conflict records error in status without crashing local startup.
+        let _ = stop_b2.send(());
+        let _ = task_b2.await;
+        lan_b2.shutdown().await;
+        drop(lan_b2);
+
+        let _occupied =
+            std::net::TcpListener::bind(("127.0.0.1", saved_port)).expect("occupy saved lan port");
+        let (base_b3, lan_b3, stop_b3, task_b3) = start_loopback_server(&cfg_b).await;
+        let errored_sharing: Value = http
+            .get(format!("{base_b3}/environment/sharing"))
+            .send()
+            .await
+            .expect("errored sharing status")
+            .json()
+            .await
+            .expect("errored sharing json");
+        assert_eq!(errored_sharing["enabled"], true);
+        assert_eq!(errored_sharing["active"], false);
+        assert_eq!(errored_sharing["port"], saved_port);
+        assert_eq!(errored_sharing["origins"], json!([]));
+        assert!(
+            errored_sharing["error"]
+                .as_str()
+                .is_some_and(|message| !message.is_empty()),
+            "expected startup bind error in status: {errored_sharing}"
+        );
+
+        let _ = stop_b3.send(());
+        let _ = task_b3.await;
+        lan_b3.shutdown().await;
+        let _ = stop_a.send(());
+        let _ = task_a.await;
+        lan_a.shutdown().await;
+    }
 }

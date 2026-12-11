@@ -936,3 +936,44 @@ fn environment_links_persist_and_validate_cert_sha256() {
     };
     assert!(repository.save_link(&http_pinned, "tok").is_err());
 }
+
+#[test]
+fn lan_sharing_config_defaults_persists_and_validates_port() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("spark-home");
+    {
+        let _store = ConversationStore::open(&home).expect("store");
+        let repository = EnvironmentRepository::new(&home);
+
+        let initial = repository.get_lan_sharing().expect("default lan sharing");
+        assert!(!initial.lan_sharing_enabled);
+        assert_eq!(initial.lan_sharing_port, None);
+
+        assert!(
+            repository.set_lan_sharing(true, Some(0)).is_err(),
+            "port 0 must be rejected"
+        );
+
+        let enabled = repository
+            .set_lan_sharing(true, Some(48123))
+            .expect("enable lan sharing");
+        assert!(enabled.lan_sharing_enabled);
+        assert_eq!(enabled.lan_sharing_port, Some(48123));
+
+        let read_back = repository.get_lan_sharing().expect("read enabled");
+        assert_eq!(read_back, enabled);
+
+        let disabled = repository
+            .set_lan_sharing(false, Some(48123))
+            .expect("disable preserving port");
+        assert!(!disabled.lan_sharing_enabled);
+        assert_eq!(disabled.lan_sharing_port, Some(48123));
+    }
+
+    // Reopen fresh store to verify durability on disk.
+    let _reopened = ConversationStore::open(&home).expect("reopen store");
+    let repository = EnvironmentRepository::new(&home);
+    let persisted = repository.get_lan_sharing().expect("persisted config");
+    assert!(!persisted.lan_sharing_enabled);
+    assert_eq!(persisted.lan_sharing_port, Some(48123));
+}

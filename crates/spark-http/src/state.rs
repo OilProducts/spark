@@ -8,6 +8,7 @@ use spark_common::settings::SparkSettings;
 
 use crate::background::TriggerSourceLoop;
 use crate::codex_auth;
+use crate::lan_share::{LanShareController, LanShareShutdownGuard};
 use crate::live_hub::WorkspaceLiveHub;
 use crate::run_side_effects::RunSideEffectTask;
 
@@ -25,6 +26,9 @@ pub(crate) struct HttpAppState {
     pub(crate) trigger_source_loop: Option<Arc<TriggerSourceLoop>>,
     #[allow(dead_code)]
     pub(crate) run_side_effects: Option<Arc<RunSideEffectTask>>,
+    pub(crate) lan_share: Arc<LanShareController>,
+    #[allow(dead_code)]
+    pub(crate) lan_share_guard: Option<Arc<LanShareShutdownGuard>>,
 }
 
 impl FromRef<HttpAppState> for Arc<SparkSettings> {
@@ -62,5 +66,11 @@ impl HttpAppState {
         self.trigger_source_loop =
             TriggerSourceLoop::spawn(self.settings.clone(), self.live_hub.clone());
         self
+    }
+
+    pub(crate) fn without_lan_share_guard(&self) -> Self {
+        let mut cloned = self.clone();
+        cloned.lan_share_guard = None;
+        cloned
     }
 }

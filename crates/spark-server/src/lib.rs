@@ -765,7 +765,7 @@ fn run_serve_process(
             settings.connections.client_api_base_url = Some(local_url.clone());
         }
         // Fails before serving, e.g. when another server holds this home.
-        let (app, _) = spark_http::build_served_app(
+        let (app, _, lan_share) = spark_http::build_served_app(
             settings,
             local_addr,
             companion_addr,
@@ -777,6 +777,7 @@ fn run_serve_process(
                 format!("Unable to initialize Spark server: {error}\n"),
             )
         })?;
+        lan_share.start_if_enabled().await;
         let listen_host = if config.host.contains(':') && !config.host.starts_with('[') {
             format!("[{}]", config.host)
         } else {
@@ -799,6 +800,7 @@ fn run_serve_process(
             .map(|_| ()),
             None => primary.await,
         };
+        lan_share.shutdown().await;
         served.map_err(fail)
     })
 }

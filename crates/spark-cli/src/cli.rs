@@ -772,13 +772,30 @@ fn settings_command() -> Command {
 fn environment_command() -> Command {
     domain(
         "environment",
-        "This environment's identity, pairing codes, tokens and links to others.",
+        "This environment's identity, LAN sharing, invites, pairing codes, tokens and links to others.",
     )
     .subcommands([
         leaf(
             "show",
             "Print this environment's id, name and protocol version.",
         ),
+        domain("sharing", "Inspect or toggle LAN sharing for this environment.").subcommands([
+            leaf("show", "Print this environment's LAN sharing status."),
+            leaf("enable", "Enable LAN sharing on this machine."),
+            leaf(
+                "disable",
+                "Disable LAN sharing and close active remote LAN connections.",
+            ),
+        ]),
+        leaf(
+            "invite",
+            "Create a single-use invite string another environment can link with.",
+        )
+        .arg(text_value(
+            "label",
+            "TEXT",
+            "Label for the token the invite creates",
+        )),
         leaf(
             "pair-code",
             "Create a code another environment links to this one with.",
@@ -796,15 +813,27 @@ fn environment_command() -> Command {
             )),
         ]),
         domain("link", "Links from this environment to others.").subcommands([
-            leaf("add", "Link to another environment with its pairing code.").args([
-                value("origin", "URL", "The other environment's address").required(true),
-                value("expected-id", "ID", "The other environment's id").required(true),
+            leaf(
+                "add",
+                "Link to another environment with an invite or manual pairing code.",
+            )
+            .args([
+                value(
+                    "invite",
+                    "INVITE",
+                    "Single-use invite string from spark environment invite there",
+                )
+                .conflicts_with_all(["origin", "expected-id", "code", "cert-sha256"]),
+                value("origin", "URL", "The other environment's address")
+                    .required_unless_present("invite"),
+                value("expected-id", "ID", "The other environment's id")
+                    .required_unless_present("invite"),
                 value(
                     "code",
                     "CODE",
                     "Pairing code from spark environment pair-code there",
                 )
-                .required(true),
+                .required_unless_present("invite"),
                 text_value("label", "TEXT", "Label for the link"),
                 value(
                     "cert-sha256",

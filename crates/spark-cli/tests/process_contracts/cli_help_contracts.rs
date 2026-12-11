@@ -75,7 +75,11 @@ const TREE: &[(&str, &[&str])] = &[
         &["list", "get", "issues", "create", "update", "delete"],
     ),
     ("settings", &["get", "validate", "set"]),
-    ("environment", &["show", "pair-code", "tokens", "link"]),
+    (
+        "environment",
+        &["show", "sharing", "invite", "pair-code", "tokens", "link"],
+    ),
+    ("environment sharing", &["show", "enable", "disable"]),
     ("environment tokens", &["list", "revoke"]),
     ("environment link", &["add", "list", "projects", "remove"]),
     (

@@ -307,6 +307,13 @@ pub struct PeerToken {
     pub revoked_at: Option<String>,
 }
 
+/// Persisted LAN sharing state for this Spark home.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanSharingConfig {
+    pub lan_sharing_enabled: bool,
+    pub lan_sharing_port: Option<u16>,
+}
+
 /// A saved link to another environment. Its token is not part of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EnvironmentLink {
@@ -643,6 +650,53 @@ impl EnvironmentRepository {
                 Some((_, Some(_))) => PeerTokenStatus::Revoked,
                 None => PeerTokenStatus::Unknown,
             })
+        })
+    }
+
+    // ---- LAN sharing ------------------------------------------------------
+
+    /// Reads persisted LAN sharing configuration, defaulting to disabled with
+    /// no saved port.
+    pub fn get_lan_sharing(&self) -> Result<LanSharingConfig> {
+        self.database()?.read_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "SELECT lan_sharing_enabled, lan_sharing_port FROM environment_sharing \
+                 WHERE singleton = 1",
+            )?;
+            let row: Option<(i64, Option<i64>)> = statement
+                .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()?;
+            match row {
+                Some((enabled, port)) => Ok(LanSharingConfig {
+                    lan_sharing_enabled: enabled != 0,
+                    lan_sharing_port: port.and_then(|value| u16::try_from(value).ok()),
+                }),
+                None => Ok(LanSharingConfig::default()),
+            }
+        })
+    }
+
+    /// Persists LAN sharing configuration (`lan_sharing_enabled` and optional
+    /// saved port).
+    pub fn set_lan_sharing(&self, enabled: bool, port: Option<u16>) -> Result<LanSharingConfig> {
+        if port == Some(0) {
+            return Err(StorageError::InvalidConversationInput {
+                reason: "lan_sharing_port must be between 1 and 65535.".to_string(),
+            });
+        }
+        self.database()?.write_connection(|connection| {
+            connection.execute(
+                "INSERT INTO environment_sharing (singleton, lan_sharing_enabled, lan_sharing_port) \
+                 VALUES (1, ?1, ?2) ON CONFLICT (singleton) DO UPDATE SET \
+                 lan_sharing_enabled = excluded.lan_sharing_enabled, \
+                 lan_sharing_port = excluded.lan_sharing_port",
+                params![i64::from(enabled), port.map(i64::from)],
+            )?;
+            Ok(())
+        })?;
+        Ok(LanSharingConfig {
+            lan_sharing_enabled: enabled,
+            lan_sharing_port: port,
         })
     }
 

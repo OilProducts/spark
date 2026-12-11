@@ -302,7 +302,7 @@ pub fn start_desktop_server_with_before_build(
                     }
                 };
                 // A failed build has already released the home lock and database.
-                let (app, notify) =
+                let (app, notify, lan_share) =
                     match spark_http::build_served_app(settings, local_addr, None, before_build) {
                         Ok(built) => built,
                         Err(error) => {
@@ -311,11 +311,13 @@ pub fn start_desktop_server_with_before_build(
                             return;
                         }
                     };
+                lan_share.start_if_enabled().await;
                 let _ = startup_tx.send(Ok(Box::new(notify)));
                 let _ = spark_http::serve(listener, app, async {
                     let _ = shutdown_rx.await;
                 })
                 .await;
+                lan_share.shutdown().await;
             });
         })
         .map_err(|error| format!("Unable to spawn desktop server thread: {error}"))?;

@@ -10,6 +10,7 @@ mod codex_auth;
 mod delegations;
 mod environment_auth;
 mod json;
+mod lan_share;
 mod live_hub;
 mod run_side_effects;
 mod state;
@@ -18,13 +19,14 @@ mod workspace;
 
 pub use app::{
     build_app, build_app_with_agent_turn_backend, build_app_with_conversation_store,
-    build_app_with_runtime_handler_runner_factory,
+    build_app_with_lan_share, build_app_with_runtime_handler_runner_factory,
     build_app_with_runtime_handler_runner_factory_and_agent_turn_backend, build_served_app,
     listener_url, serve,
 };
 pub use delegations::ProxyTimeouts;
-pub use environment_auth::ListenerAddr;
+pub use environment_auth::{ListenerAddr, RequirePeerToken};
 pub use json::WorkspaceApiError;
+pub use lan_share::{LanShareController, LanShareRuntime, LanShareStatus};
 
 pub(crate) use app::ENVIRONMENT_ID_HEADER;
 pub(crate) use json::{is_json_content_type, unsupported_media_type};

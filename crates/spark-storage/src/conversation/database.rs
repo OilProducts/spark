@@ -28,7 +28,7 @@ use super::store::{CommitListener, CommitNotice};
 /// File name of the state database inside the Spark home.
 pub const STATE_DATABASE_FILE_NAME: &str = "state.sqlite3";
 /// Schema version written to `store_meta`; any other stored version fails closed.
-pub const STATE_DATABASE_SCHEMA_VERSION: i64 = 13;
+pub const STATE_DATABASE_SCHEMA_VERSION: i64 = 14;
 /// Maximum rows returned by one catch-up before a resync is required.
 pub const CATCH_UP_MAX_ROWS: usize = 1000;
 /// Maximum payload bytes returned by one catch-up before a resync is required.
@@ -298,6 +298,13 @@ CREATE TABLE pairing_codes (
     label TEXT NOT NULL,
     expires_at TEXT NOT NULL,
     consumed_at TEXT
+) WITHOUT ROWID;
+CREATE TABLE environment_sharing (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    lan_sharing_enabled INTEGER NOT NULL DEFAULT 0 CHECK (lan_sharing_enabled IN (0, 1)),
+    lan_sharing_port INTEGER CHECK (
+        lan_sharing_port IS NULL OR (lan_sharing_port BETWEEN 1 AND 65535)
+    )
 ) WITHOUT ROWID;
 CREATE TABLE environment_links (
     environment_id TEXT PRIMARY KEY,

@@ -39,7 +39,7 @@ fn schema_v12_drops_workflow_projection_sets_busy_timeout_and_fails_closed_on_v1
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("spark-home");
     let db = StateDatabase::open_shared(&home).expect("open_shared");
-    assert_eq!(STATE_DATABASE_SCHEMA_VERSION, 13);
+    assert_eq!(STATE_DATABASE_SCHEMA_VERSION, 14);
     assert_eq!(db.pragma("busy_timeout").unwrap(), "5000");
 
     let raw = rusqlite::Connection::open(home.join(STATE_DATABASE_FILE_NAME)).unwrap();

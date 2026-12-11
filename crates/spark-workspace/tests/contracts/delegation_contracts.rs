@@ -2684,6 +2684,7 @@ mod tls_pinning_contracts {
                 code: "pair-code-once".into(),
                 label: "B".into(),
                 cert_sha256: Some(peer_id.cert_sha256.clone()),
+                invite: None,
             },
         )
         .expect_err("http with pin must be rejected");
@@ -2702,6 +2703,7 @@ mod tls_pinning_contracts {
                 code: "pair-code-once".into(),
                 label: "B".into(),
                 cert_sha256: Some("not-a-sha256".into()),
+                invite: None,
             },
         )
         .expect_err("malformed pin must be rejected");
@@ -2721,6 +2723,7 @@ mod tls_pinning_contracts {
                 code: "pair-code-once".into(),
                 label: "B".into(),
                 cert_sha256: Some(wrong_id.cert_sha256.clone()),
+                invite: None,
             },
         )
         .expect_err("mismatched pin must fail TLS handshake");
@@ -2748,6 +2751,7 @@ mod tls_pinning_contracts {
                 code: "pair-code-once".into(),
                 label: "Pinned B".into(),
                 cert_sha256: Some(peer_id.cert_sha256.to_ascii_uppercase()),
+                invite: None,
             },
         )
         .expect("add_link with matching pin");
@@ -2812,6 +2816,7 @@ mod tls_pinning_contracts {
                 code: "code-b".into(),
                 label: "B".into(),
                 cert_sha256: Some(id_b.cert_sha256.clone()),
+                invite: None,
             },
         )
         .expect("link B");
@@ -2824,6 +2829,7 @@ mod tls_pinning_contracts {
                 code: "code-c".into(),
                 label: "C".into(),
                 cert_sha256: Some(id_c.cert_sha256.clone()),
+                invite: None,
             },
         )
         .expect("link C");
@@ -2884,5 +2890,244 @@ mod tls_pinning_contracts {
             peer_b.requests()
         );
         assert_eq!(home.out(&started.delegation_id).phase, "created");
+    }
+
+    #[test]
+    fn invite_encode_parse_and_redemption_enforce_pins_fallback_and_never_echo_secrets() {
+        use spark_workspace::delegations::{
+            encode_invite, parse_invite, EnvironmentInvite, INVITE_PREFIX, INVITE_VERSION,
+        };
+
+        let home = Home::new();
+        let store = crate::shared_store(&home.settings.data_dir);
+        let (_b_dir, id_b) = fresh_identity();
+        let (_wrong_dir, id_wrong) = fresh_identity();
+
+        let secret_code = "super-secret-one-time-pair-code-xyz";
+        let peer_b = TlsPeer::start("env-invite-b", secret_code, "token-invite-b", &id_b);
+
+        // Bind and drop a TCP listener to obtain a guaranteed closed loopback port.
+        let closed_port = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("bind ephemeral")
+            .local_addr()
+            .expect("addr")
+            .port();
+        let closed_origin = format!("https://127.0.0.1:{closed_port}");
+
+        // 1. Encode/parse round-trip, normalization, and redaction in Debug.
+        let raw_invite = encode_invite(&EnvironmentInvite {
+            v: INVITE_VERSION,
+            environment_id: "env-invite-b".into(),
+            display_name: "Studio Mac".into(),
+            cert_sha256: id_b.cert_sha256.to_ascii_uppercase(),
+            code: secret_code.into(),
+            origins: vec![
+                format!("{closed_origin}/"),
+                peer_b.origin.clone(),
+                peer_b.origin.clone(),
+            ],
+        })
+        .expect("encode invite");
+        assert!(raw_invite.starts_with(INVITE_PREFIX));
+        assert!(!raw_invite.starts_with("spark://"));
+        assert!(!raw_invite.contains('='));
+
+        let parsed = parse_invite(&raw_invite).expect("parse invite");
+        assert_eq!(parsed.v, 1);
+        assert_eq!(parsed.environment_id, "env-invite-b");
+        assert_eq!(parsed.display_name, "Studio Mac");
+        assert_eq!(parsed.cert_sha256, id_b.cert_sha256);
+        assert_eq!(parsed.code, secret_code);
+        assert_eq!(
+            parsed.origins,
+            vec![closed_origin.clone(), peer_b.origin.clone()]
+        );
+        let debug_text = format!("{parsed:?}");
+        assert!(!debug_text.contains(secret_code));
+
+        // 2. Reject invalid invite formats and http:// origins without echoing the input or secret.
+        let bad_cases = [
+            format!("spark://invite/{secret_code}"),
+            format!("{INVITE_PREFIX}not-valid-base64!{secret_code}"),
+            INVITE_PREFIX.to_string(),
+        ];
+        for bad in &bad_cases {
+            let err = parse_invite(bad).expect_err("invalid invite must fail");
+            let msg = err.to_string();
+            assert!(!msg.contains(secret_code), "error leaked secret: {msg}");
+            assert!(!msg.contains(bad), "error echoed invite: {msg}");
+        }
+        assert!(encode_invite(&EnvironmentInvite {
+            v: INVITE_VERSION,
+            environment_id: "env-invite-b".into(),
+            display_name: "Studio Mac".into(),
+            cert_sha256: id_b.cert_sha256.clone(),
+            code: secret_code.into(),
+            origins: vec!["http://127.0.0.1:8000".into()],
+        })
+        .is_err());
+
+        // 3. Reject self-linking and mixing invite with manual fields.
+        let self_invite = encode_invite(&EnvironmentInvite {
+            v: INVITE_VERSION,
+            environment_id: store.environment_id().to_string(),
+            display_name: "Self".into(),
+            cert_sha256: id_b.cert_sha256.clone(),
+            code: secret_code.into(),
+            origins: vec![peer_b.origin.clone()],
+        })
+        .expect("self invite");
+        let self_err = delegations::add_link(
+            &home.settings,
+            &store,
+            LinkAddRequest {
+                invite: Some(self_invite),
+                ..Default::default()
+            },
+        )
+        .expect_err("self-link must fail");
+        assert!(matches!(self_err, WorkspaceError::Validation(_)));
+        assert!(peer_b.requests().is_empty());
+
+        let mixed_err = delegations::add_link(
+            &home.settings,
+            &store,
+            LinkAddRequest {
+                origin: peer_b.origin.clone(),
+                invite: Some(raw_invite.clone()),
+                ..Default::default()
+            },
+        )
+        .expect_err("mixing invite and manual fields must fail");
+        assert!(matches!(mixed_err, WorkspaceError::Validation(_)));
+
+        // 4. Wrong cert pin fails immediately without sending POST /environment/pair
+        // and without trying later origins; pairing code stays unconsumed.
+        let peer_other_ok = TlsPeer::start("env-invite-b", secret_code, "tok", &id_wrong);
+        let wrong_pin_invite = encode_invite(&EnvironmentInvite {
+            v: INVITE_VERSION,
+            environment_id: "env-invite-b".into(),
+            display_name: "Studio Mac".into(),
+            cert_sha256: id_wrong.cert_sha256.clone(),
+            code: secret_code.into(),
+            origins: vec![peer_b.origin.clone(), peer_other_ok.origin.clone()],
+        })
+        .expect("wrong pin invite");
+        let pin_err = delegations::add_link(
+            &home.settings,
+            &store,
+            LinkAddRequest {
+                invite: Some(wrong_pin_invite.clone()),
+                ..Default::default()
+            },
+        )
+        .expect_err("wrong pin must fail immediately");
+        let pin_msg = pin_err.to_string();
+        assert!(
+            matches!(pin_err, WorkspaceError::Validation(_)),
+            "{pin_msg}"
+        );
+        assert!(
+            pin_msg.contains("security identity"),
+            "expected security identity error: {pin_msg}"
+        );
+        assert!(!pin_msg.contains(secret_code));
+        assert!(!pin_msg.contains(&wrong_pin_invite));
+        assert!(peer_b.requests().is_empty());
+        assert!(
+            peer_other_ok.requests().is_empty(),
+            "must not continue to next origin after TLS pin mismatch"
+        );
+        assert!(!peer_b.pair_code_consumed.load(Ordering::SeqCst));
+
+        // 5. Wrong environment_id reported by GET /environment fails immediately without pairing.
+        let wrong_env_invite = encode_invite(&EnvironmentInvite {
+            v: INVITE_VERSION,
+            environment_id: "env-expected-different".into(),
+            display_name: "Studio Mac".into(),
+            cert_sha256: id_b.cert_sha256.clone(),
+            code: secret_code.into(),
+            origins: vec![peer_b.origin.clone()],
+        })
+        .expect("wrong env invite");
+        let env_err = delegations::add_link(
+            &home.settings,
+            &store,
+            LinkAddRequest {
+                invite: Some(wrong_env_invite),
+                ..Default::default()
+            },
+        )
+        .expect_err("mismatched environment_id must fail immediately");
+        assert!(matches!(env_err, WorkspaceError::Validation(_)));
+        assert!(env_err.to_string().contains("security identity"));
+        assert!(!peer_b.pair_code_consumed.load(Ordering::SeqCst));
+
+        // 6. All candidate origins unreachable yields clear LAN/firewall 503 error.
+        let unreachable_invite = encode_invite(&EnvironmentInvite {
+            v: INVITE_VERSION,
+            environment_id: "env-invite-b".into(),
+            display_name: "Studio Mac".into(),
+            cert_sha256: id_b.cert_sha256.clone(),
+            code: secret_code.into(),
+            origins: vec![closed_origin],
+        })
+        .expect("unreachable invite");
+        let net_err = delegations::add_link(
+            &home.settings,
+            &store,
+            LinkAddRequest {
+                invite: Some(unreachable_invite.clone()),
+                ..Default::default()
+            },
+        )
+        .expect_err("unreachable invite must fail");
+        let net_msg = net_err.to_string();
+        assert!(
+            matches!(net_err, WorkspaceError::ServiceUnavailable(_)),
+            "{net_msg}"
+        );
+        assert!(net_msg.contains("LAN") || net_msg.contains("firewall"));
+        assert!(!net_msg.contains(secret_code));
+        assert!(!net_msg.contains(&unreachable_invite));
+
+        // 7. Valid invite with unreachable first origin falls back to live origin,
+        // defaults label to display_name, and saves cert_sha256.
+        let linked = delegations::add_link(
+            &home.settings,
+            &store,
+            LinkAddRequest {
+                invite: Some(raw_invite.clone()),
+                ..Default::default()
+            },
+        )
+        .expect("invite redemption should succeed");
+        assert_eq!(linked.environment_id, "env-invite-b");
+        assert_eq!(linked.origin, peer_b.origin);
+        assert_eq!(linked.label, "Studio Mac");
+        assert_eq!(
+            linked.cert_sha256.as_deref(),
+            Some(id_b.cert_sha256.as_str())
+        );
+        assert!(peer_b.pair_code_consumed.load(Ordering::SeqCst));
+
+        // 8. Reusing the already-consumed invite returns 403 Forbidden without echoing secret.
+        let reused_err = delegations::add_link(
+            &home.settings,
+            &store,
+            LinkAddRequest {
+                invite: Some(raw_invite.clone()),
+                ..Default::default()
+            },
+        )
+        .expect_err("reused invite must fail");
+        let reused_msg = reused_err.to_string();
+        assert!(
+            matches!(reused_err, WorkspaceError::Forbidden(_)),
+            "{reused_msg}"
+        );
+        assert!(reused_msg.contains("expired") || reused_msg.contains("already been used"));
+        assert!(!reused_msg.contains(secret_code));
+        assert!(!reused_msg.contains(&raw_invite));
     }
 }
