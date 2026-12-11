@@ -639,11 +639,13 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
 
                 <section className="space-y-3">
                     <h3 className="text-sm font-medium text-foreground">This machine</h3>
-                    {descriptor ? (
+                    {!descriptor && loading ? (
+                        <p role="status" className="text-muted-foreground">Loading machine…</p>
+                    ) : descriptor || !isLocalEnvironment || sharingLoaded ? (
                         <Well className="space-y-3 px-3 py-2.5">
-                            <div className="font-medium text-foreground">{descriptor.display_name}</div>
+                            {descriptor ? <div className="font-medium text-foreground">{descriptor.display_name}</div> : null}
                             {isLocalEnvironment ? (
-                                <div className="flex items-center justify-between gap-4 border-t border-border pt-2.5">
+                                <div className={descriptor ? 'flex items-center justify-between gap-4 border-t border-border pt-2.5' : 'flex items-center justify-between gap-4'}>
                                     <div className="min-w-0 space-y-0.5">
                                         <label htmlFor="lan-sharing-switch" className="text-sm font-medium text-foreground">
                                             Share this machine on my network
@@ -666,32 +668,6 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
                             )}
                             {isLocalEnvironment && sharing?.error ? <InlineError dense>{sharing.error}</InlineError> : null}
                         </Well>
-                    ) : loading ? (
-                        <p role="status" className="text-muted-foreground">Loading machine…</p>
-                    ) : isLocalEnvironment && sharingLoaded ? (
-                        <Well className="space-y-3 px-3 py-2.5">
-                            <div className="flex items-center justify-between gap-4">
-                                <div className="min-w-0 space-y-0.5">
-                                    <label htmlFor="lan-sharing-switch" className="text-sm font-medium text-foreground">
-                                        Share this machine on my network
-                                    </label>
-                                    <div className="text-xs text-muted-foreground">{sharingSummary}</div>
-                                </div>
-                                <Switch
-                                    ref={sharingSwitchRef}
-                                    id="lan-sharing-switch"
-                                    aria-label="Share this machine on my network"
-                                    checked={Boolean(sharing?.enabled)}
-                                    disabled={busy}
-                                    onCheckedChange={(checked) => void handleToggleSharing(checked)}
-                                />
-                            </div>
-                            {sharing?.error ? <InlineError dense>{sharing.error}</InlineError> : null}
-                        </Well>
-                    ) : !isLocalEnvironment ? (
-                        <p className="text-xs text-muted-foreground">
-                            Sharing and invites are managed directly on that machine.
-                        </p>
                     ) : null}
 
                     {isLocalEnvironment && sharing?.active ? (
