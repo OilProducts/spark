@@ -10,6 +10,14 @@ vi.mock('../RuntimeSettingsEditor', () => ({ RuntimeSettingsEditor: () => null }
 
 afterEach(() => { cleanup(); delete window.__TAURI__ })
 
+const openDesktopServerDisclosure = async (user: ReturnType<typeof userEvent.setup>) => {
+    const summary = screen.getByText('Advanced server access (legacy plain-HTTP remote access)')
+    const details = summary.closest('details')!
+    expect(details.open).toBe(false)
+    await user.click(summary)
+    expect(details.open).toBe(true)
+}
+
 it('saves Desktop changes explicitly with confirmation and a revision, retaining conflicts until discard', async () => {
     const user = userEvent.setup()
     const original = {
@@ -22,6 +30,7 @@ it('saves Desktop changes explicitly with confirmation and a revision, retaining
     window.__TAURI__ = { core: { invoke } }
     render(<DialogProvider><SettingsPanel /></DialogProvider>)
     await user.click(screen.getByRole('tab', { name: 'System' }))
+    await openDesktopServerDisclosure(user)
     const toggle = await screen.findByRole('switch', { name: 'Remote desktop server access' })
     await user.click(toggle)
     expect(invoke.mock.calls.filter(([command]) => command === 'set_desktop_remote_access_enabled')).toHaveLength(0)
@@ -55,6 +64,7 @@ it('refreshes native settings on live changes and keeps a dirty draft with its o
     window.__TAURI__ = { core: { invoke } }
     render(<DialogProvider><SettingsPanel /></DialogProvider>)
     await user.click(screen.getByRole('tab', { name: 'System' }))
+    await openDesktopServerDisclosure(user)
     const toggle = await screen.findByRole('switch', { name: 'Remote desktop server access' })
     current = { ...current, revision: 'core-2', remote_access_enabled: true }
     act(() => window.dispatchEvent(new Event('spark:settings-live-event')))
@@ -82,6 +92,7 @@ it('shows the native section while loading, reports initial failure, and retries
     window.__TAURI__ = { core: { invoke } }
     render(<DialogProvider><SettingsPanel /></DialogProvider>)
     await user.click(screen.getByRole('tab', { name: 'System' }))
+    await openDesktopServerDisclosure(user)
     expect(screen.getByRole('heading', { name: 'Desktop server' })).toBeVisible()
     expect(screen.getByText('Loading Desktop settings…')).toBeVisible()
     await act(async () => reject(new Error('Native load failed')))

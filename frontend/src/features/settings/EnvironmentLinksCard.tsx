@@ -198,7 +198,7 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
             fetchEnvironmentDescriptor(),
             fetchPeerTokens(),
             fetchEnvironmentLinks(),
-            isLocalEnvironment ? fetchLanSharing(null) : Promise.resolve(null),
+            isLocalEnvironment ? fetchLanSharing() : Promise.resolve(null),
         ])
         if (seq !== refreshSeqRef.current) return
         const errors: string[] = []
@@ -513,9 +513,12 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
             return
         }
         const trigger = form.querySelector<HTMLElement>('button[type="submit"]') ?? form
+        const activeMachine = isLocalEnvironment ? null : (descriptor?.display_name || 'this environment')
         await confirmThenRun(trigger, {
-            title: `Connect to ${preview.display_name}?`,
-            description: `You will be able to open projects and run tasks on ${preview.display_name} from here. ${preview.display_name} will not get access to this machine.`,
+            title: activeMachine ? `Connect ${activeMachine} to ${preview.display_name}?` : `Connect to ${preview.display_name}?`,
+            description: activeMachine
+                ? `You will be able to open projects and run tasks on ${preview.display_name} from ${activeMachine}. ${preview.display_name} will not get access to ${activeMachine}.`
+                : `You will be able to open projects and run tasks on ${preview.display_name} from here. ${preview.display_name} will not get access to this machine.`,
             confirmLabel: 'Connect',
             cancelLabel: 'Cancel',
         }, 'Could not connect to that machine.', async () => {
@@ -614,13 +617,17 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
     }
 
     const activeTokens = tokens.filter((row) => !row.revoked_at && !row.revoked)
-    const sharingSummary = !sharingLoaded && loading
-        ? 'Checking network sharing status…'
-        : sharing?.active
-            ? 'Sharing is active on your local network. Paired Spark machines can connect.'
-            : sharing?.enabled
-                ? 'Sharing is enabled, but not currently active.'
-                : 'Not shared. Only this machine can access Spark.'
+    const sharingSummary = !sharingLoaded
+        ? (loading ? 'Checking LAN sharing status…' : 'LAN sharing status unavailable')
+        : !sharing
+            ? 'LAN sharing status unavailable'
+            : sharing.active
+                ? sharing.port !== null
+                    ? `LAN sharing is on (port ${sharing.port})`
+                    : 'LAN sharing is on'
+                : sharing.enabled
+                    ? 'LAN sharing is enabled, but not active'
+                    : 'LAN sharing is off'
 
     return (
         <Card className="gap-4 py-4">

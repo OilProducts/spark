@@ -1,8 +1,6 @@
 import { parseFormQuestion, type FormQuestion, type FormReply } from '@/lib/forms'
 import { fetchWorkspaceJsonValidated } from './apiClient'
 import {
-    environmentProxyPrefix,
-    getActiveEnvironmentId,
     parseEnvironmentLink,
     parseEnvironmentLinks,
     type EnvironmentDescriptor,
@@ -353,12 +351,25 @@ function parseDelegations(payload: unknown, endpoint: string): DelegationOut[] {
     return items.map((item) => parseDelegation(item, endpoint))
 }
 
-export function fetchLanSharing(environmentId: string | null = getActiveEnvironmentId()): Promise<LanSharingStatus> {
-    const url = `${environmentProxyPrefix(environmentId)}/environment/sharing`
-    return fetchJsonWithValidation(url, undefined, `GET ${url}`, parseLanSharingStatus)
+export function fetchLanSharing(): Promise<LanSharingStatus> {
+    return fetchJsonWithValidation('/environment/sharing', undefined, 'GET /environment/sharing', parseLanSharingStatus)
 }
 
-export function updateLanSharing(input: { enabled: boolean; confirmed?: boolean; port?: number }): Promise<LanSharingStatus> {
+export async function updateLanSharing(input: { enabled: boolean; confirmed?: boolean; port?: number }): Promise<LanSharingStatus> {
+    const invoke = window.__TAURI__?.core?.invoke
+    if (invoke) {
+        let payload: unknown
+        try {
+            payload = await invoke<unknown>('set_desktop_lan_sharing_enabled', {
+                enabled: input.enabled,
+                confirmedWarning: input.confirmed === true,
+                port: input.port ?? null,
+            })
+        } catch (err) {
+            throw typeof err === 'string' && err.trim() ? new Error(err) : err
+        }
+        return parseLanSharingStatus(payload, 'tauri:set_desktop_lan_sharing_enabled')
+    }
     const body: Record<string, unknown> = { enabled: input.enabled }
     if (input.confirmed !== undefined) body.confirmed = input.confirmed
     if (input.port !== undefined) body.port = input.port

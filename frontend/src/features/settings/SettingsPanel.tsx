@@ -205,40 +205,45 @@ export function SettingsPanel() {
                 <AgentSettingsEditor />
                 </TabsContent>
                 <TabsContent value="system" forceMount hidden={category !== 'system'} className="space-y-6">
-                {getTauriInvoke() && !isRemoteEnvironment ? (
-                    <Card className="gap-4 py-4">
-                        <CardHeader className="gap-1 px-4"><h2 className="text-base font-semibold">Desktop server</h2></CardHeader>
-                        <CardContent className="space-y-4 px-4 pt-0">
-                            {desktopSettings ? <>
-                            <Well className="flex items-center justify-between gap-4 px-3 py-2">
-                                <div className="min-w-0 space-y-1">
-                                    <div className="text-sm font-medium text-foreground">Remote access</div>
-                                    <div className="break-all text-xs text-muted-foreground">{desktopSettings.bind_host} - {desktopSettings.server_url}</div>
-                                </div>
-                                <Switch data-testid="desktop-remote-access-toggle" checked={remoteDraft ?? desktopSettings.remote_access_enabled}
-                                    disabled={isSavingDesktopSettings} onCheckedChange={setRemoteDraft} aria-label="Remote desktop server access" />
-                            </Well>
-                            <div className="flex flex-wrap gap-2">
-                                <Button size="sm" aria-label="Save Desktop Server settings" disabled={!desktopDirty || isSavingDesktopSettings} onClick={() => void updateRemoteAccess(remoteDraft ?? false)}>Save</Button>
-                                <Button size="sm" aria-label="Discard Desktop Server changes" variant="ghost" disabled={isSavingDesktopSettings || (!desktopDirty && !desktopSettingsError)} onClick={() => {
-                                    const invoke = getTauriInvoke()
-                                    if (!invoke) return
-                                    setIsSavingDesktopSettings(true)
-                                    void invoke<DesktopServerSettings>('desktop_server_settings').then((value) => {
-                                        setDesktopSettings(value); setRemoteDraft(null); setDesktopSettingsError(null); setDesktopMessage('')
-                                    }).catch(() => setDesktopSettingsError('Unable to reload Desktop settings.'))
-                                        .finally(() => setIsSavingDesktopSettings(false))
-                                }}>Discard</Button>
-                            </div>
-                            {isSavingDesktopSettings && <p role="status">Updating…</p>}
-                            {desktopSettings.requires_restart ? <div className="border-0 border-l border-warning px-3 py-2 text-xs text-warning">Restart Spark Desktop to apply the server binding change.</div> : null}
-                            </> : desktopSettingsError ? <Button variant="outline" onClick={() => { setDesktopSettingsError(null); setDesktopRetry((value) => value + 1) }}>Retry Desktop settings</Button> : <p role="status">Loading Desktop settings…</p>}
-                            <SaveStatus message={desktopMessage} error={desktopSettingsError} dirty={desktopDirty} />
-                        </CardContent>
-                    </Card>
-                ) : null}
                 <ConnectionSettingsEditor />
                 <EnvironmentLinksCard active={category === 'system'} />
+                {getTauriInvoke() && !isRemoteEnvironment ? (
+                    <details className="border-t border-border pt-2">
+                        <summary className="text-sm font-medium text-muted-foreground hover:text-foreground">
+                            Advanced server access (legacy plain-HTTP remote access)
+                        </summary>
+                        <Card className="gap-4 py-4">
+                            <CardHeader className="gap-1 px-4"><h2 className="text-base font-semibold">Desktop server</h2></CardHeader>
+                            <CardContent className="space-y-4 px-4 pt-0">
+                                {desktopSettings ? <>
+                                <Well className="flex items-center justify-between gap-4 px-3 py-2">
+                                    <div className="min-w-0 space-y-1">
+                                        <div className="text-sm font-medium text-foreground">Remote access</div>
+                                        <div className="break-all text-xs text-muted-foreground">{desktopSettings.bind_host} - {desktopSettings.server_url}</div>
+                                    </div>
+                                    <Switch data-testid="desktop-remote-access-toggle" checked={remoteDraft ?? desktopSettings.remote_access_enabled}
+                                        disabled={isSavingDesktopSettings} onCheckedChange={setRemoteDraft} aria-label="Remote desktop server access" />
+                                </Well>
+                                <div className="flex flex-wrap gap-2">
+                                    <Button size="sm" aria-label="Save Desktop Server settings" disabled={!desktopDirty || isSavingDesktopSettings} onClick={() => void updateRemoteAccess(remoteDraft ?? false)}>Save</Button>
+                                    <Button size="sm" aria-label="Discard Desktop Server changes" variant="ghost" disabled={isSavingDesktopSettings || (!desktopDirty && !desktopSettingsError)} onClick={() => {
+                                        const invoke = getTauriInvoke()
+                                        if (!invoke) return
+                                        setIsSavingDesktopSettings(true)
+                                        void invoke<DesktopServerSettings>('desktop_server_settings').then((value) => {
+                                            setDesktopSettings(value); setRemoteDraft(null); setDesktopSettingsError(null); setDesktopMessage('')
+                                        }).catch(() => setDesktopSettingsError('Unable to reload Desktop settings.'))
+                                            .finally(() => setIsSavingDesktopSettings(false))
+                                    }}>Discard</Button>
+                                </div>
+                                {isSavingDesktopSettings && <p role="status">Updating…</p>}
+                                {desktopSettings.requires_restart ? <div className="border-0 border-l border-warning px-3 py-2 text-xs text-warning">Restart Spark Desktop to apply the server binding change.</div> : null}
+                                </> : desktopSettingsError ? <Button variant="outline" onClick={() => { setDesktopSettingsError(null); setDesktopRetry((value) => value + 1) }}>Retry Desktop settings</Button> : <p role="status">Loading Desktop settings…</p>}
+                                <SaveStatus message={desktopMessage} error={desktopSettingsError} dirty={desktopDirty} />
+                            </CardContent>
+                        </Card>
+                    </details>
+                ) : null}
                 <DelegationsCard active={category === 'system'} />
                 <RuntimeSettingsEditor />
                 </TabsContent>

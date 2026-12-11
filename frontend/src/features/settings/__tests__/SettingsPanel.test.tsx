@@ -31,6 +31,7 @@ beforeEach(() => {
 })
 afterEach(() => {
     cleanup()
+    delete window.__TAURI__
     vi.unstubAllGlobals()
     resetActiveEnvironmentForTests()
 })
@@ -278,4 +279,35 @@ it('turning the utility model on chooses no provider when neither native harness
     await user.click(utility.getByRole('switch'))
     expect(utility.getByRole('button', { name: /^Model:/ })).toHaveTextContent('Choose a model')
     expect(utility.getByRole('button', { name: 'Save utility model' })).toBeDisabled()
+})
+
+it('tucks legacy Desktop server remote access inside a collapsed disclosure below Machines in Tauri mode', async () => {
+    const user = userEvent.setup()
+    const invoke = vi.fn(async (command: string) => {
+        if (command === 'desktop_server_settings') {
+            return {
+                revision: 'core-1',
+                remote_access_enabled: false,
+                bind_host: '127.0.0.1',
+                server_url: 'http://127.0.0.1:45678/',
+                requires_restart: false,
+                remote_access_warning: 'Other devices can reach this server.',
+            }
+        }
+        return 'desktop-test'
+    })
+    window.__TAURI__ = { core: { invoke: invoke as NonNullable<NonNullable<Window['__TAURI__']>['core']>['invoke'] } }
+    render(<DialogProvider><SettingsPanel /></DialogProvider>)
+    await user.click(screen.getByRole('tab', { name: 'System' }))
+
+    const machinesHeading = screen.getByRole('heading', { name: 'Machines', exact: true })
+    const summary = screen.getByText('Advanced server access (legacy plain-HTTP remote access)')
+    const details = summary.closest('details')!
+    expect(details.open).toBe(false)
+    expect(machinesHeading.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    await user.click(summary)
+    expect(details.open).toBe(true)
+    expect(within(details).getByRole('heading', { name: 'Desktop server' })).toBeVisible()
+    expect(await within(details).findByRole('switch', { name: 'Remote desktop server access' })).toBeVisible()
 })

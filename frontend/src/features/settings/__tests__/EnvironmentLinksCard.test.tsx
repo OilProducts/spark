@@ -174,6 +174,7 @@ afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+    delete window.__TAURI__
     resetActiveEnvironmentForTests()
 })
 
@@ -1486,6 +1487,8 @@ it('loads sharing status, shows inline sharing errors, confirms enabling live, a
     const toggle = await screen.findByRole('switch', { name: 'Share this machine on my network' })
     await waitFor(() => expect(toggle).toBeEnabled())
     expect(toggle).not.toBeChecked()
+    expect(screen.getByText('LAN sharing is off')).toBeInTheDocument()
+    expect(screen.queryByText(/Only this machine can access Spark/i)).not.toBeInTheDocument()
     expect(screen.getByText('Previous bind failed on port 42123.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Create invite' })).not.toBeInTheDocument()
 
@@ -1505,6 +1508,7 @@ it('loads sharing status, shows inline sharing errors, confirms enabling live, a
     await waitFor(() => expect(toggle).toBeChecked())
     expect(backend.mutations).toEqual([`PUT ${SHARING}`])
     expect(backend.bodies).toEqual([{ enabled: true, confirmed: true }])
+    expect(screen.getByText('LAN sharing is on (port 42123)')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Create invite' })).toBeInTheDocument()
     expect(screen.queryByText('Previous bind failed on port 42123.')).not.toBeInTheDocument()
 
@@ -1513,6 +1517,7 @@ it('loads sharing status, shows inline sharing errors, confirms enabling live, a
     await waitFor(() => expect(toggle).not.toBeChecked())
     expect(backend.mutations).toEqual([`PUT ${SHARING}`, `PUT ${SHARING}`])
     expect(backend.bodies[1]).toEqual({ enabled: false })
+    expect(screen.getByText('LAN sharing is off')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Create invite' })).not.toBeInTheDocument()
 })
 
@@ -1727,4 +1732,119 @@ it('hides local-owner-only sharing and invite controls when switched to a remote
     expect(screen.getByText('Sharing and invites are managed directly on that machine.')).toBeInTheDocument()
     const urlsAfterSwitch = vi.mocked(fetch).mock.calls.slice(fetchBeforeSwitch).map(([url]) => String(url))
     expect(urlsAfterSwitch.some((url) => url.includes('/environment/sharing') || url.includes('/environment/invites'))).toBe(false)
+})
+
+it('invokes set_desktop_lan_sharing_enabled via Tauri instead of PUT /environment/sharing in Desktop mode', async () => {
+    const user = userEvent.setup()
+    const backend = stubBackend({ sharing: { enabled: false, active: false } })
+    const invoke = vi.fn(async (_command: string, args?: Record<string, unknown>) => {
+        if (args?.enabled) {
+            return defaultSharing({
+                enabled: true,
+                active: true,
+                port: 42123,
+                cert_sha256: 'a'.repeat(64),
+                origins: ['https://192.168.1.10:42123'],
+            })
+        }
+        return defaultSharing({ enabled: false, active: false })
+    })
+    window.__TAURI__ = { core: { invoke: invoke as NonNullable<NonNullable<Window['__TAURI__']>['core']>['invoke'] } }
+    render(card())
+
+    const toggle = await screen.findByRole('switch', { name: 'Share this machine on my network' })
+    await waitFor(() => expect(toggle).toBeEnabled())
+    expect(screen.getByText('LAN sharing is off')).toBeInTheDocument()
+
+    await user.click(toggle)
+    await confirmDialogButton(user, 'Turn on sharing')
+    await waitFor(() => expect(toggle).toBeChecked())
+    expect(invoke).toHaveBeenCalledWith('set_desktop_lan_sharing_enabled', {
+        enabled: true,
+        confirmedWarning: true,
+        port: null,
+    })
+    expect(backend.mutations).toEqual([])
+    expect(screen.getByText('LAN sharing is on (port 42123)')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Create invite' })).toBeInTheDocument()
+
+    await user.click(toggle)
+    await waitFor(() => expect(toggle).not.toBeChecked())
+    expect(invoke).toHaveBeenLastCalledWith('set_desktop_lan_sharing_enabled', {
+        enabled: false,
+        confirmedWarning: false,
+        port: null,
+    })
+    expect(backend.mutations).toEqual([])
+    expect(screen.getByText('LAN sharing is off')).toBeInTheDocument()
+
+    // String rejections from Tauri surface their message instead of a generic fallback.
+    invoke.mockRejectedValueOnce('Port 42123 is already in use.')
+    await user.click(toggle)
+    await confirmDialogButton(user, 'Turn on sharing')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Port 42123 is already in use.')
+    expect(backend.mutations).toEqual([])
+})
+
+it('reports accurate LAN sharing status when enabled-but-inactive and when GET /environment/sharing fails', async () => {
+    stubBackend({
+        sharing: { enabled: true, active: false, error: 'Bind failed on port 42123.' },
+    })
+    const activeView = render(card())
+    const enabledToggle = await screen.findByRole('switch', { name: 'Share this machine on my network' })
+    await waitFor(() => expect(enabledToggle).toBeEnabled())
+    expect(enabledToggle).toBeChecked()
+    expect(screen.getByText('LAN sharing is enabled, but not active')).toBeInTheDocument()
+    expect(screen.getByText('Bind failed on port 42123.')).toBeInTheDocument()
+    expect(screen.queryByText(/Only this machine can access Spark/i)).not.toBeInTheDocument()
+    activeView.unmount()
+
+    stubBackend({
+        replies: {
+            [SHARING]: () => json({ detail: 'Sharing state unreadable.' }, 500),
+        },
+    })
+    render(card())
+    const unavailableToggle = await screen.findByRole('switch', { name: 'Share this machine on my network' })
+    expect(await screen.findByText('LAN sharing status unavailable')).toBeInTheDocument()
+    expect(unavailableToggle).toBeDisabled()
+    expect(screen.queryByText(/Only this machine can access Spark/i)).not.toBeInTheDocument()
+})
+
+it('names the active remote machine in the Connect confirmation dialog when switched to a remote environment', async () => {
+    const user = userEvent.setup()
+    const backend = stubBackend({
+        links: [link('env-gpu', 'GPU')],
+    })
+    const gpuDescriptor = {
+        environment_id: 'env-gpu',
+        display_name: 'GPU box',
+        protocol_version: 1,
+        ui_api_version: descriptor.ui_api_version,
+        spark_version: '0.1.0',
+    }
+    backend.replies[`${LINKS}/env-gpu/proxy/environment`] = gpuDescriptor
+    backend.replies[`${LINKS}/env-gpu/proxy/workspace/api/environment`] = gpuDescriptor
+    backend.replies[`${LINKS}/env-gpu/proxy${TOKENS}`] = { tokens: [] }
+    backend.replies[`${LINKS}/env-gpu/proxy${LINKS}`] = { links: [] }
+    render(<WorkspaceLikeApp />)
+
+    await user.click(await screen.findByTestId('environment-tab-env-gpu'))
+    await waitFor(() => expect(getActiveEnvironmentId()).toBe('env-gpu'))
+    await screen.findByText('GPU box')
+
+    const validInvite = makeInvite({
+        environment_id: 'env-laptop',
+        display_name: 'Chris’s Laptop',
+        code: 'remote-secret-code',
+        origins: ['https://192.168.1.42:42123'],
+    })
+    await user.type(screen.getByLabelText('Paste an invite'), validInvite)
+    await user.click(screen.getByRole('button', { name: 'Connect' }))
+
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent('Connect GPU box to Chris’s Laptop?')
+    expect(dialog).toHaveTextContent('open projects and run tasks on Chris’s Laptop from GPU box')
+    expect(dialog).toHaveTextContent('Chris’s Laptop will not get access to GPU box')
+    expect(dialog.textContent).not.toContain('this machine')
 })
