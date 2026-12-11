@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 import { useDialogController } from '@/components/app/dialog-controller'
 import { InlineError } from '@/components/app/inline-error'
 import { Well } from '@/components/app/well'
@@ -16,15 +17,22 @@ import {
 import { useStore } from '@/store'
 import {
     addEnvironmentLink,
+    createLanInvite,
     createPairingCode,
     fetchEnvironmentDescriptor,
     fetchEnvironmentLinks,
+    fetchLanSharing,
     fetchLinkProjects,
     fetchPeerTokens,
+    parseInvitePreview,
     removeEnvironmentLink,
     revokePeerToken,
+    updateLanSharing,
+    type AddEnvironmentLinkInput,
     type EnvironmentDescriptor,
     type EnvironmentLink,
+    type LanInviteReceipt,
+    type LanSharingStatus,
     type PairingCodeReceipt,
     type PeerToken,
 } from '@/lib/api/environmentsApi'
@@ -40,7 +48,11 @@ const errorText = (err: unknown, fallback: string) => (err instanceof Error ? er
 
 /** Relinking an environment ID rewrites its row, but can keep its origin and, within a second, its created_at. */
 const sameLink = (a: EnvironmentLink, b: EnvironmentLink) =>
-    a.environment_id === b.environment_id && a.origin === b.origin && a.label === b.label && a.created_at === b.created_at
+    a.environment_id === b.environment_id
+    && a.origin === b.origin
+    && a.label === b.label
+    && a.cert_sha256 === b.cert_sha256
+    && a.created_at === b.created_at
 
 const firstEnabledIn = (scope: Element | null) => scope?.querySelector<HTMLElement>('button:enabled, input:enabled') ?? null
 
@@ -67,16 +79,35 @@ let lastTicket = 0
 // ponytail: grows by one per confirmed removal while the page is open.
 const confirmedRemovals: { environmentId: string | null; link: EnvironmentLink; at: number }[] = []
 
-const msLeft = (receipt: PairingCodeReceipt) => Date.parse(receipt.expires_at) - Date.now()
+const msLeft = (expiresAt: string) => Date.parse(expiresAt) - Date.now()
 
-/** Drops the code once the receipt expires; the expiry stays for the notice. An unreadable expiry counts as expired. */
-const expireReceipt = (receipt: PairingCodeReceipt | null) =>
-    receipt?.code && !(msLeft(receipt) > 0) ? { ...receipt, code: '' } : receipt
+/** Drops the secret once the receipt expires; the expiry stays for the notice. An unreadable expiry counts as expired. */
+const expirePairingReceipt = (receipt: PairingCodeReceipt | null) =>
+    receipt?.code && !(msLeft(receipt.expires_at) > 0) ? { ...receipt, code: '' } : receipt
+
+const expireInviteReceipt = (receipt: LanInviteReceipt | null) =>
+    receipt?.invite && !(msLeft(receipt.expires_at) > 0) ? { ...receipt, invite: '' } : receipt
+
+/** Re-arms if the wall clock moves back so a receipt never stays live past its expiry. */
+function armExpiryTimer(expiresAt: string, onExpire: () => void) {
+    let timer = 0
+    const check = () => {
+        const left = msLeft(expiresAt)
+        // setTimeout fires at once for delays past 2^31-1 ms.
+        if (left > 0) timer = window.setTimeout(check, Math.min(left, 2 ** 31 - 1))
+        else onExpire()
+    }
+    check()
+    return () => window.clearTimeout(timer)
+}
 
 export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
     const { activeEnvironmentId } = useActiveEnvironment()
     const isLocalEnvironment = activeEnvironmentId === null
     const [descriptor, setDescriptor] = useState<EnvironmentDescriptor | null>(null)
+    const [sharing, setSharing] = useState<LanSharingStatus | null>(null)
+    const [sharingLoaded, setSharingLoaded] = useState(false)
+    const [inviteReceipt, setInviteReceipt] = useState<LanInviteReceipt | null>(null)
     const [tokens, setTokens] = useState<TokenRow[]>([])
     const [links, setLinks] = useState<EnvironmentLink[]>([])
     const [tokensLoaded, setTokensLoaded] = useState(false)
@@ -109,6 +140,7 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
     // The Projects lookup, cached or in flight, per environment; removing or replacing its link drops it so its answer is ignored.
     const lookupsRef = useRef(new Map<string, EnvironmentLink>())
     const liveCardRef = useRef<LiveCard | null>(null)
+    const sharingSwitchRef = useRef<HTMLButtonElement | null>(null)
     const { confirm } = useDialogController()
 
     const showError = useCallback((message: string, keepShown = false) => {
@@ -159,12 +191,14 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
         const seq = ++refreshSeqRef.current
         const linksTicket = ++lastTicket
         const errorCount = errorCountRef.current
-        setPairingCode(expireReceipt)
+        setPairingCode(expirePairingReceipt)
+        setInviteReceipt(expireInviteReceipt)
         setLoading(true)
-        const [descriptorResult, tokensResult, linksResult] = await Promise.allSettled([
+        const [descriptorResult, tokensResult, linksResult, sharingResult] = await Promise.allSettled([
             fetchEnvironmentDescriptor(),
             fetchPeerTokens(),
             fetchEnvironmentLinks(),
+            isLocalEnvironment ? fetchLanSharing(null) : Promise.resolve(null),
         ])
         if (seq !== refreshSeqRef.current) return
         const errors: string[] = []
@@ -173,6 +207,16 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
         if (tokensResult.status === 'fulfilled') setTokens(tokensResult.value)
         else errors.push(`Could not load peer tokens: ${errorText(tokensResult.reason, 'unknown error.')}`)
         setTokensLoaded(tokensResult.status === 'fulfilled')
+        if (isLocalEnvironment) {
+            if (sharingResult.status === 'fulfilled') {
+                setSharing(sharingResult.value)
+                setSharingLoaded(true)
+                if (!sharingResult.value?.active) setInviteReceipt(null)
+            } else {
+                errors.push(`Could not load network sharing status: ${errorText(sharingResult.reason, 'unknown error.')}`)
+                setSharingLoaded(false)
+            }
+        }
         if (linksTicket > linksShownRef.current) {
             if (linksResult.status === 'fulfilled') {
                 showListedLinks(linksTicket, linksResult.value)
@@ -191,7 +235,7 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
             setError(null)
         }
         setLoading(false)
-    }, [showListedLinks])
+    }, [isLocalEnvironment, showListedLinks])
 
     // Shows a confirmed mutation at once, even if the follow-up listing fails, and retires listings started before it.
     // A card that has not listed the revoked token yet adds it; a removal keeps a replacement listed for the same ID.
@@ -264,20 +308,16 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
         }
     }, [active, activeEnvironmentId, applyMutation, refresh, showError])
 
-    // Expire the receipt on time while mounted; refresh() re-checks it whenever the card becomes active.
-    // A timer can fire before expires_at if the wall clock moves back, so it re-arms until the receipt has expired.
+    // Expire receipts on time while mounted; refresh() re-checks them whenever the card becomes active.
     useEffect(() => {
         if (!pairingCode?.code) return
-        let timer = 0
-        const check = () => {
-            const left = msLeft(pairingCode)
-            // setTimeout fires at once for delays past 2^31-1 ms.
-            if (left > 0) timer = window.setTimeout(check, Math.min(left, 2 ** 31 - 1))
-            else setPairingCode(expireReceipt)
-        }
-        check()
-        return () => window.clearTimeout(timer)
+        return armExpiryTimer(pairingCode.expires_at, () => setPairingCode(expirePairingReceipt))
     }, [pairingCode])
+
+    useEffect(() => {
+        if (!inviteReceipt?.invite) return
+        return armExpiryTimer(inviteReceipt.expires_at, () => setInviteReceipt(expireInviteReceipt))
+    }, [inviteReceipt])
 
     const copyText = async (label: string, value: string) => {
         if (!navigator.clipboard?.writeText) {
@@ -295,9 +335,15 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
     }
 
     const copyPairingCode = (receipt: PairingCodeReceipt) => {
-        const current = expireReceipt(receipt)
+        const current = expirePairingReceipt(receipt)
         if (current?.code) void copyText('pairing code', current.code)
         else setPairingCode(current)
+    }
+
+    const copyLanInvite = (receipt: LanInviteReceipt) => {
+        const current = expireInviteReceipt(receipt)
+        if (current?.invite) void copyText('invite', current.invite)
+        else setInviteReceipt(current)
     }
 
     // Shows an action's failure here, beside any error shown while it ran (each action clears earlier ones as it starts,
@@ -317,15 +363,15 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
     // returns to the control that opened it once the dialog closes or the action settles, or, if that control is gone, to
     // the first enabled control in its section, else in the card. Focus the user has moved elsewhere meanwhile stays put.
     const confirmThenRun = async (
-        trigger: HTMLElement,
+        trigger: HTMLElement | null,
         options: Parameters<typeof confirm>[0],
         failure: string,
         action: () => Promise<void>,
     ) => {
-        const section = trigger.closest('section')
-        const card = trigger.closest('[data-slot="card"]')
+        const section = trigger?.closest('section') ?? null
+        const card = trigger?.closest('[data-slot="card"]') ?? null
         if (!(await confirm(options))) {
-            window.setTimeout(() => trigger.focus(), 0)
+            if (trigger) window.setTimeout(() => trigger.focus(), 0)
             return
         }
         setBusy(true)
@@ -338,7 +384,7 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
         } finally {
             flushSync(() => setBusy(false))
             if (!document.activeElement || document.activeElement === document.body) {
-                const target = trigger.isConnected ? trigger : firstEnabledIn(section) ?? firstEnabledIn(card)
+                const target = trigger?.isConnected ? trigger : firstEnabledIn(section) ?? firstEnabledIn(card)
                 target?.focus()
             }
         }
@@ -354,6 +400,65 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
         if (liveCardRef.current) await refresh()
     }
 
+    const handleToggleSharing = async (nextEnabled: boolean) => {
+        if (!isLocalEnvironment) return
+        if (nextEnabled) {
+            await confirmThenRun(sharingSwitchRef.current, {
+                title: 'Share this machine on your network?',
+                description: 'Paired Spark machines on your local network will be able to open projects and run tasks on this machine. Only machines you invite can connect, and you can turn sharing off at any time.',
+                confirmLabel: 'Turn on sharing',
+                cancelLabel: 'Cancel',
+            }, 'Could not turn on network sharing.', async () => {
+                const next = await updateLanSharing({ enabled: true, confirmed: true })
+                refreshSeqRef.current += 1
+                setLoading(false)
+                if (!liveCardRef.current) return
+                setSharing(next)
+                setSharingLoaded(true)
+                setStatus(next.active ? 'Network sharing is on.' : 'Network sharing updated.')
+            })
+            return
+        }
+        setBusy(true)
+        setError(null)
+        setLinksError(null)
+        try {
+            const next = await updateLanSharing({ enabled: false })
+            refreshSeqRef.current += 1
+            setLoading(false)
+            if (!liveCardRef.current) return
+            setSharing(next)
+            setSharingLoaded(true)
+            setInviteReceipt(null)
+            setStatus('Network sharing turned off.')
+        } catch (err) {
+            reportError(errorText(err, 'Could not turn off network sharing.'))
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    const handleCreateInvite = async (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault()
+        if (!isLocalEnvironment) return
+        const form = event.currentTarget
+        const label = formField(new FormData(form), 'invite_label')
+        setBusy(true)
+        setError(null)
+        setLinksError(null)
+        try {
+            const receipt = await createLanInvite(label)
+            if (!liveCardRef.current) return
+            setInviteReceipt(expireInviteReceipt(receipt))
+            setStatus('Created a single-use invite.')
+            form.reset()
+        } catch (err) {
+            reportError(errorText(err, 'Could not create invite.'))
+        } finally {
+            setBusy(false)
+        }
+    }
+
     const handleCreateCode = async (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault()
         const form = event.currentTarget
@@ -363,7 +468,7 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
         setLinksError(null)
         try {
             const receipt = await createPairingCode(label)
-            setPairingCode(receipt)
+            setPairingCode(expirePairingReceipt(receipt))
             setStatus('Created a single-use pairing code.')
             form.reset()
         } catch (err) {
@@ -373,16 +478,50 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
         }
     }
 
-    const handleRevoke = (token: PeerToken, trigger: HTMLElement) => confirmThenRun(trigger, {
-        title: 'Revoke peer token?',
-        description: `${token.label ? `${token.label} (${token.token_id})` : token.token_id} will stop authenticating requests to this environment.`,
-        confirmLabel: 'Revoke token',
-        cancelLabel: 'Cancel',
-        confirmVariant: 'destructive',
-    }, 'Could not revoke token.', async () => {
-        await revokePeerToken(token.token_id)
-        await settleMutation(`Revoked token ${token.label || token.token_id}.`, { revoked: token })
-    })
+    const handleRevoke = (token: PeerToken, trigger: HTMLElement) => {
+        const name = token.label || token.token_id
+        return confirmThenRun(trigger, {
+            title: 'Revoke access?',
+            description: `${name} will no longer be able to connect to this machine.`,
+            confirmLabel: 'Revoke access',
+            cancelLabel: 'Cancel',
+            confirmVariant: 'destructive',
+        }, 'Could not revoke access.', async () => {
+            await revokePeerToken(token.token_id)
+            await settleMutation(`Revoked access for ${name}.`, { revoked: token })
+        })
+    }
+
+    const submitAddLink = async (input: AddEnvironmentLinkInput, form: HTMLFormElement, statusVerb: 'Linked' | 'Connected to') => {
+        const sent = ++lastTicket
+        const created = await addEnvironmentLink(input)
+        const before = listedLinksRef.current.filter((seen) => seen.first < sent).map((seen) => seen.link)
+        form.reset()
+        if (isLocalEnvironment) notifyEnvironmentLinksChanged((rows) => [...rows.filter((row) => row.environment_id !== created.environment_id), created])
+        await settleMutation(`${statusVerb} ${created.label || created.environment_id}.`, { linked: created, sent, before })
+    }
+
+    const handleConnectInvite = async (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault()
+        const form = event.currentTarget
+        const invite = formField(new FormData(form), 'invite')
+        let preview
+        try {
+            preview = parseInvitePreview(invite)
+        } catch (err) {
+            showError(errorText(err, 'That invite is not valid.'))
+            return
+        }
+        const trigger = form.querySelector<HTMLElement>('button[type="submit"]') ?? form
+        await confirmThenRun(trigger, {
+            title: `Connect to ${preview.display_name}?`,
+            description: `You will be able to open projects and run tasks on ${preview.display_name} from here. ${preview.display_name} will not get access to this machine.`,
+            confirmLabel: 'Connect',
+            cancelLabel: 'Cancel',
+        }, 'Could not connect to that machine.', async () => {
+            await submitAddLink({ invite }, form, 'Connected to')
+        })
+    }
 
     const handleAddLink = async (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault()
@@ -391,6 +530,7 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
         const origin = formField(data, 'link_origin')
         const expected_id = formField(data, 'link_expected_id')
         const code = formField(data, 'link_code')
+        const cert_sha256 = formField(data, 'link_cert_sha256')
         const label = formField(data, 'link_label')
         if (!origin || !expected_id || !code) {
             showError('Enter the remote origin, expected environment ID, and pairing code.')
@@ -400,12 +540,7 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
         setError(null)
         setLinksError(null)
         try {
-            const sent = ++lastTicket
-            const created = await addEnvironmentLink({ origin, expected_id, code, label })
-            const before = listedLinksRef.current.filter((seen) => seen.first < sent).map((seen) => seen.link)
-            form.reset()
-            if (isLocalEnvironment) notifyEnvironmentLinksChanged((links) => [...links.filter((row) => row.environment_id !== created.environment_id), created])
-            await settleMutation(`Linked ${created.label || created.environment_id}.`, { linked: created, sent, before })
+            await submitAddLink({ origin, expected_id, code, label, ...(cert_sha256 ? { cert_sha256 } : {}) }, form, 'Linked')
         } catch (err) {
             reportError(errorText(err, 'Could not add environment link.'))
         } finally {
@@ -416,12 +551,12 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
     const handleRemoveLink = (link: EnvironmentLink, trigger: HTMLElement) => {
         const name = link.label || link.environment_id
         return confirmThenRun(trigger, {
-            title: 'Remove environment link?',
-            description: `${name} (${link.origin}) will be unlinked. Its open delegations pause until you link it again.`,
-            confirmLabel: 'Remove link',
+            title: `Remove ${name}?`,
+            description: `Removing ${name} (${link.origin}) forgets this connection on this machine and pauses any open delegations to it. It does not revoke access on ${name} — revoke it there if you no longer want it paired.`,
+            confirmLabel: 'Remove',
             cancelLabel: 'Cancel',
             confirmVariant: 'destructive',
-        }, 'Could not remove link.', async () => {
+        }, 'Could not remove machine.', async () => {
             // DELETE goes by environment ID alone, and relinking that ID (here or in another tab) replaces its row, so only
             // delete the link the user confirmed if the server still has it as it was.
             // ponytail: a relink landing between this check and the DELETE, or one matching the row's origin, label and
@@ -450,8 +585,8 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
             }
             await removeEnvironmentLink(link.environment_id)
             confirmedRemovals.push({ environmentId: activeEnvironmentId, link, at: lastTicket })
-            if (isLocalEnvironment) notifyEnvironmentLinksChanged((links) => links.filter((row) => !sameLink(row, link)))
-            await settleMutation(`Removed link to ${name}.`, { unlinked: link })
+            if (isLocalEnvironment) notifyEnvironmentLinksChanged((rows) => rows.filter((row) => !sameLink(row, link)))
+            await settleMutation(`Removed ${name}.`, { unlinked: link })
         })
     }
 
@@ -478,11 +613,20 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
         }
     }
 
+    const activeTokens = tokens.filter((row) => !row.revoked_at && !row.revoked)
+    const sharingSummary = !sharingLoaded && loading
+        ? 'Checking network sharing status…'
+        : sharing?.active
+            ? 'Sharing is active on your local network. Paired Spark machines can connect.'
+            : sharing?.enabled
+                ? 'Sharing is enabled, but not currently active.'
+                : 'Not shared. Only this machine can access Spark.'
+
     return (
         <Card className="gap-4 py-4">
             <CardHeader className="px-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="text-base font-semibold">Environment pairing &amp; links</h2>
+                    <h2 className="text-base font-semibold">Machines</h2>
                     <Button size="sm" variant="ghost" disabled={loading || busy} onClick={() => void refresh()}>
                         Refresh
                     </Button>
@@ -490,69 +634,107 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
             </CardHeader>
             <CardContent className="space-y-5 px-4 text-sm">
                 <p className="text-muted-foreground">
-                    This environment&apos;s identity, pairing codes and tokens for incoming requests, and server-side links used for delegating tasks to other Spark machines.
+                    Share this machine on your local network or connect to other Spark machines so you can open their projects and run tasks.
                 </p>
 
-                {descriptor ? (
-                    <Well className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-                        <div className="min-w-0 space-y-0.5">
-                            <div className="font-medium text-foreground">
-                                {descriptor.display_name} <span className="text-xs font-normal text-muted-foreground">· protocol v{descriptor.protocol_version}{descriptor.ui_api_version > 0 ? ` · UI API v${descriptor.ui_api_version}` : ''}</span>
-                            </div>
-                            <div className="break-all font-mono text-xs text-muted-foreground">{descriptor.environment_id}</div>
-                        </div>
-                        <Button size="sm" variant="outline" onClick={() => void copyText('environment ID', descriptor.environment_id)}>
-                            Copy ID
-                        </Button>
-                    </Well>
-                ) : loading ? (
-                    <p role="status" className="text-muted-foreground">Loading environment…</p>
-                ) : null}
-
-                <div className="space-y-2">
-                    <h3 className="text-sm font-medium text-foreground">Pairing code</h3>
-                    <form className="flex flex-wrap items-end gap-2" aria-label="Create pairing code" onSubmit={(event) => void handleCreateCode(event)}>
-                        <Field className="min-w-[12rem] flex-1">
-                            <FieldLabel htmlFor="pair-code-label">Token label (optional)</FieldLabel>
-                            <Input id="pair-code-label" name="code_label" placeholder="Build server" autoComplete="off" />
-                        </Field>
-                        <Button type="submit" size="sm" variant="outline" disabled={busy}>Create pairing code</Button>
-                    </form>
-                    {pairingCode?.code ? (
-                        <Well className="space-y-1.5 px-3 py-2">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="text-xs font-medium text-foreground">Single-use pairing code (shown once)</span>
-                                <Button size="sm" variant="outline" onClick={() => copyPairingCode(pairingCode)}>Copy code</Button>
-                            </div>
-                            <div className="break-all font-mono text-xs text-foreground" data-testid="pairing-code-value">{pairingCode.code}</div>
-                            <div className="text-xs text-muted-foreground">Expires at {pairingCode.expires_at}</div>
+                <section className="space-y-3">
+                    <h3 className="text-sm font-medium text-foreground">This machine</h3>
+                    {descriptor ? (
+                        <Well className="space-y-3 px-3 py-2.5">
+                            <div className="font-medium text-foreground">{descriptor.display_name}</div>
+                            {isLocalEnvironment ? (
+                                <div className="flex items-center justify-between gap-4 border-t border-border pt-2.5">
+                                    <div className="min-w-0 space-y-0.5">
+                                        <label htmlFor="lan-sharing-switch" className="text-sm font-medium text-foreground">
+                                            Share this machine on my network
+                                        </label>
+                                        <div className="text-xs text-muted-foreground">{sharingSummary}</div>
+                                    </div>
+                                    <Switch
+                                        ref={sharingSwitchRef}
+                                        id="lan-sharing-switch"
+                                        aria-label="Share this machine on my network"
+                                        checked={Boolean(sharing?.enabled)}
+                                        disabled={busy || !sharingLoaded}
+                                        onCheckedChange={(checked) => void handleToggleSharing(checked)}
+                                    />
+                                </div>
+                            ) : (
+                                <p className="text-xs text-muted-foreground">
+                                    Sharing and invites are managed directly on that machine.
+                                </p>
+                            )}
+                            {isLocalEnvironment && sharing?.error ? <InlineError dense>{sharing.error}</InlineError> : null}
                         </Well>
-                    ) : pairingCode ? (
-                        <p className="text-xs text-muted-foreground">The pairing code expired at {pairingCode.expires_at}. Create a new one to pair.</p>
+                    ) : loading ? (
+                        <p role="status" className="text-muted-foreground">Loading machine…</p>
+                    ) : isLocalEnvironment && sharingLoaded ? (
+                        <Well className="space-y-3 px-3 py-2.5">
+                            <div className="flex items-center justify-between gap-4">
+                                <div className="min-w-0 space-y-0.5">
+                                    <label htmlFor="lan-sharing-switch" className="text-sm font-medium text-foreground">
+                                        Share this machine on my network
+                                    </label>
+                                    <div className="text-xs text-muted-foreground">{sharingSummary}</div>
+                                </div>
+                                <Switch
+                                    ref={sharingSwitchRef}
+                                    id="lan-sharing-switch"
+                                    aria-label="Share this machine on my network"
+                                    checked={Boolean(sharing?.enabled)}
+                                    disabled={busy}
+                                    onCheckedChange={(checked) => void handleToggleSharing(checked)}
+                                />
+                            </div>
+                            {sharing?.error ? <InlineError dense>{sharing.error}</InlineError> : null}
+                        </Well>
+                    ) : !isLocalEnvironment ? (
+                        <p className="text-xs text-muted-foreground">
+                            Sharing and invites are managed directly on that machine.
+                        </p>
                     ) : null}
-                </div>
+
+                    {isLocalEnvironment && sharing?.active ? (
+                        <div className="space-y-2">
+                            <form className="flex flex-wrap items-end gap-2" aria-label="Create invite" onSubmit={(event) => void handleCreateInvite(event)}>
+                                <Field className="min-w-[12rem] flex-1">
+                                    <FieldLabel htmlFor="lan-invite-label">Machine name (optional)</FieldLabel>
+                                    <Input id="lan-invite-label" name="invite_label" placeholder="Laptop" autoComplete="off" />
+                                </Field>
+                                <Button type="submit" size="sm" variant="outline" disabled={busy}>Create invite</Button>
+                            </form>
+                            {inviteReceipt?.invite ? (
+                                <Well className="space-y-1.5 px-3 py-2">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span className="text-xs font-medium text-foreground">Single-use invite (shown once)</span>
+                                        <Button size="sm" variant="outline" onClick={() => copyLanInvite(inviteReceipt)}>Copy invite</Button>
+                                    </div>
+                                    <div className="break-all font-mono text-xs text-foreground" data-testid="lan-invite-value">{inviteReceipt.invite}</div>
+                                    <div className="text-xs text-muted-foreground">Expires at {inviteReceipt.expires_at}</div>
+                                </Well>
+                            ) : inviteReceipt ? (
+                                <p className="text-xs text-muted-foreground">The invite expired at {inviteReceipt.expires_at}. Create a new one to connect a machine.</p>
+                            ) : null}
+                        </div>
+                    ) : null}
+                </section>
 
                 <section className="space-y-2">
-                    <h3 className="text-sm font-medium text-foreground">Issued peer tokens</h3>
-                    {tokens.length === 0 ? (
-                        tokensLoaded ? <p className="text-xs text-muted-foreground">No peer tokens issued yet.</p> : null
+                    <h3 className="text-sm font-medium text-foreground">Machines with access to this machine</h3>
+                    {activeTokens.length === 0 ? (
+                        tokensLoaded ? <p className="text-xs text-muted-foreground">No other machines have access to this machine.</p> : null
                     ) : (
                         <ul className="space-y-2">
-                            {tokens.map((token) => {
+                            {activeTokens.map((token) => {
                                 const name = token.label || token.token_id
                                 return (
                                     <li key={token.token_id}>
                                         <Well className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
                                             <div className="min-w-0 space-y-0.5">
                                                 <div className="font-medium text-foreground">{name}</div>
-                                                <div className="break-all text-xs text-muted-foreground">
-                                                    {token.token_id} · created {token.created_at}
-                                                    {token.revoked_at ? ` · revoked ${token.revoked_at}` : ''}
-                                                </div>
+                                                <div className="text-xs text-muted-foreground">Added {token.created_at}</div>
                                             </div>
-                                            {token.revoked_at || token.revoked ? (
-                                                <span className="text-xs text-muted-foreground">Revoked</span>
-                                            ) : token.is_current ? (
+                                            {token.is_current ? (
                                                 <div className="flex items-center gap-2">
                                                     <span className="text-xs text-muted-foreground">Current connection</span>
                                                     <Button
@@ -579,9 +761,9 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
                 </section>
 
                 <section className="space-y-3">
-                    <h3 className="text-sm font-medium text-foreground">Linked environments</h3>
+                    <h3 className="text-sm font-medium text-foreground">Machines I can use</h3>
                     {links.length === 0 ? (
-                        linksLoaded ? <p className="text-xs text-muted-foreground">No linked environments configured.</p> : null
+                        linksLoaded ? <p className="text-xs text-muted-foreground">No machines connected yet.</p> : null
                     ) : (
                         <ul className="space-y-2">
                             {links.map((link) => {
@@ -593,7 +775,7 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
                                             <div className="flex flex-wrap items-center justify-between gap-2">
                                                 <div className="min-w-0 space-y-0.5">
                                                     <div className="font-medium text-foreground">{name}</div>
-                                                    <div className="break-all text-xs text-muted-foreground">{link.origin} · {link.environment_id}</div>
+                                                    <div className="break-all text-xs text-muted-foreground">{link.origin}</div>
                                                 </div>
                                                 <div className="flex flex-wrap gap-2">
                                                     {isLocalEnvironment ? (
@@ -614,7 +796,7 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
                                                     <Button size="sm" variant="outline" aria-label={`Projects on ${name}`} disabled={lookup?.loading || busy} onClick={() => void handleInspectProjects(link)}>
                                                         {lookup?.projects ? 'Hide projects' : lookup?.loading ? 'Loading…' : 'Projects'}
                                                     </Button>
-                                                    <Button size="sm" variant="ghost" aria-label={`Remove link ${name}`} disabled={busy} onClick={(event) => void handleRemoveLink(link, event.currentTarget)}>
+                                                    <Button size="sm" variant="ghost" aria-label={`Remove ${name}`} disabled={busy} onClick={(event) => void handleRemoveLink(link, event.currentTarget)}>
                                                         Remove
                                                     </Button>
                                                 </div>
@@ -622,7 +804,7 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
                                             {lookup?.error ? <InlineError>{lookup.error}</InlineError> : null}
                                             {lookup?.projects ? (
                                                 lookup.projects.length === 0 ? (
-                                                    <p className="text-xs text-muted-foreground">No registered projects on this environment.</p>
+                                                    <p className="text-xs text-muted-foreground">No registered projects on this machine.</p>
                                                 ) : (
                                                     <ul className="space-y-1 border-t border-border pt-2 font-mono text-xs text-muted-foreground">
                                                         {lookup.projects.map((path) => <li key={path} className="break-all">{path}</li>)}
@@ -636,26 +818,115 @@ export function EnvironmentLinksCard({ active = true }: { active?: boolean }) {
                         </ul>
                     )}
 
-                    <form className="space-y-3" aria-label="Link another environment" onSubmit={(event) => void handleAddLink(event)}>
-                        <Field>
-                            <FieldLabel htmlFor="link-origin">Remote origin</FieldLabel>
-                            <Input id="link-origin" name="link_origin" placeholder="https://build.example:8000" autoComplete="off" />
+                    <form className="flex flex-wrap items-end gap-2" aria-label="Connect to a machine" onSubmit={(event) => void handleConnectInvite(event)}>
+                        <Field className="min-w-[14rem] flex-1">
+                            <FieldLabel htmlFor="connect-invite">Paste an invite</FieldLabel>
+                            <Input id="connect-invite" name="invite" placeholder="spark-invite-v1:..." autoComplete="off" />
                         </Field>
-                        <Field>
-                            <FieldLabel htmlFor="link-expected-id">Remote environment ID</FieldLabel>
-                            <Input id="link-expected-id" name="link_expected_id" autoComplete="off" />
-                        </Field>
-                        <Field>
-                            <FieldLabel htmlFor="link-code">Pairing code</FieldLabel>
-                            <Input id="link-code" name="link_code" autoComplete="off" />
-                        </Field>
-                        <Field>
-                            <FieldLabel htmlFor="link-label">Link label (optional)</FieldLabel>
-                            <Input id="link-label" name="link_label" autoComplete="off" />
-                        </Field>
-                        <Button type="submit" size="sm" disabled={busy}>Add link</Button>
+                        <Button type="submit" size="sm" disabled={busy}>Connect</Button>
                     </form>
                 </section>
+
+                <details className="border-t border-border pt-2">
+                    <summary className="text-sm font-medium text-muted-foreground hover:text-foreground">Advanced</summary>
+                    <div className="mt-3 space-y-5">
+                        {descriptor ? (
+                            <div className="space-y-2">
+                                <h4 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Environment ID</h4>
+                                <Well className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                                    <div className="min-w-0 space-y-0.5">
+                                        <div className="break-all font-mono text-xs text-foreground">{descriptor.environment_id}</div>
+                                        <div className="text-xs text-muted-foreground">
+                                            protocol v{descriptor.protocol_version}{descriptor.ui_api_version > 0 ? ` · UI API v${descriptor.ui_api_version}` : ''}
+                                        </div>
+                                    </div>
+                                    <Button size="sm" variant="outline" onClick={() => void copyText('environment ID', descriptor.environment_id)}>
+                                        Copy ID
+                                    </Button>
+                                </Well>
+                            </div>
+                        ) : null}
+
+                        <div className="space-y-2">
+                            <h4 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Manual pairing code</h4>
+                            <form className="flex flex-wrap items-end gap-2" aria-label="Create pairing code" onSubmit={(event) => void handleCreateCode(event)}>
+                                <Field className="min-w-[12rem] flex-1">
+                                    <FieldLabel htmlFor="pair-code-label">Token label (optional)</FieldLabel>
+                                    <Input id="pair-code-label" name="code_label" placeholder="Build server" autoComplete="off" />
+                                </Field>
+                                <Button type="submit" size="sm" variant="outline" disabled={busy}>Create pairing code</Button>
+                            </form>
+                            {pairingCode?.code ? (
+                                <Well className="space-y-1.5 px-3 py-2">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span className="text-xs font-medium text-foreground">Single-use pairing code (shown once)</span>
+                                        <Button size="sm" variant="outline" onClick={() => copyPairingCode(pairingCode)}>Copy code</Button>
+                                    </div>
+                                    <div className="break-all font-mono text-xs text-foreground" data-testid="pairing-code-value">{pairingCode.code}</div>
+                                    <div className="text-xs text-muted-foreground">Expires at {pairingCode.expires_at}</div>
+                                </Well>
+                            ) : pairingCode ? (
+                                <p className="text-xs text-muted-foreground">The pairing code expired at {pairingCode.expires_at}. Create a new one to pair.</p>
+                            ) : null}
+                        </div>
+
+                        <div className="space-y-2">
+                            <h4 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Manual link</h4>
+                            <form className="space-y-3" aria-label="Link another environment" onSubmit={(event) => void handleAddLink(event)}>
+                                <Field>
+                                    <FieldLabel htmlFor="link-origin">Remote origin</FieldLabel>
+                                    <Input id="link-origin" name="link_origin" placeholder="https://build.example:8000" autoComplete="off" />
+                                </Field>
+                                <Field>
+                                    <FieldLabel htmlFor="link-expected-id">Remote environment ID</FieldLabel>
+                                    <Input id="link-expected-id" name="link_expected_id" autoComplete="off" />
+                                </Field>
+                                <Field>
+                                    <FieldLabel htmlFor="link-code">Pairing code</FieldLabel>
+                                    <Input id="link-code" name="link_code" autoComplete="off" />
+                                </Field>
+                                <Field>
+                                    <FieldLabel htmlFor="link-cert-sha256">Certificate SHA-256 (optional)</FieldLabel>
+                                    <Input id="link-cert-sha256" name="link_cert_sha256" placeholder="Optional TLS fingerprint" autoComplete="off" />
+                                </Field>
+                                <Field>
+                                    <FieldLabel htmlFor="link-label">Link label (optional)</FieldLabel>
+                                    <Input id="link-label" name="link_label" autoComplete="off" />
+                                </Field>
+                                <Button type="submit" size="sm" disabled={busy}>Add link</Button>
+                            </form>
+                        </div>
+
+                        <div className="space-y-2">
+                            <h4 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Peer token IDs &amp; revoked tokens</h4>
+                            {tokens.length === 0 ? (
+                                tokensLoaded ? <p className="text-xs text-muted-foreground">No peer tokens issued yet.</p> : null
+                            ) : (
+                                <ul className="space-y-2">
+                                    {tokens.map((token) => {
+                                        const isRevoked = Boolean(token.revoked_at || token.revoked)
+                                        return (
+                                            <li key={token.token_id}>
+                                                <Well className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                                                    <div className="min-w-0 space-y-0.5">
+                                                        <div className="break-all font-mono text-xs text-foreground">
+                                                            {token.token_id}{token.label ? ` · ${token.label}` : ''}
+                                                        </div>
+                                                        <div className="break-all text-xs text-muted-foreground">
+                                                            created {token.created_at}
+                                                            {token.revoked_at ? ` · revoked ${token.revoked_at}` : ''}
+                                                        </div>
+                                                    </div>
+                                                    <span className="text-xs text-muted-foreground">{isRevoked ? 'Revoked' : 'Active'}</span>
+                                                </Well>
+                                            </li>
+                                        )
+                                    })}
+                                </ul>
+                            )}
+                        </div>
+                    </div>
+                </details>
 
                 {status ? <p role="status" className="text-xs text-muted-foreground">{status}</p> : null}
                 {error || linksError ? <InlineError>{[error, linksError?.message].filter(Boolean).join(' ')}</InlineError> : null}

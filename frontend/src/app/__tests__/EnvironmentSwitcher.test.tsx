@@ -116,6 +116,7 @@ function stubBackend(routes: Record<string, Route> = {}, links = [WIN_LINK]) {
         const remote = /^\/workspace\/api\/environments\/links\/([^/]+)\/proxy(\/.*)$/.exec(url)
         const path = remote ? remote[2] : url
         if (url === '/environment') return json(LOCAL_ENV)
+        if (url === '/environment/sharing') return json({ enabled: false, active: false, port: null, display_name: LOCAL_ENV.display_name, cert_sha256: null, origins: [], error: null })
         if (url === LINKS) return json({ links })
         if (remote && path === '/workspace/api/environment') return json(remote[1] === 'env-win' ? WIN_ENV : descriptor(remote[1]))
         if (remote && path === '/environment') return json(descriptor(remote[1]))
@@ -1120,7 +1121,7 @@ describe('Same-window multi-environment switching', () => {
         await screen.findByTestId('environment-tab-env-win')
         const localShell = workspaceMounted()
         await openSystemSettings()
-        const card = (await screen.findByRole('heading', { name: 'Environment pairing & links' })).parentElement!
+        const card = (await screen.findByRole('heading', { name: 'Machines' })).parentElement!
         await user.click(tab('env-win'))
         await screen.findByTestId('environment-checking')
 
@@ -1597,8 +1598,8 @@ describe('Same-window multi-environment switching', () => {
         await screen.findByTestId('environment-tab-env-win')
         await openSystemSettings()
         await user.click(tab('env-win'))
-        await user.click(await screen.findByRole('button', { name: 'Remove link GPU' }))
-        const confirmation = await screen.findByRole('alertdialog', { name: 'Remove environment link?' })
+        await user.click(await screen.findByRole('button', { name: 'Remove GPU' }))
+        const confirmation = await screen.findByRole('alertdialog', { name: 'Remove GPU?' })
 
         await act(async () => check.resolve())
         await waitFor(() => expect(getActiveEnvironmentId()).toBe('env-win'))
@@ -1736,9 +1737,9 @@ describe('Same-window multi-environment switching', () => {
             await screen.findByTestId('run-flow-dialog')
         }, () => screen.getByTestId('run-flow-dialog')],
         ['a confirmation', async (user: ReturnType<typeof userEvent.setup>) => {
-            await user.click(await screen.findByRole('button', { name: 'Remove link GPU' }))
-            await screen.findByRole('alertdialog', { name: 'Remove environment link?' })
-        }, () => screen.getByRole('alertdialog', { name: 'Remove environment link?' })],
+            await user.click(await screen.findByRole('button', { name: 'Remove GPU' }))
+            await screen.findByRole('alertdialog', { name: 'Remove GPU?' })
+        }, () => screen.getByRole('alertdialog', { name: 'Remove GPU?' })],
     ])('keeps the gate usable over %s left open in the workspace as a re-check failed, and its confirmation over the gate', async (_dialog, openDialog, leftOpen) => {
         const routes: Record<string, Route> = { [`${WIN}${LINKS}`]: () => json({ links: [GPU_LINK] }) }
         const { user, remoteShell } = await mountWindows(routes)
@@ -2103,8 +2104,8 @@ describe('Same-window multi-environment switching', () => {
         expect(tabs()).toEqual(['mac-studio(local)', 'Windows Workstation', 'GPU'])
         await act(async () => release())
 
-        await user.click(await screen.findByRole('button', { name: 'Remove link Windows Workstation' }))
-        await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove link' }))
+        await user.click(await screen.findByRole('button', { name: 'Remove Windows Workstation' }))
+        await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
         await waitFor(() => expect(held.length).toBeGreaterThan(0))
         expect(tabs()).toEqual(['mac-studio(local)', 'GPU'])
         await act(async () => release())
@@ -2134,8 +2135,8 @@ describe('Same-window multi-environment switching', () => {
 
         await user.click(tab('env-win'))
         await screen.findByTestId('environment-checking')
-        await user.click(await screen.findByRole('button', { name: 'Remove link Windows Workstation' }))
-        await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove link' }))
+        await user.click(await screen.findByRole('button', { name: 'Remove Windows Workstation' }))
+        await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
         await waitFor(() => expect(tabs()).toEqual(['mac-studio(local)', 'GPU']))
         expect(getActiveEnvironmentState()).toMatchObject({ activeEnvironmentId: null, selectedEnvironmentId: null, status: 'ready' })
         expect(screen.queryByTestId('environment-checking')).not.toBeInTheDocument()
@@ -2217,8 +2218,8 @@ describe('Same-window multi-environment switching', () => {
         render(<App />)
         await screen.findByTestId('environment-tab-env-win')
         await openSystemSettings()
-        await user.click(await screen.findByRole('button', { name: 'Remove link Windows Workstation' }))
-        await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove link' }))
+        await user.click(await screen.findByRole('button', { name: 'Remove Windows Workstation' }))
+        await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
         await waitFor(() => expect(backend.requests.some((request) => request.method === 'DELETE')).toBe(true))
 
         // Linked anew elsewhere once that removal went: the switcher lists the new link, and a switch to it starts.
@@ -2253,15 +2254,15 @@ describe('Same-window multi-environment switching', () => {
         render(<App />)
         await screen.findByTestId('environment-tab-env-win')
         await openSystemSettings()
-        await user.click(await screen.findByRole('button', { name: 'Remove link Windows Workstation' }))
-        await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove link' }))
+        await user.click(await screen.findByRole('button', { name: 'Remove Windows Workstation' }))
+        await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
         await waitFor(() => expect(backend.requests.some((request) => request.method === 'DELETE')).toBe(true))
 
         // Linked anew elsewhere: Settings, opened again, lists the new link before the switcher does, and switches to it.
         links = [WIN_RELINKED]
         act(() => useStore.getState().setViewMode('runs'))
         await openSystemSettings()
-        expect(await screen.findByText('http://env-win-new:8000 · env-win')).toBeVisible()
+        expect(await screen.findByText('http://env-win-new:8000')).toBeVisible()
         expect(getActiveEnvironmentState().links).toEqual([WIN_LINK])
         await user.click(screen.getByRole('button', { name: 'Switch to Windows Workstation' }))
         await screen.findByTestId('environment-checking')
@@ -2284,14 +2285,14 @@ describe('Same-window multi-environment switching', () => {
         render(<App />)
         await screen.findByTestId('environment-tab-env-win')
         await openSystemSettings()
-        expect(await screen.findByText('http://env-win:8000 · env-win')).toBeVisible()
+        expect(await screen.findByText('http://env-win:8000')).toBeVisible()
         const shell = workspaceMounted()
 
         // Linked anew in another tab: the switcher lists it once focused, while Settings still shows the old row.
         links = [WIN_RELINKED]
         act(() => { window.dispatchEvent(new Event('focus')) })
         await waitFor(() => expect(tab('env-win')).toHaveAttribute('title', 'Windows Workstation (http://env-win-new:8000)'))
-        expect(screen.getByText('http://env-win:8000 · env-win')).toBeVisible()
+        expect(screen.getByText('http://env-win:8000')).toBeVisible()
 
         await user.click(screen.getByRole('button', { name: 'Switch to Windows Workstation' }))
         expect(getActiveEnvironmentState().links).toEqual([WIN_RELINKED])
@@ -2313,7 +2314,7 @@ describe('Same-window multi-environment switching', () => {
         render(<App />)
         await screen.findByTestId('environment-tab-env-win')
         await openSystemSettings()
-        expect(await screen.findByText('http://env-win:8000 · env-win')).toBeVisible()
+        expect(await screen.findByText('http://env-win:8000')).toBeVisible()
         const shell = workspaceMounted()
         links = [WIN_RELINKED]
         act(() => { window.dispatchEvent(new Event('focus')) })
@@ -2394,8 +2395,8 @@ describe('Same-window multi-environment switching', () => {
         render(<App />)
         await screen.findByTestId('environment-tab-env-win')
         await openSystemSettings()
-        await user.click(await screen.findByRole('button', { name: 'Remove link Windows Workstation' }))
-        await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove link' }))
+        await user.click(await screen.findByRole('button', { name: 'Remove Windows Workstation' }))
+        await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
         await waitFor(() => expect(backend.requests.some((request) => request.method === 'DELETE')).toBe(true))
 
         // Linked anew at once: Settings, opened again, lists the new row and switches to it, while the switcher, its
@@ -2439,15 +2440,15 @@ describe('Same-window multi-environment switching', () => {
         render(<App />)
         await screen.findByTestId('environment-tab-env-win')
         await openSystemSettings()
-        await user.click(await screen.findByRole('button', { name: 'Remove link Windows Workstation' }))
-        await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove link' }))
+        await user.click(await screen.findByRole('button', { name: 'Remove Windows Workstation' }))
+        await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
         await waitFor(() => expect(backend.requests.some((request) => request.method === 'DELETE')).toBe(true))
 
         // Linked anew elsewhere: Settings, opened again, lists the new link before the switcher does, and switches to it.
         links = [WIN_RELINKED]
         act(() => useStore.getState().setViewMode('runs'))
         await openSystemSettings()
-        expect(await screen.findByText('http://env-win-new:8000 · env-win')).toBeVisible()
+        expect(await screen.findByText('http://env-win-new:8000')).toBeVisible()
         hold = true
         await user.click(screen.getByRole('button', { name: 'Switch to Windows Workstation' }))
         await screen.findByTestId('environment-checking')
@@ -2541,7 +2542,7 @@ describe('Same-window multi-environment switching', () => {
         links = [WIN_RELINKED]
         act(() => useStore.getState().setViewMode('runs'))
         await openSystemSettings()
-        expect(await screen.findByText('http://env-win-new:8000 · env-win')).toBeVisible()
+        expect(await screen.findByText('http://env-win-new:8000')).toBeVisible()
         hold = true
         await user.click(screen.getByRole('button', { name: 'Switch to Windows Workstation' }))
         await screen.findByTestId('environment-checking')

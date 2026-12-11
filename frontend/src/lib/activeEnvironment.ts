@@ -25,6 +25,7 @@ export type EnvironmentLink = {
     environment_id: string
     origin: string
     label: string
+    cert_sha256?: string
     created_at: string
 }
 
@@ -69,10 +70,12 @@ function parseEnvironmentDescriptor(payload: unknown, endpoint: string): Environ
 
 export function parseEnvironmentLink(payload: unknown, endpoint: string): EnvironmentLink {
     const row = expectObjectRecord(payload, endpoint)
+    const cert_sha256 = asOptionalString(row.cert_sha256)
     return {
         environment_id: expectString(row.environment_id, endpoint, 'environment_id'),
         origin: expectString(row.origin, endpoint, 'origin'),
         label: asOptionalString(row.label) ?? '',
+        ...(cert_sha256 ? { cert_sha256 } : {}),
         created_at: asOptionalString(row.created_at) ?? '',
     }
 }
@@ -189,7 +192,7 @@ export function isRemoteEnvironmentActive(): boolean {
 // ponytail: a listing shows a link's fields, not its credential (spark-storage's EnvironmentLink), so a relink the same
 // to the second passes as unchanged; list a credential identity if that matters.
 const sameLink = (a: EnvironmentLink, b: EnvironmentLink) =>
-    a.environment_id === b.environment_id && a.origin === b.origin && a.label === b.label && a.created_at === b.created_at
+    a.environment_id === b.environment_id && a.origin === b.origin && a.label === b.label && a.cert_sha256 === b.cert_sha256 && a.created_at === b.created_at
 
 /** Tells the switcher this machine's links changed; `update` shows the change in its tabs at once, before they reload. */
 export function notifyEnvironmentLinksChanged(update?: (links: EnvironmentLink[]) => EnvironmentLink[]) {

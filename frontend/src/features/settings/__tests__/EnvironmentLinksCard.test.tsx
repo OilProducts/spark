@@ -4,10 +4,13 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { EnvironmentBootstrap, EnvironmentSwitcherBar } from '@/app/EnvironmentSwitcher'
 import { DialogProvider } from '@/components/app/dialog-controller'
 import { getActiveEnvironmentId, resetActiveEnvironmentForTests, useActiveEnvironment } from '@/lib/activeEnvironment'
+import { parseInvitePreview, type LanSharingStatus } from '@/lib/api/environmentsApi'
 import { EnvironmentLinksCard } from '../EnvironmentLinksCard'
 
 const TOKENS = '/workspace/api/environment/tokens'
 const LINKS = '/workspace/api/environments/links'
+const SHARING = '/environment/sharing'
+const INVITES = '/environment/invites'
 const descriptor = {
     environment_id: 'env-local-1',
     display_name: 'mac-studio',
@@ -15,22 +18,52 @@ const descriptor = {
     ui_api_version: 3,
     spark_version: '0.1.0',
 }
-type Link = { environment_id: string; origin: string; label: string; created_at: string }
+type Link = { environment_id: string; origin: string; label: string; cert_sha256?: string; created_at: string }
 type Token = { token_id: string; label: string; created_at: string; revoked_at: string | null; is_current: boolean }
-const link = (environment_id: string, label: string): Link =>
-    ({ environment_id, origin: `https://${environment_id}.example:8000`, label, created_at: '2026-11-23T00:00:00Z' })
+const link = (environment_id: string, label: string, cert_sha256?: string): Link => ({
+    environment_id,
+    origin: `https://${environment_id}.example:8000`,
+    label,
+    ...(cert_sha256 ? { cert_sha256 } : {}),
+    created_at: '2026-11-23T00:00:00Z',
+})
 const token = (token_id: string, label: string, is_current = false): Token =>
     ({ token_id, label, created_at: '2026-11-23T00:00:00Z', revoked_at: null, is_current })
+const defaultSharing = (overrides: Partial<LanSharingStatus> = {}): LanSharingStatus => ({
+    enabled: false,
+    active: false,
+    port: null,
+    display_name: descriptor.display_name,
+    cert_sha256: null,
+    origins: [],
+    error: null,
+    ...overrides,
+})
+const encodeInvite = (payload: Record<string, unknown>) => {
+    const bytes = new TextEncoder().encode(JSON.stringify(payload))
+    const binary = Array.from(bytes, (byte) => String.fromCharCode(byte)).join('')
+    return `spark-invite-v1:${btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`
+}
+const makeInvite = (overrides: Record<string, unknown> = {}) => encodeInvite({
+    v: 1,
+    environment_id: 'env-laptop',
+    display_name: 'Chris Laptop',
+    cert_sha256: 'a'.repeat(64),
+    code: 'secret-pairing-code-999',
+    origins: ['https://192.168.1.42:42123'],
+    ...overrides,
+})
 /** env-build as another tab relinks it, at a new origin. */
 const relinked = { ...link('env-build', 'Build box'), origin: 'https://new-build.example:8000', created_at: '2026-11-24T00:05:00Z' }
 const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
 /** A Spark backend behind the real environments client: mutations change what later listings return. */
-function stubBackend(seed: { tokens?: Token[]; links?: Link[]; replies?: Record<string, unknown> } = {}) {
+function stubBackend(seed: { tokens?: Token[]; links?: Link[]; sharing?: Partial<LanSharingStatus>; replies?: Record<string, unknown> } = {}) {
     const backend = {
         tokens: seed.tokens ?? [],
         links: seed.links ?? [],
+        sharing: defaultSharing(seed.sharing),
         /** Overrides keyed by URL for a GET, else by "METHOD url": a JSON body, or a function returning the response (or undefined to pass). */
         replies: seed.replies ?? {},
         /** Every non-GET request, as "METHOD url". */
@@ -57,15 +90,64 @@ function stubBackend(seed: { tokens?: Token[]; links?: Link[]; replies?: Record<
             return json({ ok: true })
         }
         if (method === 'POST' && url === LINKS) {
-            const body = JSON.parse(String(init?.body)) as { expected_id: string; label: string }
-            const created = link(body.expected_id, body.label)
+            const body = JSON.parse(String(init?.body)) as { invite?: string; expected_id?: string; label?: string; cert_sha256?: string }
+            const created = body.invite
+                ? (() => {
+                    const preview = parseInvitePreview(body.invite)
+                    return {
+                        environment_id: preview.environment_id,
+                        origin: preview.origins[0],
+                        label: body.label?.trim() || preview.display_name,
+                        cert_sha256: 'a'.repeat(64),
+                        created_at: '2026-11-23T00:00:00Z',
+                    }
+                })()
+                : link(body.expected_id ?? '', body.label ?? '', body.cert_sha256)
             backend.links = [...backend.links.filter((row) => row.environment_id !== created.environment_id), created]
             return json(created)
+        }
+        if (method === 'PUT' && url === SHARING) {
+            const body = JSON.parse(String(init?.body)) as { enabled: boolean; confirmed?: boolean; port?: number }
+            if (body.enabled && !body.confirmed) {
+                return json({ detail: 'Enabling LAN sharing requires explicit confirmation.' }, 400)
+            }
+            backend.sharing = body.enabled
+                ? defaultSharing({
+                    enabled: true,
+                    active: true,
+                    port: body.port ?? 42123,
+                    cert_sha256: 'a'.repeat(64),
+                    origins: [`https://192.168.1.10:${body.port ?? 42123}`],
+                })
+                : defaultSharing({ enabled: false, active: false })
+            return json(backend.sharing)
+        }
+        if (method === 'POST' && url === INVITES) {
+            if (!backend.sharing.active) {
+                return json({ detail: 'LAN sharing is not active.' }, 400)
+            }
+            const body = init?.body ? JSON.parse(String(init.body)) as { label?: string } : {}
+            const invite = makeInvite({
+                environment_id: descriptor.environment_id,
+                display_name: descriptor.display_name,
+                code: `invite-code-${backend.mutations.length}`,
+                origins: backend.sharing.origins,
+                cert_sha256: backend.sharing.cert_sha256 ?? 'a'.repeat(64),
+            })
+            return json({
+                invite,
+                environment_id: descriptor.environment_id,
+                display_name: descriptor.display_name,
+                label: body.label ?? '',
+                expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+                origins: backend.sharing.origins,
+            })
         }
         if (method === 'POST' && url === '/workspace/api/environment/pairing-codes') {
             return json({ environment_id: descriptor.environment_id, code: `code-${backend.mutations.length}`, expires_at: new Date(Date.now() + 10 * 60_000).toISOString() })
         }
         if (url === '/environment') return json(descriptor)
+        if (url === SHARING) return json(backend.sharing)
         if (url === TOKENS) return json({ tokens: backend.tokens })
         if (url === LINKS) return json({ links: backend.links })
         return json({ detail: `No route for ${method} ${url}` }, 404)
@@ -78,6 +160,15 @@ const card = (active = true) => <DialogProvider><EnvironmentLinksCard active={ac
 const stubClipboard = (clipboard: Partial<Clipboard> | undefined) =>
     vi.spyOn(navigator, 'clipboard', 'get').mockReturnValue(clipboard as Clipboard)
 const statusText = () => screen.queryByRole('status')?.textContent ?? ''
+const openAdvanced = async (user: User) => {
+    const summary = screen.getByText('Advanced')
+    const details = summary.closest('details')
+    if (details && !details.open) await user.click(summary)
+}
+const confirmDialogButton = async (user: User, name: string) => {
+    const dialog = await screen.findByRole('alertdialog')
+    await user.click(within(dialog).getByRole('button', { name }))
+}
 
 afterEach(() => {
     vi.useRealTimers()
@@ -120,25 +211,26 @@ it('keeps the token authenticating this connection from being revoked', async ()
 const mutations = [
     ['revoke', async (user: User) => {
         await user.click(screen.getByRole('button', { name: 'Revoke CI runner' }))
-        await user.click(await screen.findByRole('button', { name: 'Revoke token' }))
+        await confirmDialogButton(user, 'Revoke access')
         return () => {
             expect(screen.getByText('Revoked')).toBeInTheDocument()
             expect(screen.queryByRole('button', { name: 'Revoke CI runner' })).not.toBeInTheDocument()
         }
     }],
     ['add', async (user: User) => {
+        await openAdvanced(user)
         await user.type(screen.getByLabelText('Remote origin'), 'https://env-gpu.example:8000')
         await user.type(screen.getByLabelText('Remote environment ID'), 'env-gpu')
         await user.type(screen.getByLabelText('Pairing code'), 'code-xyz')
         await user.type(screen.getByLabelText('Link label (optional)'), 'GPU')
         await user.click(screen.getByRole('button', { name: 'Add link' }))
-        return () => expect(screen.getByRole('button', { name: 'Remove link GPU' })).toBeInTheDocument()
+        return () => expect(screen.getByRole('button', { name: 'Remove GPU' })).toBeInTheDocument()
     }],
     ['remove', async (user: User) => {
-        await user.click(screen.getByRole('button', { name: 'Remove link Build box' }))
-        await user.click(await screen.findByRole('button', { name: 'Remove link' }))
+        await user.click(screen.getByRole('button', { name: 'Remove Build box' }))
+        await confirmDialogButton(user, 'Remove')
         return () => {
-            expect(screen.queryByRole('button', { name: 'Remove link Build box' })).not.toBeInTheDocument()
+            expect(screen.queryByRole('button', { name: 'Remove Build box' })).not.toBeInTheDocument()
             expect(screen.queryByRole('button', { name: 'Projects on Build box' })).not.toBeInTheDocument()
         }
     }],
@@ -230,7 +322,7 @@ it('shows a revoke that succeeds before a reopened card first lists its tokens, 
     backend.replies[`POST ${TOKENS}/tok-ci/revoke`] = () => new Promise<undefined>((resolve) => { finishRevoke = () => resolve(undefined) })
     const settings = render(card())
     await user.click(await screen.findByRole('button', { name: 'Revoke CI runner' }))
-    await user.click(await screen.findByRole('button', { name: 'Revoke token' }))
+    await confirmDialogButton(user, 'Revoke access')
     await waitFor(() => expect(backend.mutations).toEqual([`POST ${TOKENS}/tok-ci/revoke`]))
 
     // The reopened card's first token listing is held; token listings after it fail.
@@ -247,7 +339,7 @@ it('shows a revoke that succeeds before a reopened card first lists its tokens, 
 
     await act(async () => finishRevoke())
     expect(await screen.findByText('Revoked')).toBeInTheDocument()
-    expect(screen.getByText('CI runner')).toBeInTheDocument()
+    expect(screen.getByText(/tok-ci · CI runner/)).toBeInTheDocument()
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not load peer tokens: Token listing failed')
 
     await act(async () => held[0]())
@@ -263,8 +355,8 @@ it('keeps a replacement a reopened card listed when the removal of the old link 
     let finishDelete = () => {}
     backend.replies[`DELETE ${LINKS}/env-build`] = () => new Promise<Response>((resolve) => { finishDelete = () => resolve(json({ ok: true })) })
     const settings = render(card())
-    await user.click(await screen.findByRole('button', { name: 'Remove link Build box' }))
-    await user.click(await screen.findByRole('button', { name: 'Remove link' }))
+    await user.click(await screen.findByRole('button', { name: 'Remove Build box' }))
+    await confirmDialogButton(user, 'Remove')
     await waitFor(() => expect(backend.mutations).toEqual([`DELETE ${LINKS}/env-build`]))
 
     // The server removes the old link and another tab relinks env-build; the reopened card lists the replacement before
@@ -279,10 +371,11 @@ it('keeps a replacement a reopened card listed when the removal of the old link 
     await act(async () => finishDelete())
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not load linked environments: Link listing failed')
     expect(screen.getByText(/https:\/\/new-build\.example:8000/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Remove link Build box' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove Build box' })).toBeInTheDocument()
 })
 
 async function addGpu(user: User, label: string, code: string) {
+    await openAdvanced(user)
     await user.type(screen.getByLabelText('Remote origin'), 'https://env-gpu.example:8000')
     await user.type(screen.getByLabelText('Remote environment ID'), 'env-gpu')
     await user.type(screen.getByLabelText('Pairing code'), code)
@@ -314,43 +407,43 @@ it('shows a late add in a reopened card in place of the link it replaced, even o
     const replaced = { ...link('env-gpu', 'Old GPU'), origin: 'https://old-gpu.example:8000', created_at: '2026-11-25T00:00:00Z' }
     const backend = stubBackend({ links: [replaced] })
     const settings = render(card())
-    await screen.findByRole('button', { name: 'Remove link Old GPU' })
+    await screen.findByRole('button', { name: 'Remove Old GPU' })
     const finishAdd = await addGpuHeld(user, backend)
 
     // The reopened card lists the old link before the add is saved.
     settings.unmount()
     render(card())
-    expect(await screen.findByRole('button', { name: 'Remove link Old GPU' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Remove Old GPU' })).toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
 
     backend.replies[LINKS] = () => json({ detail: 'link listing failed' }, 500)
     await act(async () => finishAdd())
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not load linked environments: Link listing failed')
-    expect(screen.getByRole('button', { name: 'Remove link GPU' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Remove link Old GPU' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove GPU' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove Old GPU' })).not.toBeInTheDocument()
 })
 
 it('keeps a link a reopened card listed and then removed absent when its add succeeds late, beside a failed follow-up listing', async () => {
     const user = userEvent.setup()
     const backend = stubBackend()
     const settings = render(card())
-    await screen.findByText('No linked environments configured.')
+    await screen.findByText('No machines connected yet.')
     const finishAdd = await addGpuHeld(user, backend)
 
     // The server saves GPU, and the reopened card lists it and removes it while the add's response is on its way.
     settings.unmount()
     backend.links = [link('env-gpu', 'GPU')]
     render(card())
-    await user.click(await screen.findByRole('button', { name: 'Remove link GPU' }))
-    await user.click(await screen.findByRole('button', { name: 'Remove link' }))
-    await waitFor(() => expect(statusText()).toBe('Removed link to GPU.'))
+    await user.click(await screen.findByRole('button', { name: 'Remove GPU' }))
+    await confirmDialogButton(user, 'Remove')
+    await waitFor(() => expect(statusText()).toBe('Removed GPU.'))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
     expect(backend.mutations).toEqual([`POST ${LINKS}`, `DELETE ${LINKS}/env-gpu`])
 
     backend.replies[LINKS] = () => json({ detail: 'link listing failed' }, 500)
     await act(async () => finishAdd(json(link('env-gpu', 'GPU'))))
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not load linked environments: Link listing failed')
-    expect(screen.queryByRole('button', { name: 'Remove link GPU' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove GPU' })).not.toBeInTheDocument()
     expect(backend.links).toEqual([])
 })
 
@@ -361,20 +454,20 @@ it.each([
     const user = userEvent.setup()
     const backend = stubBackend()
     const settings = render(card())
-    await screen.findByText('No linked environments configured.')
+    await screen.findByText('No machines connected yet.')
     const finishFirst = await addGpuHeld(user, backend)
 
     // The reopened card links env-gpu again with another pairing code, as GPU 2, while the first add is pending, and
     // link listings fail from here on. The first add is saved after the second, or before it.
     settings.unmount()
     render(card())
-    await screen.findByText('No linked environments configured.')
+    await screen.findByText('No machines connected yet.')
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
     backend.replies[LINKS] = () => json({ detail: 'link listing failed' }, 500)
     const finishSecond = order === 'second' ? holdAdd(backend) : () => {}
     await addGpu(user, 'GPU 2', 'code-b')
     await waitFor(() => expect(backend.mutations).toEqual([`POST ${LINKS}`, `POST ${LINKS}`]))
-    if (order === 'first') expect(await screen.findByRole('button', { name: 'Remove link GPU 2' })).toBeInTheDocument()
+    if (order === 'first') expect(await screen.findByRole('button', { name: 'Remove GPU 2' })).toBeInTheDocument()
     await act(async () => finishFirst())
     await act(async () => finishSecond())
 
@@ -382,8 +475,8 @@ it.each([
     expect(backend.links).toEqual([link('env-gpu', saved)])
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
     expect(screen.getByRole('alert')).toHaveTextContent('Could not load linked environments: Link listing failed')
-    expect(screen.getByRole('button', { name: `Remove link ${saved}` })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: `Remove link ${replaced}` })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: `Remove ${saved}` })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: `Remove ${replaced}` })).not.toBeInTheDocument()
 })
 
 it.each([
@@ -399,7 +492,7 @@ it.each([
     const gpu2 = { ...link('env-gpu', 'GPU 2'), created_at: addSavedFirst ? '2026-11-24T00:00:02Z' : '2026-11-24T00:00:01Z' }
     const save = (row: Link) => { backend.links = [...backend.links.filter((other) => other.environment_id !== row.environment_id), row] }
     const settings = render(card())
-    await screen.findByText('No linked environments configured.')
+    await screen.findByText('No machines connected yet.')
     const finishAdd = await addGpuHeld(user, backend)
 
     // Another tab relinks env-gpu as GPU 2 and the reopened card lists it, or the reopened card relinks it itself with
@@ -410,7 +503,7 @@ it.each([
         save(gpu2)
     }
     render(card())
-    await (relinkHere ? screen.findByText('No linked environments configured.') : screen.findByRole('button', { name: 'Remove link GPU 2' }))
+    await (relinkHere ? screen.findByText('No machines connected yet.') : screen.findByRole('button', { name: 'Remove GPU 2' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
     backend.replies[LINKS] = () => json({ detail: 'link listing failed' }, 500)
     if (relinkHere) {
@@ -420,7 +513,7 @@ it.each([
         await waitFor(() => expect(backend.mutations).toEqual([`POST ${LINKS}`, `POST ${LINKS}`]))
         save(gpu2)
         await act(async () => finishRelink(json(gpu2)))
-        expect(await screen.findByRole('button', { name: 'Remove link GPU 2' })).toBeInTheDocument()
+        expect(await screen.findByRole('button', { name: 'Remove GPU 2' })).toBeInTheDocument()
     }
     if (!addSavedFirst) save(gpu)
     await act(async () => finishAdd(json(gpu)))
@@ -429,8 +522,8 @@ it.each([
     expect(backend.links).toEqual([addSavedFirst ? gpu2 : gpu])
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
     expect(screen.getByRole('alert')).toHaveTextContent('Could not load linked environments: Link listing failed')
-    expect(screen.getByRole('button', { name: `Remove link ${saved}` })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: `Remove link ${replaced}` })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: `Remove ${saved}` })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: `Remove ${replaced}` })).not.toBeInTheDocument()
 })
 
 it.each([
@@ -443,7 +536,7 @@ it.each([
     const first = { ...link('env-gpu', 'GPU'), created_at: '2026-11-24T00:00:01Z' }
     const later = { ...first, created_at: '2026-11-24T00:00:02Z' }
     const settings = render(card())
-    await screen.findByText('No linked environments configured.')
+    await screen.findByText('No machines connected yet.')
     const finishAdd = await addGpuHeld(user, backend)
 
     // The add is saved, or another tab links env-gpu, before Settings reopens; the reopened card lists that link and
@@ -453,8 +546,8 @@ it.each([
     const reopened = render(card())
     let finishDelete = () => {}
     backend.replies[`DELETE ${LINKS}/env-gpu`] = () => new Promise<undefined>((resolve) => { finishDelete = () => resolve(undefined) })
-    await user.click(await screen.findByRole('button', { name: 'Remove link GPU' }))
-    await user.click(await screen.findByRole('button', { name: 'Remove link' }))
+    await user.click(await screen.findByRole('button', { name: 'Remove GPU' }))
+    await confirmDialogButton(user, 'Remove')
     await waitFor(() => expect(backend.mutations).toEqual([`POST ${LINKS}`, `DELETE ${LINKS}/env-gpu`]))
 
     // Settings reopens again and link listings fail from then on. The deletion is confirmed; then the add, unless it was
@@ -470,8 +563,8 @@ it.each([
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
     expect(screen.getByRole('alert')).toHaveTextContent('Could not load linked environments: Link listing failed')
-    if (addSavedFirst) expect(screen.queryByRole('button', { name: 'Remove link GPU' })).not.toBeInTheDocument()
-    else expect(screen.getByRole('button', { name: 'Remove link GPU' })).toBeInTheDocument()
+    if (addSavedFirst) expect(screen.queryByRole('button', { name: 'Remove GPU' })).not.toBeInTheDocument()
+    else expect(screen.getByRole('button', { name: 'Remove GPU' })).toBeInTheDocument()
     expect(backend.links).toEqual(addSavedFirst ? [] : [later])
 })
 
@@ -482,7 +575,7 @@ it.each([
     const user = userEvent.setup()
     const backend = stubBackend({ links: [link('env-gpu', 'GPU')] })
     const settings = render(card())
-    await screen.findByRole('button', { name: 'Remove link GPU' })
+    await screen.findByRole('button', { name: 'Remove GPU' })
     // The user pairs env-gpu again with a new code at the same origin and label; the server saves it within the same
     // second as the earlier pairing, so both have the same public fields. The add is held.
     const finishAdd = await addGpuHeld(user, backend)
@@ -490,22 +583,22 @@ it.each([
     // The reopened card lists the earlier pairing, which is then removed: here, or from another tab and seen on Refresh.
     settings.unmount()
     render(card())
-    await screen.findByRole('button', { name: 'Remove link GPU' })
+    await screen.findByRole('button', { name: 'Remove GPU' })
     if (removeHere) {
-        await user.click(screen.getByRole('button', { name: 'Remove link GPU' }))
-        await user.click(await screen.findByRole('button', { name: 'Remove link' }))
+        await user.click(screen.getByRole('button', { name: 'Remove GPU' }))
+        await confirmDialogButton(user, 'Remove')
     } else {
         await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
         backend.links = []
         await user.click(screen.getByRole('button', { name: 'Refresh' }))
     }
-    expect(await screen.findByText('No linked environments configured.')).toBeInTheDocument()
+    expect(await screen.findByText('No machines connected yet.')).toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
 
     backend.replies[LINKS] = () => json({ detail: 'link listing failed' }, 500)
     await act(async () => finishAdd())
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not load linked environments: Link listing failed')
-    expect(screen.getByRole('button', { name: 'Remove link GPU' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove GPU' })).toBeInTheDocument()
     expect(backend.links).toEqual([link('env-gpu', 'GPU')])
     expect(backend.mutations).toEqual(removeHere ? [`POST ${LINKS}`, `DELETE ${LINKS}/env-gpu`] : [`POST ${LINKS}`])
 })
@@ -523,7 +616,7 @@ it('drops a Projects result from the previous pairing once a relink with the sam
     await waitFor(() => expect(statusText()).toBe('Linked GPU.'))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
     expect(backend.links).toEqual([link('env-gpu', 'GPU')])
-    expect(screen.getByRole('button', { name: 'Remove link GPU' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove GPU' })).toBeInTheDocument()
     expect(screen.queryByText(/Peer rejected token/)).not.toBeInTheDocument()
 })
 
@@ -533,12 +626,12 @@ it.each(['add', 'removal'] as const)('keeps a pending %s confirmed in a reopened
     const settings = render(card())
     let finishChange = () => {}
     if (change === 'add') {
-        await screen.findByRole('button', { name: 'Remove link Build box' })
+        await screen.findByRole('button', { name: 'Remove Build box' })
         finishChange = await addGpuHeld(user, backend)
     } else {
         backend.replies[`DELETE ${LINKS}/env-gpu`] = () => new Promise<undefined>((resolve) => { finishChange = () => resolve(undefined) })
-        await user.click(await screen.findByRole('button', { name: 'Remove link GPU' }))
-        await user.click(await screen.findByRole('button', { name: 'Remove link' }))
+        await user.click(await screen.findByRole('button', { name: 'Remove GPU' }))
+        await confirmDialogButton(user, 'Remove')
         await waitFor(() => expect(backend.mutations).toEqual([`DELETE ${LINKS}/env-gpu`]))
     }
 
@@ -546,7 +639,7 @@ it.each(['add', 'removal'] as const)('keeps a pending %s confirmed in a reopened
     // the pending change is saved and is held; link listings fail from then on.
     settings.unmount()
     render(card())
-    await user.click(await screen.findByRole('button', { name: 'Remove link Build box' }))
+    await user.click(await screen.findByRole('button', { name: 'Remove Build box' }))
     backend.links = backend.links.map((row) => row.environment_id === 'env-build' ? relinked : row)
     const held: Array<() => void> = []
     backend.replies[LINKS] = () => {
@@ -554,7 +647,7 @@ it.each(['add', 'removal'] as const)('keeps a pending %s confirmed in a reopened
         backend.replies[LINKS] = () => json({ detail: 'link listing failed' }, 500)
         return new Promise<Response>((resolve) => held.push(() => resolve(answer)))
     }
-    await user.click(await screen.findByRole('button', { name: 'Remove link' }))
+    await confirmDialogButton(user, 'Remove')
     await waitFor(() => expect(held).toHaveLength(1))
 
     // The pending change is saved and confirmed, and its follow-up listing fails; then the check returns.
@@ -566,8 +659,8 @@ it.each(['add', 'removal'] as const)('keeps a pending %s confirmed in a reopened
     expect(screen.getByRole('alert')).toHaveTextContent('Could not load linked environments: Link listing failed')
     expect(screen.getByText(/https:\/\/new-build\.example:8000/)).toBeInTheDocument()
     expect(screen.queryByText(/https:\/\/env-build\.example:8000/)).not.toBeInTheDocument()
-    if (change === 'add') expect(screen.getByRole('button', { name: 'Remove link GPU' })).toBeInTheDocument()
-    else expect(screen.queryByRole('button', { name: 'Remove link GPU' })).not.toBeInTheDocument()
+    if (change === 'add') expect(screen.getByRole('button', { name: 'Remove GPU' })).toBeInTheDocument()
+    else expect(screen.queryByRole('button', { name: 'Remove GPU' })).not.toBeInTheDocument()
     expect(backend.mutations).toEqual([change === 'add' ? `POST ${LINKS}` : `DELETE ${LINKS}/env-gpu`])
 })
 
@@ -579,8 +672,8 @@ it('shows a failure that lands while Settings is closed in the next card to open
         failDelete = () => resolve(json({ detail: 'database is locked' }, 500))
     })
     const settings = render(card())
-    await user.click(await screen.findByRole('button', { name: 'Remove link Build box' }))
-    await user.click(await screen.findByRole('button', { name: 'Remove link' }))
+    await user.click(await screen.findByRole('button', { name: 'Remove Build box' }))
+    await confirmDialogButton(user, 'Remove')
     await waitFor(() => expect(backend.mutations).toEqual([`DELETE ${LINKS}/env-build`]))
 
     settings.unmount()
@@ -595,20 +688,20 @@ it('waits for a listing before saying no links remain after removing the last vi
     const user = userEvent.setup()
     const backend = stubBackend({ links: [link('env-build', 'Build box')] })
     render(card())
-    await user.click(await screen.findByRole('button', { name: 'Remove link Build box' }))
+    await user.click(await screen.findByRole('button', { name: 'Remove Build box' }))
 
     // The listing after the DELETE is slow and finds a link added elsewhere meanwhile.
     let release!: () => void
     backend.replies[LINKS] = () => backend.mutations.length
         ? new Promise<Response>((resolve) => { release = () => resolve(json({ links: [link('env-gpu', 'GPU')] })) })
         : undefined
-    await user.click(await screen.findByRole('button', { name: 'Remove link' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove link Build box' })).not.toBeInTheDocument())
-    expect(screen.queryByText('No linked environments configured.')).not.toBeInTheDocument()
+    await confirmDialogButton(user, 'Remove')
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove Build box' })).not.toBeInTheDocument())
+    expect(screen.queryByText('No machines connected yet.')).not.toBeInTheDocument()
 
     await act(async () => release())
-    expect(await screen.findByRole('button', { name: 'Remove link GPU' })).toBeInTheDocument()
-    expect(screen.queryByText('No linked environments configured.')).not.toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Remove GPU' })).toBeInTheDocument()
+    expect(screen.queryByText('No machines connected yet.')).not.toBeInTheDocument()
 })
 
 it('confirms revoking a token and removing a link, naming each, and sends nothing on cancel', async () => {
@@ -618,8 +711,8 @@ it('confirms revoking a token and removing a link, naming each, and sends nothin
 
     await user.click(await screen.findByRole('button', { name: 'Revoke CI runner' }))
     const revokeDialog = await screen.findByRole('alertdialog')
-    expect(revokeDialog).toHaveTextContent('Revoke peer token?')
-    expect(revokeDialog).toHaveTextContent('CI runner (tok-ci)')
+    expect(revokeDialog).toHaveTextContent('Revoke access?')
+    expect(revokeDialog).toHaveTextContent('CI runner')
     await user.click(within(revokeDialog).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     expect(backend.mutations).toEqual([])
@@ -627,25 +720,26 @@ it('confirms revoking a token and removing a link, naming each, and sends nothin
     await waitFor(() => expect(screen.getByRole('button', { name: 'Revoke CI runner' })).toHaveFocus())
 
     await user.click(screen.getByRole('button', { name: 'Revoke CI runner' }))
-    await user.click(await screen.findByRole('button', { name: 'Revoke token' }))
+    await confirmDialogButton(user, 'Revoke access')
     expect(await screen.findByText('Revoked')).toBeInTheDocument()
     expect(await screen.findByText(/· revoked 2026-11-24T00:00:00Z/)).toBeInTheDocument()
     expect(backend.mutations).toEqual([`POST ${TOKENS}/tok-ci/revoke`])
 
     backend.mutations.length = 0
-    await user.click(screen.getByRole('button', { name: 'Remove link Build box' }))
+    await user.click(screen.getByRole('button', { name: 'Remove Build box' }))
     const removeDialog = await screen.findByRole('alertdialog')
-    expect(removeDialog).toHaveTextContent('Remove environment link?')
+    expect(removeDialog).toHaveTextContent('Remove Build box?')
     expect(removeDialog).toHaveTextContent('Build box (https://env-build.example:8000)')
-    expect(removeDialog).toHaveTextContent('open delegations pause')
+    expect(removeDialog).toHaveTextContent('forgets this connection on this machine')
+    expect(removeDialog).toHaveTextContent('does not revoke access on Build box')
     await user.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     expect(backend.mutations).toEqual([])
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove link Build box' })).toHaveFocus())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove Build box' })).toHaveFocus())
 
-    await user.click(screen.getByRole('button', { name: 'Remove link Build box' }))
-    await user.click(await screen.findByRole('button', { name: 'Remove link' }))
-    expect(await screen.findByText('No linked environments configured.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Remove Build box' }))
+    await confirmDialogButton(user, 'Remove')
+    expect(await screen.findByText('No machines connected yet.')).toBeInTheDocument()
     expect(backend.mutations).toEqual([`DELETE ${LINKS}/env-build`])
 })
 
@@ -656,7 +750,7 @@ it.each([
     const user = userEvent.setup()
     const backend = stubBackend({ links: [link('env-build', 'Build box')] })
     render(card())
-    await screen.findByRole('button', { name: 'Remove link Build box' })
+    await screen.findByRole('button', { name: 'Remove Build box' })
 
     // Optionally, a slow Refresh is in flight while Remove waits for confirmation.
     let finishRefresh = () => {}
@@ -667,7 +761,7 @@ it.each([
         }
         await user.click(screen.getByRole('button', { name: 'Refresh' }))
     }
-    await user.click(screen.getByRole('button', { name: 'Remove link Build box' }))
+    await user.click(screen.getByRole('button', { name: 'Remove Build box' }))
     const staleDialog = await screen.findByRole('alertdialog')
     expect(staleDialog).toHaveTextContent('Build box (https://env-build.example:8000)')
     // Another tab relinks env-build at a new origin.
@@ -675,18 +769,18 @@ it.each([
     await act(async () => finishRefresh())
     expect(screen.queryByText(/https:\/\/new-build\.example:8000/) !== null).toBe(refreshes)
 
-    await user.click(within(staleDialog).getByRole('button', { name: 'Remove link' }))
+    await user.click(within(staleDialog).getByRole('button', { name: 'Remove' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('The link to Build box changed since you chose to remove it, so nothing was removed.')
     expect(backend.mutations).toEqual([])
     expect(backend.links).toHaveLength(1)
     expect(screen.getByText(/https:\/\/new-build\.example:8000/)).toBeInTheDocument()
 
     // The current link can be reviewed and removed.
-    await user.click(screen.getByRole('button', { name: 'Remove link Build box' }))
+    await user.click(screen.getByRole('button', { name: 'Remove Build box' }))
     const currentDialog = await screen.findByRole('alertdialog')
     expect(currentDialog).toHaveTextContent('Build box (https://new-build.example:8000)')
-    await user.click(within(currentDialog).getByRole('button', { name: 'Remove link' }))
-    expect(await screen.findByText('No linked environments configured.')).toBeInTheDocument()
+    await user.click(within(currentDialog).getByRole('button', { name: 'Remove' }))
+    expect(await screen.findByText('No machines connected yet.')).toBeInTheDocument()
     expect(backend.mutations).toEqual([`DELETE ${LINKS}/env-build`])
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 })
@@ -698,7 +792,7 @@ it.each([
     const user = userEvent.setup()
     const backend = stubBackend({ links: [link('env-build', 'Build box')] })
     render(card())
-    await screen.findByRole('button', { name: 'Remove link Build box' })
+    await screen.findByRole('button', { name: 'Remove Build box' })
 
     // Link listings are held, each answering with the links the server had when it was asked.
     const held: Array<() => void> = []
@@ -707,10 +801,10 @@ it.each([
         return new Promise<Response>((resolve) => held.push(() => resolve(answer)))
     }
     await user.click(screen.getByRole('button', { name: 'Refresh' }))
-    await user.click(screen.getByRole('button', { name: 'Remove link Build box' }))
+    await user.click(screen.getByRole('button', { name: 'Remove Build box' }))
     // Another tab relinks env-build at a new origin before this one confirms.
     backend.links = [relinked]
-    await user.click(await screen.findByRole('button', { name: 'Remove link' }))
+    await confirmDialogButton(user, 'Remove')
     await waitFor(() => expect(held).toHaveLength(2))
     delete backend.replies[LINKS]
     const [finishRefresh, finishCheck] = held
@@ -756,8 +850,8 @@ it.each([
     render(<WorkspaceLikeApp />)
     const gpuTab = await screen.findByTestId('environment-tab-env-gpu')
     // The card names its environment, as in the notice below, once its descriptor loads.
-    await screen.findByText('env-local-1')
-    await user.click(await screen.findByRole('button', { name: 'Remove link Build box' }))
+    await screen.findByRole('switch', { name: 'Share this machine on my network' })
+    await user.click(await screen.findByRole('button', { name: 'Remove Build box' }))
 
     // The removal's link check is held while the user switches to GPU, which unmounts this card.
     let finishCheck = () => {}
@@ -766,7 +860,7 @@ it.each([
         const answer = json({ links: backend.links })
         return new Promise<Response>((resolve) => { finishCheck = () => resolve(answer) })
     }
-    await user.click(await screen.findByRole('button', { name: 'Remove link' }))
+    await confirmDialogButton(user, 'Remove')
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     await user.click(gpuTab)
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Refresh' })).not.toBeInTheDocument())
@@ -778,9 +872,9 @@ it.each([
         const dialog = await screen.findByRole('alertdialog')
         await act(async () => finishCheck())
         expect(await screen.findByText('You switched environments before the link to Build box on mac-studio was removed, so nothing was removed.')).toBeInTheDocument()
-        expect(dialog).toHaveTextContent('Revoke peer token?')
+        expect(dialog).toHaveTextContent('Revoke access?')
         expect(backend.mutations).toEqual([])
-        await user.click(within(dialog).getByRole('button', { name: 'Revoke token' }))
+        await user.click(within(dialog).getByRole('button', { name: 'Revoke access' }))
         await waitFor(() => expect(backend.mutations).toEqual([`POST ${LINKS}/env-gpu/proxy${TOKENS}/tok-gpu/revoke`]))
     } else {
         await act(async () => finishCheck())
@@ -802,11 +896,11 @@ it('refreshes only cards for the environment a mutation changed once it succeeds
     let finishDelete = () => {}
     backend.replies[`DELETE ${LINKS}/env-build`] = () => new Promise<undefined>((resolve) => { finishDelete = () => resolve(undefined) })
     render(<WorkspaceLikeApp />)
-    await screen.findByText('env-local-1')
+    await screen.findByRole('switch', { name: 'Share this machine on my network' })
 
     // The local removal is sent, then the user switches to GPU before it completes.
-    await user.click(await screen.findByRole('button', { name: 'Remove link Build box' }))
-    await user.click(await screen.findByRole('button', { name: 'Remove link' }))
+    await user.click(await screen.findByRole('button', { name: 'Remove Build box' }))
+    await confirmDialogButton(user, 'Remove')
     await waitFor(() => expect(backend.mutations).toEqual([`DELETE ${LINKS}/env-build`]))
     await user.click(screen.getByTestId('environment-tab-env-gpu'))
     expect(await screen.findByRole('button', { name: 'Revoke GPU runner' })).toBeInTheDocument()
@@ -853,8 +947,8 @@ it.each([
     // Another tab relinks env-build, and removing it here checks the server while the refresh is still in flight.
     backend.links = [relinked]
     hold(LINKS, () => json({ links: backend.links }))
-    await user.click(screen.getByRole('button', { name: 'Remove link Build box' }))
-    await user.click(await screen.findByRole('button', { name: 'Remove link' }))
+    await user.click(screen.getByRole('button', { name: 'Remove Build box' }))
+    await confirmDialogButton(user, 'Remove')
     await waitFor(() => expect(held).toHaveLength(1))
     const [finishCheck] = held
 
@@ -890,14 +984,14 @@ it('keeps a replacement saved at the same origin in the same second under anothe
     const user = userEvent.setup()
     const backend = stubBackend({ links: [link('env-build', 'Build box')] })
     render(card())
-    await user.click(await screen.findByRole('button', { name: 'Remove link Build box' }))
+    await user.click(await screen.findByRole('button', { name: 'Remove Build box' }))
 
     // Another tab relinks env-build at the same origin, within the same second, as Build box 2.
     backend.links = [link('env-build', 'Build box 2')]
-    await user.click(await screen.findByRole('button', { name: 'Remove link' }))
+    await confirmDialogButton(user, 'Remove')
     expect(await screen.findByRole('alert')).toHaveTextContent('The link to Build box changed since you chose to remove it, so nothing was removed.')
     expect(backend.mutations).toEqual([])
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove link Build box 2' })).toHaveFocus())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove Build box 2' })).toHaveFocus())
 })
 
 it('leaves focus on a usable control in the card after revoking the last token that can be revoked', async () => {
@@ -906,8 +1000,8 @@ it('leaves focus on a usable control in the card after revoking the last token t
     render(card())
 
     await user.click(await screen.findByRole('button', { name: 'Revoke CI runner' }))
-    await user.click(await screen.findByRole('button', { name: 'Revoke token' }))
-    await waitFor(() => expect(statusText()).toBe('Revoked token CI runner.'))
+    await confirmDialogButton(user, 'Revoke access')
+    await waitFor(() => expect(statusText()).toBe('Revoked access for CI runner.'))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toHaveFocus())
 })
 
@@ -919,19 +1013,19 @@ it('keeps focus on the control behind a failed revoke or removal, or in its sect
     render(card())
 
     await user.click(await screen.findByRole('button', { name: 'Revoke CI runner' }))
-    await user.click(await screen.findByRole('button', { name: 'Revoke token' }))
+    await confirmDialogButton(user, 'Revoke access')
     expect(await screen.findByRole('alert')).toHaveTextContent('Database is locked')
     await waitFor(() => expect(screen.getByRole('button', { name: 'Revoke CI runner' })).toHaveFocus())
 
-    await user.click(screen.getByRole('button', { name: 'Remove link GPU' }))
-    await user.click(await screen.findByRole('button', { name: 'Remove link' }))
+    await user.click(screen.getByRole('button', { name: 'Remove GPU' }))
+    await confirmDialogButton(user, 'Remove')
     await waitFor(() => expect(backend.mutations).toContain(`DELETE ${LINKS}/env-gpu`))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove link GPU' })).toHaveFocus())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove GPU' })).toHaveFocus())
 
     // Another tab removes Build box while its removal is confirmed here, so its row and Remove button go.
-    await user.click(screen.getByRole('button', { name: 'Remove link Build box' }))
+    await user.click(screen.getByRole('button', { name: 'Remove Build box' }))
     backend.links = backend.links.filter((row) => row.environment_id !== 'env-build')
-    await user.click(await screen.findByRole('button', { name: 'Remove link' }))
+    await confirmDialogButton(user, 'Remove')
     expect(await screen.findByRole('alert')).toHaveTextContent('The link to Build box changed since you chose to remove it')
     await waitFor(() => expect(screen.getByRole('button', { name: 'Switch to GPU' })).toHaveFocus())
     expect(backend.mutations).toEqual([`POST ${TOKENS}/tok-ci/revoke`, `DELETE ${LINKS}/env-gpu`])
@@ -946,6 +1040,7 @@ it.each([
     stubClipboard({ writeText: vi.fn().mockRejectedValue(new DOMException('Denied', 'NotAllowedError')) })
     render(card())
     await screen.findByRole('button', { name: 'Revoke CI runner' })
+    await openAdvanced(user)
 
     let finishRefresh = () => {}
     backend.replies[TOKENS] = () => {
@@ -970,6 +1065,7 @@ it('clears an earlier listing alert once a copy succeeds', async () => {
     render(card())
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not load peer tokens: Tokens table missing')
+    await openAdvanced(user)
     await user.click(screen.getByRole('button', { name: 'Copy ID' }))
     await waitFor(() => expect(statusText()).toBe('Copied environment ID.'))
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
@@ -1007,7 +1103,7 @@ it('keeps the rows of a listing that finished during a removal check that then f
     const user = userEvent.setup()
     const backend = stubBackend({ links: [link('env-build', 'Build box')] })
     const view = render(card())
-    await user.click(await screen.findByRole('button', { name: 'Remove link Build box' }))
+    await user.click(await screen.findByRole('button', { name: 'Remove Build box' }))
 
     // Another tab relinks env-build before this one confirms; the removal's check is held.
     backend.links = [relinked]
@@ -1017,18 +1113,18 @@ it('keeps the rows of a listing that finished during a removal check that then f
         const answer = json({ links: backend.links })
         return new Promise<Response>((resolve) => { finishCheck = () => resolve(answer) })
     }
-    await user.click(await screen.findByRole('button', { name: 'Remove link' }))
+    await confirmDialogButton(user, 'Remove')
     await waitFor(() => expect(backend.replies[LINKS]).toBeUndefined())
 
     // Meanwhile another tab links GPU, and returning to this tab lists it.
     backend.links = [...backend.links, link('env-gpu', 'GPU')]
     view.rerender(card(false))
     view.rerender(card(true))
-    expect(await screen.findByRole('button', { name: 'Remove link GPU' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Remove GPU' })).toBeInTheDocument()
 
     await act(async () => finishCheck())
     expect(await screen.findByRole('alert')).toHaveTextContent('The link to Build box changed since you chose to remove it')
-    expect(screen.getByRole('button', { name: 'Remove link GPU' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove GPU' })).toBeInTheDocument()
     expect(screen.getByText(/https:\/\/new-build\.example:8000/)).toBeInTheDocument()
     expect(backend.mutations).toEqual([])
 })
@@ -1044,7 +1140,7 @@ it.each([
     const user = userEvent.setup()
     const backend = stubBackend({ tokens: [token('tok-ci', 'CI runner')], links: [link('env-build', 'Build box')] })
     const view = render(card())
-    await user.click(await screen.findByRole('button', { name: 'Remove link Build box' }))
+    await user.click(await screen.findByRole('button', { name: 'Remove Build box' }))
 
     // Another tab relinks env-build before this one confirms. The removal's check finds the replacement; the refresh from
     // returning to System loads a renamed descriptor and a revoked token, and either fails to list links, lists GPU,
@@ -1065,7 +1161,7 @@ it.each([
         }
         return hold(json({ links: backend.links }))
     }
-    await user.click(await screen.findByRole('button', { name: 'Remove link' }))
+    await confirmDialogButton(user, 'Remove')
     await waitFor(() => expect(held).toHaveLength(1))
     backend.replies['/environment'] = { ...descriptor, display_name: 'mac-studio-renamed' }
     backend.tokens = [{ ...token('tok-ci', 'CI runner'), revoked_at: '2026-11-24T00:00:00Z' }]
@@ -1085,7 +1181,7 @@ it.each([
     } else {
         expect(alert).not.toHaveTextContent('Could not load linked environments')
     }
-    if (outcome === 'lists newer links') expect(screen.getByRole('button', { name: 'Remove link GPU' })).toBeInTheDocument()
+    if (outcome === 'lists newer links') expect(screen.getByRole('button', { name: 'Remove GPU' })).toBeInTheDocument()
     expect(screen.getByText(/https:\/\/new-build\.example:8000/)).toBeInTheDocument()
     expect(screen.queryByText(/https:\/\/env-build\.example:8000/)).not.toBeInTheDocument()
     expect(screen.getByText('mac-studio-renamed')).toBeInTheDocument()
@@ -1100,18 +1196,19 @@ it('updates the environment switcher without a reload when links are added and r
     const tabs = () => within(screen.getByRole('tablist', { name: 'Spark environments' })).getAllByRole('tab').map((tab) => tab.textContent)
     await waitFor(() => expect(tabs()).toEqual(['mac-studio(local)', 'Build box']))
 
+    await openAdvanced(user)
     await user.type(await screen.findByLabelText('Remote origin'), '  https://env-gpu.example:8000 ')
     await user.type(screen.getByLabelText('Remote environment ID'), 'env-gpu')
     await user.type(screen.getByLabelText('Pairing code'), 'code-xyz')
     await user.type(screen.getByLabelText('Link label (optional)'), 'GPU')
     await user.click(screen.getByRole('button', { name: 'Add link' }))
-    expect(await screen.findByRole('button', { name: 'Remove link GPU' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Remove GPU' })).toBeInTheDocument()
     expect(backend.bodies).toEqual([{ origin: 'https://env-gpu.example:8000', expected_id: 'env-gpu', code: 'code-xyz', label: 'GPU' }])
     await waitFor(() => expect(tabs()).toEqual(['mac-studio(local)', 'Build box', 'GPU']))
 
-    await user.click(screen.getByRole('button', { name: 'Remove link Build box' }))
-    await user.click(await screen.findByRole('button', { name: 'Remove link' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove link Build box' })).not.toBeInTheDocument())
+    await user.click(screen.getByRole('button', { name: 'Remove Build box' }))
+    await confirmDialogButton(user, 'Remove')
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove Build box' })).not.toBeInTheDocument())
     await waitFor(() => expect(tabs()).toEqual(['mac-studio(local)', 'GPU']))
 })
 
@@ -1131,10 +1228,10 @@ it.each([
 it('shows empty states only after a section loads, and errors instead when it fails', async () => {
     stubBackend()
     const view = render(card())
-    expect(screen.queryByText('No peer tokens issued yet.')).not.toBeInTheDocument()
-    expect(screen.queryByText('No linked environments configured.')).not.toBeInTheDocument()
-    expect(await screen.findByText('No peer tokens issued yet.')).toBeInTheDocument()
-    expect(screen.getByText('No linked environments configured.')).toBeInTheDocument()
+    expect(screen.queryByText('No other machines have access to this machine.')).not.toBeInTheDocument()
+    expect(screen.queryByText('No machines connected yet.')).not.toBeInTheDocument()
+    expect(await screen.findByText('No other machines have access to this machine.')).toBeInTheDocument()
+    expect(screen.getByText('No machines connected yet.')).toBeInTheDocument()
     view.unmount()
 
     stubBackend({ replies: { [TOKENS]: () => json({ detail: 'tokens table missing' }, 500), [LINKS]: () => json({ detail: 'links table missing' }, 500) } })
@@ -1142,9 +1239,9 @@ it('shows empty states only after a section loads, and errors instead when it fa
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('Could not load peer tokens: Tokens table missing')
     expect(alert).toHaveTextContent('Could not load linked environments: Links table missing')
-    expect(screen.getByText('env-local-1')).toBeInTheDocument()
-    expect(screen.queryByText('No peer tokens issued yet.')).not.toBeInTheDocument()
-    expect(screen.queryByText('No linked environments configured.')).not.toBeInTheDocument()
+    expect(screen.getByText('mac-studio')).toBeInTheDocument()
+    expect(screen.queryByText('No other machines have access to this machine.')).not.toBeInTheDocument()
+    expect(screen.queryByText('No machines connected yet.')).not.toBeInTheDocument()
 })
 
 it('clears an earlier success status when Projects discovery fails', async () => {
@@ -1152,6 +1249,7 @@ it('clears an earlier success status when Projects discovery fails', async () =>
     stubBackend({ links: [link('env-build', 'Build box')], replies: { [`${LINKS}/env-build/projects`]: () => json({ detail: 'peer unreachable' }, 502) } })
     render(card())
 
+    await openAdvanced(user)
     await user.click(await screen.findByRole('button', { name: 'Create pairing code' }))
     await waitFor(() => expect(statusText()).toBe('Created a single-use pairing code.'))
     await user.click(screen.getByRole('button', { name: 'Projects on Build box' }))
@@ -1171,9 +1269,9 @@ function holdFirstProjectsLookup(backend: ReturnType<typeof stubBackend>) {
 }
 
 async function removeBuildBox(user: User) {
-    await user.click(screen.getByRole('button', { name: 'Remove link Build box' }))
-    await user.click(await screen.findByRole('button', { name: 'Remove link' }))
-    await waitFor(() => expect(statusText()).toBe('Removed link to Build box.'))
+    await user.click(screen.getByRole('button', { name: 'Remove Build box' }))
+    await confirmDialogButton(user, 'Remove')
+    await waitFor(() => expect(statusText()).toBe('Removed Build box.'))
 }
 
 it('ignores a Projects lookup that finishes after its link was removed and linked again', async () => {
@@ -1184,6 +1282,7 @@ it('ignores a Projects lookup that finishes after its link was removed and linke
     await user.click(await screen.findByRole('button', { name: 'Projects on Build box' }))
     await removeBuildBox(user)
 
+    await openAdvanced(user)
     await user.type(screen.getByLabelText('Remote origin'), 'https://env-build.example:8000')
     await user.type(screen.getByLabelText('Remote environment ID'), 'env-build')
     await user.type(screen.getByLabelText('Pairing code'), 'code-xyz')
@@ -1209,7 +1308,7 @@ it('ignores a Projects lookup that finishes after its link was removed', async (
 
     await act(async () => obsolete.fail())
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    expect(statusText()).toBe('Removed link to Build box.')
+    expect(statusText()).toBe('Removed Build box.')
 })
 
 it('clears an earlier success status when a later refresh fails', async () => {
@@ -1218,6 +1317,8 @@ it('clears an earlier success status when a later refresh fails', async () => {
     stubClipboard({ writeText: vi.fn().mockResolvedValue(undefined) })
     render(card())
 
+    await screen.findByText('mac-studio')
+    await openAdvanced(user)
     await user.click(await screen.findByRole('button', { name: 'Copy ID' }))
     await waitFor(() => expect(statusText()).toBe('Copied environment ID.'))
 
@@ -1236,6 +1337,8 @@ it.each([
     stubClipboard(clipboard())
     render(card())
 
+    await screen.findByText('mac-studio')
+    await openAdvanced(user)
     await user.click(await screen.findByRole('button', { name: 'Copy ID' }))
     expect(await screen.findByRole('alert')).toHaveTextContent(message('environment ID'))
     expect(statusText()).toBe('')
@@ -1254,6 +1357,8 @@ it('copies the environment ID and pairing code and announces it only once writte
     stubClipboard({ writeText })
     render(card())
 
+    await screen.findByText('mac-studio')
+    await openAdvanced(user)
     await user.click(await screen.findByRole('button', { name: 'Copy ID' }))
     await waitFor(() => expect(statusText()).toBe('Copied environment ID.'))
     expect(writeText).toHaveBeenLastCalledWith('env-local-1')
@@ -1276,7 +1381,8 @@ it('stops offering an expired pairing code: on time, at copy time, on returning 
     const writeText = vi.fn().mockResolvedValue(undefined)
     stubClipboard({ writeText })
     const view = render(card())
-    await screen.findByText('env-local-1')
+    await screen.findByText('mac-studio')
+    await openAdvanced(user)
 
     const createCode = async () => {
         await user.click(screen.getByRole('button', { name: 'Create pairing code' }))
@@ -1354,12 +1460,13 @@ it('keeps a local action failure off a remote card after switching and shows it 
     backend.replies[`${LINKS}/env-gpu/proxy${TOKENS}`] = { tokens: [] }
     backend.replies[`${LINKS}/env-gpu/proxy${LINKS}`] = { links: [] }
     render(<WorkspaceLikeApp />)
-    await screen.findByText('env-local-1')
+    await screen.findByRole('switch', { name: 'Share this machine on my network' })
+    await openAdvanced(user)
 
     await user.click(screen.getByRole('button', { name: 'Create pairing code' }))
     await user.click(await screen.findByTestId('environment-tab-env-gpu'))
     await waitFor(() => expect(getActiveEnvironmentId()).toBe('env-gpu'))
-    await screen.findByText('env-gpu')
+    await screen.findByText('GPU box')
 
     await act(async () => failCode())
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
@@ -1367,4 +1474,257 @@ it('keeps a local action failure off a remote card after switching and shows it 
     await user.click(screen.getByTestId('environment-tab-local'))
     await waitFor(() => expect(getActiveEnvironmentId()).toBeNull())
     expect(await screen.findByRole('alert')).toHaveTextContent('Local pairing store locked')
+})
+
+it('loads sharing status, shows inline sharing errors, confirms enabling live, and disables live', async () => {
+    const user = userEvent.setup()
+    const backend = stubBackend({
+        sharing: { enabled: false, active: false, error: 'Previous bind failed on port 42123.' },
+    })
+    render(card())
+
+    const toggle = await screen.findByRole('switch', { name: 'Share this machine on my network' })
+    await waitFor(() => expect(toggle).toBeEnabled())
+    expect(toggle).not.toBeChecked()
+    expect(screen.getByText('Previous bind failed on port 42123.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Create invite' })).not.toBeInTheDocument()
+
+    // Cancelling confirmation leaves sharing off and sends nothing.
+    await user.click(toggle)
+    const confirmDialog = await screen.findByRole('alertdialog')
+    expect(confirmDialog).toHaveTextContent('Share this machine on your network?')
+    expect(confirmDialog).toHaveTextContent('open projects and run tasks on this machine')
+    await user.click(within(confirmDialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(backend.mutations).toEqual([])
+    expect(toggle).not.toBeChecked()
+
+    // Confirming enables sharing live with confirmed: true and reveals Create invite.
+    await user.click(toggle)
+    await confirmDialogButton(user, 'Turn on sharing')
+    await waitFor(() => expect(toggle).toBeChecked())
+    expect(backend.mutations).toEqual([`PUT ${SHARING}`])
+    expect(backend.bodies).toEqual([{ enabled: true, confirmed: true }])
+    expect(screen.getByRole('button', { name: 'Create invite' })).toBeInTheDocument()
+    expect(screen.queryByText('Previous bind failed on port 42123.')).not.toBeInTheDocument()
+
+    // Toggling off disables sharing immediately without a confirmation dialog.
+    await user.click(toggle)
+    await waitFor(() => expect(toggle).not.toBeChecked())
+    expect(backend.mutations).toEqual([`PUT ${SHARING}`, `PUT ${SHARING}`])
+    expect(backend.bodies[1]).toEqual({ enabled: false })
+    expect(screen.queryByRole('button', { name: 'Create invite' })).not.toBeInTheDocument()
+})
+
+it('creates, copies, and expires a single-use invite on timer, copy, tab return, and refresh', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-11-24T00:00:00Z'))
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const backend = stubBackend({
+        sharing: { enabled: true, active: true, port: 42123, cert_sha256: 'a'.repeat(64), origins: ['https://192.168.1.10:42123'] },
+    })
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    stubClipboard({ writeText })
+    const view = render(card())
+    await screen.findByRole('button', { name: 'Create invite' })
+
+    const createInvite = async (label?: string) => {
+        if (label) await user.type(screen.getByLabelText('Machine name (optional)'), label)
+        await user.click(screen.getByRole('button', { name: 'Create invite' }))
+        return (await screen.findByTestId('lan-invite-value')).textContent!
+    }
+    const skipPastExpiry = () => vi.setSystemTime(Date.now() + 11 * 60_000)
+    const expectExpired = () => {
+        expect(screen.queryByRole('button', { name: 'Copy invite' })).not.toBeInTheDocument()
+        expect(screen.queryByTestId('lan-invite-value')).not.toBeInTheDocument()
+        expect(screen.getByText(/The invite expired at/)).toBeInTheDocument()
+    }
+
+    const firstInvite = await createInvite('Laptop')
+    expect(firstInvite).toMatch(/^spark-invite-v1:/)
+    expect(backend.bodies).toEqual([{ label: 'Laptop' }])
+    await user.click(screen.getByRole('button', { name: 'Copy invite' }))
+    await waitFor(() => expect(statusText()).toBe('Copied invite.'))
+    expect(writeText).toHaveBeenLastCalledWith(firstInvite)
+
+    // Timer expires the invite and clears it.
+    act(() => vi.advanceTimersByTime(10 * 60_000))
+    expectExpired()
+
+    // Copy re-checks expiry first.
+    await createInvite()
+    skipPastExpiry()
+    await user.click(screen.getByRole('button', { name: 'Copy invite' }))
+    expectExpired()
+    expect(writeText).toHaveBeenCalledTimes(1)
+
+    // Returning to System tab re-checks expiry.
+    await createInvite()
+    skipPastExpiry()
+    view.rerender(card(false))
+    view.rerender(card(true))
+    expectExpired()
+
+    // Refresh re-checks expiry.
+    await createInvite()
+    skipPastExpiry()
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
+    expectExpired()
+})
+
+it('previews a pasted invite, confirms one-way connection, redeems { invite }, updates switcher, and rejects malformed invites without echoing secrets', async () => {
+    const user = userEvent.setup()
+    const backend = stubBackend()
+    render(<DialogProvider><EnvironmentBootstrap /><EnvironmentSwitcherBar /><EnvironmentLinksCard /></DialogProvider>)
+    const tabs = () => within(screen.getByRole('tablist', { name: 'Spark environments' })).getAllByRole('tab').map((tab) => tab.textContent)
+    await screen.findByText('No machines connected yet.')
+    expect(screen.queryByRole('tablist', { name: 'Spark environments' })).not.toBeInTheDocument()
+
+    const inviteInput = screen.getByLabelText('Paste an invite')
+    const malformedSecret = 'spark-invite-v1:SUPER_SECRET_RAW_INVITE_VALUE!!!'
+    await user.type(inviteInput, malformedSecret)
+    await user.click(screen.getByRole('button', { name: 'Connect' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).not.toContain('SUPER_SECRET_RAW_INVITE_VALUE')
+    expect(alert.textContent).not.toContain(malformedSecret)
+    expect(backend.mutations).toEqual([])
+
+    const validInvite = makeInvite({
+        environment_id: 'env-laptop',
+        display_name: 'Chris’s Laptop',
+        code: 'very-secret-code-123',
+        origins: ['https://192.168.1.42:42123'],
+    })
+    await user.clear(inviteInput)
+    await user.type(inviteInput, validInvite)
+    await user.click(screen.getByRole('button', { name: 'Connect' }))
+
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent('Connect to Chris’s Laptop?')
+    expect(dialog).toHaveTextContent('open projects and run tasks on Chris’s Laptop')
+    expect(dialog).toHaveTextContent('will not get access to this machine')
+    expect(dialog.textContent).not.toContain('very-secret-code-123')
+
+    // Cancel sends nothing.
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(backend.mutations).toEqual([])
+
+    // Confirm sends { invite } and updates both the list and the top-level switcher.
+    await user.click(screen.getByRole('button', { name: 'Connect' }))
+    await confirmDialogButton(user, 'Connect')
+    expect(await screen.findByRole('button', { name: 'Remove Chris’s Laptop' })).toBeInTheDocument()
+    expect(backend.mutations).toEqual([`POST ${LINKS}`])
+    expect(backend.bodies).toEqual([{ invite: validInvite }])
+    await waitFor(() => expect(tabs()).toEqual(['mac-studio(local)', 'Chris’s Laptop']))
+})
+
+it('parses valid invites client-side and rejects malformed invites without echoing secrets', () => {
+    const invite = makeInvite({
+        environment_id: 'env-mbp',
+        display_name: 'MācBook Pro',
+        code: 'top-secret-42',
+        origins: ['https://192.168.1.5:42000', 'https://192.168.1.5:42000/', 'https://mbp.local:42000'],
+    })
+    expect(parseInvitePreview(`  ${invite}  `)).toEqual({
+        display_name: 'MācBook Pro',
+        environment_id: 'env-mbp',
+        origins: ['https://192.168.1.5:42000', 'https://mbp.local:42000'],
+    })
+
+    const badInputs = [
+        '',
+        'raw-secret-string',
+        'spark-invite-v1:',
+        'spark-invite-v1:not!valid!base64',
+        encodeInvite({ v: 2, environment_id: 'e', display_name: 'X', cert_sha256: 'a'.repeat(64), code: 'SECRET_V2', origins: ['https://a:1'] }),
+        encodeInvite({ v: 1, environment_id: 'e', display_name: 'X', cert_sha256: 'a'.repeat(64), code: '', origins: ['https://a:1'] }),
+        encodeInvite({ v: 1, environment_id: 'e', display_name: 'X', cert_sha256: 'a'.repeat(64), code: 'SECRET_HTTP', origins: ['http://192.168.1.5:8000'] }),
+    ]
+    for (const raw of badInputs) {
+        let message = ''
+        try {
+            parseInvitePreview(raw)
+        } catch (err) {
+            message = err instanceof Error ? err.message : String(err)
+        }
+        expect(message).not.toBe('')
+        if (raw) expect(message).not.toContain(raw)
+        expect(message).not.toContain('SECRET_')
+    }
+})
+
+it('tucks power-user controls inside the collapsed Advanced disclosure and supports manual cert_sha256 links', async () => {
+    const user = userEvent.setup()
+    const backend = stubBackend({
+        tokens: [
+            token('tok-active', 'Active laptop'),
+            { ...token('tok-old', 'Old laptop'), revoked_at: '2026-11-24T00:00:00Z' },
+        ],
+    })
+    render(card())
+    await screen.findByText('mac-studio')
+
+    const details = screen.getByText('Advanced').closest('details')!
+    expect(details.open).toBe(false)
+    // Default view shows active token cleanly and hides revoked token from Section 2.
+    expect(screen.getByRole('button', { name: 'Revoke Active laptop' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Revoke Old laptop' })).not.toBeInTheDocument()
+
+    // Open Advanced and verify environment ID, manual pairing code, manual link (with cert_sha256), and raw token IDs.
+    await openAdvanced(user)
+    expect(details.open).toBe(true)
+    expect(screen.getByText('env-local-1')).toBeVisible()
+    expect(screen.getByText('tok-active · Active laptop')).toBeVisible()
+    expect(screen.getByText('tok-old · Old laptop')).toBeVisible()
+
+    const sha = 'b'.repeat(64)
+    await user.type(screen.getByLabelText('Remote origin'), 'https://headless.example:8443')
+    await user.type(screen.getByLabelText('Remote environment ID'), 'env-headless')
+    await user.type(screen.getByLabelText('Pairing code'), 'code-manual')
+    await user.type(screen.getByLabelText('Certificate SHA-256 (optional)'), sha)
+    await user.type(screen.getByLabelText('Link label (optional)'), 'Headless')
+    await user.click(screen.getByRole('button', { name: 'Add link' }))
+    expect(await screen.findByRole('button', { name: 'Remove Headless' })).toBeInTheDocument()
+    expect(backend.bodies).toEqual([{
+        origin: 'https://headless.example:8443',
+        expected_id: 'env-headless',
+        code: 'code-manual',
+        label: 'Headless',
+        cert_sha256: sha,
+    }])
+})
+
+it('hides local-owner-only sharing and invite controls when switched to a remote environment', async () => {
+    const user = userEvent.setup()
+    const backend = stubBackend({
+        sharing: { enabled: true, active: true, port: 42123, cert_sha256: 'a'.repeat(64), origins: ['https://192.168.1.10:42123'] },
+        links: [link('env-gpu', 'GPU')],
+    })
+    const gpuDescriptor = {
+        environment_id: 'env-gpu',
+        display_name: 'GPU box',
+        protocol_version: 1,
+        ui_api_version: descriptor.ui_api_version,
+        spark_version: '0.1.0',
+    }
+    backend.replies[`${LINKS}/env-gpu/proxy/environment`] = gpuDescriptor
+    backend.replies[`${LINKS}/env-gpu/proxy/workspace/api/environment`] = gpuDescriptor
+    backend.replies[`${LINKS}/env-gpu/proxy${TOKENS}`] = { tokens: [] }
+    backend.replies[`${LINKS}/env-gpu/proxy${LINKS}`] = { links: [] }
+    render(<WorkspaceLikeApp />)
+
+    expect(await screen.findByRole('switch', { name: 'Share this machine on my network' })).toBeChecked()
+    expect(screen.getByRole('button', { name: 'Create invite' })).toBeInTheDocument()
+
+    const fetchBeforeSwitch = vi.mocked(fetch).mock.calls.length
+    await user.click(await screen.findByTestId('environment-tab-env-gpu'))
+    await waitFor(() => expect(getActiveEnvironmentId()).toBe('env-gpu'))
+    await screen.findByText('GPU box')
+
+    expect(screen.queryByRole('switch', { name: 'Share this machine on my network' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Create invite' })).not.toBeInTheDocument()
+    expect(screen.getByText('Sharing and invites are managed directly on that machine.')).toBeInTheDocument()
+    const urlsAfterSwitch = vi.mocked(fetch).mock.calls.slice(fetchBeforeSwitch).map(([url]) => String(url))
+    expect(urlsAfterSwitch.some((url) => url.includes('/environment/sharing') || url.includes('/environment/invites'))).toBe(false)
 })

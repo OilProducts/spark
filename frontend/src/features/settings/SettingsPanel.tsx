@@ -15,7 +15,6 @@ import { Button } from "@/components/ui/button"
 import { ConnectionSettingsEditor } from "./ConnectionSettingsEditor"
 import { DelegationsCard } from "./DelegationsCard"
 import { EnvironmentLinksCard } from "./EnvironmentLinksCard"
-import { EnvironmentsCard } from "./EnvironmentsCard"
 import { RuntimeSettingsEditor } from "./RuntimeSettingsEditor"
 import { useSettingsNavigationProtection } from "./hooks/useSettingsNavigationProtection"
 import { useModelSettingsEditor } from "./hooks/useModelSettingsEditor"
@@ -241,7 +240,6 @@ export function SettingsPanel() {
                 <ConnectionSettingsEditor />
                 <EnvironmentLinksCard active={category === 'system'} />
                 <DelegationsCard active={category === 'system'} />
-                <EnvironmentsCard />
                 <RuntimeSettingsEditor />
                 </TabsContent>
             </div>

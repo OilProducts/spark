@@ -39,6 +39,7 @@ it('leaves the System cards unfetched on other tabs and loads them on entering S
     const user = userEvent.setup()
     const replies: Record<string, unknown> = {
         '/environment': { environment_id: 'env-local-1', display_name: 'mac-studio', protocol_version: 1, ui_api_version: 1, spark_version: '0.1.0' },
+        '/environment/sharing': { enabled: false, active: false, port: null, display_name: 'mac-studio', cert_sha256: null, origins: [], error: null },
         '/workspace/api/environment/tokens': { tokens: [{ token_id: 'tok-ci', label: 'CI runner', created_at: '2026-11-23T00:00:00Z', revoked_at: null }] },
         '/workspace/api/environments/links': { links: [{ environment_id: 'env-build', origin: 'https://build.example:8000', label: 'Build box', created_at: '2026-11-23T00:00:00Z' }] },
         '/workspace/api/delegations': { delegations: [] },
@@ -58,9 +59,10 @@ it('leaves the System cards unfetched on other tabs and loads them on entering S
     expect(systemRequests()).toEqual([])
 
     await user.click(screen.getByRole('tab', { name: 'System' }))
-    expect(await screen.findByText('env-local-1')).toBeVisible()
-    expect(card('Environment pairing & links').getByText('CI runner')).toBeVisible()
-    expect(card('Environment pairing & links').getByText('Build box')).toBeVisible()
+    expect(await card('Machines').findByText('mac-studio')).toBeVisible()
+    expect(card('Machines').getByText('CI runner')).toBeVisible()
+    expect(card('Machines').getByText('Build box')).toBeVisible()
+    expect(screen.queryByRole('heading', { name: 'Environments', exact: true })).toBeNull()
     expect(await card('Outgoing delegations').findByText('No matching delegations.')).toBeVisible()
     expect(systemRequests()).toEqual(Object.keys(replies).sort())
 })

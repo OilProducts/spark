@@ -1,6 +1,8 @@
 import { parseFormQuestion, type FormQuestion, type FormReply } from '@/lib/forms'
 import { fetchWorkspaceJsonValidated } from './apiClient'
 import {
+    environmentProxyPrefix,
+    getActiveEnvironmentId,
     parseEnvironmentLink,
     parseEnvironmentLinks,
     type EnvironmentDescriptor,
@@ -10,9 +12,11 @@ import {
     ApiSchemaError,
     asOptionalNullableString,
     asOptionalString,
+    asOptionalStringArray,
     asUnknownRecord,
     expectObjectRecord,
     expectString,
+    fetchJsonWithValidation,
 } from './shared'
 
 export { fetchEnvironmentDescriptor } from '../activeEnvironment'
@@ -23,6 +27,35 @@ export type PairingCodeReceipt = {
     code: string
     expires_at: string
 }
+
+export type LanSharingStatus = {
+    enabled: boolean
+    active: boolean
+    port: number | null
+    display_name: string
+    cert_sha256: string | null
+    origins: string[]
+    error: string | null
+}
+
+export type LanInviteReceipt = {
+    invite: string
+    environment_id: string
+    display_name: string
+    label: string
+    expires_at: string
+    origins: string[]
+}
+
+export type InvitePreview = {
+    display_name: string
+    environment_id: string
+    origins: string[]
+}
+
+export type AddEnvironmentLinkInput =
+    | { invite: string; label?: string }
+    | { origin: string; expected_id: string; code: string; label?: string; cert_sha256?: string }
 
 export type PeerToken = {
     token_id: string
@@ -94,6 +127,109 @@ export type DelegationAnswerBody = {
     selected_value?: string
     answers?: Record<string, string>
     form?: FormReply
+}
+
+const INVITE_PREFIX = 'spark-invite-v1:'
+
+function parseLanSharingStatus(payload: unknown, endpoint: string): LanSharingStatus {
+    const record = expectObjectRecord(payload, endpoint)
+    if (typeof record.enabled !== 'boolean') {
+        throw new ApiSchemaError(endpoint, 'Expected "enabled" to be a boolean.')
+    }
+    if (typeof record.active !== 'boolean') {
+        throw new ApiSchemaError(endpoint, 'Expected "active" to be a boolean.')
+    }
+    if (record.port !== null && record.port !== undefined && typeof record.port !== 'number') {
+        throw new ApiSchemaError(endpoint, 'Expected "port" to be a number or null.')
+    }
+    const origins = record.origins === undefined ? [] : asOptionalStringArray(record.origins)
+    if (!origins) {
+        throw new ApiSchemaError(endpoint, 'Expected "origins" to be an array of strings.')
+    }
+    return {
+        enabled: record.enabled,
+        active: record.active,
+        port: record.port ?? null,
+        display_name: asOptionalString(record.display_name) ?? '',
+        cert_sha256: asOptionalNullableString(record.cert_sha256) ?? null,
+        origins,
+        error: asOptionalNullableString(record.error) ?? null,
+    }
+}
+
+function parseLanInviteReceipt(payload: unknown, endpoint: string): LanInviteReceipt {
+    const record = expectObjectRecord(payload, endpoint)
+    const origins = record.origins === undefined ? [] : asOptionalStringArray(record.origins)
+    if (!origins) {
+        throw new ApiSchemaError(endpoint, 'Expected "origins" to be an array of strings.')
+    }
+    return {
+        invite: expectString(record.invite, endpoint, 'invite'),
+        environment_id: expectString(record.environment_id, endpoint, 'environment_id'),
+        display_name: asOptionalString(record.display_name) ?? '',
+        label: asOptionalString(record.label) ?? '',
+        expires_at: expectString(record.expires_at, endpoint, 'expires_at'),
+        origins,
+    }
+}
+
+/**
+ * Decodes a copyable `spark-invite-v1:<base64url(json)>` string client-side for pre-connect confirmation.
+ * Never echoes the raw invite or pairing secret in error messages or return values.
+ */
+export function parseInvitePreview(raw: string): InvitePreview {
+    const trimmed = raw.trim()
+    if (!trimmed) {
+        throw new Error('Paste an invite from the other machine first.')
+    }
+    if (!trimmed.startsWith(INVITE_PREFIX)) {
+        throw new Error('That does not look like a Spark invite. Paste the full invite starting with "spark-invite-v1:".')
+    }
+    const encoded = trimmed.slice(INVITE_PREFIX.length)
+    if (!encoded || !/^[A-Za-z0-9_-]+$/.test(encoded) || encoded.length % 4 === 1) {
+        throw new Error('That invite is incomplete or malformed. Ask the other machine for a fresh invite.')
+    }
+    let decoded: unknown
+    try {
+        const padded = encoded.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (encoded.length % 4)) % 4)
+        const binary = atob(padded)
+        const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0))
+        const jsonText = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+        decoded = JSON.parse(jsonText) as unknown
+    } catch {
+        throw new Error('That invite is incomplete or malformed. Ask the other machine for a fresh invite.')
+    }
+    const record = asUnknownRecord(decoded)
+    if (!record) {
+        throw new Error('That invite is malformed. Ask the other machine for a fresh invite.')
+    }
+    if (record.v !== 1) {
+        throw new Error('This invite version is not supported. Update Spark on both machines and try again.')
+    }
+    const display_name = asOptionalString(record.display_name)?.trim() ?? ''
+    const environment_id = asOptionalString(record.environment_id)?.trim() ?? ''
+    const cert_sha256 = asOptionalString(record.cert_sha256)?.trim() ?? ''
+    const code = asOptionalString(record.code)?.trim() ?? ''
+    const rawOrigins = asOptionalStringArray(record.origins)
+    if (!display_name || !environment_id || !cert_sha256 || !code || !rawOrigins || rawOrigins.length === 0) {
+        throw new Error('That invite is incomplete or invalid. Create a new invite on the other machine and try again.')
+    }
+    const origins: string[] = []
+    for (const rawOrigin of rawOrigins) {
+        let parsed: URL
+        try {
+            parsed = new URL(rawOrigin.trim())
+        } catch {
+            throw new Error('That invite contains an invalid network address. Create a new invite on the other machine and try again.')
+        }
+        if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
+            throw new Error('That invite contains an invalid network address. Create a new invite on the other machine and try again.')
+        }
+        if (!origins.includes(parsed.origin)) {
+            origins.push(parsed.origin)
+        }
+    }
+    return { display_name, environment_id, origins }
 }
 
 function parsePairingCode(payload: unknown, endpoint: string): PairingCodeReceipt {
@@ -217,6 +353,41 @@ function parseDelegations(payload: unknown, endpoint: string): DelegationOut[] {
     return items.map((item) => parseDelegation(item, endpoint))
 }
 
+export function fetchLanSharing(environmentId: string | null = getActiveEnvironmentId()): Promise<LanSharingStatus> {
+    const url = `${environmentProxyPrefix(environmentId)}/environment/sharing`
+    return fetchJsonWithValidation(url, undefined, `GET ${url}`, parseLanSharingStatus)
+}
+
+export function updateLanSharing(input: { enabled: boolean; confirmed?: boolean; port?: number }): Promise<LanSharingStatus> {
+    const body: Record<string, unknown> = { enabled: input.enabled }
+    if (input.confirmed !== undefined) body.confirmed = input.confirmed
+    if (input.port !== undefined) body.port = input.port
+    return fetchJsonWithValidation(
+        '/environment/sharing',
+        {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+        },
+        'PUT /environment/sharing',
+        parseLanSharingStatus,
+    )
+}
+
+export function createLanInvite(label = ''): Promise<LanInviteReceipt> {
+    const trimmed = label.trim()
+    return fetchJsonWithValidation(
+        '/environment/invites',
+        {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(trimmed ? { label: trimmed } : {}),
+        },
+        'POST /environment/invites',
+        parseLanInviteReceipt,
+    )
+}
+
 export function createPairingCode(label: string): Promise<PairingCodeReceipt> {
     return fetchWorkspaceJsonValidated(
         '/environment/pairing-codes',
@@ -247,18 +418,25 @@ export function fetchEnvironmentLinks(): Promise<EnvironmentLink[]> {
     return fetchWorkspaceJsonValidated('/environments/links', undefined, 'GET /workspace/api/environments/links', parseEnvironmentLinks)
 }
 
-export function addEnvironmentLink(input: { origin: string; expected_id: string; code: string; label?: string }): Promise<EnvironmentLink> {
+export function addEnvironmentLink(input: AddEnvironmentLinkInput): Promise<EnvironmentLink> {
+    const body = 'invite' in input
+        ? {
+            invite: input.invite.trim(),
+            ...(input.label?.trim() ? { label: input.label.trim() } : {}),
+        }
+        : {
+            origin: input.origin.trim(),
+            expected_id: input.expected_id.trim(),
+            code: input.code.trim(),
+            label: input.label?.trim() ?? '',
+            ...(input.cert_sha256?.trim() ? { cert_sha256: input.cert_sha256.trim() } : {}),
+        }
     return fetchWorkspaceJsonValidated(
         '/environments/links',
         {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                origin: input.origin.trim(),
-                expected_id: input.expected_id.trim(),
-                code: input.code.trim(),
-                label: input.label?.trim() ?? '',
-            }),
+            body: JSON.stringify(body),
         },
         'POST /workspace/api/environments/links',
         parseEnvironmentLink,
