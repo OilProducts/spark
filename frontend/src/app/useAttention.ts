@@ -5,6 +5,9 @@ import { requestNavigation } from '@/state/workspaceSlice'
 import { revealSelection } from '@/components/app/view-layout'
 import { ATTENTION_CHANGED_EVENT, fetchPendingAttention, type AttentionItem } from '@/lib/api/attentionApi'
 import { triggerKey } from '@/lib/api/triggersApi'
+import { getActiveEnvironmentState, selectEnvironment } from '@/lib/activeEnvironment'
+import { peerEnvironment } from '@/lib/peerEnvironment'
+import type { ConversationPeerIdentity } from '@/features/projects/model/types'
 import { normalizeProjectPath } from '@/lib/projectPaths'
 import { flowTitle, formatRunDate, formatRunTime, runFlowTitle, runTitle } from '@/features/runs/model/runOverviewModel'
 import type { RunRecord } from '@/features/runs/model/shared'
@@ -187,18 +190,46 @@ export function openMission(id: string, projectPath: string) {
     useStore.getState().setViewMode('missions')
 }
 
-/** Opens a peer conversation (chat, standing role, or mission) in its project. */
-export function openPeerConversation(sender: { conversationId: string; projectPath: string; conversationKind?: string | null }) {
-    if (!sender.conversationId || !sender.projectPath) return
-    if (sender.conversationKind === 'mission') {
-        const missionId = useStore.getState().missionBoard.find(
-            (mission) => mission.conversation_id === sender.conversationId
-                && normalizeProjectPath(mission.project_path) === normalizeProjectPath(sender.projectPath),
-        )?.id ?? sender.conversationId
-        openMission(missionId, sender.projectPath)
+export function openPeerMission({ conversationId, projectPath }: Pick<ConversationPeerIdentity, 'conversationId' | 'projectPath'>) {
+    const missionId = useStore.getState().missionBoard.find(
+        mission => mission.conversation_id === conversationId
+            && normalizeProjectPath(mission.project_path) === normalizeProjectPath(projectPath),
+    )?.id ?? conversationId
+    openMission(missionId, projectPath)
+}
+
+/** Only the mounted workspace can use its Chats panel's thread selector. */
+export function openPeerConversation(
+    peer: Pick<ConversationPeerIdentity, 'conversationId' | 'projectPath' | 'environmentId' | 'environmentLabel'>
+        & { conversationKind?: string | null },
+    selectThread = openChat,
+) {
+    const { conversationId, projectPath, conversationKind } = peer
+    if (!conversationId || !projectPath) return
+    const environment = peerEnvironment(peer, getActiveEnvironmentState())
+    if (!environment) {
+        if (conversationKind === 'mission') openPeerMission(peer)
+        else selectThread(projectPath, conversationId)
         return
     }
-    openChat(sender.projectPath, sender.conversationId)
+    if (!environment.reachable) return
+    void selectEnvironment(environment.target, {
+        onActivated: () => {
+            if (conversationKind === 'mission') {
+                // MissionsPanel loads the destination's board on mount.
+                useStore.setState({ viewMode: 'missions', selectedMission: null, pendingPeerMission: { conversationId, projectPath } })
+            } else {
+                // The switch already approved leaving. Don't ask the outgoing editors again for a restored page or flow.
+                const { activeProjectPath, activeFlow } = useStore.getState()
+                useStore.setState({
+                    viewMode: 'home',
+                    projectPagePath: null,
+                    activeFlow: activeProjectPath === normalizeProjectPath(projectPath) ? activeFlow : null,
+                })
+                openChat(projectPath, conversationId)
+            }
+        },
+    })
 }
 
 /** Opens an attention item where it can be answered. */

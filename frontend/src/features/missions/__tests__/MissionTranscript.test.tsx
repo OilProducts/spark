@@ -149,6 +149,7 @@ it('links a run in the environment it is in', async () => {
 })
 
 it('renders incoming peer thread.message events in group-chat style and wires sender navigation', async () => {
+    await switchEnvironment('env-r')
     const onOpenPeerConversation = vi.fn()
     const peerAt = '2026-03-10T10:05:00Z'
     const peerBody = [
@@ -182,6 +183,8 @@ it('renders incoming peer thread.message events in group-chat style and wires se
                             conversation_handle: 'ship-api',
                             project_path: '/project-b',
                             conversation_kind: 'mission',
+                            environment_id: 'local',
+                            environment_label: 'Desk',
                             title: 'Ship API',
                             label: 'mission "Ship API"',
                             provider: 'openai',
@@ -207,6 +210,7 @@ it('renders incoming peer thread.message events in group-chat style and wires se
     const card = screen.getByTestId('mission-peer-message')
     expect(within(card).getByRole('button', { name: 'Ship API' })).toBeVisible()
     expect(within(card).getByText('ship-api')).toBeVisible()
+    expect(within(card).getByText('Desk')).toBeVisible()
     expect(within(card).getByText('Mission')).toBeVisible()
     expect(within(card).getByText('openai/gpt-5.4')).toBeVisible()
     expect(within(card).getByText('migration').tagName).toBe('STRONG')
@@ -220,6 +224,8 @@ it('renders incoming peer thread.message events in group-chat style and wires se
         conversationHandle: 'ship-api',
         projectPath: '/project-b',
         conversationKind: 'mission',
+        environmentId: 'local',
+        environmentLabel: 'Desk',
         title: 'Ship API',
         label: 'mission "Ship API"',
         provider: 'openai',
@@ -256,6 +262,7 @@ it('routes openPeerConversation to Missions for missions and to Chats for chats 
 })
 
 it('renders outgoing peer_message segments inline in mission transcripts and wires recipient navigation', async () => {
+    await switchEnvironment('env-r')
     const onOpenPeerConversation = vi.fn()
     const sentAt = '2026-03-10T10:08:00Z'
     const fixture: ConversationSnapshotResponse = {
@@ -285,6 +292,8 @@ it('renders outgoing peer_message segments inline in mission transcripts and wir
                     conversation_handle: 'release-prep',
                     project_path: '/project-b',
                     conversation_kind: 'mission',
+                    environment_id: 'local',
+                    environment_label: 'Desk',
                     title: 'Release Prep',
                     label: 'mission "Release Prep"',
                     provider: 'openai',
@@ -324,6 +333,7 @@ it('renders outgoing peer_message segments inline in mission transcripts and wir
     expect(within(card).getByText('Sent to')).toBeVisible()
     expect(within(card).getByRole('button', { name: 'Release Prep' })).toBeVisible()
     expect(within(card).getByText('release-prep')).toBeVisible()
+    expect(within(card).getByText('Desk')).toBeVisible()
     expect(within(card).getByText('Mission')).toBeVisible()
     expect(within(card).getByText('openai/gpt-5.4')).toBeVisible()
     expect(within(card).getByText('release').tagName).toBe('STRONG')
@@ -334,6 +344,8 @@ it('renders outgoing peer_message segments inline in mission transcripts and wir
         conversationHandle: 'release-prep',
         projectPath: '/project-b',
         conversationKind: 'mission',
+        environmentId: 'local',
+        environmentLabel: 'Desk',
         title: 'Release Prep',
         label: 'mission "Release Prep"',
         provider: 'openai',

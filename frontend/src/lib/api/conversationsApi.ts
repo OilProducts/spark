@@ -36,6 +36,8 @@ export interface ConversationInboxEventResponse {
 
 /** Domain provenance of a peer conversation persisted on an outgoing `peer_message` segment. */
 export interface ConversationPeerIdentityResponse {
+    environment_id?: string | null
+    environment_label?: string | null
     conversation_id: string
     project_path: string
     conversation_handle: string
@@ -528,6 +530,8 @@ function parseConversationPeerIdentity(value: unknown): ConversationPeerIdentity
         project_path: projectPath,
         conversation_handle: conversationHandle,
         conversation_kind: conversationKind,
+        environment_id: asOptionalNullableString(record.environment_id),
+        environment_label: asOptionalNullableString(record.environment_label),
         title: asOptionalNullableString(record.title),
         label: asOptionalNullableString(record.label),
         provider: asOptionalNullableString(record.provider),

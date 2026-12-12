@@ -57,6 +57,8 @@ export interface ConversationTimelineRequestUserInput {
 }
 
 export interface ConversationPeerIdentity {
+    environmentId?: string | null
+    environmentLabel?: string | null
     conversationId: string
     conversationHandle: string
     projectPath: string

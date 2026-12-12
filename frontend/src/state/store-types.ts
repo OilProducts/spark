@@ -162,6 +162,8 @@ export interface WorkspaceSlice {
     projectPageSettingsRequest: object | null
     openProjectPage: (projectPath: string | null, section?: 'settings') => void
     selectedMission: MissionSelection | null
+    /** A cross-environment peer waiting for this workspace's board to supply its mission id. */
+    pendingPeerMission: { conversationId: string; projectPath: string } | null
     setSelectedMission: (selection: MissionSelection | null) => void
     selectedRole: RoleSelection | null
     setSelectedRole: (selection: RoleSelection | null) => void

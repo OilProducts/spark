@@ -121,6 +121,8 @@ function parsePeerMessage(event: ConversationInboxEventResponse): Extract<TurnEv
             conversationHandle: readString(sender, 'conversation_handle').trim(),
             projectPath: readString(sender, 'project_path').trim(),
             conversationKind: readString(sender, 'conversation_kind').trim(),
+            environmentId: readOptionalString(sender, 'environment_id') ?? undefined,
+            environmentLabel: readOptionalString(sender, 'environment_label') ?? undefined,
             title: readOptionalString(sender, 'title'),
             label: readOptionalString(sender, 'label'),
             provider: readOptionalString(sender, 'provider'),

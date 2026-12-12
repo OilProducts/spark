@@ -15,7 +15,7 @@ import { SheetEmpty, ViewLayout } from '@/components/app/view-layout'
 import { ProjectPicker } from '@/features/projects/components/ProjectPicker'
 import { defaultProjectChoice, projectLabel } from '@/features/projects/model/projectChoices'
 import { markProjectUsed } from '@/features/projects/hooks/usePersistProjectState'
-import { selectMission } from '@/app/useAttention'
+import { openPeerMission, selectMission } from '@/app/useAttention'
 
 type Draft = { editing: Mission | null; fields: Fields; conflict: boolean }
 const empty: Fields = { title: '', description: '', archived: false }
@@ -31,7 +31,9 @@ export function MissionsPanel({ active }: { active: boolean }) {
     const board: Board = { missions }
     const setBoard = (value: Board) => {
         const next = Array.isArray(value.missions) ? value.missions : []
-        useStore.setState({ missionBoard: next, missionBoardLoaded: true })
+        const { pendingPeerMission, viewMode } = useStore.getState()
+        useStore.setState({ missionBoard: next, missionBoardLoaded: true, pendingPeerMission: null })
+        if (pendingPeerMission && viewMode === 'missions') openPeerMission(pendingPeerMission)
     }
     // The project a new mission is being drafted in.
     const [newProject, setNewProject] = useState<string | null>(null)
@@ -75,7 +77,13 @@ export function MissionsPanel({ active }: { active: boolean }) {
         }
         window.addEventListener('spark:trigger-live-event', load)
         window.addEventListener('spark:mission-live-event', onLive)
-        return () => { disposed = true; window.removeEventListener('spark:mission-live-event', onLive); window.removeEventListener('spark:trigger-live-event', load) }
+        return () => {
+            disposed = true
+            // A manual refresh from this panel must not resolve a peer in the next workspace.
+            refreshSequence.current++
+            window.removeEventListener('spark:mission-live-event', onLive)
+            window.removeEventListener('spark:trigger-live-event', load)
+        }
     }, [])
     // The Overview's New mission opens a draft here, in the project it picked.
     useEffect(() => {
