@@ -792,24 +792,42 @@ async fn request_user_input_answer_route_continues_pending_requests() {
         )
         .expect("pending request");
 
-    let answered = request_json(
-        app.clone(),
-        "POST",
-        "/workspace/api/conversations/conversation-http-input/request-user-input/decision/answer",
-        Some(json!({
-            "project_path": "/projects/http-input",
-            "answers": {"decision": "Approve"}
-        })),
-    )
-    .await;
-    assert_eq!(answered.0, StatusCode::OK);
-    let segment = crate::row_payloads(&answered.1["changes"], "segment")
+    use super::environment_auth_route_contracts::agent_request;
+    use spark_agent_adapter::AgentSession;
+    let store = crate::shared_store(&settings.data_dir);
+    let path =
+        "/workspace/api/conversations/conversation-http-input/request-user-input/decision/answer";
+    let body = json!({"project_path": "/projects/http-input", "answers": {"decision": "Approve"}});
+    for session in [
+        AgentSession::Conversation("conversation-http-input".into()),
+        AgentSession::Run("run".into()),
+    ] {
+        let token = store.agent_tokens.token(session).unwrap();
+        agent_request(
+            &app,
+            &token,
+            "POST",
+            path,
+            body.clone(),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+    spark_storage::ConversationRepository::new(store.clone())
+        .touch_conversation("peer", "/projects/other")
+        .unwrap();
+    let peer = store
+        .agent_tokens
+        .token(AgentSession::Conversation("peer".into()))
+        .unwrap();
+    let answered = agent_request(&app, &peer, "POST", path, body, StatusCode::OK).await;
+    let segment = crate::row_payloads(&answered["changes"], "segment")
         .into_iter()
         .find(|segment| segment["kind"] == "request_user_input")
         .expect("request segment");
     assert_eq!(segment["request_user_input"]["status"], "answered");
     assert_eq!(segment["status"], "complete");
-    let assistant_turn = crate::row_payloads(&answered.1["changes"], "turn")
+    let assistant_turn = crate::row_payloads(&answered["changes"], "turn")
         .into_iter()
         .find(|turn| turn["id"] == prepared.assistant_turn_id)
         .expect("assistant turn");

@@ -28,7 +28,7 @@ use spark_workspace::WorkspaceError;
 use super::extract::{json_payload, optional_query_payload, query_payload, ConversationQuery};
 use super::{blocking_json, conversation_service, ApiResult};
 use crate::live_hub::WorkspaceLiveHub;
-use crate::{HttpAppState, WorkspaceApiError};
+use crate::{HttpAppState, Principal, WorkspaceApiError};
 
 pub(super) fn router() -> Router<HttpAppState> {
     Router::new()
@@ -243,6 +243,7 @@ async fn get_conversation_changes(
 }
 
 async fn create_conversation(
+    Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
     State(live_hub): State<Arc<WorkspaceLiveHub>>,
@@ -252,11 +253,37 @@ async fn create_conversation(
     let changes_models =
         request.provider.is_some() || request.model.is_some() || request.reasoning_effort.is_some();
     let service = WorkspaceConversationService::new((*settings).clone(), store.clone());
-    let created = tokio::task::spawn_blocking(move || service.create_conversation(request))
-        .await
-        .map_err(|error| {
-            WorkspaceError::Internal(format!("conversation create task failed: {error}"))
-        })??;
+    let created = tokio::task::spawn_blocking(move || {
+        let mut request = request;
+        match &principal {
+            Principal::Conversation { conversation_id } => {
+                if request.detached {
+                    return Err(super::forbidden_caller());
+                }
+                let sender =
+                    principal.caller_handle(&store, request.from_conversation_handle.as_deref())?;
+                if request.message.is_some() {
+                    request.from_conversation_handle = sender;
+                }
+                request.created_by_conversation_id = Some(conversation_id.clone());
+            }
+            Principal::Run { run_id } => {
+                if request.detached
+                    || request.message.is_some()
+                    || request.from_conversation_handle.is_some()
+                {
+                    return Err(super::forbidden_caller());
+                }
+                request.created_by_run_id = Some(run_id.clone());
+            }
+            _ => {}
+        }
+        service.create_conversation(request)
+    })
+    .await
+    .map_err(|error| {
+        WorkspaceError::Internal(format!("conversation create task failed: {error}"))
+    })??;
     if changes_models && created.environment_id.is_none() {
         live_hub.publish_settings_change(
             "conversation",
@@ -332,6 +359,7 @@ async fn remote_message(
 }
 
 async fn send_conversation_message(
+    Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
     AxumPath(conversation_handle): AxumPath<String>,
@@ -339,7 +367,25 @@ async fn send_conversation_message(
 ) -> Result<(StatusCode, Json<Value>), WorkspaceApiError> {
     let request = json_payload(payload)?;
     let accepted = tokio::task::spawn_blocking(move || {
-        spark_workspace::inbox::send_message(&settings, &store, &conversation_handle, request)
+        use spark_workspace::inbox;
+        match principal {
+            Principal::Conversation { conversation_id } => {
+                let sender = inbox::resolve_sender(
+                    &store,
+                    &request.conversation_handle,
+                    Some(&conversation_id),
+                )?;
+                inbox::send_message_from(
+                    &settings,
+                    &store,
+                    &conversation_handle,
+                    sender,
+                    &request.message,
+                )
+            }
+            Principal::Run { .. } => Err(super::forbidden_caller()),
+            _ => inbox::send_message(&settings, &store, &conversation_handle, request),
+        }
     })
     .await
     .map_err(|error| WorkspaceError::Internal(format!("send task failed: {error}")))??;

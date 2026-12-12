@@ -8,7 +8,7 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::Value;
 use spark_common::settings::SparkSettings;
@@ -21,7 +21,7 @@ use super::extract::{
     ProjectConversationsQuery,
 };
 use super::{blocking_json, ApiResult};
-use crate::{HttpAppState, WorkspaceApiError};
+use crate::{HttpAppState, Principal, WorkspaceApiError};
 
 pub(super) fn router() -> Router<HttpAppState> {
     Router::new()
@@ -65,17 +65,43 @@ struct MissionCreateQuery {
     conversation_handle: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct MissionCreateBody {
+    conversation_handle: Option<String>,
+    #[serde(flatten)]
+    mutation: MissionMutation,
+}
+
 async fn create_mission(
+    Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
     query: Result<Query<MissionCreateQuery>, QueryRejection>,
-    payload: Result<Json<MissionMutation>, JsonRejection>,
+    payload: Result<Json<MissionCreateBody>, JsonRejection>,
 ) -> ApiResult<MissionRecord> {
     let query = optional_query_payload(query)?;
-    let mutation = json_payload(payload)?;
+    let MissionCreateBody {
+        conversation_handle,
+        mutation,
+    } = json_payload(payload)?;
     blocking_json(move || {
-        let service = mission_service(&settings, &store);
-        match query.conversation_handle.as_deref() {
+        let service = mission_service(&settings, &store).with_agent(principal.agent_id());
+        let claim = query
+            .conversation_handle
+            .as_deref()
+            .or(conversation_handle.as_deref());
+        let caller = principal.caller_handle(&store, claim)?;
+        if let (Some(query), Some(body)) = (query.conversation_handle, conversation_handle) {
+            if spark_storage::normalize_conversation_handle(&query)
+                != spark_storage::normalize_conversation_handle(&body)
+            {
+                principal.reject_agent()?;
+                return Err(WorkspaceError::Validation(
+                    "Conflicting conversation handles.".into(),
+                ));
+            }
+        }
+        match caller.as_deref() {
             Some(handle) => {
                 service.create_from_conversation(handle, query.project_path.as_deref(), mutation)
             }
@@ -85,6 +111,7 @@ async fn create_mission(
     .await
 }
 async fn update_mission(
+    Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
     AxumPath(id): AxumPath<String>,
@@ -94,17 +121,21 @@ async fn update_mission(
     let query = query_payload(query)?;
     let mutation = json_payload(payload)?;
     blocking_json(move || {
-        mission_service(&settings, &store).update(&query.project_path, &id, mutation)
+        mission_service(&settings, &store)
+            .with_agent(principal.agent_id())
+            .update(&query.project_path, &id, mutation)
     })
     .await
 }
 async fn post_mission_event(
+    Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
     AxumPath(id): AxumPath<String>,
     query: Result<Query<ProjectConversationsQuery>, QueryRejection>,
     payload: Result<Json<spark_workspace::inbox::InboxPost>, JsonRejection>,
 ) -> ApiResult<MissionRecord> {
+    principal.reject_agent()?;
     let query = query_payload(query)?;
     let post = json_payload(payload)?;
     blocking_json(move || {
@@ -113,6 +144,7 @@ async fn post_mission_event(
     .await
 }
 async fn control_mission(
+    Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
     AxumPath((id, control)): AxumPath<(String, String)>,
@@ -128,7 +160,7 @@ async fn control_mission(
     let close: spark_workspace::missions::MissionCloseRequest = serde_json::from_slice(body)
         .map_err(|error| WorkspaceError::Validation(format!("Invalid close request: {error}")))?;
     blocking_json(move || {
-        let service = mission_service(&settings, &store);
+        let service = mission_service(&settings, &store).with_agent(principal.agent_id());
         let project = query.project_path.as_str();
         match control.as_str() {
             "start" => service.start(project, &id),

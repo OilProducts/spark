@@ -59,6 +59,15 @@ pub fn snapshot_from_record(record: &ConversationRecord) -> Value {
         "conversation_handle".to_string(),
         json!(meta.conversation_handle.clone()),
     );
+    if let Some(id) = &meta.created_by_conversation_id {
+        object.insert("created_by_conversation_id".into(), json!(id));
+    }
+    if let Some(id) = &meta.created_by_run_id {
+        object.insert("created_by_run_id".into(), json!(id));
+    }
+    if let Some(id) = &meta.created_by_environment_id {
+        object.insert("created_by_environment_id".into(), json!(id));
+    }
     object.insert("project_path".to_string(), json!(meta.project_path.clone()));
     object.insert("chat_mode".to_string(), json!(meta.chat_mode.clone()));
     object.insert("model_settings".into(), json!(meta.model_settings));

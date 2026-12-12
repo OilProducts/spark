@@ -207,13 +207,13 @@ impl WorkspaceConversationService {
             request.detached,
         ) {
             (None, false, false) | (None, true, true) => None,
-            (Some(handle), true, false) if !handle.trim().is_empty() => Some(
-                self.repository()
-                    .find_conversation_by_handle(&handle)?
-                    .ok_or_else(|| {
-                        WorkspaceError::NotFound(format!("Unknown conversation handle: {handle}"))
-                    })?,
-            ),
+            (Some(handle), true, false) if !handle.trim().is_empty() => {
+                Some(crate::inbox::resolve_sender(
+                    &self.store,
+                    &handle,
+                    request.created_by_conversation_id.as_deref(),
+                )?)
+            }
             _ => {
                 return Err(WorkspaceError::Validation(
                     "An opening message requires either from_conversation_handle or detached."
@@ -235,14 +235,14 @@ impl WorkspaceConversationService {
                 );
             }
         }
-        request.from_conversation_handle = sender.map(|s| s.conversation_handle);
-        self.create_local(request, None)
+        self.create_local(request, None, sender)
     }
 
     pub(crate) fn create_local(
         &self,
         request: CreateConversationRequest,
         event: Option<spark_storage::conversation::NewInboxEvent>,
+        sender: Option<spark_storage::ConversationHandleMatch>,
     ) -> WorkspaceResult<ConversationCreateResponse> {
         let peer_opening = event.is_some();
         let mut created = {
@@ -306,6 +306,10 @@ impl WorkspaceConversationService {
                     )?
                     .map(Some);
                 let mut patch = ConversationMetadataPatch {
+                    created_by_conversation_id: request.created_by_conversation_id,
+                    created_by_run_id: request.created_by_run_id,
+                    created_by_environment_id: request.created_by_environment_id,
+
                     model_settings: group_patch,
                     chat_mode,
                     ..Default::default()
@@ -376,17 +380,13 @@ impl WorkspaceConversationService {
                 &created.conversation_id,
             );
         }
-        if let (Some(from_handle), Some(message)) =
-            (request.from_conversation_handle, request.message)
-        {
-            crate::inbox::send_message(
+        if let (Some(sender), Some(message)) = (sender, request.message) {
+            crate::inbox::send_message_from(
                 &self.settings,
                 &self.store,
                 &created.conversation_handle,
-                crate::inbox::ThreadMessageRequest {
-                    conversation_handle: from_handle,
-                    message,
-                },
+                sender,
+                &message,
             )?;
             created.message_accepted = Some(true);
         }

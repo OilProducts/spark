@@ -43,6 +43,11 @@ const RESTARTED_QUEUED_ERROR: &str = "Not sent: Spark restarted before this mess
 /// `Option` distinguishes "set" from "clear" for nullable settings.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ConversationMetadataPatch {
+    // Creation only. Settings updates cannot change lineage.
+    pub created_by_conversation_id: Option<String>,
+    pub created_by_run_id: Option<String>,
+    pub created_by_environment_id: Option<String>,
+
     pub model_settings: Option<Option<spark_common::settings::ModelSettings>>,
     pub chat_mode: Option<String>,
     pub provider: Option<String>,
@@ -383,7 +388,7 @@ impl ConversationRepository {
         &self,
         conversation_id: &str,
         project_path: &str,
-        patch: ConversationMetadataPatch,
+        mut patch: ConversationMetadataPatch,
         event: Option<NewInboxEvent>,
     ) -> Result<ConversationCommit> {
         let (commit, ()) = self.operate(
@@ -398,6 +403,9 @@ impl ConversationRepository {
                     ));
                 }
                 op.touch();
+                op.meta.created_by_conversation_id = patch.created_by_conversation_id.take();
+                op.meta.created_by_run_id = patch.created_by_run_id.take();
+                op.meta.created_by_environment_id = patch.created_by_environment_id.take();
                 op.apply_settings(patch)?;
                 if let Some(event) = event {
                     insert_inbox_event(op.connection(), conversation_id, event)?

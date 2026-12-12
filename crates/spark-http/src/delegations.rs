@@ -9,7 +9,7 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use spark_storage::environment::EnvironmentRepository;
@@ -21,7 +21,7 @@ use spark_workspace::delegations::{
 use spark_workspace::{WorkspaceError, WorkspaceResult};
 
 use crate::workspace::{conversation_service, json_payload, optional_query_payload};
-use crate::{HttpAppState, WorkspaceApiError};
+use crate::{HttpAppState, Principal, WorkspaceApiError};
 
 type ApiResult<T> = Result<Json<T>, WorkspaceApiError>;
 
@@ -611,11 +611,37 @@ fn executable_hash() -> std::io::Result<u64> {
 }
 
 async fn start(
+    Extension(principal): Extension<Principal>,
     State(state): State<HttpAppState>,
     payload: Result<Json<DelegationStartRequest>, JsonRejection>,
 ) -> ApiResult<Value> {
     let request = json_payload(payload)?;
     blocking(move || {
+        let mut request = request;
+        match &principal {
+            Principal::Conversation { .. } => {
+                if request.run_id.is_some()
+                    || request.conversation_handle.is_none()
+                    || request.detached
+                {
+                    return Err(crate::workspace::forbidden_caller());
+                }
+                request.conversation_handle = principal.caller_handle(
+                    &state.conversation_store,
+                    request.conversation_handle.as_deref(),
+                )?;
+            }
+            Principal::Run { run_id } => {
+                if request.conversation_handle.is_some()
+                    || request.run_id.as_ref() != Some(run_id)
+                    || request.detached
+                {
+                    return Err(crate::workspace::forbidden_caller());
+                }
+                request.run_id = Some(run_id.clone());
+            }
+            _ => {}
+        }
         let record = delegations::start(&state.settings, &state.conversation_store, request)?;
         Ok(json!(record))
     })

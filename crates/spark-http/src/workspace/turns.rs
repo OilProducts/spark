@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path as AxumPath, State};
 use axum::routing::post;
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use spark_agent_adapter::AgentTurnBackend;
@@ -22,7 +22,7 @@ use spark_workspace::WorkspaceError;
 use super::extract::json_payload;
 use super::{conversation_service, ApiResult};
 use crate::live_hub::WorkspaceLiveHub;
-use crate::{HttpAppState, WorkspaceApiError};
+use crate::{HttpAppState, Principal, WorkspaceApiError};
 
 pub(super) fn router() -> Router<HttpAppState> {
     Router::new()
@@ -52,6 +52,7 @@ fn live_publisher(
 }
 
 async fn send_conversation_turn(
+    Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
     State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
@@ -60,6 +61,7 @@ async fn send_conversation_turn(
     AxumPath(conversation_id): AxumPath<String>,
     payload: Result<Json<ConversationTurnRequest>, JsonRejection>,
 ) -> ApiResult<Value> {
+    principal.reject_agent()?;
     let request = json_payload(payload)?;
     let project_path = request.project_path.clone();
     let service = conversation_service(
@@ -79,6 +81,7 @@ async fn send_conversation_turn(
 }
 
 async fn retry_conversation_turn(
+    Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
     State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
@@ -87,6 +90,7 @@ async fn retry_conversation_turn(
     AxumPath((conversation_id, turn_id)): AxumPath<(String, String)>,
     payload: Result<Json<ConversationProjectPathRequest>, JsonRejection>,
 ) -> ApiResult<Value> {
+    principal.reject_agent()?;
     let project_path = json_payload(payload)?.project_path;
     let service = conversation_service(
         &settings,
@@ -199,6 +203,7 @@ async fn interrupt_conversation_turn(
 }
 
 async fn answer_conversation_request_user_input(
+    Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
     State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
@@ -207,6 +212,11 @@ async fn answer_conversation_request_user_input(
     AxumPath((conversation_id, request_id)): AxumPath<(String, String)>,
     payload: Result<Json<ConversationRequestUserInputAnswerRequest>, JsonRejection>,
 ) -> ApiResult<Value> {
+    if matches!(&principal, Principal::Run { .. })
+        || matches!(&principal, Principal::Conversation { conversation_id: id } if id == &conversation_id)
+    {
+        return Err(super::forbidden_caller().into());
+    }
     let request = json_payload(payload)?;
     let service = conversation_service(
         &settings,

@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 use spark_agent_adapter::AgentTurnBackend;
 use spark_common::settings::SparkSettings;
 use spark_storage::conversation::NewInboxEvent;
-use spark_storage::{ConversationRepository, ConversationStore};
+use spark_storage::{ConversationHandleMatch, ConversationRepository, ConversationStore};
 use std::sync::Arc;
 
 pub use spark_storage::conversation::{InboxEvent, InboxRun as RosterEntry, TERMINAL_RUN_STATUSES};
@@ -303,6 +303,26 @@ fn peer_identity(
     Ok(identity)
 }
 
+/// Resolve once, before delivery or forwarding. The same match identifies the
+/// sender in the recipient's inbox and on the outgoing segment.
+pub fn resolve_sender(
+    store: &Arc<ConversationStore>,
+    handle: &str,
+    authenticated_id: Option<&str>,
+) -> WorkspaceResult<ConversationHandleMatch> {
+    let found = ConversationRepository::new(store.clone()).find_conversation_by_handle(handle)?;
+    if let Some(id) = authenticated_id {
+        return found
+            .filter(|sender| sender.conversation_id == id)
+            .ok_or_else(|| {
+                WorkspaceError::Forbidden(
+                    "Sender does not match the authenticated conversation.".into(),
+                )
+            });
+    }
+    found.ok_or_else(|| WorkspaceError::NotFound(format!("Unknown conversation handle: {handle}")))
+}
+
 /// Stores `request` as a `thread.message` event in the inbox of the
 /// conversation with handle `to`, records the outgoing message on the
 /// sender's conversation, then processes the recipient conversation. Every
@@ -313,27 +333,30 @@ pub fn send_message(
     to: &str,
     request: ThreadMessageRequest,
 ) -> WorkspaceResult<Value> {
-    let message = request.message.trim();
     if request.conversation_handle.trim().is_empty() {
         return Err(invalid("Sender conversation handle is required"));
     }
+    let sender = resolve_sender(store, &request.conversation_handle, None)?;
+    send_message_from(settings, store, to, sender, &request.message)
+}
+
+pub fn send_message_from(
+    settings: &SparkSettings,
+    store: &Arc<ConversationStore>,
+    to: &str,
+    sender: ConversationHandleMatch,
+    message: &str,
+) -> WorkspaceResult<Value> {
+    let message = message.trim();
     if message.is_empty() {
         return Err(invalid("Message is required"));
     }
     let repository = ConversationRepository::new(store.clone());
-    let resolve = |handle: &str| {
-        repository
-            .find_conversation_by_handle(handle)?
-            .ok_or_else(|| {
-                WorkspaceError::NotFound(format!("Unknown conversation handle: {handle}"))
-            })
-    };
     let (handle, env) = if to.contains('@') {
         spark_storage::split_conversation_address(to).map_err(invalid)?
     } else {
         (to.to_owned(), None)
     };
-    let sender = resolve(&request.conversation_handle)?;
     if let Some(env) = env {
         if let Some(link) = crate::delegations::resolve_environment(settings, store, env)? {
             return post_remote(
@@ -346,7 +369,11 @@ pub fn send_message(
             );
         }
     }
-    let recipient = resolve(&handle)?;
+    let recipient = repository
+        .find_conversation_by_handle(&handle)?
+        .ok_or_else(|| {
+            WorkspaceError::NotFound(format!("Unknown conversation handle: {handle}"))
+        })?;
     let sender_identity = peer_identity(settings, store, &sender)?;
     let recipient_identity = if recipient.conversation_id == sender.conversation_id {
         sender_identity.clone()
@@ -583,6 +610,13 @@ pub(crate) fn run_owner(
         conversation_id,
         paths: owner.root_paths,
     }))
+}
+
+pub fn run_owner_conversation_id(
+    settings: &SparkSettings,
+    run_id: &str,
+) -> WorkspaceResult<Option<String>> {
+    Ok(run_owner(settings, run_id)?.map(|owner| owner.conversation_id))
 }
 
 /// Hands a run tree's state to the conversation that owns it, and returns

@@ -47,15 +47,6 @@ pub(super) fn json_body<T>(
     })
 }
 
-/// A raw JSON body as `T`: 415 unless it carries exactly one JSON media type,
-/// 400 unless it is a JSON object that deserializes.
-pub(super) fn raw_json_payload<T: DeserializeOwned>(
-    headers: &HeaderMap,
-    body: &Bytes,
-) -> Result<T, WorkspaceApiError> {
-    typed_json_object(raw_json_object(headers, body)?)
-}
-
 pub(super) fn raw_json_object(
     headers: &HeaderMap,
     body: &Bytes,

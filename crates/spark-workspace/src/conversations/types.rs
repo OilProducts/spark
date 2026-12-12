@@ -43,6 +43,13 @@ pub struct StandingRoleSummary {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateConversationRequest {
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub created_by_conversation_id: Option<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub created_by_run_id: Option<String>,
+    #[serde(skip)]
+    pub created_by_environment_id: Option<String>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
     #[serde(default)]

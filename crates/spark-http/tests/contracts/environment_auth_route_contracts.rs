@@ -4330,7 +4330,38 @@ async fn remote_sessions_cross_identical_handles_and_create_in_all_modes() {
     let path =
         |env: &str| format!("/workspace/api/conversations/by-handle/{handle}@{env}/messages");
     let body = json!({"conversation_handle":handle,"message":"first"});
-    let sent = session_post(&app_a, &path("home%20b"), body.clone()).await;
+    let token = sa
+        .agent_tokens
+        .token(AgentSession::Conversation("local-chat".into()))
+        .unwrap();
+    agent_request(
+        &app_a,
+        &token,
+        "POST",
+        &path(bid),
+        json!({"conversation_handle":"blue-bird","message":"forged"}),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    agent_request(
+        &app_a,
+        &token,
+        "POST",
+        "/workspace/api/conversations",
+        json!({"environment":bid,"from_conversation_handle":"blue-bird","message":"forged"}),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert!(rb.inbox_events("remote-chat").unwrap().is_empty());
+    let sent = agent_request(
+        &app_a,
+        &token,
+        "POST",
+        &path("home%20b"),
+        body.clone(),
+        StatusCode::ACCEPTED,
+    )
+    .await;
     assert_eq!(sent["conversation_handle"], format!("{handle}@{bid}"));
     assert_eq!(sent["can_reply"], false);
     assert!(ra.inbox_events("local-chat").unwrap().is_empty());
@@ -4374,7 +4405,28 @@ async fn remote_sessions_cross_identical_handles_and_create_in_all_modes() {
     ] {
         request["environment"] = json!(bid);
         request["project_path"] = json!(b.project_root);
-        let result = session_post(&app_a, create, request.clone()).await;
+        let result = if request["from_conversation_handle"].is_string() {
+            let result = agent_request(
+                &app_a,
+                &token,
+                "POST",
+                create,
+                request.clone(),
+                StatusCode::OK,
+            )
+            .await;
+            let id = result["conversation_id"].as_str().unwrap();
+            let head = rb.read_head(id, None).unwrap().unwrap();
+            assert_eq!(head["created_by_conversation_id"], "local-chat");
+            assert_eq!(head["created_by_environment_id"], aid);
+            assert_eq!(
+                rb.inbox_events(id).unwrap()[0].payload["sender"]["conversation_id"],
+                "local-chat"
+            );
+            result
+        } else {
+            session_post(&app_a, create, request.clone()).await
+        };
         assert!(result["conversation_handle"]
             .as_str()
             .unwrap()
@@ -4453,5 +4505,437 @@ async fn remote_sessions_cross_identical_handles_and_create_in_all_modes() {
         )
         .await;
         assert!(!failed.status().is_success());
+    }
+}
+
+pub(super) async fn agent_request(
+    app: &Router,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Value,
+    expected: StatusCode,
+) -> Value {
+    let response = send(
+        app,
+        method,
+        path,
+        Some(LOCAL),
+        &[("authorization", &format!("Bearer {token}"))],
+        (!body.is_null()).then(|| body.to_string()).as_deref(),
+    )
+    .await;
+    let status = response.status();
+    let payload = json(response).await;
+    assert_eq!(status, expected, "{method} {path} {body}: {payload}");
+    payload
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_attribution_rejects_forgery_before_writing_and_preserves_peer_access() {
+    use super::workspace_conversation_turn_route_contracts::ScriptedAgentTurnBackend;
+    let home = tempfile::tempdir().unwrap();
+    let cfg = settings(home.path());
+    let other = home.path().join("other");
+    for dir in [&cfg.project_root, &other, &cfg.config_dir] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(
+        cfg.config_dir.join("spark.toml"),
+        "[models]\nprovider='codex'\nmodel='test-model'\n",
+    )
+    .unwrap();
+    let app = crate::store_app(
+        cfg.clone(),
+        Arc::new(ScriptedAgentTurnBackend::new(vec![
+                spark_agent_adapter::AgentTurnOutput {
+                    final_assistant_text: Some("Done".into()),
+                    ..Default::default()
+                };
+                8
+            ])),
+    );
+    let store = crate::shared_store(&cfg.data_dir);
+    let repo = spark_storage::ConversationRepository::new(store.clone());
+    let [alice, bob] = [("alice", "amber-fox"), ("bob", "blue-bird")].map(|(id, handle)| {
+        repo.conversation_handle(id, Some(handle)).unwrap();
+        crate::conversations(cfg.clone())
+            .start_turn(
+                id,
+                spark_workspace::ConversationTurnRequest {
+                    project_path: cfg.project_root.to_str().unwrap().into(),
+                    message: "Ready".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        store
+            .agent_tokens
+            .token(AgentSession::Conversation(id.into()))
+            .unwrap()
+    });
+    let run = store
+        .agent_tokens
+        .token(AgentSession::Run("run-one".into()))
+        .unwrap();
+    let create = "/workspace/api/conversations";
+    let messages = "/workspace/api/conversations/by-handle/blue-bird/messages";
+    let before = || ["alice", "bob"].map(|id| repo.read_snapshot(id, None).unwrap().unwrap());
+    let snapshots = before();
+    agent_request(
+        &app,
+        &alice,
+        "POST",
+        create,
+        json!({"created_by_conversation_id":"bob"}),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    for from in ["blue-bird", "never-known"] {
+        for (route, body) in [
+            (
+                messages,
+                json!({"conversation_handle":from,"message":"forged"}),
+            ),
+            (
+                create,
+                json!({"from_conversation_handle":from,"message":"forged","project_path":other}),
+            ),
+        ] {
+            agent_request(&app, &alice, "POST", route, body, StatusCode::FORBIDDEN).await;
+        }
+    }
+    for token in [&alice, &run] {
+        for (route, body) in [
+            (create, json!({"detached":true,"message":"human"})),
+            (
+                "/workspace/api/conversations/bob/turns",
+                json!({"message":"human"}),
+            ),
+            (
+                "/workspace/api/conversations/bob/turns/t/retry",
+                json!({"project_path":cfg.project_root}),
+            ),
+            (
+                "/workspace/api/conversations/bob/flow-run-requests/r/review",
+                json!({"project_path":cfg.project_root,"disposition":"approve","message":""}),
+            ),
+            (
+                "/workspace/api/missions/m/events?project_path=/p",
+                json!({"kind":"human.message","payload":{"message":"human"}}),
+            ),
+            (
+                "/workspace/api/conversations/by-handle/blue-bird/flow-run-requests",
+                json!({"flow_name":"x","summary":"x"}),
+            ),
+            (
+                "/workspace/api/missions?conversation_handle=blue-bird",
+                json!({"fields":{"title":"spoof"}}),
+            ),
+            (
+                "/workspace/api/missions?conversation_handle=amber-fox",
+                json!({"conversation_handle":"blue-bird","fields":{"title":"spoof"}}),
+            ),
+        ] {
+            agent_request(&app, token, "POST", route, body, StatusCode::FORBIDDEN).await;
+        }
+    }
+    for (route, body) in [
+        (
+            messages,
+            json!({"conversation_handle":"amber-fox","message":"forged"}),
+        ),
+        (create, json!({"message":"forged"})),
+        (create, json!({"from_conversation_handle":"amber-fox"})),
+        (create, json!({"detached":true})),
+    ] {
+        agent_request(&app, &run, "POST", route, body, StatusCode::FORBIDDEN).await;
+    }
+    assert_eq!(snapshots, before());
+    for id in ["alice", "bob"] {
+        assert!(repo.inbox_events(id).unwrap().is_empty());
+    }
+
+    agent_request(
+        &app,
+        &alice,
+        "POST",
+        messages,
+        json!({"conversation_handle":"Amber-Fox","message":"local"}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(
+        repo.inbox_events("bob").unwrap()[0].payload["sender"]["conversation_id"],
+        "alice"
+    );
+    for project in [&cfg.project_root, &other] {
+        let child = agent_request(
+            &app,
+            &alice,
+            "POST",
+            create,
+            json!({"project_path":project,"message":"opening"}),
+            StatusCode::OK,
+        )
+        .await;
+        let id = child["conversation_id"].as_str().unwrap();
+        let path = format!(
+            "{create}/by-handle/{}",
+            child["conversation_handle"].as_str().unwrap()
+        );
+        let page = agent_request(&app, &bob, "GET", &path, Value::Null, StatusCode::OK).await;
+        assert_eq!(
+            crate::row_payloads(&page, "conversation")[0]["metadata"]["created_by_conversation_id"],
+            "alice"
+        );
+        agent_request(
+            &app,
+            &bob,
+            "POST",
+            &format!("{path}/messages"),
+            json!({"conversation_handle":"blue-bird","message":"peer"}),
+            StatusCode::ACCEPTED,
+        )
+        .await;
+        let events = repo.inbox_events(id).unwrap();
+        assert_eq!(events[0].payload["sender"]["conversation_id"], "alice");
+        assert_eq!(events[1].payload["sender"]["conversation_id"], "bob");
+        assert_eq!(
+            repo.read_snapshot(id, None).unwrap().unwrap()["created_by_conversation_id"],
+            "alice"
+        );
+    }
+    let child = agent_request(
+        &app,
+        &run,
+        "POST",
+        create,
+        json!({"project_path":other}),
+        StatusCode::OK,
+    )
+    .await;
+    let head = repo
+        .read_head(child["conversation_id"].as_str().unwrap(), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(head["created_by_run_id"], "run-one");
+    assert!(head["created_by_conversation_id"].is_null());
+    let [a, b] = before();
+    for (snapshot, count) in [(a, 3), (b, 2)] {
+        assert_eq!(
+            snapshot["segments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|s| s["kind"] == "peer_message")
+                .count(),
+            count
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_attribution_binds_run_owners_delegation_keys_and_audit_records() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg = settings(home.path());
+    let project = cfg.project_root.to_str().unwrap();
+    fs::create_dir_all(project).unwrap();
+    let roles = cfg.bundled_dir().join("roles");
+    fs::create_dir_all(&roles).unwrap();
+    fs::write(
+        roles.join("coordinator.md"),
+        include_str!("../../../spark-assets/assets/roles/coordinator.md"),
+    )
+    .unwrap();
+    let app = crate::store_app(
+        cfg.clone(),
+        Arc::new(
+            super::workspace_conversation_turn_route_contracts::ScriptedAgentTurnBackend::new(
+                vec![
+                    spark_agent_adapter::AgentTurnOutput {
+                        final_assistant_text: Some("Done".into()),
+                        ..Default::default()
+                    };
+                    2
+                ],
+            ),
+        ),
+    );
+    let store = crate::shared_store(&cfg.data_dir);
+    let repo = spark_storage::ConversationRepository::new(store.clone());
+    for (id, handle) in [("caller", "amber-fox"), ("other", "blue-bird")] {
+        repo.conversation_handle(id, Some(handle)).unwrap();
+        repo.touch_conversation(id, project).unwrap();
+    }
+    let chat = store
+        .agent_tokens
+        .token(AgentSession::Conversation("caller".into()))
+        .unwrap();
+    let run = store
+        .agent_tokens
+        .token(AgentSession::Run("parent".into()))
+        .unwrap();
+    let mut record = attractor_core::RunRecord::new("parent", project);
+    record.status = "running".into();
+    record.launch_context = Some(
+        [(
+            "context.spark_owner".into(),
+            json!({"conversation_id":"caller"}),
+        )]
+        .into(),
+    );
+    let runs = attractor_runtime::RunStore::for_settings(&cfg);
+    runs.create_run(attractor_runtime::CreateRunRequest {
+        record,
+        ..Default::default()
+    })
+    .unwrap();
+
+    let launch = "/workspace/api/runs/launch";
+    let resume = "/workspace/api/runs/parent/continue";
+    let flow = json!({"flow_name":"test","summary":"test"});
+    for token in [&chat, &run] {
+        for (path, mut body) in [
+            (launch, flow.clone()),
+            ("/workspace/api/runs/parent/retry", json!({})),
+            (
+                resume,
+                json!({"start_node":"work","flow_source_mode":"snapshot"}),
+            ),
+        ] {
+            body["conversation_handle"] = json!("blue-bird");
+            agent_request(&app, token, "POST", path, body, StatusCode::FORBIDDEN).await;
+        }
+        for body in [
+            flow.clone(),
+            json!({"flow_name":"test","summary":"test","conversation_handle":"amber-fox","detached":true}),
+        ] {
+            agent_request(&app, token, "POST", launch, body, StatusCode::FORBIDDEN).await;
+        }
+    }
+    agent_request(
+        &app,
+        &chat,
+        "POST",
+        resume,
+        json!({"start_node":"work","flow_source_mode":"snapshot"}),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let delegate = "/workspace/api/delegations";
+    link(&cfg, "remote", "http://127.0.0.1:1", "token");
+    let task = |caller: Value| {
+        let mut body = json!({"kind":"conversation","message":"task","project_path":"/remote","request_key":"same","environment_id":"remote"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(caller.as_object().unwrap().clone());
+        body
+    };
+    let from_chat = json!({"conversation_handle":"amber-fox"});
+    let from_run = json!({"run_id":"parent"});
+    for (token, caller, scope) in [
+        (&chat, &from_chat, "conversation:caller"),
+        (&run, &from_run, "run:parent"),
+    ] {
+        let record = agent_request(
+            &app,
+            token,
+            "POST",
+            delegate,
+            task(caller.clone()),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(record["caller"], scope);
+        assert_eq!(record["owner_conversation_id"], "caller");
+    }
+    for (token, spoof) in [
+        (&chat, from_run),
+        (&run, from_chat),
+        (&chat, json!({"conversation_handle":"blue-bird"})),
+        (&run, json!({"run_id":"other"})),
+        (
+            &chat,
+            json!({"conversation_handle":"amber-fox","detached":true}),
+        ),
+        (&run, json!({"run_id":"parent","detached":true})),
+        (&chat, json!({})),
+        (&run, json!({})),
+    ] {
+        agent_request(
+            &app,
+            token,
+            "POST",
+            delegate,
+            task(spoof),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+
+    let mission = agent_request(
+        &app,
+        &chat,
+        "POST",
+        "/workspace/api/missions",
+        json!({"fields":{"title":"Audit"}}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(mission["source_conversation_id"], "caller");
+    let id = mission["id"].as_str().unwrap();
+    let at = |path: &str| {
+        format!(
+            "/workspace/api/{path}?project_path={}",
+            crate::encode_query(project)
+        )
+    };
+    let updated = agent_request(
+        &app,
+        &chat,
+        "PATCH",
+        &at(&format!("missions/{id}")),
+        json!({"actor":"user","revision":mission["revision"],"fields":{"title":"Updated"}}),
+        StatusCode::OK,
+    )
+    .await;
+    let closed = agent_request(
+        &app,
+        &run,
+        "POST",
+        &at(&format!("missions/{id}/close")),
+        json!({"actor":"human"}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(closed["closed"]["actor"], "assistant");
+    let started = agent_request(
+        &app,
+        &chat,
+        "POST",
+        &at("roles/coordinator/start"),
+        json!({"actor":"user"}),
+        StatusCode::OK,
+    )
+    .await;
+    let stopped = agent_request(
+        &app,
+        &run,
+        "POST",
+        &at("roles/coordinator/stop"),
+        json!({"actor":"other"}),
+        StatusCode::OK,
+    )
+    .await;
+    for (record, principal) in [
+        (updated, "conversation:caller"),
+        (closed, "run:parent"),
+        (started, "conversation:caller"),
+        (stopped, "run:parent"),
+    ] {
+        let activity = record["activity"].as_array().unwrap().last().unwrap();
+        assert_eq!(activity["actor"], "assistant");
+        assert_eq!(activity["principal"], principal);
     }
 }

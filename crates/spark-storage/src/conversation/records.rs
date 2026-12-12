@@ -19,6 +19,12 @@ pub struct ConversationMeta {
     pub conversation_id: String,
     #[serde(default)]
     pub conversation_handle: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_by_conversation_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_by_run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_by_environment_id: Option<String>,
     pub project_path: String,
     #[serde(default = "default_chat_mode")]
     pub chat_mode: String,
@@ -55,6 +61,10 @@ impl ConversationMeta {
             settings_revision: 0,
             conversation_id: conversation_id.to_string(),
             conversation_handle: String::new(),
+            created_by_conversation_id: None,
+            created_by_run_id: None,
+            created_by_environment_id: None,
+
             project_path: project_path.to_string(),
             chat_mode: default_chat_mode(),
             provider: String::new(),
