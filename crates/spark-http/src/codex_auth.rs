@@ -33,13 +33,17 @@ async fn status(State(state): State<HttpAppState>) -> Result<Response, Workspace
 }
 
 async fn login(
+    _: crate::environment_auth::LocalOwner,
     State(state): State<HttpAppState>,
     Json(request): Json<LoginRequest>,
 ) -> Result<Response, WorkspaceApiError> {
     connection_action(state, Action::Login(request.method)).await
 }
 
-async fn cancel(State(state): State<HttpAppState>) -> Result<Response, WorkspaceApiError> {
+async fn cancel(
+    _: crate::environment_auth::LocalOwner,
+    State(state): State<HttpAppState>,
+) -> Result<Response, WorkspaceApiError> {
     connection_action(state, Action::Cancel).await
 }
 

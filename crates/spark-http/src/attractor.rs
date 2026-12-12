@@ -184,6 +184,7 @@ pub(crate) async fn get_pipeline_execution_transcript(
 }
 
 pub(crate) async fn attractor_dispatch(
+    axum::Extension(principal): axum::Extension<crate::Principal>,
     State(state): State<HttpAppState>,
     method: Method,
     uri: Uri,
@@ -202,16 +203,35 @@ pub(crate) async fn attractor_dispatch(
         .to_string();
     let is_json = is_json_content_type(&headers);
     let runtime_handler_runner_factory = state.runtime_handler_runner_factory.clone();
-    let response = match crate::run_blocking(move || {
+    let response = match crate::run_blocking_result(move || {
+        if method.eq_ignore_ascii_case("POST") {
+            let route = uri.path().strip_prefix("/attractor").unwrap_or(uri.path());
+            if route == "/pipelines" {
+                principal.reject_agent()?;
+            } else if route.starts_with("/pipelines/") {
+                // Match dispatch_pipeline_route, including repeated prefixes.
+                let (id, action) = route
+                    .trim_start_matches("/pipelines/")
+                    .split_once('/')
+                    .unwrap_or(("", ""));
+                match action {
+                    "cancel" | "steer" => principal.require_run_owner(&settings, id)?,
+                    _ if action.starts_with("questions/") && action.ends_with("/answer") => {
+                        principal.require_run_owner(&settings, id)?
+                    }
+                    _ => principal.reject_agent()?,
+                }
+            }
+        }
         let body = String::from_utf8_lossy(&body);
-        attractor_api::handle_attractor_request_with_options(
+        Ok(attractor_api::handle_attractor_request_with_options(
             &method,
             &path,
             &body,
             is_json,
             (*settings).clone(),
             runtime_handler_runner_factory,
-        )
+        ))
     })
     .await
     {

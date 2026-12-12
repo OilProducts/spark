@@ -666,7 +666,7 @@ fn seed_conversation(settings: &SparkSettings, project_path: &str, conversation_
     );
 }
 
-fn simple_flow() -> Value {
+pub(super) fn simple_flow() -> Value {
     json!({
         "schema_version": "2",
         "id": "workspace-run-route",
@@ -1027,4 +1027,107 @@ async fn oversized_run_artifact_read_returns_413_without_loading_into_memory() {
         .await
         .expect("ok body");
     assert_eq!(&ok_bytes[..], b"ok");
+}
+
+#[tokio::test]
+async fn agent_continue_adds_an_owned_root_and_retry_reuses_its_slot() {
+    use super::environment_auth_route_contracts::agent_request;
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let project = settings.project_root.to_str().unwrap();
+    fs::create_dir_all(project).unwrap();
+    use super::workspace_conversation_turn_route_contracts::ScriptedAgentTurnBackend;
+    let app = crate::store_app(
+        settings.clone(),
+        Arc::new(ScriptedAgentTurnBackend::new(vec![
+                spark_agent_adapter::AgentTurnOutput {
+                    final_assistant_text: Some("Ready".into()),
+                    ..Default::default()
+                };
+                4
+            ])),
+    );
+    let store = crate::shared_store(&settings.data_dir);
+    let missions =
+        spark_workspace::missions::WorkspaceMissionService::new(settings.clone(), store.clone());
+    let mission = missions
+        .create(
+            project,
+            serde_json::from_value(
+                json!({"fields":{"title":"Recovery","budget":{"total_runs":3}}}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    missions.start(project, &mission.id).unwrap();
+    let token = store
+        .agent_tokens
+        .token(spark_agent_adapter::AgentSession::Conversation(
+            mission.id.clone(),
+        ))
+        .unwrap();
+    let runs = RunStore::for_settings(&settings);
+    for (id, status) in [
+        ("root", "completed"),
+        ("child", "completed"),
+        ("failed", "failed"),
+    ] {
+        let mut record = RunRecord::new(id, project);
+        record.flow_name = "ops/source".into();
+        record.status = status.into();
+        if id == "child" {
+            record.parent_run_id = Some("root".into());
+            record.root_run_id = Some("root".into());
+        } else {
+            record.launch_context = Some(
+                [(
+                    "context.spark_owner".into(),
+                    json!({"conversation_id":mission.id}),
+                )]
+                .into(),
+            );
+        }
+        runs.create_run(CreateRunRequest {
+            record,
+            checkpoint: Some(checkpoint("task")),
+            flow_definition_json: Some(simple_flow().to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    let repo = ConversationRepository::new(store);
+    repo.register_inbox_run(&mission.id, "failed", "ops/source", "first")
+        .unwrap();
+    repo.set_inbox_run_status(&mission.id, "failed", "failed")
+        .unwrap();
+    let path = "/workspace/api/runs/child/continue";
+    let body = json!({"start_node":"task","flow_source_mode":"snapshot","conversation_handle":repo.find_conversation_handle(&mission.id).unwrap()});
+    let continued = agent_request(&app, &token, "POST", path, body.clone(), StatusCode::OK).await;
+    let id = continued["run_id"].as_str().unwrap();
+    assert_ne!(id, "child");
+    assert_eq!(
+        runs.run_owner(id)
+            .unwrap()
+            .unwrap()
+            .owner_conversation_id
+            .as_ref(),
+        Some(&mission.id)
+    );
+    assert!(repo
+        .inbox_runs(&mission.id)
+        .unwrap()
+        .iter()
+        .any(|row| row.run_id == id));
+    agent_request(&app, &token, "POST", path, body, StatusCode::CONFLICT).await;
+    let retried = agent_request(
+        &app,
+        &token,
+        "POST",
+        "/workspace/api/runs/failed/retry",
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(retried["run_id"], "failed");
+    assert_eq!(repo.inbox_runs(&mission.id).unwrap().len(), 2);
 }

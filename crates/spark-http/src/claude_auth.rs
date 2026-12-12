@@ -26,18 +26,25 @@ async fn status(State(state): State<HttpAppState>) -> Result<Response, Workspace
     connection_action(state, Action::Status).await
 }
 
-async fn login(State(state): State<HttpAppState>) -> Result<Response, WorkspaceApiError> {
+async fn login(
+    _: crate::environment_auth::LocalOwner,
+    State(state): State<HttpAppState>,
+) -> Result<Response, WorkspaceApiError> {
     connection_action(state, Action::Login).await
 }
 
 async fn code(
+    _: crate::environment_auth::LocalOwner,
     State(state): State<HttpAppState>,
     Json(request): Json<CodeRequest>,
 ) -> Result<Response, WorkspaceApiError> {
     connection_action(state, Action::Code(request.code)).await
 }
 
-async fn cancel(State(state): State<HttpAppState>) -> Result<Response, WorkspaceApiError> {
+async fn cancel(
+    _: crate::environment_auth::LocalOwner,
+    State(state): State<HttpAppState>,
+) -> Result<Response, WorkspaceApiError> {
     connection_action(state, Action::Cancel).await
 }
 

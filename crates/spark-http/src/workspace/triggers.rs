@@ -8,7 +8,7 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use spark_common::settings::SparkSettings;
@@ -23,7 +23,7 @@ use super::extract::{json_payload, query_payload};
 use super::{blocking_json, ApiResult};
 use crate::live_hub::WorkspaceLiveHub;
 use crate::run_side_effects::publish_trigger_upserts;
-use crate::{HttpAppState, WorkspaceApiError};
+use crate::{HttpAppState, Principal, WorkspaceApiError};
 
 pub(super) fn router() -> Router<HttpAppState> {
     Router::new()
@@ -80,11 +80,15 @@ async fn list_trigger_issues(
 }
 
 async fn create_trigger(
+    Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
     State(live_hub): State<Arc<WorkspaceLiveHub>>,
     payload: Result<Json<TriggerCreateRequest>, JsonRejection>,
 ) -> ApiResult<SerializedTrigger> {
+    if matches!(principal, Principal::Run { .. }) {
+        return Err(super::forbidden_caller().into());
+    }
     let request = json_payload(payload)?;
     let trigger = crate::run_blocking_result(move || {
         WorkspaceTriggerService::new((*settings).clone(), store.clone()).create_trigger(request)
@@ -118,6 +122,7 @@ async fn get_trigger(
 }
 
 async fn update_trigger(
+    Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
     State(live_hub): State<Arc<WorkspaceLiveHub>>,
@@ -125,6 +130,9 @@ async fn update_trigger(
     query: Result<Query<TriggerQuery>, QueryRejection>,
     payload: Result<Json<TriggerUpdateRequest>, JsonRejection>,
 ) -> ApiResult<SerializedTrigger> {
+    if matches!(principal, Principal::Run { .. }) {
+        return Err(super::forbidden_caller().into());
+    }
     let query = query_payload(query)?;
     let request = json_payload(payload)?;
     let trigger = crate::run_blocking_result(move || {
@@ -149,12 +157,16 @@ struct TriggerDeleteQuery {
 }
 
 async fn delete_trigger(
+    Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
     State(live_hub): State<Arc<WorkspaceLiveHub>>,
     AxumPath(trigger_id): AxumPath<String>,
     payload: Result<Query<TriggerDeleteQuery>, QueryRejection>,
 ) -> ApiResult<TriggerDeleteResponse> {
+    if matches!(principal, Principal::Run { .. }) {
+        return Err(super::forbidden_caller().into());
+    }
     let query = query_payload(payload)?;
     let deleted = crate::run_blocking_result(move || {
         WorkspaceTriggerService::new((*settings).clone(), store.clone()).delete_trigger(

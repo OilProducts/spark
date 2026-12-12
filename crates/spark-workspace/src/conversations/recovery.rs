@@ -6,6 +6,7 @@ use attractor_api::ContinuePipelineRequest;
 use serde_json::{json, Map, Value};
 use spark_common::segments::non_empty_string;
 use spark_storage::conversation::{ArtifactChange, ArtifactCollection};
+use spark_storage::ConversationHandleMatch;
 
 use crate::errors::{WorkspaceError, WorkspaceResult};
 use crate::projects::normalize_project_path_or_400;
@@ -24,10 +25,14 @@ impl WorkspaceConversationService {
         run_id: &str,
         request: RunRetryRequest,
     ) -> WorkspaceResult<Value> {
+        self.admit_recovery(run_id, true, || self.retry_run(run_id, request))
+    }
+
+    fn retry_run(&self, run_id: &str, request: RunRetryRequest) -> WorkspaceResult<Value> {
         let source_run_id = non_empty_string(run_id)
             .ok_or_else(|| WorkspaceError::Validation("Run id is required.".to_string()))?;
         let (selection, _project_override) =
-            self.resolve_recovery_conversation(request.conversation_handle.as_deref(), None)?;
+            self.resolve_run_conversation(request.conversation_handle.as_deref(), None)?;
         let recovery = if let Some(selection) = selection.as_ref() {
             Some(self.create_run_recovery_artifact(
                 selection,
@@ -129,6 +134,10 @@ impl WorkspaceConversationService {
         run_id: &str,
         request: RunContinueRequest,
     ) -> WorkspaceResult<Value> {
+        self.admit_recovery(run_id, false, || self.continue_run(run_id, request))
+    }
+
+    fn continue_run(&self, run_id: &str, request: RunContinueRequest) -> WorkspaceResult<Value> {
         let source_run_id = non_empty_string(run_id)
             .ok_or_else(|| WorkspaceError::Validation("Run id is required.".to_string()))?;
         let mode = request.flow_source_mode.trim().to_lowercase();
@@ -155,7 +164,7 @@ impl WorkspaceConversationService {
             .reasoning_effort
             .as_deref()
             .and_then(non_empty_string);
-        let (selection, project_override) = self.resolve_recovery_conversation(
+        let (selection, project_override) = self.resolve_run_conversation(
             request.conversation_handle.as_deref(),
             request.project_path.as_deref(),
         )?;
@@ -277,11 +286,55 @@ impl WorkspaceConversationService {
         Ok(Value::Object(response))
     }
 
-    fn resolve_recovery_conversation(
+    fn admit_recovery(
+        &self,
+        source: &str,
+        retry: bool,
+        resume: impl FnOnce() -> WorkspaceResult<Value>,
+    ) -> WorkspaceResult<Value> {
+        let Some(owner) = crate::inbox::run_owner(&self.settings, source.trim())? else {
+            return resume();
+        };
+        let id = &owner.conversation_id;
+        let result = crate::inbox::admit_launch(
+            &self.settings,
+            &self.store,
+            Some(id),
+            retry.then_some(owner.paths.run_id.as_str()),
+            || {
+                let result = resume()?;
+                if result["ok"] == true {
+                    let run = if retry {
+                        &owner.paths.run_id
+                    } else {
+                        result["run_id"].as_str().unwrap_or_default()
+                    };
+                    let record = attractor_api::RunStore::for_settings(&self.settings)
+                        .read_run_meta(run)
+                        .map_err(|e| WorkspaceError::Internal(e.to_string()))?
+                        .and_then(|meta| meta.record)
+                        .ok_or_else(|| {
+                            WorkspaceError::Internal(format!("Missing recovered run {run}"))
+                        })?;
+                    self.register_launch(
+                        id,
+                        run,
+                        &record.flow_name,
+                        record.title.as_deref().unwrap_or_default(),
+                    );
+                }
+                Ok(result)
+            },
+        )?;
+        let _ = crate::inbox::process_conversation(&self.settings, &self.store, id);
+        Ok(result)
+    }
+
+    pub(super) fn resolve_run_conversation(
         &self,
         conversation_handle: Option<&str>,
         explicit_project_path: Option<&str>,
-    ) -> WorkspaceResult<(Option<RecoveryConversationSelection>, Option<String>)> {
+    ) -> WorkspaceResult<(Option<ConversationHandleMatch>, Option<String>)> {
         let explicit_project_path = explicit_project_path
             .and_then(non_empty_string)
             .map(|value| normalize_project_path_or_400(&value))
@@ -305,19 +358,12 @@ impl WorkspaceConversationService {
                 ));
             }
         }
-        Ok((
-            Some(RecoveryConversationSelection {
-                conversation_id: handle_match.conversation_id,
-                project_path: handle_match.project_path,
-                conversation_handle: handle_match.conversation_handle,
-            }),
-            explicit_project_path,
-        ))
+        Ok((Some(handle_match), explicit_project_path))
     }
 
     fn create_run_recovery_artifact(
         &self,
-        selection: &RecoveryConversationSelection,
+        selection: &ConversationHandleMatch,
         payload: Value,
     ) -> WorkspaceResult<RunRecoveryArtifactCreated> {
         self.require_conversation_in_project(&selection.conversation_id, &selection.project_path)?;
@@ -362,7 +408,7 @@ impl WorkspaceConversationService {
 
     fn note_run_recovery_result(
         &self,
-        selection: &RecoveryConversationSelection,
+        selection: &ConversationHandleMatch,
         recovery: &RunRecoveryArtifactCreated,
         result_run_id: &str,
         status: &str,
@@ -391,13 +437,6 @@ impl WorkspaceConversationService {
         )?;
         Ok(())
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RecoveryConversationSelection {
-    conversation_id: String,
-    project_path: String,
-    conversation_handle: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

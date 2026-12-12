@@ -9,12 +9,11 @@ use spark_common::agent_settings::HarnessIdentity;
 use spark_common::segments::{non_empty_string, remove_key, set_string_value, set_value};
 use spark_common::settings::SparkSettings;
 use spark_storage::conversation::{ArtifactChange, ArtifactCollection, ArtifactOutcome};
+use spark_storage::ConversationHandleMatch;
 use spark_triggers::TriggerActivationRequest;
 
 use crate::errors::{WorkspaceError, WorkspaceResult};
-use crate::projects::normalize_project_path_or_400;
 
-use super::paths::normalize_or_raw_project_path;
 use super::types::RunLaunchRequest;
 use super::WorkspaceConversationService;
 
@@ -22,8 +21,16 @@ impl WorkspaceConversationService {
     /// Launches a flow, owned by the conversation its handle names, if any,
     /// and delivers whatever the run already reported.
     pub fn launch_workspace_run(&self, request: RunLaunchRequest) -> WorkspaceResult<Value> {
-        let response = self.start_workspace_run(request)?;
-        if let Some(conversation_id) = response["conversation_id"].as_str() {
+        let (found, project) = self.resolve_run_conversation(
+            request.conversation_handle.as_deref(),
+            request.project_path.as_deref(),
+        )?;
+        let owner = found.as_ref().map(|c| c.conversation_id.as_str());
+        let response =
+            crate::inbox::admit_launch(&self.settings, &self.store, owner, None, || {
+                self.start_workspace_run(request, found.as_ref(), project)
+            })?;
+        if let Some(conversation_id) = owner {
             let _ =
                 crate::inbox::process_conversation(&self.settings, &self.store, conversation_id);
         }
@@ -41,63 +48,37 @@ impl WorkspaceConversationService {
         )
     }
 
-    /// `launch_workspace_run` without delivery, for launches under a mission
-    /// or role lock.
-    pub(crate) fn start_workspace_run(&self, request: RunLaunchRequest) -> WorkspaceResult<Value> {
+    fn start_workspace_run(
+        &self,
+        request: RunLaunchRequest,
+        found: Option<&ConversationHandleMatch>,
+        project: Option<String>,
+    ) -> WorkspaceResult<Value> {
         let conversation_handle = request
             .conversation_handle
             .as_deref()
             .and_then(non_empty_string);
-        let explicit_project_path = request
-            .project_path
-            .as_deref()
-            .and_then(non_empty_string)
-            .map(|value| normalize_project_path_or_400(&value))
-            .transpose()?;
         let run_id = request.run_id.clone();
         let payload = normalize_run_launch_request_payload(request)?;
-
-        let repository = self.repository();
-        let mut launch_artifact: Option<FlowLaunchArtifactCreated> = None;
-        let project_path = if let Some(handle) = conversation_handle.as_deref() {
-            let handle_match = repository
-                .find_conversation_by_handle(handle)?
-                .ok_or_else(|| {
-                    WorkspaceError::NotFound(format!(
-                        "Unknown conversation handle: {handle}. Verify the handle shown in the thread UI and try again."
-                    ))
-                })?;
-            if let Some(explicit_project_path) = explicit_project_path.as_deref() {
-                if explicit_project_path
-                    != normalize_or_raw_project_path(&handle_match.project_path)
-                {
-                    return Err(WorkspaceError::Validation(
-                        "Explicit --project path does not match the project bound to the conversation handle."
-                            .to_string(),
-                    ));
-                }
-            }
-            ensure_flow_exists(
-                &self.settings,
-                Some(&handle_match.project_path),
-                &payload.flow_name,
-            )?;
-            launch_artifact = Some(self.create_flow_launch_artifact(
-                &handle_match.conversation_id,
-                &handle_match.project_path,
-                &handle_match.conversation_handle,
-                &payload,
-            )?);
-            handle_match.project_path
-        } else {
-            let project_path = explicit_project_path.ok_or_else(|| {
+        let project_path = found
+            .map(|c| c.project_path.clone())
+            .or(project)
+            .ok_or_else(|| {
                 WorkspaceError::Validation(
                     "Project path is required when conversation_handle is omitted.".to_string(),
                 )
             })?;
-            ensure_flow_exists(&self.settings, Some(&project_path), &payload.flow_name)?;
-            project_path
-        };
+        ensure_flow_exists(&self.settings, Some(&project_path), &payload.flow_name)?;
+        let launch_artifact = found
+            .map(|c| {
+                self.create_flow_launch_artifact(
+                    &c.conversation_id,
+                    &project_path,
+                    &c.conversation_handle,
+                    &payload,
+                )
+            })
+            .transpose()?;
 
         let mut artifact_value = flow_launch_artifact_payload(&payload, &project_path);
         if let Some(run_id) = run_id {
@@ -387,7 +368,7 @@ impl WorkspaceConversationService {
         project_path: &str,
         flow_name: &str,
         artifact: &Value,
-    ) -> Result<String, String> {
+    ) -> WorkspaceResult<String> {
         let response = self.start_workspace_flow_route_response(
             project_path,
             Some(project_path),
@@ -397,7 +378,7 @@ impl WorkspaceConversationService {
         );
         let run_id = flow_start_outcome_from_response(&response)
             .map(|outcome| outcome.run_id)
-            .map_err(|failure| failure.detail)?;
+            .map_err(|failure| WorkspaceError::Internal(failure.detail))?;
         let summary = artifact["summary"].as_str().unwrap_or_default();
         self.register_launch(conversation_id, &run_id, flow_name, summary);
         Ok(run_id)
@@ -405,7 +386,13 @@ impl WorkspaceConversationService {
 
     /// Adds a launched run to its owner's roster. The run already reports
     /// through its owner context, so a failure here is only logged.
-    fn register_launch(&self, conversation_id: &str, run_id: &str, flow_name: &str, summary: &str) {
+    pub(super) fn register_launch(
+        &self,
+        conversation_id: &str,
+        run_id: &str,
+        flow_name: &str,
+        summary: &str,
+    ) {
         if let Err(error) = crate::inbox::register_launch(
             &self.settings,
             &self.store,

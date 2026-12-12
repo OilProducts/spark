@@ -23,19 +23,6 @@ impl WorkspaceConversationService {
         conversation_handle: &str,
         request: FlowRunRequestCreateByHandleRequest,
     ) -> WorkspaceResult<Value> {
-        let handle_match = self
-            .repository()
-            .find_conversation_by_handle(conversation_handle)?
-            .ok_or_else(|| {
-                WorkspaceError::NotFound(format!(
-                    "Unknown conversation handle: {conversation_handle}. Verify the handle shown in the thread UI and try again."
-                ))
-            })?;
-        ensure_flow_exists(
-            &self.settings,
-            Some(&handle_match.project_path),
-            &request.flow_name,
-        )?;
         let launch = RunLaunchRequest {
             flow_name: request.flow_name,
             summary: request.summary,
@@ -49,26 +36,7 @@ impl WorkspaceConversationService {
             node_overrides: request.node_overrides,
             run_id: None,
         };
-        let (project, conversation) = (&handle_match.project_path, &handle_match.conversation_id);
-        let missions = crate::missions::WorkspaceMissionService::new(
-            self.settings.clone(),
-            self.store.clone(),
-        );
-        let roles =
-            crate::roles::WorkspaceRoleService::new(self.settings.clone(), self.store.clone());
-        let response = if let Some(mission) = missions.conversation_mission(project, conversation) {
-            missions.launch(project, &mission.id, launch, |launch| {
-                self.start_workspace_run(launch)
-            })?
-        } else if let Some(role) = roles.conversation_role(project, conversation) {
-            roles.launch(project, &role.name, launch, |launch| {
-                self.start_workspace_run(launch)
-            })?
-        } else {
-            self.start_workspace_run(launch)?
-        };
-        let _ = crate::inbox::process_conversation(&self.settings, &self.store, conversation);
-        Ok(response)
+        self.launch_workspace_run(launch)
     }
 
     pub fn review_flow_run_request(
@@ -182,12 +150,21 @@ impl WorkspaceConversationService {
                 .1,
         )?;
         let launch_artifact = approved.into_iter().next().unwrap_or_default();
-        let result = self.launch_workspace_flow(
-            conversation_id,
-            &project_path,
-            &approved_flow_name,
-            &launch_artifact,
-        );
+        let result = crate::inbox::admit_launch(
+            &self.settings,
+            &self.store,
+            Some(conversation_id),
+            None,
+            || {
+                self.launch_workspace_flow(
+                    conversation_id,
+                    &project_path,
+                    &approved_flow_name,
+                    &launch_artifact,
+                )
+            },
+        )
+        .map_err(|error| error.to_string());
         let message = match &result {
             Ok(run_id) => format!(
                 "Launched flow run request {request_id} as run {run_id} using {approved_flow_name}."

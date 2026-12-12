@@ -87,11 +87,29 @@ impl crate::Principal {
         }
     }
 
-    fn reject_agent(&self) -> spark_workspace::WorkspaceResult<()> {
+    pub(crate) fn reject_agent(&self) -> spark_workspace::WorkspaceResult<()> {
         if matches!(self, Self::Conversation { .. } | Self::Run { .. }) {
             return Err(forbidden_caller());
         }
         Ok(())
+    }
+
+    pub(crate) fn require_run_owner(
+        &self,
+        settings: &SparkSettings,
+        run_id: &str,
+    ) -> spark_workspace::WorkspaceResult<()> {
+        match self {
+            Self::LocalOwner | Self::Peer { .. } => Ok(()),
+            Self::Conversation { conversation_id }
+                if spark_workspace::inbox::run_owner_conversation_id(settings, run_id)?
+                    .as_ref()
+                    == Some(conversation_id) =>
+            {
+                Ok(())
+            }
+            _ => Err(forbidden_caller()),
+        }
     }
 
     /// Resolve the session live. A supplied handle is an assertion, never authority.

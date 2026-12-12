@@ -227,12 +227,21 @@ impl Principal {
             AgentSession::Run(run_id) => Self::Run { run_id },
         })
     }
+}
 
-    fn peer_token_id(&self) -> Option<&str> {
-        match self {
-            Self::Peer { token_id, .. } => Some(token_id),
-            _ => None,
+pub(crate) struct LocalOwner;
+
+impl axum::extract::FromRequestParts<HttpAppState> for LocalOwner {
+    type Rejection = WorkspaceApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _: &HttpAppState,
+    ) -> Result<Self, Self::Rejection> {
+        if parts.extensions.get::<Principal>() != Some(&Principal::LocalOwner) {
+            return Err(crate::workspace::forbidden_caller().into());
         }
+        Ok(Self)
     }
 }
 
@@ -702,8 +711,6 @@ struct PairingCodeRequest {
     label: String,
 }
 
-/// Routes under `/workspace/api/environment`, for this machine's owner or a
-/// paired environment, whose token grants what the owner can do.
 pub(crate) fn workspace_router() -> Router<HttpAppState> {
     Router::new()
         .route("/environment/pairing-codes", post(create_pairing_code))
@@ -747,10 +754,9 @@ async fn create_pairing_code(
     .into_response())
 }
 
-/// Each token says whether it is the one authenticating this request.
 async fn list_tokens(
+    _: LocalOwner,
     State(settings): State<Arc<SparkSettings>>,
-    Extension(principal): Extension<Principal>,
 ) -> Result<Json<Value>, WorkspaceApiError> {
     let tokens = crate::run_blocking_result(move || {
         EnvironmentRepository::new(&settings.data_dir)
@@ -760,28 +766,19 @@ async fn list_tokens(
     .await?
     .into_iter()
     .map(|token| {
-        let is_current = principal.peer_token_id() == Some(token.token_id.as_str());
         let mut token = json!(token);
-        token["is_current"] = json!(is_current);
+        token["is_current"] = json!(false);
         token
     })
     .collect::<Vec<_>>();
     Ok(Json(json!({"tokens": tokens})))
 }
 
-/// A peer cannot revoke the token its own connection uses; the owner, or
-/// another peer, can.
 async fn revoke_token(
+    _: LocalOwner,
     State(state): State<HttpAppState>,
-    Extension(principal): Extension<Principal>,
     Path(token_id): Path<String>,
 ) -> Result<Json<Value>, WorkspaceApiError> {
-    if principal.peer_token_id() == Some(token_id.as_str()) {
-        return Err(spark_workspace::WorkspaceError::Conflict(
-            "Cannot revoke the peer token authenticating this connection.".into(),
-        )
-        .into());
-    }
     let data_dir = state.settings.data_dir.clone();
     let token_id_for_work = token_id.clone();
     crate::run_blocking_result(move || {

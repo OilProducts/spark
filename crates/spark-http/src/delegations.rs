@@ -98,6 +98,7 @@ async fn list_links(State(state): State<HttpAppState>) -> ApiResult<Value> {
 }
 
 async fn add_link(
+    _: crate::environment_auth::LocalOwner,
     State(state): State<HttpAppState>,
     payload: Result<Json<LinkAddRequest>, JsonRejection>,
 ) -> ApiResult<Value> {
@@ -110,6 +111,7 @@ async fn add_link(
 }
 
 async fn remove_link(
+    _: crate::environment_auth::LocalOwner,
     State(state): State<HttpAppState>,
     Path(environment_id): Path<String>,
 ) -> ApiResult<Value> {
@@ -393,14 +395,25 @@ fn detail(status: StatusCode, detail: String) -> Response {
 /// sandboxed so nothing it serves runs as this origin.
 async fn proxy_linked_environment(
     State(state): State<HttpAppState>,
+    Extension(principal): Extension<Principal>,
     Path((environment_id, _)): Path<(String, String)>,
     request: Request,
 ) -> Result<Response, WorkspaceApiError> {
+    if request.method() != Method::GET {
+        principal.reject_agent()?;
+    }
     let not_found = || WorkspaceApiError(WorkspaceError::NotFound("Not Found".to_string()));
     let path = raw_proxy_path(request.uri())
         .filter(|path| allowed_proxy_path(path))
         .ok_or_else(not_found)?
         .to_string();
+    if path
+        .strip_prefix("workspace/api/environments/links/")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(_, path)| path.starts_with("proxy/"))
+    {
+        return Err(crate::workspace::forbidden_caller().into());
+    }
     let query = request.uri().query().map(str::to_string);
     let timeouts = request
         .extensions()
@@ -686,11 +699,37 @@ async fn wait(
     }
 }
 
+fn authorize_intervention(
+    principal: &Principal,
+    state: &HttpAppState,
+    id: &str,
+) -> WorkspaceResult<()> {
+    match principal {
+        Principal::LocalOwner | Principal::Peer { .. } => Ok(()),
+        Principal::Conversation { conversation_id }
+            if delegations::get(&state.settings, id)?
+                .owner_conversation_id
+                .as_ref()
+                == Some(conversation_id) =>
+        {
+            Ok(())
+        }
+        Principal::Run { run_id }
+            if delegations::get(&state.settings, id)?.caller == format!("run:{run_id}") =>
+        {
+            Ok(())
+        }
+        _ => Err(crate::workspace::forbidden_caller()),
+    }
+}
+
 async fn cancel(
+    Extension(principal): Extension<Principal>,
     State(state): State<HttpAppState>,
     Path(delegation_id): Path<String>,
 ) -> ApiResult<Value> {
     blocking(move || {
+        authorize_intervention(&principal, &state, &delegation_id)?;
         Ok(json!(delegations::cancel(
             &state.settings,
             &state.conversation_store,
@@ -701,19 +740,25 @@ async fn cancel(
 }
 
 async fn answer(
+    Extension(principal): Extension<Principal>,
     State(state): State<HttpAppState>,
     Path((delegation_id, question_id)): Path<(String, String)>,
     payload: Result<Json<DelegationAnswerRequest>, JsonRejection>,
 ) -> ApiResult<Value> {
     let request = json_payload(payload)?;
-    blocking(move || delegations::answer(&state.settings, &delegation_id, &question_id, request))
-        .await
+    blocking(move || {
+        authorize_intervention(&principal, &state, &delegation_id)?;
+        delegations::answer(&state.settings, &delegation_id, &question_id, request)
+    })
+    .await
 }
 
 async fn admit(
+    Extension(principal): Extension<Principal>,
     State(state): State<HttpAppState>,
     payload: Result<Json<IncomingDelegation>, JsonRejection>,
 ) -> ApiResult<Value> {
+    principal.reject_agent()?;
     let request = json_payload(payload)?;
     blocking(move || delegations::admit(&conversations(&state), request)).await
 }
@@ -726,20 +771,24 @@ async fn incoming_state(
 }
 
 async fn cancel_incoming(
+    Extension(principal): Extension<Principal>,
     State(state): State<HttpAppState>,
     Path(delegation_id): Path<String>,
     payload: Result<Json<IncomingCancel>, JsonRejection>,
 ) -> ApiResult<Value> {
+    principal.reject_agent()?;
     let request = json_payload(payload)?;
     blocking(move || delegations::cancel_incoming(&conversations(&state), &delegation_id, request))
         .await
 }
 
 async fn answer_incoming(
+    Extension(principal): Extension<Principal>,
     State(state): State<HttpAppState>,
     Path((delegation_id, question_id)): Path<(String, String)>,
     payload: Result<Json<DelegationAnswerRequest>, JsonRejection>,
 ) -> ApiResult<Value> {
+    principal.reject_agent()?;
     let request = json_payload(payload)?;
     blocking(move || {
         delegations::answer_incoming(

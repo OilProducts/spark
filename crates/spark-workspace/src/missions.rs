@@ -1,7 +1,7 @@
 //! Missions: a project objective plus a long-lived agent conversation that owns
 //! the mission's runs, fed by the mission's inbox (see `inbox`). Status is
 //! derived on read.
-use crate::conversations::{RunLaunchRequest, WorkspaceConversationService};
+use crate::conversations::WorkspaceConversationService;
 use crate::inbox::{self, decode, invalid, now, Inbox, InboxPost, RosterEntry};
 use crate::{WorkspaceError, WorkspaceResult};
 use serde::{Deserialize, Serialize};
@@ -208,7 +208,7 @@ impl WorkspaceMissionService {
         }
         Ok(self.store.ensure_project_paths(project_path)?)
     }
-    fn load(
+    pub(crate) fn load(
         repo: &RecordRepository,
         scope: &spark_storage::ProjectPaths,
         id: &str,
@@ -792,33 +792,6 @@ impl WorkspaceMissionService {
         Ok(())
     }
 
-    /// Launches a flow for the mission's agent: refuses a closed mission or a
-    /// launch over budget. `start` makes the mission conversation the owner.
-    pub(crate) fn launch(
-        &self,
-        project: &str,
-        id: &str,
-        request: RunLaunchRequest,
-        start: impl FnOnce(RunLaunchRequest) -> WorkspaceResult<Value>,
-    ) -> WorkspaceResult<Value> {
-        let mut response = Value::Null;
-        self.with_mission(project, id, |_, mission| {
-            if mission.closed.is_some() {
-                return Err(WorkspaceError::Conflict(
-                    "Mission is closed; it launches nothing more.".into(),
-                ));
-            }
-            if let Some(limit) = over_budget(mission) {
-                return Err(WorkspaceError::Conflict(format!(
-                    "Mission budget reached: {limit}. Wait for a run to finish, or ask the user to raise the budget."
-                )));
-            }
-            response = start(request)?;
-            Ok(())
-        })?;
-        Ok(response)
-    }
-
     /// Delivers pending inbox events to a started, open mission. Must run
     /// under the project lock.
     fn deliver_pending(
@@ -884,15 +857,4 @@ pub(crate) fn mission_frame(
         id = mission.id,
         control = crate::conversations::spark_control_surface(&mission.project_path, true),
     )
-}
-
-fn over_budget(mission: &MissionRecord) -> Option<String> {
-    let budget = mission.fields.budget;
-    if mission.inbox.in_flight() >= budget.concurrent_runs {
-        Some(format!("concurrent_runs ({})", budget.concurrent_runs))
-    } else if mission.inbox.runs.len() >= budget.total_runs {
-        Some(format!("total_runs ({})", budget.total_runs))
-    } else {
-        None
-    }
 }
