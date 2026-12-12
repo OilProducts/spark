@@ -242,6 +242,22 @@ async fn get_conversation_changes(
     Ok(conversation_read_response(outcome))
 }
 
+fn check_chat_mode(
+    store: &Arc<ConversationStore>,
+    id: &str,
+    mode: &str,
+) -> spark_workspace::WorkspaceResult<()> {
+    if mode.trim().eq_ignore_ascii_case("chat") {
+        let head = spark_storage::ConversationRepository::new(store.clone())
+            .read_head(id, None)?
+            .ok_or_else(super::forbidden_caller)?;
+        if head["chat_mode"] == "plan" {
+            return Err(super::forbidden_caller());
+        }
+    }
+    Ok(())
+}
+
 async fn create_conversation(
     Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
@@ -257,6 +273,11 @@ async fn create_conversation(
         let mut request = request;
         match &principal {
             Principal::Conversation { conversation_id } => {
+                check_chat_mode(
+                    &store,
+                    conversation_id,
+                    request.chat_mode.as_deref().unwrap_or("chat"),
+                )?;
                 if request.detached {
                     return Err(super::forbidden_caller());
                 }
@@ -296,12 +317,20 @@ async fn create_conversation(
 }
 
 async fn update_conversation_settings(
+    Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
     State(live_hub): State<Arc<WorkspaceLiveHub>>,
     AxumPath(conversation_id): AxumPath<String>,
     payload: Result<Json<ConversationSettingsUpdate>, JsonRejection>,
 ) -> ApiResult<Value> {
+    match &principal {
+        Principal::Run { .. } => return Err(super::forbidden_caller().into()),
+        Principal::Conversation {
+            conversation_id: id,
+        } if id != &conversation_id => return Err(super::forbidden_caller().into()),
+        _ => {}
+    }
     let request = json_payload(payload)?;
     let changes_models = request.model_settings.is_some()
         || request.provider.is_some()
@@ -309,6 +338,11 @@ async fn update_conversation_settings(
         || request.reasoning_effort.is_some();
     let service = WorkspaceConversationService::new((*settings).clone(), store.clone());
     let ack = tokio::task::spawn_blocking(move || {
+        if let (Principal::Conversation { .. }, Some(mode)) =
+            (&principal, request.chat_mode.as_deref())
+        {
+            check_chat_mode(&store, &conversation_id, mode)?;
+        }
         let ack = service.update_conversation_settings(&conversation_id, request)?;
         mutation_ack_wire(&service, ack)
     })

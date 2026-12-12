@@ -236,6 +236,15 @@ impl Principal {
     }
 }
 
+/// Check provider sign-in routes before extracting their JSON bodies.
+pub(crate) async fn guard_login(
+    Extension(principal): Extension<Principal>,
+    request: Request,
+) -> Result<Request, WorkspaceApiError> {
+    principal.reject_agent()?;
+    Ok(request)
+}
+
 fn unauthorized() -> Response {
     (
         StatusCode::UNAUTHORIZED,
@@ -702,8 +711,7 @@ struct PairingCodeRequest {
     label: String,
 }
 
-/// Routes under `/workspace/api/environment`, for this machine's owner or a
-/// paired environment, whose token grants what the owner can do.
+/// Token management allows paired peers. Only the local owner can issue pairing codes.
 pub(crate) fn workspace_router() -> Router<HttpAppState> {
     Router::new()
         .route("/environment/pairing-codes", post(create_pairing_code))
@@ -752,6 +760,7 @@ async fn list_tokens(
     State(settings): State<Arc<SparkSettings>>,
     Extension(principal): Extension<Principal>,
 ) -> Result<Json<Value>, WorkspaceApiError> {
+    principal.reject_agent()?;
     let tokens = crate::run_blocking_result(move || {
         EnvironmentRepository::new(&settings.data_dir)
             .tokens()
@@ -776,6 +785,7 @@ async fn revoke_token(
     Extension(principal): Extension<Principal>,
     Path(token_id): Path<String>,
 ) -> Result<Json<Value>, WorkspaceApiError> {
+    principal.reject_agent()?;
     if principal.peer_token_id() == Some(token_id.as_str()) {
         return Err(spark_workspace::WorkspaceError::Conflict(
             "Cannot revoke the peer token authenticating this connection.".into(),

@@ -112,10 +112,15 @@ struct RoleFile {
 #[serde(default, deny_unknown_fields)]
 pub struct RoleBudget {
     pub concurrent_runs: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_runs: Option<usize>,
 }
 impl Default for RoleBudget {
     fn default() -> Self {
-        Self { concurrent_runs: 4 }
+        Self {
+            concurrent_runs: 4,
+            total_runs: None,
+        }
     }
 }
 

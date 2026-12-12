@@ -118,8 +118,11 @@ async fn update_mission(
     query: Result<Query<ProjectConversationsQuery>, QueryRejection>,
     payload: Result<Json<MissionMutation>, JsonRejection>,
 ) -> ApiResult<MissionRecord> {
-    let query = query_payload(query)?;
     let mutation = json_payload(payload)?;
+    if mutation.fields.contains_key("budget") {
+        principal.reject_agent()?;
+    }
+    let query = query_payload(query)?;
     blocking_json(move || {
         mission_service(&settings, &store)
             .with_agent(principal.agent_id())

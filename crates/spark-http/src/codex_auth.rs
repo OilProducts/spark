@@ -17,9 +17,12 @@ pub(crate) struct ConnectionState {
 
 pub(crate) fn router() -> Router<HttpAppState> {
     Router::new()
+        .route("/login", post(login).delete(cancel))
+        .route_layer(axum::middleware::map_request(
+            crate::environment_auth::guard_login,
+        ))
         .route("/connection", get(status))
         .route("/usage", get(usage))
-        .route("/login", post(login).delete(cancel))
 }
 
 #[derive(Deserialize)]

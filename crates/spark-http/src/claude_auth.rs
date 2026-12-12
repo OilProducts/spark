@@ -10,10 +10,13 @@ use crate::{HttpAppState, WorkspaceApiError};
 
 pub(crate) fn router() -> Router<HttpAppState> {
     Router::new()
-        .route("/connection", get(status))
-        .route("/usage", get(usage))
         .route("/login", post(login).delete(cancel))
         .route("/login/code", post(code))
+        .route_layer(axum::middleware::map_request(
+            crate::environment_auth::guard_login,
+        ))
+        .route("/connection", get(status))
+        .route("/usage", get(usage))
 }
 
 #[derive(Deserialize)]

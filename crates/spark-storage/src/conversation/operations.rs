@@ -2457,6 +2457,41 @@ fn normalize_answers(
 pub const TERMINAL_RUN_STATUSES: &[&str] = &["completed", "failed", "validation_error", "canceled"];
 const TERMINAL_RUN_STATUSES_SQL: &str = "('completed', 'failed', 'validation_error', 'canceled')";
 
+fn launch_lineage(
+    read: &super::database::ReadTransaction<'_>,
+    id: &str,
+) -> Result<Vec<(String, String)>> {
+    let mut query = read
+        .connection()
+        .prepare_cached("SELECT project_path, metadata FROM conversations WHERE id = ?1")?;
+    let mut lineage = Vec::new();
+    let mut current = Some(id.to_owned());
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = current {
+        if !seen.insert(id.clone()) {
+            break;
+        }
+        let Some((project, metadata)) = query
+            .query_row([&id], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))
+            .optional()?
+        else {
+            break;
+        };
+        let meta = super::parse_meta(&id, &metadata)?;
+        lineage.push((id, project));
+        if meta.created_by_environment_id.is_some() {
+            break;
+        }
+        current = match meta.created_by_run_id {
+            Some(run) => read
+                .run_owner(&run)?
+                .and_then(|root| root.owner_conversation_id),
+            None => meta.created_by_conversation_id,
+        };
+    }
+    Ok(lineage)
+}
+
 /// One event in a conversation's inbox.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InboxEvent {
@@ -2530,6 +2565,45 @@ impl ConversationRepository {
         })
     }
 
+    /// Local creators, including tombstones so deleting a chat cannot
+    /// detach its descendants. Remote creator ids belong to another home.
+    pub fn launch_lineage(&self, id: &str) -> Result<Vec<(String, String)>> {
+        self.store()
+            .database()
+            .read(|read| launch_lineage(read, id))
+    }
+
+    /// Count root runs (even after roster trimming) and outgoing tasks.
+    /// A retry occupies its existing run's slot.
+    pub fn launch_usage(&self, id: &str, retry: Option<&str>) -> Result<(usize, usize)> {
+        self.store().database().read(|read| {
+            let mut statement = read.connection().prepare_cached(&format!(
+                "SELECT owner_conversation_id, sum(active), count(*) FROM (
+                   SELECT owner_conversation_id, status NOT IN {TERMINAL_RUN_STATUSES_SQL}
+                     AND run_id IS NOT ?1 AS active FROM runs WHERE parent_run_id IS NULL
+                   UNION ALL
+                   SELECT owner_conversation_id, phase != 'sealed' FROM delegations_out
+                 ) WHERE owner_conversation_id IS NOT NULL GROUP BY owner_conversation_id"
+            ))?;
+            // ponytail: one lineage walk per distinct owner. Cache shared
+            // ancestors if large homes make this a bottleneck.
+            let mut rows = statement.query([retry])?;
+            let (mut active, mut total) = (0, 0);
+            while let Some(row) = rows.next()? {
+                let owner: String = row.get(0)?;
+                if owner == id
+                    || launch_lineage(read, &owner)?
+                        .iter()
+                        .any(|(ancestor, _)| ancestor == id)
+                {
+                    active += row.get::<_, i64>(1)? as usize;
+                    total += row.get::<_, i64>(2)? as usize;
+                }
+            }
+            Ok((active, total))
+        })
+    }
+
     /// Add a launched run to a live conversation's roster, running. Returns
     /// whether it was new.
     pub fn register_inbox_run(
@@ -2583,8 +2657,7 @@ impl ConversationRepository {
         })
     }
 
-    /// Record a roster run's reconciled status. A finished run keeps its
-    /// final status. Returns whether it changed.
+    /// A terminal status sticks unless the underlying failed run was retried.
     pub fn set_inbox_run_status(
         &self,
         conversation_id: &str,
@@ -2595,7 +2668,8 @@ impl ConversationRepository {
             Ok(connection.execute(
                 &format!(
                     "UPDATE inbox_runs SET status = ?3 WHERE conversation_id = ?1 \
-                     AND run_id = ?2 AND status != ?3 AND status NOT IN {TERMINAL_RUN_STATUSES_SQL}"
+                     AND run_id = ?2 AND status != ?3 AND (status NOT IN {TERMINAL_RUN_STATUSES_SQL} \
+                     OR (status = 'failed' AND EXISTS (SELECT 1 FROM runs WHERE run_id = ?2 AND status = ?3)))"
                 ),
                 params![conversation_id, run_id, status],
             )? > 0)

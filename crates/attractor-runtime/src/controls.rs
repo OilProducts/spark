@@ -278,6 +278,19 @@ impl RuntimeControls {
         } else {
             None
         };
+        // A continued subflow is a new root. Inherit its original root's
+        // owner, even when the child has no owner in its own launch context.
+        if record.parent_run_id.is_some() {
+            let owner = self
+                .store
+                .run_owner(&source_record.run_id)?
+                .and_then(|o| o.owner_conversation_id);
+            let launch = record.launch_context.get_or_insert_with(Default::default);
+            launch.remove("context.spark_owner");
+            if let Some(id) = owner {
+                launch.insert("context.spark_owner".into(), json!({"conversation_id":id}));
+            }
+        }
         record.parent_run_id = None;
         record.parent_node_id = None;
         record.root_run_id = Some(new_run_id.clone());

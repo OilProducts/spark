@@ -2,7 +2,7 @@
 //! then user definitions, then bundled) bound to one long-lived conversation
 //! per project and woken by its inbox (see `inbox`). A role exists only once it
 //! is started.
-use crate::conversations::{RunLaunchRequest, WorkspaceConversationService};
+use crate::conversations::WorkspaceConversationService;
 use crate::inbox::{self, decode, invalid, now, Inbox};
 use crate::{WorkspaceError, WorkspaceResult};
 use serde::{Deserialize, Serialize};
@@ -254,13 +254,23 @@ impl WorkspaceRoleService {
     pub fn conversation_role(&self, project: &str, conversation_id: &str) -> Option<RoleRecord> {
         let scope = self.read_scope(project).ok()?;
         conversation_id.strip_prefix(&format!("role-{}-", scope.project_id))?;
-        RecordRepository::roles(&self.settings.data_dir, &scope.project_id)
-            .list()
+        let repo = RecordRepository::roles(&self.settings.data_dir, &scope.project_id);
+        Self::load_for_conversation(&repo, conversation_id)
             .ok()?
-            .into_iter()
-            .filter_map(|value| decode::<RoleRecord>(value).ok())
-            .find(|role| role_conversation_id(role) == conversation_id)
             .map(|role| self.with_derived(role))
+    }
+
+    pub(crate) fn load_for_conversation(
+        repo: &RecordRepository,
+        id: &str,
+    ) -> WorkspaceResult<Option<RoleRecord>> {
+        for value in repo.list()? {
+            let role = decode(value)?;
+            if role_conversation_id(&role) == id {
+                return Ok(Some(role));
+            }
+        }
+        Ok(None)
     }
 
     /// Runs `work` on the role under the project's role lock, delivers
@@ -367,30 +377,6 @@ impl WorkspaceRoleService {
         })
     }
 
-    /// Launches a flow from the role's conversation: refuses a launch over
-    /// budget. `start` makes the role conversation the owner.
-    pub(crate) fn launch(
-        &self,
-        project: &str,
-        name: &str,
-        request: RunLaunchRequest,
-        start: impl FnOnce(RunLaunchRequest) -> WorkspaceResult<Value>,
-    ) -> WorkspaceResult<Value> {
-        let mut response = Value::Null;
-        self.locked(project, name, false, false, |_, role| {
-            let budget = role_file(&self.settings, &role.project_path, &role.name)?.budget;
-            if role.inbox.in_flight() >= budget.concurrent_runs {
-                return Err(WorkspaceError::Conflict(format!(
-                    "Role budget reached: concurrent_runs ({}). Wait for a run to finish, or ask the user to raise the budget in this role's file (roles/{}.md, `budget`).",
-                    budget.concurrent_runs, role.name
-                )));
-            }
-            response = start(request)?;
-            Ok(())
-        })?;
-        Ok(response)
-    }
-
     /// Delivers pending inbox events unless the role is stopped. Must run
     /// under the project's role lock.
     fn deliver_pending(&self, role: &RoleRecord, begin: Option<&str>) -> WorkspaceResult<()> {
@@ -477,7 +463,7 @@ pub(crate) fn role_frame(settings: &SparkSettings, role: &RoleRecord, handle: &s
         .unwrap_or_else(|| role.name.clone());
     format!(
         "{persona}\n\n\
-        You are this project's standing {title} ({name}): one long-lived conversation that persists across turns. You get a new turn when the user writes to you, when a run you launched completes, fails, is canceled, or waits on a human gate, when a trigger targeting you fires, when another conversation sends you a message, and when a mission opened from this conversation closes. Never poll or sleep waiting; end your turn instead. Launches count against your budget ({concurrent} concurrent runs); a refused launch names the limit it hit.\n\n\
+        You are this project's standing {title} ({name}): one long-lived conversation that persists across turns. You get a new turn when the user writes to you, when a run you launched completes, fails, is canceled, or waits on a human gate, when a trigger targeting you fires, when another conversation sends you a message, and when a mission opened from this conversation closes. Never poll or sleep waiting; end your turn instead. Launches count against your budget ({concurrent} concurrent runs{total}); a refused launch names the limit it hit.\n\n\
         Your memory is {memory}: index.md holds what you know, kept current, and log.md holds dated entries, newest last; both are markdown with YAML frontmatter. Read index.md when it bears on the work, and create the files if they are missing.\n\n\
         {work}\n\n\
         {questions}\n\n\
@@ -490,6 +476,7 @@ pub(crate) fn role_frame(settings: &SparkSettings, role: &RoleRecord, handle: &s
         Project path: {project}",
         name = role.name,
         concurrent = budget.concurrent_runs,
+        total = budget.total_runs.map(|n| format!(", {n} runs in total")).unwrap_or_default(),
         questions = crate::conversations::run_question_instructions("your role, your memory"),
         peer_messaging = crate::conversations::peer_messaging_instructions(),
         memory = memory_dir(settings, project, &role.name)

@@ -448,6 +448,77 @@ pub(crate) fn owned_launch_context(
     context
 }
 
+/// Hold the same project lock as close/stop until the launch is persisted.
+/// Mission and standing-role conversations are roots, never spawned chats.
+pub(crate) fn admit_launch<T>(
+    settings: &SparkSettings,
+    store: &Arc<ConversationStore>,
+    owner: Option<&str>,
+    retry: Option<&str>,
+    start: impl FnOnce() -> WorkspaceResult<T>,
+) -> WorkspaceResult<T> {
+    use spark_storage::workspace_records::RecordRepository;
+    let Some(owner) = owner else {
+        return start();
+    };
+    let conversations = ConversationRepository::new(store.clone());
+    for (id, project) in conversations.launch_lineage(owner)? {
+        let mission = id.starts_with("mission-");
+        if !mission && !id.starts_with("role-") {
+            continue;
+        }
+        let scope = conversations.project_paths(&project)?;
+        let records = if mission {
+            RecordRepository::missions(&settings.data_dir, &scope.project_id)
+        } else {
+            RecordRepository::roles(&settings.data_dir, &scope.project_id)
+        };
+        return records.locked(|repo| {
+            let (concurrent, total, kind, where_to_raise) = if mission {
+                let mission = crate::missions::WorkspaceMissionService::load(repo, &scope, &id)?;
+                if mission.closed.is_some() {
+                    return Err(WorkspaceError::Conflict("Mission is closed.".into()));
+                }
+                let budget = mission.fields.budget;
+                (
+                    budget.concurrent_runs,
+                    Some(budget.total_runs),
+                    "Mission",
+                    String::new(),
+                )
+            } else {
+                let role = crate::roles::WorkspaceRoleService::load_for_conversation(repo, &id)?
+                    .ok_or_else(|| WorkspaceError::Conflict("Role is no longer active.".into()))?;
+                if role.stopped_at.is_some() {
+                    return Err(WorkspaceError::Conflict("Role is stopped.".into()));
+                }
+                let budget = crate::roles::role_file(settings, &project, &role.name)?.budget;
+                (
+                    budget.concurrent_runs,
+                    budget.total_runs,
+                    "Role",
+                    format!(" in roles/{}.md", role.name),
+                )
+            };
+            let (active, launched) = conversations.launch_usage(&id, retry)?;
+            let limit = if active >= concurrent {
+                Some(format!("concurrent_runs ({concurrent})"))
+            } else {
+                total
+                    .filter(|cap| retry.is_none() && launched >= *cap)
+                    .map(|cap| format!("total_runs ({cap})"))
+            };
+            if let Some(limit) = limit {
+                return Err(WorkspaceError::Conflict(format!(
+                    "{kind} budget reached: {limit}. Wait for a run to finish, or ask the user to raise the budget{where_to_raise}."
+                )));
+            }
+            start()
+        });
+    }
+    start()
+}
+
 /// Adds a run launched from `conversation_id` to its roster, then reconciles
 /// it at once so a run that already finished still reports. Delivers
 /// nothing: the caller processes the conversation once it holds no lock.
@@ -655,9 +726,7 @@ pub fn recover(settings: &SparkSettings, store: &Arc<ConversationStore>) -> Work
     let repository = ConversationRepository::new(store.clone());
     let runs = attractor_runtime::RunStore::for_settings(settings);
     for (conversation_id, record) in runs.list_owned_root_runs().map_err(internal)? {
-        // Continued runs keep their source's owner but were never launched
-        // from the conversation.
-        if record.parent_run_id.is_some() || record.continued_from_run_id.is_some() {
+        if record.parent_run_id.is_some() {
             continue;
         }
         if repository

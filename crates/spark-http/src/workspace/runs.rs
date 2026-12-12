@@ -42,6 +42,7 @@ fn bind_run_caller(
     settings: &SparkSettings,
     store: &Arc<ConversationStore>,
     handle: &mut Option<String>,
+    source: Option<&str>,
     require_handle: bool,
 ) -> spark_workspace::WorkspaceResult<()> {
     let caller = match principal {
@@ -56,6 +57,9 @@ fn bind_run_caller(
     };
     if require_handle && handle.is_none() {
         return Err(super::forbidden_caller());
+    }
+    if let Some(source) = source {
+        caller.require_run_owner(settings, source.trim())?;
     }
     *handle = caller.caller_handle(store, handle.as_deref())?;
     Ok(())
@@ -146,6 +150,7 @@ async fn launch_workspace_run(
             &settings,
             &store,
             &mut request.conversation_handle,
+            None,
             true,
         )?;
         conversation_service(
@@ -177,6 +182,7 @@ async fn retry_workspace_run(
             &settings,
             &store,
             &mut request.conversation_handle,
+            Some(&run_id),
             false,
         )?;
         conversation_service(
@@ -209,6 +215,7 @@ async fn continue_workspace_run(
             &settings,
             &store,
             &mut request.conversation_handle,
+            Some(&run_id),
             matches!(principal, Principal::Conversation { .. }),
         )?;
         conversation_service(

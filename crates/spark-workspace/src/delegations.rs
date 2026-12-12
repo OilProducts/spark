@@ -1254,26 +1254,41 @@ pub fn start(
             "No link to environment {environment_id:?}; add one with spark environment link add."
         )));
     } else {
-        repository.create_out(&DelegationOut {
-            delegation_id: uuid::Uuid::new_v4().to_string(),
-            environment_id: environment_id.clone(),
-            project_path,
-            kind,
-            request: task,
-            request_sha256: request_sha256.clone(),
-            caller,
-            request_key: request_key.clone(),
-            owner_conversation_id,
-            phase: "created".to_string(),
-            target_id: None,
-            last_state: None,
-            result: None,
-            paused: None,
-            cancel_requested_at: None,
-            cancel_acknowledged_at: None,
-            created_at: String::new(),
-            updated_at: String::new(),
-            submitted_at: None,
+        inbox::admit_launch(
+            settings,
+            store,
+            owner_conversation_id.as_deref(),
+            None,
+            || {
+                Ok(repository.create_out(&DelegationOut {
+                    delegation_id: uuid::Uuid::new_v4().to_string(),
+                    environment_id: environment_id.clone(),
+                    project_path,
+                    kind,
+                    request: task,
+                    request_sha256: request_sha256.clone(),
+                    caller: caller.clone(),
+                    request_key: request_key.clone(),
+                    owner_conversation_id: owner_conversation_id.clone(),
+                    phase: "created".to_string(),
+                    target_id: None,
+                    last_state: None,
+                    result: None,
+                    paused: None,
+                    cancel_requested_at: None,
+                    cancel_acknowledged_at: None,
+                    created_at: String::new(),
+                    updated_at: String::new(),
+                    submitted_at: None,
+                })?)
+            },
+        )
+        .or_else(|error| {
+            // Another request with this key may have taken the last slot.
+            if matches!(error, WorkspaceError::Conflict(_)) {
+                return repository.out_by_key(&caller, &request_key)?.ok_or(error);
+            }
+            Err(error)
         })?
     };
     if stored.request_sha256 != request_sha256 || stored.environment_id != environment_id {
