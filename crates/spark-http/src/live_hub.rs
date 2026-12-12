@@ -979,6 +979,14 @@ mod live_queue_tests {
                 axum::http::Request::builder()
                     .uri(uri)
                     .header(header::HOST, listener.to_string())
+                    .header(
+                        header::AUTHORIZATION,
+                        format!(
+                            "Bearer {}",
+                            std::fs::read_to_string(store.home_dir().join("runtime/owner.token"))
+                                .unwrap()
+                        ),
+                    )
                     .extension(ListenerAddr(listener))
                     .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
                         [127, 0, 0, 1],

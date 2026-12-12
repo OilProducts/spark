@@ -4,6 +4,8 @@ mod conversation_seed;
 mod isolated_home;
 #[path = "../../test-fixtures/isolated_spark_env.rs"]
 mod isolated_spark_env;
+#[path = "contracts/owner.rs"]
+mod owner;
 pub(crate) use isolated_home::isolate_home;
 #[path = "contracts/deprecated_route_error_contracts.rs"]
 mod deprecated_route_error_contracts;
@@ -98,6 +100,12 @@ fn shared_store(
     store
 }
 
+fn build_app(
+    settings: spark_common::settings::SparkSettings,
+) -> Result<axum::Router, spark_storage::StorageError> {
+    spark_http::build_app(settings.clone()).map(|app| owner::authenticated(app, &settings.data_dir))
+}
+
 /// An app on the home's shared store.
 #[allow(dead_code)]
 fn store_app(
@@ -105,7 +113,7 @@ fn store_app(
     backend: std::sync::Arc<dyn spark_agent_adapter::AgentTurnBackend>,
 ) -> axum::Router {
     let store = shared_store(&settings.data_dir);
-    spark_http::build_app_with_conversation_store(settings, store, backend)
+    crate::owner::build_app_with_conversation_store(settings, store, backend)
         .expect("app on the home's store")
 }
 

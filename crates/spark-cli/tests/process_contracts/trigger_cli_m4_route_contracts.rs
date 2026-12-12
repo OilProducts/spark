@@ -8,6 +8,10 @@ use spark_http::build_app;
 use spark_storage::{TriggerAction, TriggerDefinition, TriggerRepositories};
 use tokio::task::JoinHandle;
 
+fn owner_token(root: &Path) -> String {
+    fs::read_to_string(root.join("spark-home/runtime/owner.token")).unwrap()
+}
+
 fn spark_bin() -> &'static str {
     env!("CARGO_BIN_EXE_spark")
 }
@@ -674,6 +678,7 @@ async fn mission_cli_and_ui_http_share_revisions_and_durable_records() {
         .patch(&url)
         .query(&[("project_path", project)])
         .json(&json!({"revision":created["revision"],"fields":{"archived":true},"actor":"human"}))
+        .bearer_auth(owner_token(temp.path()))
         .send()
         .await
         .unwrap();
@@ -843,6 +848,7 @@ async fn mission_cli_and_ui_http_share_revisions_and_durable_records() {
             server.base_url
         ))
         .query(&[("project_path", project)])
+        .bearer_auth(owner_token(temp.path()))
         .send()
         .await
         .unwrap()
@@ -1199,6 +1205,7 @@ async fn mission_create_from_a_conversation_takes_its_project_and_records_the_so
     }
     let listed: Value = reqwest::Client::new()
         .get(format!("{}/workspace/api/missions", server.base_url))
+        .bearer_auth(owner_token(temp.path()))
         .send()
         .await
         .unwrap()
@@ -1466,6 +1473,7 @@ async fn role_cli_lists_starts_messages_and_stops_standing_roles() {
             started["conversation_id"].as_str().unwrap()
         ))
         .query(&[("project_path", project)])
+        .bearer_auth(owner_token(temp.path()))
         .send()
         .await
         .unwrap()
@@ -1699,7 +1707,7 @@ async fn conversation_cli_peer_create_idle_detached_and_stdin_through_real_route
                     cmd.args(&args)
                         .args(["--base-url", &base_url])
                         .env_clear()
-                        .env("SPARK_HOME", &home)
+                        .env("SPARK_HOME", home.join("spark-home"))
                         .env("HOME", &home)
                         .stdout(Stdio::piped())
                         .stderr(Stdio::piped());
@@ -1747,6 +1755,7 @@ async fn conversation_cli_peer_create_idle_detached_and_stdin_through_real_route
         .to_string();
 
     let session_env = vec![
+        ("SPARK_API_TOKEN".to_string(), owner_token(temp.path())),
         ("SPARK_PROJECT_PATH".to_string(), project.clone()),
         (
             "SPARK_CONVERSATION_HANDLE".to_string(),

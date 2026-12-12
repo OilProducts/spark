@@ -2,7 +2,7 @@
 //!
 //! Runs a second HTTPS (`tokio-rustls`) listener beside the plain loopback HTTP
 //! listener. Every request arriving here carries [`RequirePeerToken`], so
-//! `is_local_owner` is never granted on it—even from `127.0.0.1`. Disabling LAN
+//! owner access is never granted on it—even from `127.0.0.1`. Disabling LAN
 //! sharing stops accepting new connections and immediately aborts every active
 //! TLS connection and SSE stream on this listener without affecting loopback.
 

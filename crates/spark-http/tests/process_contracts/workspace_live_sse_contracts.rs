@@ -3194,8 +3194,9 @@ async fn live_route_streams_gate_lifecycle_from_waiting_to_answered() {
     // Production-shaped runner: blocking human gates enabled.
     let factory: attractor_api::RuntimeHandlerRunnerFactory =
         Arc::new(|| attractor_runtime::RuntimeHandlerRunner::new().with_blocking_human_gates());
-    let app = spark_http::build_app_with_runtime_handler_runner_factory(settings.clone(), factory)
-        .expect("app");
+    let app =
+        crate::owner::build_app_with_runtime_handler_runner_factory(settings.clone(), factory)
+            .expect("app");
 
     let launched = request(
         app.clone(),
@@ -3392,7 +3393,7 @@ async fn execution_transcript_route_serves_sqlite_pages_empty_pages_and_404s() {
     let conv_id =
         attractor_runtime::execution_conversation_id("run-segment-live", "implement", 1, 0);
 
-    let app = spark_http::build_app_with_conversation_store(
+    let app = crate::owner::build_app_with_conversation_store(
         settings.clone(),
         conv_store.clone(),
         spark_workspace::WorkspaceConversationService::default_agent_turn_backend(&settings),
@@ -3562,8 +3563,9 @@ async fn live_route_streams_codergen_segments_while_the_node_executes() {
         attractor_runtime::RuntimeHandlerRunner::new()
             .with_codergen_backend_factory(|| Box::new(SlowStreamingCodergenBackend))
     });
-    let app = spark_http::build_app_with_runtime_handler_runner_factory(settings.clone(), factory)
-        .expect("app");
+    let app =
+        crate::owner::build_app_with_runtime_handler_runner_factory(settings.clone(), factory)
+            .expect("app");
 
     // Detached launch returns at prepare time; the codergen node then holds
     // for ~900ms, leaving a wide window to subscribe and observe mid-node.
@@ -5112,7 +5114,7 @@ async fn run_side_effects_delivers_inbox_transitions_without_deadlock_or_lock_le
     // Open the ConversationStore directly so dropping both `store` and `app`
     // must release server.lock (proving RunSideEffectTask holds no strong Arc).
     let store = spark_storage::ConversationStore::open(&settings.data_dir).expect("open store");
-    let app = spark_http::build_app_with_conversation_store(
+    let app = crate::owner::build_app_with_conversation_store(
         settings.clone(),
         store.clone(),
         Arc::new(StaticAgentTurnBackend::from_output(AgentTurnOutput {
@@ -5397,7 +5399,7 @@ async fn startup_recovery_delivers_terminal_triggers_and_inbox_without_dropping_
     // Booting the app installs inbox runtime + RunSideEffectTask + CommitListener
     // BEFORE recover_interrupted_runs(), so the recovery failure must fire the
     // flow_event trigger, deliver the inbox event, and write the run_failed milestone.
-    let app = spark_http::build_app_with_agent_turn_backend(
+    let app = crate::owner::build_app_with_agent_turn_backend(
         settings.clone(),
         Arc::new(StaticAgentTurnBackend::from_output(AgentTurnOutput {
             final_assistant_text: Some("ok".into()),

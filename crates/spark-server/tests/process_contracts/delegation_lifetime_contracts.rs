@@ -132,7 +132,10 @@ impl Server {
             "DELETE" => client.delete(url),
             _ => client.post(url).json(&body.unwrap_or(json!({}))),
         };
-        let response = request.send().expect("request");
+        let response = request
+            .bearer_auth(fs::read_to_string(self.data_dir().join("runtime/owner.token")).unwrap())
+            .send()
+            .expect("request");
         let status = response.status();
         let body: Value = response.json().unwrap_or(Value::Null);
         assert!(status.is_success(), "{method} {path}: {status} {body}");
@@ -566,6 +569,7 @@ fn a_flow_tool_delegates_through_its_own_server() {
     );
     let launched = reqwest::blocking::Client::new()
         .post(format!("{}/attractor/pipelines", pair.a.origin()))
+        .bearer_auth(fs::read_to_string(pair.a.data_dir().join("runtime/owner.token")).unwrap())
         .json(&json!({
             "run_id": "handoff-run",
             "flow_name": "tests/handoff",

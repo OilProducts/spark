@@ -1,3 +1,4 @@
+import { ownerSession } from './e2e/fixtures/owner'
 import { rmSync } from "node:fs"
 import { createServer } from "node:net"
 import { defineConfig } from "@playwright/test"
@@ -51,6 +52,8 @@ export default defineConfig({
   reporter: [["list"]],
   use: {
     baseURL,
+    storageState: process.env.TEST_WORKER_INDEX === undefined ? undefined
+      : await ownerSession(baseURL, `.tmp-ui-smoke-${smokePort}/spark-home`),
     headless: true,
     viewport: { width: 1440, height: 900 },
     trace: "retain-on-failure",

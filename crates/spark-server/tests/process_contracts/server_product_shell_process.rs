@@ -34,7 +34,7 @@ fn serve_binary_process_exposes_product_shell_and_mount_boundaries() {
 
     let server = RunningServer::start(temp.path(), &ui_dir);
 
-    let index = http_get(server.port, "/");
+    let index = http_get(&server, "/");
     assert_eq!(index.status, 200);
     assert_eq!(
         index.header("content-type"),
@@ -45,7 +45,7 @@ fn serve_binary_process_exposes_product_shell_and_mount_boundaries() {
         "<!doctype html><div id=\"root\">process ui</div>\n"
     );
 
-    let script = http_get(server.port, "/assets/compat-app.js");
+    let script = http_get(&server, "/assets/compat-app.js");
     assert_eq!(script.status, 200);
     assert_eq!(
         script.header("content-type"),
@@ -53,20 +53,26 @@ fn serve_binary_process_exposes_product_shell_and_mount_boundaries() {
     );
     assert_eq!(script.body_text(), "window.__sparkProcessAsset = true;\n");
 
-    let favicon = http_get(server.port, "/favicon.ico");
+    let favicon = http_get(&server, "/favicon.ico");
     assert_eq!(favicon.status, 200);
     assert_eq!(favicon.header("content-type"), Some("image/png"));
     assert_eq!(favicon.body, b"spark-process-favicon\n");
 
     // A Host that does not name the listener is refused.
-    let foreign_host =
-        try_http_get_with_host(server.port, "/workspace", "testserver").expect("HTTP response");
+    let foreign_host = http_with_host(
+        server.address(),
+        "GET",
+        "/workspace",
+        "testserver",
+        &server.auth,
+        None,
+    );
     assert_eq!(foreign_host.status, 401);
     assert!(foreign_host.header("location").is_none());
 
     // The mount roots are not pages and do not redirect.
     for path in ["/workspace", "/workspace/", "/attractor", "/attractor/"] {
-        let response = http_get(server.port, path);
+        let response = http_get(&server, path);
         assert_eq!(response.status, 404, "{path}");
         assert_eq!(
             response.header("content-type"),
@@ -77,7 +83,7 @@ fn serve_binary_process_exposes_product_shell_and_mount_boundaries() {
         assert!(response.header("location").is_none(), "{path}");
     }
 
-    let api_missing = http_get(server.port, "/workspace/api/missing");
+    let api_missing = http_get(&server, "/workspace/api/missing");
     assert_eq!(api_missing.status, 404);
     assert_eq!(api_missing.header("content-type"), Some("application/json"));
     assert_eq!(api_missing.body_text(), r#"{"detail":"Not Found"}"#);
@@ -86,7 +92,7 @@ fn serve_binary_process_exposes_product_shell_and_mount_boundaries() {
 
 /// A specific non-loopback bind serves the public shell there and requires a
 /// bearer on protected routes, even from this machine. The printed loopback
-/// companion serves the owner without one, at the same port when it is free.
+/// companion serves the owner with a bootstrap cookie, at the same port when it is free.
 /// No bind stores an agent bearer in the peer database.
 #[test]
 fn a_specific_non_loopback_bind_serves_the_owner_on_a_loopback_companion() {
@@ -113,15 +119,12 @@ fn a_specific_non_loopback_bind_serves_the_owner_on_a_loopback_companion() {
 
     let (mut server, lines) = serve_on(temp.path(), &ui_dir, &ip.to_string(), 0);
     let agent_url = startup_url(&lines, "Spark agent base URL ");
-    let local_ui = startup_url(&lines, "Spark local UI ");
+
     let primary = agent_url
         .trim_start_matches("http://")
         .parse()
         .expect("primary");
-    let companion: SocketAddr = local_ui
-        .trim_start_matches("http://")
-        .parse()
-        .expect("companion");
+    let (companion, cookie) = bootstrap(&lines);
     assert_eq!(
         agent_url,
         format!("http://{}", SocketAddr::new(ip, companion.port()))
@@ -140,13 +143,23 @@ fn a_specific_non_loopback_bind_serves_the_owner_on_a_loopback_companion() {
     let protected = http_to(primary, "GET", "/workspace/api/projects", None);
     assert_eq!(protected.status, 401);
     assert_eq!(
-        http_to(companion, "GET", "/workspace/api/projects", None).status,
+        http_with_host(
+            companion,
+            "GET",
+            "/workspace/api/projects",
+            &companion.to_string(),
+            &cookie,
+            None
+        )
+        .status,
         200
     );
-    let code = http_to(
+    let code = http_with_host(
         companion,
         "POST",
         "/workspace/api/environment/pairing-codes",
+        &companion.to_string(),
+        &cookie,
         Some("{}"),
     );
     assert_eq!(code.status, 200);
@@ -161,13 +174,18 @@ fn a_specific_non_loopback_bind_serves_the_owner_on_a_loopback_companion() {
     let taken = std::net::TcpListener::bind((companion.ip(), 0)).expect("occupy");
     let port = taken.local_addr().expect("taken").port();
     let (mut server, lines) = serve_on(temp.path(), &ui_dir, &ip.to_string(), port);
-    let companion: SocketAddr = startup_url(&lines, "Spark local UI ")
-        .trim_start_matches("http://")
-        .parse()
-        .expect("companion");
+    let (companion, cookie) = bootstrap(&lines);
     assert_ne!(companion.port(), port);
     assert_eq!(
-        http_to(companion, "GET", "/workspace/api/projects", None).status,
+        http_with_host(
+            companion,
+            "GET",
+            "/workspace/api/projects",
+            &companion.to_string(),
+            &cookie,
+            None
+        )
+        .status,
         200
     );
     let stale_host = format!("{}:{port}", companion.ip());
@@ -176,6 +194,7 @@ fn a_specific_non_loopback_bind_serves_the_owner_on_a_loopback_companion() {
         "GET",
         "/workspace/api/projects",
         &stale_host,
+        &cookie,
         None,
     );
     assert_eq!(stale.status, 401);
@@ -185,9 +204,7 @@ fn a_specific_non_loopback_bind_serves_the_owner_on_a_loopback_companion() {
     drop(taken);
 
     let (mut server, lines) = serve_on(temp.path(), &ui_dir, "127.0.0.1", 0);
-    assert!(lines
-        .iter()
-        .all(|line| !line.starts_with("Spark local UI ")));
+    bootstrap(&lines);
     assert_eq!(agent_token(), Vec::<String>::new());
     server.kill().expect("stop");
     server.wait().expect("reap");
@@ -257,8 +274,26 @@ fn startup_url(lines: &[String], prefix: &str) -> String {
         .to_string()
 }
 
+fn bootstrap(lines: &[String]) -> (SocketAddr, String) {
+    let url = startup_url(lines, "Spark local UI ");
+    let target = url.strip_prefix("http://").unwrap();
+    let (host, _) = target.split_once("/auth/bootstrap?token=").unwrap();
+    let address = host.parse().unwrap();
+    let path = &target[host.len()..];
+    let response = http_to(address, "GET", path, None);
+    assert_eq!(response.status, 303);
+    assert_eq!(http_to(address, "GET", path, None).status, 401);
+    let cookie = response
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    (address, format!("Cookie: {cookie}\r\n"))
+}
+
 fn http_to(address: SocketAddr, method: &str, path: &str, body: Option<&str>) -> HttpResponse {
-    http_with_host(address, method, path, &address.to_string(), body)
+    http_with_host(address, method, path, &address.to_string(), "", body)
 }
 
 fn http_with_host(
@@ -266,6 +301,7 @@ fn http_with_host(
     method: &str,
     path: &str,
     host: &str,
+    auth: &str,
     body: Option<&str>,
 ) -> HttpResponse {
     let mut stream = TcpStream::connect(address).expect("connect");
@@ -275,7 +311,7 @@ fn http_with_host(
     let body = body.unwrap_or_default();
     write!(
         stream,
-        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
     .expect("request");
@@ -381,14 +417,14 @@ fn a_second_serve_process_on_one_home_exits_before_serving() {
         .read_to_string(&mut stdout)
         .expect("read stdout");
     assert_eq!(stdout, "");
-    assert_eq!(http_get(first.port, "/").status, 200);
+    assert_eq!(http_get(&first, "/").status, 200);
 
     let independent = RunningServer::start(other.path(), &ui_dir);
-    assert_eq!(http_get(independent.port, "/").status, 200);
+    assert_eq!(http_get(&independent, "/").status, 200);
 
     drop(first);
     let restarted = RunningServer::start(temp.path(), &ui_dir);
-    assert_eq!(http_get(restarted.port, "/").status, 200);
+    assert_eq!(http_get(&restarted, "/").status, 200);
 }
 
 #[test]
@@ -407,7 +443,7 @@ fn serve_binary_recovers_a_recursive_run_tree_after_process_kill() {
 
     let mut server = RunningServer::start(temp.path(), &ui_dir);
     let launch = http_json(
-        server.port,
+        &server,
         "POST",
         "/attractor/pipelines",
         &json!({
@@ -451,7 +487,7 @@ fn serve_binary_recovers_a_recursive_run_tree_after_process_kill() {
         .and_then(|record| record["run_id"].as_str())
         .expect("grandchild run id");
     let questions = http_get(
-        server.port,
+        &server,
         &format!("/attractor/pipelines/{leaf_id}/questions"),
     );
     let questions: Value = serde_json::from_slice(&questions.body).expect("questions json");
@@ -459,7 +495,7 @@ fn serve_binary_recovers_a_recursive_run_tree_after_process_kill() {
         .as_str()
         .expect("pending question");
     let answer = http_json(
-        server.port,
+        &server,
         "POST",
         &format!("/attractor/pipelines/{leaf_id}/questions/{question_id}/answer"),
         &json!({"selected_value": "finish"}),
@@ -533,10 +569,8 @@ fn serve_gives_codex_and_claude_code_agents_homes_under_its_data_directory() {
     // Model discovery launches both agents, in the background: listed until
     // neither is still being checked.
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while String::from_utf8_lossy(
-        &http_get(server.port, "/workspace/api/projects/chat-models").body,
-    )
-    .contains(r#""status":"checking""#)
+    while String::from_utf8_lossy(&http_get(&server, "/workspace/api/projects/chat-models").body)
+        .contains(r#""status":"checking""#)
     {
         assert!(
             std::time::Instant::now() < deadline,
@@ -681,9 +715,14 @@ fn lineage_ids(records: &[Value]) -> BTreeMap<String, Option<String>> {
 struct RunningServer {
     child: Child,
     port: u16,
+    auth: String,
 }
 
 impl RunningServer {
+    fn address(&self) -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], self.port))
+    }
+
     fn start(root: &Path, ui_dir: &Path) -> Self {
         Self::start_with(root, ui_dir, |_| {})
     }
@@ -725,7 +764,14 @@ impl RunningServer {
             }
         });
         match printed.recv_timeout(Duration::from_secs(180)) {
-            Ok(port) => Self { child, port },
+            Ok(port) => Self {
+                child,
+                port,
+                auth: format!(
+                    "Authorization: Bearer {}\r\n",
+                    fs::read_to_string(data_dir.join("runtime/owner.token")).unwrap()
+                ),
+            },
             Err(error) => {
                 let _ = child.kill();
                 let status = child.wait().expect("reap spark-server");
@@ -770,39 +816,26 @@ impl HttpResponse {
     }
 }
 
-fn http_get(port: u16, path: &str) -> HttpResponse {
-    try_http_get_with_host(port, path, &format!("127.0.0.1:{port}")).expect("http response")
-}
-
-fn http_json(port: u16, method: &str, path: &str, body: &Value) -> HttpResponse {
-    let body = serde_json::to_vec(body).expect("json body");
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(60)))
-        .expect("read timeout");
-    write!(
-        stream,
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
+fn http_get(server: &RunningServer, path: &str) -> HttpResponse {
+    http_with_host(
+        server.address(),
+        "GET",
+        path,
+        &server.address().to_string(),
+        &server.auth,
+        None,
     )
-    .expect("request headers");
-    stream.write_all(&body).expect("request body");
-    let mut bytes = Vec::new();
-    stream.read_to_end(&mut bytes).expect("response");
-    parse_http_response(&bytes).expect("http response")
 }
 
-fn try_http_get_with_host(port: u16, path: &str, host: &str) -> std::io::Result<HttpResponse> {
-    let mut stream = TcpStream::connect(("127.0.0.1", port))?;
-    stream.set_read_timeout(Some(Duration::from_secs(60)))?;
-    write!(
-        stream,
-        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-    )?;
-
-    let mut bytes = Vec::new();
-    stream.read_to_end(&mut bytes)?;
-    parse_http_response(&bytes)
+fn http_json(server: &RunningServer, method: &str, path: &str, body: &Value) -> HttpResponse {
+    http_with_host(
+        server.address(),
+        method,
+        path,
+        &server.address().to_string(),
+        &server.auth,
+        Some(&body.to_string()),
+    )
 }
 
 fn parse_http_response(bytes: &[u8]) -> std::io::Result<HttpResponse> {

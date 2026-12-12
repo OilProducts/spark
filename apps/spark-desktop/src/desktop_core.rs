@@ -58,6 +58,7 @@ pub struct DesktopBootstrap {
 }
 
 pub struct DesktopServer {
+    pub bootstrap_url: String,
     notify_settings_changed: Box<dyn Fn(&str) + Send + Sync>,
     url: String,
     runtime_handle: Option<tokio::runtime::Handle>,
@@ -309,6 +310,7 @@ pub fn start_desktop_server_with_before_build(
     settings.connections.server_port = Some(local_addr.port());
     settings.connections.client_api_base_url = Some(url.clone());
     type StartupPayload = (
+        String,
         Box<dyn Fn(&str) + Send + Sync>,
         tokio::runtime::Handle,
         Arc<spark_http::LanShareRuntime>,
@@ -342,7 +344,7 @@ pub fn start_desktop_server_with_before_build(
                     }
                 };
                 // A failed build has already released the home lock and database.
-                let (app, notify, lan_share) = match spark_http::build_served_app(
+                let (app, notify, lan_share, bootstrap_url) = match spark_http::build_served_app(
                     settings,
                     local_addr,
                     None,
@@ -358,7 +360,12 @@ pub fn start_desktop_server_with_before_build(
                 };
                 let lan_share = Arc::new(lan_share);
                 lan_share.start_if_enabled().await;
-                let _ = startup_tx.send(Ok((Box::new(notify), runtime_handle, lan_share.clone())));
+                let _ = startup_tx.send(Ok((
+                    bootstrap_url,
+                    Box::new(notify),
+                    runtime_handle,
+                    lan_share.clone(),
+                )));
                 let _ = spark_http::serve(listener, app, async {
                     let _ = shutdown_rx.await;
                 })
@@ -367,10 +374,12 @@ pub fn start_desktop_server_with_before_build(
             });
         })
         .map_err(|error| format!("Unable to spawn desktop server thread: {error}"))?;
-    let (notify_settings_changed, runtime_handle, lan_share) = startup_rx
-        .recv()
-        .map_err(|error| format!("Desktop server startup channel closed: {error}"))??;
+    let (bootstrap_url, notify_settings_changed, runtime_handle, lan_share) =
+        startup_rx
+            .recv()
+            .map_err(|error| format!("Desktop server startup channel closed: {error}"))??;
     Ok(DesktopServer {
+        bootstrap_url,
         notify_settings_changed,
         url,
         runtime_handle: Some(runtime_handle),

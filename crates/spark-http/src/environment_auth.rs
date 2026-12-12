@@ -1,12 +1,7 @@
 //! Who may call this server, and how another environment gets a token.
 //!
-//! Any request may present `Authorization: Bearer <token>` with a token this
-//! home issued and has not revoked. Without one, only this machine's owner
-//! is trusted: a direct loopback connection to a loopback or wildcard
-//! listener, naming that listener in `Host`, with no `Forwarded` or
-//! `X-Forwarded-*` header and no cross-site browser metadata. A reverse
-//! proxy on this host adds a forwarded header to what it relays, so its
-//! requests need a token.
+//! Owner credentials are valid only on direct local connections.
+//! Agent and paired environment credentials identify separate principals.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -28,6 +23,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use spark_common::settings::SparkSettings;
 use spark_storage::environment::{EnvironmentRepository, PROTOCOL_VERSION, UI_API_VERSION};
+use subtle::ConstantTimeEq;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
 use crate::{HttpAppState, WorkspaceApiError};
@@ -50,10 +46,11 @@ pub struct ListenerAddr(pub SocketAddr);
 #[derive(Clone, Copy, Debug)]
 pub struct RequirePeerToken;
 
-/// Routes anyone may call: the page shell, the environment descriptor,
-/// pairing, and the webhook, which checks its own key and secret.
+/// Public routes and endpoints that check their own credentials.
 fn is_exempt(method: &Method, path: &str) -> bool {
     path == "/"
+        || (method == Method::GET && path == "/auth/bootstrap")
+        || (method == Method::POST && path == "/auth/session")
         || path == "/favicon.ico"
         || path.starts_with("/assets/")
         || (method == Method::GET && path == "/environment")
@@ -139,12 +136,10 @@ fn names_listener((host, port): &(Host, u16), listener: SocketAddr) -> bool {
         }
 }
 
-/// The trusted owner without a token: a direct loopback connection to a
+/// Owner credentials require a direct loopback connection to a
 /// loopback or wildcard listener, with one `Host` naming that listener at
-/// its actual port, an `Origin`, if any, of that same `http` authority, and
-/// fetch metadata, if any, that is not cross-site. Missing connection or
-/// listener information never qualifies.
-fn is_local_owner(request: &Request) -> bool {
+/// its actual port. Browser sessions also require same-origin metadata.
+fn direct_local(request: &Request, check_origin: bool) -> bool {
     let extensions = request.extensions();
     let (Some(ListenerAddr(listener)), Some(ConnectInfo(peer))) = (
         extensions.get::<ListenerAddr>(),
@@ -154,7 +149,8 @@ fn is_local_owner(request: &Request) -> bool {
     };
     let bound = listener.ip().to_canonical();
     let headers = request.headers();
-    if !(bound.is_loopback() || bound.is_unspecified())
+    if extensions.get::<RequirePeerToken>().is_some()
+        || !(bound.is_loopback() || bound.is_unspecified())
         || !peer.ip().to_canonical().is_loopback()
         || forwarded(headers)
     {
@@ -174,6 +170,9 @@ fn is_local_owner(request: &Request) -> bool {
     {
         return false;
     }
+    if !check_origin {
+        return true;
+    }
     let origin_matches = match single(headers, header::ORIGIN) {
         Ok(None) => true,
         Ok(Some(origin)) => origin
@@ -187,6 +186,133 @@ fn is_local_owner(request: &Request) -> bool {
             single(headers, HeaderName::from_static("sec-fetch-site")),
             Ok(None | Some("same-origin" | "same-site" | "none"))
         )
+}
+
+pub(crate) struct OwnerCredentials {
+    token: String,
+    session: String,
+    bootstrap: Mutex<Option<String>>,
+}
+
+fn matches_secret(expected: &str, supplied: &str) -> bool {
+    expected.as_bytes().ct_eq(supplied.as_bytes()).into()
+}
+
+impl OwnerCredentials {
+    pub(crate) fn new(
+        home: &std::path::Path,
+    ) -> Result<(Self, String), spark_storage::StorageError> {
+        use spark_storage::environment::secret;
+        let runtime = home.join("runtime");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .recursive(true)
+                .create(&runtime)
+                .and_then(|_| {
+                    std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700))
+                })
+                .map_err(|source| spark_storage::StorageError::Io {
+                    action: "secure runtime directory",
+                    path: runtime.clone(),
+                    source,
+                })?;
+        }
+        let token = secret();
+        // write_atomic persists a private (0600) tempfile in the destination directory.
+        spark_storage::write_atomic(runtime.join("owner.token"), &token)?;
+        let bootstrap = secret();
+        Ok((
+            Self {
+                token,
+                session: secret(),
+                bootstrap: Mutex::new(Some(bootstrap.clone())),
+            },
+            bootstrap,
+        ))
+    }
+
+    fn session_response(&self, response: impl IntoResponse) -> Response {
+        let mut response = response.into_response();
+        response.headers_mut().insert(
+            header::SET_COOKIE,
+            HeaderValue::from_str(&format!(
+                "spark_owner_session={}; HttpOnly; SameSite=Strict; Path=/",
+                self.session
+            ))
+            .expect("hex session"),
+        );
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response
+    }
+
+    fn has_session(&self, headers: &HeaderMap) -> bool {
+        let mut cookies = headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(';'))
+            .filter_map(|pair| pair.trim().strip_prefix("spark_owner_session="));
+        cookies
+            .next()
+            .is_some_and(|value| matches_secret(&self.session, value))
+            && cookies.next().is_none()
+    }
+}
+
+pub(crate) async fn bootstrap(State(state): State<HttpAppState>, request: Request) -> Response {
+    if !direct_local(&request, false) {
+        return unauthorized();
+    }
+    let Some(token) = request
+        .uri()
+        .query()
+        .and_then(|query| query.strip_prefix("token="))
+    else {
+        return unauthorized();
+    };
+    let mut pending = state.owner.bootstrap.lock().expect("bootstrap lock");
+    if pending
+        .take_if(|expected| matches_secret(expected, token))
+        .is_none()
+    {
+        return unauthorized();
+    }
+    state.owner.session_response((
+        [(header::REFERRER_POLICY, "no-referrer")],
+        axum::response::Redirect::to("/"),
+    ))
+}
+
+#[derive(Deserialize)]
+struct SignIn {
+    token: String,
+}
+
+pub(crate) async fn session(State(state): State<HttpAppState>, request: Request) -> Response {
+    if !direct_local(&request, true) {
+        return unauthorized();
+    }
+    let valid = if request.headers().contains_key(header::AUTHORIZATION) {
+        bearer(request.headers()).is_some_and(|token| matches_secret(&state.owner.token, token))
+    } else {
+        if !crate::is_json_content_type(request.headers()) {
+            return unauthorized();
+        }
+        let Ok(body) = axum::body::to_bytes(request.into_body(), PAIR_BODY_LIMIT).await else {
+            return unauthorized();
+        };
+        serde_json::from_slice::<SignIn>(&body)
+            .is_ok_and(|input| matches_secret(&state.owner.token, &input.token))
+    };
+    if !valid {
+        return unauthorized();
+    }
+    state.owner.session_response(StatusCode::NO_CONTENT)
 }
 
 /// The token of an `Authorization: Bearer <token>` header; the scheme name
@@ -248,7 +374,7 @@ pub(crate) async fn guard_login(
 fn unauthorized() -> Response {
     (
         StatusCode::UNAUTHORIZED,
-        Json(json!({"detail": "A peer token is required."})),
+        Json(json!({"detail": "Authentication is required."})),
     )
         .into_response()
 }
@@ -393,7 +519,7 @@ pub(crate) async fn require_trust(
     }
     let require_peer_token = request.extensions().get::<RequirePeerToken>().is_some();
     if !request.headers().contains_key(header::AUTHORIZATION) {
-        if require_peer_token || !is_local_owner(&request) {
+        if !direct_local(&request, true) || !state.owner.has_session(request.headers()) {
             return unauthorized();
         }
         request.extensions_mut().insert(Principal::LocalOwner);
@@ -413,6 +539,13 @@ pub(crate) async fn require_trust(
         return next.run(request).await;
     }
 
+    if matches_secret(&state.owner.token, secret) {
+        if !direct_local(&request, false) {
+            return unauthorized();
+        }
+        request.extensions_mut().insert(Principal::LocalOwner);
+        return next.run(request).await;
+    }
     let secret = secret.to_owned();
     let data_dir = state.settings.data_dir.clone();
     let token = match crate::run_blocking(move || {

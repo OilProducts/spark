@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::owner::build_app_with_runtime_handler_runner_factory;
 use attractor_core::{CheckpointState, RunRecord};
 use attractor_runtime::{CreateRunRequest, RunStore};
 use axum::body::{to_bytes, Body};
@@ -12,7 +13,6 @@ use spark_agent_adapter::{
     CodergenError, Usage,
 };
 use spark_common::settings::SparkSettings;
-use spark_http::build_app_with_runtime_handler_runner_factory;
 use spark_storage::{ConversationRepository, ProjectRegistry};
 use tower::ServiceExt;
 

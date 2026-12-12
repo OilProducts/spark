@@ -735,8 +735,7 @@ fn run_serve_process(
         let local_addr = listener.local_addr().map_err(fail)?;
         let port = local_addr.port();
         // A specific non-loopback bind also listens on loopback, at the same
-        // port when it is free, for the owner's UI and local tools, which
-        // need no token there.
+        // port when it is free, for the owner's UI and local tools.
         let bound = local_addr.ip().to_canonical();
         let companion = if bound.is_loopback() || bound.is_unspecified() {
             None
@@ -765,7 +764,7 @@ fn run_serve_process(
             settings.connections.client_api_base_url = Some(local_url.clone());
         }
         // Fails before serving, e.g. when another server holds this home.
-        let (app, _, lan_share) = spark_http::build_served_app(
+        let (app, _, lan_share, bootstrap_url) = spark_http::build_served_app(
             settings,
             local_addr,
             companion_addr,
@@ -788,9 +787,7 @@ fn run_serve_process(
             "Spark agent base URL {}",
             spark_http::listener_url(local_addr)
         );
-        if companion.is_some() {
-            println!("Spark local UI {local_url}");
-        }
+        println!("Spark local UI {bootstrap_url}");
         println!("Spark server listening on http://{listen_host}:{port}");
         let primary = spark_http::serve(listener, app.clone(), std::future::pending());
         let served = match companion {

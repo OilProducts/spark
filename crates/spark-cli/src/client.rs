@@ -30,12 +30,48 @@ use crate::{http_status_exit_code, ApiRequestPlan, Hint, HttpMethod, View, EXIT_
 /// environment, so a stalled one's error reaches the CLI first.
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The bearers a command may send: the one a human sets to reach a remote
-/// server, and the one Spark gives its agents, pinned to its advertised
-/// origin, including loopback.
+/// Automatic owner and agent credentials are pinned to one origin.
 pub(crate) struct Tokens {
     manual: Option<String>,
     automatic: Option<(String, reqwest::Url)>,
+}
+
+fn local_owner(
+    plan: &ApiRequestPlan,
+    env: &impl Environment,
+) -> Result<Option<(String, reqwest::Url)>, String> {
+    if [
+        "SPARK_API_TOKEN",
+        "SPARK_AGENT_API_TOKEN",
+        "SPARK_AGENT_API_ORIGIN",
+        "SPARK_AGENT_LOOPBACK_URL",
+        "SPARK_CONVERSATION_HANDLE",
+        "SPARK_RUN_ID",
+    ]
+    .iter()
+    .any(|key| env.is_set(key))
+    {
+        return Ok(None);
+    }
+    let Some(origin) = origin_url(&plan.base_url).filter(|url| {
+        url.scheme() == "http"
+            && url.host_str().is_some_and(|host| {
+                matches!(host, "localhost" | "[::1]")
+                    || host
+                        .parse::<std::net::Ipv4Addr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+            })
+    }) else {
+        return Ok(None);
+    };
+    let path = spark_common::settings::resolve_data_dir(env)
+        .map_err(|e| e.to_string())?
+        .join("runtime/owner.token");
+    match std::fs::read_to_string(&path) {
+        Ok(token) => Ok(Some((token.trim().to_owned(), origin))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("Cannot read {}: {error}", path.display())),
+    }
 }
 
 pub(crate) fn execute(
@@ -57,6 +93,17 @@ pub(crate) fn execute(
             Some((&plan.base_url, plan.target_source)),
         );
     }
+    let automatic = match local_owner(plan, env) {
+        Ok(owner) => automatic.or(owner),
+        Err(error) => {
+            return failure(
+                error,
+                EXIT_GENERAL_FAILURE,
+                None,
+                Some((&plan.base_url, plan.target_source)),
+            )
+        }
+    };
     let token = &Tokens {
         manual: env_value(env, "SPARK_API_TOKEN"),
         automatic,

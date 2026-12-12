@@ -8,6 +8,11 @@ use crate::error::{Result, SparkCommonError};
 pub trait Environment {
     fn get_var(&self, key: &str) -> Option<String>;
 
+    /// Includes empty and non-UTF-8 values when presence itself matters.
+    fn is_set(&self, key: &str) -> bool {
+        self.get_var_os(key).is_some()
+    }
+
     /// Like [`Environment::get_var`], keeping a value that is not UTF-8.
     fn get_var_os(&self, key: &str) -> Option<OsString> {
         self.get_var(key).map(OsString::from)
@@ -18,6 +23,10 @@ pub trait Environment {
 pub struct ProcessEnvironment;
 
 impl Environment for ProcessEnvironment {
+    fn is_set(&self, key: &str) -> bool {
+        std::env::var_os(key).is_some()
+    }
+
     fn get_var(&self, key: &str) -> Option<String> {
         std::env::var(key).ok().filter(|value| !value.is_empty())
     }

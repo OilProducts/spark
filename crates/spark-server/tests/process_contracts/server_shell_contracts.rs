@@ -807,7 +807,14 @@ fn serve_on_all_interfaces_gives_agents_a_loopback_base_url() {
     // background: listed until neither is still being checked.
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     loop {
-        let models = get(port, "/workspace/api/projects/chat-models", "");
+        let models = get(
+            port,
+            "/workspace/api/projects/chat-models",
+            &format!(
+                "Authorization: Bearer {}\r\n",
+                fs::read_to_string(data_dir.join("runtime/owner.token")).unwrap()
+            ),
+        );
         assert!(models.starts_with("HTTP/1.1 200"), "{models}");
         if !models.contains(r#""status":"checking""#) {
             break;
@@ -835,7 +842,7 @@ fn serve_on_all_interfaces_gives_agents_a_loopback_base_url() {
         "X-Forwarded-For: 203.0.113.9\r\n",
     );
     assert!(relayed.starts_with("HTTP/1.1 401"), "{relayed}");
-    assert!(relayed.contains(r#"{"detail":"A peer token is required."}"#));
+    assert!(relayed.contains(r#"{"detail":"Authentication is required."}"#));
 }
 
 #[test]
@@ -916,7 +923,10 @@ fn serve_on_ipv6_loopback_brackets_its_agent_and_listening_urls() {
         "{startup:?}"
     );
     // The advertised endpoint serves a protected route to this machine.
-    let projects = reqwest::blocking::get(format!("{base_url}/workspace/api/projects"))
+    let projects = reqwest::blocking::Client::new()
+        .get(format!("{base_url}/workspace/api/projects"))
+        .bearer_auth(fs::read_to_string(root.join("spark-home/runtime/owner.token")).unwrap())
+        .send()
         .expect("request over IPv6");
     assert_eq!(projects.status(), reqwest::StatusCode::OK);
 }

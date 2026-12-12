@@ -1,12 +1,12 @@
 use std::fs;
 use std::path::Path;
 
+use crate::build_app;
 use attractor_runtime::RunStore;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use serde_json::{json, Map, Value};
 use spark_common::settings::SparkSettings;
-use spark_http::build_app;
 use spark_storage::{
     TriggerAction, TriggerDefinition, TriggerRepositories, TriggerState, TriggerStateHistoryEntry,
 };
@@ -390,8 +390,9 @@ async fn a_trigger_run_waits_at_its_gate_until_it_ends() {
     let factory: attractor_api::RuntimeHandlerRunnerFactory = std::sync::Arc::new(|| {
         attractor_runtime::RuntimeHandlerRunner::new().with_blocking_human_gates()
     });
-    let app = spark_http::build_app_with_runtime_handler_runner_factory(settings.clone(), factory)
-        .expect("app");
+    let app =
+        crate::owner::build_app_with_runtime_handler_runner_factory(settings.clone(), factory)
+            .expect("app");
     let created = request_json(
         app.clone(),
         "POST",
@@ -1077,7 +1078,7 @@ async fn webhook_dispatch_returns_while_the_run_still_executes() {
         }),
     );
 
-    let app = spark_http::build_app(settings.clone()).expect("app");
+    let app = crate::build_app(settings.clone()).expect("app");
 
     let created = request_json(
         app.clone(),

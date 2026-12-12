@@ -15,6 +15,7 @@ use crate::run_side_effects::RunSideEffectTask;
 
 #[derive(Clone)]
 pub(crate) struct HttpAppState {
+    pub(crate) owner: Arc<crate::environment_auth::OwnerCredentials>,
     pub(crate) claude_connection:
         Arc<Mutex<spark_agent_adapter::claude_code::auth::ClaudeCodeConnection>>,
     pub(crate) codex_connection: Arc<Mutex<codex_auth::ConnectionState>>,

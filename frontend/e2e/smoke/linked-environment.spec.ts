@@ -1,3 +1,4 @@
+import { ownerSession } from '../fixtures/owner'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
@@ -51,15 +52,14 @@ test('a linked Spark’s workspace loads and updates live through this Spark’s
         peer = spawn(
             path.join(targetDir, 'debug', 'spark-server'),
             ['serve', '--host', '127.0.0.1', '--port', String(port), '--data-dir', env.SPARK_HOME!],
-            { cwd: repoRoot, env, stdio: 'inherit' },
+            { cwd: repoRoot, env, stdio: ['ignore', 'ignore', 'inherit'] },
         )
         peer.once('error', (error) => { spawnError = error })
-        peerApi = await request.newContext({ baseURL: origin })
-        const api = peerApi
         await expect.poll(async () => {
             if (spawnError || peer?.exitCode !== null) return `B is not running: ${spawnError?.message ?? `exit ${peer?.exitCode}`}`
-            return (await api.get('/environment').catch(() => null))?.status()
+            return (await fetch(`${origin}/environment`).catch(() => null))?.status
         }, { timeout: 60_000 }).toBe(200)
+        peerApi = await request.newContext({ baseURL: origin, storageState: await ownerSession(origin, env.SPARK_HOME!) })
         peerId = (await (await peerApi.get('/environment')).json()).environment_id
         const local = await (await page.request.get('/environment')).json()
         expect(peerId).not.toBe(local.environment_id)
@@ -114,7 +114,7 @@ test('a linked Spark’s workspace loads and updates live through this Spark’s
         page.on('requestfailed', settled)
         const projectsLoaded = page.waitForResponse((response) => new URL(response.url()).pathname === `${proxy}/workspace/api/projects` && response.ok())
         await page.getByTestId(`environment-tab-${peerId}`).click()
-        await expect(page.getByTestId('remote-environment-indicator')).toContainText(origin)
+        await expect(page.getByTestId('remote-environment-indicator')).toHaveText('Remote · Peer B')
         await projectsLoaded
         // B's workspace opens on its own default view.
         await page.getByTestId('activity-chats').click()
