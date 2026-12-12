@@ -161,7 +161,7 @@ fn desktop_server_serves_web_ui_from_in_process_loopback_url() {
     let server_url = server.url().to_string();
 
     assert!(server_url.starts_with("http://127.0.0.1:"), "{server_url}");
-    let response = http_client()
+    let response = http_client(&paths)
         .get(&server_url)
         .send()
         .expect("desktop index response");
@@ -192,8 +192,25 @@ fn desktop_server_shutdown_request_does_not_wait_for_live_event_stream_to_drain(
     let mut server =
         start_desktop_server(bootstrap.settings, &bootstrap.bind_host).expect("desktop server");
 
-    let live_events_response = http_client()
+    assert!(server
+        .bootstrap_url
+        .starts_with(&format!("{}auth/bootstrap?token=", server.url())));
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let response = client.get(&server.bootstrap_url).send().unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::SEE_OTHER);
+    let cookie = response.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let live_events_response = client
         .get(format!("{}workspace/api/live/events", server.url()))
+        .header("cookie", cookie)
         .send()
         .expect("live events response");
     assert_eq!(live_events_response.status(), reqwest::StatusCode::OK);
@@ -234,7 +251,7 @@ fn desktop_server_codex_smoke_persists_codex_app_server_backend_marker() {
     let conversation_id = "desktop-codex-smoke";
     let project_path = temp.path().join("project");
     fs::create_dir_all(&project_path).expect("project dir");
-    let response = http_client()
+    let response = http_client(&paths)
         .post(format!(
             "{}workspace/api/conversations/{conversation_id}/turns",
             server.url()
@@ -261,7 +278,7 @@ fn desktop_server_codex_smoke_persists_codex_app_server_backend_marker() {
         })
     }));
 
-    let snapshot: serde_json::Value = http_client()
+    let snapshot: serde_json::Value = http_client(&paths)
         .get(format!(
             "{}workspace/api/conversations/{conversation_id}?project_path={}",
             server.url(),
@@ -291,8 +308,13 @@ fn spark_home(paths: &DesktopPaths) -> std::collections::BTreeMap<String, String
     .into()
 }
 
-fn http_client() -> reqwest::blocking::Client {
+fn http_client(paths: &DesktopPaths) -> reqwest::blocking::Client {
+    let token = fs::read_to_string(paths.data_dir.join("runtime/owner.token")).unwrap();
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
     reqwest::blocking::Client::builder()
+        .default_headers(headers)
+        .no_proxy()
         .timeout(Duration::from_secs(15))
         .build()
         .expect("http client")
@@ -407,7 +429,7 @@ fn desktop_runtime_and_model_settings_survive_restarts_on_different_ports() {
     let bootstrap = bootstrap_desktop_runtime(&desktop, &spark_home(&paths)).unwrap();
     let mut first = start_desktop_server(bootstrap.settings, LOCAL_BIND_HOST).unwrap();
     let first_url = first.url().to_string();
-    let client = http_client();
+    let client = http_client(&paths);
     let document: serde_json::Value = client
         .get(format!("{first_url}workspace/api/settings"))
         .send()
@@ -448,6 +470,7 @@ fn desktop_runtime_and_model_settings_survive_restarts_on_different_ports() {
     assert_eq!(restarted.settings.runs_dir, Some(runs.clone()));
     let mut second = start_desktop_server(restarted.settings, LOCAL_BIND_HOST).unwrap();
     assert_ne!(second.url(), first_url);
+    let client = http_client(&paths);
     assert_eq!(
         spark_desktop::desktop_core::desktop_client_identity(&paths).unwrap(),
         client_id
@@ -501,7 +524,7 @@ fn a_second_desktop_server_on_one_home_reports_the_lock_and_releases_everything(
         "{error}"
     );
     // The failed start left the running server untouched.
-    let status = http_client()
+    let status = http_client(&paths)
         .get(format!("{}workspace/api/settings", first.url()))
         .send()
         .unwrap()
@@ -521,7 +544,7 @@ fn native_settings_save_publishes_through_existing_http_live_transport() {
     let bootstrap =
         bootstrap_desktop_runtime(&DesktopServerSettings::default(), &spark_home(&paths)).unwrap();
     let mut server = start_desktop_server(bootstrap.settings, &bootstrap.bind_host).unwrap();
-    let response = http_client()
+    let response = http_client(&paths)
         .get(format!(
             "{}workspace/api/live/events?include_settings=true",
             server.url()
@@ -754,7 +777,7 @@ fn desktop_server_enforces_native_lan_sharing_confirmation_boundary() {
     let bootstrap =
         bootstrap_desktop_runtime(&DesktopServerSettings::default(), &spark_home(&paths)).unwrap();
     let mut server = start_desktop_server(bootstrap.settings, LOCAL_BIND_HOST).unwrap();
-    let client = http_client();
+    let client = http_client(&paths);
 
     // HTTP PUT /environment/sharing with enabled: true MUST return 403 Forbidden in Desktop mode
     // and leave LAN sharing disabled.

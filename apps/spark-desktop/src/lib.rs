@@ -83,7 +83,8 @@ pub fn run() {
             let server =
                 start_app_server(bootstrap.settings, &bootstrap.bind_host).map_err(boxed_error)?;
             let server_url = server.url().to_string();
-            let webview_url = server_url
+            let webview_url = server
+                .bootstrap_url
                 .parse()
                 .map_err(|error| boxed_error(format!("Invalid desktop server URL: {error}")))?;
             app.manage(DesktopAppState {

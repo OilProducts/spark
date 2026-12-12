@@ -36,8 +36,8 @@ function authority(value: string) {
   return { host, ip: net.isIPv4(host) ? host : undefined, port }
 }
 
-// Spark's tokenless owner rule, applied to the browser's request before Host and Origin are translated.
-function isLocalOwnerRequest(req: IncomingMessage) {
+// Spark's local browser checks, applied to the browser's request before Host and Origin are translated.
+function isLocalBrowserRequest(req: IncomingMessage) {
   const { remoteAddress = '', localAddress = '', localPort } = req.socket
   const hosts = fields(req, 'host')
   const origins = fields(req, 'origin')
@@ -60,11 +60,12 @@ const sparkProxy: ProxyOptions = {
       res?.writeHead(status, { 'Content-Type': 'text/plain' }).end(reason)
       return req.url ?? '/' // a string with the response ended stops Vite from forwarding
     }
+    if (!backendIsLoopback && req.url?.startsWith('/auth/')) return reject(403, 'Local sign-in requires a loopback backend.')
     const auth = fields(req, 'authorization')
     if (auth.length > 1 || auth.some((value) => value.includes(','))) return reject(400, 'Send one Authorization value.')
     const webhook = req.method === 'POST' && req.url?.split('?')[0] === '/workspace/api/webhooks'
     if (webhook || /^bearer\s+\S/i.test(auth[0] ?? '')) {
-      // Spark authenticates these itself; the marker keeps them off its tokenless local path.
+      // Spark authenticates these itself; the marker keeps them off the local owner path.
       const prior = req.headers['x-forwarded-for']
       const peer = req.socket.remoteAddress ?? 'unknown'
       req.headers['x-forwarded-for'] = prior ? `${prior}, ${peer}` : peer
@@ -72,7 +73,7 @@ const sparkProxy: ProxyOptions = {
       req.headers.connection = 'close'
       return
     }
-    if (!isLocalOwnerRequest(req)) return reject(403, 'Not a same-origin request from this computer.')
+    if (!isLocalBrowserRequest(req)) return reject(403, 'Not a same-origin request from this computer.')
     if (req.headers.origin && backendIsLoopback) req.headers.origin = backend.origin
   },
 }
@@ -96,8 +97,10 @@ export default defineConfig({
     proxy: {
       '/attractor': sparkProxy,
       '/workspace': sparkProxy,
-      // The public descriptor the environment switcher reads; Spark serves it to anyone.
+      '/environment/': sparkProxy,
+      // The public descriptor is also available to cross-origin callers.
       '/environment': backendUrl,
+      '/auth': sparkProxy,
     }
   }
 })

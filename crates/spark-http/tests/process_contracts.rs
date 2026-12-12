@@ -4,6 +4,8 @@ mod conversation_seed;
 mod isolated_home;
 #[path = "../../test-fixtures/isolated_spark_env.rs"]
 mod isolated_spark_env;
+#[path = "contracts/owner.rs"]
+mod owner;
 pub(crate) use isolated_home::isolate_home;
 #[path = "contracts/flow_install.rs"]
 mod flow_install;
@@ -43,7 +45,7 @@ fn store_app(
     backend: std::sync::Arc<dyn spark_agent_adapter::AgentTurnBackend>,
 ) -> axum::Router {
     let store = shared_store(&settings.data_dir);
-    spark_http::build_app_with_conversation_store(settings, store, backend)
+    crate::owner::build_app_with_conversation_store(settings, store, backend)
         .expect("app on the home's store")
 }
 

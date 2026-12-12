@@ -21,7 +21,7 @@ use tower::ServiceExt;
 const REMOTE: &str = "10.1.2.3:40000";
 const LOCAL: &str = "127.0.0.1:40000";
 
-/// Requests that are not trusted as this machine's owner without a token: a
+/// Requests that must be refused even with a valid session cookie: a
 /// remote peer, a loopback peer relaying for someone else, a request without
 /// a peer, and a loopback peer whose Host, Origin or fetch metadata do not
 /// name this listener from the same origin.
@@ -108,10 +108,261 @@ const PROTECTED: &[(&str, &str, Option<&str>)] = &[
     ("GET", "/environment/pair", None),
 ];
 
+async fn browser(settings: SparkSettings) -> Router {
+    let app = spark_http::build_app(settings.clone()).unwrap();
+    let token = fs::read_to_string(settings.data_dir.join("runtime/owner.token")).unwrap();
+    let response = send(
+        &app,
+        "POST",
+        "/auth/session",
+        Some(LOCAL),
+        &[],
+        Some(&json!({"token":token}).to_string()),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let cookie = HeaderValue::from_str(
+        response.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    app.layer(axum::middleware::map_request(
+        move |mut req: Request<Body>| {
+            req.headers_mut().insert("cookie", cookie.clone());
+            async move { req }
+        },
+    ))
+}
+
 #[tokio::test]
-async fn untrusted_requests_need_a_peer_token_on_every_protected_route() {
+async fn owner_credentials_require_direct_local_access_and_rotate_on_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let cfg = settings(temp.path());
+    let listener = crate::LISTENER.parse().unwrap();
+    let (app, _, lan, url) =
+        spark_http::build_served_app(cfg.clone(), listener, None, false, |_| Ok(())).unwrap();
+    let file = cfg.data_dir.join("runtime/owner.token");
+    let token = fs::read_to_string(&file).unwrap();
+    assert_eq!(token.len(), 64);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            file.parent()
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+    }
+    let auth = format!("Bearer {token}");
+    let bearer = ("authorization", auth.as_str());
+    let bootstrap = url.strip_prefix(&format!("http://{listener}")).unwrap();
+    assert!(bootstrap.starts_with("/auth/bootstrap?token="));
+    let projects = "/workspace/api/projects";
+    for &(method, path, body) in PROTECTED {
+        assert_eq!(
+            send(&app, method, path, Some(LOCAL), &[], body)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    for (method, path, headers) in [
+        ("GET", projects, vec![bearer]),
+        ("GET", bootstrap, vec![]),
+        ("POST", "/auth/session", vec![bearer]),
+    ] {
+        let mut lan_request = request(method, path, Some(LOCAL), &headers, None);
+        lan_request
+            .extensions_mut()
+            .insert(spark_http::RequirePeerToken);
+        assert_eq!(
+            app.clone().oneshot(lan_request).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            send(&app, method, path, Some(REMOTE), &headers, None)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        for header in [
+            ("forwarded", "for=localhost"),
+            ("x-forwarded-host", "localhost"),
+            ("host", "evil.example"),
+        ] {
+            let mut forwarded = headers.clone();
+            forwarded.push(header);
+            assert_eq!(
+                send(&app, method, path, Some(LOCAL), &forwarded, None)
+                    .await
+                    .status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+    }
+    assert_eq!(
+        send(&app, "GET", projects, Some(LOCAL), &[bearer], None)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            "/workspace/api/conversations/remote",
+            Some(LOCAL),
+            &[bearer],
+            None
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(
+            &app,
+            "GET",
+            "/auth/bootstrap?token=bad",
+            Some(LOCAL),
+            &[],
+            None
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let response = send(&app, "GET", bootstrap, Some(LOCAL), &[], None).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let headers = response.headers();
+    assert_eq!(headers["location"], "/");
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(headers["referrer-policy"], "no-referrer");
+    let set_cookie = headers["set-cookie"].to_str().unwrap();
+    assert!(set_cookie.ends_with("; HttpOnly; SameSite=Strict; Path=/"));
+    let cookie = ("cookie", set_cookie.split(';').next().unwrap());
+    assert!(cookie.1.starts_with("spark_owner_session="));
+    assert!(!cookie.1.contains(&token));
+    let mut lan_request = request("GET", projects, Some(LOCAL), &[cookie], None);
+    lan_request
+        .extensions_mut()
+        .insert(spark_http::RequirePeerToken);
+    assert_eq!(
+        app.clone().oneshot(lan_request).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(&app, "GET", bootstrap, Some(LOCAL), &[], None)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let session = "/auth/session";
+    let valid = json!({"token":token}).to_string();
+    let login = send(&app, "POST", session, Some(LOCAL), &[bearer], None).await;
+    assert_eq!(login.status(), StatusCode::NO_CONTENT);
+    assert_eq!(login.headers()["set-cookie"], set_cookie);
+    for &(peer, headers) in UNTRUSTED {
+        assert_eq!(
+            send(&app, "POST", session, peer, headers, Some(&valid))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    for bad in ["", "Basic bad", "Bearer unknown"] {
+        let headers = [cookie, ("authorization", bad)];
+        assert_eq!(
+            send(&app, "GET", projects, Some(LOCAL), &headers, None)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            send(&app, "POST", session, Some(LOCAL), &headers, Some(&valid))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    for body in [None, Some(r#"{"token":"bad"}"#)] {
+        assert_eq!(
+            send(&app, "POST", session, Some(LOCAL), &[], body)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    for (method, path, body, expected) in [
+        ("GET", projects, None, StatusCode::OK),
+        (
+            "GET",
+            "/workspace/api/live/events?include_settings=true",
+            None,
+            StatusCode::OK,
+        ),
+        (
+            "POST",
+            "/workspace/api/environment/pairing-codes",
+            None,
+            StatusCode::OK,
+        ),
+        (
+            "PUT",
+            "/environment/sharing",
+            Some(r#"{"enabled":false}"#),
+            StatusCode::OK,
+        ),
+        (
+            "POST",
+            "/environment/invites",
+            None,
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        assert_eq!(
+            send(&app, method, path, Some(LOCAL), &[cookie], body)
+                .await
+                .status(),
+            expected,
+            "{path}"
+        );
+    }
+    drop(app);
+    drop(lan);
+    let restarted = spark_http::build_app(cfg).unwrap();
+    assert_ne!(fs::read_to_string(file).unwrap(), token);
+    for credential in [cookie, bearer] {
+        assert_eq!(
+            send(
+                &restarted,
+                "GET",
+                projects,
+                Some(LOCAL),
+                &[credential],
+                None
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+}
+
+#[tokio::test]
+async fn untrusted_requests_cannot_use_the_owner_cookie() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let app = crate::store_app_default(settings(temp.path()));
+    let app = browser(settings(temp.path())).await;
 
     for &(peer, headers) in UNTRUSTED {
         for &(method, uri, body) in PROTECTED {
@@ -121,7 +372,7 @@ async fn untrusted_requests_need_a_peer_token_on_every_protected_route() {
                 (status, json(response).await),
                 (
                     StatusCode::UNAUTHORIZED,
-                    json!({"detail": "A peer token is required."})
+                    json!({"detail": "Authentication is required."})
                 ),
                 "{method} {uri} from {peer:?} {headers:?}"
             );
@@ -255,7 +506,7 @@ async fn agent_principals_are_distinct_and_never_owner_or_peer() {
 #[tokio::test]
 async fn direct_loopback_and_same_origin_requests_are_trusted() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let app = crate::store_app_default(settings(temp.path()));
+    let app = browser(settings(temp.path())).await;
 
     let same_origin: &[&[(&str, &str)]] = &[
         &[],
@@ -346,7 +597,7 @@ async fn direct_loopback_and_same_origin_requests_are_trusted() {
 #[tokio::test]
 async fn host_and_origin_name_the_listener_by_its_canonical_address() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let app = crate::store_app_default(settings(temp.path()));
+    let app = browser(settings(temp.path())).await;
     let cases: &[(&str, &str, &[(&str, &str)], StatusCode)] = &[
         (
             "[::1]:8000",
@@ -551,7 +802,7 @@ async fn a_served_listener_trusts_only_requests_naming_it() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let app = crate::store_app_default(settings(temp.path()));
+    let app = browser(settings(temp.path())).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
@@ -854,7 +1105,7 @@ async fn paired_token_is_accepted_until_revoked() {
     assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
         json(refused).await,
-        json!({"detail": "A peer token is required."})
+        json!({"detail": "Authentication is required."})
     );
     // A revoked peer token must not fall back to local-owner access even over direct loopback,
     // and any relayed loopback call with an unknown bearer is also rejected.
@@ -946,7 +1197,7 @@ async fn bearer_peer_sees_its_current_token_and_cannot_revoke_it() {
         );
     }
 
-    // The owner's own requests use no token, so the owner may revoke it.
+    // The owner's requests use a separate credential, so the owner may revoke it.
     let local = json(send(&app, "GET", tokens_uri, Some(loopback), &[], None).await).await;
     assert_eq!(
         field(&local, "is_current"),
@@ -2540,7 +2791,7 @@ async fn linked_spark_environments_check_identity_and_tokens_over_loopback() {
     assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
         json(refused).await,
-        json!({"detail": "A peer token is required."})
+        json!({"detail": "Authentication is required."})
     );
 }
 
@@ -3364,13 +3615,17 @@ mod tls_proxy_pinning_contracts {
             .expect("pinned async client")
     }
 
-    fn plain_async_client() -> reqwest::Client {
+    fn owner_client(cfg: &SparkSettings) -> reqwest::Client {
+        let token = fs::read_to_string(cfg.data_dir.join("runtime/owner.token")).unwrap();
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
         reqwest::Client::builder()
+            .default_headers(headers)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
             .build()
-            .expect("plain async client")
+            .expect("owner client")
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3396,9 +3651,10 @@ mod tls_proxy_pinning_contracts {
         )
         .expect("spark.toml");
 
-        let http = plain_async_client();
         let (base_a, lan_a, stop_a, task_a) = start_loopback_server(&cfg_a).await;
+        let http_a = owner_client(&cfg_a);
         let (base_b, lan_b, stop_b, task_b) = start_loopback_server(&cfg_b).await;
+        let http = owner_client(&cfg_b);
 
         let desc_b: Value = http
             .get(format!("{base_b}/environment"))
@@ -3542,7 +3798,7 @@ mod tls_proxy_pinning_contracts {
         let mut wrong_pin_payload = parsed_invite.clone();
         wrong_pin_payload.cert_sha256 = wrong_tls.cert_sha256.clone();
         let wrong_pin_invite = encode_invite(&wrong_pin_payload).expect("wrong pin invite");
-        let wrong_pin_resp = http
+        let wrong_pin_resp = http_a
             .post(format!("{base_a}/workspace/api/environments/links"))
             .json(&json!({"invite": wrong_pin_invite}))
             .send()
@@ -3570,7 +3826,7 @@ mod tls_proxy_pinning_contracts {
         ];
         let fallback_invite = encode_invite(&fallback_payload).expect("fallback invite");
 
-        let link_resp = http
+        let link_resp = http_a
             .post(format!("{base_a}/workspace/api/environments/links"))
             .json(&json!({"invite": fallback_invite}))
             .send()
@@ -3584,7 +3840,7 @@ mod tls_proxy_pinning_contracts {
         assert_eq!(linked["label"], display_name_b);
 
         // Reusing the already-consumed invite returns 403 without echoing secret/invite.
-        let reused_resp = http
+        let reused_resp = http_a
             .post(format!("{base_a}/workspace/api/environments/links"))
             .json(&json!({"invite": raw_invite}))
             .send()
@@ -3621,7 +3877,7 @@ mod tls_proxy_pinning_contracts {
         }
 
         // 7. Subsequent UI proxy requests and delegations work from A -> B over the live LAN TLS listener.
-        let proxy_projects = http
+        let proxy_projects = http_a
             .get(format!(
                 "{base_a}/workspace/api/environments/links/{env_b}/proxy/workspace/api/projects"
             ))
@@ -3637,7 +3893,7 @@ mod tls_proxy_pinning_contracts {
             })));
 
         // Start a flow delegation (missing flow seals cleanly on B without spawning external models).
-        let started_delegation: Value = http
+        let started_delegation: Value = http_a
             .post(format!("{base_a}/workspace/api/delegations"))
             .json(&json!({
                 "environment_id": env_b,
@@ -3659,7 +3915,7 @@ mod tls_proxy_pinning_contracts {
             .to_string();
         let sealed_deadline = Instant::now() + Duration::from_secs(15);
         loop {
-            let current: Value = http
+            let current: Value = http_a
                 .get(format!(
                     "{base_a}/workspace/api/delegations/{delegation_id}"
                 ))
@@ -3687,6 +3943,7 @@ mod tls_proxy_pinning_contracts {
         drop(lan_b);
 
         let (base_b2, lan_b2, stop_b2, task_b2) = start_loopback_server(&cfg_b).await;
+        let http = owner_client(&cfg_b);
         let restarted_sharing: Value = http
             .get(format!("{base_b2}/environment/sharing"))
             .send()
@@ -3700,7 +3957,7 @@ mod tls_proxy_pinning_contracts {
         assert_eq!(restarted_sharing["port"], saved_port);
         assert_eq!(restarted_sharing["origins"], json!([lan_origin_b]));
 
-        let reconnected = http
+        let reconnected = http_a
             .get(format!(
                 "{base_a}/workspace/api/environments/links/{env_b}/proxy/workspace/api/projects"
             ))
@@ -3711,7 +3968,7 @@ mod tls_proxy_pinning_contracts {
 
         // 9. Disabling sharing on B immediately closes an active remote SSE proxy stream and
         // rejects new LAN connections, while local loopback HTTP on B keeps working normally.
-        let mut sse_stream = http
+        let mut sse_stream = http_a
             .get(format!(
                 "{base_a}/workspace/api/environments/links/{env_b}/proxy/workspace/api/live/events"
             ))
@@ -3790,7 +4047,7 @@ mod tls_proxy_pinning_contracts {
         assert_eq!(reenabled["active"], true);
         assert_eq!(reenabled["port"], saved_port);
 
-        let ok_again = http
+        let ok_again = http_a
             .get(format!(
                 "{base_a}/workspace/api/environments/links/{env_b}/proxy/workspace/api/projects"
             ))
@@ -3820,7 +4077,7 @@ mod tls_proxy_pinning_contracts {
             .expect("revoke token");
         assert_eq!(revoke.status(), reqwest::StatusCode::OK);
 
-        let after_revoke_proxy = http
+        let after_revoke_proxy = http_a
             .get(format!(
                 "{base_a}/workspace/api/environments/links/{env_b}/proxy/workspace/api/projects"
             ))
@@ -3831,7 +4088,7 @@ mod tls_proxy_pinning_contracts {
             after_revoke_proxy.status(),
             reqwest::StatusCode::UNAUTHORIZED
         );
-        let after_revoke_rpc = http
+        let after_revoke_rpc = http_a
             .get(format!(
                 "{base_a}/workspace/api/environments/links/{env_b}/projects"
             ))
@@ -3849,6 +4106,7 @@ mod tls_proxy_pinning_contracts {
         let _occupied =
             std::net::TcpListener::bind(("127.0.0.1", saved_port)).expect("occupy saved lan port");
         let (base_b3, lan_b3, stop_b3, task_b3) = start_loopback_server(&cfg_b).await;
+        let http = owner_client(&cfg_b);
         let errored_sharing: Value = http
             .get(format!("{base_b3}/environment/sharing"))
             .send()
@@ -3881,8 +4139,8 @@ mod tls_proxy_pinning_contracts {
     {
         let temp = tempfile::tempdir().expect("temp");
         let cfg = settings(temp.path());
-        let http = plain_async_client();
         let (base, lan_share, stop, task) = start_loopback_server(&cfg).await;
+        let http = owner_client(&cfg);
 
         let enabled: Value = http
             .put(format!("{base}/environment/sharing"))
@@ -4088,7 +4346,7 @@ mod tls_proxy_pinning_contracts {
             .await;
         });
 
-        let http = plain_async_client();
+        let http = owner_client(&cfg);
         let enabled: Value = http
             .put(format!("{base}/environment/sharing"))
             .json(&json!({"enabled": true, "confirmed": true}))
@@ -4130,9 +4388,10 @@ mod tls_proxy_pinning_contracts {
         let temp_b = tempfile::tempdir().expect("temp b");
         let cfg_a = settings(temp_a.path());
         let cfg_b = settings(temp_b.path());
-        let http = plain_async_client();
         let (base_a, lan_a, stop_a, task_a) = start_loopback_server(&cfg_a).await;
+        let http_a = owner_client(&cfg_a);
         let (base_b, lan_b, stop_b, task_b) = start_loopback_server(&cfg_b).await;
+        let http = owner_client(&cfg_b);
 
         let enabled = http
             .put(format!("{base_b}/environment/sharing"))
@@ -4155,7 +4414,7 @@ mod tls_proxy_pinning_contracts {
         let raw_invite = invite_json["invite"].as_str().expect("invite string");
 
         // Redeem on A without --label.
-        let link_resp = http
+        let link_resp = http_a
             .post(format!("{base_a}/workspace/api/environments/links"))
             .json(&json!({"invite": raw_invite}))
             .send()

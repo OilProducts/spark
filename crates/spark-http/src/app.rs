@@ -57,6 +57,7 @@ pub async fn serve(
 /// loopback listener beside a specific non-loopback one. With the home lock
 /// held and before any startup work can launch an agent, it hands
 /// `install_agent_api` the endpoints local agents use to reach this server.
+/// The last return value is a single-use UI URL. Keep it out of settings.
 pub fn build_served_app(
     settings: SparkSettings,
     listener: std::net::SocketAddr,
@@ -68,6 +69,7 @@ pub fn build_served_app(
         Router,
         impl Fn(&str) + Send + Sync + 'static,
         LanShareRuntime,
+        String,
     ),
     String,
 > {
@@ -79,14 +81,15 @@ pub fn build_served_app(
         loopback_url: companion.map(listener_url),
         tokens: Arc::downgrade(&conversation_store.agent_tokens),
     })?;
-    let (app, publisher, lan_share) = build_app_on_store(
+    let (app, publisher, lan_share, bootstrap) = build_app_on_store(
         settings,
         conversation_store,
         attractor_api::harness_runtime_handler_runner_factory(),
         Arc::new(RustLlmAgentTurnBackend::new()),
         IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         require_native_lan_enable,
-    );
+    )
+    .map_err(|error| error.to_string())?;
     Ok((
         app,
         move |revision: &str| {
@@ -98,6 +101,10 @@ pub fn build_served_app(
             );
         },
         lan_share,
+        format!(
+            "{}/auth/bootstrap?token={bootstrap}",
+            listener_url(companion.unwrap_or(listener))
+        ),
     ))
 }
 
@@ -193,14 +200,14 @@ pub fn build_app_with_lan_share(
             ),
         });
     }
-    let (app, _, lan_share) = build_app_on_store(
+    let (app, _, lan_share, _) = build_app_on_store(
         settings,
         conversation_store,
         attractor_api::default_runtime_handler_runner_factory(),
         agent_turn_backend,
         lan_bind_host,
         false,
-    );
+    )?;
     Ok((app, lan_share))
 }
 
@@ -211,14 +218,14 @@ pub(crate) fn build_app_with_live_hub(
 ) -> Result<(Router, Arc<WorkspaceLiveHub>), spark_storage::StorageError> {
     // Before any recovery or request: the home lock and its database.
     let conversation_store = spark_storage::ConversationStore::open(&settings.data_dir)?;
-    let (app, live_hub, _) = build_app_on_store(
+    let (app, live_hub, _, _) = build_app_on_store(
         settings,
         conversation_store,
         runtime_handler_runner_factory,
         agent_turn_backend,
         IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         false,
-    );
+    )?;
     Ok((app, live_hub))
 }
 
@@ -229,7 +236,8 @@ fn build_app_on_store(
     agent_turn_backend: Arc<dyn AgentTurnBackend>,
     lan_bind_host: IpAddr,
     require_native_lan_enable: bool,
-) -> (Router, Arc<WorkspaceLiveHub>, LanShareRuntime) {
+) -> Result<(Router, Arc<WorkspaceLiveHub>, LanShareRuntime, String), spark_storage::StorageError> {
+    let (owner, bootstrap) = environment_auth::OwnerCredentials::new(&settings.data_dir)?;
     let live_hub = Arc::new(WorkspaceLiveHub::new(&conversation_store));
     let settings = Arc::new(settings);
     let inner_factory = runtime_handler_runner_factory;
@@ -321,6 +329,7 @@ fn build_app_on_store(
         require_native_lan_enable,
     ));
     let state = HttpAppState {
+        owner: Arc::new(owner),
         claude_connection: Arc::new(Mutex::new(Default::default())),
         codex_connection: Arc::new(Mutex::new(Default::default())),
         settings,
@@ -360,7 +369,12 @@ fn build_app_on_store(
     }
     let lan_router = router_from_state(state.clone());
     let app = router_from_state(state);
-    (app, live_hub, LanShareRuntime::new(lan_share, lan_router))
+    Ok((
+        app,
+        live_hub,
+        LanShareRuntime::new(lan_share, lan_router),
+        bootstrap,
+    ))
 }
 
 pub(crate) fn router_from_state(state: HttpAppState) -> Router {
@@ -374,6 +388,8 @@ pub(crate) fn router_from_state(state: HttpAppState) -> Router {
             "/environment",
             get(environment_auth::environment_descriptor),
         )
+        .route("/auth/bootstrap", get(environment_auth::bootstrap))
+        .route("/auth/session", post(environment_auth::session))
         .route("/environment/pair", post(environment_auth::pair))
         .route(
             "/environment/sharing",

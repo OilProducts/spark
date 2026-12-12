@@ -1,3 +1,4 @@
+import { ownerSession } from '../fixtures/owner'
 import { chooseModel, customModel, chooseEffort, openPicker } from '../fixtures/model-picker'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
@@ -123,6 +124,7 @@ test('workspace model defaults require Save and survive reload; dirty drafts sur
 
 test('client preferences save explicitly, survive reload, and stay isolated between browser clients', async ({ page, browser }) => {
     const otherContext = await browser.newContext()
+    await otherContext.addCookies(await page.context().cookies())
     const other = await otherContext.newPage()
     try {
         await page.goto('/')
@@ -279,7 +281,8 @@ test('saved core and Desktop-identity preferences survive a real server restart 
         child = spawn(path.join(repo, 'target/debug/spark-server'), ['serve', '--host', '127.0.0.1', '--port', String(port), '--data-dir', home, '--ui-dir', path.join(repo, 'frontend/dist')], {
             cwd: repo, stdio: 'ignore', env: { ...process.env, HOME: userHome, SPARK_HOME: home, SPARK_UI_DIR: path.join(repo, 'frontend/dist'), SPARK_FLOWS_DIR: '', ATTRACTOR_CODEX_RUNTIME_ROOT: '' },
         })
-        await expect.poll(async () => { try { return (await fetch(`${url}/workspace/api/settings`)).status } catch { return 0 } }, { timeout: 20000 }).toBe(200)
+        await expect.poll(async () => { try { return (await fetch(`${url}/environment`)).status } catch { return 0 } }, { timeout: 20000 }).toBe(200)
+        await page.context().addCookies((await ownerSession(url, home)).cookies)
         return url
     }
     // Exercise the browser/native boundary with the same platform-owned identity on both origins.
@@ -308,7 +311,7 @@ test('saved core and Desktop-identity preferences survive a real server restart 
         await openDetails(codex.locator('summary').filter({ hasText: /^Paths and diagnostics$/ }))
         await codex.getByLabel('Codex runtime root', { exact: true }).fill(nativeHome)
         await codex.getByRole('button', { name: 'Save Codex settings', exact: true }).click()
-        await expect.poll(async () => (await (await fetch(`${first}/workspace/api/settings`)).json()).agents.stored.native.codex_runtime_root).toBe(nativeHome)
+        await expect.poll(async () => (await (await page.request.get(`${first}/workspace/api/settings`)).json()).agents.stored.native.codex_runtime_root).toBe(nativeHome)
         await page.goto('about:blank')
         await stop()
         const second = await start()
@@ -322,7 +325,7 @@ test('saved core and Desktop-identity preferences survive a real server restart 
         await openDetails(codex.locator('summary').filter({ hasText: /^Settings and sign-in$/ }))
         await openDetails(codex.locator('summary').filter({ hasText: /^Paths and diagnostics$/ }))
         await expect(codex.getByLabel('Codex runtime root', { exact: true })).toHaveValue(nativeHome)
-        const settings = await (await fetch(`${second}/workspace/api/settings`)).json()
+        const settings = await (await page.request.get(`${second}/workspace/api/settings`)).json()
         expect(settings.agents.effective.native.codex_runtime_root).toBe(nativeHome)
         expect(await page.evaluate(() => localStorage.getItem('spark.client_id'))).toBeNull()
     } finally { await page.goto('about:blank'); await stop() }

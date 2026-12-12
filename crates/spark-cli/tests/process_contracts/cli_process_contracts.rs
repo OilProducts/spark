@@ -419,6 +419,41 @@ fn delegation_found() -> HttpResponse {
 }
 
 #[test]
+fn only_unmanaged_local_commands_read_the_owner_file() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("runtime/owner.token");
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "local-secret").unwrap();
+    let home_env = ("SPARK_HOME", home.path().to_str().unwrap());
+    let (url, requests) = serve_once(delegation_found());
+    assert!(delegation_get(Some(&url), &[home_env]).status.success());
+    assert_eq!(
+        requests.recv().unwrap().authorization.as_deref(),
+        Some("Bearer local-secret")
+    );
+
+    // An attempted read would fail even if the command discarded the credential.
+    std::fs::write(&path, [0xff]).unwrap();
+    for (key, value) in [
+        ("SPARK_RUN_ID", "run"),
+        ("SPARK_CONVERSATION_HANDLE", "amber-anchor"),
+        ("SPARK_AGENT_API_TOKEN", ""),
+        ("SPARK_AGENT_API_ORIGIN", ""),
+        ("SPARK_AGENT_LOOPBACK_URL", ""),
+        ("SPARK_API_TOKEN", ""),
+    ] {
+        let (url, requests) = serve_once(delegation_found());
+        assert!(
+            delegation_get(Some(&url), &[home_env, (key, value)])
+                .status
+                .success(),
+            "{key}"
+        );
+        assert_eq!(requests.recv().unwrap().authorization, None);
+    }
+}
+
+#[test]
 fn process_automatic_bearer_goes_only_to_its_pinned_origin() {
     // The pinned origin, with `{port}` the target's; the automatic and manual
     // bearers; and the one the target receives.

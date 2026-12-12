@@ -1,11 +1,11 @@
 use std::path::Path;
 
+use crate::build_app;
 use attractor_api::{AttractorApiService, PipelineStartRequest};
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};
 use spark_common::settings::SparkSettings;
-use spark_http::build_app;
 use tower::ServiceExt;
 
 #[tokio::test]

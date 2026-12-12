@@ -1,11 +1,11 @@
 use std::fs;
 use std::path::Path;
 
+use crate::build_app;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};
 use spark_common::settings::SparkSettings;
-use spark_http::build_app;
 use tower::ServiceExt;
 
 #[tokio::test]
@@ -227,7 +227,7 @@ async fn a_role_started_again_after_project_removal_keeps_its_memory_in_a_new_co
     fs::create_dir_all(&project_dir).expect("project");
     let store = crate::shared_store(&settings.data_dir);
     let agent = std::sync::Arc::new(FrameAgent::default());
-    let app = spark_http::build_app_with_conversation_store(
+    let app = crate::owner::build_app_with_conversation_store(
         settings.clone(),
         store.clone(),
         agent.clone(),
@@ -365,9 +365,11 @@ async fn app_on_a_store_refuses_settings_for_another_home() {
     let theirs = settings(&temp.path().join("theirs"));
     let store = spark_storage::ConversationStore::open(&theirs.data_dir).expect("store");
     let backend = spark_workspace::WorkspaceConversationService::default_agent_turn_backend(&ours);
-    let Err(error) =
-        spark_http::build_app_with_conversation_store(ours.clone(), store.clone(), backend.clone())
-    else {
+    let Err(error) = crate::owner::build_app_with_conversation_store(
+        ours.clone(),
+        store.clone(),
+        backend.clone(),
+    ) else {
         panic!("mismatched homes were accepted");
     };
     assert!(
@@ -383,7 +385,7 @@ async fn app_on_a_store_refuses_settings_for_another_home() {
     // Another spelling of the store's own home is the same home.
     let mut same = theirs.clone();
     same.data_dir = theirs.data_dir.join(".");
-    assert!(spark_http::build_app_with_conversation_store(same, store, backend).is_ok());
+    assert!(crate::owner::build_app_with_conversation_store(same, store, backend).is_ok());
 }
 
 /// While a deletion's cleanup is pending, stale reads neither register nor
@@ -396,7 +398,7 @@ async fn stale_reads_during_pending_project_cleanup_recreate_nothing() {
     let project_dir = root.join("pending");
     fs::create_dir_all(&project_dir).expect("project");
     let store = crate::shared_store(&settings.data_dir);
-    let app = spark_http::build_app_with_conversation_store(
+    let app = crate::owner::build_app_with_conversation_store(
         settings.clone(),
         store.clone(),
         spark_workspace::WorkspaceConversationService::default_agent_turn_backend(&settings),
@@ -974,7 +976,7 @@ async fn a_chat_without_a_project_belongs_to_home_and_so_do_its_missions_and_run
     let project = project.to_string_lossy().into_owned();
     let agent = std::sync::Arc::new(GatedAgent::default());
     agent.release();
-    let app = spark_http::build_app_with_agent_turn_backend(settings, agent).expect("app");
+    let app = crate::owner::build_app_with_agent_turn_backend(settings, agent).expect("app");
     let home = spark_common::project::normalize_project_path(&std::env::var("HOME").unwrap())
         .unwrap()
         .unwrap()
@@ -1284,7 +1286,7 @@ async fn role_routes_list_start_and_stop_roles_that_take_messages_by_handle() {
     fs::create_dir_all(&project).unwrap();
     let agent = std::sync::Arc::new(GatedAgent::default());
     agent.release();
-    let app = spark_http::build_app_with_agent_turn_backend(settings, agent).expect("app");
+    let app = crate::owner::build_app_with_agent_turn_backend(settings, agent).expect("app");
     let project = project.to_string_lossy().to_string();
     let at = |suffix: &str| {
         format!(
@@ -1431,7 +1433,8 @@ async fn a_stopped_role_holds_user_messages_until_it_is_started_again() {
     fs::create_dir_all(&project).unwrap();
     let project = project.to_string_lossy().to_string();
     let agent = std::sync::Arc::new(RecordingAgent::default());
-    let app = spark_http::build_app_with_agent_turn_backend(settings, agent.clone()).expect("app");
+    let app =
+        crate::owner::build_app_with_agent_turn_backend(settings, agent.clone()).expect("app");
     let control = |action: &str| {
         format!(
             "/workspace/api/roles/coordinator/{action}?project_path={}",
@@ -1556,7 +1559,8 @@ async fn a_mission_agent_launches_runs_hears_their_events_and_closes_the_mission
         runtime: tokio::runtime::Handle::current(),
         prompts: Default::default(),
     });
-    let app = spark_http::build_app_with_agent_turn_backend(settings, agent.clone()).expect("app");
+    let app =
+        crate::owner::build_app_with_agent_turn_backend(settings, agent.clone()).expect("app");
     agent.app.set(app.clone()).ok().unwrap();
     let project = project.display().to_string();
     let created = request_json(
@@ -1661,7 +1665,8 @@ async fn mission_routes_enforce_records_revisions_messages_and_controls() {
     let project = temp.path().join("missions-project");
     fs::create_dir_all(&project).unwrap();
     let agent = std::sync::Arc::new(GatedAgent::default());
-    let app = spark_http::build_app_with_agent_turn_backend(settings, agent.clone()).expect("app");
+    let app =
+        crate::owner::build_app_with_agent_turn_backend(settings, agent.clone()).expect("app");
     let list_uri = format!(
         "/workspace/api/missions?project_path={}",
         crate::encode_query(project.to_string_lossy())

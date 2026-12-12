@@ -454,7 +454,7 @@ impl AgentTokens {
 }
 
 /// A fresh secret: 32 random bytes, hex encoded.
-fn secret() -> String {
+pub fn secret() -> String {
     let bytes: [u8; 32] = rand::random();
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

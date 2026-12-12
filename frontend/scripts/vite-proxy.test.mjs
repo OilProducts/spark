@@ -146,7 +146,20 @@ test('a public webhook POST is forwarded intact for Spark to check its own crede
 
 test('Spark is proxied over HTTP only', () => {
   const { proxy } = vite.config.server
-  assert.deepEqual(Object.keys(proxy), ['/attractor', '/workspace', '/environment'])
+  assert.deepEqual(Object.keys(proxy), ['/attractor', '/workspace', '/environment/', '/environment', '/auth'])
   // A string entry is a plain HTTP forward.
   for (const entry of Object.values(proxy)) assert.ok(typeof entry === 'string' ? /^https?:/.test(entry) : !entry.ws && /^https?:/.test(entry.target))
+})
+
+test('local sign-in and cookie requests retain browser protections', async () => {
+  const headers = [`Host: ${local}`, `Origin: http://${local}`, 'Content-Type: application/json']
+  const login = await send('POST /auth/session', headers, '{"token":"test"}')
+  assert.equal(login.upstream.headers.origin, backendOrigin)
+  assert.equal(login.upstream.body, '{"token":"test"}')
+  for (const path of ['/workspace/api/live/events', '/environment/sharing']) {
+    const result = await send(`GET ${path}`, [...headers, 'Cookie: spark_owner_session=test'])
+    assert.equal(result.upstream.headers.cookie, 'spark_owner_session=test')
+    assert.equal(result.upstream.headers['x-forwarded-for'], undefined)
+  }
+  assert.equal((await send('POST /auth/session', [...headers, 'Sec-Fetch-Site: cross-site'])).status, 403)
 })

@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::owner::build_app_with_runtime_handler_runner_factory;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};
@@ -10,7 +11,6 @@ use spark_agent_adapter::{
     CodergenError, Usage,
 };
 use spark_common::settings::SparkSettings;
-use spark_http::build_app_with_runtime_handler_runner_factory;
 use spark_storage::ProjectRegistry;
 use tower::ServiceExt;
 
