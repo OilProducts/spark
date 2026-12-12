@@ -10,10 +10,13 @@ use crate::{HttpAppState, WorkspaceApiError};
 
 pub(crate) fn router() -> Router<HttpAppState> {
     Router::new()
-        .route("/connection", get(status))
-        .route("/usage", get(usage))
         .route("/login", post(login).delete(cancel))
         .route("/login/code", post(code))
+        .route_layer(axum::middleware::map_request(
+            crate::environment_auth::guard_login,
+        ))
+        .route("/connection", get(status))
+        .route("/usage", get(usage))
 }
 
 #[derive(Deserialize)]
@@ -26,25 +29,18 @@ async fn status(State(state): State<HttpAppState>) -> Result<Response, Workspace
     connection_action(state, Action::Status).await
 }
 
-async fn login(
-    _: crate::environment_auth::LocalOwner,
-    State(state): State<HttpAppState>,
-) -> Result<Response, WorkspaceApiError> {
+async fn login(State(state): State<HttpAppState>) -> Result<Response, WorkspaceApiError> {
     connection_action(state, Action::Login).await
 }
 
 async fn code(
-    _: crate::environment_auth::LocalOwner,
     State(state): State<HttpAppState>,
     Json(request): Json<CodeRequest>,
 ) -> Result<Response, WorkspaceApiError> {
     connection_action(state, Action::Code(request.code)).await
 }
 
-async fn cancel(
-    _: crate::environment_auth::LocalOwner,
-    State(state): State<HttpAppState>,
-) -> Result<Response, WorkspaceApiError> {
+async fn cancel(State(state): State<HttpAppState>) -> Result<Response, WorkspaceApiError> {
     connection_action(state, Action::Cancel).await
 }
 

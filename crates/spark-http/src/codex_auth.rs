@@ -17,9 +17,12 @@ pub(crate) struct ConnectionState {
 
 pub(crate) fn router() -> Router<HttpAppState> {
     Router::new()
+        .route("/login", post(login).delete(cancel))
+        .route_layer(axum::middleware::map_request(
+            crate::environment_auth::guard_login,
+        ))
         .route("/connection", get(status))
         .route("/usage", get(usage))
-        .route("/login", post(login).delete(cancel))
 }
 
 #[derive(Deserialize)]
@@ -33,17 +36,13 @@ async fn status(State(state): State<HttpAppState>) -> Result<Response, Workspace
 }
 
 async fn login(
-    _: crate::environment_auth::LocalOwner,
     State(state): State<HttpAppState>,
     Json(request): Json<LoginRequest>,
 ) -> Result<Response, WorkspaceApiError> {
     connection_action(state, Action::Login(request.method)).await
 }
 
-async fn cancel(
-    _: crate::environment_auth::LocalOwner,
-    State(state): State<HttpAppState>,
-) -> Result<Response, WorkspaceApiError> {
+async fn cancel(State(state): State<HttpAppState>) -> Result<Response, WorkspaceApiError> {
     connection_action(state, Action::Cancel).await
 }
 

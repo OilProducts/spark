@@ -98,10 +98,11 @@ async fn list_links(State(state): State<HttpAppState>) -> ApiResult<Value> {
 }
 
 async fn add_link(
-    _: crate::environment_auth::LocalOwner,
+    Extension(principal): Extension<Principal>,
     State(state): State<HttpAppState>,
     payload: Result<Json<LinkAddRequest>, JsonRejection>,
 ) -> ApiResult<Value> {
+    principal.reject_agent()?;
     let request = json_payload(payload)?;
     blocking(move || {
         let link = delegations::add_link(&state.settings, &state.conversation_store, request)?;
@@ -111,10 +112,11 @@ async fn add_link(
 }
 
 async fn remove_link(
-    _: crate::environment_auth::LocalOwner,
+    Extension(principal): Extension<Principal>,
     State(state): State<HttpAppState>,
     Path(environment_id): Path<String>,
 ) -> ApiResult<Value> {
+    principal.reject_agent()?;
     blocking(move || {
         delegations::remove_link(&state.settings, &environment_id)?;
         Ok(json!({"environment_id": environment_id, "removed": true}))
@@ -407,6 +409,12 @@ async fn proxy_linked_environment(
         .filter(|path| allowed_proxy_path(path))
         .ok_or_else(not_found)?
         .to_string();
+    // The linked server sees our peer token, not the agent's identity.
+    if path == "workspace/api/environment/tokens"
+        || path.starts_with("workspace/api/environment/tokens/")
+    {
+        principal.reject_agent()?;
+    }
     if path
         .strip_prefix("workspace/api/environments/links/")
         .and_then(|rest| rest.split_once('/'))

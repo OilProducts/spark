@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -893,50 +894,120 @@ async fn paired_token_is_accepted_until_revoked() {
 }
 
 #[tokio::test]
-async fn bearer_peer_cannot_administer_tokens_even_over_loopback() {
-    let temp = tempfile::tempdir().unwrap();
+async fn bearer_peer_sees_its_current_token_and_cannot_revoke_it() {
+    let temp = tempfile::tempdir().expect("tempdir");
     let app = crate::store_app_default(settings(temp.path()));
-    let (id, secret) = pair_token(&app, "laptop").await;
-    let (other, _) = pair_token(&app, "ci").await;
-    for peer in [REMOTE, LOCAL] {
-        let bearer = format!("Bearer {secret}");
-        let headers = [("authorization", bearer.as_str())];
-        for (method, uri) in [
-            ("GET", "/workspace/api/environment/tokens".to_string()),
-            (
-                "POST",
-                format!("/workspace/api/environment/tokens/{id}/revoke"),
-            ),
-            (
-                "POST",
-                format!("/workspace/api/environment/tokens/{other}/revoke"),
-            ),
-        ] {
-            assert_eq!(
-                send(&app, method, &uri, Some(peer), &headers, None)
-                    .await
-                    .status(),
-                StatusCode::FORBIDDEN
-            );
-        }
+    let (self_id, self_secret) = pair_token(&app, "laptop").await;
+    let (other_id, other_secret) = pair_token(&app, "ci").await;
+    let bearer = format!("Bearer {self_secret}");
+    let auth = [("authorization", bearer.as_str())];
+    let tokens_uri = "/workspace/api/environment/tokens";
+    let self_revoke = format!("/workspace/api/environment/tokens/{self_id}/revoke");
+    let loopback = "127.0.0.1:40000";
+    // Token ID to the listed field, whatever order tokens come in.
+    let field = |listed: &Value, name: &str| {
+        listed["tokens"]
+            .as_array()
+            .expect("tokens")
+            .iter()
+            .map(|token| (token["token_id"].to_string(), token[name].clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let ids = [json!(self_id).to_string(), json!(other_id).to_string()];
+
+    // A peer paired over loopback or the bound host arrives from a local
+    // address, still presenting its token.
+    for peer in [REMOTE, loopback] {
+        let listed = send(&app, "GET", tokens_uri, Some(peer), &auth, None).await;
+        assert_eq!(listed.status(), StatusCode::OK, "{peer}");
+        let listed = text(listed).await;
+        assert!(!listed.contains(&self_secret) && !listed.contains(&other_secret));
+        assert_eq!(
+            field(&serde_json::from_str(&listed).expect("json"), "is_current"),
+            BTreeMap::from([
+                (ids[0].clone(), json!(true)),
+                (ids[1].clone(), json!(false))
+            ]),
+            "{peer}"
+        );
+
+        let refused = send(&app, "POST", &self_revoke, Some(peer), &auth, None).await;
+        assert_eq!(refused.status(), StatusCode::CONFLICT, "{peer}");
+        assert_eq!(
+            json(refused).await,
+            json!({"detail": "Cannot revoke the peer token authenticating this connection."})
+        );
+        let still = send(&app, "GET", tokens_uri, Some(peer), &auth, None).await;
+        assert_eq!(still.status(), StatusCode::OK, "{peer}");
+        assert_eq!(
+            field(&json(still).await, "revoked_at")[&ids[0]],
+            Value::Null,
+            "{peer}"
+        );
     }
-    let listed = json(
-        send(
-            &app,
-            "GET",
-            "/workspace/api/environment/tokens",
-            Some(LOCAL),
-            &[],
-            None,
-        )
-        .await,
+
+    // The owner's own requests use no token, so the owner may revoke it.
+    let local = json(send(&app, "GET", tokens_uri, Some(loopback), &[], None).await).await;
+    assert_eq!(
+        field(&local, "is_current"),
+        BTreeMap::from([
+            (ids[0].clone(), json!(false)),
+            (ids[1].clone(), json!(false))
+        ])
+    );
+    let revoked = send(&app, "POST", &self_revoke, Some(loopback), &[], None).await;
+    assert_eq!(revoked.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_bearer_peer_revokes_other_tokens_and_the_owner_revokes_its_token() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let app = crate::store_app_default(settings(temp.path()));
+    let (self_id, self_secret) = pair_token(&app, "laptop").await;
+    let (other_id, other_secret) = pair_token(&app, "ci").await;
+    let bearer = format!("Bearer {self_secret}");
+    let other_bearer = format!("Bearer {other_secret}");
+    let tokens_uri = "/workspace/api/environment/tokens";
+
+    let other_revoke = format!("/workspace/api/environment/tokens/{other_id}/revoke");
+    let revoked = send(
+        &app,
+        "POST",
+        &other_revoke,
+        Some(REMOTE),
+        &[("authorization", bearer.as_str())],
+        None,
     )
     .await;
-    assert!(listed["tokens"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|t| t["is_current"] == false && t["revoked_at"].is_null()));
+    assert_eq!(revoked.status(), StatusCode::OK);
+    assert_eq!(
+        json(revoked).await,
+        json!({"token_id": other_id, "revoked": true})
+    );
+    let refused = send(
+        &app,
+        "GET",
+        tokens_uri,
+        Some(REMOTE),
+        &[("authorization", other_bearer.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+
+    let self_revoke = format!("/workspace/api/environment/tokens/{self_id}/revoke");
+    let revoked = send(&app, "POST", &self_revoke, Some(LOCAL), &[], None).await;
+    assert_eq!(revoked.status(), StatusCode::OK);
+    let refused = send(
+        &app,
+        "GET",
+        tokens_uri,
+        Some(REMOTE),
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -1694,9 +1765,6 @@ async fn linked_environment_proxy_forwards_raw_targets_and_refuses_unsafe_paths(
     let temp = tempfile::tempdir().expect("tempdir");
     let cfg = settings(temp.path());
     let app = crate::store_app_default(cfg.clone());
-    spark_storage::ProjectRegistry::new(&cfg.data_dir)
-        .ensure_project_paths(cfg.project_root.to_str().unwrap())
-        .unwrap();
     let (peer, _) = fake_peer(&cfg).await;
 
     // Refused before any upstream request: other surfaces, prefix
@@ -1813,9 +1881,6 @@ async fn linked_environment_proxy_never_sends_a_literal_fragment_over_the_wire()
     let temp = tempfile::tempdir().expect("tempdir");
     let cfg = settings(temp.path());
     let origin = serve(crate::store_app_default(cfg.clone())).await;
-    spark_storage::ProjectRegistry::new(&cfg.data_dir)
-        .ensure_project_paths(cfg.project_root.to_str().unwrap())
-        .unwrap();
     let (peer, _) = fake_peer(&cfg).await;
     let address = origin.trim_start_matches("http://");
 
@@ -1863,9 +1928,6 @@ async fn linked_environment_proxy_keeps_methods_bodies_redirects_and_errors() {
     let temp = tempfile::tempdir().expect("tempdir");
     let cfg = settings(temp.path());
     let app = crate::store_app_default(cfg.clone());
-    spark_storage::ProjectRegistry::new(&cfg.data_dir)
-        .ensure_project_paths(cfg.project_root.to_str().unwrap())
-        .unwrap();
     let (peer, _) = fake_peer(&cfg).await;
     let binary = (0..=255u8).cycle().take(70_000).collect::<Vec<_>>();
 
@@ -2062,9 +2124,6 @@ async fn linked_environment_proxy_ignores_ambient_forward_proxies() {
     let temp = tempfile::tempdir().expect("tempdir");
     let cfg = settings(temp.path());
     let app = crate::store_app_default(cfg.clone());
-    spark_storage::ProjectRegistry::new(&cfg.data_dir)
-        .ensure_project_paths(cfg.project_root.to_str().unwrap())
-        .unwrap();
     let (peer, _) = fake_peer(&cfg).await;
     let quick = ProxyTimeouts {
         headers: Duration::from_secs(5),
@@ -2351,6 +2410,60 @@ async fn linked_spark_environments_check_identity_and_tokens_over_loopback() {
     )
     .await;
     assert_eq!(projects.status(), StatusCode::OK);
+
+    // Remote Settings sees the paired token in use and cannot revoke it.
+    let tokens = via("workspace/api/environment/tokens");
+    let listed = send(&app_a, "GET", &tokens, Some(LOCAL), &[], None).await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    let listed = json(listed).await;
+    assert_eq!(listed["tokens"][0]["token_id"], b_token_id);
+    assert_eq!(listed["tokens"][0]["is_current"], true);
+    let revoke = format!("{tokens}/{b_token_id}/revoke");
+    let denied = send(&app_a, "POST", &revoke, Some(LOCAL), &[], None).await;
+    assert_eq!(denied.status(), StatusCode::CONFLICT);
+
+    // Provider cancellation is safe without an active sign-in. Invalid
+    // sign-in requests should reach the provider routes' JSON validation.
+    for (method, path, status) in [
+        ("DELETE", "claude/login", StatusCode::OK),
+        ("DELETE", "codex/login", StatusCode::OK),
+        (
+            "POST",
+            "claude/login/code",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        ("POST", "codex/login", StatusCode::UNPROCESSABLE_ENTITY),
+        ("POST", "environments/links", StatusCode::BAD_REQUEST),
+    ] {
+        let uri = via(&format!("workspace/api/{path}"));
+        let response = send(&app_a, method, &uri, Some(LOCAL), &[], Some("{}")).await;
+        assert_eq!(response.status(), status, "{method} {path}");
+    }
+    link(&b, &c_id, &c_origin, &c_token);
+    let unlink = via(&format!("workspace/api/environments/links/{c_id}"));
+    let removed = send(&app_a, "DELETE", &unlink, Some(LOCAL), &[], None).await;
+    assert_eq!(removed.status(), StatusCode::OK);
+
+    fs::create_dir_all(&b.project_root).unwrap();
+    let project = crate::encode_query(b.project_root.to_str().unwrap());
+    let missions = via(&format!("workspace/api/missions?project_path={project}"));
+    let mission = session_post(&app_a, &missions, json!({"fields":{"title":"Remote"}})).await;
+    let id = mission["id"].as_str().unwrap();
+    let uri = via(&format!(
+        "workspace/api/missions/{id}?project_path={project}"
+    ));
+    let edit = json!({"revision":mission["revision"],"fields":{"budget":{"total_runs":7}}});
+    let changed = send(
+        &app_a,
+        "PATCH",
+        &uri,
+        Some(LOCAL),
+        &[],
+        Some(&edit.to_string()),
+    )
+    .await;
+    assert_eq!(changed.status(), StatusCode::OK);
+    assert_eq!(json(changed).await["fields"]["budget"]["total_runs"], 7);
 
     // Polling a pending delegation through the link answers normally.
     let pending = EnvironmentRepository::new(&b.data_dir)
@@ -4925,15 +5038,22 @@ async fn agent_controls_and_proxy() {
             )
             .await;
         }
-        agent_request(
-            &app,
-            token,
-            "GET",
-            &format!("{PROXY}workspace/api/environments/links/back/proxy/workspace/api/projects"),
-            Value::Null,
-            StatusCode::FORBIDDEN,
-        )
-        .await;
+        for path in [
+            "environment/tokens",
+            "environment/tokens?all=true",
+            "environment/tokens/x",
+            "environments/links/back/proxy/workspace/api/projects",
+        ] {
+            agent_request(
+                &app,
+                token,
+                "GET",
+                &format!("{PROXY}workspace/api/{path}"),
+                Value::Null,
+                StatusCode::FORBIDDEN,
+            )
+            .await;
+        }
         for (method, path) in [
             ("POST", "environments/links"),
             ("DELETE", "environments/links/env-b"),

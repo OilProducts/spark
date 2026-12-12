@@ -119,8 +119,8 @@ async fn update_mission(
     payload: Result<Json<MissionMutation>, JsonRejection>,
 ) -> ApiResult<MissionRecord> {
     let mutation = json_payload(payload)?;
-    if mutation.fields.contains_key("budget") && principal != Principal::LocalOwner {
-        return Err(super::forbidden_caller().into());
+    if mutation.fields.contains_key("budget") {
+        principal.reject_agent()?;
     }
     let query = query_payload(query)?;
     blocking_json(move || {
