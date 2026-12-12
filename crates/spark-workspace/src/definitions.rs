@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 
 use attractor_dsl::FlowRoots;
 use serde::Serialize;
@@ -358,7 +357,7 @@ fn item_files(root: &Path, rel: &str, kind: &str) -> WorkspaceResult<BTreeMap<St
 
 /// `git diff --no-index` from `from` to `to`; exit 1 just means they differ.
 fn diff_no_index(from: &Path, to: &Path) -> WorkspaceResult<String> {
-    let output = Command::new("git")
+    let output = spark_common::background_command("git")
         .args(["diff", "--no-index", "--no-color", "--no-ext-diff", "--"])
         .arg(from)
         .arg(to)

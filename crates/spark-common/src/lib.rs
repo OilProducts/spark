@@ -23,6 +23,24 @@ use crate::paths::{Environment, ProcessEnvironment};
 
 pub use error::{Result, SparkCommonError};
 
+/// Launch a helper without opening a console when Spark is running as a GUI.
+pub fn background_command(program: &str) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    configure_background_command(&mut command);
+    command
+}
+
+pub fn configure_background_command(command: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
 /// The current UTC time as RFC 3339 with whole seconds, such as
 /// `2030-01-01T10:00:00Z`.
 pub fn iso_now() -> String {
@@ -50,7 +68,7 @@ pub fn raw_hostname() -> Option<String> {
             computer_name(&ProcessEnvironment)
                 .and_then(nonempty)
                 .or_else(|| {
-                    std::process::Command::new("hostname")
+                    background_command("hostname")
                         .output()
                         .ok()
                         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())

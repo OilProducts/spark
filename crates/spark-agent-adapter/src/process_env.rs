@@ -255,9 +255,7 @@ pub fn configure_process_group(command: &mut Command) {
     }
 
     #[cfg(windows)]
-    {
-        let _ = command;
-    }
+    spark_common::configure_background_command(command);
 }
 
 /// Starts `command`, set up by `configure_process_group`, tied to this process:
@@ -500,7 +498,7 @@ pub fn terminate_process_group(process_group_id: u32, mut child: Option<&mut Chi
 
     #[cfg(windows)]
     {
-        let _ = Command::new("taskkill")
+        let _ = spark_common::background_command("taskkill")
             .arg("/PID")
             .arg(process_group_id.to_string())
             .arg("/T")
@@ -517,7 +515,7 @@ pub fn terminate_process_group(process_group_id: u32, mut child: Option<&mut Chi
             }
             thread::sleep(Duration::from_millis(20));
         }
-        let _ = Command::new("taskkill")
+        let _ = spark_common::background_command("taskkill")
             .arg("/PID")
             .arg(process_group_id.to_string())
             .arg("/T")

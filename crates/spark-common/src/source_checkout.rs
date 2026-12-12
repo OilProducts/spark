@@ -138,7 +138,11 @@ where
     if values
         .first()
         .and_then(|value| Path::new(value).file_name())
-        .is_some_and(|value| value == binary_name)
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name == binary_name
+                || (cfg!(windows) && name.eq_ignore_ascii_case(&format!("{binary_name}.exe")))
+        })
     {
         values.remove(0);
     }

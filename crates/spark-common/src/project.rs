@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
@@ -49,7 +48,7 @@ pub fn repository_scope_path(path: impl AsRef<Path>) -> PathBuf {
 /// Runs `git -C <directory> <args>`: trimmed stdout on success, else the
 /// error output.
 pub fn run_git(directory: &Path, args: &[&str]) -> std::result::Result<String, String> {
-    let output = Command::new("git")
+    let output = crate::background_command("git")
         .arg("-C")
         .arg(directory)
         .args(args)
