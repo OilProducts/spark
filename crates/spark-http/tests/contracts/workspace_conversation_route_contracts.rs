@@ -259,6 +259,9 @@ async fn empty_thread_created_through_settings_persists_until_deleted() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let project_path = "/projects/http-empty";
+    let session = spark_agent_adapter::AgentSession::Conversation("conversation-empty".into());
+    let store = crate::shared_store(&settings.data_dir);
+    let secret = store.agent_tokens.token(session.clone()).unwrap();
     let project = ProjectRegistry::new(&settings.data_dir)
         .ensure_project_paths(project_path)
         .expect("project");
@@ -306,6 +309,8 @@ async fn empty_thread_created_through_settings_persists_until_deleted() {
         created.1["revision"]
     );
     assert_eq!(reloaded.1["turn_ids"], json!([]));
+    assert!(!reloaded.1.to_string().contains(&secret));
+    assert!(store.agent_tokens.resolve(&secret).is_some());
 
     let deleted = request_json(
         reloaded_app.clone(),
@@ -315,6 +320,8 @@ async fn empty_thread_created_through_settings_persists_until_deleted() {
     )
     .await;
     assert_eq!(deleted.0, StatusCode::OK);
+    assert!(store.agent_tokens.resolve(&secret).is_none());
+    assert!(store.agent_tokens.token(session).is_none());
     assert!(!project
         .conversations_dir
         .join("conversation-empty")

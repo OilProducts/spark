@@ -89,7 +89,19 @@ pub const RUN_ID_METADATA_KEY: &str = "spark.runtime.run_id";
 /// The environment a turn binds for its agent processes: this Spark's home
 /// and API, so `spark` reaches it from every backend, and the metadata's
 /// ambient session bindings.
-pub(crate) fn agent_turn_env(metadata: &BTreeMap<String, Value>) -> BTreeMap<String, OsString> {
+pub(crate) fn agent_turn_env(request: Option<&AgentTurnRequest>) -> BTreeMap<String, OsString> {
+    let binding = |key: &str| {
+        request?
+            .metadata
+            .get(key)?
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let identity = request.map(|turn| match binding(RUN_ID_METADATA_KEY) {
+        Some(id) => crate::AgentSession::Run(id.into()),
+        None => crate::AgentSession::Conversation(turn.conversation_id.clone()),
+    });
     let session = [
         (
             PROJECT_PATH_METADATA_KEY,
@@ -109,16 +121,15 @@ pub(crate) fn agent_turn_env(metadata: &BTreeMap<String, Value>) -> BTreeMap<Str
         ),
         (RUN_ID_METADATA_KEY, spark_common::project::RUN_ID_ENV),
     ];
-    crate::process_env::spark_agent_environment(None)
+    crate::process_env::session_environment(None, identity)
         .into_iter()
         .filter(|(key, _)| key != "PATH")
-        .chain(session.into_iter().filter_map(|(meta_key, env_key)| {
-            metadata
-                .get(meta_key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(|value| (env_key.to_string(), value.into()))
+        .chain(session.into_iter().map(|(meta_key, env_key)| {
+            // A missing binding must not expose a parent agent's identity.
+            (
+                env_key.to_string(),
+                OsString::from(binding(meta_key).unwrap_or_default()),
+            )
         }))
         .collect()
 }

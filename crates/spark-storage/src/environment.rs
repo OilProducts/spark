@@ -2,15 +2,17 @@
 //! pairing codes it issues, its links to other homes, and the delegations it
 //! sends (`delegations_out`) and admits (`delegations_in`). Rows live in the
 //! shared state database.
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use rustls_pki_types::pem::PemObject as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use subtle::ConstantTimeEq;
 
 use crate::conversation::{StateDatabase, STATE_DATABASE_FILE_NAME};
 use crate::error::{Result, StorageError};
@@ -29,9 +31,8 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const UI_API_VERSION: u32 = 3;
 /// How long a pairing code stays valid.
 pub const PAIRING_CODE_TTL: time::Duration = time::Duration::minutes(10);
-/// The `peer_tokens` ID of the local agents' token, outside the UUIDs pairing
-/// issues. It is internal: never listed or revoked by users.
-pub const AGENT_TOKEN_ID: &str = "spark-agent";
+/// Reserved outside the UUIDs pairing issues. Never accept a former shared bearer.
+const AGENT_TOKEN_ID: &str = "spark-agent";
 
 /// The home's environment ID, created on first use by exclusive creation of a
 /// complete file. The caller holds the home lock. A file that is not a UUID
@@ -409,6 +410,49 @@ pub struct DelegationIn {
     pub canceled_at: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AgentSession {
+    Conversation(String),
+    Run(String),
+}
+
+/// Belongs to one open Spark home. No agent credential reaches SQLite.
+#[derive(Default)]
+pub struct AgentTokens(Mutex<BTreeMap<AgentSession, Option<String>>>);
+
+impl AgentTokens {
+    pub fn token(&self, session: AgentSession) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .entry(session)
+            .or_insert_with(|| Some(secret()))
+            .clone()
+    }
+
+    pub fn resolve(&self, bearer: &str) -> Option<AgentSession> {
+        // ponytail: compare every secret in constant time. Index by a public
+        // selector if a server accumulates enough sessions for this to matter.
+        let mut matched = None;
+        for (session, token) in self.0.lock().unwrap().iter() {
+            if let Some(token) = token {
+                if bool::from(token.as_bytes().ct_eq(bearer.as_bytes())) {
+                    matched = Some(session.clone());
+                }
+            }
+        }
+        matched
+    }
+
+    pub(crate) fn delete_conversation(&self, id: &str) {
+        // Fence a turn already preparing to launch when deletion committed.
+        self.0
+            .lock()
+            .unwrap()
+            .insert(AgentSession::Conversation(id.into()), None);
+    }
+}
+
 /// A fresh secret: 32 random bytes, hex encoded.
 fn secret() -> String {
     let bytes: [u8; 32] = rand::random();
@@ -643,33 +687,6 @@ impl EnvironmentRepository {
         })
     }
 
-    /// Replaces the reserved local-agent token with a fresh secret and returns the secret.
-    pub fn provision_agent_token(&self) -> Result<String> {
-        let secret = secret();
-        self.database()?.write_connection(|connection| {
-            connection.execute(
-                "INSERT INTO peer_tokens (token_id, label, token_sha256, created_at) \
-                 VALUES (?1, 'Local agents', ?2, ?3) ON CONFLICT (token_id) DO UPDATE SET \
-                 label = excluded.label, token_sha256 = excluded.token_sha256, \
-                 created_at = excluded.created_at, revoked_at = NULL",
-                params![AGENT_TOKEN_ID, hash(&secret), now()],
-            )?;
-            Ok(())
-        })?;
-        Ok(secret)
-    }
-
-    /// Deletes the reserved local-agent token, if any.
-    pub fn clear_agent_token(&self) -> Result<()> {
-        self.database()?.write_connection(|connection| {
-            connection.execute(
-                "DELETE FROM peer_tokens WHERE token_id = ?1",
-                [AGENT_TOKEN_ID],
-            )?;
-            Ok(())
-        })
-    }
-
     /// The ID of the unrevoked token whose secret is `secret`.
     pub fn token_for_secret(&self, secret: &str) -> Result<Option<String>> {
         match self.peer_token_status(secret)? {
@@ -687,7 +704,7 @@ impl EnvironmentRepository {
             let row = statement.query_row([hash(secret)],read_peer_token)
                 .optional()?;
             Ok(match row {
-                Some(token) if token.revoked_at.is_none()=>PeerTokenStatus::Active(token),
+                Some(token) if token.revoked_at.is_none() && token.token_id != AGENT_TOKEN_ID => PeerTokenStatus::Active(token),
                 Some(_) => PeerTokenStatus::Revoked,
                 None => PeerTokenStatus::Unknown,
             })

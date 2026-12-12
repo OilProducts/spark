@@ -639,9 +639,8 @@ fn env_dumping_agent(dir: &Path, name: &str) -> (PathBuf, PathBuf) {
 }
 
 /// A server on all interfaces prints, and gives its agents, a loopback base
-/// URL, where they need no token; a relayed request still needs one. The
-/// first agent, launched by startup for a delegation admitted while no
-/// server ran, already has it, and reaches the protected API through it.
+/// URL and a session bearer. Even an agent launched by startup recovery
+/// can already reach the protected API.
 #[test]
 fn serve_on_all_interfaces_gives_agents_a_loopback_base_url() {
     use std::io::{BufRead, BufReader, Read};
@@ -722,6 +721,9 @@ fn serve_on_all_interfaces_gives_agents_a_loopback_base_url() {
             .env("HOME", &home)
             .env_remove("SPARK_HOME")
             .env_remove("SPARK_API_BASE_URL")
+            .env("SPARK_API_TOKEN", "foreign")
+            .env("SPARK_AGENT_API_TOKEN", "foreign")
+            .env("SPARK_AGENT_API_ORIGIN", "foreign")
             .env_remove("SPARK_CLAUDE_CODE_CONFIG_DIR")
             .env_remove("ATTRACTOR_CODEX_RUNTIME_ROOT")
             .env_remove("XDG_CONFIG_HOME")
@@ -778,19 +780,17 @@ fn serve_on_all_interfaces_gives_agents_a_loopback_base_url() {
             .to_string()
     };
     assert_eq!(exported("SPARK_API_BASE_URL"), base_url, "{launched}");
-    let mut request = reqwest::blocking::Client::new().get(format!(
-        "{}/workspace/api/projects",
-        exported("SPARK_API_BASE_URL")
-    ));
-    // cmd's `set` omits empty variables: a missing line is no token.
-    let token = launched
+    assert_eq!(exported("SPARK_AGENT_API_ORIGIN"), base_url);
+    assert!(!launched
         .lines()
-        .find_map(|line| line.strip_prefix("SPARK_AGENT_API_TOKEN="))
-        .unwrap_or_default();
-    if !token.is_empty() {
-        request = request.bearer_auth(token);
-    }
-    let projects = request.send().expect("agent request");
+        .any(|line| line == "SPARK_API_TOKEN=foreign"));
+    let token = exported("SPARK_AGENT_API_TOKEN");
+    assert!(!token.is_empty());
+    let projects = reqwest::blocking::Client::new()
+        .get(format!("{base_url}/workspace/api/projects"))
+        .bearer_auth(token)
+        .send()
+        .expect("agent request");
     assert_eq!(projects.status(), reqwest::StatusCode::OK);
     let projects: Value = projects.json().expect("projects");
     assert!(

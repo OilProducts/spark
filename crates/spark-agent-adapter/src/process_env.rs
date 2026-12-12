@@ -9,7 +9,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,33 +21,35 @@ const TERMINATION_GRACE_PERIOD: Duration = Duration::from_secs(2);
 static AGENT_SPARK_HOME: OnceLock<PathBuf> = OnceLock::new();
 static AGENT_API: OnceLock<AgentApi> = OnceLock::new();
 
-/// The automatic owner bearer, the origin it may be sent to, and the same
-/// server's loopback URL. Spark exports them, empty when unset, to every agent
-/// it launches, so a value inherited from elsewhere never survives.
-pub const MANAGED_AGENT_API_KEYS: [&str; 3] = [
+pub use spark_storage::environment::{AgentSession, AgentTokens};
+
+pub const MANAGED_AGENT_API_KEYS: [&str; 5] = [
     "SPARK_AGENT_API_TOKEN",
     "SPARK_AGENT_API_ORIGIN",
     "SPARK_AGENT_LOOPBACK_URL",
+    "SPARK_API_TOKEN",
+    "SPARK_API_BASE_URL",
 ];
 
-/// How agents reach this Spark: exported as `SPARK_API_BASE_URL` and, for a
-/// non-loopback `base_url`, the `MANAGED_AGENT_API_KEYS`.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct AgentApi {
     pub base_url: String,
-    /// The owner bearer for a non-loopback `base_url`; never printed.
-    pub token: Option<String>,
-    /// The same server's loopback URL, beside a non-loopback `base_url`.
     pub loopback_url: Option<String>,
+    /// Mint only at launch, without extending the lifetime of the serving app.
+    pub tokens: Weak<AgentTokens>,
 }
 
 /// Records, once per process, how the agents this process launches reach
 /// its Spark, so the spark CLI inside agent shells needs no --base-url.
 pub fn configure_agent_api(api: AgentApi) -> Result<(), String> {
-    match AGENT_API.set(api.clone()) {
-        Ok(()) => Ok(()),
-        Err(_) if AGENT_API.get() == Some(&api) => Ok(()),
-        Err(_) => Err("The agent API endpoint is already configured differently.".to_string()),
+    let current = AGENT_API.get_or_init(|| api.clone());
+    if current.base_url == api.base_url
+        && current.loopback_url == api.loopback_url
+        && current.tokens.ptr_eq(&api.tokens)
+    {
+        Ok(())
+    } else {
+        Err("The agent API endpoint is already configured differently.".to_string())
     }
 }
 
@@ -55,7 +57,7 @@ pub fn configure_agent_api(api: AgentApi) -> Result<(), String> {
 /// key from an assembled environment, so launching cannot reinstate its
 /// inherited value over the one Spark exports.
 pub(crate) fn drop_managed_key_aliases<V>(env: &mut BTreeMap<String, V>) {
-    if cfg!(windows) && AGENT_API.get().is_some() {
+    if cfg!(windows) {
         // As `merge_env` compares Windows names, beyond ASCII too.
         env.retain(|key, _| {
             !MANAGED_AGENT_API_KEYS
@@ -116,23 +118,26 @@ impl Environment for AgentEnvironment<'_> {
 /// home, its API, and the app's own binaries (the CLI among them) first on
 /// PATH. Codex and Claude Code sessions get the same, as do flow tool commands.
 pub fn spark_agent_environment(path: Option<&str>) -> Vec<(String, OsString)> {
+    session_environment(path, None)
+}
+
+pub fn session_environment(
+    path: Option<&str>,
+    session: Option<AgentSession>,
+) -> Vec<(String, OsString)> {
     let mut vars = Vec::new();
     if let Some(spark_home) = AGENT_SPARK_HOME.get() {
         vars.push(("SPARK_HOME".to_string(), spark_home.into()));
     }
-    if let Some(api) = AGENT_API.get() {
-        vars.push((
-            "SPARK_API_BASE_URL".to_string(),
-            api.base_url.clone().into(),
-        ));
-        let origin = api.token.as_ref().map(|_| api.base_url.clone());
-        for (key, value) in MANAGED_AGENT_API_KEYS.into_iter().zip([
-            api.token.clone(),
-            origin,
-            api.loopback_url.clone(),
-        ]) {
-            vars.push((key.to_string(), value.unwrap_or_default().into()));
-        }
+    let api = AGENT_API.get();
+    for (key, value) in MANAGED_AGENT_API_KEYS.into_iter().zip([
+        session.and_then(|session| api?.tokens.upgrade()?.token(session)),
+        api.map(|api| api.base_url.clone()),
+        api.and_then(|api| api.loopback_url.clone()),
+        None,
+        api.map(|api| api.base_url.clone()),
+    ]) {
+        vars.push((key.to_string(), value.unwrap_or_default().into()));
     }
     // Each tool directory is one entry, quoted on Windows when its name holds
     // `;`, and is left off when no entry can name it. `path` follows as given,

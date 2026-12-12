@@ -224,7 +224,7 @@ mod tests {
         let exact = |path: &Path| Some(path.as_os_str().to_owned());
 
         // Every turn binds the Spark home for its agent processes.
-        let turn = crate::agent::agent_turn_env(&BTreeMap::new());
+        let turn = crate::agent::agent_turn_env(None);
         assert_eq!(turn.get("SPARK_HOME").cloned(), exact(&spark_home));
 
         // Claude Code's command, as launched.

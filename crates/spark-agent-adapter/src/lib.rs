@@ -121,7 +121,8 @@ pub use llm_backend::{
     RustLlmCodergenBackend, UtilityCall,
 };
 pub use process_env::{
-    configure_agent_api, configure_codex_spark_home, AgentApi, MANAGED_AGENT_API_KEYS,
+    configure_agent_api, configure_codex_spark_home, AgentApi, AgentSession, AgentTokens,
+    MANAGED_AGENT_API_KEYS,
 };
 pub use status_envelope::{
     build_contract_repair_prompt, build_decision_envelope_context_updates_contract_text,

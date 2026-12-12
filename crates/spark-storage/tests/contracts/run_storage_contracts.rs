@@ -1047,7 +1047,8 @@ fn side_repositories_reuse_open_shared_without_leaking_handles_or_server_lock() 
         .expect("checkpoint");
 
     let env_repo = EnvironmentRepository::new(&home);
-    let agent_secret = env_repo.provision_agent_token().expect("provision token");
+    let (code, _) = env_repo.create_pairing_code("peer").unwrap();
+    let (_, peer_secret) = env_repo.pair(&code, "").unwrap().unwrap();
     env_repo
         .save_link(
             &EnvironmentLink {
@@ -1090,7 +1091,7 @@ fn side_repositories_reuse_open_shared_without_leaking_handles_or_server_lock() 
             .is_some());
         assert!(missions.read("m-1").unwrap().is_some());
         assert!(matches!(
-            env_repo.peer_token_status(&agent_secret).unwrap(),
+            env_repo.peer_token_status(&peer_secret).unwrap(),
             PeerTokenStatus::Active(_)
         ));
         assert!(trigger_state.get("trig-1").unwrap().is_some());
@@ -1131,7 +1132,7 @@ fn side_repositories_reuse_open_shared_without_leaking_handles_or_server_lock() 
         json!("Shared mission")
     );
     assert!(matches!(
-        env_repo.peer_token_status(&agent_secret).unwrap(),
+        env_repo.peer_token_status(&peer_secret).unwrap(),
         PeerTokenStatus::Active(_)
     ));
     assert_eq!(

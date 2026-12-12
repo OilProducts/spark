@@ -43,6 +43,7 @@ pub(super) fn run_owned_shell_command(
         .map_or(Ok(None), ToolOwner::start)
         .and_then(|owner| {
             run_shell_command(
+                &runtime.run_id,
                 command,
                 cwd,
                 timeout,
@@ -203,7 +204,9 @@ fn is_wsl_launcher(shell: &Path) -> bool {
 /// the owner's record and everything above this wait, so nothing is published,
 /// and a crash meanwhile leaves the record for recovery. Its problems go to the
 /// given report.
+#[allow(clippy::too_many_arguments)]
 fn run_shell_command(
+    run_id: &str,
     command: &str,
     cwd: &Path,
     timeout: Option<Duration>,
@@ -253,12 +256,18 @@ fn run_shell_command(
         .arg("-c")
         .arg(script)
         .current_dir(cwd)
-        // The `spark` CLI in a tool or hook reaches this Spark, as in an agent's
-        // shell; the node's own bindings come after and win.
-        .envs(spark_agent_adapter::process_env::spark_agent_environment(
-            std::env::var("PATH").ok().as_deref(),
+        .envs(&env)
+        // Install server-owned credentials last, including for hooks.
+        .envs(spark_agent_adapter::process_env::session_environment(
+            env.get("PATH")
+                .cloned()
+                .or_else(|| std::env::var("PATH").ok())
+                .as_deref(),
+            Some(spark_agent_adapter::AgentSession::Run(run_id.to_string())),
         ))
-        .envs(env)
+        .env(spark_common::project::RUN_ID_ENV, run_id)
+        .env_remove(spark_common::project::CONVERSATION_HANDLE_ENV)
+        .env_remove(spark_common::project::MISSION_ID_ENV)
         .stdin(stdin)
         .stdout(out_writer)
         .stderr(err_writer);
@@ -932,6 +941,7 @@ mod tests {
         let shell = resolve_posix_shell().expect("a POSIX shell");
         assert!(!is_wsl_launcher(&shell), "{}", shell.display());
         let output = run_shell_command(
+            "test-run",
             &format!("cat '{fixture}'"),
             temp.path(),
             Some(Duration::from_secs(60)),
