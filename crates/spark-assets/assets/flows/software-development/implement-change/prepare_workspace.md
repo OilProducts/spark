@@ -24,6 +24,7 @@ routes:
 
 ```sh
 set -eu
+command -v jq >/dev/null 2>&1 || { echo "prepare_workspace: jq is required" >&2; exit 1; }
 repo_root=$(git rev-parse --show-toplevel)
 artifact=$SPARK_TASK_ARTIFACT
 fail_artifact() { echo "task artifact: $*" >&2; exit 1; }
@@ -84,6 +85,6 @@ if [ -n "$artifact" ]; then
     cp "$repo_root/$artifact" "$destination"
   fi
 fi
-printf '{"path":"%s","branch":"%s","base_commit":"%s"}' \
-  "$worktree" "$branch" "$base_commit"
+jq -cn --arg path "$worktree" --arg branch "$branch" --arg base_commit "$base_commit" \
+  '{path: $path, branch: $branch, base_commit: $base_commit}'
 ```

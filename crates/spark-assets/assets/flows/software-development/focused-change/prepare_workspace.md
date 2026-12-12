@@ -22,6 +22,7 @@ routes:
 
 ```sh
 set -eu
+command -v jq >/dev/null 2>&1 || { echo "prepare_workspace: jq is required" >&2; exit 1; }
 base_commit=$(git rev-parse --verify HEAD^{commit})
 branch="spark/focused-change/${SPARK_RUN_ID}"
 checkout_root="${SPARK_PROJECT_WORK_DIR}/checkouts"
@@ -40,6 +41,6 @@ else
     git worktree add -b "$branch" "$worktree" "$base_commit" >/dev/null
   fi
 fi
-printf '{"path":"%s","branch":"%s","base_commit":"%s"}' \
-  "$worktree" "$branch" "$base_commit"
+jq -cn --arg path "$worktree" --arg branch "$branch" --arg base_commit "$base_commit" \
+  '{path: $path, branch: $branch, base_commit: $base_commit}'
 ```

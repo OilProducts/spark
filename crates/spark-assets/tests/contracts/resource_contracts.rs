@@ -1591,8 +1591,9 @@ fn merge_change_skips_validation_only_when_the_target_is_the_merge_base() {
         "already-integrated",
     ] {
         let temp = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
-        let integration = work.path().join("integrations/merge-check");
+        let work_root = tempfile::tempdir().unwrap();
+        let work = work_root.path().join(r"work\area");
+        let integration = work.join("integrations/merge-check");
         let repo = temp.path();
         seed_change_repository(repo);
         run_git(repo, &["branch", "-M", "target"]);
@@ -1626,7 +1627,7 @@ fn merge_change_skips_validation_only_when_the_target_is_the_merge_base() {
             .current_dir(repo)
             .env("SPARK_SOURCE_REF", "source")
             .env("SPARK_RUN_ID", "merge-check")
-            .env("SPARK_PROJECT_WORK_DIR", work.path())
+            .env("SPARK_PROJECT_WORK_DIR", &work)
             .output()
             .unwrap();
         if matches!(scenario, "unrelated" | "already-integrated") {
@@ -1887,7 +1888,8 @@ fn focused_change_workspace_commits_branch_and_cleans_up_worktree() {
     let repo = temp.path().join("project");
     fs::create_dir(&repo).unwrap();
     seed_change_repository(&repo);
-    let work = temp.path().join("work");
+    // Exercise JSON escaping of Windows backslashes even on Unix.
+    let work = temp.path().join(r"work\area");
 
     let prepare = serde_json::to_value(&flow.nodes["prepare_workspace"].config).unwrap();
     let validate = serde_json::to_value(&flow.nodes["validate"].config).unwrap();
@@ -2767,8 +2769,9 @@ fn seed_change_repository(repo: &Path) {
 #[test]
 fn change_workspace_carries_only_the_request_and_preserves_retry_content() {
     let temp = tempfile::tempdir().unwrap();
-    let repo = &temp.path().join("project");
-    fs::create_dir(repo).unwrap();
+    let root = temp.path().join(r"test\area");
+    let repo = &root.join("project");
+    fs::create_dir_all(repo).unwrap();
     seed_change_repository(repo);
     let artifact = "changes/request with spaces.md";
     fs::create_dir(repo.join("changes")).unwrap();
@@ -2784,7 +2787,7 @@ fn change_workspace_carries_only_the_request_and_preserves_retry_content() {
     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(result.get("source_dirty").is_none());
     let checkout = Path::new(result["path"].as_str().unwrap());
-    assert_eq!(checkout, temp.path().join("work/checkouts/request-handoff"));
+    assert_eq!(checkout, root.join("work/checkouts/request-handoff"));
     assert_eq!(
         fs::read(checkout.join(artifact)).unwrap(),
         b"approved request\n"

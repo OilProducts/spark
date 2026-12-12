@@ -32,6 +32,7 @@ routes:
 
 ```sh
 set -eu
+command -v jq >/dev/null 2>&1 || { echo "prepare_integration: jq is required" >&2; exit 1; }
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
   echo "target checkout has uncommitted changes; commit or stash before integrating" >&2
   exit 1
@@ -86,6 +87,9 @@ elif [ "$target_moved" = "true" ]; then
 else
   decision=tested
 fi
-printf '{"decision":"%s","path":"%s","target_branch":"%s","target_commit":"%s","source_commit":"%s","conflict_count":%s,"target_moved":%s}' \
-  "$decision" "$worktree" "$target_branch" "$target_commit" "$source_commit" "$conflicts" "$target_moved"
+jq -cn --arg decision "$decision" --arg path "$worktree" --arg target_branch "$target_branch" \
+  --arg target_commit "$target_commit" --arg source_commit "$source_commit" \
+  --argjson conflict_count "$conflicts" --argjson target_moved "$target_moved" \
+  '{decision: $decision, path: $path, target_branch: $target_branch, target_commit: $target_commit,
+    source_commit: $source_commit, conflict_count: $conflict_count, target_moved: $target_moved}'
 ```

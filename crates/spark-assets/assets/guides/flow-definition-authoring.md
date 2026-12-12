@@ -495,10 +495,12 @@ routes:
 ---
 
 ```sh
+set -eu
+command -v jq >/dev/null 2>&1 || { echo "prepare_workspace: jq is required" >&2; exit 1; }
 mkdir -p "${SPARK_PROJECT_WORK_DIR}/checkouts"
 worktree="${SPARK_PROJECT_WORK_DIR}/checkouts/${SPARK_RUN_ID}"
 git worktree add -b "spark/task/${SPARK_RUN_ID}" "$worktree" >/dev/null
-printf '{"path":"%s"}' "$worktree"
+jq -cn --arg path "$worktree" '{path: $path}'
 ```
 ````
 
