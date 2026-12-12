@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::routing::{get, post};
-use axum::Router;
+use axum::{Extension, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use spark_common::settings::SparkSettings;
@@ -14,7 +14,7 @@ use spark_workspace::WorkspaceError;
 
 use super::extract::{query_payload, ProjectConversationsQuery};
 use super::{blocking_json, ApiResult};
-use crate::HttpAppState;
+use crate::{HttpAppState, Principal};
 
 pub(super) fn router() -> Router<HttpAppState> {
     Router::new()
@@ -93,6 +93,7 @@ async fn get_role_memory(
 }
 
 async fn control_role(
+    Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
     AxumPath((name, control)): AxumPath<(String, String)>,
@@ -101,7 +102,8 @@ async fn control_role(
     let query = query_payload(query)?;
     blocking_json(move || {
         let service =
-            spark_workspace::roles::WorkspaceRoleService::new((*settings).clone(), store.clone());
+            spark_workspace::roles::WorkspaceRoleService::new((*settings).clone(), store.clone())
+                .with_agent(principal.agent_id());
         let project = query.project_path.as_str();
         match control.as_str() {
             "start" => service.start(project, &name),

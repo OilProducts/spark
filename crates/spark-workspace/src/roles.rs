@@ -31,6 +31,8 @@ pub enum RoleState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoleRecord {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub activity: Vec<Value>,
     pub name: String,
     pub project_id: String,
     pub project_path: String,
@@ -60,6 +62,16 @@ pub struct RoleRecord {
 }
 
 impl RoleRecord {
+    fn record_control(&mut self, action: &str, principal: Option<&str>) {
+        let actor = if principal.is_some() {
+            "assistant"
+        } else {
+            "human"
+        };
+        self.activity
+            .push(json!({"at": now(), "action": action, "actor": actor, "principal": principal}));
+    }
+
     /// The state a summary row shows beside its own `running`: the role is
     /// read after the row, so a turn that ended in between still works here.
     pub(crate) fn state_beside(&self, running: bool) -> RoleState {
@@ -131,10 +143,20 @@ pub(crate) fn role_model_settings(role: &attractor_dsl::Role) -> Option<ModelSet
 pub struct WorkspaceRoleService {
     settings: SparkSettings,
     store: Arc<ConversationStore>,
+    agent: Option<String>,
 }
 impl WorkspaceRoleService {
     pub fn new(settings: SparkSettings, store: Arc<ConversationStore>) -> Self {
-        Self { settings, store }
+        Self {
+            settings,
+            store,
+            agent: None,
+        }
+    }
+
+    pub fn with_agent(mut self, agent: Option<String>) -> Self {
+        self.agent = agent;
+        self
     }
     /// The project's paths for a read, which never registers it.
     fn read_scope(&self, project_path: &str) -> WorkspaceResult<ProjectPaths> {
@@ -329,6 +351,7 @@ impl WorkspaceRoleService {
                 .is_none()
                 .then(|| "Begin your work as this project's standing role.".to_string());
             role.stopped_at = None;
+            role.record_control("start", self.agent.as_deref());
             // The first turn's frame is built from the stored record.
             record.save(&stored(role))?;
             self.materialize(role)?;
@@ -339,6 +362,7 @@ impl WorkspaceRoleService {
     pub fn stop(&self, project: &str, name: &str) -> WorkspaceResult<RoleRecord> {
         self.locked(project, name, false, false, |_, role| {
             role.stopped_at.get_or_insert_with(now);
+            role.record_control("stop", self.agent.as_deref());
             Ok(())
         })
     }

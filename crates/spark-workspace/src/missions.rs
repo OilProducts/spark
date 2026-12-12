@@ -136,15 +136,19 @@ pub struct MissionRecord {
     pub status: MissionStatus,
 }
 impl MissionRecord {
-    fn note(&mut self, actor: &str, note: &str) {
+    fn note(&mut self, actor: &str, note: &str, principal: Option<&str>) {
         let before = serde_json::to_value(&self.fields).unwrap();
-        self.record_activity(actor, note, before);
+        self.record_activity(actor, note, before, principal);
     }
-    fn record_activity(&mut self, actor: &str, note: &str, before: Value) {
+    fn record_activity(&mut self, actor: &str, note: &str, before: Value, principal: Option<&str>) {
         let now = now();
         self.updated_at = now.clone();
         self.revision += 1;
-        self.activity.push(json!({"revision": self.revision, "at": now, "actor": actor, "note": note, "before": before, "after": self.fields}));
+        let mut activity = json!({"revision": self.revision, "at": now, "actor": actor, "note": note, "before": before, "after": self.fields});
+        if let Some(id) = principal {
+            activity["principal"] = json!(id);
+        }
+        self.activity.push(activity);
     }
 }
 
@@ -168,11 +172,29 @@ fn stored(mission: &MissionRecord) -> Value {
 pub struct WorkspaceMissionService {
     settings: SparkSettings,
     store: Arc<ConversationStore>,
+    agent: Option<String>,
 }
 impl WorkspaceMissionService {
     pub fn new(settings: SparkSettings, store: Arc<ConversationStore>) -> Self {
-        Self { settings, store }
+        Self {
+            settings,
+            store,
+            agent: None,
+        }
     }
+
+    pub fn with_agent(mut self, agent: Option<String>) -> Self {
+        self.agent = agent;
+        self
+    }
+    fn actor<'a>(&self, claimed: &'a str) -> &'a str {
+        if self.agent.is_some() {
+            "assistant"
+        } else {
+            claimed
+        }
+    }
+
     /// The project's paths for a read, which never registers it.
     fn read_scope(&self, project_path: &str) -> WorkspaceResult<spark_storage::ProjectPaths> {
         if project_path.trim().is_empty() {
@@ -418,7 +440,8 @@ impl WorkspaceMissionService {
         source_conversation_id: Option<&str>,
     ) -> WorkspaceResult<MissionRecord> {
         let scope = self.scope(project)?;
-        if mutation.actor != "human" && mutation.actor != "assistant" {
+        let actor = self.actor(&mutation.actor);
+        if actor != "human" && actor != "assistant" {
             return Err(invalid("Actor must be human or assistant"));
         }
         if let Some(key) = mutation
@@ -452,7 +475,7 @@ impl WorkspaceMissionService {
                 }
                 // A running agent's pinned instructions do not follow later edits (Codex
                 // keeps a thread's first instructions), so the user's edits reach it as a turn.
-                if !create && mutation.actor == "human" && mission.started_at.is_some() && mission.closed.is_none() {
+                if !create && actor == "human" && mission.started_at.is_some() && mission.closed.is_none() {
                     let mut changes = Map::new();
                     if fields.title != mission.fields.title { changes.insert("title".into(), json!(fields.title)); }
                     if fields.description != mission.fields.description { changes.insert("objective".into(), json!(fields.description)); }
@@ -460,7 +483,7 @@ impl WorkspaceMissionService {
                     if !changes.is_empty() { updated = Some(Value::Object(changes)); }
                 }
                 mission.fields = fields;
-                mission.record_activity(&mutation.actor, &mutation.note, before);
+                mission.record_activity(actor, &mutation.note, before, self.agent.as_deref());
                 Ok(stored(&mission))
             };
             if !create {
@@ -568,7 +591,11 @@ impl WorkspaceMissionService {
                 return Err(invalid("Only an open, started mission can wait"));
             }
             mission.wait_reason = Some(reason.trim().to_string());
-            mission.note("assistant", &format!("Waiting: {}", reason.trim()));
+            mission.note(
+                "assistant",
+                &format!("Waiting: {}", reason.trim()),
+                self.agent.as_deref(),
+            );
             Ok(())
         })
     }
@@ -621,7 +648,11 @@ impl WorkspaceMissionService {
                 None => None,
             };
             mission.started_at = Some(now());
-            mission.note("human", "Started mission");
+            mission.note(
+                self.actor("human"),
+                "Started mission",
+                self.agent.as_deref(),
+            );
             // The first turn's frame is built from the stored record.
             record.save(&stored(mission))?;
             // The objective is pinned in the frame; the transcript only starts
@@ -641,7 +672,7 @@ impl WorkspaceMissionService {
                 mission,
                 CloseStatus::Canceled,
                 String::new(),
-                "human",
+                self.actor("human"),
                 &mut disabled,
             )
         })?;
@@ -654,21 +685,22 @@ impl WorkspaceMissionService {
         id: &str,
         request: MissionCloseRequest,
     ) -> WorkspaceResult<MissionRecord> {
-        if request.actor != "human" && request.actor != "assistant" {
+        let actor = self.actor(&request.actor);
+        if actor != "human" && actor != "assistant" {
             return Err(invalid("Actor must be human or assistant"));
         }
         let mut disabled = Vec::new();
         let mission = self.with_mission(project, id, |_, mission| {
             // The agent closing its own mission ends its turn itself; a person's
             // close stops the agent's work, as cancel does.
-            if request.actor == "human" {
+            if actor == "human" {
                 self.stop_agent(mission);
             }
             self.close_locked(
                 mission,
                 request.status.unwrap_or(CloseStatus::Done),
                 request.reason.trim().to_string(),
-                &request.actor,
+                actor,
                 &mut disabled,
             )
         })?;
@@ -752,7 +784,7 @@ impl WorkspaceMissionService {
             at: now(),
             actor: actor.into(),
         });
-        mission.note(actor, &note);
+        mission.note(actor, &note, self.agent.as_deref());
         if let Some(conversation) = &mission.conversation_id {
             WorkspaceConversationService::new(self.settings.clone(), self.store.clone())
                 .append_notice(conversation, &mission.project_path, &note)?;

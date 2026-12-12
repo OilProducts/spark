@@ -56,6 +56,26 @@ async fn run_routes_launch_retry_continue_and_preserve_route_validation() {
         .expect("launch id")
         .starts_with("flow-launch-"));
 
+    let parent = launched.1["run_id"].as_str().unwrap();
+    let token = crate::shared_store(&settings.data_dir)
+        .agent_tokens
+        .token(spark_agent_adapter::AgentSession::Run(parent.into()))
+        .unwrap();
+    let child = super::environment_auth_route_contracts::agent_request(
+        &app,
+        &token,
+        "POST",
+        "/workspace/api/runs/launch",
+        json!({"flow_name": flow_name,"summary": "From run","conversation_handle":"amber-anchor",
+            "launch_context":{"context.spark_owner":{"conversation_id":"spoof"}}}),
+        StatusCode::OK,
+    )
+    .await;
+    let runs = RunStore::for_settings(&settings);
+    let owner = |id: &str| runs.run_owner(id).unwrap().unwrap().owner_conversation_id;
+    assert_eq!(owner(parent).as_deref(), Some("conversation-http-run"));
+    assert_eq!(owner(child["run_id"].as_str().unwrap()), owner(parent));
+
     let missing_launch_field = request_json(
         app.clone(),
         "POST",

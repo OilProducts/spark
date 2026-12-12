@@ -1094,6 +1094,8 @@ fn call_with_timeout(
 #[serde(deny_unknown_fields)]
 pub struct DelegationStartRequest {
     #[serde(default)]
+    pub detached: bool,
+    #[serde(default)]
     pub environment_id: String,
     #[serde(default)]
     pub project_path: String,
@@ -1168,8 +1170,7 @@ fn run_record(
 }
 
 /// The caller's request-key scope and the conversation its outcome reports
-/// to. Callers identify themselves, as a conversation's run start does;
-/// the checks prevent accidents, not a caller that lies.
+/// to. The HTTP route binds agent callers before entering this path.
 fn caller(
     settings: &SparkSettings,
     store: &Arc<ConversationStore>,
@@ -1189,7 +1190,7 @@ fn caller(
                     "Run {run_id} has ended ({status}); it cannot delegate."
                 )));
             }
-            let owner = inbox::run_owner(settings, &run_id)?.map(|owner| owner.conversation_id);
+            let owner = inbox::run_owner_conversation_id(settings, &run_id)?;
             Ok((format!("run:{run_id}"), owner))
         }
         (None, Some(handle)) => {
@@ -1225,6 +1226,9 @@ pub fn start(
     store: &Arc<ConversationStore>,
     request: DelegationStartRequest,
 ) -> WorkspaceResult<DelegationOut> {
+    if request.detached && (request.conversation_handle.is_some() || request.run_id.is_some()) {
+        return Err(validation("A detached delegation cannot name a caller."));
+    }
     let request_key = request.request_key.trim().to_string();
     if request_key.is_empty() {
         return Err(validation(

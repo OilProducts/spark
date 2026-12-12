@@ -9,7 +9,7 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde_json::Value;
 use spark_agent_adapter::AgentTurnBackend;
 use spark_common::settings::SparkSettings;
@@ -21,9 +21,45 @@ use spark_workspace::conversations::{
 use spark_workspace::live::mutation_ack_wire;
 use spark_workspace::WorkspaceError;
 
-use super::extract::{json_payload, raw_json_object, raw_json_payload, typed_json_object};
+use super::extract::{json_payload, raw_json_object, typed_json_object};
 use super::{blocking_json, conversation_service, ApiResult};
-use crate::{HttpAppState, WorkspaceApiError};
+use crate::{HttpAppState, Principal, WorkspaceApiError};
+
+fn run_object(
+    headers: &HeaderMap,
+    body: &Bytes,
+    principal: &Principal,
+) -> Result<serde_json::Map<String, Value>, WorkspaceApiError> {
+    let object = raw_json_object(headers, body)?;
+    if object.get("detached") == Some(&Value::Bool(true)) {
+        principal.reject_agent()?;
+    }
+    Ok(object)
+}
+
+fn bind_run_caller(
+    principal: &Principal,
+    settings: &SparkSettings,
+    store: &Arc<ConversationStore>,
+    handle: &mut Option<String>,
+    require_handle: bool,
+) -> spark_workspace::WorkspaceResult<()> {
+    let caller = match principal {
+        Principal::Run { run_id } => {
+            let conversation_id =
+                spark_workspace::inbox::run_owner_conversation_id(settings, run_id)?
+                    .ok_or_else(super::forbidden_caller)?;
+            Principal::Conversation { conversation_id }
+        }
+        Principal::Conversation { .. } => principal.clone(),
+        _ => return Ok(()),
+    };
+    if require_handle && handle.is_none() {
+        return Err(super::forbidden_caller());
+    }
+    *handle = caller.caller_handle(store, handle.as_deref())?;
+    Ok(())
+}
 
 pub(super) fn router() -> Router<HttpAppState> {
     Router::new()
@@ -41,6 +77,7 @@ pub(super) fn router() -> Router<HttpAppState> {
 }
 
 async fn create_flow_run_request_by_handle(
+    Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
     State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
@@ -50,6 +87,9 @@ async fn create_flow_run_request_by_handle(
 ) -> ApiResult<Value> {
     let request = json_payload(payload)?;
     blocking_json(move || {
+        let conversation_handle = principal
+            .caller_handle(&store, Some(&conversation_handle))?
+            .ok_or_else(super::forbidden_caller)?;
         conversation_service(
             &settings,
             &store,
@@ -62,6 +102,7 @@ async fn create_flow_run_request_by_handle(
 }
 
 async fn review_flow_run_request(
+    Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
     State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
@@ -69,6 +110,7 @@ async fn review_flow_run_request(
     AxumPath((conversation_id, request_id)): AxumPath<(String, String)>,
     payload: Result<Json<FlowRunRequestReviewRequest>, JsonRejection>,
 ) -> ApiResult<Value> {
+    principal.reject_agent()?;
     let request = json_payload(payload)?;
     blocking_json(move || {
         let service = conversation_service(
@@ -84,6 +126,7 @@ async fn review_flow_run_request(
 }
 
 async fn launch_workspace_run(
+    Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
     State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
@@ -91,13 +134,20 @@ async fn launch_workspace_run(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, WorkspaceApiError> {
-    let object = raw_json_object(&headers, &body)?;
+    let object = run_object(&headers, &body, &principal)?;
     // Only an admitted delegation fixes a run's ID; even a null one is refused.
     if object.contains_key("run_id") {
         return Err(WorkspaceError::Validation("run_id is not accepted here.".into()).into());
     }
-    let request: RunLaunchRequest = typed_json_object(object)?;
+    let mut request: RunLaunchRequest = typed_json_object(object)?;
     let payload = crate::run_blocking_result(move || {
+        bind_run_caller(
+            &principal,
+            &settings,
+            &store,
+            &mut request.conversation_handle,
+            true,
+        )?;
         conversation_service(
             &settings,
             &store,
@@ -111,6 +161,7 @@ async fn launch_workspace_run(
 }
 
 async fn retry_workspace_run(
+    Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
     State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
@@ -119,8 +170,15 @@ async fn retry_workspace_run(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, WorkspaceApiError> {
-    let request: RunRetryRequest = raw_json_payload(&headers, &body)?;
+    let mut request: RunRetryRequest = typed_json_object(run_object(&headers, &body, &principal)?)?;
     let payload = crate::run_blocking_result(move || {
+        bind_run_caller(
+            &principal,
+            &settings,
+            &store,
+            &mut request.conversation_handle,
+            false,
+        )?;
         conversation_service(
             &settings,
             &store,
@@ -134,6 +192,7 @@ async fn retry_workspace_run(
 }
 
 async fn continue_workspace_run(
+    Extension(principal): Extension<Principal>,
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,
     State(runtime_handler_runner_factory): State<attractor_api::RuntimeHandlerRunnerFactory>,
@@ -142,8 +201,16 @@ async fn continue_workspace_run(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, WorkspaceApiError> {
-    let request: RunContinueRequest = raw_json_payload(&headers, &body)?;
+    let mut request: RunContinueRequest =
+        typed_json_object(run_object(&headers, &body, &principal)?)?;
     let payload = crate::run_blocking_result(move || {
+        bind_run_caller(
+            &principal,
+            &settings,
+            &store,
+            &mut request.conversation_handle,
+            matches!(principal, Principal::Conversation { .. }),
+        )?;
         conversation_service(
             &settings,
             &store,

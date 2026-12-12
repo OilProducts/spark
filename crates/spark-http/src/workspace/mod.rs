@@ -69,3 +69,51 @@ pub fn router() -> Router<HttpAppState> {
         .merge(crate::environment_auth::workspace_router())
         .merge(crate::delegations::router())
 }
+
+pub(crate) fn forbidden_caller() -> spark_workspace::WorkspaceError {
+    spark_workspace::WorkspaceError::Forbidden(
+        "This action is not allowed for the authenticated caller.".into(),
+    )
+}
+
+impl crate::Principal {
+    pub(crate) fn agent_id(&self) -> Option<String> {
+        match self {
+            Self::Conversation { conversation_id } => {
+                Some(format!("conversation:{conversation_id}"))
+            }
+            Self::Run { run_id } => Some(format!("run:{run_id}")),
+            Self::LocalOwner | Self::Peer { .. } => None,
+        }
+    }
+
+    fn reject_agent(&self) -> spark_workspace::WorkspaceResult<()> {
+        if matches!(self, Self::Conversation { .. } | Self::Run { .. }) {
+            return Err(forbidden_caller());
+        }
+        Ok(())
+    }
+
+    /// Resolve the session live. A supplied handle is an assertion, never authority.
+    pub(crate) fn caller_handle(
+        &self,
+        store: &Arc<ConversationStore>,
+        claimed: Option<&str>,
+    ) -> spark_workspace::WorkspaceResult<Option<String>> {
+        match self {
+            Self::LocalOwner | Self::Peer { .. } => Ok(claimed.map(str::to_owned)),
+            Self::Run { .. } => Err(forbidden_caller()),
+            Self::Conversation { conversation_id } => {
+                let handle = spark_storage::ConversationRepository::new(store.clone())
+                    .find_conversation_handle(conversation_id)?
+                    .ok_or_else(forbidden_caller)?;
+                if claimed.is_some_and(|value| {
+                    spark_storage::normalize_conversation_handle(value) != handle
+                }) {
+                    return Err(forbidden_caller());
+                }
+                Ok(Some(handle))
+            }
+        }
+    }
+}
