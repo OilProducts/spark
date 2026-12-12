@@ -466,50 +466,33 @@ fn delegation_lists_filter_in_sql_newest_first() {
 }
 
 #[test]
-fn agent_token_is_internal_and_replaced_on_each_provision() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let home = temp.path().join("spark-home");
-    let _store = ConversationStore::open(&home).expect("store");
-    let repository = EnvironmentRepository::new(&home);
-    let (code, _) = repository.create_pairing_code("laptop").expect("code");
-    let (peer, peer_secret) = repository.pair(&code, "").expect("pair").expect("token");
-
-    let first = repository.provision_agent_token().expect("provision");
-    let agent_id = repository
-        .token_for_secret(&first)
-        .expect("lookup")
-        .expect("the agent token authenticates");
-    assert_ne!(agent_id, peer.token_id);
-    assert_eq!(repository.tokens().expect("tokens"), vec![peer.clone()]);
-    assert!(!repository.revoke_token(&agent_id).expect("revoke"));
-    assert!(repository
-        .token_for_secret(&first)
-        .expect("lookup")
-        .is_some());
-
-    // Provisioning replaces the secret and resets an earlier revocation.
-    state_database(&home)
-        .execute(
-            "UPDATE peer_tokens SET revoked_at = '2000-01-01T00:00:00Z' WHERE token_id = ?1",
-            [&agent_id],
-        )
-        .expect("revoke directly");
-    let second = repository.provision_agent_token().expect("provision again");
-    assert_ne!(second, first);
-    assert_eq!(repository.token_for_secret(&first).expect("lookup"), None);
+fn agent_tokens_expire_with_the_store_and_never_authenticate_as_peers() {
+    use spark_storage::environment::AgentSession;
+    let home = tempfile::tempdir().unwrap();
+    let session = AgentSession::Run("run-one".into());
+    let store = ConversationStore::open(home.path()).unwrap();
+    let token = store.agent_tokens.token(session.clone()).unwrap();
+    assert_eq!(store.agent_tokens.resolve(&token), Some(session.clone()));
+    let db = state_database(home.path());
     assert_eq!(
-        repository.token_for_secret(&second).expect("lookup"),
-        Some(agent_id)
+        db.query_row("SELECT count(*) FROM peer_tokens", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
     );
+    drop(store);
 
-    repository.clear_agent_token().expect("clear");
-    assert_eq!(repository.token_for_secret(&second).expect("lookup"), None);
-    repository.clear_agent_token().expect("clearing again");
+    let reopened = ConversationStore::open(home.path()).unwrap();
+    assert_ne!(reopened.agent_tokens.token(session).unwrap(), token);
+    assert!(reopened.agent_tokens.resolve(&token).is_none());
+    // A leftover shared credential cannot become a peer credential.
+    db.execute("INSERT INTO peer_tokens (token_id, label, token_sha256, created_at) VALUES ('spark-agent', 'Local agents', ?1, '2026-01-01')", [sha256_hex(b"former-shared-secret")]).unwrap();
     assert_eq!(
-        repository.token_for_secret(&peer_secret).expect("lookup"),
-        Some(peer.token_id.clone())
+        EnvironmentRepository::new(home.path())
+            .token_for_secret("former-shared-secret")
+            .unwrap(),
+        None
     );
-    assert_eq!(repository.tokens().expect("tokens"), vec![peer]);
 }
 
 /// The state database holds bearer secrets, so its files are owner-only.

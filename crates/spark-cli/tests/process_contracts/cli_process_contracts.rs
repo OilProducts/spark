@@ -429,8 +429,6 @@ fn process_automatic_bearer_goes_only_to_its_pinned_origin() {
         ("https://127.0.0.1:{port}", "auto", "manual", "manual"),
         ("http://127.0.0.1:1", "auto", "manual", "manual"),
         ("http://localhost:{port}", "auto", "", ""),
-        ("http://127.0.0.1:{port}", " ", "manual", "manual"),
-        ("http://127.0.0.1:{port}/prefix", "auto", "manual", "manual"),
     ] {
         for flag in [true, false] {
             let (target, requests) = serve_once(delegation_found());
@@ -464,37 +462,23 @@ fn process_automatic_bearer_goes_only_to_its_pinned_origin() {
 fn process_managed_requests_fail_on_a_redirect_without_following_it() {
     let elsewhere = TcpListener::bind("127.0.0.1:0").expect("bind");
     let location = format!("http://{}/elsewhere", elsewhere.local_addr().expect("addr"));
-    for automatic in [true, false] {
-        let (target, requests) = serve_once(HttpResponse::redirect(&location));
-        let output = if automatic {
-            delegation_get(
-                Some(target.as_str()),
-                &[
-                    ("SPARK_AGENT_API_TOKEN", "auto-secret"),
-                    ("SPARK_AGENT_API_ORIGIN", &target),
-                ],
-            )
-        } else {
-            delegation_get(
-                None,
-                &[
-                    ("SPARK_API_BASE_URL", "http://127.0.0.1:1"),
-                    ("SPARK_AGENT_API_ORIGIN", "http://127.0.0.1:1"),
-                    ("SPARK_AGENT_LOOPBACK_URL", &target),
-                ],
-            )
-        };
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
-        let stderr = String::from_utf8(output.stderr).expect("stderr utf8");
-        assert!(stderr.contains("does not follow redirects"), "{stderr}");
-        assert!(stderr.contains("\"status_code\": 302"), "{stderr}");
-        assert!(!stderr.contains("auto-secret"), "{stderr}");
-        let request = requests
-            .recv_timeout(Duration::from_secs(2))
-            .expect("request");
-        let expected = automatic.then_some("Bearer auto-secret");
-        assert_eq!(request.authorization.as_deref(), expected);
-    }
+    let (target, requests) = serve_once(HttpResponse::redirect(&location));
+    let output = delegation_get(
+        Some(target.as_str()),
+        &[
+            ("SPARK_AGENT_API_TOKEN", "auto-secret"),
+            ("SPARK_AGENT_API_ORIGIN", &target),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).expect("stderr utf8");
+    assert!(stderr.contains("does not follow redirects"), "{stderr}");
+    assert!(stderr.contains("\"status_code\": 302"), "{stderr}");
+    assert!(!stderr.contains("auto-secret"), "{stderr}");
+    let request = requests
+        .recv_timeout(Duration::from_secs(2))
+        .expect("request");
+    assert_eq!(request.authorization.as_deref(), Some("Bearer auto-secret"));
     assert_no_pending_connection(&elsewhere);
 }
 
@@ -522,17 +506,6 @@ fn process_managed_requests_skip_the_proxy_a_manual_bearer_uses() {
         .expect("direct");
     assert_eq!(request.authorization.as_deref(), Some("Bearer auto"));
 
-    let (companion, requests) = serve_once(delegation_found());
-    let output = with_proxy(&[
-        ("SPARK_API_BASE_URL", "http://127.0.0.1:1"),
-        ("SPARK_AGENT_API_ORIGIN", "http://127.0.0.1:1"),
-        ("SPARK_AGENT_LOOPBACK_URL", &companion),
-    ]);
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let request = requests
-        .recv_timeout(Duration::from_secs(2))
-        .expect("direct");
-    assert_eq!(request.authorization, None);
     assert!(
         proxied.try_recv().is_err(),
         "a managed request used the proxy"
@@ -556,64 +529,30 @@ fn process_managed_requests_skip_the_proxy_a_manual_bearer_uses() {
 }
 
 #[test]
-fn process_companion_replaces_only_an_unchanged_advertised_target_without_bearers() {
-    let (companion, requests) = serve_once(delegation_found());
-    let output = delegation_get(
-        None,
-        &[
-            ("SPARK_API_BASE_URL", "http://127.0.0.1:1/"),
-            ("SPARK_AGENT_API_ORIGIN", "http://127.0.0.1:1"),
-            ("SPARK_AGENT_API_TOKEN", ""),
-            ("SPARK_API_TOKEN", " "),
-            ("SPARK_AGENT_LOOPBACK_URL", &companion),
-        ],
-    );
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let request = requests
-        .recv_timeout(Duration::from_secs(2))
-        .expect("request");
-    assert_eq!(request.authorization, None);
-
-    let unused = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = unused.local_addr().expect("addr").port();
-    let loopback = format!("http://127.0.0.1:{port}");
-    // Whether `--base-url` names the target, the path after the advertised
-    // origin, the manual bearer, and the companion.
-    for (flag, path, manual, companion) in [
-        (true, "", "", loopback.clone()),
-        (false, "/prefix", "", loopback.clone()),
-        (false, "", "manual", loopback.clone()),
-        (false, "", "", format!("http://localhost:{port}")),
-        (false, "", "", format!("http://192.0.2.1:{port}")),
-        (false, "", "", format!("https://127.0.0.1:{port}")),
+fn process_managed_agent_missing_credentials_never_calls_loopback() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = format!("http://{}", listener.local_addr().unwrap());
+    for (origin, token, companion) in [
+        (target.as_str(), "", ""),
+        (target.as_str(), " ", target.as_str()),
+        ("http://192.0.2.1:8000", "", target.as_str()),
+        ("invalid", "secret", ""),
     ] {
-        let (target, requests) = serve_once(delegation_found());
-        let advertised: &str = if flag {
-            "http://127.0.0.1:1"
-        } else {
-            target.as_str()
-        };
-        let output = delegation_get(
-            flag.then_some(target.as_str()),
-            &[
-                ("SPARK_API_BASE_URL", &format!("{advertised}{path}")),
-                ("SPARK_AGENT_API_ORIGIN", advertised),
-                ("SPARK_API_TOKEN", manual),
-                ("SPARK_AGENT_LOOPBACK_URL", &companion),
-            ],
-        );
-        assert_eq!(output.status.code(), Some(0), "{companion} {output:?}");
-        let request = requests
-            .recv_timeout(Duration::from_secs(2))
-            .expect("request");
-        assert_eq!(
-            request.path,
-            format!("{path}/workspace/api/delegations/d-1")
-        );
-        let expected = (!manual.is_empty()).then(|| format!("Bearer {manual}"));
-        assert_eq!(request.authorization, expected, "{companion}");
+        for flag in [None, Some(target.as_str())] {
+            let output = delegation_get(
+                flag,
+                &[
+                    ("SPARK_API_BASE_URL", origin),
+                    ("SPARK_AGENT_API_ORIGIN", origin),
+                    ("SPARK_AGENT_API_TOKEN", token),
+                    ("SPARK_AGENT_LOOPBACK_URL", companion),
+                ],
+            );
+            assert_eq!(output.status.code(), Some(1));
+            assert!(String::from_utf8_lossy(&output.stderr).contains("SPARK_AGENT_API_TOKEN"));
+        }
     }
-    assert_no_pending_connection(&unused);
+    assert_no_pending_connection(&listener);
 }
 
 #[test]

@@ -1012,7 +1012,7 @@ fn acp_pinned_instructions_reach_every_harness() {
         "/spark-home/projects/p/work"
     );
     assert_eq!(startup_env["SPARK_MISSION_ID"], "mission-acp-1");
-    assert!(startup_env["SPARK_RUN_ID"].is_null());
+    assert_eq!(startup_env["SPARK_RUN_ID"], "");
     let exe_dir = std::env::current_exe()
         .unwrap()
         .parent()
@@ -2696,6 +2696,15 @@ fn acp_cancelled_follow_up_after_a_background_wait_reports_no_usage() {
 
 #[test]
 fn acp_daemon_tool_call_does_not_block_and_warm_session_reuses_process_across_turns() {
+    use spark_agent_adapter::{configure_agent_api, AgentApi, AgentSession};
+    let origin = "http://127.0.0.1:9876";
+    let tokens = Arc::new(spark_agent_adapter::AgentTokens::default());
+    configure_agent_api(AgentApi {
+        tokens: Arc::downgrade(&tokens),
+        base_url: origin.into(),
+        loopback_url: None,
+    })
+    .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let options = json!([{
         "id": "model", "name": "Model", "category": "model", "type": "select",
@@ -2710,12 +2719,38 @@ fn acp_daemon_tool_call_does_not_block_and_warm_session_reuses_process_across_tu
              "kind": "execute", "status": "in_progress",
              "rawInput": {"CommandLine": "npm run dev", "IsDaemon": true}},
         ],
+        "log_env": ["SPARK_AGENT_API_TOKEN", "SPARK_AGENT_API_ORIGIN", "SPARK_API_TOKEN"],
         "answers": ["Server started.", "Still running.", "Resumed cold."],
     });
-    let first = request(dir.path(), script, json!({}));
+    let first = request(
+        dir.path(),
+        script.clone(),
+        json!({"env": {"SPARK_API_TOKEN": "foreign"}}),
+    );
     let turn1 = run(&first, |_| {})
         .0
         .expect("first turn finishes despite daemon");
+    let env = &log(dir.path())[0]["env"];
+    assert_eq!(env["SPARK_AGENT_API_ORIGIN"], origin);
+    assert_eq!(env["SPARK_API_TOKEN"], "");
+    let token = env["SPARK_AGENT_API_TOKEN"].as_str().unwrap();
+    let identity = AgentSession::Conversation(first.conversation_id.clone());
+    assert_eq!(tokens.resolve(token), Some(identity.clone()));
+
+    // A second conversation has its own worker while the first is parked.
+    let other_dir = tempfile::tempdir().unwrap();
+    let other = request(other_dir.path(), script, json!({}));
+    run(&other, |_| {}).0.unwrap();
+    let other_log = log(other_dir.path());
+    let other_token = other_log[0]["env"]["SPARK_AGENT_API_TOKEN"]
+        .as_str()
+        .unwrap();
+    assert_ne!(token, other_token);
+    assert_eq!(
+        tokens.resolve(other_token),
+        Some(AgentSession::Conversation(other.conversation_id.clone()))
+    );
+    acp::close_session(&other.project_path, &other.conversation_id);
     assert_eq!(
         turn1.output.final_assistant_text.as_deref(),
         Some("Server started.")
@@ -2740,6 +2775,10 @@ fn acp_daemon_tool_call_does_not_block_and_warm_session_reuses_process_across_tu
         (json!("model"), json!("Large-1"))
     );
 
+    assert_eq!(tokens.resolve(token), Some(identity));
+    assert!(!serde_json::to_string(&second).unwrap().contains(token));
+    assert!(!serde_json::to_string(&record).unwrap().contains(token));
+
     // Closing the pooled session drops the process; the next turn resumes cold.
     assert!(acp::close_session(
         &first.project_path,
@@ -2753,6 +2792,12 @@ fn acp_daemon_tool_call_does_not_block_and_warm_session_reuses_process_across_tu
         Some("Resumed cold.")
     );
     assert_eq!(launches(dir.path()), 2);
+    let cold = log(dir.path())
+        .into_iter()
+        .filter(|entry| entry.get("argv").is_some())
+        .nth(1)
+        .unwrap();
+    assert_eq!(cold["env"]["SPARK_AGENT_API_TOKEN"], token);
     assert_eq!(received(dir.path(), "session/resume").len(), 1);
 }
 

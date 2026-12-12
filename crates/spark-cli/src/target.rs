@@ -5,11 +5,11 @@ use spark_common::paths::Environment;
 use spark_common::source_checkout::{require_explicit_agent_base_url_with_env, source_guard_root};
 use spark_common::SparkCommonError;
 
-use crate::input::{env_value, value_of};
+use crate::input::value_of;
 use crate::output::{json_error, CommandOutput};
 use crate::{ApiRequestPlan, EXIT_GENERAL_FAILURE};
 
-/// `--base-url`, then `SPARK_API_BASE_URL` (or its loopback companion), then
+/// `--base-url`, then `SPARK_API_BASE_URL`, then
 /// the saved target, then the default; a source checkout refuses the default.
 pub(crate) fn with_target(
     plan: ApiRequestPlan,
@@ -37,10 +37,7 @@ pub(crate) fn with_target(
         .filter(|url| !url.is_empty());
     let (base_url, target_source) = match (flag, env_url) {
         (Some(url), _) => (url, "flag"),
-        (None, Some(url)) => match companion(env, &url) {
-            Some(companion) => (companion, "companion"),
-            None => (url, "env"),
-        },
+        (None, Some(url)) => (url, "env"),
         (None, None) => {
             let fail = |error: String| json_error(error, EXIT_GENERAL_FAILURE);
             let bootstrap =
@@ -64,28 +61,6 @@ pub(crate) fn with_target(
         target_source,
         ..plan
     })
-}
-
-/// The same server's loopback URL, for a managed agent whose shell dropped
-/// the automatic bearer but kept the advertised target `env_url` unchanged.
-fn companion(env: &impl Environment, env_url: &str) -> Option<String> {
-    if env_value(env, "SPARK_AGENT_API_TOKEN").is_some()
-        || env_value(env, "SPARK_API_TOKEN").is_some()
-    {
-        return None;
-    }
-    let advertised = origin_url(&env_value(env, "SPARK_AGENT_API_ORIGIN")?)?;
-    let loopback = env_value(env, "SPARK_AGENT_LOOPBACK_URL")?;
-    let url = origin_url(&loopback)?;
-    let host = url
-        .host_str()?
-        .trim_start_matches('[')
-        .trim_end_matches(']');
-    let literal_loopback = host
-        .parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback());
-    let unchanged = origin_url(env_url) == Some(advertised);
-    (unchanged && url.scheme() == "http" && literal_loopback).then_some(loopback)
 }
 
 /// `value` as an http(s) URL naming only an origin: the root path, and no

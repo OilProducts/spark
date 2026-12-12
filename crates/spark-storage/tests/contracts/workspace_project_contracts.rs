@@ -517,6 +517,12 @@ fn project_deletion_tombstones_everything_then_removes_only_conversation_files()
     let home = temp.path().join("home");
     let path = "/projects/doomed";
     let (store, deleted) = seeded_project(&home, path);
+    let token = store
+        .agent_tokens
+        .token(spark_storage::environment::AgentSession::Conversation(
+            "chat-a".into(),
+        ))
+        .unwrap();
     let repo = ConversationRepository::new(store.clone());
     let handle = repo.conversation_handle("chat-a", None).unwrap();
     let project_root = home.join("projects").join(&deleted.project_id);
@@ -540,6 +546,7 @@ fn project_deletion_tombstones_everything_then_removes_only_conversation_files()
         })
         .unwrap();
     assert_eq!(*cancelled.lock().unwrap(), vec!["chat-a", "chat-b"]);
+    assert!(store.agent_tokens.resolve(&token).is_none());
     assert!(!project_root.join("conversations").exists());
     assert_eq!(
         store

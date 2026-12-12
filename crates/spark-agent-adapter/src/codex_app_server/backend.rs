@@ -77,7 +77,7 @@ impl CodexAppServerBackend {
             PathBuf::from(&request.project_path),
             trace_path,
             native,
-            crate::agent::agent_turn_env(&request.metadata),
+            crate::agent::agent_turn_env(Some(&request)),
             Some(Arc::clone(&stop)),
             questions,
             Some((

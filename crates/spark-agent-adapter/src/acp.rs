@@ -1377,14 +1377,8 @@ fn probe(
         .system_instructions
         .as_ref()
         .map(|_| PROBE_INSTRUCTIONS);
-    let (command, instruction_file) = launch_command(
-        harness_id,
-        harness,
-        inheritance,
-        &cwd,
-        instructions,
-        &BTreeMap::new(),
-    )?;
+    let (command, instruction_file) =
+        launch_command(harness_id, harness, inheritance, &cwd, instructions, None)?;
     let (done, result) = std::sync::mpsc::channel();
     let method = sign_in.map(str::to_string);
     let program = std::iter::once(&harness.executable)
@@ -2081,7 +2075,7 @@ fn turn(
                 config.environment_inheritance,
                 &cwd,
                 work.plan.instructions.as_deref(),
-                &request.metadata,
+                Some(request),
             )?;
             let missing = !found(&command);
             ensure_found(&command).map_err(|_| {
@@ -2226,7 +2220,7 @@ fn launch_command(
     inheritance: EnvironmentInheritancePolicy,
     cwd: &Path,
     instructions: Option<&str>,
-    metadata: &BTreeMap<String, Value>,
+    request: Option<&AgentTurnRequest>,
 ) -> Result<(Command, Option<tempfile::NamedTempFile>), String> {
     let channel = harness.system_instructions.as_ref().zip(instructions);
     let instruction_file = channel
@@ -2262,7 +2256,7 @@ fn launch_command(
             .into_iter()
             .map(|(key, value)| (key, OsString::from(value)))
             .chain(spark_path)
-            .chain(crate::agent::agent_turn_env(metadata)),
+            .chain(crate::agent::agent_turn_env(request)),
     );
     command.args(&harness.args).args(channel_args);
     // Windows runs a batch file through cmd.exe, which takes no line break in

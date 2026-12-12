@@ -86,6 +86,7 @@ pub struct ConversationStore {
     /// Handles promised to conversations before their first commit.
     reserved_handles: Mutex<HashMap<String, String>>,
     environment_id: String,
+    pub agent_tokens: Arc<crate::environment::AgentTokens>,
     // Declared last so the database closes before the lock is released.
     _home_lock: fs::File,
 }
@@ -142,6 +143,7 @@ impl ConversationStore {
             ),
             reserved_handles: Mutex::new(HashMap::new()),
             environment_id,
+            agent_tokens: Arc::default(),
             _home_lock: lock,
         };
         for marker in markers {
@@ -251,6 +253,9 @@ impl ConversationStore {
                     Ok((tombstoned, open, project_deleted))
                 },
                 |revision, (tombstoned, open, project_deleted)| {
+                    for id in tombstoned {
+                        self.agent_tokens.delete_conversation(id);
+                    }
                     self.notify_commit(CommitNotice {
                         revision,
                         conversations: tombstoned

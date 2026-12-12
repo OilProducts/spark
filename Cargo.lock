@@ -4501,6 +4501,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "spark-common",
+ "subtle",
  "tempfile",
  "thiserror 1.0.69",
  "time",

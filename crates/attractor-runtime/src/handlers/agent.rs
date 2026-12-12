@@ -306,19 +306,11 @@ impl RuntimeHandlerRunner {
         }
         .with_agent_settings(settings)
         .with_runtime_context(Some(agent_workdir), {
-            let run_id = runtime
-                .context
-                .get("internal.run_id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or(runtime.run_id.as_str())
-                .to_string();
             let run_workdir = runtime.run_workdir.to_string_lossy().to_string();
             let mut metadata = BTreeMap::from([
                 (
                     spark_agent_adapter::RUN_ID_METADATA_KEY.to_string(),
-                    json!(run_id),
+                    json!(runtime.run_id),
                 ),
                 ("spark.runtime.root_run_id".to_string(), json!(root_run_id)),
                 (

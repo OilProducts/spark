@@ -56,9 +56,7 @@ pub async fn serve(
 /// Builds the app a process serves on `listener`, and on `companion`, a
 /// loopback listener beside a specific non-loopback one. With the home lock
 /// held and before any startup work can launch an agent, it hands
-/// `install_agent_api` how local agents reach this server: a non-loopback
-/// listener's URL with a fresh owner token and the companion's URL, or a
-/// loopback URL, whose start clears any earlier token.
+/// `install_agent_api` the endpoints local agents use to reach this server.
 pub fn build_served_app(
     settings: SparkSettings,
     listener: std::net::SocketAddr,
@@ -76,22 +74,10 @@ pub fn build_served_app(
     let conversation_store =
         spark_storage::ConversationStore::open(&settings.data_dir).map_err(|e| e.to_string())?;
     let base_url = listener_url(listener);
-    let bound = listener.ip().to_canonical();
-    let environment = spark_storage::environment::EnvironmentRepository::new(&settings.data_dir);
-    let token = if bound.is_loopback() || bound.is_unspecified() {
-        environment.clear_agent_token().map_err(|e| e.to_string())?;
-        None
-    } else {
-        Some(
-            environment
-                .provision_agent_token()
-                .map_err(|e| e.to_string())?,
-        )
-    };
     install_agent_api(spark_agent_adapter::AgentApi {
         base_url,
-        token,
         loopback_url: companion.map(listener_url),
+        tokens: Arc::downgrade(&conversation_store.agent_tokens),
     })?;
     let (app, publisher, lan_share) = build_app_on_store(
         settings,

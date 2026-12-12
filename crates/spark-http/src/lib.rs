@@ -24,7 +24,7 @@ pub use app::{
     listener_url, serve,
 };
 pub use delegations::ProxyTimeouts;
-pub use environment_auth::{ListenerAddr, RequirePeerToken};
+pub use environment_auth::{ListenerAddr, Principal, RequirePeerToken};
 pub use json::WorkspaceApiError;
 pub use lan_share::{collect_lan_origins, LanShareController, LanShareRuntime, LanShareStatus};
 

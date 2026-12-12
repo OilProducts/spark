@@ -2236,6 +2236,15 @@ fn agent_task_runs_in_the_directory_named_by_runtime_workdir_from() {
 #[cfg(unix)]
 #[test]
 fn agent_processes_see_the_project_work_dir_in_worktrees_and_after_resume() {
+    use spark_agent_adapter::{configure_agent_api, AgentApi, AgentSession};
+    let origin = "http://127.0.0.1:9876";
+    let tokens = Arc::new(spark_agent_adapter::AgentTokens::default());
+    configure_agent_api(AgentApi {
+        tokens: Arc::downgrade(&tokens),
+        base_url: origin.into(),
+        loopback_url: None,
+    })
+    .unwrap();
     use std::os::unix::fs::PermissionsExt;
     let temp = tempdir().unwrap();
     let work = temp.path().join("home/projects/p/work");
@@ -2251,7 +2260,9 @@ with open('agent-env.txt', 'a') as f:
     f.write(
         os.environ.get('SPARK_PROJECT_PATH', '<unset>') + '|' +
         os.environ.get('SPARK_PROJECT_WORK_DIR', '<unset>') + '|' +
-        os.environ.get('SPARK_RUN_ID', '<unset>') + '\n'
+        os.environ.get('SPARK_RUN_ID', '<unset>') + '|' +
+        os.environ['SPARK_AGENT_API_ORIGIN'] + '|' +
+        os.environ['SPARK_AGENT_API_TOKEN'] + '\n'
     )
 for line in [
     {'type': 'system', 'subtype': 'init', 'session_id': 's1', 'model': 'm', 'tools': [], 'capabilities': []},
@@ -2264,6 +2275,7 @@ for line in [
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut agents = spark_common::agent_settings::SessionConfig::default();
     agents.native.claude_binary = Some(claude.to_string_lossy().into_owned());
+    agents.native.agent_trace = Some(true);
     let task = |to: &str| {
         let mut task = agent_in(None, to);
         task["runtime"] = json!({"workdir_from": "context.checkout"});
@@ -2272,7 +2284,19 @@ for line in [
     };
     let flow = flow_with_inputs(
         json!({
-            "start": start_to("first"), "first": task("second"), "second": task("done"),
+            "start": start_to("first"), "first": task("second"), "second": task("shell"),
+            "shell": {"kind": "tool", "config": {
+                "kind": "tool",
+                "command": r#"printf '%s|%s|%s|%s|%s' "$SPARK_RUN_ID" "$SPARK_AGENT_API_ORIGIN" "$SPARK_AGENT_API_TOKEN" "$SPARK_API_TOKEN" "$SPARK_API_BASE_URL" > shell-env.txt"#,
+                "env_map": {
+                    "SPARK_RUN_ID": "context.checkout",
+                    "SPARK_AGENT_API_TOKEN": "context.checkout",
+                    "SPARK_AGENT_API_ORIGIN": "context.checkout",
+                    "SPARK_API_TOKEN": "context.checkout",
+                    "SPARK_API_BASE_URL": "context.checkout"
+                }, "exit_codes": {"0": "done"}},
+                "contracts": {"reads_context": ["context.checkout"]},
+                "routes": routes(&[("done", "done")])},
             "done": exit_node(),
         }),
         &["context.checkout"],
@@ -2283,7 +2307,12 @@ for line in [
     };
     let store = attractor_runtime::RunStore::for_runs_dir(temp.path().join("runs"));
     let seen = || std::fs::read_to_string(checkout.join("agent-env.txt")).unwrap_or_default();
-    let expected = format!("{}|{}|run-work\n", temp.path().display(), work.display());
+    let token = tokens.token(AgentSession::Run("run-work".into())).unwrap();
+    let expected = format!(
+        "{}|{}|run-work|{origin}|{token}\n",
+        temp.path().display(),
+        work.display()
+    );
 
     // Stop after `first`, as if the process died before `second` ran.
     let paused = attractor_runtime::PipelineExecutor::new(runner())
@@ -2341,6 +2370,23 @@ for line in [
         .expect("run resumes");
     assert_eq!(resumed.status, "completed", "{}", resumed.failure_reason);
     assert_eq!(seen(), expected.repeat(2));
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("shell-env.txt")).unwrap(),
+        format!("run-work|{origin}|{token}||{origin}")
+    );
+    let bundle = store.read_run_bundle("run-work").unwrap().unwrap();
+    assert!(!serde_json::to_string(&bundle.record.unwrap())
+        .unwrap()
+        .contains(&token));
+    assert!(!serde_json::to_string(&bundle.checkpoint.unwrap())
+        .unwrap()
+        .contains(&token));
+    let trace = bundle
+        .paths
+        .logs_dir()
+        .join("first/executions/1-0")
+        .join(spark_common::debug::AGENT_TRACE_FILE_NAME);
+    assert!(!std::fs::read_to_string(trace).unwrap().contains(&token));
 }
 
 const FAKE_ACP: &str = env!("CARGO_BIN_EXE_attractor-runtime-fake-acp");

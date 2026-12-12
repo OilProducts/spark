@@ -192,19 +192,49 @@ fn is_local_owner(request: &Request) -> bool {
 /// The token of an `Authorization: Bearer <token>` header; the scheme name
 /// is case-insensitive.
 fn bearer(headers: &HeaderMap) -> Option<&str> {
-    let (scheme, token) = headers
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?
+    let (scheme, token) = single(headers, header::AUTHORIZATION)
+        .ok()??
         .split_once(' ')?;
-    let token = token.trim();
+    let token = token.trim_matches(' ');
     (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
 }
 
-/// The ID of the peer token a bearer-authenticated request used. Never the
-/// secret.
-#[derive(Clone)]
-pub(crate) struct AuthenticatedPeerToken(String);
+/// Authenticated identity only. Session attributes are resolved live.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Principal {
+    LocalOwner,
+    Peer {
+        token_id: String,
+        environment_id: Option<String>,
+        label: String,
+    },
+    Conversation {
+        conversation_id: String,
+    },
+    Run {
+        run_id: String,
+    },
+}
+
+impl Principal {
+    pub fn from_agent_token(
+        tokens: &spark_agent_adapter::AgentTokens,
+        secret: &str,
+    ) -> Option<Self> {
+        use spark_agent_adapter::AgentSession;
+        Some(match tokens.resolve(secret)? {
+            AgentSession::Conversation(conversation_id) => Self::Conversation { conversation_id },
+            AgentSession::Run(run_id) => Self::Run { run_id },
+        })
+    }
+
+    fn peer_token_id(&self) -> Option<&str> {
+        match self {
+            Self::Peer { token_id, .. } => Some(token_id),
+            _ => None,
+        }
+    }
+}
 
 fn unauthorized() -> Response {
     (
@@ -353,55 +383,61 @@ pub(crate) async fn require_trust(
         request.extensions_mut().insert(RequirePeerToken);
     }
     let require_peer_token = request.extensions().get::<RequirePeerToken>().is_some();
-    // Resolved before the local check: a peer paired over loopback or the
-    // bound host still presents its token and must not revoke it, and a
-    // revoked peer token must never fall back to local-owner access.
-    if let Some(secret) = bearer(request.headers()).map(str::to_string) {
-        let data_dir = state.settings.data_dir.clone();
-        let status = match crate::run_blocking(move || {
-            EnvironmentRepository::new(&data_dir).peer_token_status(&secret)
-        })
-        .await
-        {
-            Ok(Ok(status)) => status,
-            Ok(Err(error)) => return WorkspaceApiError(error.into()).into_response(),
-            Err(error) => return error.into_response(),
-        };
-        match status {
-            spark_storage::environment::PeerTokenStatus::Active(token) => {
-                let token_id = token.token_id;
-                if remote {
-                    let Some(id) = token.environment_id else {
-                        return unauthorized();
-                    };
-                    if token_id == spark_storage::environment::AGENT_TOKEN_ID {
-                        return unauthorized();
-                    }
-                    request
-                        .extensions_mut()
-                        .insert(spark_workspace::inbox::RemotePeer {
-                            environment_id: id,
-                            label: token.label,
-                        });
-                }
-                let cancel = state.peer_streams.subscribe(&token_id);
-                if cancel.is_cancelled() {
-                    return unauthorized();
-                }
-                request
-                    .extensions_mut()
-                    .insert(AuthenticatedPeerToken(token_id));
-                let response = next.run(request).await;
-                return revoke_body_on_cancel(response, cancel);
-            }
-            spark_storage::environment::PeerTokenStatus::Revoked => return unauthorized(),
-            spark_storage::environment::PeerTokenStatus::Unknown => {}
+    if !request.headers().contains_key(header::AUTHORIZATION) {
+        if require_peer_token || !is_local_owner(&request) {
+            return unauthorized();
         }
-    }
-    if !require_peer_token && is_local_owner(&request) {
+        request.extensions_mut().insert(Principal::LocalOwner);
         return next.run(request).await;
     }
-    unauthorized()
+
+    let Some(secret) = bearer(request.headers()) else {
+        return unauthorized();
+    };
+    if let Some(principal) =
+        Principal::from_agent_token(&state.conversation_store.agent_tokens, secret)
+    {
+        if require_peer_token {
+            return unauthorized();
+        }
+        request.extensions_mut().insert(principal);
+        return next.run(request).await;
+    }
+
+    let secret = secret.to_owned();
+    let data_dir = state.settings.data_dir.clone();
+    let token = match crate::run_blocking(move || {
+        EnvironmentRepository::new(&data_dir).peer_token_status(&secret)
+    })
+    .await
+    {
+        Ok(Ok(spark_storage::environment::PeerTokenStatus::Active(token))) => token,
+        Ok(Ok(_)) => return unauthorized(),
+        Ok(Err(error)) => return WorkspaceApiError(error.into()).into_response(),
+        Err(error) => return error.into_response(),
+    };
+    if remote {
+        let Some(id) = token.environment_id.clone() else {
+            return unauthorized();
+        };
+        request
+            .extensions_mut()
+            .insert(spark_workspace::inbox::RemotePeer {
+                environment_id: id,
+                label: token.label.clone(),
+            });
+    }
+    let cancel = state.peer_streams.subscribe(&token.token_id);
+    if cancel.is_cancelled() {
+        return unauthorized();
+    }
+    request.extensions_mut().insert(Principal::Peer {
+        token_id: token.token_id,
+        environment_id: token.environment_id,
+        label: token.label,
+    });
+    let response = next.run(request).await;
+    revoke_body_on_cancel(response, cancel)
 }
 
 pub(crate) async fn display_name_async() -> Result<&'static str, WorkspaceApiError> {
@@ -553,12 +589,11 @@ pub(crate) async fn get_sharing(
 /// persisting state and bound port.
 pub(crate) async fn put_sharing(
     State(state): State<HttpAppState>,
-    current: Option<Extension<AuthenticatedPeerToken>>,
-    require_peer: Option<Extension<RequirePeerToken>>,
+    Extension(principal): Extension<Principal>,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Response, WorkspaceApiError> {
-    if current.is_some() || require_peer.is_some() {
+    if principal != Principal::LocalOwner {
         return Err(spark_workspace::WorkspaceError::Forbidden(
             "Only the local machine owner can change LAN sharing settings.".to_string(),
         )
@@ -596,12 +631,11 @@ pub(crate) async fn put_sharing(
 /// `spark-invite-v1:...` invite string while LAN sharing is active.
 pub(crate) async fn create_invite(
     State(state): State<HttpAppState>,
-    current: Option<Extension<AuthenticatedPeerToken>>,
-    require_peer: Option<Extension<RequirePeerToken>>,
+    Extension(principal): Extension<Principal>,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Response, WorkspaceApiError> {
-    if current.is_some() || require_peer.is_some() {
+    if principal != Principal::LocalOwner {
         return Err(spark_workspace::WorkspaceError::Forbidden(
             "Only the local machine owner can create LAN sharing invites.".to_string(),
         )
@@ -679,12 +713,11 @@ pub(crate) fn workspace_router() -> Router<HttpAppState> {
 
 async fn create_pairing_code(
     State(state): State<HttpAppState>,
-    current: Option<Extension<AuthenticatedPeerToken>>,
-    require_peer: Option<Extension<RequirePeerToken>>,
+    Extension(principal): Extension<Principal>,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Response, WorkspaceApiError> {
-    if current.is_some() || require_peer.is_some() {
+    if principal != Principal::LocalOwner {
         return Err(spark_workspace::WorkspaceError::Forbidden(
             "Only the local machine owner can create pairing codes.".to_string(),
         )
@@ -717,9 +750,8 @@ async fn create_pairing_code(
 /// Each token says whether it is the one authenticating this request.
 async fn list_tokens(
     State(settings): State<Arc<SparkSettings>>,
-    current: Option<Extension<AuthenticatedPeerToken>>,
+    Extension(principal): Extension<Principal>,
 ) -> Result<Json<Value>, WorkspaceApiError> {
-    let current = current.map(|Extension(AuthenticatedPeerToken(id))| id);
     let tokens = crate::run_blocking_result(move || {
         EnvironmentRepository::new(&settings.data_dir)
             .tokens()
@@ -728,7 +760,7 @@ async fn list_tokens(
     .await?
     .into_iter()
     .map(|token| {
-        let is_current = current.as_deref() == Some(token.token_id.as_str());
+        let is_current = principal.peer_token_id() == Some(token.token_id.as_str());
         let mut token = json!(token);
         token["is_current"] = json!(is_current);
         token
@@ -741,10 +773,10 @@ async fn list_tokens(
 /// another peer, can.
 async fn revoke_token(
     State(state): State<HttpAppState>,
-    current: Option<Extension<AuthenticatedPeerToken>>,
+    Extension(principal): Extension<Principal>,
     Path(token_id): Path<String>,
 ) -> Result<Json<Value>, WorkspaceApiError> {
-    if current.is_some_and(|Extension(AuthenticatedPeerToken(id))| id == token_id) {
+    if principal.peer_token_id() == Some(token_id.as_str()) {
         return Err(spark_workspace::WorkspaceError::Conflict(
             "Cannot revoke the peer token authenticating this connection.".into(),
         )

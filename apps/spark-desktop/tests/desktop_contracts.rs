@@ -674,8 +674,7 @@ fn desktop_server_runs_before_build_hook_with_its_agent_api_under_the_home_lock(
     assert_eq!(phase_in_hook, "accepted");
     assert_eq!(phase(), "sealed", "startup launched it after the hook");
     assert_eq!(format!("{}/", api.base_url), server.url());
-    // A loopback listener trusts its own agents without a token.
-    assert_eq!((api.token, api.loopback_url), (None, None));
+    assert_eq!(api.loopback_url, None);
     server.shutdown();
 }
 

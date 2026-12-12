@@ -545,6 +545,7 @@ impl ConversationRepository {
                 Ok(open)
             },
             |revision, open| {
+                self.store.agent_tokens.delete_conversation(conversation_id);
                 self.store.notify_commit(crate::conversation::CommitNotice {
                     revision,
                     conversations: vec![(

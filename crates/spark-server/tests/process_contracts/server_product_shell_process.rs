@@ -87,8 +87,7 @@ fn serve_binary_process_exposes_product_shell_and_mount_boundaries() {
 /// A specific non-loopback bind serves the public shell there and requires a
 /// bearer on protected routes, even from this machine. The printed loopback
 /// companion serves the owner without one, at the same port when it is free.
-/// The local agents' token is replaced on each such start and cleared when
-/// the server starts on loopback.
+/// No bind stores an agent bearer in the peer database.
 #[test]
 fn a_specific_non_loopback_bind_serves_the_owner_on_a_loopback_companion() {
     let Some(ip) = local_non_loopback_ip() else {
@@ -153,8 +152,7 @@ fn a_specific_non_loopback_bind_serves_the_owner_on_a_loopback_companion() {
     assert_eq!(code.status, 200);
     let code: Value = serde_json::from_slice(&code.body).expect("code");
     assert_eq!(code["environment_id"], environment_id);
-    let first = agent_token();
-    assert_eq!(first.len(), 1);
+    assert!(agent_token().is_empty());
     server.kill().expect("stop");
     server.wait().expect("reap");
 
@@ -181,9 +179,7 @@ fn a_specific_non_loopback_bind_serves_the_owner_on_a_loopback_companion() {
         None,
     );
     assert_eq!(stale.status, 401);
-    let second = agent_token();
-    assert_eq!(second.len(), 1);
-    assert_ne!(second, first);
+    assert!(agent_token().is_empty());
     server.kill().expect("stop");
     server.wait().expect("reap");
     drop(taken);

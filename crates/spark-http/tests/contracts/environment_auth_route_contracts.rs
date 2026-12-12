@@ -11,8 +11,9 @@ use axum::http::{HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use serde_json::{json, Value};
+use spark_agent_adapter::AgentSession;
 use spark_common::settings::SparkSettings;
-use spark_http::ProxyTimeouts;
+use spark_http::{Principal, ProxyTimeouts};
 use spark_storage::environment::{DelegationOut, EnvironmentLink, EnvironmentRepository};
 use tokio::sync::oneshot;
 use tower::ServiceExt;
@@ -146,6 +147,112 @@ async fn untrusted_requests_need_a_peer_token_on_every_protected_route() {
 }
 
 #[tokio::test]
+async fn agent_principals_are_distinct_and_never_owner_or_peer() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let app = crate::store_app_default(settings.clone());
+    let projects = "/workspace/api/projects";
+    let store = crate::shared_store(&settings.data_dir);
+    let other_home = tempfile::tempdir().unwrap();
+    let other = crate::store_app_default(self::settings(other_home.path()));
+    let conversation = |id: &str| AgentSession::Conversation(id.into());
+    for session in [
+        conversation("one"),
+        conversation("two"),
+        AgentSession::Run("one".into()),
+    ] {
+        let secret = store.agent_tokens.token(session.clone()).unwrap();
+        assert_eq!(
+            store.agent_tokens.token(session.clone()).as_ref(),
+            Some(&secret)
+        );
+        let expected = match session {
+            AgentSession::Conversation(conversation_id) => {
+                Principal::Conversation { conversation_id }
+            }
+            AgentSession::Run(run_id) => Principal::Run { run_id },
+        };
+        assert_eq!(
+            Principal::from_agent_token(&store.agent_tokens, &secret),
+            Some(expected)
+        );
+        assert!(EnvironmentRepository::new(&settings.data_dir)
+            .token_for_secret(&secret)
+            .unwrap()
+            .is_none());
+        let bearer = format!("Bearer {secret}");
+        let headers = [("authorization", bearer.as_str())];
+        assert_eq!(
+            send(&app, "GET", projects, Some(LOCAL), &headers, None)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(&other, "GET", projects, Some(LOCAL), &headers, None)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let mut lan = request("GET", projects, Some(LOCAL), &headers, None);
+        lan.extensions_mut().insert(spark_http::RequirePeerToken);
+        assert_eq!(
+            app.clone().oneshot(lan).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        for (method, path, status) in [
+            (
+                "POST",
+                "/workspace/api/conversations/remote",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "POST",
+                "/workspace/api/conversations/by-handle/amber-fox/messages/remote",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "POST",
+                "/workspace/api/environment/pairing-codes",
+                StatusCode::FORBIDDEN,
+            ),
+            ("PUT", "/environment/sharing", StatusCode::FORBIDDEN),
+            ("POST", "/environment/invites", StatusCode::FORBIDDEN),
+        ] {
+            assert_eq!(
+                send(&app, method, path, Some(LOCAL), &headers, None)
+                    .await
+                    .status(),
+                status,
+                "{path}"
+            );
+        }
+        let duplicate = [headers[0], headers[0]];
+        assert_eq!(
+            send(&app, "GET", projects, Some(LOCAL), &duplicate, None)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    for bad in ["", "Basic abc", "Bearer", "Bearer ", "Bearer unknown"] {
+        assert_eq!(
+            send(
+                &app,
+                "GET",
+                projects,
+                Some(LOCAL),
+                &[("authorization", bad)],
+                None
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+}
+
+#[tokio::test]
 async fn direct_loopback_and_same_origin_requests_are_trusted() {
     let temp = tempfile::tempdir().expect("tempdir");
     let app = crate::store_app_default(settings(temp.path()));
@@ -162,8 +269,6 @@ async fn direct_loopback_and_same_origin_requests_are_trusted() {
             ("host", "LocalHost:8000"),
             ("origin", "http://localhost:8000"),
         ],
-        // An invalid token still leaves the owner's own access.
-        &[("authorization", "Bearer not-a-token")],
     ];
     for peer in [
         "127.0.0.1:40000",
@@ -375,11 +480,10 @@ async fn a_non_loopback_listener_requires_a_bearer_even_from_its_own_ip() {
     let shell = send_to(&app, listener, "GET", "/", Some(REMOTE), &host, None).await;
     assert_eq!(shell.status(), StatusCode::OK);
 
-    // The reserved agent token works as a bearer, but is not a peer token
-    // the owner lists or revokes.
-    let secret = spark_storage::environment::EnvironmentRepository::new(&settings.data_dir)
-        .provision_agent_token()
-        .expect("agent token");
+    let secret = crate::shared_store(&settings.data_dir)
+        .agent_tokens
+        .token(AgentSession::Conversation("non-loopback".into()))
+        .unwrap();
     let bearer = format!("Bearer {secret}");
     let authorized = [host[0], ("authorization", bearer.as_str())];
     let status = send_to(
@@ -1619,14 +1723,8 @@ async fn proxy_with(
     body: Vec<u8>,
     timeouts: ProxyTimeouts,
 ) -> Response {
-    let (mut parts, _) = request(
-        method,
-        &format!("{PROXY}{target}"),
-        Some(LOCAL),
-        &[("authorization", "Bearer caller-should-not-leak")],
-        None,
-    )
-    .into_parts();
+    let (mut parts, _) =
+        request(method, &format!("{PROXY}{target}"), Some(LOCAL), &[], None).into_parts();
     parts.extensions.insert(timeouts);
     let request = Request::from_parts(parts, Body::from(body));
     app.clone().oneshot(request).await.expect("response")
@@ -1744,8 +1842,20 @@ async fn linked_environment_proxy_forwards_raw_targets_and_refuses_unsafe_paths(
         "workspace/api",
         "environment",
     ];
+    let caller = crate::shared_store(&cfg.data_dir)
+        .agent_tokens
+        .token(AgentSession::Run("proxy-caller".into()))
+        .unwrap();
     for target in targets {
-        let response = proxy(&app, target).await;
+        let response = send(
+            &app,
+            "GET",
+            &format!("{PROXY}{target}"),
+            Some(LOCAL),
+            &[("authorization", &format!("Bearer {caller}"))],
+            None,
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK, "{target}");
     }
     let seen = peer.seen();
@@ -4066,7 +4176,10 @@ async fn remote_sessions_bind_tokens_and_reject_spoofing_before_delivery() {
     );
     let (other, _) = repo.create_pairing_code("").unwrap();
     let (_, unbound) = repo.pair(&other, "").unwrap().unwrap();
-    let agent = repo.provision_agent_token().unwrap();
+    let agent = crate::shared_store(&cfg.data_dir)
+        .agent_tokens
+        .token(AgentSession::Run("remote".into()))
+        .unwrap();
     let create = "/workspace/api/conversations/remote";
     let message = "/workspace/api/conversations/by-handle/amber-fox/messages/remote";
     let auth = format!("Bearer {token}");

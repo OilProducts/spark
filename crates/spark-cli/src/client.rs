@@ -32,7 +32,7 @@ pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The bearers a command may send: the one a human sets to reach a remote
 /// server, and the one Spark gives its agents, pinned to its advertised
-/// origin. Agents on their own server's loopback need neither.
+/// origin, including loopback.
 pub(crate) struct Tokens {
     manual: Option<String>,
     automatic: Option<(String, reqwest::Url)>,
@@ -43,10 +43,23 @@ pub(crate) fn execute(
     env: &impl Environment,
     out: &mut dyn Write,
 ) -> CommandOutput {
+    let origin = env_value(env, "SPARK_AGENT_API_ORIGIN");
+    let bearer = env_value(env, "SPARK_AGENT_API_TOKEN");
+    let managed = origin.is_some()
+        || bearer.is_some()
+        || env_value(env, "SPARK_AGENT_LOOPBACK_URL").is_some();
+    let automatic = bearer.zip(origin.as_deref().and_then(origin_url));
+    if managed && automatic.is_none() {
+        return failure(
+            "Managed agent requires SPARK_AGENT_API_TOKEN and a valid SPARK_AGENT_API_ORIGIN.",
+            EXIT_GENERAL_FAILURE,
+            None,
+            Some((&plan.base_url, plan.target_source)),
+        );
+    }
     let token = &Tokens {
         manual: env_value(env, "SPARK_API_TOKEN"),
-        automatic: env_value(env, "SPARK_AGENT_API_TOKEN")
-            .zip(env_value(env, "SPARK_AGENT_API_ORIGIN").and_then(|origin| origin_url(&origin))),
+        automatic,
     };
     let payload = match &plan.view {
         View::RawText => return request_raw_text(plan, token),
@@ -232,10 +245,9 @@ fn transport(error: reqwest::Error) -> Failure {
 }
 
 /// Sends the automatic bearer only to its pinned origin, else any manual
-/// one. A request carrying the automatic bearer or sent to the loopback
-/// companion goes direct and follows no redirect, so neither a proxy nor a
-/// `Location` can take it elsewhere. Without `follow_redirects` a redirect
-/// is an error too, so the request is sent exactly once.
+/// one. Automatic credentials bypass proxies and redirects so they cannot
+/// reach a different origin. Without `follow_redirects` a redirect is an
+/// error too, so the request is sent exactly once.
 pub(crate) fn send(
     plan: &ApiRequestPlan,
     token: &Tokens,
@@ -249,7 +261,7 @@ pub(crate) fn send(
     let bearer = automatic
         .map(|(bearer, _)| bearer)
         .or(token.manual.as_ref());
-    let managed = automatic.is_some() || plan.target_source == "companion";
+    let managed = automatic.is_some();
     let follow_redirects = follow_redirects && !managed;
     let mut client = reqwest::blocking::Client::builder().timeout(timeout);
     if managed {

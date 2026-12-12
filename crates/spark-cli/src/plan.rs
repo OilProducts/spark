@@ -22,7 +22,7 @@ pub struct ApiRequestPlan {
     /// Resolve this read against the local server’s links before sending it.
     pub environment: Option<String>,
     pub base_url: String,
-    /// Where `base_url` came from: `flag`, `env`, `companion`, `saved` or
+    /// Where `base_url` came from: `flag`, `env`, `saved` or
     /// `default`.
     pub target_source: &'static str,
     pub path: String,
