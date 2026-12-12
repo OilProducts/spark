@@ -345,6 +345,13 @@ pub(crate) async fn require_trust(
     if is_exempt(request.method(), request.uri().path()) {
         return next.run(request).await;
     }
+    let path = request.uri().path();
+    let remote = path == "/workspace/api/conversations/remote"
+        || (path.starts_with("/workspace/api/conversations/by-handle/")
+            && path.ends_with("/messages/remote"));
+    if remote {
+        request.extensions_mut().insert(RequirePeerToken);
+    }
     let require_peer_token = request.extensions().get::<RequirePeerToken>().is_some();
     // Resolved before the local check: a peer paired over loopback or the
     // bound host still presents its token and must not revoke it, and a
@@ -361,7 +368,22 @@ pub(crate) async fn require_trust(
             Err(error) => return error.into_response(),
         };
         match status {
-            spark_storage::environment::PeerTokenStatus::Active(token_id) => {
+            spark_storage::environment::PeerTokenStatus::Active(token) => {
+                let token_id = token.token_id;
+                if remote {
+                    let Some(id) = token.environment_id else {
+                        return unauthorized();
+                    };
+                    if token_id == spark_storage::environment::AGENT_TOKEN_ID {
+                        return unauthorized();
+                    }
+                    request
+                        .extensions_mut()
+                        .insert(spark_workspace::inbox::RemotePeer {
+                            environment_id: id,
+                            label: token.label,
+                        });
+                }
                 let cancel = state.peer_streams.subscribe(&token_id);
                 if cancel.is_cancelled() {
                     return unauthorized();
@@ -414,6 +436,7 @@ pub(crate) async fn environment_descriptor(State(state): State<HttpAppState>) ->
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PairRequest {
+    environment_id: Option<String>,
     code: String,
     #[serde(default)]
     label: String,
@@ -437,7 +460,7 @@ fn detail(status: StatusCode, detail: &str) -> Response {
     (status, Json(json!({"detail": detail}))).into_response()
 }
 
-/// `POST /environment/pair {code, label}`: public. Consumes the code and
+/// `POST /environment/pair {code, label, environment_id?}`: public. Consumes the code and
 /// issues a token in one transaction; the token is returned only here.
 pub(crate) async fn pair(State(state): State<HttpAppState>, request: Request) -> Response {
     let peer = request
@@ -459,9 +482,25 @@ pub(crate) async fn pair(State(state): State<HttpAppState>, request: Request) ->
     let Ok(request) = serde_json::from_slice::<PairRequest>(&body) else {
         return detail(StatusCode::BAD_REQUEST, "Expected {\"code\", \"label\"}.");
     };
+    let environment_id = match request.environment_id {
+        None => None,
+        Some(id) => match spark_storage::environment::canonical_environment_id(&id) {
+            Some(id) if id != state.conversation_store.environment_id() => Some(id),
+            _ => {
+                return detail(
+                    StatusCode::BAD_REQUEST,
+                    "Expected another environment's UUID.",
+                )
+            }
+        },
+    };
     let data_dir = state.settings.data_dir.clone();
     let paired = match crate::run_blocking(move || {
-        EnvironmentRepository::new(&data_dir).pair(request.code.trim(), &request.label)
+        EnvironmentRepository::new(&data_dir).pair_environment(
+            request.code.trim(),
+            &request.label,
+            environment_id,
+        )
     })
     .await
     {

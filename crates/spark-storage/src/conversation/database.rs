@@ -28,7 +28,7 @@ use super::store::{CommitListener, CommitNotice};
 /// File name of the state database inside the Spark home.
 pub const STATE_DATABASE_FILE_NAME: &str = "state.sqlite3";
 /// Schema version written to `store_meta`; any other stored version fails closed.
-pub const STATE_DATABASE_SCHEMA_VERSION: i64 = 14;
+pub const STATE_DATABASE_SCHEMA_VERSION: i64 = 15;
 /// Maximum rows returned by one catch-up before a resync is required.
 pub const CATCH_UP_MAX_ROWS: usize = 1000;
 /// Maximum payload bytes returned by one catch-up before a resync is required.
@@ -287,6 +287,7 @@ CREATE INDEX run_events_type ON run_events(run_id, event_type, seq);
 -- delegations it sent and admitted. Secrets are stored only as hashes,
 -- except a link's token, which this home presents to its peer.
 CREATE TABLE peer_tokens (
+    environment_id TEXT,
     token_id TEXT PRIMARY KEY,
     label TEXT NOT NULL,
     token_sha256 TEXT NOT NULL UNIQUE,

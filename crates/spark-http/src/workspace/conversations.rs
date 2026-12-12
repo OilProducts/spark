@@ -8,7 +8,7 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::Value;
 use spark_agent_adapter::AgentTurnBackend;
@@ -18,6 +18,7 @@ use spark_workspace::conversations::{
     ConversationCreateResponse, ConversationDeleteResponse, ConversationSettingsUpdate,
     CreateConversationRequest, WorkspaceConversationService,
 };
+use spark_workspace::inbox::{RemoteCreate, RemoteMessage, RemotePeer};
 use spark_workspace::live::{
     mutation_ack_wire, read_conversation_changes, read_conversation_page,
     read_conversation_summaries, ConversationReadOutcome,
@@ -34,6 +35,11 @@ pub(super) fn router() -> Router<HttpAppState> {
         .route("/projects/conversations", get(list_project_conversations))
         .route("/attention", get(pending_attention))
         .route("/conversations", post(create_conversation))
+        .route("/conversations/remote", post(remote_create))
+        .route(
+            "/conversations/by-handle/{conversation_handle}/messages/remote",
+            post(remote_message),
+        )
         .route(
             "/conversations/{conversation_id}/tool-output/{segment_id}",
             get(get_conversation_segment_tool_output),
@@ -251,7 +257,7 @@ async fn create_conversation(
         .map_err(|error| {
             WorkspaceError::Internal(format!("conversation create task failed: {error}"))
         })??;
-    if changes_models {
+    if changes_models && created.environment_id.is_none() {
         live_hub.publish_settings_change(
             "conversation",
             "models",
@@ -302,6 +308,29 @@ async fn update_conversation_settings(
 }
 
 /// 202 once the message is stored in the recipient's inbox.
+async fn remote_create(
+    State(state): State<HttpAppState>,
+    Extension(peer): Extension<RemotePeer>,
+    payload: Result<Json<RemoteCreate>, JsonRejection>,
+) -> ApiResult<ConversationCreateResponse> {
+    let request = json_payload(payload)?;
+    blocking_json(move || peer.create(&state.settings, &state.conversation_store, request)).await
+}
+
+async fn remote_message(
+    State(state): State<HttpAppState>,
+    Extension(peer): Extension<RemotePeer>,
+    AxumPath(handle): AxumPath<String>,
+    payload: Result<Json<RemoteMessage>, JsonRejection>,
+) -> Result<(StatusCode, Json<Value>), WorkspaceApiError> {
+    let request = json_payload(payload)?;
+    let result = blocking_json(move || {
+        peer.receive(&state.settings, &state.conversation_store, &handle, request)
+    })
+    .await?;
+    Ok((StatusCode::ACCEPTED, result))
+}
+
 async fn send_conversation_message(
     State(settings): State<Arc<SparkSettings>>,
     State(store): State<Arc<ConversationStore>>,

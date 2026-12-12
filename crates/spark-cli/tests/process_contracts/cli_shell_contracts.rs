@@ -4529,7 +4529,11 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
                     "model": "claude-sonnet-4-6"
                 }
             })),
-            segment("s-11", "12", serde_json::json!({"kind": "assistant_message", "content": "All done."})),
+            segment("s-remote", "12", serde_json::json!({
+                "kind":"peer_message","status":"complete","content":"Hello",
+                "recipient":{"conversation_handle":"amber-fox","environment_id":"env-b"}
+            })),
+            segment("s-11", "13", serde_json::json!({"kind": "assistant_message", "content": "All done."})),
             {"kind": "turn", "id": "t-2", "position": "2", "deleted": false,
                 "payload": {"id": "t-2", "role": "assistant", "status": "failed", "error": "boom"}}
         ]})
@@ -4579,6 +4583,8 @@ fn conversation_read_text_shows_tools_subagents_reasoning_and_user_input() {
          \x20 [peer_message: sent to Code Reviewer (reviewer, role, anthropic/claude-sonnet-4-6)]\n\
          \x20   Please review the auth diff.\n\
          \x20   Focus on refresh expiry.\n\
+         \x20 [peer_message: sent to amber-fox@env-b]\n\
+         \x20   Hello\n\
          All done.\n\
          \n\
          [#2] assistant (message) [failed] (turn t-2):\n\
@@ -5221,5 +5227,122 @@ fn environment_sharing_invite_and_link_invite_commands_route_and_enforce_exclusi
         .expect_err("empty stdin for --invite - must fail");
         assert_eq!(err.exit_code, 2);
         assert!(err.stderr.contains("--invite"), "{}", err.stderr);
+    }
+}
+
+#[test]
+fn remote_sessions_use_local_send_create_and_resolved_read_proxy() {
+    let env = BTreeMap::from([
+        ("SPARK_API_BASE_URL".into(), "http://127.0.0.1:9".into()),
+        ("SPARK_PROJECT_PATH".into(), "/local".into()),
+        ("SPARK_CONVERSATION_HANDLE".into(), "amber-fox".into()),
+    ]);
+    let plan = |args: &[&str]| request_plan_with_args_env_and_stdin(args, &env, "");
+    let send = plan(&["spark", "send", "--to", "blue-fox@Desk", "--message", "hi"]).unwrap();
+    assert_eq!(
+        send.path,
+        "/workspace/api/conversations/by-handle/blue-fox%40Desk/messages"
+    );
+    let create = plan(&[
+        "spark",
+        "conversation",
+        "create",
+        "--environment",
+        "Desk",
+        "--message",
+        "hi",
+    ])
+    .unwrap();
+    assert_eq!(create.path, "/workspace/api/conversations");
+    assert_eq!(
+        create.body.unwrap(),
+        serde_json::json!({"environment":"Desk","message":"hi","from_conversation_handle":"amber-fox"})
+    );
+    let detached = plan(&[
+        "spark",
+        "conversation",
+        "create",
+        "--environment",
+        "Desk",
+        "--message",
+        "hi",
+        "--detached",
+    ])
+    .unwrap();
+    assert_eq!(
+        detached.body.unwrap(),
+        serde_json::json!({"environment":"Desk","message":"hi","detached":true})
+    );
+    assert!(plan(&["spark", "role", "list", "--environment", "Desk"]).is_err());
+    for handle in ["@desk", "blue-fox@", "blue-fox@a@b", "invalid@a"] {
+        assert!(plan(&["spark", "conversation", "read", handle]).is_err());
+    }
+    let rows =
+        r#"{"rows":[{"kind":"conversation","payload":{"handle":"blue-fox","title":"Chat"}}]}"#;
+    for (args, path, payload) in [
+        (
+            vec!["conversation", "list", "--environment", "desk", "--text"],
+            "projects/conversations",
+            rows,
+        ),
+        (
+            vec!["conversation", "read", "blue-fox@env"],
+            "conversations/by-handle/blue-fox",
+            rows,
+        ),
+        (
+            vec![
+                "conversation",
+                "read",
+                "blue-fox",
+                "--environment",
+                "Desk",
+                "--last",
+                "3",
+            ],
+            "conversations/by-handle/blue-fox?limit=3",
+            rows,
+        ),
+        (
+            vec![
+                "role",
+                "list",
+                "--environment",
+                "Desk",
+                "--project",
+                "/peer",
+            ],
+            "roles?project_path=%2Fpeer",
+            r#"{"roles":[{"conversation_handle":"blue-fox"}]}"#,
+        ),
+        (
+            vec!["mission", "list", "--environment", "Desk"],
+            "missions",
+            r#"{"missions":[{"conversation_handle":"blue-fox"}]}"#,
+        ),
+    ] {
+        let (base, requests) = serve_sequence(vec![
+            HttpResponse::json(
+                200,
+                r#"{"links":[{"environment_id":"env-b","label":"Desk"}]}"#,
+            ),
+            HttpResponse::json(200, payload),
+        ]);
+        let output =
+            run_with_args_and_env([&["spark", "--base-url", &base][..], &args].concat(), &env);
+        assert_eq!(output.exit_code, 0, "{}", output.stderr);
+        assert!(
+            output.stdout.contains("blue-fox@env-b"),
+            "{}",
+            output.stdout
+        );
+        assert_eq!(
+            requests.recv().unwrap().path,
+            "/workspace/api/environments/links"
+        );
+        assert_eq!(
+            requests.recv().unwrap().path,
+            format!("/workspace/api/environments/links/env-b/proxy/workspace/api/{path}")
+        );
     }
 }

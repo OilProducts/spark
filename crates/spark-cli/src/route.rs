@@ -28,6 +28,7 @@ pub(crate) enum Route {
 fn request(method: HttpMethod, path: String) -> ApiRequestPlan {
     ApiRequestPlan {
         method,
+        environment: None,
         base_url: String::new(),
         target_source: "",
         path,
@@ -46,10 +47,25 @@ pub(crate) fn route(
     stdin: &mut RuntimeStdin,
 ) -> Result<Route, CommandOutput> {
     use HttpMethod::{Delete, Get, Patch, Post, Put};
-    let id = value_of(m, "id").unwrap_or_default();
+    let mut id = value_of(m, "id").unwrap_or_default();
+    let mut environment = value_of(m, "environment");
+    if names == ["conversation", "read"] && id.contains('@') {
+        if environment.is_some() {
+            return Err(usage_error("Use either HANDLE@ENV or --environment."));
+        }
+        let (handle, selector) =
+            spark_storage::split_conversation_address(&id).map_err(usage_error)?;
+        environment = selector.map(str::to_owned);
+        id = handle;
+    }
     let enc_id = encode(&id);
     let explicit_project = value_of(m, "project");
-    let defaulted_project = explicit_project.clone().or_else(|| env_project_path(env));
+    let defaulted_project = explicit_project.clone().or_else(|| {
+        environment
+            .is_none()
+            .then(|| env_project_path(env))
+            .flatten()
+    });
     let listed_project = if switch_of(m, "all-projects") {
         None
     } else {
@@ -97,7 +113,7 @@ pub(crate) fn route(
         },
         ..request(Get, "/workspace/api".to_string())
     };
-    let plan = match names {
+    let mut plan = match names {
         ["flow", "list"] => {
             let path = match value_of(m, "environment") {
                 Some(environment) => format!(
@@ -420,7 +436,7 @@ pub(crate) fn route(
                     .or_else(|| (!detached).then(|| env_conversation_handle(env)).flatten())
             });
             match (message, sender) {
-                (Some(message), None) => {
+                (Some(message), None) if environment.is_none() => {
                     let mut turn = Map::new();
                     put(&mut turn, "message", Some(message));
                     put(&mut turn, "project_path", defaulted_project.clone());
@@ -439,6 +455,12 @@ pub(crate) fn route(
                 }
                 (message, sender) => {
                     let mut create = Map::new();
+                    put(&mut create, "environment", environment.clone());
+                    if environment.is_some()
+                        && (detached || (message.is_some() && sender.is_none()))
+                    {
+                        create.insert("detached".into(), json!(true));
+                    }
                     put(&mut create, "project_path", defaulted_project.clone());
                     conversation_fields(&mut create);
                     put(&mut create, "message", message);
@@ -991,5 +1013,11 @@ pub(crate) fn route(
             )))
         }
     };
+    if matches!(
+        names,
+        ["conversation", "read" | "list"] | ["mission" | "role", "list"]
+    ) {
+        plan.environment = environment;
+    }
     Ok(Route::Api(plan))
 }

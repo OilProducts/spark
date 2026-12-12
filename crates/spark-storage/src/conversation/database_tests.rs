@@ -323,7 +323,7 @@ fn tool_outputs_work_and_older_schema_versions_fail_closed() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("spark-home");
     let database = StateDatabase::open(&home).expect("open");
-    assert_eq!(STATE_DATABASE_SCHEMA_VERSION, 14);
+    assert_eq!(STATE_DATABASE_SCHEMA_VERSION, 15);
     database
         .write(|write| {
             write.put_conversation(&conversation("c1", "/p", "t1"))?;
@@ -389,9 +389,9 @@ fn tool_outputs_work_and_older_schema_versions_fail_closed() {
     assert_eq!(database.read(|r| r.tool_output("c2", "s3")).unwrap(), None);
     drop(database);
 
-    // Earlier schema stores (v8, v9, and v11) fail closed without mutating stored data.
+    // Earlier schema stores fail closed without mutating stored data.
     let raw = rusqlite::Connection::open(home.join(STATE_DATABASE_FILE_NAME)).unwrap();
-    for old_version in [8, 9, 11] {
+    for old_version in [8, 9, 11, 14] {
         raw.execute("UPDATE store_meta SET schema_version = ?1", [old_version])
             .unwrap();
         let error = StateDatabase::open(&home)

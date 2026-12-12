@@ -368,7 +368,7 @@ pub fn add_link(
             descriptor["protocol_version"]
         )));
     }
-    let pair = json!({"code": code, "label": spark_common::machine_display_name()});
+    let pair = json!({"environment_id":store.environment_id(),"code": code, "label": spark_common::machine_display_name()});
     let paired = call(
         Method::POST,
         &origin,
@@ -427,6 +427,7 @@ fn probe_invite_origins(
                 None,
                 timeout,
                 deadline,
+                None,
             ) {
                 Ok(descriptor) => {
                     let found = descriptor["environment_id"].as_str().unwrap_or_default();
@@ -524,6 +525,7 @@ fn add_link_from_invite(
     let (origin, descriptor) = probe_invite_origins(&invite, INVITE_PROBE_DEADLINE)?;
     let pair = json!({
         "code": invite.code,
+        "environment_id":store.environment_id(),
         "label": spark_common::machine_display_name(),
     });
     let paired = call(
@@ -583,11 +585,39 @@ pub fn remove_link(settings: &SparkSettings, environment_id: &str) -> WorkspaceR
     }
 }
 
+pub(crate) fn resolve_environment(
+    settings: &SparkSettings,
+    store: &ConversationStore,
+    selector: &str,
+) -> WorkspaceResult<Option<EnvironmentLink>> {
+    if selector.trim() == store.environment_id() {
+        return Ok(None);
+    }
+    let links = links(settings)?;
+    let id = spark_storage::environment::resolve_link_id(
+        selector,
+        links
+            .iter()
+            .map(|link| (link.environment_id.as_str(), link.label.as_str())),
+    )
+    .map_err(validation)?;
+    Ok(links.iter().find(|link| link.environment_id == id).cloned())
+}
+
 /// Issues a read-only GET to a linked environment using its stored bearer token.
 fn linked_get(
     settings: &SparkSettings,
     environment_id: &str,
     path: &str,
+) -> WorkspaceResult<Value> {
+    linked_request(settings, environment_id, path, None)
+}
+
+pub(crate) fn linked_request(
+    settings: &SparkSettings,
+    environment_id: &str,
+    path: &str,
+    body: Option<&Value>,
 ) -> WorkspaceResult<Value> {
     let (link, token) = environments(settings)
         .link(environment_id)?
@@ -597,13 +627,19 @@ fn linked_get(
             ))
         })?;
     check_route(&link.origin, path)?;
-    call(
-        Method::GET,
+    call_with_timeout(
+        if body.is_some() {
+            Method::POST
+        } else {
+            Method::GET
+        },
         &link.origin,
         path,
         Some(&token),
-        None,
+        body,
         link.cert_sha256.as_deref(),
+        PEER_TIMEOUT,
+        body.map(|_| environment_id),
     )
     .map_err(|error| match error {
         PeerError::Status(404, detail) => WorkspaceError::NotFound(detail),
@@ -890,7 +926,16 @@ fn call(
     body: Option<&Value>,
     cert_sha256: Option<&str>,
 ) -> Result<Value, PeerError> {
-    call_with_timeout(method, origin, path, token, body, cert_sha256, PEER_TIMEOUT)
+    call_with_timeout(
+        method,
+        origin,
+        path,
+        token,
+        body,
+        cert_sha256,
+        PEER_TIMEOUT,
+        None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -903,6 +948,7 @@ fn execute_peer_request(
     body: Option<&Value>,
     timeout: Duration,
     deadline: Instant,
+    expected: Option<&str>,
 ) -> Result<Value, PeerError> {
     let url = format!("{origin}{path}");
     let mut request = client.request(method, url).timeout(timeout);
@@ -910,7 +956,14 @@ fn execute_peer_request(
         request = request
             .bearer_auth(token)
             // Marks the call as relayed so a loopback peer always checks the token.
-            .header(reqwest::header::FORWARDED, "by=spark-peer");
+            .header(
+                reqwest::header::FORWARDED,
+                if expected.is_some() {
+                    "by=spark-proxy"
+                } else {
+                    "by=spark-peer"
+                },
+            );
     }
     if let Some(body) = body {
         request = request.json(body);
@@ -924,6 +977,14 @@ fn execute_peer_request(
             PeerError::Network(format_transport_error(&error))
         }
     })?;
+    if let Some(id) = expected {
+        let mut ids = response.headers().get_all("x-spark-environment-id").iter();
+        if ids.next().and_then(|v| v.to_str().ok()) != Some(id) || ids.next().is_some() {
+            return Err(PeerError::Network(format!(
+                "Response environment identity did not match {id}."
+            )));
+        }
+    }
     let status = response.status().as_u16();
     let too_large = || {
         PeerError::Network(format!(
@@ -977,6 +1038,7 @@ fn execute_peer_request(
     Err(PeerError::Status(status, detail))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn call_with_timeout(
     method: Method,
     origin: &str,
@@ -985,7 +1047,9 @@ fn call_with_timeout(
     body: Option<&Value>,
     cert_sha256: Option<&str>,
     timeout: Duration,
+    expected: Option<&str>,
 ) -> Result<Value, PeerError> {
+    let expected = expected.map(str::to_owned);
     if cert_sha256.is_some() && !origin.starts_with("https://") {
         return Err(PeerError::Network(
             "A link with cert_sha256 must use an https:// origin.".to_string(),
@@ -1008,6 +1072,7 @@ fn call_with_timeout(
             body_owned.as_ref(),
             timeout,
             deadline,
+            expected.as_deref(),
         );
         let _ = tx.send(outcome);
     });
@@ -1398,7 +1463,7 @@ fn check_route(origin: &str, path: &str) -> WorkspaceResult<()> {
 }
 
 /// Percent-encodes one path segment.
-fn encode(segment: &str) -> String {
+pub(crate) fn encode(segment: &str) -> String {
     segment
         .bytes()
         .map(|byte| match byte {
@@ -2461,6 +2526,7 @@ mod tests {
             None,
             None,
             Duration::from_millis(200),
+            None,
         );
         let elapsed = started.elapsed();
 
