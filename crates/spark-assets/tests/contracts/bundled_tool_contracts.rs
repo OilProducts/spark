@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+use attractor_runtime::handlers::resolve_posix_shell;
 use serde_json::{json, Value};
 use spark_assets::flows;
 
@@ -18,25 +19,10 @@ fn bundled_flow(name: &str) -> Value {
         .to_canonical_json_value()
 }
 
-/// The tool's command run with `sh -c` in `dir`, each env_map variable set
+/// The tool's command run with the runtime shell in `dir`, each env_map variable set
 /// from `context` (an unmapped variable is a test bug).
 fn run_tool(path: &str, dir: &Path, context: &[(&str, &str)]) -> Output {
-    let (flow, node) = split(path);
-    let config = &bundled_flow(flow)["nodes"][node]["config"];
-    let mut command = Command::new("sh");
-    command
-        .arg("-c")
-        .arg(config["command"].as_str().expect("tool command"))
-        .current_dir(dir);
-    for (variable, key) in config["env_map"].as_object().into_iter().flatten() {
-        let value = context
-            .iter()
-            .find(|(k, _)| *k == key.as_str().unwrap())
-            .unwrap_or_else(|| panic!("{path}: no context value for {key}"))
-            .1;
-        command.env(variable, value);
-    }
-    command.output().expect("spawn tool")
+    run_tool_with_env(path, dir, context, &[])
 }
 
 /// The single JSON object a JSON-mode tool printed at exit 0; its decision
@@ -71,11 +57,13 @@ fn assert_execution_error(path: &str, output: &Output) {
 
 fn have(tools: &[&str], test: &str) -> bool {
     for tool in tools {
-        let found = Command::new("sh")
+        let found = Command::new(resolve_posix_shell().expect("POSIX shell"))
             .arg("-c")
             .arg(format!("command -v {tool}"))
             .output()
-            .is_ok_and(|output| output.status.success());
+            .expect("spawn POSIX shell")
+            .status
+            .success();
         if !found {
             eprintln!("skipping {test}: {tool} is not installed");
             return false;
@@ -387,7 +375,7 @@ fn run_tool_with_env(
 ) -> Output {
     let (flow, node) = split(path);
     let config = &bundled_flow(flow)["nodes"][node]["config"];
-    let mut command = Command::new("sh");
+    let mut command = Command::new(resolve_posix_shell().expect("POSIX shell"));
     command
         .arg("-c")
         .arg(config["command"].as_str().expect("tool command"))
@@ -427,6 +415,106 @@ fn init_git_repo(repo: &Path) {
             .status()
             .unwrap()
             .success());
+    }
+}
+
+#[test]
+fn change_tools_preserve_backslashes_in_workdir_json() {
+    if !have(&["jq", "git"], "change_tools_preserve_backslashes") {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("project");
+    std::fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo);
+    // Literal backslashes on Unix, native separators on Windows.
+    let work = temp.path().join(r"dev\.spark\work");
+    let work = work.to_str().unwrap();
+    let env = [("SPARK_PROJECT_WORK_DIR", work)];
+    for (flow, run) in [
+        ("focused-change", "focused"),
+        ("implement-change", "implement"),
+    ] {
+        let tool = format!("software-development/{flow}/prepare_workspace");
+        let out = run_tool_with_env(
+            &tool,
+            &repo,
+            &[
+                ("internal.run_id", run),
+                ("context.task.base_ref", "HEAD"),
+                ("context.task.artifact_path", "seed.txt"),
+            ],
+            &env,
+        );
+        assert!(
+            out.status.success(),
+            "{tool}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let prepared: Value = serde_json::from_slice(&out.stdout).expect("workspace JSON");
+        assert_eq!(prepared["path"], format!("{work}/checkouts/{run}"));
+    }
+
+    // Give prepare_integration a real source commit ahead of the target.
+    assert!(Command::new("git")
+        .args(["commit", "--allow-empty", "-m", "change"])
+        .current_dir(format!("{work}/checkouts/focused"))
+        .status()
+        .unwrap()
+        .success());
+    let tool = "software-development/merge-change/prepare_integration";
+    let out = run_tool_with_env(
+        tool,
+        &repo,
+        &[
+            ("internal.run_id", "merge"),
+            ("context.request.source_ref", "spark/focused-change/focused"),
+        ],
+        &env,
+    );
+    assert_eq!(
+        decision_output(tool, &out)["path"],
+        format!("{work}/integrations/merge")
+    );
+}
+
+#[test]
+fn prepare_workspace_rejects_windows_artifact_and_spec_paths() {
+    if !have(&["jq", "git"], "prepare_workspace_rejects_windows_paths") {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    init_git_repo(temp.path());
+    let work = temp.path().join("work");
+    for tool in [
+        "software-development/implement-change/prepare_workspace",
+        "software-development/spec-implementation/implement-spec/prepare_workspace",
+    ] {
+        for bad in [
+            r"docs\..\seed.txt",
+            r"docs\seed.txt",
+            "C:/seed.txt",
+            "d:seed.txt",
+        ] {
+            let out = run_tool_with_env(
+                tool,
+                temp.path(),
+                &[
+                    ("internal.run_id", "bad"),
+                    ("context.task.base_ref", "HEAD"),
+                    ("context.task.artifact_path", bad),
+                    ("context.request.spec_path", bad),
+                ],
+                &[("SPARK_PROJECT_WORK_DIR", work.to_str().unwrap())],
+            );
+            assert_execution_error(tool, &out);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains("expected a repository-relative file"),
+                "{tool} {bad:?}: {stderr}"
+            );
+            assert!(!work.exists());
+        }
     }
 }
 

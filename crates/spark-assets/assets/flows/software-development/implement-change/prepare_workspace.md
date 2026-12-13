@@ -47,7 +47,7 @@ check_artifact_path() {
 }
 if [ -n "$artifact" ]; then
   case "$artifact" in
-    /*|*/) fail_artifact "expected a repository-relative file: $artifact" ;;
+    /*|*/|*\\*|[A-Za-z]:*) fail_artifact "expected a repository-relative file: $artifact" ;;
   esac
   check_artifact_path "$repo_root"
   [ -f "$repo_root/$artifact" ] && [ -r "$repo_root/$artifact" ] ||
