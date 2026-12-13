@@ -46,8 +46,10 @@ check_artifact_path() {
   done
 }
 if [ -n "$artifact" ]; then
+  # Avoid backslash escaping through Git Bash's command line and jq's Windows line endings.
+  backslash=$(jq -jn '[92] | implode')
   case "$artifact" in
-    /*|*/|*\\*|[A-Za-z]:*) fail_artifact "expected a repository-relative file: $artifact" ;;
+    /*|*/|*"$backslash"*|[A-Za-z]:*) fail_artifact "expected a repository-relative file: $artifact" ;;
   esac
   check_artifact_path "$repo_root"
   [ -f "$repo_root/$artifact" ] && [ -r "$repo_root/$artifact" ] ||

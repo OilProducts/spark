@@ -30,8 +30,10 @@ repo_root=$(git rev-parse --show-toplevel)
 spec_path=$SPARK_SPEC_PATH
 fail_spec() { echo "spec_path: $*" >&2; exit 1; }
 [ -n "$spec_path" ] || fail_spec "must be non-empty"
+# Avoid backslash escaping through Git Bash's command line and jq's Windows line endings.
+backslash=$(jq -jn '[92] | implode')
 case "$spec_path" in
-  /*|*/|*\\*|[A-Za-z]:*) fail_spec "expected a repository-relative file: $spec_path" ;;
+  /*|*/|*"$backslash"*|[A-Za-z]:*) fail_spec "expected a repository-relative file: $spec_path" ;;
 esac
 # Reject symlinks in every component, including dangling destination links.
 check_spec_path() {
