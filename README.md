@@ -103,6 +103,8 @@ flowchart LR
 | --- | --- |
 | Rust stable toolchain with Cargo | Builds the workspace |
 | Node.js 20+ and npm | Builds the frontend |
+| `git` on `PATH` (Git for Windows on Windows) | Bundled flow tool nodes manage branches and worktrees |
+| `jq` on `PATH` | Bundled flow tool nodes read and write JSON |
 | `codex` CLI on `PATH` | Codex-backed handlers and project chat flows. Sign in from **Settings → Codex connection → Connect Codex** |
 | `just` | The documented convenience commands |
 
@@ -122,14 +124,6 @@ spark-server init
 spark-server serve --host 127.0.0.1 --port 8000
 ```
 
-On Linux, manage the background user service with:
-
-```bash
-spark-server service install
-spark-server service status
-spark-server service remove
-```
-
 > [!NOTE]
 > Every Spark process (the desktop app, `spark-server` and the `spark` CLI) uses one data directory: `$SPARK_HOME` when it is set, else `~/.spark`. Agents receive it as `SPARK_HOME` and keep their own homes under `$SPARK_HOME/runtime/<agent>`. See [persisted settings](docs/configuration.md) for the supported configuration scopes, revision-checked saves, and migration boundaries.
 
@@ -140,14 +134,7 @@ spark-server service remove
 
 Codex and Claude Code are built in; sign in or configure their binaries in **Settings → Models & accounts → Agent harnesses**. To add another coding agent that speaks the Agent Client Protocol (ACP) — such as OpenCode, Antigravity (`agy`), Gemini CLI, or Goose — click **Add ACP harness** (starter templates are included), or configure `[agents.acp_harnesses.<id>]` in `$SPARK_HOME/config/spark.toml`. See [ACP harnesses](docs/configuration.md#acp-harnesses) for fields, pinned-instruction templates, and CLI updates.
 
-For ACP harnesses, store harness-specific secrets in `[agents.acp_harnesses.<id>.env]`. For background `spark-server` service runs, any extra host environment variables needed by your harness CLIs can live outside project repositories in `$SPARK_HOME/config/provider.env` (loaded automatically by the service when present):
-
-```bash
-mkdir -p ~/.spark/config
-chmod 700 ~/.spark/config
-$EDITOR ~/.spark/config/provider.env
-chmod 600 ~/.spark/config/provider.env
-```
+For ACP harnesses, store harness-specific secrets in `[agents.acp_harnesses.<id>.env]`.
 
 ## Development
 

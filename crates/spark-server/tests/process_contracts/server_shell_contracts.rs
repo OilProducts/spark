@@ -23,16 +23,15 @@ fn starter_flow_files() -> Vec<String> {
 }
 
 const TOP_LEVEL_HELP: &str = concat!(
-    "usage: spark-server [-h] {serve,init,service} ...\n",
+    "usage: spark-server [-h] {serve,init} ...\n",
     "\n",
     "Spark operator CLI\n",
     "\n",
     "positional arguments:\n",
-    "  {serve,init,service}\n",
+    "  {serve,init}\n",
     "    serve               Start the Spark API server\n",
     "    init                Initialize Spark runtime directories and seed packaged\n",
     "                        flows\n",
-    "    service             Manage the installed Spark user service\n",
     "\n",
     "options:\n",
     "  -h, --help            show this help message and exit\n",
@@ -108,34 +107,15 @@ fn cargo_installed_server_process_init_uses_default_home_without_source_checkout
 }
 
 #[test]
-fn service_install_source_checkout_guard_matches_runtime_home_contract() {
-    let env = BTreeMap::new();
-    let output = run_with_args_and_env(["spark-server", "service", "install"], &env);
-
-    assert_eq!(output.exit_code, 1);
-    assert_eq!(output.stdout, "");
-    assert!(output
-        .stderr
-        .starts_with("Refusing to use default runtime home ~/.spark from a source checkout"));
-    assert!(output
-        .stderr
-        .contains("before `spark-server service install`"));
-}
-
-#[test]
-fn service_install_rejects_invalid_port_as_usage_error() {
-    let env = BTreeMap::new();
-    let output = run_with_args_and_env(
-        ["spark-server", "service", "install", "--port", "not-a-port"],
-        &env,
-    );
+fn service_is_an_unknown_command() {
+    let output = run_with_args_and_env(["spark-server", "service"], &BTreeMap::new());
 
     assert_eq!(output.exit_code, 2);
     assert_eq!(output.stdout, "");
     assert_eq!(
         output.stderr,
-        "usage: spark-server [-h] {serve,init,service} ...\n\
-spark-server: error: argument --port: invalid int value: 'not-a-port'\n"
+        "usage: spark-server [-h] {serve,init} ...\n\
+spark-server: error: argument command: invalid choice: 'service'\n"
     );
 }
 

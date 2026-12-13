@@ -1,11 +1,10 @@
 #![forbid(unsafe_code)]
 
-//! `spark-server` command shell: `serve`, `init`, and `service`.
+//! `spark-server` command shell: `serve` and `init`.
 
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use spark_common::debug::{codex_jsonrpc_trace_enabled_with_env, ENV_SPARK_DEBUG_CODEX_JSONRPC};
 use spark_common::logging::init_spark_logging;
@@ -23,19 +22,17 @@ use tracing::Level;
 
 const EXIT_GENERAL_FAILURE: i32 = 1;
 const EXIT_USAGE_ERROR: i32 = 2;
-const SERVICE_UNIT_NAME: &str = "spark.service";
 
 const TOP_LEVEL_HELP: &str = concat!(
-    "usage: spark-server [-h] {serve,init,service} ...\n",
+    "usage: spark-server [-h] {serve,init} ...\n",
     "\n",
     "Spark operator CLI\n",
     "\n",
     "positional arguments:\n",
-    "  {serve,init,service}\n",
+    "  {serve,init}\n",
     "    serve               Start the Spark API server\n",
     "    init                Initialize Spark runtime directories and seed packaged\n",
     "                        flows\n",
-    "    service             Manage the installed Spark user service\n",
     "\n",
     "options:\n",
     "  -h, --help            show this help message and exit\n",
@@ -56,15 +53,6 @@ const INIT_HELP: &str = concat!(
     "usage: spark-server init [-h] [--data-dir DATA_DIR]\n",
     "\n",
     "Initialize Spark runtime directories and seed packaged flows.\n",
-    "\n",
-    "options:\n",
-    "  -h, --help  show this help message and exit\n",
-);
-
-const SERVICE_HELP: &str = concat!(
-    "usage: spark-server service [-h] {install,remove,status} ...\n",
-    "\n",
-    "Manage the installed Spark user service.\n",
     "\n",
     "options:\n",
     "  -h, --help  show this help message and exit\n",
@@ -107,14 +95,6 @@ struct ServeArgs {
     host: Option<String>,
     port: Option<u16>,
     debug_codex_jsonrpc: bool,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-struct ServiceInstallArgs {
-    data_dir: Option<PathBuf>,
-    ui_dir: Option<PathBuf>,
-    host: String,
-    port: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,7 +159,6 @@ fn run_server_shell(args: &[String], env: &impl Environment) -> CommandOutput {
         match args[0].as_str() {
             "serve" => return CommandOutput::stdout(0, SERVE_HELP),
             "init" => return CommandOutput::stdout(0, INIT_HELP),
-            "service" => return CommandOutput::stdout(0, SERVICE_HELP),
             _ => {}
         }
     }
@@ -187,7 +166,6 @@ fn run_server_shell(args: &[String], env: &impl Environment) -> CommandOutput {
     match args[0].as_str() {
         "serve" => run_serve_shell(args, env),
         "init" => run_init_shell(args, env),
-        "service" => run_service_shell(args, env),
         _ => usage_error(format!("argument command: invalid choice: '{}'", args[0])),
     }
 }
@@ -229,32 +207,6 @@ fn run_init_shell(args: &[String], env: &impl Environment) -> CommandOutput {
     }
 }
 
-fn run_service_shell(args: &[String], env: &impl Environment) -> CommandOutput {
-    let Some(service_command) = args.get(1).map(String::as_str) else {
-        return usage_error("service requires a subcommand");
-    };
-
-    match service_command {
-        "install" => {
-            let install_args = match parse_service_install_args(&args[2..]) {
-                Ok(args) => args,
-                Err(message) => return usage_error(message),
-            };
-            if let Some(guard_output) = enforce_runtime_home_guard(
-                "spark-server service install",
-                install_args.data_dir.as_deref(),
-                env,
-            ) {
-                return guard_output;
-            }
-            run_service_install(&install_args, env)
-        }
-        "remove" => run_service_remove(env),
-        "status" => run_service_status(env),
-        _ => usage_error("service requires a subcommand"),
-    }
-}
-
 fn initialize_runtime(
     args: &InitArgs,
     env: &impl Environment,
@@ -263,20 +215,6 @@ fn initialize_runtime(
         &RuntimeInitializationOptions {
             data_dir: args.data_dir.clone(),
             ui_dir: None,
-        },
-        env,
-    )
-}
-
-fn initialize_runtime_with_ui(
-    args: &InitArgs,
-    ui_dir: Option<PathBuf>,
-    env: &impl Environment,
-) -> std::result::Result<SparkSettings, String> {
-    initialize_runtime_with_options(
-        &RuntimeInitializationOptions {
-            data_dir: args.data_dir.clone(),
-            ui_dir,
         },
         env,
     )
@@ -299,292 +237,6 @@ pub fn initialize_runtime_with_options(
 
     write_bundled_library(&settings)?;
     Ok(settings)
-}
-
-fn run_service_install(args: &ServiceInstallArgs, env: &impl Environment) -> CommandOutput {
-    let systemctl = match require_systemd_user_support(env) {
-        Ok(path) => path,
-        Err(message) => return CommandOutput::stderr(EXIT_GENERAL_FAILURE, format!("{message}\n")),
-    };
-    let init_args = InitArgs {
-        data_dir: args.data_dir.clone(),
-    };
-    let settings = match initialize_runtime_with_ui(&init_args, args.ui_dir.clone(), env) {
-        Ok(result) => result,
-        Err(message) => return CommandOutput::stderr(EXIT_GENERAL_FAILURE, format!("{message}\n")),
-    };
-
-    let unit_path = service_unit_path(env);
-    let current_exe = match std::env::current_exe() {
-        Ok(path) => path,
-        Err(error) => {
-            return CommandOutput::stderr(
-                EXIT_GENERAL_FAILURE,
-                format!("Unable to resolve spark-server executable: {error}\n"),
-            )
-        }
-    };
-    let unit = build_service_unit(
-        &settings,
-        &args.host,
-        args.port,
-        &current_exe,
-        env.get_var("PATH").unwrap_or_default().as_str(),
-    );
-
-    if let Some(parent) = unit_path.parent() {
-        if let Err(error) = fs::create_dir_all(parent) {
-            return CommandOutput::stderr(EXIT_GENERAL_FAILURE, format!("{error}\n"));
-        }
-    }
-    if let Err(error) = fs::write(&unit_path, unit) {
-        return CommandOutput::stderr(EXIT_GENERAL_FAILURE, format!("{error}\n"));
-    }
-
-    for invocation in [
-        vec!["daemon-reload"],
-        vec!["enable", SERVICE_UNIT_NAME],
-        vec!["restart", SERVICE_UNIT_NAME],
-    ] {
-        if let Err(output) = run_systemctl_checked(&systemctl, &invocation) {
-            return output;
-        }
-    }
-
-    CommandOutput::stdout(
-        0,
-        format!(
-            "Installed Spark user service: {}\nService name: {}\nListening on http://{}:{}\nInitialized Spark at {}\nBundled library: {}\n",
-            unit_path.display(),
-            SERVICE_UNIT_NAME,
-            args.host,
-            args.port,
-            settings.data_dir.display(),
-            settings.bundled_dir().display(),
-        ),
-    )
-}
-
-fn run_service_remove(env: &impl Environment) -> CommandOutput {
-    let systemctl = match require_systemd_user_support(env) {
-        Ok(path) => path,
-        Err(message) => return CommandOutput::stderr(EXIT_GENERAL_FAILURE, format!("{message}\n")),
-    };
-    let unit_path = service_unit_path(env);
-
-    let _ = run_systemctl_unchecked(&systemctl, &["disable", "--now", SERVICE_UNIT_NAME]);
-    if unit_path.exists() {
-        if let Err(error) = fs::remove_file(&unit_path) {
-            return CommandOutput::stderr(EXIT_GENERAL_FAILURE, format!("{error}\n"));
-        }
-    }
-    if let Err(output) = run_systemctl_checked(&systemctl, &["daemon-reload"]) {
-        return output;
-    }
-    let _ = run_systemctl_unchecked(&systemctl, &["reset-failed", SERVICE_UNIT_NAME]);
-
-    CommandOutput::stdout(
-        0,
-        format!("Removed Spark user service: {}\n", unit_path.display()),
-    )
-}
-
-fn run_service_status(env: &impl Environment) -> CommandOutput {
-    let systemctl = match require_systemd_user_support(env) {
-        Ok(path) => path,
-        Err(message) => return CommandOutput::stderr(EXIT_GENERAL_FAILURE, format!("{message}\n")),
-    };
-    match run_systemctl_unchecked(
-        &systemctl,
-        &["--no-pager", "--full", "status", SERVICE_UNIT_NAME],
-    ) {
-        Ok(output) => output,
-        Err(message) => CommandOutput::stderr(EXIT_GENERAL_FAILURE, format!("{message}\n")),
-    }
-}
-
-fn require_systemd_user_support(env: &impl Environment) -> std::result::Result<PathBuf, String> {
-    if std::env::consts::OS != "linux" {
-        return Err(
-            "Spark service management currently supports Linux user services via systemd only."
-                .to_string(),
-        );
-    }
-    find_on_path("systemctl", env).ok_or_else(|| "systemctl is not available on PATH.".to_string())
-}
-
-fn service_unit_path(env: &impl Environment) -> PathBuf {
-    let config_home = env
-        .get_var("XDG_CONFIG_HOME")
-        .filter(|value| !value.is_empty())
-        .map(|value| expand_tilde_with_env(&value, env))
-        .unwrap_or_else(|| {
-            env.get_var("HOME")
-                .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-                .unwrap_or_else(|| PathBuf::from("~"))
-                .join(".config")
-        });
-    config_home
-        .join("systemd")
-        .join("user")
-        .join(SERVICE_UNIT_NAME)
-}
-
-fn build_service_unit(
-    settings: &SparkSettings,
-    host: &str,
-    port: u16,
-    binary_path: &Path,
-    path_env: &str,
-) -> String {
-    let provider_env_file = settings.config_dir.join("provider.env");
-    let mut service_environment = vec![
-        quote_systemd_arg(format!("PATH={path_env}")),
-        quote_systemd_arg(format!("SPARK_HOME={}", settings.data_dir.display())),
-    ];
-    if let Some(ui_dir) = settings.ui_dir.as_deref() {
-        service_environment.push(quote_systemd_arg(format!(
-            "SPARK_UI_DIR={}",
-            ui_dir.display()
-        )));
-    }
-
-    let mut exec_args = vec![
-        binary_path.to_string_lossy().into_owned(),
-        "serve".to_string(),
-        "--host".to_string(),
-        host.to_string(),
-        "--port".to_string(),
-        port.to_string(),
-        "--data-dir".to_string(),
-        settings.data_dir.to_string_lossy().into_owned(),
-    ];
-    if let Some(ui_dir) = settings.ui_dir.as_deref() {
-        exec_args.push("--ui-dir".to_string());
-        exec_args.push(ui_dir.to_string_lossy().into_owned());
-    }
-    let exec_start = exec_args
-        .into_iter()
-        .map(quote_systemd_arg)
-        .collect::<Vec<_>>()
-        .join(" ");
-
-    let mut lines = vec![
-        "[Unit]".to_string(),
-        "Description=Spark workspace server".to_string(),
-        "After=network.target".to_string(),
-        String::new(),
-        "[Service]".to_string(),
-        "Type=simple".to_string(),
-        "Restart=on-failure".to_string(),
-        "RestartSec=2".to_string(),
-        format!("EnvironmentFile=-{}", provider_env_file.display()),
-    ];
-    lines.extend(
-        service_environment
-            .into_iter()
-            .map(|entry| format!("Environment={entry}")),
-    );
-    lines.extend([
-        format!("ExecStart={exec_start}"),
-        String::new(),
-        "[Install]".to_string(),
-        "WantedBy=default.target".to_string(),
-        String::new(),
-    ]);
-    lines.join("\n")
-}
-
-fn quote_systemd_arg(value: impl AsRef<str>) -> String {
-    let escaped = value
-        .as_ref()
-        .replace('%', "%%")
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
-    if escaped.is_empty() || escaped.chars().any(char::is_whitespace) {
-        format!("\"{escaped}\"")
-    } else {
-        escaped
-    }
-}
-
-fn run_systemctl_checked(
-    systemctl: &Path,
-    args: &[&str],
-) -> std::result::Result<(), CommandOutput> {
-    match run_systemctl_unchecked(systemctl, args) {
-        Ok(output) if output.exit_code == 0 => Ok(()),
-        Ok(output) => {
-            let details = output.stderr.trim();
-            let stdout_details = output.stdout.trim();
-            let message = if !details.is_empty() {
-                details.to_string()
-            } else if !stdout_details.is_empty() {
-                stdout_details.to_string()
-            } else {
-                format!("systemctl exited with status {}", output.exit_code)
-            };
-            Err(CommandOutput::stderr(
-                EXIT_GENERAL_FAILURE,
-                format!("{message}\n"),
-            ))
-        }
-        Err(message) => Err(CommandOutput::stderr(
-            EXIT_GENERAL_FAILURE,
-            format!("{message}\n"),
-        )),
-    }
-}
-
-fn run_systemctl_unchecked(
-    systemctl: &Path,
-    args: &[&str],
-) -> std::result::Result<CommandOutput, String> {
-    let output = Command::new(systemctl)
-        .arg("--user")
-        .args(args)
-        .output()
-        .map_err(|error| error.to_string())?;
-    Ok(CommandOutput {
-        exit_code: output.status.code().unwrap_or(EXIT_GENERAL_FAILURE),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    })
-}
-
-fn find_on_path(name: &str, env: &impl Environment) -> Option<PathBuf> {
-    let path = env.get_var("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        let candidate = dir.join(name);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-#[cfg(unix)]
-fn is_executable_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-
-    path.is_file()
-        && fs::metadata(path)
-            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn is_executable_file(path: &Path) -> bool {
-    path.is_file()
-}
-
-fn expand_tilde_with_env(value: &str, env: &impl Environment) -> PathBuf {
-    let expanded = spark_common::paths::expand_tilde_with_env(Path::new(value), env);
-    if expanded != Path::new(value) {
-        return expanded;
-    }
-    spark_common::paths::expand_tilde_with_env(Path::new(value), &ProcessEnvironment)
 }
 
 pub fn build_serve_configuration_from_args(
@@ -896,30 +548,6 @@ fn parse_serve_args(args: &[String]) -> std::result::Result<ServeArgs, String> {
     Ok(parsed)
 }
 
-fn parse_service_install_args(args: &[String]) -> std::result::Result<ServiceInstallArgs, String> {
-    let mut parsed = ServiceInstallArgs {
-        host: "127.0.0.1".to_string(),
-        port: 8000,
-        ..ServiceInstallArgs::default()
-    };
-    let mut index = 0;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--data-dir" => parsed.data_dir = Some(next_path(args, &mut index, "--data-dir")?),
-            "--ui-dir" => parsed.ui_dir = Some(next_path(args, &mut index, "--ui-dir")?),
-            "--host" => parsed.host = next_value(args, &mut index, "--host")?,
-            "--port" => {
-                let value = next_value(args, &mut index, "--port")?;
-                parsed.port = value
-                    .parse::<u16>()
-                    .map_err(|_| format!("argument --port: invalid int value: '{value}'"))?;
-            }
-            unknown => return Err(format!("unrecognized arguments: {unknown}")),
-        }
-    }
-    Ok(parsed)
-}
-
 fn next_path(
     args: &[String],
     index: &mut usize,
@@ -948,7 +576,7 @@ fn usage_error(message: impl AsRef<str>) -> CommandOutput {
     CommandOutput::stderr(
         EXIT_USAGE_ERROR,
         format!(
-            "usage: spark-server [-h] {{serve,init,service}} ...\n\
+            "usage: spark-server [-h] {{serve,init}} ...\n\
 spark-server: error: {}\n",
             message.as_ref()
         ),
@@ -967,30 +595,5 @@ fn write_process_output(output: &CommandOutput) {
     }
     if !output.stderr.is_empty() {
         let _ = std::io::stderr().write_all(output.stderr.as_bytes());
-    }
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
-    use super::*;
-
-    #[test]
-    fn find_on_path_returns_only_executable_files_on_path() {
-        let temp = tempfile::tempdir().unwrap();
-        let (empty, bin) = (temp.path().join("empty"), temp.path().join("bin"));
-        fs::create_dir_all(&empty).unwrap();
-        fs::create_dir_all(&bin).unwrap();
-        let tool = bin.join("systemctl");
-        fs::write(&tool, "#!/bin/sh\n").unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::write(bin.join("notes"), "").unwrap();
-        let path = std::env::join_paths([&empty, &bin]).unwrap();
-        let env = [("PATH".to_string(), path.into_string().unwrap())];
-
-        assert_eq!(find_on_path("systemctl", &env), Some(tool));
-        assert_eq!(find_on_path("notes", &env), None, "no execute bit");
-        assert_eq!(find_on_path("missing", &env), None);
     }
 }

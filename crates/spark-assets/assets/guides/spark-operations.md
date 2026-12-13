@@ -311,7 +311,7 @@ Trigger operation notes:
 - An action's `mode` is `static` (launch `flow_name` in the trigger's project, the default), `mission` (deliver to `mission_id` in the trigger's project), or `role` (deliver to the standing role `role` in the trigger's project). `flow_event` triggers fire only for runs in their own project.
 - Production trigger runtime state, dispatch provenance, and live trigger events are emitted by the Rust trigger runtime. The browser/operator stream observes trigger changes through `/workspace/api/live/events` with `triggers_project_path`.
 
-## Packaged, Service, And Container Operation
+## Packaged And Container Operation
 
 Foreground packaged runtime:
 
@@ -320,18 +320,9 @@ spark-server init
 spark-server serve --host 127.0.0.1 --port 8000
 ```
 
-Linux user service (binds `127.0.0.1` by default; read the network-exposure rule below before passing `--host 0.0.0.0`):
-
-```bash
-spark-server service install --host 127.0.0.1 --port 8000
-spark-server service status
-spark-server service remove
-```
-
 Operational rules:
 
 - Every Spark process, desktop, server and CLI alike, uses one data directory: `$SPARK_HOME` when it is set, else `~/.spark`. `spark-server --data-dir` overrides it for that server. Agents receive the server's data directory as `SPARK_HOME`, and their homes are `$SPARK_HOME/runtime/<agent>`.
-- The service loads provider secrets from `$SPARK_HOME/config/provider.env` when that file exists.
 - Open the one-time **Spark local UI** link printed at startup. For another browser, open the local origin and paste the current token from `$SPARK_HOME/runtime/owner.token`. Keep both private. Restarting Spark rotates the token and ends browser sessions. Desktop signs in automatically.
 - Protected routes require credentials even on loopback. The human CLI reads the owner token automatically for direct local HTTP origins when no manual token or agent session is set. Owner access requires a direct loopback connection, a matching Host and no forwarding headers. Browser sessions also require a matching Origin and non-cross-site fetch metadata when present. Agents use their own session tokens. Remote callers need a paired token (see Link Environments).
 - Anyone who can reach the listener can load the page and assets or read `GET /environment`. Browser sign-in, pairing and webhook ingress check their own credentials.
@@ -348,7 +339,6 @@ private history.
 P/definitions/{flows,roles,playbooks,triggers}/   authored; shareable, normally committed
 H/definitions/{flows,roles,playbooks}/            user definitions; shared across projects, never rewritten on start
 H/config/spark.toml                              installation settings
-H/config/provider.env                            provider secrets, operator-managed
 H/state.sqlite3                                  private records (SQLite files beside it)
 H/projects/<project-id>/
   conversations/<conversation-id>/               attachments, full tool outputs, traces
