@@ -486,7 +486,7 @@ pub(crate) fn candidate_lan_origins(bound_addr: SocketAddr) -> Vec<String> {
         return vec![format_https_origin(bound_addr.ip(), bound_addr.port())];
     }
     let hostname = spark_common::raw_hostname();
-    let ips = discover_lan_ipv4s();
+    let ips = ordered_lan_ipv4s(primary_ipv4(), platform_interface_ipv4s());
     collect_lan_origins(bound_addr, hostname.as_deref(), &ips)
 }
 
@@ -561,58 +561,120 @@ pub fn collect_lan_origins(
     origins
 }
 
-/// Discovers non-loopback, non-link-local IPv4 addresses on this host without
-/// performing any DNS lookups or transmitting network traffic.
-fn discover_lan_ipv4s() -> Vec<Ipv4Addr> {
-    let mut ips = Vec::new();
-    // Primary outbound IPv4 from the kernel routing table (UDP connect sends no packets).
-    if let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) {
-        if socket.connect(("192.0.2.1", 80)).is_ok() {
-            if let Ok(SocketAddr::V4(addr)) = socket.local_addr() {
-                let ip = *addr.ip();
-                if is_candidate_lan_ipv4(ip) {
-                    ips.push(ip);
-                }
-            }
+/// UDP connect asks the kernel for its outbound address without sending packets.
+fn primary_ipv4() -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect(("192.0.2.1", 80)).ok()?;
+    match socket.local_addr().ok()? {
+        SocketAddr::V4(addr) => Some(*addr.ip()),
+        SocketAddr::V6(_) => None,
+    }
+}
+
+struct InterfaceIpv4 {
+    ip: Ipv4Addr,
+    // ponytail: adapter names are hints, so keep virtual addresses as fallbacks.
+    is_virtual: bool,
+}
+
+fn ordered_lan_ipv4s(
+    primary: Option<Ipv4Addr>,
+    mut interfaces: Vec<InterfaceIpv4>,
+) -> Vec<Ipv4Addr> {
+    // Keep OS order within each group. collect_lan_origins filters and deduplicates before capping.
+    interfaces.sort_by_key(|interface| interface.is_virtual);
+    primary
+        .into_iter()
+        .chain(interfaces.into_iter().map(|interface| interface.ip))
+        .collect()
+}
+
+fn interface_output(program: &str, args: &[&str]) -> String {
+    match spark_common::background_command(program)
+        .args(args)
+        .output()
+    {
+        Ok(output) if output.status.success() => {
+            return String::from_utf8_lossy(&output.stdout).into_owned()
+        }
+        Ok(output) => eprintln!(
+            "LAN interface discovery via {program} failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+        Err(error) => eprintln!("LAN interface discovery via {program} failed: {error}"),
+    }
+    String::new()
+}
+
+#[cfg(windows)]
+fn platform_interface_ipv4s() -> Vec<InterfaceIpv4> {
+    // Use .NET properties to avoid localized ipconfig labels.
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+foreach ($nic in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+    if ($nic.OperationalStatus -ne 'Up') { continue }
+    foreach ($ip in $nic.GetIPProperties().UnicastAddresses) {
+        if ($ip.Address.AddressFamily -eq 'InterNetwork') {
+            '{0} {1} {2}' -f $ip.Address, $nic.Name, $nic.Description
         }
     }
-    for ip in platform_interface_ipv4s() {
-        if is_candidate_lan_ipv4(ip) && !ips.contains(&ip) {
-            ips.push(ip);
-        }
-    }
-    ips
+}
+"#;
+    parse_windows_ipv4s(&interface_output(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-Command", script],
+    ))
+}
+
+#[cfg(any(windows, test))]
+fn parse_windows_ipv4s(text: &str) -> Vec<InterfaceIpv4> {
+    text.lines()
+        .filter_map(|line| {
+            let (address, adapter) = line.split_once(' ')?;
+            let adapter = adapter.to_ascii_lowercase();
+            let is_virtual = [
+                "vethernet",
+                "hyper-v",
+                "wsl",
+                "docker",
+                "vmware",
+                "vmnet",
+                "parallels",
+                "virtualbox",
+            ]
+            .iter()
+            .any(|marker| adapter.contains(marker));
+            Some(InterfaceIpv4 {
+                ip: address.parse().ok()?,
+                is_virtual,
+            })
+        })
+        .collect()
 }
 
 #[cfg(target_os = "linux")]
-fn platform_interface_ipv4s() -> Vec<Ipv4Addr> {
-    let mut ips = Vec::new();
-    let Ok(output) = std::process::Command::new("ip")
-        .args(["-4", "-o", "addr", "show", "up", "scope", "global"])
-        .output()
-    else {
-        return ips;
-    };
-    if !output.status.success() {
-        return ips;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    for line in text.lines() {
-        let mut tokens = line.split_whitespace();
-        while let Some(token) = tokens.next() {
-            if token == "inet" {
-                if let Some(cidr) = tokens.next() {
-                    if let Some(addr) = cidr.split('/').next() {
-                        if let Ok(ip) = addr.parse::<Ipv4Addr>() {
-                            ips.push(ip);
-                        }
-                    }
-                }
-                break;
+fn platform_interface_ipv4s() -> Vec<InterfaceIpv4> {
+    parse_linux_ipv4s(&interface_output(
+        "ip",
+        &["-4", "-o", "addr", "show", "up", "scope", "global"],
+    ))
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn parse_linux_ipv4s(text: &str) -> Vec<InterfaceIpv4> {
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let name = fields.nth(1)?;
+            if fields.next()? != "inet" {
+                return None;
             }
-        }
-    }
-    ips
+            let address = fields.next()?.split('/').next()?;
+            unix_interface_ipv4(name, address)
+        })
+        .collect()
 }
 
 #[cfg(any(
@@ -621,45 +683,165 @@ fn platform_interface_ipv4s() -> Vec<Ipv4Addr> {
     target_os = "openbsd",
     target_os = "netbsd"
 ))]
-fn platform_interface_ipv4s() -> Vec<Ipv4Addr> {
-    let mut ips = Vec::new();
-    let Ok(output) = std::process::Command::new("ifconfig").output() else {
-        return ips;
-    };
-    if !output.status.success() {
-        return ips;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("inet ") {
-            if let Some(addr) = rest.split_whitespace().next() {
-                if let Ok(ip) = addr.parse::<Ipv4Addr>() {
-                    ips.push(ip);
-                }
+fn platform_interface_ipv4s() -> Vec<InterfaceIpv4> {
+    parse_ifconfig_ipv4s(&interface_output("ifconfig", &[]))
+}
+
+#[cfg(any(
+    test,
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd"
+))]
+fn parse_ifconfig_ipv4s(text: &str) -> Vec<InterfaceIpv4> {
+    let mut name = None;
+    text.lines()
+        .filter_map(|line| {
+            if !line.starts_with(char::is_whitespace) {
+                name = line.split_once(':').map(|(name, _)| name);
+                return None;
             }
-        }
-    }
-    ips
+            let mut fields = line.split_whitespace();
+            if fields.next()? != "inet" {
+                return None;
+            }
+            unix_interface_ipv4(name?, fields.next()?)
+        })
+        .collect()
+}
+
+#[cfg(any(unix, test))]
+fn unix_interface_ipv4(name: &str, address: &str) -> Option<InterfaceIpv4> {
+    let is_virtual = [
+        "docker", "br-", "veth", "virbr", "bridge", "vnic", "vmnet", "vmenet", "vboxnet",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix));
+    Some(InterfaceIpv4 {
+        ip: address.parse().ok()?,
+        is_virtual,
+    })
 }
 
 #[cfg(not(any(
+    windows,
     target_os = "linux",
     target_os = "macos",
     target_os = "freebsd",
     target_os = "openbsd",
     target_os = "netbsd"
 )))]
-fn platform_interface_ipv4s() -> Vec<Ipv4Addr> {
-    // ponytail: UDP route lookup above already finds the primary LAN IPv4 on
-    // Windows without spawning `ipconfig`; add Win32 adapter enumeration if
-    // multi-homed Windows LAN discovery is ever needed.
+fn platform_interface_ipv4s() -> Vec<InterfaceIpv4> {
     Vec::new()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wildcard_origins(primary: Option<Ipv4Addr>, interfaces: Vec<InterfaceIpv4>) -> Vec<String> {
+        collect_lan_origins(
+            SocketAddr::from(([0, 0, 0, 0], 45678)),
+            Some("box"),
+            &ordered_lan_ipv4s(primary, interfaces),
+        )
+    }
+
+    #[test]
+    fn windows_ranks_by_alias_and_description_before_the_invite_limit() {
+        let interfaces = parse_windows_ipv4s(
+            "172.20.0.1 vEthernet (Default Switch) Adapter\r\n\
+             172.20.0.2 Ethernet 2 Microsoft Hyper-V Virtual Ethernet Adapter\r\n\
+             172.20.0.3 WSL Adapter\r\n\
+             172.20.0.4 DockerNAT Adapter\r\n\
+             172.20.0.5 Ethernet 3 VMware Virtual Ethernet Adapter\r\n\
+             172.20.0.6 Parallels Shared Networking Adapter\r\n\
+             172.20.0.7 VMnet8 Adapter\r\n\
+             172.20.0.8 VirtualBox Host-Only Ethernet Adapter\r\n\
+             127.0.0.1 Loopback Pseudo-Interface 1\r\n\
+             169.254.1.2 Ethernet 4\r\n\
+             invalid Ethernet\r\n\
+             fe80::1 Ethernet\r\n\
+             192.168.1.2 Réseau sans fil Wi-Fi\r\n\
+             192.168.1.3 Réseau sans fil Wi-Fi\r\n\
+             10.1.0.5 Ethernet Realtek PCIe\r\n",
+        );
+        assert_eq!(
+            wildcard_origins(Some(Ipv4Addr::new(10, 1, 0, 5)), interfaces),
+            [
+                "https://box.local:45678",
+                "https://10.1.0.5:45678",
+                "https://192.168.1.2:45678",
+                "https://192.168.1.3:45678",
+                "https://172.20.0.1:45678",
+                "https://172.20.0.2:45678",
+                "https://172.20.0.3:45678",
+                "https://172.20.0.4:45678",
+            ]
+        );
+    }
+
+    #[test]
+    fn linux_keeps_lan_addresses_ahead_of_container_bridges_without_a_route() {
+        let interfaces = parse_linux_ipv4s(
+            "2: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0
+             3: br-abc123    inet 172.18.0.1/16 scope global br-abc123
+             4: veth123@if7    inet 172.19.0.1/24 scope global veth123
+             5: virbr0    inet 192.168.122.1/24 scope global virbr0
+             6: enp3s0    inet6 fe80::1/64 scope link
+             6: enp3s0    inet bad/24 scope global enp3s0
+             6: enp3s0    inet 192.168.0.5/24 brd 192.168.0.255 scope global enp3s0
+             6: enp3s0    inet 192.168.0.5/24 scope global enp3s0
+             7: wlan0    inet 10.0.1.2/24 scope global dynamic wlan0
+             8: ppp0    inet 10.0.2.1 peer 10.0.2.2/32 scope global ppp0",
+        );
+        assert_eq!(
+            wildcard_origins(None, interfaces),
+            [
+                "https://box.local:45678",
+                "https://192.168.0.5:45678",
+                "https://10.0.1.2:45678",
+                "https://10.0.2.1:45678",
+                "https://172.17.0.1:45678",
+                "https://172.18.0.1:45678",
+                "https://172.19.0.1:45678",
+                "https://192.168.122.1:45678",
+            ]
+        );
+    }
+
+    #[test]
+    fn macos_tracks_each_interface_and_preserves_a_virtual_primary() {
+        let interfaces = parse_ifconfig_ipv4s(
+            "  inet 10.9.9.9
+bridge100: flags=8863<UP,BROADCAST,RUNNING> mtu 1500
+    inet 192.168.64.1 netmask 0xffffff00 broadcast 192.168.64.255
+vnic0: flags=8843<UP,BROADCAST,RUNNING> mtu 1500
+    inet 10.211.55.2 netmask 0xffffff00
+vmnet8: flags=8863<UP,BROADCAST,RUNNING> mtu 1500
+    inet 192.168.15.1 netmask 0xffffff00
+vmenet0: flags=8963<UP,BROADCAST,RUNNING> mtu 1500
+    inet 192.168.16.1 netmask 0xffffff00
+en0: flags=8863<UP,BROADCAST,RUNNING> mtu 1500
+    inet6 fe80::1%en0 prefixlen 64
+    inet invalid
+\tinet 10.0.0.8 netmask 0xffffff00 broadcast 10.0.0.255
+    inet 10.0.0.9 netmask 0xffffff00",
+        );
+        assert_eq!(
+            wildcard_origins(Some(Ipv4Addr::new(192, 168, 16, 1)), interfaces),
+            [
+                "https://box.local:45678",
+                "https://192.168.16.1:45678",
+                "https://10.0.0.8:45678",
+                "https://10.0.0.9:45678",
+                "https://192.168.64.1:45678",
+                "https://10.211.55.2:45678",
+                "https://192.168.15.1:45678",
+            ]
+        );
+    }
 
     #[test]
     fn collect_lan_origins_uses_loopback_when_bound_to_loopback() {
