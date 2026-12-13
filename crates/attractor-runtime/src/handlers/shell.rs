@@ -60,7 +60,7 @@ pub(super) fn run_owned_shell_command(
 /// `SPARK_SH`, `CLAUDE_CODE_GIT_BASH_PATH`, `PATH`, beside `git.exe`, or
 /// standard Git install paths), using the legacy WSL `bash.exe` only when no
 /// Git Bash is installed.
-fn resolve_posix_shell() -> std::io::Result<PathBuf> {
+pub fn resolve_posix_shell() -> std::io::Result<PathBuf> {
     #[cfg(not(windows))]
     {
         Ok(PathBuf::from("sh"))

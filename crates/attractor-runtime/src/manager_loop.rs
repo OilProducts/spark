@@ -10,6 +10,7 @@ use attractor_core::{
     RUNTIME_SESSIONS_KEY,
 };
 use serde_json::{json, Value};
+use spark_common::paths::canonicalize_clean;
 
 use crate::events::{
     child_intervention_requested_event, child_invocation_reset_event, child_run_completed_event,
@@ -1680,13 +1681,13 @@ pub(crate) fn resolve_context_workdir(
             candidate.display()
         ));
     }
-    let candidate = fs::canonicalize(&candidate).map_err(|error| {
+    let candidate = canonicalize_clean(&candidate).map_err(|error| {
         format!(
             "Unable to canonicalize {field} directory {}: {error}",
             candidate.display()
         )
     })?;
-    let launch_root = fs::canonicalize(&run_workdir).map_err(|error| {
+    let launch_root = canonicalize_clean(&run_workdir).map_err(|error| {
         format!(
             "Unable to canonicalize run working directory {}: {error}",
             run_workdir.display()
@@ -1716,7 +1717,7 @@ fn git_common_dir(dir: &Path) -> Option<PathBuf> {
     )
     .ok()
     .filter(|text| !text.is_empty())?;
-    fs::canonicalize(&text).ok()
+    canonicalize_clean(&text).ok()
 }
 
 fn resolve_path_from_base(raw_path: impl AsRef<Path>, base_dir: &Path) -> PathBuf {
@@ -2025,4 +2026,17 @@ fn unix_timestamp_seconds() -> f64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs_f64())
         .unwrap_or(0.0)
+}
+
+#[test]
+fn context_workdir_resolves_to_a_clean_canonical_path() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("child")).unwrap();
+    let context = ContextMap::from([("context.dir".into(), json!("child/../child"))]);
+    let resolved =
+        resolve_context_workdir(&context, root.path(), "context.dir", "workdir_key").unwrap();
+    assert_eq!(
+        resolved,
+        canonicalize_clean(root.path()).unwrap().join("child")
+    );
 }

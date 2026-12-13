@@ -22,6 +22,7 @@ pub use runner::{
     HandlerRuntime, RuntimeHandlerFn, RuntimeHandlerRunner, RuntimeThreadSafeHandlerFn,
     TransientEventPublisher,
 };
+pub use shell::resolve_posix_shell;
 pub(crate) use shell::stop_orphaned_tools;
 
 pub const HANDLER_START: &str = "start";

@@ -4371,6 +4371,7 @@ version = "0.1.0"
 dependencies = [
  "attractor-core",
  "attractor-dsl",
+ "attractor-runtime",
  "include_dir",
  "serde_json",
  "spark-common",
