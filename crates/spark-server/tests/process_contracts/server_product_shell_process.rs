@@ -320,23 +320,31 @@ fn http_with_host(
     parse_http_response(&bytes).expect("http response")
 }
 
+#[test]
+fn service_install_help_is_rejected_as_an_unknown_command() {
+    let output = Command::new(env!("CARGO_BIN_EXE_spark-server"))
+        .args(["service", "install", "--help"])
+        .output()
+        .expect("run spark-server");
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("invalid choice: 'service'"));
+}
+
 /// Help prints and exits: it never writes to the Spark home it inherited,
 /// and never reaches a command's own side effects.
 #[test]
 fn subcommand_help_writes_nothing() {
     for (args, usage) in [
-        (vec!["serve", "--help"], "usage: spark-server serve"),
-        (vec!["serve", "-h"], "usage: spark-server serve"),
-        (vec!["init", "--help"], "usage: spark-server init"),
-        (
-            vec!["service", "install", "--help"],
-            "usage: spark-server service",
-        ),
+        (["serve", "--help"], "usage: spark-server serve"),
+        (["serve", "-h"], "usage: spark-server serve"),
+        (["init", "--help"], "usage: spark-server init"),
     ] {
         let temp = tempfile::tempdir().expect("tempdir");
         let spark_home = temp.path().join("spark-home");
         let output = Command::new(env!("CARGO_BIN_EXE_spark-server"))
-            .args(&args)
+            .args(args)
             .env("HOME", temp.path())
             .env("SPARK_HOME", &spark_home)
             .current_dir(temp.path())
