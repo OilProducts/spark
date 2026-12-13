@@ -5,7 +5,9 @@ use serde_json::json;
 use spark_common::events::{
     TurnStreamChannel, TurnStreamEvent, TurnStreamEventKind, TurnStreamSource,
 };
-use spark_common::paths::{ensure_directory, resolve_runtime_workspace_path_with_env};
+use spark_common::paths::{
+    canonicalize_clean, ensure_directory, resolve_runtime_workspace_path_with_env,
+};
 use spark_common::project::{
     build_project_id, normalize_project_path, project_storage_dir, project_work_dir, RunsRoot,
 };
@@ -19,6 +21,17 @@ use spark_common::source_checkout::{
     require_explicit_agent_base_url_with_env, require_explicit_dev_home_with_env,
 };
 
+#[cfg(windows)]
+#[test]
+fn test_process_starts_with_an_isolated_spark_environment() {
+    assert_eq!(std::env::var("SPARK_TEST_ENV_ISOLATED").unwrap(), "1");
+    assert_eq!(
+        PathBuf::from(std::env::var_os("SPARK_HOME").unwrap()),
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("spark-test-home")
+    );
+    assert_eq!(std::env::var_os("SPARK_API_BASE_URL"), None);
+}
+
 #[cfg(unix)]
 fn symlink_dir(original: &Path, link: &Path) {
     std::os::unix::fs::symlink(original, link).expect("symlink dir");
@@ -28,7 +41,7 @@ fn symlink_dir(original: &Path, link: &Path) {
 // under test resolves symlinks, so expectations must start from the physical path.
 fn canonical_tempdir() -> (tempfile::TempDir, PathBuf) {
     let temp = tempfile::tempdir().expect("tempdir");
-    let root = temp.path().canonicalize().expect("canonical tempdir");
+    let root = canonicalize_clean(temp.path()).expect("canonical tempdir");
     (temp, root)
 }
 
@@ -212,9 +225,18 @@ fn directory_creation_errors_use_compatible_message_shape() {
 fn project_identity_matches_slug_and_sha1_contract() {
     // Use a prefix that exists on no platform so resolve(strict=false) semantics
     // keep the path verbatim; /tmp is a symlink on macOS and would change the hash.
-    let project_id = build_project_id("/spark-contract-fixture/Spark Demo!").expect("project id");
-
-    assert_eq!(project_id, "spark-demo-23a3ac05822d");
+    let (path, expected) = if cfg!(windows) {
+        (
+            r"C:\spark-contract-fixture\Spark Demo!",
+            "spark-demo-f1cf8a9ff4dd",
+        )
+    } else {
+        (
+            "/spark-contract-fixture/Spark Demo!",
+            "spark-demo-23a3ac05822d",
+        )
+    };
+    assert_eq!(build_project_id(path).expect("project id"), expected);
     assert_eq!(normalize_project_path("  ").expect("empty normalize"), None);
     assert_eq!(
         build_project_id("  ")
@@ -331,7 +353,10 @@ fn runtime_workspace_path_remaps_host_root_to_existing_runtime_root() {
     let resolved = resolve_runtime_workspace_path_with_env(requested.to_string_lossy(), &env)
         .expect("runtime path");
 
-    assert_eq!(resolved, runtime_file.to_string_lossy());
+    assert_eq!(
+        resolved,
+        canonicalize_clean(runtime_file).unwrap().to_string_lossy()
+    );
 }
 
 #[test]
@@ -353,7 +378,10 @@ fn runtime_workspace_path_keeps_existing_requested_path() {
     let resolved = resolve_runtime_workspace_path_with_env(requested.to_string_lossy(), &env)
         .expect("runtime path");
 
-    assert_eq!(resolved, requested.to_string_lossy());
+    assert_eq!(
+        resolved,
+        canonicalize_clean(requested).unwrap().to_string_lossy()
+    );
 }
 
 #[test]
