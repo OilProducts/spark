@@ -6,14 +6,12 @@
 //!
 //! A test that wants its own Spark home still sets one on its child or through
 //! an env guard; a re-executed test child keeps what its parent chose.
-//!
-//! ponytail: unix only, like the tests' process controls; add a `.CRT$XCU`
-//! section here when the suite runs on Windows.
-#![cfg(unix)]
 
+// MSVC and MinGW call .CRT$XCU entries as void (__cdecl *)(void).
 #[used]
+#[cfg_attr(target_os = "windows", link_section = ".CRT$XCU")]
 #[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")]
-#[cfg_attr(not(target_os = "macos"), link_section = ".init_array")]
+#[cfg_attr(all(unix, not(target_os = "macos")), link_section = ".init_array")]
 static ISOLATE_SPARK_ENV: extern "C" fn() = {
     extern "C" fn isolate() {
         const ISOLATED: &str = "SPARK_TEST_ENV_ISOLATED";
