@@ -79,7 +79,7 @@ if ! git -C "$root" rev-parse --git-dir >/dev/null 2>&1; then
   fi
 fi
 workdirs=$(printf '%s' "$judges" | jq -r '.[].workdir')
-printf '%s\n' "$workdirs" | while IFS= read -r dir; do
+printf '%s\n' "$workdirs" | tr -d '\r' | while IFS= read -r dir; do
   [ -n "$dir" ] || continue
   if ! git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
     git worktree add --detach "$dir" "$branch" >/dev/null

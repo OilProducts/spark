@@ -42,11 +42,11 @@ ids=$(printf '%s' "$SPARK_JUDGES" | jq -re '
     error("judge id must be a non-empty string")
   else .id end
 ')
-printf '%s\n' "$workdirs" | while IFS= read -r dir; do
+printf '%s\n' "$workdirs" | tr -d '\r' | while IFS= read -r dir; do
   [ -n "$dir" ] || continue
   git -C "$dir" checkout --quiet --force --detach "$SPARK_BRANCH"
 done
-printf '%s\n' "$ids" | while IFS= read -r id; do
+printf '%s\n' "$ids" | tr -d '\r' | while IFS= read -r id; do
   [ -n "$id" ] || continue
   mkdir -p "${evidence}/${id}"
 done

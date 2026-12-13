@@ -821,17 +821,24 @@ fn hill_climb_tools_handle_default_and_multi_model_judge_panels() {
     }
     let judges_json = prepared["judges"].to_string();
     let branch = prepared["branch"].as_str().unwrap();
-    let sync_out = run_tool_with_env(
-        SYNC,
-        &repo,
-        &[
-            ("context.workspace.branch", branch),
-            ("context.climb.judges", &judges_json),
-            ("context.climb.round", "2"),
-            ("internal.run_id", run_id),
-        ],
-        &[("SPARK_PROJECT_WORK_DIR", work_str)],
-    );
+    let sync = |judges: &str| {
+        run_tool_with_env(
+            SYNC,
+            &repo,
+            &[
+                ("context.workspace.branch", branch),
+                ("context.climb.judges", judges),
+                ("context.climb.round", "2"),
+                ("internal.run_id", run_id),
+            ],
+            &[("SPARK_PROJECT_WORK_DIR", work_str)],
+        )
+    };
+    // A failed jq extraction must stop sync even if the other field is valid.
+    assert_execution_error(SYNC, &sync(r#"[{"id":"alpha"}]"#));
+    let missing_id = json!([{"workdir": prepared["judges"][0]["workdir"]}]);
+    assert_execution_error(SYNC, &sync(&missing_id.to_string()));
+    let sync_out = sync(&judges_json);
     assert!(
         sync_out.status.success(),
         "{}",
@@ -899,18 +906,18 @@ fn hill_climb_tools_handle_default_and_multi_model_judge_panels() {
     );
 
     // Cleanup removes every judge worktree and keeps climber worktree intact.
-    let clean_out = decision_output(
-        CLEANUP,
-        &run_tool_with_env(
+    let cleanup = |judges: &str| {
+        run_tool(
             CLEANUP,
             &repo,
             &[
-                ("context.climb.judges", &judges_json),
+                ("context.climb.judges", judges),
                 ("context.climb.outcome", "exhausted"),
             ],
-            &[],
-        ),
-    );
+        )
+    };
+    assert_execution_error(CLEANUP, &cleanup("{}"));
+    let clean_out = decision_output(CLEANUP, &cleanup(&judges_json));
     assert_eq!(clean_out, json!({"decision": "exhausted"}));
     for judge in prepared["judges"].as_array().unwrap() {
         assert!(!Path::new(judge["workdir"].as_str().unwrap()).exists());
