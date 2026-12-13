@@ -568,9 +568,13 @@ fn mark_holders(marks: &[PathBuf]) -> std::io::Result<Vec<u32>> {
     } else {
         // Scans the user's processes: macOS `lsof` does not match a FIFO by path.
         let owner = owner_uid(&marks[0])?;
-        let output = Command::new("lsof")
-            .args(["-w", "-F", "pn", "-u", &owner])
-            .output()?;
+        let mut lsof = Command::new("lsof");
+        if cfg!(target_os = "macos") {
+            // Skip host/service lookups and mapped files. Darwin's -X keeps
+            // every descriptor, including marks moved away from 1, 2 or 9.
+            lsof.args(["-n", "-P", "-X"]);
+        }
+        let output = lsof.args(["-w", "-F", "pn", "-u", &owner]).output()?;
         if output.stdout.is_empty() {
             return Err(std::io::Error::other(format!(
                 "lsof listed no processes: {}",
@@ -741,6 +745,38 @@ const TOOL_SETTLE_RETRY: Duration = Duration::from_millis(200);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_the_marker_and_each_redirected_fifo_on_any_descriptor() {
+        use std::io::Read;
+
+        let temp = tempfile::tempdir().unwrap();
+        let marks = tool_marks(&temp.path().join("123"));
+        let mut child = Command::new("sh")
+            .args([
+                "-ec",
+                "touch 123; mkfifo 123.out 123.err; exec 9<123 7<>123.out 8<>123.err; \
+                 echo ready; read wait || true",
+            ])
+            .current_dir(temp.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = [0; 6];
+        child.stdout.take().unwrap().read_exact(&mut ready).unwrap();
+        assert_eq!(&ready, b"ready\n");
+        for mark in &marks {
+            assert_eq!(
+                mark_holders(std::slice::from_ref(mark)).unwrap(),
+                [child.id()]
+            );
+        }
+        assert_eq!(mark_holders(&marks).unwrap(), [child.id()]);
+        assert!(child.wait().unwrap().success());
+        assert!(mark_holders(&marks).unwrap().is_empty());
+    }
 
     #[test]
     fn resolve_posix_shell_ranks_env_override_path_git_sibling_and_standard_paths() {
