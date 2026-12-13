@@ -1,6 +1,6 @@
 //! Sandbox runs of the bundled JSON-mode tool scripts.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use attractor_runtime::handlers::resolve_posix_shell;
@@ -397,6 +397,7 @@ fn run_tool_with_env(
 fn init_git_repo(repo: &Path) {
     for args in [
         &["init"][..],
+        &["config", "core.autocrlf", "false"][..],
         &["config", "user.name", "Contracts"][..],
         &["config", "user.email", "contracts@example.com"][..],
     ] {
@@ -493,6 +494,8 @@ fn prepare_workspace_rejects_windows_artifact_and_spec_paths() {
         for bad in [
             r"docs\..\seed.txt",
             r"docs\seed.txt",
+            r"\seed.txt",
+            r"seed.txt\",
             "C:/seed.txt",
             "d:seed.txt",
         ] {
@@ -555,8 +558,8 @@ fn hill_climb_tools_handle_default_and_multi_model_judge_panels() {
             String::from_utf8_lossy(&prep_out.stderr)
         );
         let prepared: Value = serde_json::from_slice(&prep_out.stdout).expect("prepare json");
-        let root = work_dir.join(format!("checkouts/{run_id}"));
-        let judge_workdir = work_dir.join(format!("checkouts/{run_id}-judge"));
+        let root = PathBuf::from(format!("{work_str}/checkouts/{run_id}"));
+        let judge_workdir = PathBuf::from(format!("{work_str}/checkouts/{run_id}-judge"));
         assert_eq!(
             prepared,
             json!({
@@ -632,7 +635,8 @@ fn hill_climb_tools_handle_default_and_multi_model_judge_panels() {
                 String::from_utf8_lossy(&sync_out.stderr)
             );
             let synced: Value = serde_json::from_slice(&sync_out.stdout).expect("sync json");
-            let expected_evidence = work_dir.join(format!("hill-climb/{run_id}/round-1"));
+            let expected_evidence =
+                PathBuf::from(format!("{work_str}/hill-climb/{run_id}/round-1"));
             assert_eq!(
                 synced,
                 json!({"evidence_dir": expected_evidence.to_str().unwrap()})
@@ -774,7 +778,7 @@ fn hill_climb_tools_handle_default_and_multi_model_judge_panels() {
         String::from_utf8_lossy(&prep_out.stderr)
     );
     let prepared: Value = serde_json::from_slice(&prep_out.stdout).expect("multi prepare json");
-    let root = work_dir.join(format!("checkouts/{run_id}"));
+    let root = PathBuf::from(format!("{work_str}/checkouts/{run_id}"));
     let root_str = root.to_str().unwrap();
     assert_eq!(
         prepared["judges"],
@@ -1269,7 +1273,7 @@ fn spec_implementation_tools_manage_worktree_validate_and_cleanup() {
         std::fs::write(temp.path().join("outside.md"), "outside\n").unwrap();
         std::os::unix::fs::symlink(temp.path(), repo.join("linked")).unwrap();
     }
-    let mut bad_paths = vec![
+    for bad in [
         "",
         "missing.md",
         "/tmp/outside.md",
@@ -1279,10 +1283,9 @@ fn spec_implementation_tools_manage_worktree_validate_and_cleanup() {
         "./docs/spec with space.md",
         ".git/config",
         "untracked.md",
-    ];
-    #[cfg(unix)]
-    bad_paths.push("linked/outside.md");
-    for bad in bad_paths {
+        #[cfg(unix)]
+        "linked/outside.md",
+    ] {
         let out = run_tool_with_env(
             PREPARE,
             &repo,
@@ -1326,7 +1329,7 @@ fn spec_implementation_tools_manage_worktree_validate_and_cleanup() {
         String::from_utf8_lossy(&prep_out.stderr)
     );
     let prepared: Value = serde_json::from_slice(&prep_out.stdout).expect("prepare json");
-    let expected_worktree = work_dir.join("checkouts/spec-1");
+    let expected_worktree = PathBuf::from(format!("{work_str}/checkouts/spec-1"));
     assert_eq!(
         prepared,
         json!({
