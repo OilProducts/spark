@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use serde_json::{json, Value};
 use spark_assets::ResourceSource;
 use spark_common::debug::ENV_SPARK_DEBUG_CODEX_JSONRPC;
+use spark_common::paths::canonicalize_clean;
 use spark_common::settings::SettingsOverrides;
 use spark_server::run_with_args_and_env;
 use spark_server::{
@@ -72,7 +73,7 @@ fn cargo_installed_server_process_init_uses_default_home_without_source_checkout
     // spawn to inherit (exec would hit ETXTBSY), even with TMPDIR on another mount.
     let temp = tempfile::tempdir_in(source_bin.parent().expect("bin dir")).expect("tempdir");
     // Canonicalize: init output prints canonical paths (macOS /var -> /private/var).
-    let root = temp.path().canonicalize().expect("canonical tempdir");
+    let root = canonicalize_clean(temp.path()).expect("canonical tempdir");
     let install_root = root.join("cargo-root");
     let installed_bin = install_root.join("bin/spark-server");
     let home = root.join("home");
@@ -124,7 +125,7 @@ fn init_creates_runtime_layout_and_bundled_library() {
     let env = BTreeMap::new();
     let temp = tempfile::tempdir().expect("tempdir");
     // Canonicalize: init output prints canonical paths (macOS /var -> /private/var).
-    let root = temp.path().canonicalize().expect("canonical tempdir");
+    let root = canonicalize_clean(temp.path()).expect("canonical tempdir");
     let data_dir = root.join("spark-home");
     let bundled = data_dir.join("bundled");
 
@@ -343,7 +344,7 @@ fn serve_configuration_preserves_ui_dir_and_rejects_missing_index() {
     let env = BTreeMap::new();
     let temp = tempfile::tempdir().expect("tempdir");
     // Canonicalize: resolved settings hold canonical paths (macOS /var -> /private/var).
-    let root = temp.path().canonicalize().expect("canonical tempdir");
+    let root = canonicalize_clean(temp.path()).expect("canonical tempdir");
     let data_dir = root.join("spark-home");
     let ui_dir = root.join("ui");
     fs::create_dir_all(&ui_dir).expect("ui dir");
@@ -443,7 +444,7 @@ fn collect_flow_files(root: &Path, current: &Path, files: &mut Vec<String>) {
 #[test]
 fn core_runtime_paths_are_loaded_again_on_restart_and_keep_override_precedence() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let root = temp.path().canonicalize().unwrap();
+    let root = canonicalize_clean(temp.path()).unwrap();
     let home = root.join("home");
     fs::create_dir_all(home.join("config")).unwrap();
     let path = home.join("config/spark.toml");
@@ -516,7 +517,7 @@ fn saved_project_roots_load_with_the_supplied_environment_home() {
         return;
     }
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = canonicalize_clean(temp.path()).unwrap();
     let home = root.join("home");
     fs::create_dir_all(home.join("config")).unwrap();
     let path = home.join("config/spark.toml");
@@ -649,7 +650,7 @@ fn serve_on_all_interfaces_gives_agents_a_loopback_base_url() {
     }
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let root = spark_common::paths::canonicalize_clean(temp.path()).expect("canonical tempdir");
+    let root = canonicalize_clean(temp.path()).expect("canonical tempdir");
     let (ui_dir, home) = (root.join("ui"), root.join("home"));
     fs::create_dir_all(&ui_dir).expect("ui dir");
     fs::create_dir_all(&home).expect("home");
@@ -851,7 +852,7 @@ fn serve_on_ipv6_loopback_brackets_its_agent_and_listening_urls() {
         return;
     }
     let temp = tempfile::tempdir().expect("tempdir");
-    let root = spark_common::paths::canonicalize_clean(temp.path()).expect("canonical");
+    let root = canonicalize_clean(temp.path()).expect("canonical");
     let ui_dir = root.join("ui");
     let home = root.join("home");
     fs::create_dir_all(&ui_dir).expect("ui");

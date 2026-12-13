@@ -648,10 +648,17 @@ mod live_queue_tests {
         spark_workspace::live::validate_live_query(raw).unwrap()
     }
 
+    fn project_path(name: &str) -> String {
+        spark_common::paths::normalize_path(name)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    }
+
     fn chat_thinking(conversation: &str, active: bool) -> LiveEnvelope {
         spark_workspace::live::conversation_event_envelope(
             conversation,
-            "/p",
+            &project_path("p"),
             json!({"delta_kind": "thinking", "turn_id": "t", "active": active}),
         )
     }
@@ -663,7 +670,7 @@ mod live_queue_tests {
         let (_temp, hub) = hub();
         let chat = query(spark_workspace::live::RawLiveQuery {
             conversation_id: Some("chat".to_string()),
-            conversation_project_path: Some("/p".to_string()),
+            conversation_project_path: Some(project_path("p")),
             ..Default::default()
         });
         hub.publish(chat_thinking("chat", true));
@@ -698,7 +705,7 @@ mod live_queue_tests {
                     State(hub),
                     Ok(axum::extract::Query(spark_workspace::live::RawLiveQuery {
                         conversation_id: Some("chat".to_string()),
-                        conversation_project_path: Some("/p".to_string()),
+                        conversation_project_path: Some(project_path("p")),
                         ..Default::default()
                     })),
                 )
@@ -768,9 +775,10 @@ mod live_queue_tests {
     #[test]
     fn open_segment_frames_replay_until_their_segment_ends_or_execution_settles() {
         let (_temp, hub) = hub();
+        let project = project_path("p");
         let chat = query(spark_workspace::live::RawLiveQuery {
             conversation_id: Some("chat".to_string()),
-            conversation_project_path: Some("/p".to_string()),
+            conversation_project_path: Some(project.clone()),
             ..Default::default()
         });
         let texts = |hub: &WorkspaceLiveHub| -> Vec<String> {
@@ -779,11 +787,11 @@ mod live_queue_tests {
                 .map(|envelope| envelope.payload["text"].as_str().unwrap().to_string())
                 .collect()
         };
-        hub.publish(segment_frame("chat", "/p", ("t", "a"), 1, "He"));
-        hub.publish(segment_frame("chat", "/p", ("t", "b"), 2, "Th"));
-        hub.publish(segment_frame("chat", "/p", ("t", "a"), 3, "Hello"));
-        hub.publish(segment_frame("chat", "/p", ("t", "a"), 1, "He"));
-        hub.publish(segment_frame("other", "/p", ("t", "a"), 4, "Elsewhere"));
+        hub.publish(segment_frame("chat", &project, ("t", "a"), 1, "He"));
+        hub.publish(segment_frame("chat", &project, ("t", "b"), 2, "Th"));
+        hub.publish(segment_frame("chat", &project, ("t", "a"), 3, "Hello"));
+        hub.publish(segment_frame("chat", &project, ("t", "a"), 1, "He"));
+        hub.publish(segment_frame("other", &project, ("t", "a"), 4, "Elsewhere"));
         assert_eq!(texts(&hub), ["Th", "Hello"]);
 
         hub.notify_commit(&notice(&[], &[]));
@@ -1091,13 +1099,13 @@ mod live_queue_tests {
         };
         let chat = hub.subscribe_with(query(spark_workspace::live::RawLiveQuery {
             conversation_id: Some("chat".into()),
-            conversation_project_path: Some("/p".into()),
+            conversation_project_path: Some(project_path("p")),
             include_runs_overview: Some("true".into()),
             ..Default::default()
         }));
         let other_project = hub.subscribe_with(query(spark_workspace::live::RawLiveQuery {
             include_conversations: Some("true".into()),
-            conversations_project_path: Some("/q".into()),
+            conversations_project_path: Some(project_path("q")),
             ..Default::default()
         }));
         for _ in 0..SUBSCRIBER_QUEUE_ENVELOPES + 5 {
@@ -1112,7 +1120,7 @@ mod live_queue_tests {
         for revision in 1..=3 {
             hub.notify_commit(&spark_storage::conversation::CommitNotice {
                 revision,
-                conversations: vec![("chat".into(), "/p".into())],
+                conversations: vec![("chat".into(), project_path("p"))],
                 ..Default::default()
             });
         }
@@ -1148,12 +1156,12 @@ mod live_queue_tests {
         }));
         let overview_proj_a = hub.subscribe_with(query(spark_workspace::live::RawLiveQuery {
             include_runs_overview: Some("true".into()),
-            runs_project_path: Some("/proj-a".into()),
+            runs_project_path: Some(project_path("proj-a")),
             ..Default::default()
         }));
         let overview_proj_b = hub.subscribe_with(query(spark_workspace::live::RawLiveQuery {
             include_runs_overview: Some("true".into()),
-            runs_project_path: Some("/proj-b".into()),
+            runs_project_path: Some(project_path("proj-b")),
             ..Default::default()
         }));
         let workflow_log_sub = hub.subscribe_with(query(spark_workspace::live::RawLiveQuery {
@@ -1164,7 +1172,11 @@ mod live_queue_tests {
         // Run event only (runs_overview_changed = false): wakes only run_sub.
         hub.notify_commit(&spark_storage::conversation::CommitNotice {
             revision: 1,
-            runs: vec![("run-target".into(), "/proj-a".into(), "/worktree-b".into())],
+            runs: vec![(
+                "run-target".into(),
+                project_path("proj-a"),
+                project_path("worktree-b"),
+            )],
             ..Default::default()
         });
         assert!(matches!(run_sub.try_recv(), Some(Received::Changed)));
@@ -1173,10 +1185,14 @@ mod live_queue_tests {
         assert!(overview_proj_b.try_recv().is_none());
         assert!(workflow_log_sub.try_recv().is_none());
 
-        // Overview + workflow_log notice where working_directory matches /proj-b.
+        // Overview + workflow_log notice where working_directory matches proj-b.
         hub.notify_commit(&spark_storage::conversation::CommitNotice {
             revision: 2,
-            runs: vec![("run-other".into(), "/proj-c".into(), "/proj-b".into())],
+            runs: vec![(
+                "run-other".into(),
+                project_path("proj-c"),
+                project_path("proj-b"),
+            )],
             runs_overview_changed: true,
             workflow_log_changed: true,
             ..Default::default()
@@ -1224,15 +1240,16 @@ mod live_queue_tests {
     #[test]
     fn segment_delta_frames_accumulate_and_synthesize_segment_text_for_late_join() {
         let (_temp, hub) = hub();
+        let project = project_path("p");
         let chat = query(spark_workspace::live::RawLiveQuery {
             conversation_id: Some("chat".to_string()),
-            conversation_project_path: Some("/p".to_string()),
+            conversation_project_path: Some(project.clone()),
             ..Default::default()
         });
         // Orphan delta without baseline is ignored.
         hub.publish(segment_delta_frame(
             "chat",
-            "/p",
+            &project,
             ("t", "a"),
             2,
             Some(1),
@@ -1242,7 +1259,7 @@ mod live_queue_tests {
 
         hub.publish(segment_delta_frame(
             "chat",
-            "/p",
+            &project,
             ("t", "a"),
             1,
             None,
@@ -1250,7 +1267,7 @@ mod live_queue_tests {
         ));
         hub.publish(segment_delta_frame(
             "chat",
-            "/p",
+            &project,
             ("t", "a"),
             2,
             Some(1),
@@ -1259,7 +1276,7 @@ mod live_queue_tests {
         // Duplicate and gapped deltas do not corrupt accumulated text.
         hub.publish(segment_delta_frame(
             "chat",
-            "/p",
+            &project,
             ("t", "a"),
             2,
             Some(1),
@@ -1267,7 +1284,7 @@ mod live_queue_tests {
         ));
         hub.publish(segment_delta_frame(
             "chat",
-            "/p",
+            &project,
             ("t", "a"),
             4,
             Some(3),
@@ -1275,7 +1292,7 @@ mod live_queue_tests {
         ));
         hub.publish(segment_delta_frame(
             "chat",
-            "/p",
+            &project,
             ("t", "a"),
             3,
             Some(2),
@@ -1301,7 +1318,7 @@ mod live_queue_tests {
         let sub_a = hub.subscribe();
         let sub_b = hub.subscribe();
 
-        let env = segment_delta_frame("chat", "/p", ("t", "a"), 1, None, "hello");
+        let env = segment_delta_frame("chat", &project_path("p"), ("t", "a"), 1, None, "hello");
         hub.publish(env.clone());
 
         let frame_a = match sub_a.try_recv() {
@@ -1325,9 +1342,10 @@ mod live_queue_tests {
     #[test]
     fn dropping_or_evicting_segment_delta_signals_segment_replay() {
         let (_temp, hub) = hub();
+        let project = project_path("p");
         let chat = query(spark_workspace::live::RawLiveQuery {
             conversation_id: Some("chat".to_string()),
-            conversation_project_path: Some("/p".to_string()),
+            conversation_project_path: Some(project.clone()),
             include_settings: Some("true".to_string()),
             ..Default::default()
         });
@@ -1341,7 +1359,7 @@ mod live_queue_tests {
             let prev = (seq > 1).then_some(seq - 1);
             hub.publish(segment_delta_frame(
                 "chat",
-                "/p",
+                &project,
                 ("t", "a"),
                 seq,
                 prev,
@@ -1363,7 +1381,7 @@ mod live_queue_tests {
         let next_seq = SUBSCRIBER_QUEUE_ENVELOPES as u64 + 2;
         hub.publish(segment_delta_frame(
             "chat",
-            "/p",
+            &project,
             ("t", "a"),
             next_seq,
             Some(next_seq - 1),
@@ -1387,7 +1405,7 @@ mod live_queue_tests {
             seq += 1;
             hub.publish(segment_delta_frame(
                 "chat",
-                "/p",
+                &project,
                 ("t", "a"),
                 seq,
                 Some(seq - 1),

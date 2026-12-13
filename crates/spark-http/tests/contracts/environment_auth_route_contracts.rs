@@ -3715,6 +3715,8 @@ mod tls_proxy_pinning_contracts {
         // Configure a real project on B for delegated discovery/tasks.
         let project_b = temp_b.path().join("remote-project");
         fs::create_dir_all(&project_b).expect("project b dir");
+        let project_b =
+            spark_common::paths::canonicalize_clean(&project_b).expect("canonical project b");
         fs::create_dir_all(&cfg_b.config_dir).expect("cfg b dir");
         fs::write(
             cfg_b.config_dir.join("spark.toml"),
