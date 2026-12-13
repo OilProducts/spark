@@ -2,9 +2,6 @@ export const normalizeProjectPath = (path: string): string => {
   const trimmed = path.trim()
   if (!trimmed) return ""
   // A UNC path (\\server\share) keeps `//server/share` as its root, so `..` cannot climb above the share.
-  // ponytail: requests send this key, and the backend's normalize_path keeps a UNC prefix exactly as spelled
-  // (crates/spark-common/src/paths.rs), so a project it registered as \\server\share is another identity.
-  // The owner deferred this to a backend fix that writes the UNC prefix in one spelling, not a frontend rewrite of every request.
   // No `.` here: it skips line separators (U+2028/9), which are valid in folder names.
   // UNC starts \\ or //, so a POSIX /\Team stays a POSIX path rather than a share.
   // An explicit \\server\share is always UNC (never climbs above the share). A leading //server/share

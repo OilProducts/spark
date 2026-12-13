@@ -230,20 +230,28 @@ fn project_identity_matches_slug_and_sha1_contract() {
 #[test]
 fn unc_project_paths_normalize_to_backslashes_under_either_separator() {
     // A local host's missing share fails fast where a made-up server might not.
-    let forward = "//localhost/spark-missing-share/repo";
-    let backward = r"\\localhost\spark-missing-share\repo";
-    for path in [forward, backward] {
-        // As text: `Path` equality ignores a prefix's separators.
-        assert_eq!(
-            spark_common::paths::normalize_path(path).unwrap().to_str(),
-            Some(backward),
-            "{path}"
-        );
+    for (forward, backward, verbatim, expected) in [
+        (
+            "//localhost/spark-missing-share/repo",
+            r"\\localhost\spark-missing-share\repo",
+            r"\\?\UNC\localhost\spark-missing-share\repo",
+            r"\\localhost\spark-missing-share\repo",
+        ),
+        (
+            "//localhost/spark-missing-share",
+            r"\\localhost\spark-missing-share",
+            r"\\?\UNC\localhost\spark-missing-share",
+            r"\\localhost\spark-missing-share\",
+        ),
+    ] {
+        let id = build_project_id(expected).unwrap();
+        for path in [forward, backward, verbatim] {
+            // Compare text because Path equality ignores prefix separators.
+            let normalized = spark_common::paths::normalize_path(path).unwrap();
+            assert_eq!(normalized.to_str(), Some(expected), "{path}");
+            assert_eq!(build_project_id(path).unwrap(), id, "{path}");
+        }
     }
-    assert_eq!(
-        build_project_id(forward).unwrap(),
-        build_project_id(backward).unwrap()
-    );
     assert_eq!(
         build_project_id("C:/repo").unwrap(),
         build_project_id(r"C:\repo").unwrap()
@@ -259,6 +267,19 @@ fn unc_project_paths_normalize_to_backslashes_under_either_separator() {
             "{device}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn doubled_posix_root_keeps_literal_backslashes_in_project_names() {
+    assert_eq!(
+        build_project_id(r"//tmp/team\repo").unwrap(),
+        build_project_id(r"/tmp/team\repo").unwrap()
+    );
+    assert_ne!(
+        build_project_id(r"//tmp/team\repo").unwrap(),
+        build_project_id("/tmp/team/repo").unwrap()
+    );
 }
 
 #[cfg(unix)]
