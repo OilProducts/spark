@@ -24,7 +24,7 @@ workdirs=$(printf '%s' "$SPARK_JUDGES" | jq -re '
     .[] | .workdir // empty
   end
 ')
-printf '%s\n' "$workdirs" | while IFS= read -r dir; do
+printf '%s\n' "$workdirs" | tr -d '\r' | while IFS= read -r dir; do
   [ -n "$dir" ] || continue
   if git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
     git worktree remove --force "$dir" >&2
