@@ -14,6 +14,44 @@ fn state_database(home: &Path) -> rusqlite::Connection {
     rusqlite::Connection::open(home.join("state.sqlite3")).expect("state database")
 }
 
+#[cfg(windows)]
+#[test]
+fn database_refuses_reparse_points_before_changing_their_targets() {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("target");
+        fs::create_dir(&target).unwrap();
+        let link = temp.path().join(format!("state.sqlite3{suffix}"));
+        // A junction needs no symlink privilege or Developer Mode.
+        assert!(spark_common::background_command("powershell.exe")
+            .env("LINK", &link)
+            .env("TARGET", &target)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "New-Item -ItemType Junction -Path $env:LINK -Target $env:TARGET -ErrorAction Stop"
+            ])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        let acl = || {
+            spark_common::background_command("icacls.exe")
+                .arg(&target)
+                .output()
+                .unwrap()
+                .stdout
+        };
+        let before = acl();
+        let error = spark_storage::StateDatabase::open(temp.path())
+            .err()
+            .expect("junction");
+        assert!(error.to_string().contains("reparse point"), "{error}");
+        assert_eq!(before, acl());
+    }
+}
+
 #[test]
 fn environment_id_is_written_once_and_survives_reopen() {
     let temp = tempfile::tempdir().expect("tempdir");

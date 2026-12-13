@@ -1252,6 +1252,8 @@ fn open_state_database_with_path(spark_home: &Path) -> Result<(Connection, PathB
     std::fs::create_dir_all(spark_home)
         .map_err(|source| StorageError::io("create directory", spark_home, source))?;
     let path = spark_home.join(STATE_DATABASE_FILE_NAME);
+    #[cfg(windows)]
+    let _private_files = prepare_private_files(&path)?;
     let (mut connection, resolved_path) = connect(&path)?;
     configure(&connection, &path)?;
     let version = |connection: &Connection| -> Result<Option<i64>> {
@@ -1301,7 +1303,52 @@ fn open_state_database_with_path(spark_home: &Path) -> Result<(Connection, PathB
     Ok((connection, resolved_path))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn prepare_private_files(path: &Path) -> Result<Vec<std::fs::File>> {
+    use crate::private::{create_new, pin, set_acl};
+    use std::io::ErrorKind;
+
+    // NTFS sidecars inherit the directory ACL.
+    // Secure empty WAL files before SQLite can put data in them.
+    let wal = path.with_extension("sqlite3-wal");
+    let shm = path.with_extension("sqlite3-shm");
+    let journal = path.with_extension("sqlite3-journal");
+    let mut paths = vec![path, &wal, &shm];
+    let mut files = Vec::new();
+    let mut created = Vec::new();
+    for &file in &paths {
+        match pin(file, false) {
+            Ok(handle) => files.push(handle),
+            Err(StorageError::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
+                match create_new(file) {
+                    Ok(handle) => created.push((file, handle)),
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                        files.push(pin(file, false)?)
+                    }
+                    Err(error) => return Err(StorageError::io("create", file, error)),
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    // Release the journal before recovery, which may need to delete it.
+    let _journal = match pin(&journal, false) {
+        Ok(handle) => {
+            paths.push(&journal);
+            Some(handle)
+        }
+        Err(StorageError::Io { source, .. }) if source.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    set_acl(&paths)?;
+    for (file, exclusive) in created {
+        drop(exclusive);
+        files.push(pin(file, false)?);
+    }
+    Ok(files)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn connect(path: &Path) -> Result<(Connection, PathBuf)> {
     let connection = Connection::open(path)?;
     let resolved =
@@ -1312,11 +1359,15 @@ fn connect(path: &Path) -> Result<(Connection, PathBuf)> {
 /// Opens the state database only after making it and its present sidecars
 /// owner-only. SQLite opens the resolved file without creating it or
 /// following a link, so a file that disappears in between fails instead of
-/// being recreated with the default mode; new sidecars inherit its mode.
-#[cfg(unix)]
+/// being recreated with default permissions.
+#[cfg(any(unix, windows))]
 fn connect(path: &Path) -> Result<(Connection, PathBuf)> {
     use rusqlite::OpenFlags;
+    #[cfg(unix)]
     let resolved = prepare_private_files(path)?;
+    #[cfg(windows)]
+    let resolved = spark_common::paths::canonicalize_clean(path)
+        .map_err(|source| StorageError::io("resolve", path, source))?;
     let flags =
         (OpenFlags::default() - OpenFlags::SQLITE_OPEN_CREATE) | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let connection = Connection::open_with_flags(&resolved, flags)?;

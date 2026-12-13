@@ -102,9 +102,12 @@ impl fmt::Debug for EnvironmentTlsIdentity {
     }
 }
 
-fn write_private_temp_file(home: &Path, contents: &[u8]) -> Result<tempfile::NamedTempFile> {
-    let mut temp = tempfile::NamedTempFile::new_in(home)
-        .map_err(|source| StorageError::io("create", home, source))?;
+fn write_private_temp_file(home: &Path, contents: &[u8]) -> Result<tempfile::TempPath> {
+    #[cfg(windows)]
+    let temp = tempfile::Builder::new().make_in(home, crate::private::create_new);
+    #[cfg(not(windows))]
+    let temp = tempfile::NamedTempFile::new_in(home);
+    let mut temp = temp.map_err(|source| StorageError::io("create", home, source))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -114,10 +117,12 @@ fn write_private_temp_file(home: &Path, contents: &[u8]) -> Result<tempfile::Nam
                 StorageError::io("set permissions", temp.path().to_path_buf(), source)
             })?;
     }
+    #[cfg(windows)]
+    crate::private::set_acl(&[temp.path()])?;
     temp.write_all(contents)
         .and_then(|()| temp.as_file().sync_all())
         .map_err(|source| StorageError::io("write", temp.path().to_path_buf(), source))?;
-    Ok(temp)
+    Ok(temp.into_temp_path())
 }
 
 fn generate_self_signed_tls_pem(environment_id: &str) -> Result<(String, String)> {
@@ -171,6 +176,8 @@ fn load_and_validate_tls_identity(
             ),
         });
     }
+    #[cfg(windows)]
+    let _private = crate::private::restrict(&[key_path, cert_path])?;
     let cert_pem = std::fs::read_to_string(cert_path)
         .map_err(|source| StorageError::io("read", cert_path, source))?;
     let key_pem = std::fs::read_to_string(key_path)

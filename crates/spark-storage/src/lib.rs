@@ -8,6 +8,9 @@
 /// Atomic filesystem operations.
 pub mod atomic;
 
+#[cfg(windows)]
+pub mod private;
+
 /// Typed codecs for persisted files.
 pub mod codecs;
 
