@@ -76,10 +76,7 @@ pub fn normalize_path_with_env(value: impl AsRef<Path>, env: &impl Environment) 
             .join(expanded)
     };
     let mut symlink_count = 0;
-    Ok(strip_verbatim_prefix(resolve_non_strict(
-        &absolute,
-        &mut symlink_count,
-    )))
+    Ok(resolve_non_strict(&absolute, &mut symlink_count))
 }
 
 /// Removes Windows extended-length (`\\?\C:\...` and `\\?\UNC\server\share\...`)
@@ -368,7 +365,9 @@ fn resolve_non_strict(path: &Path, symlink_count: &mut usize) -> PathBuf {
         }
     }
 
-    normalize_components(&resolved)
+    // A bare \\?\UNC\server\share gains an implicit root separator only
+    // after stripping. Include it in the same pass as ordinary UNC paths.
+    normalize_components(&strip_verbatim_prefix(resolved))
 }
 
 fn normalize_components(path: &Path) -> PathBuf {

@@ -17,12 +17,11 @@ beforeEach(() => {
 })
 afterEach(() => { vi.unstubAllGlobals(); vi.resetAllMocks() })
 
-it('sends a UNC folder to the Git preflight and registration with its share prefix intact', async () => {
-    const uncPath = '\\\\fileserver\\share\\team\\repo'
-    vi.mocked(fetchProjectBrowseValidated).mockResolvedValue({ current_path: uncPath, parent_path: '\\\\fileserver\\share\\team', roots: [], entries: [] })
+it.each(['\\\\server\\share\\repo', '//server/share/repo'])('uses one request and registry key for %s', async (uncPath) => {
+    vi.mocked(fetchProjectBrowseValidated).mockResolvedValue({ current_path: uncPath, parent_path: '\\\\server\\share', roots: [], entries: [] })
     vi.mocked(fetchProjectMetadataValidated).mockResolvedValue({ branch: 'main', commit: 'abc123' })
     vi.mocked(registerProjectValidated).mockResolvedValue({
-        project_id: 'repo', project_path: uncPath, display_name: 'repo', created_at: '2026-11-01T00:00:00Z',
+        project_id: 'repo', project_path: '\\\\server\\share\\repo', display_name: 'repo', created_at: '2026-11-01T00:00:00Z',
         last_opened_at: '2026-11-01T00:00:00Z', is_favorite: false, is_default: false, folder_exists: true,
     })
     const { result } = renderHook(() => useAddProject())
@@ -30,9 +29,9 @@ it('sends a UNC folder to the Git preflight and registration with its share pref
     await act(() => result.current.onOpenProjectDirectoryChooser())
     await act(() => result.current.onSelectProjectBrowserDirectory())
 
-    expect(fetchProjectMetadataValidated).toHaveBeenCalledWith('//fileserver/share/team/repo')
-    expect(registerProjectValidated).toHaveBeenCalledWith('//fileserver/share/team/repo')
-    expect(useStore.getState().projectRegistry['//fileserver/share/team/repo']).toBeDefined()
+    expect(fetchProjectMetadataValidated).toHaveBeenCalledWith('//server/share/repo')
+    expect(registerProjectValidated).toHaveBeenCalledWith('//server/share/repo')
+    expect(Object.keys(useStore.getState().projectRegistry)).toEqual(['//server/share/repo'])
     expect(useStore.getState().projectRegistrationError).toBeNull()
 })
 
