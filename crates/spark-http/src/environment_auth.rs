@@ -220,9 +220,14 @@ impl OwnerCredentials {
                     source,
                 })?;
         }
+        #[cfg(windows)]
+        let _private_runtime = spark_storage::private::create_dir(&runtime)?;
         let token = secret();
         // write_atomic persists a private (0600) tempfile in the destination directory.
-        spark_storage::write_atomic(runtime.join("owner.token"), &token)?;
+        let path = runtime.join("owner.token");
+        spark_storage::write_atomic(&path, &token)?;
+        #[cfg(windows)]
+        spark_storage::private::restrict(&[&path])?;
         let bootstrap = secret();
         Ok((
             Self {

@@ -138,6 +138,72 @@ async fn browser(settings: SparkSettings) -> Router {
     ))
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn private_state_replaces_inherited_and_explicit_grants() {
+    use spark_storage::environment::{
+        ensure_environment_tls_identity, ENVIRONMENT_TLS_CERT_FILE_NAME,
+        ENVIRONMENT_TLS_KEY_FILE_NAME,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let cfg = settings(temp.path());
+    let home = &cfg.data_dir;
+    fs::create_dir(home).unwrap();
+    let grant = |path: &Path, rights: &str| {
+        assert!(spark_common::background_command("icacls.exe")
+            .arg(path)
+            .args(["/grant", rights])
+            .status()
+            .unwrap()
+            .success());
+    };
+    grant(home, "*S-1-5-32-545:(OI)(CI)M");
+    fs::create_dir(&cfg.runtime_dir).unwrap();
+    grant(&cfg.runtime_dir, "*S-1-1-0:R");
+    let db = home.join("state.sqlite3");
+    fs::write(&db, []).unwrap();
+    grant(&db, "*S-1-1-0:R");
+    let journal = home.join("state.sqlite3-journal");
+    fs::write(&journal, []).unwrap();
+    let _app = spark_http::build_app(cfg.clone()).unwrap();
+    ensure_environment_tls_identity(home).unwrap();
+    let key = home.join(ENVIRONMENT_TLS_KEY_FILE_NAME);
+    grant(&key, "*S-1-1-0:R");
+    ensure_environment_tls_identity(home).unwrap();
+
+    let mut paths = vec![
+        cfg.runtime_dir.clone(),
+        cfg.runtime_dir.join("owner.token"),
+        db,
+        home.join("state.sqlite3-wal"),
+        home.join("state.sqlite3-shm"),
+        key,
+        home.join(ENVIRONMENT_TLS_CERT_FILE_NAME),
+    ];
+    if journal.exists() {
+        paths.push(journal);
+    }
+    for path in paths {
+        let output = spark_common::background_command("icacls.exe")
+            .arg(&path)
+            .output()
+            .unwrap();
+        let acl = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{path:?}: {acl}");
+        assert_eq!(acl.matches(":(").count(), 1, "{acl}");
+        assert!(!acl.contains("(I)") && acl.contains("(F)"), "{acl}");
+        if path.is_dir() {
+            fs::write(path.join("probe"), []).unwrap();
+        } else {
+            fs::File::options()
+                .read(true)
+                .write(true)
+                .open(path)
+                .unwrap();
+        }
+    }
+}
+
 #[tokio::test]
 async fn owner_credentials_require_direct_local_access_and_rotate_on_restart() {
     let temp = tempfile::tempdir().unwrap();
@@ -2348,13 +2414,18 @@ async fn linked_environment_proxy_ignores_ambient_forward_proxies() {
             "ALL_PROXY",
             "all_proxy",
         ];
-        let output = std::process::Command::new(std::env::current_exe().expect("executable"))
+        let mut child = std::process::Command::new(std::env::current_exe().expect("executable"));
+        child.env_clear();
+        #[cfg(windows)]
+        child
+            .env("TMP", std::env::temp_dir())
+            .env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
+        let output = child
             .args([
                 "--exact",
                 "environment_auth_route_contracts::linked_environment_proxy_ignores_ambient_forward_proxies",
                 "--nocapture",
             ])
-            .env_clear()
             .env(CHILD, "1")
             .envs(names.map(|name| (name, &url)))
             .output()
