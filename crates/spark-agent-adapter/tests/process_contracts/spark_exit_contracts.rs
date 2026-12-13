@@ -251,6 +251,36 @@ fn nothing_spark_was_starting_survives_its_kill() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn stopping_a_reaped_childs_group_ends_only_its_tree_without_waiting_for_grace() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = start("brief-child", dir.path()).unwrap();
+    let grandchild = started_pids(dir.path())[1];
+    assert!(child.wait().unwrap().success());
+    let group = child.id();
+    drop(child);
+
+    // Another launch must keep the first job while its grandchild lives.
+    let other_dir = tempfile::tempdir().unwrap();
+    let mut other = start("child", other_dir.path()).unwrap();
+    let other_pids = started_pids(other_dir.path());
+    assert!(running(grandchild));
+    let stopped = Instant::now();
+    terminate_process_group(group, None);
+    let took = stopped.elapsed();
+    assert!(took < Duration::from_secs(1), "the stop took {took:?}");
+    assert!(wait_until(|| !running(grandchild)));
+    assert!(other_pids.iter().all(|pid| running(*pid)));
+
+    let stopped = Instant::now();
+    terminate_process_group(other.id(), Some(&mut other));
+    let took = stopped.elapsed();
+    assert!(took < Duration::from_secs(1), "the stop took {took:?}");
+    assert!(other.try_wait().unwrap().is_some());
+    assert!(wait_until(|| !other_pids.iter().any(|pid| running(*pid))));
+}
+
 /// A stop still ends the group as soon as its processes have gone, not at the
 /// end of the grace period.
 #[cfg(unix)]

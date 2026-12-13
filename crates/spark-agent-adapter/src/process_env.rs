@@ -270,12 +270,10 @@ pub fn spawn_process_group(command: Command) -> std::io::Result<Child> {
 
     #[cfg(windows)]
     {
-        let mut command = command;
         if let Some(error) = batch_directory_error(&command) {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, error));
         }
-        join_spark_job()?;
-        command.spawn()
+        windows_jobs::spawn(command)
     }
 }
 
@@ -423,57 +421,163 @@ fn spawn_with_lifeline(mut command: Command) -> std::io::Result<Child> {
     }
 }
 
-/// Puts this process, once, into a job that ends every process in it when its
-/// handle closes. Only this process holds that handle, so that happens once
-/// this process ends, however it ends. What it starts from then on begins in
-/// the job, with no moment outside it.
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn join_spark_job() -> std::io::Result<()> {
+mod windows_jobs {
+    use std::collections::BTreeMap;
+    use std::io;
+    use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::process::{ChildExt, CommandExt};
+    use std::process::{Child, Command};
     use std::sync::Mutex;
-    use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
+        JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+        TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, ResumeThread, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+    };
 
-    static JOINED: Mutex<bool> = Mutex::new(false);
-    let mut joined = JOINED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if *joined {
-        return Ok(());
-    }
-    // SAFETY: Win32 calls on a job handle made here, which stays open for the
-    // life of this process once this process is in the job.
-    unsafe {
-        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-        if job.is_null() {
-            return Err(std::io::Error::last_os_error());
-        }
-        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let in_job = SetInformationJobObject(
-            job,
-            JobObjectExtendedLimitInformation,
-            std::ptr::from_ref(&limits).cast(),
-            std::mem::size_of_val(&limits) as u32,
-        ) != 0
-            && AssignProcessToJobObject(job, GetCurrentProcess()) != 0;
-        if !in_job {
-            let error = std::io::Error::last_os_error();
-            CloseHandle(job);
-            return Err(error);
+    // Keep the leader's process handle alongside the job so Windows cannot
+    // reuse its PID while descendants still belong to this group.
+    static JOBS: Mutex<BTreeMap<u32, (OwnedHandle, OwnedHandle)>> = Mutex::new(BTreeMap::new());
+
+    fn create_job() -> io::Result<OwnedHandle> {
+        // SAFETY: the unnamed, non-inheritable job transfers to OwnedHandle
+        // on success. The limits buffer lives through the call.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let job = OwnedHandle::from_raw_handle(job);
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_ref(&limits).cast(),
+                std::mem::size_of_val(&limits) as u32,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(job)
         }
     }
-    *joined = true;
-    Ok(())
+
+    // Every child inherits this outer job at creation, even if Spark dies
+    // before it can assign the child to its own nested job.
+    fn join_spark_job() -> io::Result<()> {
+        static SPARK_JOB: Mutex<Option<OwnedHandle>> = Mutex::new(None);
+        let mut spark = SPARK_JOB
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if spark.is_none() {
+            let job = create_job()?;
+            // SAFETY: both handles remain valid for the call.
+            if unsafe { AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            *spark = Some(job);
+        }
+        Ok(())
+    }
+
+    fn active(job: &OwnedHandle) -> bool {
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: the job is borrowed and the output buffer matches the class.
+        if unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                std::ptr::from_mut(&mut info).cast(),
+                std::mem::size_of_val(&info) as u32,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            // Closing a possibly live job would kill its processes.
+            tracing::warn!("Could not query child job: {}", io::Error::last_os_error());
+            return true;
+        }
+        info.ActiveProcesses != 0
+    }
+
+    fn assign_and_resume(job: &OwnedHandle, child: &Child) -> io::Result<OwnedHandle> {
+        let leader = child.as_handle().try_clone_to_owned()?;
+        // SAFETY: the child owns both handles. Only resume its primary
+        // thread once all descendants will inherit this job.
+        unsafe {
+            if AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) == 0
+                || ResumeThread(child.main_thread_handle().as_raw_handle()) == u32::MAX
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(leader)
+    }
+
+    pub(super) fn spawn(mut command: Command) -> io::Result<Child> {
+        join_spark_job()?;
+        let job = create_job()?;
+        let mut child = command
+            .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
+            .spawn()?;
+        let leader = match assign_and_resume(&job, &child) {
+            Ok(leader) => leader,
+            Err(error) => {
+                if let Err(cleanup) = child.kill().and_then(|()| child.wait()) {
+                    tracing::warn!("Could not stop suspended child {}: {cleanup}", child.id());
+                }
+                return Err(error);
+            }
+        };
+        let mut jobs = JOBS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Normal exits need no explicit stop. Prune empty jobs on each launch.
+        jobs.retain(|_, (job, _)| active(job));
+        jobs.insert(child.id(), (job, leader));
+        Ok(child)
+    }
+
+    pub(super) fn terminate(pid: u32) -> bool {
+        let entry = JOBS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&pid);
+        let Some((job, _leader)) = entry else {
+            return false;
+        };
+        // SAFETY: we own the job until return. Closing it also kills any
+        // remaining processes if explicit termination fails.
+        if unsafe { TerminateJobObject(job.as_raw_handle(), 1) } == 0 {
+            tracing::warn!(
+                "Could not terminate job for {pid}: {}",
+                io::Error::last_os_error()
+            );
+        }
+        true
+    }
+
+    #[test]
+    fn the_next_launch_prunes_a_job_that_exited_normally() {
+        let launch = || {
+            let mut command = Command::new("cmd.exe");
+            command.args(["/d", "/c", "exit 0"]);
+            spawn(command).unwrap()
+        };
+        let mut first = launch();
+        assert!(first.wait().unwrap().success());
+        assert!(launch().wait().unwrap().success());
+        assert!(!JOBS.lock().unwrap().contains_key(&first.id()));
+    }
 }
 
-/// Terminates a process group started with `configure_process_group`: TERM,
-/// then KILL after a grace period, so tool subprocesses die with their agent.
+/// Stops the whole group, including any tools left behind by the agent.
 pub fn terminate_process_group(process_group_id: u32, mut child: Option<&mut Child>) {
     #[cfg(unix)]
     {
@@ -498,6 +602,12 @@ pub fn terminate_process_group(process_group_id: u32, mut child: Option<&mut Chi
 
     #[cfg(windows)]
     {
+        if windows_jobs::terminate(process_group_id) {
+            if let Some(child) = child {
+                let _ = child.wait();
+            }
+            return;
+        }
         let _ = spark_common::background_command("taskkill")
             .arg("/PID")
             .arg(process_group_id.to_string())

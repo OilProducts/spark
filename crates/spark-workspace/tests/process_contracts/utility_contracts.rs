@@ -119,6 +119,7 @@ fn fake_claude(settings: &SparkSettings, reply: &str, delay: &str, status: i32) 
 /// A fake utility call that cannot answer until the returned gate file exists,
 /// so whatever finishes before the test creates it did not wait for the call.
 /// Without the gate it fails after 30s, and no title is generated.
+#[cfg(unix)]
 fn fake_claude_behind_gate(settings: &SparkSettings, reply: &str) -> (PathBuf, PathBuf) {
     let gate = settings.config_dir.join("utility-gate");
     let wait = format!(
