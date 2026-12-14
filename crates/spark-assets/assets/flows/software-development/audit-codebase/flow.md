@@ -2,7 +2,7 @@
 type: Flow
 id: audit_codebase
 title: Audit Codebase
-description: Use to audit a repository or subsystem for defects, risks, and architectural issues rather than reviewing one branch diff (use review-change for a specific branch). Sweeps the codebase through parallel audit lenses, adversarially verifies each finding, and produces verified findings with an ordered fix backlog.
+description: Use to search a repository or subsystem for defects, risks and architectural issues. Independently checks findings and produces an ordered fix backlog. Use verify-claims to recheck specific findings or review-change to review a diff.
 schema_version: '2'
 inputs:
 - key: context.request.objective

@@ -20,19 +20,25 @@ const STARTER_FLOW_NAMES: &[&str] = &[
     "math-research/prove-refute",
     "math-research/research-program",
     "software-development/audit-codebase",
+    "software-development/critique-design",
     "software-development/design-change",
     "software-development/draft-approach",
+    "software-development/evaluate",
+    "software-development/feasibility-study",
     "software-development/focused-change",
     "software-development/hill-climb",
     "software-development/implement-change",
     "software-development/investigate-bug",
+    "software-development/investigate-question",
     "software-development/judge-candidate",
     "software-development/merge-change",
     "software-development/mission-retrospective",
+    "software-development/plan-implementation",
     "software-development/review-change",
     "software-development/run-retrospective",
     "software-development/spec-implementation/implement-milestone",
     "software-development/spec-implementation/implement-spec",
+    "software-development/verify-claims",
 ];
 
 #[test]
@@ -141,7 +147,6 @@ fn frontend_asset_lookup_rejects_unsafe_paths_and_symlink_escapes() {
 #[test]
 fn starter_flow_inventory_is_packaged_sorted_and_assembles() {
     let names = flows::starter_flow_names().expect("starter flow names");
-    assert_eq!(names.len(), 26);
     assert_eq!(
         names,
         STARTER_FLOW_NAMES
@@ -357,7 +362,9 @@ fn playbooks_are_packaged() {
         [
             "audit-remediation.md",
             "bug-report.md",
-            "software-change.md"
+            "research-and-evaluation.md",
+            "software-change.md",
+            "software-delivery.md",
         ]
     );
 }
@@ -551,9 +558,10 @@ fn writing_principles_live_in_the_authoring_guide_and_roles_stand_alone() {
 
     let assistant = role("assistant.md");
     for expected in [
-        "Direct edit:",
-        "Flow run:",
-        "Mission:",
+        "Work directly",
+        "substantial work",
+        "Use a flow",
+        "Open a mission",
         "spark flow list --text",
         "spark flow get <name> --inputs",
         "spark playbook list",
@@ -1241,13 +1249,48 @@ fn spec_implementation_flows_use_map_isolated_worktree_roles_and_review_before_v
 }
 
 #[test]
+fn independent_checks_receive_the_original_request_and_the_work_under_review() {
+    for name in [
+        "critique-design",
+        "evaluate",
+        "feasibility-study",
+        "investigate-question",
+        "plan-implementation",
+        "verify-claims",
+    ] {
+        let flow = bundled_flow(&format!("software-development/{name}"));
+        let first = route_to(&flow, "start", "next");
+        let review = route_to(&flow, first, "done");
+        let reviewer = &flow.nodes[review];
+        assert_eq!(
+            reviewer.role.as_deref(),
+            Some("adversarial-reviewer"),
+            "{name}"
+        );
+        let reads = &reviewer.contracts.as_ref().unwrap().reads_context;
+        let draft = &flow.nodes[first].contracts.as_ref().unwrap().writes_context;
+        assert!(!draft.is_empty(), "{name}");
+        for key in flow.inputs.iter().map(|input| &input.key).chain(draft) {
+            assert!(reads.contains(key), "{name}/{review} missing {key}");
+        }
+        assert_eq!(route_to(&flow, review, "done"), "done", "{name}");
+    }
+}
+
+#[test]
 fn analysis_flows_end_with_their_result_and_investigate_bug_verifies_its_plan() {
     for name in [
         "software-development/audit-codebase",
+        "software-development/critique-design",
         "software-development/design-change",
+        "software-development/evaluate",
+        "software-development/feasibility-study",
         "software-development/investigate-bug",
+        "software-development/investigate-question",
         "software-development/mission-retrospective",
+        "software-development/plan-implementation",
         "software-development/run-retrospective",
+        "software-development/verify-claims",
     ] {
         let flow = bundled_flow(name);
         assert!(
@@ -2977,11 +3020,11 @@ fn guide_model_icon_and_provider_template_resources_are_available() {
     for expected in [
         "Spark",
         "## Choosing a surface",
-        "Direct chat:",
-        "Single flow run:",
-        "Mission (plain or playbook):",
-        "Standing role:",
-        "Linked-environment delegation:",
+        "Direct chat",
+        "A single flow run",
+        "A mission",
+        "A standing role",
+        "Linked-environment delegation",
         "SPARK_CONVERSATION_HANDLE",
         "SPARK_PROJECT_PATH",
         "SPARK_PROJECT_WORK_DIR",

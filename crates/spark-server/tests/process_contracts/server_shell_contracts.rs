@@ -169,7 +169,7 @@ fn init_creates_runtime_layout_and_bundled_library() {
     assert!(fs::read_to_string(bundled.join("playbooks/bug-report.md"))
         .expect("bundled playbook")
         .replace("\r\n", "\n")
-        .starts_with("---\ntitle: Bug report\n"));
+        .starts_with("---\ntitle: Bug resolution\n"));
     // Guides are published for agents writing flows and roles at runtime.
     assert!(
         fs::read_to_string(bundled.join("guides/flow-definition-authoring.md"))

@@ -1,6 +1,6 @@
 ---
-title: Bug report
-description: Open a mission with this playbook to take a reported bug end to end from diagnosis to a verified, merged fix across multiple runs (use a single investigate-bug run for diagnosis only, or focused-change when the fix is already known). Orchestrates investigation, implementation, independent review, and merge, closing with root-cause and verification evidence.
+title: Bug resolution
+description: Open a mission with this playbook to take a reported defect from diagnosis through repair and independent verification. Stop at the authorized branch, PR or merge. Use a single investigate-bug run for diagnosis alone or focused-change for a known, localized fix.
 ---
 
 Take a reported defect from diagnosis to a verified, delivered fix. The objective is the bug report and states any constraints and delivery authority.

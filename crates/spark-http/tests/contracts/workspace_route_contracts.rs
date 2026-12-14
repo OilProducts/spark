@@ -1076,6 +1076,33 @@ async fn a_chat_without_a_project_belongs_to_home_and_so_do_its_missions_and_run
     );
 }
 
+#[tokio::test]
+async fn mission_picker_lists_every_packaged_playbook_and_opens_its_instructions() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = settings(temp.path());
+    let dir = settings.bundled_dir().join("playbooks");
+    fs::create_dir_all(&dir).unwrap();
+    let assets = spark_assets::playbooks::assets();
+    for (name, text) in &assets {
+        fs::write(dir.join(name), text).unwrap();
+    }
+    let app = build_app(settings).unwrap();
+    let url = "/workspace/api/playbooks";
+    let (status, list, _) = request_json(app.clone(), "GET", url, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = list.as_array().unwrap();
+    assert_eq!(listed.len(), assets.len());
+    for (entry, (file, _)) in listed.iter().zip(assets) {
+        let name = file.strip_suffix(".md").unwrap();
+        assert_eq!(entry["name"], name);
+        assert!(!entry["title"].as_str().unwrap().is_empty());
+        let (status, book, _) =
+            request_json(app.clone(), "GET", &format!("{url}/{name}"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!book["text"].as_str().unwrap().is_empty(), "{name}");
+    }
+}
+
 async fn request_json(
     app: axum::Router,
     method: &str,

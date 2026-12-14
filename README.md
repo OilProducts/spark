@@ -69,11 +69,14 @@ Spark is a Cargo-built workspace workbench for AI-assisted software delivery. It
 
 | Family | Flows |
 | --- | --- |
-| `software-development` | `design-change` · `implement-change` · `review-change` · `merge-change` · `investigate-bug` · `audit-codebase` · `spec-implementation` · `hill-climb` · `run-retrospective` |
+| `software-development` · questions and decisions | `investigate-question` · `feasibility-study` · `verify-claims` · `evaluate` · `plan-implementation` · `critique-design` |
+| `software-development` · changes and reviews | `design-change` · `focused-change` · `implement-change` · `review-change` · `merge-change` · `investigate-bug` · `audit-codebase` · `spec-implementation/implement-spec` · `hill-climb` · `run-retrospective` · `mission-retrospective` |
 | `math-research` | `research-program` · `explore-conjecture` · `prove-refute` · `formalize-result` |
 | `examples` | `simple-linear` · `implement-review-loop` · `human-review-loop` · `parallel-review` · `supervision` |
 
 </details>
+
+For work spanning several runs, choose a playbook under **Missions → New**. Use **Software delivery** for an agreed approach, **Software design and delivery** for an open design decision followed by implementation, or **Research and evaluation** to stop at a recommendation. **Bug resolution** follows a defect through repair. **Audit remediation** tracks a batch of findings through verification.
 
 ## How it fits together
 

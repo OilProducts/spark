@@ -199,13 +199,8 @@ fn missions_roles_and_ordinary_chats_each_get_their_own_frame() {
     )));
     harness.finish_turn(COORDINATOR_ROLE);
     let chat = frame(&harness.user_turn("chat-1"));
-    assert!(
-        chat.starts_with("You are the Spark workspace assistant."),
-        "{chat}"
-    );
-    for routing in ["Direct edit:", "Flow run:", "Mission:"] {
-        assert!(chat.contains(routing), "{routing}: {chat}");
-    }
+    let assistant = attractor_dsl::parse_role("assistant", ASSISTANT_FILE).unwrap();
+    assert!(chat.starts_with(&assistant.persona), "{chat}");
     assert!(!chat.contains(NEVER_CHANGE), "{chat}");
     let missions = crate::missions(harness.settings.clone());
     let mission = missions

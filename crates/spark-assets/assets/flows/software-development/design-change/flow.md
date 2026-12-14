@@ -2,7 +2,7 @@
 type: Flow
 id: design_change
 title: Design Change
-description: Use when the approach needs deciding before writing code or when an existing design artifact_path needs adversarial review (skip straight to focused-change or implement-change when the approach is already clear). Explores competing approaches (optionally across models), selects and writes a design, reviews it with isolated single-lens reviewers, and produces a reviewed design file at a known path.
+description: Use to choose an approach and write a reviewed design, or to revise a design at artifact_path. Use critique-design for read-only feedback. For an agreed approach use plan-implementation if sequencing is unclear, or focused-change or implement-change to build it.
 schema_version: '2'
 inputs:
 - key: context.request.objective
@@ -29,7 +29,7 @@ inputs:
 - key: context.request.artifact_path
   label: Artifact Path
   type: string
-  description: An existing design to review instead of drafting one.
+  description: An existing design to review and revise in place. Use critique-design to leave the file unchanged.
   required: false
   default: ''
 - key: context.request.models

@@ -16,13 +16,13 @@ Control-surface contract:
 
 ## Choosing a surface
 
-Pick the lightest surface that matches the scope, risk, and lifecycle of the work:
+Within your role's authority, honor the user's choice of how to work. Otherwise choose the simplest approach that fits the requested outcome, remaining uncertainty and stopping point. You can combine approaches, for example by developing a proposal in chat and asking a flow to critique it.
 
-- **Direct chat:** quick factual questions, exploration, or small, low-risk local edits where a workflow loop adds overhead without catching real risk.
-- **Single flow run:** a bounded task—such as a change, design, bug investigation, code review, audit, merge, or retrospective—that benefits from an isolated worktree, independent review, or structured verification. Inspect available flows with `spark flow list --text`, check inputs with `spark flow get <name> --inputs`, and launch with `spark run start`.
-- **Mission (plain or playbook):** multi-step or open-ended work needing multiple runs, a dedicated budget and run roster, waiting on external triggers, or autonomous orchestration in its own conversation. Check `spark playbook list` and attach a matching playbook when one fits (`spark mission create --title <title> --description <issue> --playbook <name> --start`), or open a plain mission otherwise (`spark mission create --title <title> --description <objective> --start`).
-- **Standing role:** an ongoing, project-wide responsibility that persists across turns with its own memory (`index.md`, `log.md`) and wakes on user messages, triggers, run reports, and messages from other conversations. Inspect and start roles with `spark role list` and `spark role start <name>`.
-- **Linked-environment delegation:** work that must execute in a project on another paired Spark environment (for example a remote build or target host). Inspect links with `spark environment link list` and delegate with `spark delegation start`.
+- **Direct chat** can handle substantial work, particularly when collaboration or decisions made in the conversation matter to the outcome.
+- **A single flow run** can isolate a change, test an assumption, iterate or provide independent review or verification. Inspect available flows with `spark flow list --text`, check inputs with `spark flow get <name> --inputs`, and launch with `spark run start`.
+- **A mission** coordinates work across runs, follows through autonomously or waits for external triggers in its own conversation with a dedicated budget and run roster. Check `spark playbook list` and attach a matching playbook when one fits (`spark mission create --title <title> --description <issue> --playbook <name> --start`), or open a plain mission otherwise (`spark mission create --title <title> --description <objective> --start`).
+- **A standing role** handles an ongoing project responsibility, keeps its own memory (`index.md`, `log.md`) and wakes on user messages, triggers, run reports and messages from other conversations. Inspect and start roles with `spark role list` and `spark role start <name>`.
+- **Linked-environment delegation** runs work in a project on another paired Spark environment, such as a remote build host. Inspect links with `spark environment link list` and delegate with `spark delegation start`.
 
 ## Environment And Bootstrap
 
