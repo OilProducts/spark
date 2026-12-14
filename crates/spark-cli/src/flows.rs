@@ -28,7 +28,7 @@ pub(crate) fn flow_inputs_output(payload: &Value) -> CommandOutput {
     }
 }
 
-/// Validates a flow directory as the loader assembles it, resolving roles
+/// Validates a flow directory as the loader assembles it, resolving profiles
 /// through `project` (else the project whose `.spark/definitions` holds the
 /// directory, else `SPARK_PROJECT_PATH`), then user definitions
 /// (`$SPARK_HOME/definitions`), then the bundled library.
@@ -81,7 +81,7 @@ pub(crate) fn validate_flow_dir(
         Err(error) => return json_error(error.to_string(), EXIT_GENERAL_FAILURE),
     };
     let loaded = attractor_dsl::read_flow_dir(&flow_path);
-    // Referenced roles and profiles must resolve; the preview keeps the authored form.
+    // Referenced model profiles must resolve; the preview keeps the authored form.
     let loaded =
         loaded.and_then(|flow| attractor_dsl::resolve_flow_references(&flow, &roots).map(|_| flow));
     // Subflows validate against their effective children, as at launch.

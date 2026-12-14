@@ -1,8 +1,9 @@
 ---
 type: agent_task
 title: Judge
-role: adversarial-reviewer
+model_profile: review
 runtime:
+  isolated: true
   workdir_from: context.workspace.judge_path
 contracts:
   reads_context:
@@ -21,6 +22,8 @@ routes:
     to: done
     description: The work is scored, the score backed by what you observed.
 ---
+
+Try to disprove each critical claim independently. Cite what you reproduced or inspected directly (strong evidence) or traced through the source (medium). Accept a claim only when that evidence suffices. Reports and a lack of observed failures are weak evidence. Keep any check you cannot substantiate open.
 
 Judge the work in this directory, a checkout of its latest commit, against context.request.objective. Observe it yourself in whatever way the objective calls for, such as running it, taking screenshots or reading its output, and base your score only on what you observed, not on commit messages, comments or other descriptions of the work. When the objective names other work to compare against, observe that too and judge the work against it.
 

@@ -1,7 +1,9 @@
 ---
 type: agent_task
 title: Challenge the Recommendation
-role: adversarial-reviewer
+model_profile: review
+runtime:
+  isolated: true
 contracts:
   reads_context:
   - context.request.subject
@@ -18,6 +20,8 @@ routes:
     to: done
     description: The report states what can be recommended, including when the evidence is insufficient.
 ---
+
+Try to disprove each critical claim independently. Cite what you reproduced or inspected directly (strong evidence) or traced through the source (medium). Accept a claim only when that evidence suffices. Reports and a lack of observed failures are weak evidence. Keep any check you cannot substantiate open.
 
 Challenge `context.evaluation.draft` against `context.request.subject` and any `context.request.criteria`. Check the sources that decide the recommendation. Test the strongest case against it and look for options judged by different standards. Keep the review read-only.
 

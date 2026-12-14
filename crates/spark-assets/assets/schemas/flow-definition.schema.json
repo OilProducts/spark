@@ -253,13 +253,6 @@
             }
           ]
         },
-        "role": {
-          "description": "Role file (`roles/<name>.md`) whose persona and execution defaults the loader merges into this `agent_task` node. Only the authored form sets it.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "routes": {
           "additionalProperties": {
             "$ref": "#/definitions/FlowRoute"

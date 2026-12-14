@@ -3,10 +3,10 @@ use std::fs;
 use std::path::Path;
 
 use attractor_api::{preview_with_roots, AttractorApiService, PreviewRequest, SaveFlowRequest};
-use attractor_core::{ExecutionConfig, NodeConfig};
+use attractor_core::NodeConfig;
 use attractor_dsl::{
-    flow_ref_name, load_flow, read_flow_dir, resolve_flow_references, validated_flow,
-    write_flow_dir, FlowDefinition, FlowRoots, FlowSourceError,
+    flow_ref_name, load_flow, read_flow_dir, validated_flow, write_flow_dir, FlowDefinition,
+    FlowRoots, FlowSourceError,
 };
 use serde_json::{json, Value};
 use spark_common::settings::SparkSettings;
@@ -33,7 +33,7 @@ fn flow_value() -> Value {
         "review": {
             "kind": "agent_task",
             "label": "Review",
-            "role": "reviewer",
+            "model_profile": "reviewer",
             "config": {"kind": "agent_task", "prompt": "Review the diff."},
             "contracts": {"response": "decision_envelope"},
             "execution": {"llm_model": "node-model"},
@@ -53,7 +53,8 @@ fn flow_value() -> Value {
     })
 }
 
-const ROLE: &str = "---\ntype: Role\nexecution:\n  llm_model: role-model\n  reasoning_effort: high\n---\n\nYou are a careful reviewer.\n";
+const PROFILE: &str =
+    "---\ntype: ModelProfile\nmodel: profile-model\nreasoning_effort: high\n---\n";
 
 /// A JSON `FlowDefinition`, validated and normalized.
 fn flow_json(value: Value) -> Result<FlowDefinition, FlowSourceError> {
@@ -119,7 +120,7 @@ fn node_bodies_follow_their_kind_and_routes_live_on_the_source_node() {
     assert!(texts["check.md"].contains("config:\n  exit_codes:\n    '0': passed\n"));
     assert!(texts["check.md"]
         .contains("routes:\n  passed:\n    to: review\n    description: The check passed.\n"));
-    assert!(texts["review.md"].contains("role: reviewer\n"));
+    assert!(texts["review.md"].contains("model_profile: reviewer\n"));
     assert!(texts["review.md"].ends_with("---\n\nReview the diff.\n"));
     assert!(texts["done.md"].ends_with("---\n\nSummarize.\n"));
     assert!(texts["start.md"].ends_with(
@@ -189,8 +190,9 @@ fn loader_rejects_stray_body_text_unknown_files_and_bad_tool_bodies() {
 
 #[test]
 fn role_files_reject_unknown_and_misplaced_fields() {
-    assert!(attractor_dsl::parse_role("reviewer", ROLE).is_ok());
+    assert!(attractor_dsl::parse_role("reviewer", "---\ntype: Role\n---\nBody.\n").is_ok());
     for (frontmatter, field) in [
+        ("type: Role\nisolated: true\n", "isolated"),
         ("type: Role\nexecuton: {}\n", "executon"),
         ("type: Role\nexecution: {llm_modle: fast}\n", "llm_modle"),
         ("type: Role\nretry_target: done\n", "retry_target"),
@@ -202,52 +204,23 @@ fn role_files_reject_unknown_and_misplaced_fields() {
 }
 
 #[test]
-fn roles_prepend_their_persona_and_keep_execution_as_their_own_layer() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let roles_dir = temp.path().join("roles");
-    fs::create_dir_all(&roles_dir).expect("roles");
-    fs::write(roles_dir.join("reviewer.md"), ROLE).expect("role");
-
-    let (resolved, roles) =
-        resolve_flow_references(&flow(), &FlowRoots::new(temp.path(), None)).expect("resolve");
-    let review = &resolved.nodes["review"];
-    assert_eq!(review.role, None);
-    assert_eq!(
-        review.config,
-        Some(NodeConfig::AgentTask {
-            prompt: "You are a careful reviewer.\n\nReview the diff.".to_string()
-        })
-    );
-    // The role's execution stays its own layer, resolved at launch.
-    assert_eq!(review.execution, flow().nodes["review"].execution);
-    assert_eq!(
-        roles,
-        BTreeMap::from([(
-            "review".to_string(),
-            ExecutionConfig {
-                llm_model: Some("role-model".to_string()),
-                reasoning_effort: Some("high".to_string()),
-                ..Default::default()
-            }
-        )])
-    );
-
-    let error =
-        resolve_flow_references(&flow(), &FlowRoots::new(temp.path().join("missing"), None))
-            .expect_err("unknown");
+fn agent_tasks_reject_role_references_in_json_and_markdown() {
+    let mut value = flow_value();
+    value["nodes"]["review"]["role"] = json!("reviewer");
+    let error = serde_json::from_value::<FlowDefinition>(value).unwrap_err();
     assert!(
-        error.detail().contains("unknown role 'reviewer'"),
-        "{}",
-        error.detail()
+        error.to_string().contains("unknown field `role`"),
+        "{error}"
     );
 
-    let mut misplaced = flow();
-    misplaced.nodes.get_mut("check").expect("check").role = Some("reviewer".to_string());
-    let error = attractor_dsl::validate_flow_definition(&misplaced).expect_err("role on tool");
+    let mut files = attractor_dsl::render_flow_files(&flow()).unwrap();
+    let file = files.get_mut("review.md").unwrap();
+    *file = file.replace("model_profile: reviewer", "role: reviewer");
+    let error = attractor_dsl::assemble_flow_files(&files).unwrap_err();
+    let error = error.detail();
     assert!(
-        error.detail.contains("only allowed on agent_task"),
-        "{}",
-        error.detail
+        error.contains("review.md") && error.contains("role"),
+        "{error}"
     );
 }
 
@@ -259,7 +232,6 @@ fn model_profiles_resolve_by_layer_without_changing_prompts_or_inline_overrides(
         .with_user(temp.path().join("user"));
     let mut source = flow_value();
     let node = &mut source["nodes"]["review"];
-    node.as_object_mut().unwrap().remove("role");
     node["runtime"] = json!({"isolated": true});
     node["model_profile"] = json!("review");
     let source = flow_json(source).unwrap();
@@ -357,9 +329,9 @@ fn profiles_only_take_model_settings_and_isolation_is_a_node_constraint() {
 }
 
 #[test]
-fn isolated_roles_reject_sessions_and_manifests_list_session_nodes() {
+fn manifests_list_session_nodes() {
     let temp = tempfile::tempdir().expect("tempdir");
-    fs::create_dir_all(temp.path().join("roles")).expect("roles");
+    fs::create_dir_all(temp.path().join("model-profiles")).expect("profiles");
     let roots = FlowRoots::new(temp.path(), None);
     let mut in_session = flow();
     in_session.nodes.get_mut("review").expect("review").runtime =
@@ -369,27 +341,13 @@ fn isolated_roles_reject_sessions_and_manifests_list_session_nodes() {
         });
     write_flow_dir(&temp.path().join("flows/review"), &in_session).expect("flow");
 
-    fs::write(temp.path().join("roles/reviewer.md"), ROLE).expect("role");
-    let loaded = load_flow(&roots, "review").expect("shared role allows sessions");
+    fs::write(temp.path().join("model-profiles/reviewer.md"), PROFILE).expect("profile");
+    let loaded = load_flow(&roots, "review").expect("load flow");
     assert_eq!(
         serde_json::to_value(&loaded.manifest).expect("manifest")["sessions"],
         json!({"reviewer": ["review"]})
     );
 
-    fs::write(
-        temp.path().join("roles/reviewer.md"),
-        ROLE.replacen("type: Role\n", "type: Role\nisolated: true\n", 1),
-    )
-    .expect("isolated role");
-    let error = load_flow(&roots, "review").expect_err("isolated role with session");
-    assert!(
-        error
-            .detail()
-            .contains("role 'reviewer' is isolated, so the node may not set session"),
-        "{}",
-        error.detail()
-    );
-    // Without a session, an isolated role resolves as usual.
     write_flow_dir(&temp.path().join("flows/review"), &flow()).expect("flow");
     let manifest = serde_json::to_value(load_flow(&roots, "review").expect("load").manifest)
         .expect("manifest");
@@ -403,24 +361,27 @@ fn editor_sees_the_authored_form_and_launches_execute_the_resolved_form() {
     let project = project_with_org(temp.path());
     let service = AttractorApiService::new(settings.clone());
 
-    let unknown_role = service.save_flow(save_request("review", flow(), &project));
-    assert_eq!(unknown_role.status_code, 422, "{}", unknown_role.body);
-    assert!(unknown_role
+    let unknown_profile = service.save_flow(save_request("review", flow(), &project));
+    assert_eq!(unknown_profile.status_code, 422, "{}", unknown_profile.body);
+    assert!(unknown_profile
         .body
         .to_string()
-        .contains("unknown role 'reviewer'"));
+        .contains("unknown model profile 'reviewer'"));
 
-    // Settings a role contributes are validated like the node's own.
-    fs::create_dir_all(settings.bundled_dir().join("roles")).expect("roles");
+    // Settings a profile contributes are validated like the node's own.
+    fs::create_dir_all(settings.bundled_dir().join("model-profiles")).expect("profiles");
     for (execution, expected) in [(
         "reasoning_summary: turbo",
         "reasoning_summary must be one of",
     )] {
         fs::write(
-            settings.bundled_dir().join("roles").join("reviewer.md"),
-            format!("---\ntype: Role\nexecution:\n  {execution}\n---\n\nPersona.\n"),
+            settings
+                .bundled_dir()
+                .join("model-profiles")
+                .join("reviewer.md"),
+            format!("---\ntype: ModelProfile\n{execution}\n---\n"),
         )
-        .expect("role");
+        .expect("profile");
         let rejected = service.save_flow(save_request("review", flow(), &project));
         assert_ne!(rejected.status_code, 200, "{}", rejected.body);
         assert!(
@@ -433,10 +394,13 @@ fn editor_sees_the_authored_form_and_launches_execute_the_resolved_form() {
     assert!(!org.join("flows/review").exists());
 
     fs::write(
-        settings.bundled_dir().join("roles").join("reviewer.md"),
-        ROLE,
+        settings
+            .bundled_dir()
+            .join("model-profiles")
+            .join("reviewer.md"),
+        PROFILE,
     )
-    .expect("role");
+    .expect("profile");
     let saved = service.save_flow(save_request("review", flow(), &project));
     assert_eq!(saved.status_code, 200, "{}", saved.body);
 
@@ -449,33 +413,22 @@ fn editor_sees_the_authored_form_and_launches_execute_the_resolved_form() {
     assert!(review["content"]
         .as_str()
         .expect("content")
-        .contains("role: reviewer"));
-    assert!(!loaded.body.to_string().contains("careful reviewer"));
+        .contains("model_profile: reviewer"));
     assert_eq!(
         flow_json(loaded.body["flow"].clone()).expect("authored"),
         flow()
     );
 
     let roots = FlowRoots::new(settings.bundled_dir(), Some(&project));
-    let resolved =
-        serde_json::to_string(&load_flow(&roots, "review").expect("resolved").flow).expect("json");
-    assert!(resolved.contains("You are a careful reviewer."));
-    assert!(!resolved.contains("\"role\""));
-
-    // A project role replaces the bundled role of the same name.
-    fs::create_dir_all(org.join("roles")).expect("org roles");
-    fs::write(
-        org.join("roles/reviewer.md"),
-        "---\ntype: Role\n---\n\nYou are the project's reviewer.\n",
-    )
-    .expect("org role");
-    let resolved =
-        serde_json::to_string(&load_flow(&roots, "review").expect("resolved").flow).expect("json");
-    assert!(
-        resolved.contains("You are the project's reviewer."),
-        "{resolved}"
+    let loaded = load_flow(&roots, "review").unwrap();
+    assert_eq!(
+        loaded.node_defaults["review"].llm_model.as_deref(),
+        Some("profile-model")
     );
-    assert!(!resolved.contains("careful reviewer"));
+    assert_eq!(
+        loaded.flow.nodes["review"].config,
+        flow().nodes["review"].config
+    );
 }
 
 #[test]
@@ -511,12 +464,15 @@ fn editor_gets_each_steps_routes_in_the_order_written() {
 fn editor_save_rewrites_only_changed_files_and_deletes_removed_nodes() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
-    fs::create_dir_all(settings.bundled_dir().join("roles")).expect("roles");
+    fs::create_dir_all(settings.bundled_dir().join("model-profiles")).expect("profiles");
     fs::write(
-        settings.bundled_dir().join("roles").join("reviewer.md"),
-        ROLE,
+        settings
+            .bundled_dir()
+            .join("model-profiles")
+            .join("reviewer.md"),
+        PROFILE,
     )
-    .expect("role");
+    .expect("profile");
     let project = project_with_org(temp.path());
     let service = AttractorApiService::new(settings.clone());
     let save = |flow: &FlowDefinition| {
@@ -1045,7 +1001,7 @@ fn named_launches_execute_the_resolved_form() {
             },
             "first": {
                 "kind": "agent_task",
-                "role": "reviewer",
+                "model_profile": "reviewer",
                 "config": {
                     "kind": "agent_task",
                     "prompt": "Review the first part."
@@ -1062,7 +1018,7 @@ fn named_launches_execute_the_resolved_form() {
             },
             "second": {
                 "kind": "agent_task",
-                "role": "reviewer",
+                "model_profile": "reviewer",
                 "config": {
                     "kind": "agent_task",
                     "prompt": "Review the second part."
@@ -1107,7 +1063,7 @@ fn named_launches_execute_the_resolved_form() {
         })
     };
 
-    let unknown = launch("unknown-role");
+    let unknown = launch("unknown-profile");
     assert_eq!(
         unknown.body["status"], "validation_error",
         "{}",
@@ -1115,34 +1071,35 @@ fn named_launches_execute_the_resolved_form() {
     );
     assert!(unknown.body["error"]
         .as_str()
-        .is_some_and(|error| error.contains("unknown role 'reviewer'")));
+        .is_some_and(|error| error.contains("unknown model profile 'reviewer'")));
 
-    fs::create_dir_all(settings.bundled_dir().join("roles")).expect("roles");
+    fs::create_dir_all(settings.bundled_dir().join("model-profiles")).expect("profiles");
     fs::write(
-        settings.bundled_dir().join("roles").join("reviewer.md"),
-        "---\ntype: Role\nexecution:\n  llm_model: role-model\n---\n\nYou are a careful reviewer.\n",
+        settings
+            .bundled_dir()
+            .join("model-profiles")
+            .join("reviewer.md"),
+        "---\ntype: ModelProfile\nmodel: profile-model\n---\n",
     )
-    .expect("role");
+    .expect("profile");
 
-    let started = launch("inline-roles");
+    let started = launch("inline-profiles");
     assert_eq!(started.body["status"], "started", "{}", started.body);
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
-    // A role's model beats the launch override; the node's own beats the role's.
-    assert_eq!(requests[0].model.as_deref(), Some("role-model"));
+    // A profile's model beats the launch override; the node's own beats the profile's.
+    assert_eq!(requests[0].model.as_deref(), Some("profile-model"));
     assert_eq!(requests[1].model.as_deref(), Some("node-model"));
     for (request, part) in requests.iter().zip(["first", "second"]) {
         assert!(
-            request.prompt.contains(&format!(
-                "You are a careful reviewer.\n\nReview the {part} part."
-            )),
+            request.prompt.contains(&format!("Review the {part} part.")),
             "{}",
             request.prompt
         );
     }
 
     let bundle = attractor_runtime::RunStore::for_settings(&settings)
-        .read_run_bundle("inline-roles")
+        .read_run_bundle("inline-profiles")
         .expect("read")
         .expect("run");
     assert_eq!(bundle.record.expect("record").status, "completed");
@@ -1153,11 +1110,8 @@ fn named_launches_execute_the_resolved_form() {
             .join("flow/flow-definition.json"),
     )
     .expect("snapshot");
-    assert!(
-        snapshot.contains("You are a careful reviewer."),
-        "{snapshot}"
-    );
-    assert!(!snapshot.contains("\"role\""), "{snapshot}");
+    assert!(snapshot.contains("Review the first part."), "{snapshot}");
+    assert!(!snapshot.contains("\"model_profile\""), "{snapshot}");
 }
 
 #[test]
@@ -1278,8 +1232,8 @@ fn run_manifests_hash_each_file_by_layer_and_spark_version() {
     let settings = settings(temp.path());
     let bundled = settings.bundled_dir();
     write_flow_dir(&bundled.join("flows/review"), &flow()).expect("bundled flow");
-    fs::create_dir_all(bundled.join("roles")).expect("roles");
-    fs::write(bundled.join("roles/reviewer.md"), ROLE).expect("role");
+    fs::create_dir_all(bundled.join("model-profiles")).expect("profiles");
+    fs::write(bundled.join("model-profiles/reviewer.md"), PROFILE).expect("profile");
     let hash = |bytes: &[u8]| spark_common::project::sha256_hex(bytes);
 
     // No project: bundled files only, and no org.
@@ -1288,8 +1242,8 @@ fn run_manifests_hash_each_file_by_layer_and_spark_version() {
     assert_eq!(manifest["org"], Value::Null);
     assert_eq!(manifest["spark_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(
-        manifest["files"]["bundled/roles/reviewer.md"],
-        json!(hash(ROLE.as_bytes()))
+        manifest["files"]["bundled/model-profiles/reviewer.md"],
+        json!(hash(PROFILE.as_bytes()))
     );
     assert_eq!(
         manifest["files"]["bundled/flows/review/flow.md"],
@@ -1318,7 +1272,7 @@ fn run_manifests_hash_each_file_by_layer_and_spark_version() {
         "{keys:?}"
     );
     assert!(
-        keys.contains(&"bundled/roles/reviewer.md".to_string()),
+        keys.contains(&"bundled/model-profiles/reviewer.md".to_string()),
         "{keys:?}"
     );
     assert!(
@@ -1886,7 +1840,7 @@ fn map_node_okf_round_trip_child_validation_and_previews() {
 }
 
 #[test]
-fn user_layer_resolves_between_project_and_bundled_for_flows_roles_and_children() {
+fn user_layer_resolves_between_project_and_bundled_for_flows_profiles_and_children() {
     let temp = tempfile::tempdir().expect("tempdir");
     let settings = settings(temp.path());
     let bundled = settings.bundled_dir();
@@ -1894,14 +1848,14 @@ fn user_layer_resolves_between_project_and_bundled_for_flows_roles_and_children(
     let project = temp.path().join("project");
     let org = spark_common::project::definitions_dir(&project);
 
-    let titled_flow = |id: &str, title: &str, role: Option<&str>| {
+    let titled_flow = |id: &str, title: &str, profile: Option<&str>| {
         let mut nodes = json!({
             "start": {
                 "kind": "start",
                 "config": {"kind": "start"},
                 "routes": {
                     "next": {
-                        "to": if role.is_some() { "work" } else { "done" },
+                        "to": if profile.is_some() { "work" } else { "done" },
                         "description": "Enter the first workflow step."
                     }
                 }
@@ -1914,10 +1868,10 @@ fn user_layer_resolves_between_project_and_bundled_for_flows_roles_and_children(
                 }
             }
         });
-        if let Some(role) = role {
+        if let Some(profile) = profile {
             nodes["work"] = json!({
                 "kind": "agent_task",
-                "role": role,
+                "model_profile": profile,
                 "config": {"kind": "agent_task", "prompt": "Work."},
                 "contracts": {"response": "decision_envelope"},
                 "routes": {"done": {"to": "done", "description": "Done."}}
@@ -1954,24 +1908,24 @@ fn user_layer_resolves_between_project_and_bundled_for_flows_roles_and_children(
     )
     .expect("user only");
 
-    // Roles across bundled and user layers.
-    fs::create_dir_all(bundled.join("roles")).expect("bundled roles");
-    fs::create_dir_all(user.join("roles")).expect("user roles");
+    // Profiles across bundled and user layers.
+    fs::create_dir_all(bundled.join("model-profiles")).expect("bundled profiles");
+    fs::create_dir_all(user.join("model-profiles")).expect("user profiles");
     fs::write(
-        bundled.join("roles/author.md"),
-        "---\ntype: Role\n---\n\nBundled author.\n",
+        bundled.join("model-profiles/author.md"),
+        "---\ntype: ModelProfile\n---\n",
     )
     .expect("bundled author");
     fs::write(
-        user.join("roles/author.md"),
-        "---\ntype: Role\n---\n\nUser author.\n",
+        user.join("model-profiles/author.md"),
+        "---\ntype: ModelProfile\n---\n",
     )
     .expect("user author");
     fs::write(
-        user.join("roles/user-role.md"),
-        "---\ntype: Role\n---\n\nUser-only role.\n",
+        user.join("model-profiles/user-profile.md"),
+        "---\ntype: ModelProfile\n---\n",
     )
-    .expect("user role");
+    .expect("user profile");
 
     // Without a project override, user wins over bundled and records user/... manifest keys.
     let roots = attractor_api::flow_roots(&settings, Some(&project.to_string_lossy()));
@@ -1980,8 +1934,11 @@ fn user_layer_resolves_between_project_and_bundled_for_flows_roles_and_children(
         vec!["bundled-only", "shared", "user-only"]
     );
     assert_eq!(
-        roots.list_role_names().into_iter().collect::<Vec<_>>(),
-        vec!["author", "user-role"]
+        roots
+            .list_model_profile_names()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        vec!["author", "user-profile"]
     );
     let resolved = roots.resolve_flow("shared").expect("resolve user shared");
     assert_eq!(resolved.layer, attractor_dsl::USER_LAYER);
@@ -1991,7 +1948,10 @@ fn user_layer_resolves_between_project_and_bundled_for_flows_roles_and_children(
         .manifest
         .files
         .contains_key("user/flows/shared/flow.md"));
-    assert!(loaded.manifest.files.contains_key("user/roles/author.md"));
+    assert!(loaded
+        .manifest
+        .files
+        .contains_key("user/model-profiles/author.md"));
 
     // A broken user flow directory missing flow.md is reported instead of falling back to bundled.
     write_flow_dir(
@@ -2021,10 +1981,10 @@ fn user_layer_resolves_between_project_and_bundled_for_flows_roles_and_children(
         &titled_flow("shared", "Project Shared", Some("author")),
     )
     .expect("project shared");
-    fs::create_dir_all(org.join("roles")).expect("org roles");
+    fs::create_dir_all(org.join("model-profiles")).expect("org profiles");
     fs::write(
-        org.join("roles/author.md"),
-        "---\ntype: Role\n---\n\nProject author.\n",
+        org.join("model-profiles/author.md"),
+        "---\ntype: ModelProfile\n---\n",
     )
     .expect("org author");
     let loaded_org = load_flow(&roots, "shared").expect("load org shared");
@@ -2036,7 +1996,7 @@ fn user_layer_resolves_between_project_and_bundled_for_flows_roles_and_children(
     assert!(loaded_org
         .manifest
         .files
-        .contains_key("org/roles/author.md"));
+        .contains_key("org/model-profiles/author.md"));
 
     // Flow editor saves write to project definitions without modifying user definitions;
     // deleting a project copy reverts to user, and deleting a user flow is refused (409).

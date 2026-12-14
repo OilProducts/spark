@@ -160,7 +160,7 @@ fn init_creates_runtime_layout_and_bundled_library() {
         list_flow_files(&bundled.join("flows")),
         starter_flow_files()
     );
-    assert!(bundled.join("roles/adversarial-reviewer.md").is_file());
+    assert!(bundled.join("roles/coordinator.md").is_file());
     for name in ["authoring", "review"] {
         let text = fs::read_to_string(bundled.join(format!("model-profiles/{name}.md"))).unwrap();
         let profile = attractor_dsl::parse_model_profile(name, &text).unwrap();
@@ -225,7 +225,7 @@ fn bundled_library_is_rewritten_on_every_start_including_serve() {
     fs::write(&edited, "edited\n").expect("edit");
     fs::remove_dir_all(bundled.join("flows/examples/parallel-review")).expect("delete flow");
     fs::write(bundled.join("flows/examples/simple-linear/extra.md"), "x").expect("stray");
-    let role = bundled.join("roles/adversarial-reviewer.md");
+    let role = bundled.join("roles/coordinator.md");
     fs::write(&role, "edited role\n").expect("edit role");
     fs::write(bundled.join("roles/stray.md"), "x").expect("stray role");
     let playbook = bundled.join("playbooks/bug-report.md");

@@ -1,7 +1,7 @@
 ---
 type: agent_task
 title: Refute
-role: author
+model_profile: authoring
 runtime:
   session: refuter
   max_visits: 6

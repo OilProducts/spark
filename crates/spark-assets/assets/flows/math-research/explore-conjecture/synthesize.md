@@ -1,7 +1,7 @@
 ---
 type: agent_task
 title: Synthesize
-role: author
+model_profile: authoring
 runtime:
   session: experimenter
   max_visits: 8
@@ -24,6 +24,8 @@ routes:
     to: synthesize
     description: Required synthesis work remains and can be continued in the same session.
 ---
+
+When you receive review findings, fix each substantiated issue within scope. Contest a finding that conflicts with the goals, expands scope or misstates the evidence. Cite the statement, derivation or reproducible result that settles it. Ask the run's owner when intent is unclear or requirements conflict. Keep each finding’s severity and the original requirements intact.
 
 Synthesize the verified experimental results into `findings.md` and update `DOSSIER.md`. If `context.review.required_changes` is present, resolve those findings or labeling gaps.
 

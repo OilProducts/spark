@@ -1,7 +1,7 @@
 ---
 type: agent_task
 title: Prove
-role: author
+model_profile: authoring
 runtime:
   session: prover
   max_visits: 6

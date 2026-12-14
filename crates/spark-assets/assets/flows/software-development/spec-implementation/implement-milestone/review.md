@@ -1,8 +1,9 @@
 ---
 type: agent_task
 title: Review
-role: adversarial-reviewer
+model_profile: review
 runtime:
+  isolated: true
   workdir_from: context.workspace.path
 contracts:
   reads_context:
@@ -44,6 +45,8 @@ routes:
     to: failed
     description: The review cannot be completed without unavailable input, authority, or resolution of a spec contradiction; record the blocker and evidence in notes.
 ---
+
+Try to disprove each critical claim independently. Cite what you reproduced or inspected directly (strong evidence) or traced through the source (medium). Accept a claim only when that evidence suffices. Reports and a lack of observed failures are weak evidence. Keep any check you cannot substantiate open. Recheck the evidence for contested findings. Withdraw those it disproves and never raise them again. Uphold the others only with evidence of your own.
 
 Review the committed changes for milestone `context.milestone.id` (`context.milestone.title`) at HEAD in the current working directory (isolated worktree). Inspect `git log context.workspace.base_commit..HEAD`, the milestone's commits (accounting for prior milestone commits in `context.milestone.dependency_outputs`), and the actual modified files. Verify there are no uncommitted or untracked changes and HEAD is unchanged after your checks.
 

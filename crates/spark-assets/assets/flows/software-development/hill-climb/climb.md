@@ -1,7 +1,7 @@
 ---
 type: agent_task
 title: Climb
-role: author
+model_profile: authoring
 runtime:
   workdir_from: context.workspace.path
   max_visits: 64

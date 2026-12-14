@@ -24,7 +24,7 @@ inputs:
 - key: context.request.models
   label: Models
   type: json
-  description: Optional list of model execution objects ({ label?, llm_provider, llm_model, reasoning_effort? }) to run a multi-model judge panel. When unset or empty, a single judge runs on the adversarial-reviewer role default.
+  description: Optional list of model execution objects ({ label?, llm_provider, llm_model, reasoning_effort? }) to run a multi-model judge panel. When unset or empty, a single judge runs on the review model profile.
   required: false
   default: []
 metadata:

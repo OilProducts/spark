@@ -140,7 +140,7 @@ pub struct ContinuePipelineRequest {
     pub reasoning_effort: Option<String>,
 }
 
-/// Launch-time selection for one node; supplied fields beat the node's own and its role's.
+/// Launch-time selection for one node; supplied fields beat the node's own and its profile's.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeOverride {
@@ -158,7 +158,7 @@ pub struct PipelineStartRequest {
     pub run_id: Option<String>,
     #[serde(default = "default_working_directory")]
     pub working_directory: String,
-    /// The project whose org flows and roles resolve before the bundled
+    /// The project whose flows and profiles resolve before the bundled
     /// library; none means bundled only. Separate from `working_directory`,
     /// since run worktrees do not contain the org.
     #[serde(default)]
@@ -259,7 +259,7 @@ pub struct ResolvedContinueFlow {
     /// The launch's per-node overrides.
     #[serde(default)]
     pub node_overrides: BTreeMap<String, ExecutionConfig>,
-    /// The flow's model defaults from profiles or roles, by node.
+    /// The flow's model defaults from profiles, by node.
     #[serde(default)]
     pub node_defaults: BTreeMap<String, ExecutionConfig>,
     /// The new run's project's model and execution settings, as captured

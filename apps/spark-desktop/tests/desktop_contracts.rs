@@ -79,7 +79,10 @@ fn first_launch_writes_the_bundled_library_into_desktop_runtime() {
     assert!(bundled
         .join("flows/software-development/implement-change/flow.md")
         .is_file());
-    assert!(bundled.join("roles/adversarial-reviewer.md").is_file());
+    assert!(bundled.join("roles/coordinator.md").is_file());
+    for name in ["authoring", "review"] {
+        assert!(bundled.join(format!("model-profiles/{name}.md")).is_file());
+    }
     assert!(!bootstrap
         .settings
         .config_dir

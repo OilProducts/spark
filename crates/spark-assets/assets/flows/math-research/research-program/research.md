@@ -1,7 +1,7 @@
 ---
 type: agent_task
 title: Do Mathematics
-role: author
+model_profile: authoring
 runtime:
   max_visits: 64
 contracts:

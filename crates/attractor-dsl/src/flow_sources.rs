@@ -222,7 +222,7 @@ impl FlowRoots {
         Ok(names.into_iter().collect())
     }
 
-    /// The named flow in its authored form (roles referenced, not merged).
+    /// The named flow in its authored form.
     pub fn read_named_flow_source(
         &self,
         flow_name: &str,

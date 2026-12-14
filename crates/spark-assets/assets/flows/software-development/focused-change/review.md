@@ -1,7 +1,9 @@
 ---
 type: agent_task
 title: Review
-role: adversarial-reviewer
+model_profile: review
+runtime:
+  isolated: true
 contracts:
   reads_context:
   - context.workspace.path
@@ -37,6 +39,8 @@ routes:
     - context.review.required_changes
     - context.review.contested
 ---
+
+Try to disprove each critical claim independently. Cite what you reproduced or inspected directly (strong evidence) or traced through the source (medium). Accept a claim only when that evidence suffices. Reports and a lack of observed failures are weak evidence. Keep any check you cannot substantiate open. Recheck the evidence for contested findings. Withdraw those it disproves and never raise them again. Uphold the others only with evidence of your own.
 
 Review the committed change at HEAD in the isolated worktree at `context.workspace.path` across the cumulative diff from `context.workspace.base_commit` to HEAD. Record the HEAD commit ID in your notes, and verify there are no uncommitted task changes and HEAD is unchanged after your checks.
 

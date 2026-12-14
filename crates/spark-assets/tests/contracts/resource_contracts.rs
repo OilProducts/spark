@@ -155,7 +155,7 @@ fn starter_flow_inventory_is_packaged_sorted_and_assembles() {
             .collect::<Vec<_>>()
     );
 
-    // Each flow loads as a run would: roles resolved and every subflow
+    // Each flow loads as a run would: profiles resolved and every subflow
     // child validated against its effective definition.
     let temp = tempfile::tempdir().expect("tempdir");
     let roots = materialized_bundle(temp.path());
@@ -202,10 +202,7 @@ fn starter_flow_inventory_is_packaged_sorted_and_assembles() {
 fn bundled_flows_round_trip_through_the_directory_writer() {
     let temp = tempfile::tempdir().expect("tempdir");
     let roots = attractor_dsl::FlowRoots::new(temp.path(), None);
-    fs::create_dir_all(temp.path().join("roles")).expect("roles dir");
-    for (name, text) in spark_assets::roles::assets() {
-        fs::write(temp.path().join("roles").join(name), text).expect("role");
-    }
+    write_profiles(temp.path());
     let mut unrendered = Vec::new();
     for name in flows::starter_flow_names().expect("names") {
         let flow = bundled_flow(&name);
@@ -264,10 +261,7 @@ fn bundled_flows_use_named_sessions_instead_of_fidelity() {
         }
     }
     let temp = tempfile::tempdir().expect("tempdir");
-    fs::create_dir_all(temp.path().join("roles")).expect("roles dir");
-    for (name, text) in spark_assets::roles::assets() {
-        fs::write(temp.path().join("roles").join(name), text).expect("role");
-    }
+    write_profiles(temp.path());
     let roots = attractor_dsl::FlowRoots::new(temp.path(), None);
     for (name, sessions) in [
         (
@@ -311,16 +305,6 @@ fn bundled_flows_use_named_sessions_instead_of_fidelity() {
             .unwrap_or_else(|error| panic!("{name}: {}", error.detail()));
         assert_eq!(json!(flow.0.sessions()), sessions, "{name}");
     }
-    let reviewer = attractor_dsl::parse_role(
-        "adversarial-reviewer",
-        &spark_assets::roles::assets()
-            .into_iter()
-            .find(|(name, _)| name == "adversarial-reviewer.md")
-            .expect("adversarial reviewer")
-            .1,
-    )
-    .expect("role");
-    assert!(reviewer.isolated);
 }
 
 #[test]
@@ -329,6 +313,7 @@ fn role_files_declare_standing_and_its_budget() {
     // on the default budget.
     for (file, text) in spark_assets::roles::assets() {
         let name = file.strip_suffix(".md").unwrap();
+        assert!(!matches!(name, "author" | "adversarial-reviewer"));
         let role = attractor_dsl::parse_role(name, &text).expect("role");
         assert_eq!(
             role.standing,
@@ -653,41 +638,36 @@ fn reviewers_hold_the_evidence_rules_and_authors_resolve_findings_within_a_cap()
             .unwrap_or_else(|| panic!("{file}"))
             .1
     };
-    let reviewer = role("adversarial-reviewer.md");
-    for rule in [
-        "strong is something you ran",
-        "A claimed action is not evidence that it happened.",
-        "A check whose record you cannot find stays open",
-        "Never raise a withdrawn finding again",
-    ] {
-        assert!(reviewer.contains(rule), "{rule}");
-    }
-    let author = attractor_dsl::parse_role("author", &role("author.md")).expect("author");
-    assert!(!author.isolated);
-    assert!(
-        !author.persona.contains("context.review.contested"),
-        "author.md must stay key-agnostic"
-    );
     let assistant =
         attractor_dsl::parse_role("assistant", &role("assistant.md")).expect("assistant");
     assert!(assistant
         .persona
         .starts_with("You are the Spark workspace assistant."));
 
-    // Reviewer and author nodes leave the generic rules to their roles.
+    // A profile selects the model. Each bundled reviewer declares its own
+    // session boundary and the evidence it needs, even without any role files.
     for name in flows::starter_flow_names().expect("names") {
-        for (file, text) in flows::starter_flow_files(&name).expect("files") {
-            if !text.contains("role: adversarial-reviewer") && !text.contains("role: author") {
+        for (id, node) in bundled_flow(&name).nodes {
+            if node.model_profile.as_deref() != Some("review") {
                 continue;
             }
-            for duplicate in [
-                "untrusted claim",
-                "weak (",
-                "weak evidence",
-                "strong or sufficient medium",
-                "mandatory feedback",
-            ] {
-                assert!(!text.contains(duplicate), "{name}/{file}: {duplicate}");
+            assert!(node.runtime.is_some_and(|r| r.isolated), "{name}/{id}");
+            let Some(attractor_core::NodeConfig::AgentTask { prompt }) = node.config else {
+                panic!("{name}/{id}");
+            };
+            assert!(
+                prompt.contains("strong evidence") && prompt.contains("weak evidence"),
+                "{name}/{id}"
+            );
+            if node.contracts.is_some_and(|c| {
+                c.reads_context
+                    .iter()
+                    .any(|k| k == "context.review.contested")
+            }) {
+                assert!(
+                    prompt.contains("Withdraw") && prompt.contains("Uphold"),
+                    "{name}/{id}"
+                );
             }
         }
     }
@@ -710,7 +690,7 @@ fn reviewers_hold_the_evidence_rules_and_authors_resolve_findings_within_a_cap()
         assert_eq!(node["runtime"]["max_visits"], json!(cap), "{flow}/{id}");
         let writes = node["contracts"]["writes_context"].as_array().unwrap();
         assert!(writes.contains(&contested), "{flow}/{id}");
-        assert_eq!(node["role"], json!("author"), "{flow}/{id}");
+        assert_eq!(node["model_profile"], json!("authoring"), "{flow}/{id}");
         assert!(
             node["config"]["prompt"]
                 .as_str()
@@ -726,8 +706,8 @@ fn reviewers_hold_the_evidence_rules_and_authors_resolve_findings_within_a_cap()
         json!(3)
     );
     assert_eq!(
-        json!(implement_change.nodes["diagnose_validation"])["role"],
-        json!("adversarial-reviewer")
+        json!(implement_change.nodes["diagnose_validation"])["model_profile"],
+        json!("review")
     );
     assert!(!implement_change
         .nodes
@@ -753,7 +733,7 @@ fn reviewers_hold_the_evidence_rules_and_authors_resolve_findings_within_a_cap()
     ] {
         let node = node(flow, id);
         assert_eq!(node["kind"], json!("agent_task"), "{flow}/{id}");
-        assert_eq!(node["role"], json!("author"), "{flow}/{id}");
+        assert_eq!(node["model_profile"], json!("authoring"), "{flow}/{id}");
         assert_eq!(node["runtime"]["workdir_from"], json!(key), "{flow}/{id}");
     }
     for (flow, id, clear_route, expected_clears) in [
@@ -815,7 +795,7 @@ fn reviewers_hold_the_evidence_rules_and_authors_resolve_findings_within_a_cap()
         ),
     ] {
         let node = node(flow, id);
-        assert_eq!(node["role"], json!("adversarial-reviewer"), "{flow}/{id}");
+        assert_eq!(node["model_profile"], json!("review"), "{flow}/{id}");
         assert!(
             node["contracts"]["reads_context"]
                 .as_array()
@@ -845,12 +825,17 @@ fn reviewers_hold_the_evidence_rules_and_authors_resolve_findings_within_a_cap()
     );
 }
 
-/// Writes the bundled roles and flows under `root`, as Spark seeds them.
-fn materialized_bundle(root: &Path) -> attractor_dsl::FlowRoots {
-    fs::create_dir_all(root.join("roles")).expect("roles dir");
-    for (name, text) in spark_assets::roles::assets() {
-        fs::write(root.join("roles").join(name), text).expect("role");
+fn write_profiles(root: &Path) {
+    let profiles = root.join("model-profiles");
+    fs::create_dir_all(&profiles).unwrap();
+    for (name, text) in spark_assets::model_profiles::assets() {
+        fs::write(profiles.join(name), text).unwrap();
     }
+}
+
+/// Writes the bundled model profiles and flows under `root`, as Spark seeds them.
+fn materialized_bundle(root: &Path) -> attractor_dsl::FlowRoots {
+    write_profiles(root);
     for asset in flows::starter_flow_assets().expect("starter flow assets") {
         let path = root.join("flows").join(&asset.name);
         fs::create_dir_all(path.parent().unwrap()).expect("flow dir");
@@ -874,7 +859,7 @@ fn bundled_flow(name: &str) -> attractor_dsl::FlowDefinition {
 }
 
 #[test]
-fn spec_implementation_flows_use_map_isolated_worktree_roles_and_review_before_validation() {
+fn spec_implementation_flows_use_map_isolated_worktree_profiles_and_review_before_validation() {
     let spec = bundled_flow("software-development/spec-implementation/implement-spec");
     let spec_node = |id: &str| json!(spec.nodes[id]);
 
@@ -1038,7 +1023,7 @@ fn spec_implementation_flows_use_map_isolated_worktree_roles_and_review_before_v
         ("plan_milestones", "planner", 6),
     ] {
         let node = spec_node(id);
-        assert_eq!(node["role"], json!("author"), "spec/{id}");
+        assert_eq!(node["model_profile"], json!("authoring"), "spec/{id}");
         assert_eq!(node["runtime"]["session"], json!(session), "spec/{id}");
         assert_eq!(
             node["runtime"]["workdir_from"],
@@ -1073,7 +1058,7 @@ fn spec_implementation_flows_use_map_isolated_worktree_roles_and_review_before_v
         ("final_conformance_audit", "complete", Some(4)),
     ] {
         let node = spec_node(id);
-        assert_eq!(node["role"], json!("adversarial-reviewer"), "spec/{id}");
+        assert_eq!(node["model_profile"], json!("review"), "spec/{id}");
         assert!(node["runtime"]["session"].is_null(), "spec/{id}");
         assert_eq!(
             node["runtime"]["workdir_from"],
@@ -1161,7 +1146,7 @@ fn spec_implementation_flows_use_map_isolated_worktree_roles_and_review_before_v
     }
 
     let implement = ms_node("implement");
-    assert_eq!(implement["role"], json!("author"));
+    assert_eq!(implement["model_profile"], json!("authoring"));
     assert_eq!(implement["runtime"]["session"], json!("implementer"));
     assert_eq!(
         implement["runtime"]["workdir_from"],
@@ -1178,7 +1163,7 @@ fn spec_implementation_flows_use_map_isolated_worktree_roles_and_review_before_v
     );
 
     let review = ms_node("review");
-    assert_eq!(review["role"], json!("adversarial-reviewer"));
+    assert_eq!(review["model_profile"], json!("review"));
     assert!(review["runtime"]["session"].is_null());
     assert_eq!(
         review["runtime"]["workdir_from"],
@@ -1262,11 +1247,7 @@ fn independent_checks_receive_the_original_request_and_the_work_under_review() {
         let first = route_to(&flow, "start", "next");
         let review = route_to(&flow, first, "done");
         let reviewer = &flow.nodes[review];
-        assert_eq!(
-            reviewer.role.as_deref(),
-            Some("adversarial-reviewer"),
-            "{name}"
-        );
+        assert_eq!(reviewer.model_profile.as_deref(), Some("review"), "{name}");
         let reads = &reviewer.contracts.as_ref().unwrap().reads_context;
         let draft = &flow.nodes[first].contracts.as_ref().unwrap().writes_context;
         assert!(!draft.is_empty(), "{name}");
@@ -1451,11 +1432,11 @@ fn design_change_chooses_among_drafts_then_reviews_with_isolated_lenses() {
     );
 
     // The mapped child flow drafts one approach in a fresh session with the
-    // author role and no hardcoded model (map item execution overrides role).
+    // authoring profile and no hardcoded model (item settings win).
     let child = bundled_flow("software-development/draft-approach");
     let drafter = json!(child.nodes["draft_approach"]);
     assert_eq!(drafter["kind"], json!("agent_task"));
-    assert_eq!(drafter["role"], json!("author"));
+    assert_eq!(drafter["model_profile"], json!("authoring"));
     assert!(drafter["runtime"]["session"].is_null());
     assert!(drafter["execution"].is_null());
     assert_eq!(
@@ -1472,7 +1453,7 @@ fn design_change_chooses_among_drafts_then_reviews_with_isolated_lenses() {
         json!(["context.approach.draft"])
     );
 
-    assert_eq!(node("choose")["role"], json!("adversarial-reviewer"));
+    assert_eq!(node("choose")["model_profile"], json!("review"));
     assert_eq!(
         node("choose")["contracts"]["reads_context"],
         json!([
@@ -1483,7 +1464,7 @@ fn design_change_chooses_among_drafts_then_reviews_with_isolated_lenses() {
     );
 
     for id in ["draft", "resolve"] {
-        assert_eq!(node(id)["role"], json!("author"), "{id}");
+        assert_eq!(node(id)["model_profile"], json!("authoring"), "{id}");
         assert_eq!(node(id)["runtime"]["session"], json!("designer"), "{id}");
     }
     assert!(!node("draft")["contracts"]["writes_context"]
@@ -1502,7 +1483,7 @@ fn design_change_chooses_among_drafts_then_reviews_with_isolated_lenses() {
     assert_eq!(node("review")["runtime"]["max_visits"], json!(3));
     for id in reviewers {
         let reviewer = node(id);
-        assert_eq!(reviewer["role"], json!("adversarial-reviewer"), "{id}");
+        assert_eq!(reviewer["model_profile"], json!("review"), "{id}");
         assert!(reviewer["runtime"]["session"].is_null(), "{id}");
         // Lenses that judge fit read the request; the others only the document.
         let reads = if matches!(id, "codebase_check" | "naive_reader") {
@@ -1523,7 +1504,7 @@ fn design_change_chooses_among_drafts_then_reviews_with_isolated_lenses() {
         );
     }
     let synthesize = node("synthesize");
-    assert!(synthesize["role"].is_null());
+    assert!(synthesize["model_profile"].is_null());
     assert!(synthesize["runtime"]["session"].is_null());
     assert_eq!(
         synthesize["contracts"]["writes_context"],
@@ -2078,8 +2059,8 @@ fn software_development_flows_follow_run_b_hygiene_and_routing_contracts() {
                     "{name}/{id}: redundant JSON envelope tail"
                 );
                 let has_session = value["runtime"]["session"].is_string();
-                let is_isolated_role = value["role"] == "adversarial-reviewer";
-                if !has_session || is_isolated_role {
+                let is_isolated = value["runtime"]["isolated"] == true;
+                if !has_session || is_isolated {
                     assert!(
                         !node.routes.contains_key("unfinished"),
                         "{name}/{id}: stateless/isolated node must not declare unfinished self-loop"
@@ -2089,7 +2070,7 @@ fn software_development_flows_follow_run_b_hygiene_and_routing_contracts() {
         }
     }
 
-    // audit-codebase: lenses use adversarial-reviewer, write context.audit.lens_findings,
+    // audit-codebase: lenses use isolated review, write context.audit.lens_findings,
     // and route blocked -> fan_in without canceling siblings.
     let audit = bundled_flow("software-development/audit-codebase");
     for lens in [
@@ -2099,7 +2080,7 @@ fn software_development_flows_follow_run_b_hygiene_and_routing_contracts() {
         "lens_test_gaps",
     ] {
         let node = json!(audit.nodes[lens]);
-        assert_eq!(node["role"], json!("adversarial-reviewer"), "{lens}");
+        assert_eq!(node["model_profile"], json!("review"), "{lens}");
         assert_eq!(
             node["contracts"]["writes_context"],
             json!(["context.audit.lens_findings"]),
@@ -2122,11 +2103,11 @@ fn software_development_flows_follow_run_b_hygiene_and_routing_contracts() {
             .contains(&json!("context.request.objective"))
     );
 
-    // review-change: find_issues uses adversarial-reviewer and covers single-commit diffs.
+    // review-change: find_issues uses isolated review and covers single-commit diffs.
     let review_change = bundled_flow("software-development/review-change");
     assert_eq!(
-        json!(review_change.nodes["find_issues"])["role"],
-        json!("adversarial-reviewer")
+        json!(review_change.nodes["find_issues"])["model_profile"],
+        json!("review")
     );
     assert!(
         json!(review_change.nodes["find_issues"])["config"]["prompt"]
@@ -2146,7 +2127,7 @@ fn software_development_flows_follow_run_b_hygiene_and_routing_contracts() {
 }
 
 #[test]
-fn hill_climb_uses_dynamic_map_judges_and_cleans_up_roles_and_metadata() {
+fn hill_climb_uses_dynamic_map_judges_and_cleans_up_profiles_and_metadata() {
     let flow = bundled_flow("software-development/hill-climb");
     let node = |id: &str| json!(flow.nodes[id]);
 
@@ -2278,7 +2259,7 @@ fn hill_climb_uses_dynamic_map_judges_and_cleans_up_roles_and_metadata() {
     assert_eq!(route_to(&flow, "cleanup", "exhausted"), "unmet");
 
     let climb = node("climb");
-    assert_eq!(climb["role"], json!("author"));
+    assert_eq!(climb["model_profile"], json!("authoring"));
     assert_eq!(
         climb["runtime"]["workdir_from"],
         json!("context.workspace.path")
@@ -2322,7 +2303,7 @@ fn hill_climb_uses_dynamic_map_judges_and_cleans_up_roles_and_metadata() {
 
     let judge = json!(child.nodes["judge"]);
     assert_eq!(judge["kind"], json!("agent_task"));
-    assert_eq!(judge["role"], json!("adversarial-reviewer"));
+    assert_eq!(judge["model_profile"], json!("review"));
     assert_eq!(
         judge["runtime"]["workdir_from"],
         json!("context.workspace.judge_path")
@@ -2421,7 +2402,7 @@ fn math_research_flows_satisfy_run_d_contracts() {
                     "{name}/{id}: redundant JSON envelope tail"
                 );
                 let has_session = value["runtime"]["session"].is_string();
-                let is_isolated = value["role"] == "adversarial-reviewer";
+                let is_isolated = value["runtime"]["isolated"] == true;
                 if !has_session || is_isolated {
                     assert!(
                         !node.routes.contains_key("unfinished"),
@@ -2445,7 +2426,7 @@ fn math_research_flows_satisfy_run_d_contracts() {
         json!("context.request.max_rounds")
     );
     let arbiter = json!(pr.nodes["arbiter"]);
-    assert_eq!(arbiter["role"], json!("adversarial-reviewer"));
+    assert_eq!(arbiter["model_profile"], json!("review"));
     let arbiter_prompt = arbiter["config"]["prompt"].as_str().unwrap();
     assert!(!arbiter_prompt.contains("prover-gate.log"));
     assert!(!arbiter_prompt.contains("refuter-gate.log"));
@@ -2455,7 +2436,11 @@ fn math_research_flows_satisfy_run_d_contracts() {
         ("synthesize", "synthesizer"),
     ] {
         let node = json!(pr.nodes[id]);
-        assert_eq!(node["role"], json!("author"), "prove-refute/{id}");
+        assert_eq!(
+            node["model_profile"],
+            json!("authoring"),
+            "prove-refute/{id}"
+        );
         assert_eq!(
             node["runtime"]["session"],
             json!(session),
@@ -2505,12 +2490,13 @@ fn math_research_flows_satisfy_run_d_contracts() {
         route_to(&rp, "resolution", "budget_reached"),
         "budget_reached"
     );
-    assert_eq!(
-        json!(rp.nodes["assess"])["role"],
-        json!("adversarial-reviewer")
-    );
+    assert_eq!(json!(rp.nodes["assess"])["model_profile"], json!("review"));
     for id in ["research", "repair", "record"] {
-        assert_eq!(json!(rp.nodes[id])["role"], json!("author"), "{id}");
+        assert_eq!(
+            json!(rp.nodes[id])["model_profile"],
+            json!("authoring"),
+            "{id}"
+        );
     }
     for id in [
         "research",
@@ -2532,7 +2518,7 @@ fn math_research_flows_satisfy_run_d_contracts() {
     // formalize-result contracts
     let fr = bundled_flow("math-research/formalize-result");
     let formalize = json!(fr.nodes["formalize"]);
-    assert_eq!(formalize["role"], json!("author"));
+    assert_eq!(formalize["model_profile"], json!("authoring"));
     assert_eq!(formalize["runtime"]["session"], json!("formalizer"));
     assert_eq!(formalize["runtime"]["max_visits"], json!(8));
     assert!(!formalize["config"]["prompt"]
@@ -2544,7 +2530,11 @@ fn math_research_flows_satisfy_run_d_contracts() {
     let ec = bundled_flow("math-research/explore-conjecture");
     for id in ["experiment", "synthesize"] {
         let node = json!(ec.nodes[id]);
-        assert_eq!(node["role"], json!("author"), "explore-conjecture/{id}");
+        assert_eq!(
+            node["model_profile"],
+            json!("authoring"),
+            "explore-conjecture/{id}"
+        );
         assert_eq!(
             node["runtime"]["session"],
             json!("experimenter"),
@@ -2591,7 +2581,7 @@ fn examples_flows_satisfy_run_d_modernization_and_hygiene_contracts() {
                     "{name}/{id}: redundant JSON envelope tail"
                 );
                 let has_session = value["runtime"]["session"].is_string();
-                let is_isolated = value["role"] == "adversarial-reviewer";
+                let is_isolated = value["runtime"]["isolated"] == true;
                 if !has_session || is_isolated {
                     assert!(
                         !node.routes.contains_key("unfinished"),
@@ -2645,12 +2635,12 @@ fn examples_flows_satisfy_run_d_modernization_and_hygiene_contracts() {
     let irl = bundled_flow("examples/implement-review-loop");
     for id in ["plan", "implement"] {
         let node = json!(irl.nodes[id]);
-        assert_eq!(node["role"], json!("author"), "{id}");
+        assert_eq!(node["model_profile"], json!("authoring"), "{id}");
         assert_eq!(node["runtime"]["session"], json!("implementer"), "{id}");
         assert_eq!(node["runtime"]["max_visits"], json!(5), "{id}");
     }
     let review = json!(irl.nodes["review"]);
-    assert_eq!(review["role"], json!("adversarial-reviewer"));
+    assert_eq!(review["model_profile"], json!("review"));
     assert_eq!(review["runtime"]["max_visits"], json!(5));
     assert_eq!(
         review["routes"]["ready"]["clears_context"],

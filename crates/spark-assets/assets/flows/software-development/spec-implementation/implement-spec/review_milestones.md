@@ -1,8 +1,9 @@
 ---
 type: agent_task
 title: Review Milestones
-role: adversarial-reviewer
+model_profile: review
 runtime:
+  isolated: true
   workdir_from: context.workspace.path
 contracts:
   reads_context:
@@ -33,6 +34,8 @@ routes:
     to: failed
     description: The review cannot be completed due to missing input, authority, or a spec contradiction; record the blocker and evidence in notes.
 ---
+
+Try to disprove each critical claim independently. Cite what you reproduced or inspected directly (strong evidence) or traced through the source (medium). Accept a claim only when that evidence suffices. Reports and a lack of observed failures are weak evidence. Keep any check you cannot substantiate open. Recheck the evidence for contested findings. Withdraw those it disproves and never raise them again. Uphold the others only with evidence of your own.
 
 Verify `context.spec.milestones` independently against `context.spec.path`, `context.spec.requirements`, `context.spec.architecture`, and the repository (plus `context.spec.milestone_results` and git history on follow-up passes). Do not edit repository files.
 

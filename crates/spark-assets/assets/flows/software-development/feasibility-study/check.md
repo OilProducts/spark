@@ -1,7 +1,9 @@
 ---
 type: agent_task
 title: Check the Verdict
-role: adversarial-reviewer
+model_profile: review
+runtime:
+  isolated: true
 contracts:
   reads_context:
   - context.request.proposal
@@ -19,6 +21,8 @@ routes:
     to: done
     description: The verdict is bounded by the evidence, including any untested conditions.
 ---
+
+Try to disprove each critical claim independently. Cite what you reproduced or inspected directly (strong evidence) or traced through the source (medium). Accept a claim only when that evidence suffices. Reports and a lack of observed failures are weak evidence. Keep any check you cannot substantiate open.
 
 Check `context.feasibility.draft` against `context.request.proposal` and any `context.request.conditions`. Look for a weaker substitute for the actual requirement, a confounding setup error or an untested platform. Check the evidence directly. If reproducing a decisive observation is necessary and safe, use fresh scratch space under `internal.project_work_dir`, remove it afterwards and leave the checkout, supplied files and live systems untouched.
 

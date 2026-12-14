@@ -12,12 +12,10 @@ import { ProjectPicker } from '@/features/projects/components/ProjectPicker'
 import { ProjectConversationMarkdown } from '@/features/projects/components/ProjectConversationMarkdown'
 import { defaultProjectChoice, projectLabel } from '@/features/projects/model/projectChoices'
 import { openChat } from '@/app/useAttention'
-import { useFlowSummaries } from '@/features/launch/hooks/useFlowSummaries'
-import { flowTitle } from '@/features/runs/model/runOverviewModel'
 import { useNarrowViewport } from '@/lib/useNarrowViewport'
 import {
     budgetLine, definitionBadges, fetchDefinitions, fetchRoleFile, fetchRoleMemory, frontmatterFields, renderableMarkdown, roleAction, startRole,
-    usageByFlow, usageSummary, type DefinitionItem, type DefinitionList, type LiveRole, type RoleFileDetail,
+    type DefinitionItem, type DefinitionList, type LiveRole, type RoleFileDetail,
 } from './rolesModel'
 
 /** Only what differs from bundled only: project, user, or customized from a lower layer. */
@@ -30,32 +28,6 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
         <h2 className="text-base font-semibold">{title}</h2>
         {children}
     </section>
-}
-
-/** Each flow and step that uses the role, as links that open it in the flow editor. */
-export function RoleUsage({ project, item }: { project: string; item: DefinitionItem }) {
-    const flows = usageByFlow(item.usage ?? [])
-    // A flow goes by its title, as in Flows; its path is a hover away.
-    const summaries = useFlowSummaries(project)
-    const titleOf = (flow: string) => summaries?.flows.find((summary) => summary.name === flow)?.title || flowTitle(flow)
-    const open = (flowName: string, nodeId: string | null) => {
-        const state = useStore.getState()
-        state.setActiveProjectPath(project)
-        state.setActiveFlow(flowName)
-        state.setPendingEditorNodeSelection({ flowName, nodeId })
-        state.setViewMode('editor')
-    }
-    const link = 'h-auto p-0 text-sm font-normal'
-    return flows.length
-        ? <ul data-testid="role-usage" className="flex flex-col gap-0.5 text-sm">{flows.map(([flow, nodes]) => <li key={flow}>
-            <Button type="button" variant="link" className={link} title={flow} onClick={() => open(flow, null)}>{titleOf(flow)}</Button>
-            <span className="text-muted-foreground"> · </span>
-            {nodes.map(({ node, label }, index) => <span key={node}>
-                {index > 0 ? <span className="text-muted-foreground">, </span> : null}
-                <Button type="button" variant="link" className={link} aria-label={`${label || node} in ${titleOf(flow)}`} onClick={() => open(flow, node)}>{label || node}</Button>
-            </span>)}
-        </li>)}</ul>
-        : <p className="text-sm text-muted-foreground">No flow node uses this role.</p>
 }
 
 /** A role file: its frontmatter as key/value pairs above the rendered prompt. */
@@ -140,7 +112,6 @@ function RoleDetail({ project, item, pending, onStart, startError }: RoleControl
         <p className="text-xs text-muted-foreground">{item.path}</p>
         {error && <InlineError dense>{error}</InlineError>}
         {item.live && <Section title="Live status"><LiveDetails project={project} role={item.live} /></Section>}
-        <Section title="Used in"><RoleUsage project={project} item={item} /></Section>
         <Section title="Prompt">
             {detail ? detail.files.map((file) => <div key={file.name} data-testid="role-file" className="rounded-md border p-3">
                 <RolePrompt content={file.content} />
@@ -230,8 +201,7 @@ export function RolesPanel() {
                                     <span className="block truncate">{entry.live.recent_events.length
                                         ? `Last wake ${entry.live.recent_events[0].kind} · ${entry.live.recent_events[0].at}`
                                         : 'No wakes yet'}</span></>
-                                : <>{entry.description && <span className="block truncate">{entry.description}</span>}
-                                    <span className="block truncate">{usageSummary(entry.usage ?? [])}</span></>}
+                                : entry.description && <span className="block truncate">{entry.description}</span>}
                             {/* Badges sit below the text so the title and meta keep the row's width. */}
                             {definitionBadges(entry).length > 0 && <span className="flex flex-wrap gap-1 pt-1"><DefinitionBadges item={entry} /></span>}
                         </>}
@@ -250,7 +220,7 @@ export function RolesPanel() {
             ? <RoleDetail key={`${project}:${item.name}:${refreshes}`} {...control(item)} startError={startError(item)} />
             // On a phone the list alone shows until a role is picked.
             : narrow ? null : <SheetEmpty data-testid="roles-empty-state" icon={Network} title="No role selected">
-                Select a role to see its prompt and where it is used. Start a standing role to open its conversation.
+                Select a role to see its instructions. Start a standing role to open its conversation.
             </SheetEmpty>}
     </ViewLayout>
 }

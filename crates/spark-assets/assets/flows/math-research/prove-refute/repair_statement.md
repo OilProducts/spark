@@ -1,7 +1,7 @@
 ---
 type: agent_task
 title: Repair Statement
-role: author
+model_profile: authoring
 runtime:
   max_visits: 32
 contracts:

@@ -18,7 +18,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { DEFAULT_EXIT_RESULT, NODE_CORE_ATTR_KEYS } from '@/lib/canonicalFlowModel'
 import { formatDecisionMap, parseDecisionMap } from '@/lib/flowContracts'
 import { setInvalidDraft } from '@/lib/flowPersistence'
-import { fetchDefinitions, type DefinitionItem } from '@/features/roles/rolesModel'
+import { fetchModelProfiles, type DefinitionItem } from '@/features/roles/rolesModel'
 import type { NodePropertyValue } from '../Sidebar'
 import { AdvancedKeyValueEditor } from './AdvancedKeyValueEditor'
 import { ContextKeyListEditor } from './ContextKeyListEditor'
@@ -124,9 +124,9 @@ export function NodeInspectorPanel({
     const graphModel = flowStepModelDefaults(flowMetadata, inheritedModel)
     const kind = (selectedNode?.data?.kind as string) || 'agent_task'
     const project = useStore((state) => state.activeProjectPath)
-    const definitions = useStepDefinitions(kind === 'agent_task' && selectedNodeId ? project : null)
+    const profiles = useModelProfiles(kind === 'agent_task' && selectedNodeId ? project : null)
     const profileName = (selectedNode?.data?.model_profile as string) || ''
-    const profile = definitions?.find((item) => item.kind === 'model_profile' && item.name === profileName)
+    const profile = profiles?.find((item) => item.name === profileName)
     const graphDefaults = {
         provider: graphModel.llm_provider || null, model: graphModel.llm_model || null,
         reasoning_effort: graphModel.reasoning_effort || null, reasoning_summary: graphModel.reasoning_summary || null,
@@ -191,17 +191,13 @@ export function NodeInspectorPanel({
 
                         {kind === 'agent_task' ? (
                             <>
-                                <DefinitionField
-                                    kind="role" items={definitions}
-                                    value={(selectedNode?.data?.role as string) || ''}
-                                    onChange={(role) => onPropertyChange('role', role)}
-                                />
-                                <DefinitionField
-                                    kind="model_profile" items={definitions}
+                                <ModelProfileField
+                                    choices={profiles}
+                                    selected={profile}
                                     value={profileName}
                                     onChange={(name) => onPropertyChange('model_profile', name)}
                                 />
-                                {definitions === null && <p role="alert" className="text-xs text-destructive">Could not load project definitions.</p>}
+                                {profiles === null && <p role="alert" className="text-xs text-destructive">Could not load model profiles.</p>}
                             </>
                         ) : null}
 
@@ -880,13 +876,13 @@ function DecisionMapEditor({
     )
 }
 
-function useStepDefinitions(projectPath: string | null) {
+function useModelProfiles(projectPath: string | null) {
     const [loaded, setLoaded] = useState<{ projectPath: string; items: DefinitionItem[] | null }>()
     useEffect(() => {
         if (!projectPath) return
         let current = true
-        fetchDefinitions(projectPath).then(
-            (list) => { if (current) setLoaded({ projectPath, items: list.items }) },
+        fetchModelProfiles(projectPath).then(
+            (items) => { if (current) setLoaded({ projectPath, items: Array.isArray(items) ? items : null }) },
             () => { if (current) setLoaded({ projectPath, items: null }) },
         )
         return () => { current = false }
@@ -895,24 +891,16 @@ function useStepDefinitions(projectPath: string | null) {
 }
 
 // Keep missing references selected so merely opening a step cannot clear them.
-function DefinitionField({ kind, items, value, onChange }: {
-    kind: 'role' | 'model_profile'
-    items: DefinitionItem[] | null | undefined
+function ModelProfileField({ choices, selected, value, onChange }: {
+    choices: DefinitionItem[] | null | undefined
+    selected?: DefinitionItem
     value: string
     onChange: (name: string) => void
 }) {
     const id = useId()
-    const projectPath = useStore((state) => state.activeProjectPath)
-    const choices = items?.filter((item) => item.kind === kind)
-    const selected = choices?.find((item) => item.name === value)
-    const openRole = () => {
-        const state = useStore.getState()
-        state.setSelectedRole({ projectPath: projectPath!, name: value })
-        state.setViewMode('roles')
-    }
     return (
         <div className="space-y-1.5">
-            <Label htmlFor={id}>{kind === 'role' ? 'Role' : 'Model profile'}</Label>
+            <Label htmlFor={id}>Model profile</Label>
             <NativeSelect id={id} value={value} onChange={(event) => onChange(event.target.value)}>
                 <option value="">None</option>
                 {choices?.map((item) => <option key={item.name} value={item.name} disabled={!!item.error}>
@@ -921,17 +909,12 @@ function DefinitionField({ kind, items, value, onChange }: {
                 {value && !selected ? <option value={value}>{choices ? `${value} (not found)` : value}</option> : null}
             </NativeSelect>
             {selected?.error && <p role="alert" className="text-xs text-destructive">{selected.error}</p>}
-            {kind === 'model_profile' && selected && !selected.error && (
+            {selected && !selected.error && (
                 <p className="text-xs text-muted-foreground break-words">
                     {selected.layer.split('_')[0]} · {selected.path}
                     {selected.description && <span className="block">{selected.description}</span>}
                 </p>
             )}
-            {kind === 'role' && value && projectPath && (selected || !choices) ? (
-                <Button type="button" variant="link" className="h-auto p-0 text-xs" onClick={openRole}>
-                    Open in Roles
-                </Button>
-            ) : null}
         </div>
     )
 }

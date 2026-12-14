@@ -1,8 +1,9 @@
 ---
 type: agent_task
 title: Arbiter
-role: adversarial-reviewer
+model_profile: review
 runtime:
+  isolated: true
   max_visits: 32
 contracts:
   reads_context:
@@ -25,6 +26,8 @@ routes:
     to: repair_statement
     description: The round exposed a materially different or inconsistent statement that warrants a repaired statement; append the required evidence before repair.
 ---
+
+Try to disprove each critical claim independently. Cite what you reproduced or inspected directly (strong evidence) or traced through the argument or source (medium). Accept a claim only when that evidence suffices. Reports and a lack of observed failures are weak evidence. Keep any check you cannot substantiate open.
 
 You are the arbiter of an adversarial prove/refute session after a parallel prover and refuter round.
 

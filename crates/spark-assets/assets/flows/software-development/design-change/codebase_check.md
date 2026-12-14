@@ -1,7 +1,9 @@
 ---
 type: agent_task
 title: 'Review: Codebase Check'
-role: adversarial-reviewer
+model_profile: review
+runtime:
+  isolated: true
 contracts:
   reads_context:
   - context.design.path
@@ -16,6 +18,8 @@ routes:
     to: fan_in
     description: This lens review is complete and its findings are recorded in context.review.lens_findings.
 ---
+
+Try to disprove each critical claim independently. Cite what you reproduced or inspected directly (strong evidence) or traced through the source (medium). Accept a claim only when that evidence suffices. Reports and a lack of observed failures are weak evidence. Keep any check you cannot substantiate open.
 
 Under review: a design document, through one lens only. Check every file, symbol, behaviour and line the design cites against the current code. A contradiction with the code is a Blocker. Files the design proposes to create are not findings.
 

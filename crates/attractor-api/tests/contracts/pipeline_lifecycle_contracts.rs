@@ -443,21 +443,21 @@ fn an_invalid_project_copy_rejects_launch_with_its_path_instead_of_running_the_b
     assert_eq!(broken.body["status"], json!("failed"), "{}", broken.body);
     rejected(&broken, "start.md");
 
-    // A role the copy references but nothing provides.
+    // A profile the copy references but nothing provides.
     fs::remove_file(copy.join("start.md")).expect("start.md");
     write_flow(&copy, {
         let mut flow = simple_flow();
-        flow["nodes"]["task"]["role"] = json!("nobody");
+        flow["nodes"]["task"]["model_profile"] = json!("nobody");
         flow
     });
-    let roleless = launch("run-roleless-copy");
+    let profileless = launch("run-profileless-copy");
     assert_eq!(
-        roleless.body["status"],
+        profileless.body["status"],
         json!("validation_error"),
         "{}",
-        roleless.body
+        profileless.body
     );
-    rejected(&roleless, "unknown role 'nobody'");
+    rejected(&profileless, "unknown model profile 'nobody'");
 
     // A copy that lost its flow.md does not resolve past itself.
     fs::remove_file(copy.join("flow.md")).expect("flow.md");
@@ -781,7 +781,7 @@ fn launch_defaults_follow_precedence_and_capture_profiles_without_mutating_histo
 }
 
 /// `a` authors a model and effort, `b` and `c` share session `s`, and `r`
-/// takes its model from a role.
+/// takes its model from a profile.
 fn node_override_flow() -> serde_json::Value {
     let task = |next: &str| {
         json!({
@@ -813,7 +813,7 @@ fn node_override_flow() -> serde_json::Value {
     flow["nodes"]["a"]["execution"] = json!({"llm_model": "M0", "reasoning_effort": "low"});
     flow["nodes"]["b"]["runtime"] = json!({"session": "s"});
     flow["nodes"]["c"]["runtime"] = json!({"session": "s"});
-    flow["nodes"]["r"]["role"] = json!("pinned");
+    flow["nodes"]["r"]["model_profile"] = json!("pinned");
     flow
 }
 
@@ -827,13 +827,13 @@ fn node_overrides_resolve_their_nodes_and_reject_invalid_targets_and_split_sessi
         "[models]\nprovider = \"codex\"\nmodel = \"M0\"\n",
     )
     .expect("models");
-    let roles = settings.bundled_dir().join("roles");
-    fs::create_dir_all(&roles).expect("roles");
+    let profiles = settings.bundled_dir().join("model-profiles");
+    fs::create_dir_all(&profiles).expect("profiles");
     fs::write(
-        roles.join("pinned.md"),
-        "---\ntype: Role\nexecution:\n  llm_model: role-model\n---\n\nYou do the step.\n",
+        profiles.join("pinned.md"),
+        "---\ntype: ModelProfile\nmodel: profile-model\n---\n",
     )
-    .expect("role");
+    .expect("profile");
     let project_path = temp.path().join("Project Overrides");
     let service = AttractorApiService::new(settings.clone());
     let store = RunStore::for_settings(&settings);
@@ -873,10 +873,10 @@ fn node_overrides_resolve_their_nodes_and_reject_invalid_targets_and_split_sessi
     let (plain_flow, plain) = snapshot("run-plain");
     let (flow, record) = snapshot("run-patched");
     let (plain, patched) = (plain.agent_settings, record.agent_settings.clone());
-    // The override beats the node's own value and its role's; nothing else moves.
+    // The override beats the node's own value and its profile's; nothing else moves.
     assert_eq!(patched["a"].model.as_deref(), Some("M1"));
     assert_eq!(patched["a"].reasoning_effort.as_deref(), Some("low"));
-    assert_eq!(plain["r"].model.as_deref(), Some("role-model"));
+    assert_eq!(plain["r"].model.as_deref(), Some("profile-model"));
     assert_eq!(patched["r"].model.as_deref(), Some("M3"));
     for node in ["b", "c"] {
         assert_eq!(patched[node], plain[node], "{node}");

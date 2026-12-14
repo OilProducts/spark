@@ -34,33 +34,12 @@ test('the Roles view lists roles, standing first, and starts a standing role int
     await expect(page.locator('[data-testid="roles-item"][data-name="implement-change"]')).toHaveCount(0)
     await expect(page.getByTestId('definition-badge')).toHaveCount(0)
 
-    const reviewer = page.getByRole('region', { name: 'Roles', exact: true }).locator('[data-testid="roles-item"][data-name="adversarial-reviewer"]')
-    await expect(reviewer).toContainText(/used in \d+ steps? across \d+ flows?/)
-    await reviewer.click()
+    await expect(page.locator('[data-testid="roles-item"][data-name="review"]')).toHaveCount(0)
+    await page.locator('[data-testid="roles-item"][data-name="assistant"]').click()
     const detail = page.getByRole('region', { name: 'Role', exact: true })
-    await expect(detail.getByRole('region', { name: 'Used in' })).toBeVisible()
-    await expect(detail.getByRole('region', { name: 'Prompt' })).toContainText('Adversarial Reviewer')
+    await expect(detail.getByRole('region', { name: 'Used in' })).toHaveCount(0)
+    await expect(detail.getByRole('region', { name: 'Prompt' })).toContainText('Assistant')
     await expect(detail.getByRole('button', { name: /^(Start|Open conversation)$/ })).toHaveCount(0)
-
-    // A step link opens its flow with the step selected and in view, even over another open flow;
-    // the selection stays marked once the canvas settles. Back returns to the role.
-    const usage = detail.getByTestId('role-usage').getByRole('button', { name: / in / }).first()
-    const [stepLabel, linkedFlow] = (await usage.getAttribute('aria-label'))!.split(' in ')
-    await page.getByTestId('activity-flows').click()
-    await page.getByTestId('editor-flow-tree').locator(`button[data-flow-name*="/"]:not([data-flow-name="${linkedFlow}"])`).first().click()
-    await expect(page.locator('.react-flow__node').first()).toBeVisible()
-    await page.getByTestId('activity-roles').click()
-    await usage.click()
-    await expect(page.getByTestId('editor-workspace')).toHaveAttribute('data-session-active', 'true')
-    const selected = page.locator('.react-flow__node.selected')
-    await expect(selected).toBeInViewport()
-    await expect(selected).toContainText(stepLabel)
-    await page.waitForTimeout(1500)
-    await expect(selected).toHaveCount(1)
-    await expect(selected).toBeInViewport()
-    await page.goBack()
-    await expect(detail.getByRole('region', { name: 'Used in' })).toBeVisible()
-    await expect(reviewer).toHaveAttribute('aria-current', 'true')
 
     // No role exists until it is started: every standing role offers Start.
     const standing = page.getByRole('region', { name: 'Standing' })
@@ -94,7 +73,7 @@ test('badges leave room for a role\'s title and meta, and for a flow\'s name', a
         const role = list.items.find((item: { kind: string; standing?: boolean }) => item.kind === 'role' && item.standing)
         role.layer = 'project'
         standing = { title: role.title ?? role.name, description: role.description }
-        list.items.find((item: { kind: string; name: string }) => item.kind === 'role' && item.name === 'adversarial-reviewer').layer = 'project_copy'
+        list.items.find((item: { kind: string; name: string }) => item.kind === 'role' && item.name === 'assistant').layer = 'project_copy'
         const first = list.items.find((item: { kind: string }) => item.kind === 'flow')
         flow = first.name
         first.layer = 'project_copy'
@@ -104,10 +83,10 @@ test('badges leave room for a role\'s title and meta, and for a flow\'s name', a
 
     await page.getByTestId('activity-roles').click()
     const role = page.getByRole('region', { name: 'Standing' }).getByTestId('roles-item').first()
-    const reviewer = page.locator('[data-testid="roles-item"][data-name="adversarial-reviewer"]')
+    const assistant = page.locator('[data-testid="roles-item"][data-name="assistant"]')
     await expect(role.getByTestId('definition-badge')).toHaveText(['project'])
-    await expect(reviewer.getByTestId('definition-badge')).toHaveText(['customized'])
-    for (const [row, title, meta] of [[role, standing.title, standing.description], [reviewer, 'Adversarial Reviewer', /^Reviews or verifies/]] as const) {
+    await expect(assistant.getByTestId('definition-badge')).toHaveText(['customized'])
+    for (const [row, title, meta] of [[role, standing.title, standing.description], [assistant, 'Assistant', /^Helps the user/]] as const) {
         const text = row.locator('span.truncate').first()
         await expect(text).toHaveText(title)
         // Not truncated: the title's full text fits its box.

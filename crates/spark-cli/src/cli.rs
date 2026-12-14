@@ -100,7 +100,7 @@ fn flow_command() -> Command {
                 .value_parser(non_blank),
             value("dir", "DIR", "Flow directory to validate locally instead"),
             project(
-                "Resolve flows, roles and model profiles through this project's definitions; defaults to SPARK_PROJECT_PATH (with --dir, to the project whose .spark/definitions holds DIR first)",
+                "Resolve flows and model profiles through this project's definitions; defaults to SPARK_PROJECT_PATH (with --dir, to the project whose .spark/definitions holds DIR first)",
             ),
             switch("text", "Print a readable report instead of JSON"),
         ])

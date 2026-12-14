@@ -97,18 +97,15 @@ fn harness(root: &Path, spark_toml: &str) -> Harness {
     };
     fs::create_dir_all(&settings.config_dir).unwrap();
     fs::write(settings.config_dir.join("spark.toml"), spark_toml).unwrap();
-    let roles = settings.bundled_dir().join("roles");
-    fs::create_dir_all(&roles).unwrap();
+    let profiles = settings.bundled_dir().join("model-profiles");
+    fs::create_dir_all(&profiles).unwrap();
     for (name, execution) in [
-        (
-            "claude",
-            "  llm_provider: claude-code\n  llm_model: claude-role\n",
-        ),
-        ("model-only", "  llm_model: role-model\n"),
+        ("claude", "provider: claude-code\nmodel: claude-profile\n"),
+        ("model-only", "model: profile-model\n"),
     ] {
         fs::write(
-            roles.join(format!("{name}.md")),
-            format!("---\ntype: Role\nexecution:\n{execution}---\n\nYou do the step.\n"),
+            profiles.join(format!("{name}.md")),
+            format!("---\ntype: ModelProfile\n{execution}---\n"),
         )
         .unwrap();
     }
@@ -207,15 +204,15 @@ fn nodes_run_with_the_settings_of_the_layer_that_selects_their_harness() {
             "switch",
             json!({"execution": {"llm_provider": "codex", "llm_model": "node-model"}}),
         ),
-        // A role's model stays with the role's harness.
+        // A profile's model stays with the profile's harness.
         (
-            "role_switched",
-            json!({"role": "claude", "execution": {"llm_provider": "codex", "llm_model": "node-model"}}),
+            "profile_switched",
+            json!({"model_profile": "claude", "execution": {"llm_provider": "codex", "llm_model": "node-model"}}),
         ),
-        // A blank provider selects nothing: the role's harness and model hold.
+        // A blank provider selects nothing: the profile's harness and model hold.
         (
-            "role_blank",
-            json!({"role": "claude", "execution": {"llm_provider": "  "}}),
+            "profile_blank",
+            json!({"model_profile": "claude", "execution": {"llm_provider": "  "}}),
         ),
         // Overridden below: a harness-less override tweaks the node's model.
         (
@@ -243,8 +240,8 @@ fn nodes_run_with_the_settings_of_the_layer_that_selects_their_harness() {
             "model_only",
             json!({"execution": {"llm_model": "node-model"}}),
         ),
-        // So does a model-only role.
-        ("role_model", json!({"role": "model-only"})),
+        // So does a model-only profile.
+        ("profile_model", json!({"model_profile": "model-only"})),
     ];
     let body = h.start(
         "run-harness",
@@ -283,14 +280,14 @@ fn nodes_run_with_the_settings_of_the_layer_that_selects_their_harness() {
         h.backend.take(),
         vec![
             sent("switch", "codex", Some("node-model")),
-            sent("role_switched", "codex", Some("node-model")),
-            sent("role_blank", "claude-code", Some("claude-role")),
+            sent("profile_switched", "codex", Some("node-model")),
+            sent("profile_blank", "claude-code", Some("claude-profile")),
             sent("over_model", "codex", Some("override-model")),
             sent("alias", "claude-code", Some("node-model")),
             sent("acp", "acp:fake", acp_default),
             sent("acp_over", "acp:fake", acp_default),
             sent("model_only", "claude-code", Some("node-model")),
-            sent("role_model", "claude-code", Some("role-model")),
+            sent("profile_model", "claude-code", Some("profile-model")),
         ]
     );
 
@@ -340,7 +337,7 @@ fn nodes_run_with_the_settings_of_the_layer_that_selects_their_harness() {
         h.backend.take(),
         vec![
             sent("model_only", "codex", Some("node-model")),
-            sent("role_model", "codex", Some("role-model")),
+            sent("profile_model", "codex", Some("profile-model")),
         ]
     );
 }
@@ -442,7 +439,7 @@ fn model_profile_defaults_survive_snapshot_continuation_and_yield_to_explicit_ov
             ("plain", json!({"model_profile":"authoring"})),
             (
                 "review",
-                json!({"role":"model-only","model_profile":"review","runtime":{"isolated":true}}),
+                json!({"model_profile":"review","runtime":{"isolated":true}}),
             ),
             (
                 "inline",
@@ -987,11 +984,11 @@ fn launch_effort_is_normalized_for_every_harness_but_acp() {
     }
 }
 
-/// A role customized in `$SPARK_HOME/definitions/roles/` applies its execution
+/// A profile customized in `$SPARK_HOME/definitions/model-profiles/` applies its execution
 /// settings to root, subflow, and map child runs without any project copy, and
 /// a project copy overrides it when present.
 #[test]
-fn user_layer_role_model_override_applies_to_root_subflow_and_map_runs_without_project_copy() {
+fn user_layer_profile_model_override_applies_to_root_subflow_and_map_runs_without_project_copy() {
     let temp = tempfile::tempdir().unwrap();
     let h = harness(
         temp.path(),
@@ -999,19 +996,19 @@ fn user_layer_role_model_override_applies_to_root_subflow_and_map_runs_without_p
     );
     fs::create_dir_all(&h.project).unwrap();
 
-    // Bundled role sets no model; user layer overrides provider, model, and effort.
-    let bundled_roles = h.settings.bundled_dir().join("roles");
-    fs::create_dir_all(&bundled_roles).unwrap();
+    // Bundled profile sets no model; user layer overrides provider, model, and effort.
+    let bundled_profiles = h.settings.bundled_dir().join("model-profiles");
+    fs::create_dir_all(&bundled_profiles).unwrap();
     fs::write(
-        bundled_roles.join("author.md"),
-        "---\ntype: Role\n---\n\nBundled author.\n",
+        bundled_profiles.join("author.md"),
+        "---\ntype: ModelProfile\n---\n",
     )
     .unwrap();
-    let user_roles = h.settings.user_definitions_dir().join("roles");
-    fs::create_dir_all(&user_roles).unwrap();
+    let user_profiles = h.settings.user_definitions_dir().join("model-profiles");
+    fs::create_dir_all(&user_profiles).unwrap();
     fs::write(
-        user_roles.join("author.md"),
-        "---\ntype: Role\nexecution:\n  llm_provider: claude-code\n  llm_model: user-author-model\n  reasoning_effort: high\n---\n\nUser author.\n",
+        user_profiles.join("author.md"),
+        "---\ntype: ModelProfile\nprovider: claude-code\nmodel: user-author-model\nreasoning_effort: high\n---\n",
     )
     .unwrap();
 
@@ -1027,7 +1024,7 @@ fn user_layer_role_model_override_applies_to_root_subflow_and_map_runs_without_p
         flow(
             "sub_worker",
             json!({}),
-            &[("sub_step", json!({"role": "author"}))],
+            &[("sub_step", json!({"model_profile": "author"}))],
         ),
     );
     write_bundled_flow(
@@ -1035,7 +1032,7 @@ fn user_layer_role_model_override_applies_to_root_subflow_and_map_runs_without_p
         flow(
             "map_worker",
             json!({}),
-            &[("map_step", json!({"role": "author"}))],
+            &[("map_step", json!({"model_profile": "author"}))],
         ),
     );
     write_bundled_flow(
@@ -1052,7 +1049,7 @@ fn user_layer_role_model_override_applies_to_root_subflow_and_map_runs_without_p
                 },
                 "root_step": {
                     "kind": "agent_task",
-                    "role": "author",
+                    "model_profile": "author",
                     "config": {"kind": "agent_task", "prompt": "Root."},
                     "contracts": {"response": "decision_envelope"},
                     "routes": {"done": {"to": "call_sub", "description": "Next."}}
@@ -1097,7 +1094,7 @@ fn user_layer_role_model_override_applies_to_root_subflow_and_map_runs_without_p
 
     let started = h.service.start_pipeline(PipelineStartRequest {
         wait: Some(true),
-        run_id: Some("run-user-role-override".into()),
+        run_id: Some("run-user-profile-override".into()),
         flow_name: Some("suite/parent".into()),
         working_directory: h.project.clone(),
         project_path: Some(h.project.clone()),
@@ -1109,7 +1106,7 @@ fn user_layer_role_model_override_applies_to_root_subflow_and_map_runs_without_p
         ..Default::default()
     });
     assert_eq!(started.body["status"], "started", "{}", started.body);
-    assert_eq!(h.status("run-user-role-override"), "completed");
+    assert_eq!(h.status("run-user-profile-override"), "completed");
 
     let sent: Vec<(String, String, Option<String>, Option<String>)> = h
         .backend
@@ -1141,17 +1138,18 @@ fn user_layer_role_model_override_applies_to_root_subflow_and_map_runs_without_p
         ]
     );
 
-    // Adding a project copy of `author` overrides the user-layer role for root and children.
-    let org_roles = spark_common::project::definitions_dir(Path::new(&h.project)).join("roles");
-    fs::create_dir_all(&org_roles).unwrap();
+    // Adding a project copy of `author` overrides the user-layer profile for root and children.
+    let org_profiles =
+        spark_common::project::definitions_dir(Path::new(&h.project)).join("model-profiles");
+    fs::create_dir_all(&org_profiles).unwrap();
     fs::write(
-        org_roles.join("author.md"),
-        "---\ntype: Role\nexecution:\n  llm_provider: codex\n  llm_model: project-author-model\n  reasoning_effort: low\n---\n\nProject author.\n",
+        org_profiles.join("author.md"),
+        "---\ntype: ModelProfile\nprovider: codex\nmodel: project-author-model\nreasoning_effort: low\n---\n",
     )
     .unwrap();
     let started_org = h.service.start_pipeline(PipelineStartRequest {
         wait: Some(true),
-        run_id: Some("run-project-role-override".into()),
+        run_id: Some("run-project-profile-override".into()),
         flow_name: Some("suite/parent".into()),
         working_directory: h.project.clone(),
         project_path: Some(h.project.clone()),
@@ -1167,7 +1165,7 @@ fn user_layer_role_model_override_applies_to_root_subflow_and_map_runs_without_p
         "{}",
         started_org.body
     );
-    assert_eq!(h.status("run-project-role-override"), "completed");
+    assert_eq!(h.status("run-project-profile-override"), "completed");
     let sent_org: Vec<(String, String, Option<String>, Option<String>)> = h
         .backend
         .take_all()

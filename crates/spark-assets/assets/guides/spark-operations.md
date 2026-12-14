@@ -112,7 +112,7 @@ spark flow validate --dir /absolute/path/to/flows/my-flow --text
 a flow's files (`--text` prints each under a `==> <file> <==` header), and
 `--inputs` prints only the inputs its `flow.md` declares. `flow validate --dir`
 checks a directory you are editing, with no server; `--project` names the
-project whose definitions resolve its roles and model profiles, which otherwise is the project
+project whose definitions resolve its model profiles, which otherwise is the project
 whose `.spark/definitions` holds the directory, then `SPARK_PROJECT_PATH`.
 
 ## Launch Runs
@@ -135,7 +135,7 @@ Notes:
 - Give `--conversation` or `--project`, not both (`--detached` also conflicts with `--conversation`): a conversation's runs use its project. Pass `--conversation <handle>` explicitly from outside a session.
 - Before launching, read the flow's inputs with `spark flow get <name> --inputs` and supply the required ones with repeatable `--input key=value` (use `key=-` to read a value from stdin) or `--context` (inline JSON, file path, or `-` for stdin), keyed by input key (for example `context.request.objective`). `--summary` describes the request; it does not populate workflow inputs.
 - Every JSON flag takes inline JSON, a file path, or `-` for stdin; `--goal -` reads the goal from stdin.
-- Leave the model flags out unless you need a launch-time override; the flow defaults then apply. They apply run-wide but do not change fields set by a node, its model profile or its role. `--node-overrides` changes specific `agent_task` nodes, keyed by node id from `spark flow get <name>`; every member of a shared `runtime.session` must end up on the same provider and model. Run `spark run start --help` for flags and JSON examples.
+- Leave the model flags out unless you need a launch-time override; the flow defaults then apply. They apply run-wide but do not change fields set by a node or its model profile. `--node-overrides` changes specific `agent_task` nodes, keyed by node id from `spark flow get <name>`; every member of a shared `runtime.session` must end up on the same provider and model. Run `spark run start --help` for flags and JSON examples.
 - A launch over its mission's or role's budget is refused with the limit named.
 
 ## Recover Runs

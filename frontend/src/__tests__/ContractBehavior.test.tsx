@@ -320,6 +320,7 @@ describe('Frontend contract behavior', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = requestUrl(input)
+        if (url.includes('/workspace/api/model-profiles?')) return jsonResponse([])
         if (String(url).includes('/workspace/api/definitions?')) {
           return new Response(JSON.stringify(EMPTY_DEFINITION_LIST), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }

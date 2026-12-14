@@ -1,7 +1,9 @@
 ---
 type: agent_task
 title: 'Review: Naive Reader'
-role: adversarial-reviewer
+model_profile: review
+runtime:
+  isolated: true
 contracts:
   reads_context:
   - context.design.path
@@ -16,6 +18,8 @@ routes:
     to: fan_in
     description: This lens review is complete and its findings are recorded in context.review.lens_findings.
 ---
+
+Try to disprove each critical claim independently. Cite what you reproduced or inspected directly (strong evidence) or traced through the design and its references (medium). Accept a claim only when that evidence suffices. Reports and a lack of observed failures are weak evidence. Keep any check you cannot substantiate open.
 
 Under review: a design document, through one lens only. Read the design as a capable engineer new to this part of the project would, using only the design and the files it links. Flag undefined terms, assumed knowledge, and anything such an engineer could not follow.
 

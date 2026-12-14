@@ -1,7 +1,7 @@
 ---
 type: agent_task
 title: Formalize
-role: author
+model_profile: authoring
 runtime:
   session: formalizer
   max_visits: 8
@@ -25,6 +25,8 @@ routes:
     to: formalize
     description: Required formalization work remains and can be continued in the same session.
 ---
+
+When you receive review findings, fix each substantiated issue within scope. Contest a finding that conflicts with the goals, expands scope or misstates the evidence. Cite the statement, derivation or reproducible result that settles it. Ask the run's owner when intent is unclear or requirements conflict. Keep each finding’s severity and the original requirements intact.
 
 Formalize `context.request.statement` in Lean 4 inside `lean/` (Mathlib is prebuilt; never modify `/opt/mathlab/mathlib4`). Consult `context.request.reference` for the intended proof when present.
 

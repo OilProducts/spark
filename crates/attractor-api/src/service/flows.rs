@@ -37,7 +37,7 @@ impl AttractorApiService {
     }
 
     /// A flow's files with their exact text, the flow they assemble into
-    /// (authored form: roles referenced, not merged), and its layer. Files
+    /// in authored form, and its layer. Files
     /// that don't assemble answer 422 with their problems, as a refused save
     /// does.
     pub fn get_flow(&self, name: &str, project_path: Option<&str>) -> RuntimeRouteResponse {
@@ -108,7 +108,7 @@ impl AttractorApiService {
                 )
             }
         };
-        // Validate the resolved form, so role and profile references are checked too.
+        // Validate the resolved form, so model profile references are checked too.
         if let Err(error) = resolve_flow_references(&flow, &roots) {
             return flow_definition_error_response(error);
         }

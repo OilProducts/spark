@@ -9,7 +9,7 @@ import { getHandlerType, getNodeFieldVisibility } from '@/lib/nodeVisibility'
 import { EdgeInspectorPanel } from '@/features/editor/components/EdgeInspectorPanel'
 import { NodeInspectorPanel } from '@/features/editor/components/NodeInspectorPanel'
 import { applyNodePropertyChangeToData } from '@/features/editor/Sidebar'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resetFlowSaveBaselines, saveFlowContent } from '@/lib/flowPersistence'
 import { useStore } from '@/store'
@@ -18,12 +18,9 @@ import { toExtensionAttrEntries } from '@/lib/extensionAttrs'
 
 vi.mock('@/features/roles/rolesModel', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/features/roles/rolesModel')>(),
-  fetchDefinitions: vi.fn(async () => ({ items: [
-    { kind: 'flow', name: 'review', layer: 'bundled', path: 'flows/review' },
+  fetchModelProfiles: vi.fn(async () => [
     { kind: 'model_profile', name: 'review', layer: 'user_copy', path: 'model-profiles/review.md', title: 'Review', settings: { provider: 'openai', model: 'gpt-5.5', reasoning_effort: 'high' } },
-    { kind: 'role', name: 'author', layer: 'bundled', path: 'roles/author.md', title: 'Author' },
-    { kind: 'role', name: 'adversarial-reviewer', layer: 'project', path: 'roles/adversarial-reviewer.md', title: 'Adversarial reviewer' },
-  ] })),
+  ]),
 }))
 
 vi.mock('@/components/model-chooser/useModelOptions', () => ({
@@ -736,16 +733,17 @@ describe('Accessible node inspector fields', () => {
 
   it('keeps attributes with their own fields out of the extension rows', () => {
     expect(toExtensionAttrEntries({
-      model_profile: 'review', isolated: true, role: 'adversarial-reviewer', description: '', reasoning_summary: '', 'tool.hooks.pre': './pre.sh', status: 'idle', shape: 'box', x_custom: 'kept',
+      model_profile: 'review', isolated: true, description: '', reasoning_summary: '', 'tool.hooks.pre': './pre.sh', status: 'idle', shape: 'box', x_custom: 'kept',
     }, NODE_CORE_ATTR_KEYS)).toEqual([{ key: 'x_custom', value: 'kept' }])
   })
 
-  it('selects a model profile separately from the role and prevents shared isolated sessions', async () => {
+  it('selects a model profile and prevents sharing an isolated session', async () => {
     useStore.setState({ activeProjectPath: '/project' })
     const props = panelProps('agent_task', { model_profile: 'review', isolated: true })
     const { rerender } = render(<NodeInspectorPanel {...props} />)
     const profile = screen.getByRole('combobox', { name: 'Model profile' })
     await within(profile).findByRole('option', { name: 'Review' })
+    expect(screen.queryByRole('combobox', { name: 'Role' })).not.toBeInTheDocument()
     expect(profile).toHaveValue('review')
     expect(screen.getByText('user · model-profiles/review.md')).toBeVisible()
     expect(screen.getByText('gpt-5.5')).toBeVisible()
@@ -760,34 +758,6 @@ describe('Accessible node inspector fields', () => {
     rerender(<NodeInspectorPanel {...panelProps('tool')} />)
     expect(screen.queryByRole('combobox', { name: 'Model profile' })).not.toBeInTheDocument()
     useStore.setState({ activeProjectPath: null })
-  })
-
-  it('picks an agent step\'s role from the project\'s roles and opens it in Roles', async () => {
-    useStore.setState({ activeProjectPath: '/project', selectedRole: null, viewMode: 'editor' })
-    const props = panelProps('agent_task', { role: 'adversarial-reviewer' })
-    const { rerender } = render(<NodeInspectorPanel {...props} />)
-    const role = screen.getByRole('combobox', { name: 'Role' })
-    await waitFor(() => expect(within(role).getAllByRole('option').map((option) => option.textContent))
-      .toEqual(['None', 'Author', 'Adversarial reviewer']))
-    expect(role).toHaveValue('adversarial-reviewer')
-    fireEvent.change(role, { target: { value: 'author' } })
-    expect(props.onPropertyChange).toHaveBeenCalledWith('role', 'author')
-    fireEvent.change(role, { target: { value: '' } })
-    expect(props.onPropertyChange).toHaveBeenCalledWith('role', '')
-
-    fireEvent.click(screen.getByRole('button', { name: 'Open in Roles' }))
-    expect(useStore.getState().selectedRole).toEqual({ projectPath: '/project', name: 'adversarial-reviewer' })
-    expect(useStore.getState().viewMode).toBe('roles')
-
-    // A role the project lacks stays chosen; other kinds have no role.
-    rerender(<NodeInspectorPanel {...panelProps('agent_task', { role: 'retired' })} />)
-    expect(screen.getByRole('combobox', { name: 'Role' })).toHaveValue('retired')
-    expect(screen.getByRole('option', { name: 'retired (not found)' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Open in Roles' })).not.toBeInTheDocument()
-    rerender(<NodeInspectorPanel {...panelProps('tool', { role: 'author' })} />)
-    expect(screen.queryByRole('combobox', { name: 'Role' })).not.toBeInTheDocument()
-    expectLabelsAndReferences()
-    useStore.setState({ activeProjectPath: null, viewMode: 'editor' })
   })
 
   it('lists a step\'s routes and adds one from the keyboard', async () => {

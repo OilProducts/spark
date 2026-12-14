@@ -1,8 +1,8 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useStore } from '@/store'
 import { RolesPanel } from '../RolesPanel'
-import { definitionBadges, frontmatterFields, renderableMarkdown, roleAction, usageSummary } from '../rolesModel'
+import { definitionBadges, frontmatterFields, renderableMarkdown, roleAction } from '../rolesModel'
 
 const live = (name: string, handle: string | null) => ({
     name, title: name, state: 'idle', conversation_id: `role-p1-${name}`, conversation_handle: handle,
@@ -10,11 +10,11 @@ const live = (name: string, handle: string | null) => ({
     recent_events: [{ seq: 2, id: 'e2', at: '2026-10-24T10:00:00Z', kind: 'run_completed', source: 'run-1' }],
 })
 const role = (name: string, fields: Record<string, unknown> = {}) =>
-    ({ kind: 'role', name, layer: 'bundled', path: `roles/${name}.md`, usage: [], standing: false, live: null, ...fields })
+    ({ kind: 'role', name, layer: 'bundled', path: `roles/${name}.md`, standing: false, live: null, ...fields })
 const items = [
     { kind: 'flow', name: 'local', layer: 'project', path: 'flows/local' },
-    role('reviewer', { title: 'Reviewer', description: 'Reviews work.',
-        usage: [{ flow: 'local', node: 'review' }, { flow: 'other', node: 'check' }, { flow: 'local', node: 'recheck', label: 'Check again' }] }),
+    role('reviewer', { title: 'Reviewer', description: 'Reviews work.' }),
+    { kind: 'model_profile', name: 'review', path: 'model-profiles/review.md', layer: 'bundled' },
     role('helper', { layer: 'project' }),
     role('author', { layer: 'project_copy' }),
     role('user-role', { layer: 'user' }),
@@ -47,7 +47,6 @@ beforeEach(() => {
         const json = (value: unknown) => ({ ok: true, json: async () => value })
         if (method === 'POST') return new Promise((resolve, reject) => starts.push({ resolve, reject }))
         if (path === '/workspace/api/definitions') return json({ items: lists[params.get('project_path')!] })
-        if (path === '/workspace/api/flows') return json([{ name: 'local', title: 'Local Checks', description: '' }])
         const route = /^\/workspace\/api\/roles\/([^/]+)\/(file|memory)$/.exec(path)
         if (route?.[2] === 'memory') return json(params.get('file') ? { role: route[1], file: 'index.md', content: '# Known\n\nThe build is slow.' } : { role: route[1], files: ['index.md'] })
         if (route?.[2] === 'file') {
@@ -76,7 +75,7 @@ it('groups roles by their file\'s standing flag, started or not, with badges and
     expect(row('keeper')).toHaveTextContent('idle · 0/4 concurrent')
     expect(row('keeper')).toHaveTextContent('Last wake run_completed')
     expect(row('watcher')).toHaveTextContent('Watches.')
-    expect(row('reviewer')).toHaveTextContent('used in 3 steps across 2 flows')
+    expect(row('reviewer')).toHaveTextContent('Reviews work.')
     expect([
         badges('reviewer'),
         badges('helper'),
@@ -112,20 +111,11 @@ it('shows a copy with its prompt and bundled diff', async () => {
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Diff from bundled' })).not.toBeInTheDocument())
 })
 
-it('groups usage by flow and shows a started role\'s live status once, with its memory', async () => {
-    const { unmount } = render(<RolesPanel />)
+it('shows a started role with its live status and memory', async () => {
+    render(<RolesPanel />)
     await screen.findByRole('region', { name: 'Roles' })
     fireEvent.click(row('reviewer'))
-    const usage = await screen.findByTestId('role-usage')
-    // Flows go by their titles; one the list doesn't have is titled from its name.
-    await waitFor(() => expect(within(usage).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['Local Checks · review, Check again', 'Other · check']))
-    fireEvent.click(within(usage).getByRole('button', { name: 'Check again in Local Checks' }))
-    expect(useStore.getState()).toMatchObject({ viewMode: 'editor', activeFlow: 'local', pendingEditorNodeSelection: { flowName: 'local', nodeId: 'recheck' } })
-    // Coming back to Roles reopens the role the link left.
-    act(() => useStore.setState({ viewMode: 'roles' }))
-    unmount()
-    render(<RolesPanel />)
-    expect(await screen.findByRole('heading', { level: 1, name: 'Reviewer' })).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Used in' })).not.toBeInTheDocument()
     expect(screen.queryByTestId('role-live-status')).not.toBeInTheDocument()
     fireEvent.click(row('keeper'))
     expect(await screen.findAllByTestId('role-live-status')).toHaveLength(1)
@@ -226,6 +216,5 @@ it('builds actions, badges, usage summaries and frontmatter fields', () => {
     expect(definitionBadges({ layer: 'user' })).toEqual(['user'])
     expect(definitionBadges({ layer: 'project' })).toEqual(['project'])
     expect(definitionBadges({ layer: 'bundled' })).toEqual([])
-    expect(usageSummary([{ flow: 'a', node: 'x' }])).toBe('used in 1 step across 1 flow')
     expect(frontmatterFields('---\ntype: Role\nbudget:\n  concurrent_runs: 3\n---\nBody')).toEqual({ fields: [['type', 'Role'], ['budget', 'concurrent_runs: 3']], body: 'Body' })
 })

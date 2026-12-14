@@ -1,7 +1,7 @@
 ---
 type: agent_task
 title: Resolve Conflicts
-role: author
+model_profile: authoring
 runtime:
   session: merger
   workdir_from: context.integration.path

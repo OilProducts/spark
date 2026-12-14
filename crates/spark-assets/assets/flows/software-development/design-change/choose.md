@@ -1,7 +1,9 @@
 ---
 type: agent_task
 title: Choose Approach
-role: adversarial-reviewer
+model_profile: review
+runtime:
+  isolated: true
 contracts:
   reads_context:
   - context.explore.drafts
@@ -19,6 +21,8 @@ routes:
     to: draft
     description: One approach draft is chosen and rejected drafts are recorded with reasons.
 ---
+
+Try to disprove each critical claim independently. Cite what you reproduced or inspected directly (strong evidence) or traced through the source (medium). Accept a claim only when that evidence suffices. Reports and a lack of observed failures are weak evidence. Keep any check you cannot substantiate open.
 
 `context.explore.drafts` holds one entry per draft in declared order. For a `completed` entry, `outputs.draft` holds the draft text, and the entry's id names its aim (and model, when drafting across multiple models). A draft whose status is not `completed`, or that left `outputs.draft` unset, is not a candidate.
 

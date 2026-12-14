@@ -1,8 +1,9 @@
 ---
 type: agent_task
 title: Review Fidelity
-role: adversarial-reviewer
+model_profile: review
 runtime:
+  isolated: true
   max_visits: 8
 contracts:
   reads_context:
@@ -24,6 +25,8 @@ routes:
     to: formalize
     description: Fidelity review found statement, deviation, or dossier gaps requiring revision; record each gap in context.review.required_changes.
 ---
+
+Try to disprove each critical claim independently. Cite what you reproduced or inspected directly (strong evidence) or traced through the argument or source (medium). Accept a claim only when that evidence suffices. Reports and a lack of observed failures are weak evidence. Keep any check you cannot substantiate open.
 
 Under review: a Lean formalization whose build already passed the kernel gate. Check the part the kernel cannot: does the formal statement faithfully encode `context.request.statement`?
 

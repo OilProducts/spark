@@ -1,7 +1,9 @@
 ---
 type: agent_task
 title: Verify Review
-role: adversarial-reviewer
+model_profile: review
+runtime:
+  isolated: true
 contracts:
   reads_context:
   - context.request.mission_id
@@ -26,6 +28,8 @@ routes:
     - context.review.required_changes
     - context.review.contested
 ---
+
+Try to disprove each critical claim independently. Cite what you reproduced or inspected directly (strong evidence) or traced through the source (medium). Accept a claim only when that evidence suffices. Reports and a lack of observed failures are weak evidence. Keep any check you cannot substantiate open. Recheck the evidence for contested findings. Withdraw those it disproves and never raise them again. Uphold the others only with evidence of your own.
 
 Under review: a mission retrospective for `context.request.mission_id`. Try to refute `context.retro.assessment` and `context.retro.evidence` against the mission record (`spark mission get`, with `--project` from `spark mission list --all-projects` when the mission is in another project), its full conversation (`spark conversation read`, following `older_cursor` with `--before` until no older turns remain), its child runs (`spark run get`, `spark run checkpoint`, `spark run journal`, `spark run artifacts`, and their on-disk `logs/` and `artifacts/` under `internal.runs_dir`), and the repository without changing any files. Treat the mission record's run roster and inbox cursors as summary data and check delivered events against conversation turns; a claim resting on event details neither the CLI nor the run records expose is a gap unless the assessment records it as one. Re-check cited run counts, statuses, and commit hashes; verify that claimed root causes actually precede downstream casualties; test whether any item claimed as covered was silently missed or weakened; and look for major failures, churn, or playbook/flow defects the review overlooked.
 

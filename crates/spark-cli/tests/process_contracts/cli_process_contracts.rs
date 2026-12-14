@@ -241,12 +241,12 @@ fn process_flow_validate_through_the_api_exit_code_follows_the_report() {
 }
 
 #[test]
-fn process_flow_validate_dir_resolves_referenced_roles() {
+fn process_flow_validate_dir_resolves_referenced_profiles() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("spark-home");
     let flow_dir = temp.path().join("reviewed");
     let mut flow = valid_flow();
-    flow["nodes"]["task"]["role"] = "persona".into();
+    flow["nodes"]["task"]["model_profile"] = "review".into();
     crate::write_flow_json(&flow_dir, flow);
     let validate = || -> Value {
         let output = Command::new(spark_bin())
@@ -266,21 +266,25 @@ fn process_flow_validate_dir_resolves_referenced_roles() {
 
     let missing = validate();
     assert_eq!(missing["status"], "validation_error");
-    assert_eq!(missing["diagnostics"][0]["rule_id"], "role");
+    assert_eq!(missing["diagnostics"][0]["rule_id"], "model_profile");
     assert_eq!(missing["diagnostics"][0]["node_id"], "task");
 
-    // Outside a project, roles resolve through the bundled library.
-    fs::create_dir_all(home.join("bundled/roles")).expect("roles");
-    fs::write(home.join("bundled/roles/persona.md"), "no frontmatter\n").expect("role");
+    // Outside a project, profiles resolve through the bundled library.
+    fs::create_dir_all(home.join("bundled/model-profiles")).expect("profiles");
+    fs::write(
+        home.join("bundled/model-profiles/review.md"),
+        "no frontmatter\n",
+    )
+    .expect("profile");
     let malformed = validate();
     assert_eq!(malformed["status"], "validation_error");
-    assert_eq!(malformed["diagnostics"][0]["rule_id"], "role");
+    assert_eq!(malformed["diagnostics"][0]["rule_id"], "model_profile");
 
     fs::write(
-        home.join("bundled/roles/persona.md"),
-        "---\ntype: Role\n---\nPersona.\n",
+        home.join("bundled/model-profiles/review.md"),
+        "---\ntype: ModelProfile\n---\n",
     )
-    .expect("role");
+    .expect("profile");
     assert_eq!(validate()["status"], "ok");
 }
 
@@ -1307,7 +1311,7 @@ fn installed_cli_reads_persisted_target_and_preserves_explicit_target_precedence
 }
 
 #[test]
-fn process_flow_validate_dir_resolves_roles_through_the_flows_org() {
+fn process_flow_validate_dir_resolves_profiles_through_the_flows_org() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("spark-home");
     let project = temp.path().join("project");
@@ -1324,7 +1328,7 @@ fn process_flow_validate_dir_resolves_roles_through_the_flows_org() {
             },
             "task": {
                 "kind": "agent_task",
-                "role": "reviewer",
+                "model_profile": "reviewer",
                 "config": {"kind": "agent_task", "prompt": "Review."},
                 "contracts": {"response": "decision_envelope"},
                 "routes": {"done": {"to": "done", "description": "The review is complete."}},
@@ -1353,14 +1357,14 @@ fn process_flow_validate_dir_resolves_roles_through_the_flows_org() {
     let missing = spark(&["flow", "validate", "--dir", &flow_dir]);
     assert_eq!(missing.status.code(), Some(1), "{missing:?}");
     assert_eq!(status(&missing), "validation_error");
-    assert!(String::from_utf8_lossy(&missing.stdout).contains("unknown role 'reviewer'"));
+    assert!(String::from_utf8_lossy(&missing.stdout).contains("unknown model profile 'reviewer'"));
 
-    fs::create_dir_all(org.join("roles")).expect("roles");
+    fs::create_dir_all(org.join("model-profiles")).expect("profiles");
     fs::write(
-        org.join("roles/reviewer.md"),
-        "---\ntype: Role\n---\nYou review.\n",
+        org.join("model-profiles/reviewer.md"),
+        "---\ntype: ModelProfile\n---\n",
     )
-    .expect("role");
+    .expect("profile");
     let valid = spark(&["flow", "validate", "--dir", &flow_dir]);
     assert_eq!(valid.status.code(), Some(0), "{valid:?}");
     assert_eq!(status(&valid), "ok");
@@ -1406,7 +1410,7 @@ fn process_flow_validate_dir_resolves_roles_through_the_flows_org() {
     );
     assert_eq!(status(&ambient), "ok", "{ambient:?}");
     // A flow `..` climbs out of the definitions to is outside them: given
-    // relatively or absolutely, it resolves roles through SPARK_PROJECT_PATH.
+    // relatively or absolutely, it resolves profiles through SPARK_PROJECT_PATH.
     crate::write_flow_json(&project.join("loose/work"), flow);
     let project_str = project.to_string_lossy().to_string();
     let outside = org.join("flows/../../../loose/work");

@@ -160,10 +160,6 @@ pub struct FlowNode {
     pub label: String,
     #[serde(default)]
     pub description: String,
-    /// Role file (`roles/<name>.md`) whose persona and execution defaults the
-    /// loader merges into this `agent_task` node. Only the authored form sets it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<String>,
     /// Model defaults for this agent task, from `model-profiles/<name>.md`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_profile: Option<String>,
@@ -912,18 +908,17 @@ impl FlowDefinition {
                 node_id,
             ));
         }
-        for (field, value) in [("role", &node.role), ("model_profile", &node.model_profile)] {
-            let Some(name) = value else { continue };
+        if let Some(name) = &node.model_profile {
             if node.kind != NodeKind::AgentTask {
                 diagnostics.push(node_diagnostic(
-                    field,
-                    format!("{field} '{name}' is only allowed on agent_task nodes"),
+                    "model_profile",
+                    format!("model_profile '{name}' is only allowed on agent_task nodes"),
                     node_id,
                 ));
             } else if !valid_id(name) {
                 diagnostics.push(node_diagnostic(
-                    field,
-                    format!("invalid {field} name '{name}'"),
+                    "model_profile",
+                    format!("invalid model_profile name '{name}'"),
                     node_id,
                 ));
             }

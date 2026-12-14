@@ -1,7 +1,9 @@
 ---
 type: agent_task
 title: 'Review: Readiness'
-role: adversarial-reviewer
+model_profile: review
+runtime:
+  isolated: true
 contracts:
   reads_context:
   - context.design.path
@@ -18,6 +20,8 @@ routes:
     to: fan_in
     description: This lens review is complete and its findings are recorded in context.review.lens_findings.
 ---
+
+Try to disprove each critical claim independently. Cite what you reproduced or inspected directly (strong evidence) or traced through the design and its references (medium). Accept a claim only when that evidence suffices. Reports and a lack of observed failures are weak evidence. Keep any check you cannot substantiate open.
 
 Under review: a design document, through one lens only. Check that the plan decides every choice that changes behaviour or scope. Target files and steps must be concrete, every step must leave the code buildable and testable, and the test plan must name the behaviours to cover. Routine mechanics, such as helper names, test fixtures and exact assertions, are the implementer's to decide and are not findings.
 

@@ -27,14 +27,11 @@ export type DefinitionItem = {
     /** The chosen model profile's own defaults or its file error. */
     settings?: ModelSettings
     error?: string
-    /** The flow steps that use the role, with each step's label as the editor shows it. */
-    usage?: RoleUse[]
     /** A role file that declares `standing: true`. */
     standing?: boolean
     /** The started role, or null. */
     live?: LiveRole | null
 }
-export type RoleUse = { flow: string; node: string; label?: string }
 export type DefinitionList = { items: DefinitionItem[] }
 export type DefinitionFile = { name: string; content: string }
 export type RoleFileDetail = DefinitionItem & { files: DefinitionFile[]; bundled_diff: string | null }
@@ -52,6 +49,8 @@ const rolePath = (role: string, rest: string) => `/roles/${encodeURIComponent(ro
 
 /** The project's definitions by layer. */
 export const fetchDefinitions = (project: string) => workspaceRequest<DefinitionList>('/definitions', project)
+
+export const fetchModelProfiles = (project: string) => workspaceRequest<DefinitionItem[]>('/model-profiles', project)
 
 /** A role's winning file and, when shadowing a bundled file, its diff from bundled. */
 export const fetchRoleFile = (project: string, role: string) => workspaceRequest<RoleFileDetail>(rolePath(role, 'file'), project)
@@ -101,20 +100,6 @@ export function definitionBadges(item: Pick<DefinitionItem, 'layer'>): string[] 
     if (item.layer === 'user') return ['user']
     if (item.layer === 'user_copy' || item.layer === 'project_copy') return ['customized']
     return []
-}
-
-/** A role's flow steps, grouped by flow in first-seen order. */
-export function usageByFlow(usage: RoleUse[]): [string, RoleUse[]][] {
-    const flows = new Map<string, RoleUse[]>()
-    for (const use of usage) flows.set(use.flow, [...(flows.get(use.flow) ?? []), use])
-    return [...flows]
-}
-
-/** "used in 3 steps across 2 flows". */
-export function usageSummary(usage: RoleUse[]): string {
-    if (!usage.length) return 'not used in any flow'
-    const flows = usageByFlow(usage).length
-    return `used in ${usage.length} ${usage.length === 1 ? 'step' : 'steps'} across ${flows} ${flows === 1 ? 'flow' : 'flows'}`
 }
 
 /** "2/4 concurrent": current usage against the role's limit. */

@@ -579,20 +579,20 @@ describe('flowCanvasShared', () => {
         expect(roundTripped).not.toHaveProperty('edges')
     })
 
-    it('keeps role a node field so editing one role-bearing node leaves the others unchanged', () => {
+    it('preserves model profiles when editing one step', () => {
         const done = { done: { to: 'done', description: 'Reviewed.' } }
         const flow = {
             schema_version: '2',
-            id: 'roles',
-            title: 'Roles',
+            id: 'profiles',
+            title: 'Profiles',
             nodes: {
                 start: { kind: 'start', label: 'Start', config: { kind: 'start' }, routes: { next: { to: 'first', description: 'Enter the first workflow step.' } } },
-                first: { kind: 'agent_task', label: 'First', role: 'reviewer', config: { kind: 'agent_task', prompt: 'Review A.' }, contracts: { response: 'decision_envelope' }, routes: { done: { to: 'second', description: 'Reviewed.' } } },
-                second: { kind: 'agent_task', label: 'Second', role: 'reviewer', config: { kind: 'agent_task', prompt: 'Review B.' }, contracts: { response: 'decision_envelope' }, routes: done },
+                first: { kind: 'agent_task', label: 'First', model_profile: 'review', config: { kind: 'agent_task', prompt: 'Review A.' }, contracts: { response: 'decision_envelope' }, routes: { done: { to: 'second', description: 'Reviewed.' } } },
+                second: { kind: 'agent_task', label: 'Second', model_profile: 'review', config: { kind: 'agent_task', prompt: 'Review B.' }, contracts: { response: 'decision_envelope' }, routes: done },
                 done: { kind: 'exit', label: 'Done', config: { kind: 'exit', result: { name: 'completed', outcome: 'success' } } },
             },
         }
-        const hydrated = buildHydratedFlowGraph('roles', { status: 'ok', flow, graph: flowDefinitionToPreviewGraph(flow) }, {
+        const hydrated = buildHydratedFlowGraph('profiles', { status: 'ok', flow, graph: flowDefinitionToPreviewGraph(flow) }, {
             llm_model: '',
             llm_provider: '',
             reasoning_effort: '',
@@ -600,7 +600,7 @@ describe('flowCanvasShared', () => {
         const edited = (hydrated?.nodes ?? []).map((node) => (
             node.id === 'first' ? { ...node, data: { ...node.data, prompt: 'Review A twice.' } } : node
         ))
-        const saved = buildFlow('roles', edited, hydrated?.edges ?? [], hydrated?.flowMetadata ?? {}, hydrated?.flow)
+        const saved = buildFlow('profiles', edited, hydrated?.edges ?? [], hydrated?.flowMetadata ?? {}, hydrated?.flow)
 
         expect(saved.nodes.second).toEqual(flow.nodes.second)
         expect(saved.nodes.done).toEqual(flow.nodes.done)

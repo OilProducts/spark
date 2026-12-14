@@ -1,8 +1,9 @@
 ---
 type: agent_task
 title: Review
-role: adversarial-reviewer
+model_profile: review
 runtime:
+  isolated: true
   max_visits: 5
 contracts:
   reads_context:
@@ -29,6 +30,8 @@ routes:
     - context.review.required_changes
     - context.review.blockers
 ---
+
+Try to disprove each critical claim independently. Cite what you reproduced or inspected directly (strong evidence) or traced through the source (medium). Accept a claim only when that evidence suffices. Reports and a lack of observed failures are weak evidence. Keep any check you cannot substantiate open.
 
 Review the implementation for correctness, validation coverage, and remaining issues against `context.request.summary`, `context.request.target_paths`, and `context.request.acceptance_criteria` when present.
 

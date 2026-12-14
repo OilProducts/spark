@@ -1,7 +1,9 @@
 ---
 type: agent_task
 title: Reconcile with the Original List
-role: adversarial-reviewer
+model_profile: review
+runtime:
+  isolated: true
 contracts:
   reads_context:
   - context.request.claims
@@ -18,6 +20,8 @@ routes:
     to: done
     description: The report accounts for the complete list, including contradictions and untested items.
 ---
+
+Try to disprove each critical claim independently. Cite what you reproduced or inspected directly (strong evidence) or traced through the source (medium). Accept a claim only when that evidence suffices. Reports and a lack of observed failures are weak evidence. Keep any check you cannot substantiate open.
 
 Compare `context.verification.draft` with the original `context.request.claims` one item at a time. Check the identity of `context.request.target` or the current checkout if omitted. Verify the cited evidence yourself without changing any files or live state. Check for skipped, combined or inverted claims. When a target or observation is unavailable, mark the affected items `untested` and say why.
 

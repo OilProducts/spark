@@ -1,7 +1,7 @@
 ---
 type: agent_task
 title: Frame Problem
-role: author
+model_profile: authoring
 contracts:
   reads_context:
   - context.request.conjecture

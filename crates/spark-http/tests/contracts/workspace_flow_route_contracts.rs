@@ -67,12 +67,12 @@ async fn workspace_flow_list_detail_files_and_validate_routes_layer_the_project_
     let mut project_shared = simple_flow("shared", "Project Shared");
     project_shared["execution_lock"] = json!({"scope": "project", "key": "integration"});
     write_flow_at(&org_flows.join("shared"), project_shared);
-    // A project flow whose node names a role that does not exist.
+    // A project flow whose node names a model profile that does not exist.
     write_flow_at(
-        &org_flows.join("roleless"),
+        &org_flows.join("profile-missing"),
         json!({
             "schema_version": "2",
-            "id": "roleless",
+            "id": "profile-missing",
             "nodes": {
                 "start": {
                     "kind": "start",
@@ -86,7 +86,7 @@ async fn workspace_flow_list_detail_files_and_validate_routes_layer_the_project_
                 },
                 "review": {
                     "kind": "agent_task",
-                    "role": "nobody",
+                    "model_profile": "nobody",
                     "config": {"kind": "agent_task", "prompt": "Review."},
                     "contracts": {"response": "decision_envelope"},
                     "routes": {"done": {"to": "done", "description": "The step is complete."}}
@@ -129,7 +129,7 @@ async fn workspace_flow_list_detail_files_and_validate_routes_layer_the_project_
         names,
         [
             json!("ops/review/inspectable"),
-            json!("roleless"),
+            json!("profile-missing"),
             json!("shared")
         ]
     );
@@ -241,21 +241,25 @@ async fn workspace_flow_list_detail_files_and_validate_routes_layer_the_project_
     .await;
     assert_eq!(project_validation.0, StatusCode::OK);
     assert_eq!(project_validation.1["status"], "ok");
-    let roleless = request_json(
+    let missing_profile = request_json(
         app.clone(),
         "GET",
-        &format!("/workspace/api/flows/roleless/validate{query}"),
+        &format!("/workspace/api/flows/profile-missing/validate{query}"),
         None,
     )
     .await;
-    assert_eq!(roleless.0, StatusCode::OK);
-    assert_ne!(roleless.1["status"], "ok", "{}", roleless.1);
-    assert!(roleless.1.to_string().contains("nobody"), "{}", roleless.1);
+    assert_eq!(missing_profile.0, StatusCode::OK);
+    assert_ne!(missing_profile.1["status"], "ok", "{}", missing_profile.1);
+    assert!(
+        missing_profile.1.to_string().contains("nobody"),
+        "{}",
+        missing_profile.1
+    );
 
     for uri in [
         "/workspace/api/flows/missing/files".to_string(),
         format!("/workspace/api/flows/missing/files{query}"),
-        "/workspace/api/flows/roleless/files".to_string(),
+        "/workspace/api/flows/profile-missing/files".to_string(),
     ] {
         let missing = request_json(app.clone(), "GET", &uri, None).await;
         assert_eq!(missing.0, StatusCode::NOT_FOUND, "{uri}: {}", missing.1);
@@ -350,7 +354,7 @@ async fn workspace_definition_routes_show_layers_copies_and_memory_read_only() {
     let project = temp.path().join("project");
     let org = spark_common::project::definitions_dir(&project);
     // `shared` is copied unmodified, then bundled moves on; `local` is the
-    // project's own and uses the bundled reviewer role.
+    // project's own and uses the review profile.
     let write_org_flow =
         |name: &str, flow: Value| write_flow_at(&org.join("flows").join(name), flow);
     write_org_flow("shared", simple_flow("shared", "shared"));
@@ -424,13 +428,9 @@ async fn workspace_definition_routes_show_layers_copies_and_memory_read_only() {
     assert_eq!(helper["live"], Value::Null);
     let reviewer = find("role", "reviewer");
     assert_eq!(reviewer["layer"], "bundled");
-    assert_eq!(
-        reviewer["usage"],
-        json!([{"flow": "local", "node": "review", "label": "review"}])
-    );
+    assert!(reviewer.get("usage").is_none());
     // No role is started implicitly, whatever its name.
     let coordinator = find("role", "coordinator");
-    assert_eq!(coordinator["usage"], json!([]));
     assert_eq!(coordinator["standing"], false);
     assert_eq!(coordinator["live"], Value::Null);
     let watcher = find("role", "watcher");
@@ -633,11 +633,6 @@ async fn workspace_definition_routes_surface_user_user_copy_and_project_copy_lay
     );
     assert_eq!(find("flow", "all-three")["layer"], "project_copy");
 
-    // Role usage extracts roles from user-layer flows too.
-    assert_eq!(
-        find("role", "reviewer")["usage"],
-        json!([{"flow": "user-only", "node": "review", "label": "review"}])
-    );
     assert_eq!(find("role", "reviewer")["layer"], "bundled");
     assert_eq!(find("role", "user-only-role")["layer"], "user");
     assert_eq!(find("role", "author")["layer"], "user_copy");
@@ -781,7 +776,7 @@ async fn workspace_definition_routes_refuse_symlinks_out_of_the_project_and_bund
     let outside = temp.path().join("outside");
     std::fs::create_dir_all(&outside).expect("outside");
     std::fs::write(outside.join("secret.md"), "secret\n").expect("secret");
-    // An outside flow whose `review` node uses the reviewer role.
+    // An outside flow whose `review` node uses the review profile.
     write_flow_at(&outside.join("flow"), reviewed_flow("outside"));
     std::fs::create_dir_all(bundled.join("roles")).expect("bundled roles");
     std::fs::write(
@@ -851,7 +846,7 @@ async fn workspace_definition_routes_refuse_symlinks_out_of_the_project_and_bund
         .iter()
         .find(|item| item["kind"] == "role" && item["name"] == "reviewer")
         .expect("reviewer");
-    assert_eq!(reviewer["usage"], json!([]), "{list}");
+    assert!(reviewer.get("usage").is_none(), "{list}");
     let (status, files, _) = request_json(
         app.clone(),
         "GET",
@@ -1114,7 +1109,7 @@ fn simple_flow(id: &str, title: &str) -> Value {
     })
 }
 
-/// A flow whose `review` node uses the reviewer role.
+/// A flow whose `review` node uses the review profile.
 fn reviewed_flow(id: &str) -> Value {
     json!({
         "schema_version": "2",
@@ -1124,7 +1119,7 @@ fn reviewed_flow(id: &str) -> Value {
             "start": {"kind": "start", "config": {"kind": "start"}, "routes": {"next": {"to": "review", "description": "Enter the first workflow step."}}},
             "review": {
                 "kind": "agent_task",
-                "role": "reviewer",
+                "model_profile": "review",
                 "config": {"kind": "agent_task", "prompt": "Review."},
                 "contracts": {"response": "decision_envelope"},
                 "routes": {"done": {"to": "done", "description": "The review is complete."}}

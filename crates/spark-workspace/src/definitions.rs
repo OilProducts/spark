@@ -20,14 +20,6 @@ use std::sync::Arc;
 
 const RECENT_WAKES: usize = 10;
 
-#[derive(Debug, Clone, Serialize)]
-pub struct RoleUsage {
-    pub flow: String,
-    pub node: String,
-    /// The node's label, or its ID when it has none, as the flow editor shows it.
-    pub label: String,
-}
-
 /// A started role's record and its newest inbox events.
 #[derive(Debug, Clone, Serialize)]
 pub struct LiveRole {
@@ -62,8 +54,6 @@ pub struct DefinitionItem {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RoleDetails {
-    /// The flow nodes that name this role.
-    pub usage: Vec<RoleUsage>,
     /// Whether the role file declares `standing: true`; false when it does not parse.
     pub standing: bool,
     /// The started role, or null.
@@ -110,29 +100,8 @@ impl WorkspaceDefinitionService {
     pub fn list(&self, project: &str) -> WorkspaceResult<Value> {
         let roots = self.roots(project)?;
         let mut items = Vec::new();
-        let mut usage: BTreeMap<String, Vec<RoleUsage>> = BTreeMap::new();
         for name in roots.list_flow_names().map_err(flow_error)? {
-            let flow = item(&roots, "flow", name)?;
-            let root = winning_root(&roots, flow.layer);
-            // A flow whose files lead outside its root, or do not parse, uses no roles.
-            if let Ok(definition) = item_files(root, &flow.path, "flow")
-                .and_then(|files| attractor_dsl::assemble_flow_files(&files).map_err(flow_error))
-            {
-                for (node, definition) in &definition.nodes {
-                    if let Some(role) = &definition.role {
-                        usage.entry(role.clone()).or_default().push(RoleUsage {
-                            flow: flow.name.clone(),
-                            node: node.clone(),
-                            label: if definition.label.trim().is_empty() {
-                                node.clone()
-                            } else {
-                                definition.label.clone()
-                            },
-                        });
-                    }
-                }
-            }
-            items.push(flow);
+            items.push(item(&roots, "flow", name)?);
         }
         let mut live = self.live_roles(project)?;
         for name in roots.list_role_names() {
@@ -146,7 +115,6 @@ impl WorkspaceDefinitionService {
             role.title = file.as_ref().and_then(|file| file.title.clone());
             role.description = file.as_ref().and_then(|file| file.description.clone());
             role.role = Some(RoleDetails {
-                usage: usage.remove(&role.name).unwrap_or_default(),
                 standing: file.is_some_and(|file| file.standing),
                 live: live.remove(&role.name),
             });
@@ -183,15 +151,12 @@ impl WorkspaceDefinitionService {
         }
         let item = item(&roots, "role", name.to_string())?;
         let root = winning_root(&roots, item.layer);
-        let files = item_files(root, &item.path, "role")?
-            .into_iter()
-            .map(|(name, content)| DefinitionFile { name, content })
-            .collect();
+        let files = vec![read_role_file(root, &item.path)?];
         let bundled_diff = if matches!(item.layer, "project_copy" | "user_copy")
             && exists(&roots.bundled, "role", &item.path)
         {
             // Read (and so contain) the bundled file before diffing it.
-            item_files(&roots.bundled, &item.path, "role")?;
+            read_role_file(&roots.bundled, &item.path)?;
             Some(diff_no_index(
                 &roots.bundled.join(&item.path),
                 &root.join(&item.path),
@@ -366,30 +331,18 @@ fn inside(root: &Path, path: &Path) -> bool {
     }
 }
 
-/// A flow's own files (file name -> text), or a role's single file, at
-/// `rel` under `root`; no file may resolve outside `root`.
-fn item_files(root: &Path, rel: &str, kind: &str) -> WorkspaceResult<BTreeMap<String, String>> {
+fn read_role_file(root: &Path, rel: &str) -> WorkspaceResult<DefinitionFile> {
     let path = root.join(rel);
-    let escaped = || invalid(format!("{rel} leads outside {}", root.display()));
     if !inside(root, &path) {
-        return Err(escaped());
-    }
-    if kind == "flow" {
-        // Check every file before reading any.
-        for entry in fs::read_dir(&path).into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !attractor_dsl::RESERVED_FILES.contains(&name.as_str())
-                && !inside(root, &entry.path())
-            {
-                return Err(escaped());
-            }
-        }
-        return attractor_dsl::read_flow_dir_texts(&path).map_err(flow_error);
+        return Err(invalid(format!("{rel} leads outside {}", root.display())));
     }
     let text = fs::read_to_string(&path)
         .map_err(|error| WorkspaceError::Internal(format!("Unable to read role: {error}")))?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    Ok(BTreeMap::from([(name.to_string(), text)]))
+    Ok(DefinitionFile {
+        name: name.to_string(),
+        content: text,
+    })
 }
 
 /// `git diff --no-index` from `from` to `to`; exit 1 just means they differ.

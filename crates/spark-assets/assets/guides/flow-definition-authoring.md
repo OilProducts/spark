@@ -184,7 +184,6 @@ Each node is `<node id>.md`. Node ids use letters, digits, `_`, or `-`; `flow`,
 - `routes` maps each decision the node can produce to its transition (see
   Decisions and Routes). `exit` and `parallel` nodes have no routes.
 - `model_profile` selects model defaults for an `agent_task` (see Model Profiles).
-- `role` names a role file for an `agent_task` node (see Roles).
 
 The body depends on the kind:
 
@@ -362,31 +361,12 @@ in the run manifest. Retries and snapshot continuations keep the original
 profile settings. New launches and continuations by flow name read the
 current definition.
 
-## Roles
-
-A role is `roles/<name>.md` with `type: Role` and a persona in its body.
-It can select `model_profile: review` or supply `execution` with the same
-fields as a node's `execution`. A node's explicit profile replaces the
-role's model defaults while preserving the persona and isolation.
-
-```markdown
----
-type: Role
----
-
-You are an adversarial reviewer. ...
-```
-
-An `agent_task` node sets `role: <name>`. Unknown roles, and `role` on any other
-kind, fail validation. When a flow loads for a run, the role body is prepended
-to the node's prompt, followed by a blank line. The editor shows the authored form
-(`role` set, prompt without role text); runs execute and snapshot the prompt
-with the role text.
+### Model precedence
 
 A run resolves each agent node's settings once, at launch, from these layers,
 highest first: the launch's override for the node (`node_overrides`), the node
 (`node.execution`), a `type: map` item's flat `execution_field` override (for
-`map` child runs only), the model profile or role defaults, the launch request, the flow's `defaults`,
+`map` child runs only), the model profile, the launch request, the flow's `defaults`,
 then the workspace settings.
 The node's harness is the highest layer's `llm_provider`. A
 child flow or continuation resolves again with its own flow's `defaults`. The
@@ -397,21 +377,46 @@ a model gets no model from below. Layers above it that select no harness
 adjust it: each of their settings applies over the owner's, and one naming a
 model drops the owner's service tier unless it sets its own.
 
-A role may set `isolated: true`. Its nodes always run in a fresh session: a
-node using an isolated role may not set `runtime.session`. Reviewers and
-verifiers use isolated roles so they never inherit the author's reasoning.
+## Writing independent reviews
 
-A role that may run as a project's standing role sets `standing: true`, and
-may set its launch limit under `budget` (`concurrent_runs`, default 4).
-`budget` without `standing: true` fails
-validation. See the operations guide's standing roles section.
+Write the review instructions in the step's prompt. Name what is under
+review, which evidence the reviewer can inspect, what would disprove the
+claim, and how to report an incomplete check. A reviewer's session should
+start fresh on every visit. Set `runtime.isolated: true` and give it the
+original request and the work to check through `contracts.reads_context`.
+A model profile alone has no effect on the prompt or session.
+
+For example, a change review might ask the reviewer to try to reproduce
+a reported fix at the nominated commit, cite the test output or source
+path supporting each conclusion, and report anything it could not verify.
+A passing summary from the author still needs independent verification.
+
+In a revision loop, tell the author how to fix, contest with checkable
+evidence, or escalate each finding without changing the requirements.
+Tell the reviewer to recheck contested evidence and withdraw disproved
+findings. Declare the context keys for both directions and bound the loop.
+
+## Conversation roles
+
+A role defines instructions for a conversation in `roles/<name>.md` with
+`type: Role`. The assistant uses `assistant.md`. A standing role declares
+`standing: true` and may set its launch limit in `budget` (`concurrent_runs`
+defaults to 4). See the operations guide for starting and stopping roles.
+The file can select a `model_profile` or provide inline `execution` settings.
+
+Workflow nodes reject `role`. When updating a custom flow, move the relevant
+instructions into each step, use `model_profile: authoring` or
+`model_profile: review` for shared model choices and set `runtime.isolated`
+on steps that require a fresh session. Remove `runtime.session` from those
+steps. A profile file uses `provider` and `model` in place of the execution
+fields `llm_provider` and `llm_model`.
 
 ## Sessions
 
 Every `agent_task` node runs in a fresh provider session unless it sets
 `runtime.session: <name>` (letters, digits, `_`, or `-`). Nodes with the same
 session name continue one provider session, including a node re-entered in a
-loop: the node's prompt, with its role persona and frame, is sent as the next
+loop: the node's prompt, with its frame, is sent as the next
 turn of that conversation.
 
 ```yaml
@@ -428,7 +433,7 @@ runtime:
   `<run dir>/sessions/<scope>/<name>.json`. When a stored session cannot be
   resumed, the node starts a fresh one and records a `continuity_reset` event.
 - A launch fails unless every node sharing a session resolves the same
-  provider and model (after aliases, roles, overrides and
+  provider and model (after aliases, profiles, overrides and
   inheritance), and a node whose provider differs from the one its session
   started with fails. Two nodes may not run in one session at once, so do not
   share a session across parallel branches.
@@ -478,7 +483,7 @@ Each run records the files it used in `artifacts/flow/files.json`:
 
 ```json
 {
-  "files": {"org/flows/<flow>/<node>.md": "<sha256>", "bundled/roles/<name>.md": "<sha256>"},
+  "files": {"org/flows/<flow>/<node>.md": "<sha256>", "bundled/model-profiles/<name>.md": "<sha256>"},
   "spark_version": "<version>",
   "sessions": {"implementer": ["work"]}
 }
@@ -755,7 +760,7 @@ the parent with the child's reason; it never maps to a result.
 ---
 type: agent_task
 title: Implement
-role: author
+model_profile: authoring
 runtime:
   workdir_from: context.workspace.path
 contracts:
@@ -887,8 +892,8 @@ Optional `config` fields:
   override object (`llm_provider`, `llm_model`, `reasoning_effort`,
   `reasoning_summary`, `service_tier`, `session_config`, and `node_overrides`
   keyed by child node ID). The item's flat execution fields resolve above a
-  child node's model profile or role defaults and below `node.execution` and `node_overrides`
-  (`node_overrides > node.execution > map_item_execution > profile or role > launch_request > flow.defaults > workspace`).
+  child node's model profile and below `node.execution` and `node_overrides`
+  (`node_overrides > node.execution > map_item_execution > profile > launch_request > flow.defaults > workspace`).
 - `on_item_failure`: `fail_fast` (default) cancels in-flight siblings and skips
   unstarted items on the first failure; `continue` keeps scheduling ready items
   and marks transitive dependents of failed items `skipped`.
@@ -956,24 +961,24 @@ in the prompt, for example a reviewer that chooses between `rereview` and
 ### Author and Isolated Reviewers
 
 The bundled `software-development/design-change` flow combines dynamic map drafts,
-sessions, isolated roles and a visit limit:
+sessions, isolated reviewers and a visit limit:
 
 - `prepare_drafts` builds `context.explore.items`: two items (`smallest` and
-  `cleanest`) inheriting the default model when `context.request.models` is
+  `cleanest`) inheriting the authoring profile when `context.request.models` is
   unset or empty, or two per entry with per-item `execution` overrides when
   `context.request.models` is provided. `explore` (`type: map`) runs
-  `software-development/draft-approach` for each item in parallel without a role
-  or hardcoded model, writing short approaches to `context.explore.drafts`
+  `software-development/draft-approach` for each item in parallel using the
+  `authoring` profile, writing short approaches to `context.explore.drafts`
   without changing any files.
-- `choose`, using the isolated `adversarial-reviewer` role, picks one draft
+- `choose` starts fresh with the `review` profile and picks one draft
   from `context.explore.drafts` against the request, recording why the others
   lost and any facts from them the design should use. `route_request` skips
   `prepare_drafts`, `explore`, and `choose` when `context.request.artifact_path`
   names an existing design.
-- `draft` and `resolve` use the `author` role and share `session: designer`,
+- `draft` and `resolve` use the `authoring` profile and share `session: designer`,
   so the author keeps everything it learned while drafting.
-- A `parallel` node, `review`, forks into reviewer branches that use the
-  isolated `adversarial-reviewer` role. Each reviews through one lens and reads
+- A `parallel` node, `review`, forks into branches with the `review` profile
+  and `runtime.isolated: true`. Each reviews through one lens and reads
   the document's path, never the author's reasoning. `critic`, `readiness` and
   `zoom_out` also read the request and constraints to judge fit, while
   `codebase_check` and `naive_reader` read only the document, which has to stand
@@ -1016,7 +1021,7 @@ settings — `condition` and `weight` on routes, `conditional` nodes,
 `retry_target`, `fallback_retry_target`, `join_policy`, `join_k`,
 `join_quorum` and human gate `config.decisions` — are rejected, not ignored,
 and `context.workflow_outcome` has no effect on how a run ends.
-A directory inside `<project>/.spark/definitions` resolves roles and profiles
+A directory inside `<project>/.spark/definitions` resolves model profiles
 through project definitions, then user definitions, then the bundled library; `--project <path>` names the
 project for a directory elsewhere. `spark flow validate <name> --project <path>`
 validates a stored flow as that project resolves it.

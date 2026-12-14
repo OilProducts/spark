@@ -1,7 +1,7 @@
 ---
 type: agent_task
 title: Draft Design
-role: author
+model_profile: authoring
 runtime:
   session: designer
 contracts:

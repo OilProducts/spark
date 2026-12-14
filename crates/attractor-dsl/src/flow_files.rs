@@ -2,9 +2,8 @@
 //!
 //! A flow is a directory holding `flow.md` (`type: Flow`, body = goal) and one
 //! `<node_id>.md` per node (`type: <node kind>`, frontmatter = config and the
-//! node's outgoing `routes`, body = prompt or command). Roles live in
-//! `roles/<name>.md` (`type: Role`, body = persona) and are resolved for
-//! `agent_task` nodes only by [`resolve_flow_references`].
+//! node's outgoing `routes`, body = prompt or command). Model profiles supply
+//! execution defaults without changing the authored prompt.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -66,8 +65,6 @@ struct NodeFile {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    role: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     model_profile: Option<String>,
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     config: serde_json::Map<String, Value>,
@@ -103,8 +100,6 @@ struct RoleFile {
     #[serde(default)]
     execution: Option<ExecutionConfig>,
     #[serde(default)]
-    isolated: bool,
-    #[serde(default)]
     standing: bool,
     #[serde(default)]
     budget: Option<RoleBudget>,
@@ -128,9 +123,6 @@ impl Default for RoleBudget {
 }
 
 /// A parsed role file: its persona (the body) and execution defaults.
-/// An `isolated` role always runs in a fresh session: its nodes may not set
-/// `session`. A `standing` role may be started as a standing role, within
-/// `budget` (defaults when the file sets none).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Role {
     pub title: Option<String>,
@@ -138,12 +130,11 @@ pub struct Role {
     pub persona: String,
     pub model_profile: Option<String>,
     pub execution: Option<ExecutionConfig>,
-    pub isolated: bool,
     pub standing: bool,
     pub budget: RoleBudget,
 }
 
-/// Loads a flow directory in its authored form (roles unresolved), validated
+/// Loads a flow directory in its authored form (profiles unresolved), validated
 /// and normalized.
 pub fn read_flow_dir(dir: &Path) -> Result<FlowDefinition, FlowSourceError> {
     assemble_flow_files(&read_flow_dir_texts(dir)?).map_err(|error| in_flow_dir(dir, error))
@@ -385,7 +376,7 @@ pub struct LoadedFlow {
 }
 
 /// Loads the named flow through `roots` for a run: assembles its directory,
-/// resolves its roles and profiles, and hashes every file it used.
+/// resolves model profiles, and hashes every file it used.
 pub fn load_flow(roots: &FlowRoots, flow_name: &str) -> Result<LoadedFlow, FlowSourceError> {
     let resolved = roots.resolve_flow(flow_name)?;
     let texts = read_flow_dir_texts(&resolved.path)?;
@@ -434,51 +425,7 @@ fn resolve_references(
     let mut profiles = BTreeMap::new();
     let mut errors = Vec::new();
     for (node_id, node) in resolved.nodes.iter_mut() {
-        let mut report = |rule: &str, message: String| {
-            errors.push(FlowDiagnostic {
-                rule_id: rule.to_string(),
-                message: format!("node '{node_id}': {message}"),
-                node_id: Some(node_id.clone()),
-                edge: None,
-                decision: None,
-                node_label: None,
-            });
-        };
-        let mut profile = node.model_profile.take();
-        if let Some(name) = node.role.take() {
-            let role = match roots.role_text(&name).and_then(|(key, text)| {
-                files.insert(key, spark_common::project::sha256_hex(text.as_bytes()));
-                parse_role(&name, &text)
-            }) {
-                Ok(role) => role,
-                Err(message) => {
-                    report("role", message);
-                    continue;
-                }
-            };
-            if role.isolated && node.runtime.as_ref().is_some_and(|r| r.session.is_some()) {
-                report(
-                    "session",
-                    format!("role '{name}' is isolated, so the node may not set session"),
-                );
-                continue;
-            }
-            if let Some(NodeConfig::AgentTask { prompt }) = node.config.as_mut() {
-                *prompt = format!("{}\n\n{prompt}", role.persona);
-            }
-            // An explicit node profile replaces only the role's model defaults.
-            profile = profile.or(role.model_profile);
-            if let Some(execution) = role.execution.filter(|_| profile.is_none()) {
-                if let Err(message) = spark_common::settings::validate_reasoning_controls(
-                    execution.reasoning_summary.as_deref(),
-                    execution.service_tier.as_deref(),
-                ) {
-                    report("reasoning_controls", format!("role '{name}': {message}"));
-                }
-                node_defaults.insert(node_id.clone(), execution);
-            }
-        }
-        if let Some(name) = profile {
+        if let Some(name) = node.model_profile.take() {
             // All nodes using one profile share a single snapshot and manifest hash.
             let result = profiles.entry(name.clone()).or_insert_with(|| {
                 let (key, text) = roots.model_profile_text(&name)?;
@@ -489,7 +436,14 @@ fn resolve_references(
                 Ok(settings) => {
                     node_defaults.insert(node_id.clone(), settings.clone());
                 }
-                Err(message) => report("model_profile", message.clone()),
+                Err(message) => errors.push(FlowDiagnostic {
+                    rule_id: "model_profile".into(),
+                    message: format!("node '{node_id}': {message}"),
+                    node_id: Some(node_id.clone()),
+                    edge: None,
+                    decision: None,
+                    node_label: None,
+                }),
             }
         }
     }
@@ -554,7 +508,6 @@ pub fn parse_role(name: &str, text: &str) -> Result<Role, String> {
         description: role.description,
         persona: body.trim().to_string(),
         execution: role.execution,
-        isolated: role.isolated,
         standing: role.standing,
         budget: role.budget.unwrap_or_default(),
     })
@@ -676,7 +629,6 @@ fn parse_node_file(node_id: &str, text: &str) -> Result<FlowNode, FlowSourceErro
         kind: file.kind,
         label: file.title,
         description: file.description,
-        role: file.role,
         model_profile: file.model_profile,
         config: Some(config),
         runtime: file.runtime,
@@ -719,7 +671,6 @@ fn render_node_file(node: &FlowNode) -> Result<String, FlowSourceError> {
         kind: node.kind.clone(),
         title: node.label.clone(),
         description: node.description.clone(),
-        role: node.role.clone(),
         model_profile: node.model_profile.clone(),
         config,
         runtime: node.runtime.clone(),

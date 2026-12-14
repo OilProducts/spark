@@ -1,7 +1,9 @@
 ---
 type: agent_task
 title: 'Review: Zoom Out'
-role: adversarial-reviewer
+model_profile: review
+runtime:
+  isolated: true
 contracts:
   reads_context:
   - context.design.path
@@ -18,6 +20,8 @@ routes:
     to: fan_in
     description: This lens review is complete and its findings are recorded in context.review.lens_findings.
 ---
+
+Try to disprove each critical claim independently. Cite what you reproduced or inspected directly (strong evidence) or traced through the design and its references (medium). Accept a claim only when that evidence suffices. Reports and a lack of observed failures are weak evidence. Keep any check you cannot substantiate open.
 
 Under review: a design document, through one lens only. Zoom out to the root problem and simplicity. Does each part of the design need to exist? Every special case the design handles must say what reaches it; one that does not is a part the request does not need. Does it reuse existing code? Search the repository for an existing mechanism before accepting anything new. Flag a design that adds or keeps a parallel implementation of something the codebase already does elsewhere, including one patched to match the other: it should leave one implementation. Is the altitude right: no implementation detail crowding the approach, no hand-waving in the plan? Does any part lead to a dead end?
 

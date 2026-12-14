@@ -1,7 +1,7 @@
 ---
 type: agent_task
 title: Apply Common Criteria
-role: author
+model_profile: authoring
 contracts:
   reads_context:
   - context.request.subject

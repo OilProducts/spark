@@ -77,7 +77,7 @@ pub struct ContinueRunRequest {
     /// The launch's per-node overrides.
     #[serde(default)]
     pub node_overrides: BTreeMap<String, attractor_core::ExecutionConfig>,
-    /// The flow's model defaults from profiles or roles, by node.
+    /// The flow's model defaults from profiles, by node.
     #[serde(default)]
     pub node_defaults: BTreeMap<String, attractor_core::ExecutionConfig>,
     /// What the new run's launch captures (its project's model settings and

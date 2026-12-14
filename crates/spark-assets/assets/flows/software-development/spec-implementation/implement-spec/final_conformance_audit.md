@@ -1,8 +1,9 @@
 ---
 type: agent_task
 title: Final Conformance Audit
-role: adversarial-reviewer
+model_profile: review
 runtime:
+  isolated: true
   workdir_from: context.workspace.path
   max_visits: 4
 contracts:
@@ -32,6 +33,8 @@ routes:
     to: failed
     description: Conformance cannot be verified or a genuine spec contradiction requires human judgment; record the blocker and evidence in notes.
 ---
+
+Try to disprove each critical claim independently. Cite what you reproduced or inspected directly (strong evidence) or traced through the source (medium). Accept a claim only when that evidence suffices. Reports and a lack of observed failures are weak evidence. Keep any check you cannot substantiate open. Recheck the evidence for contested findings. Withdraw those it disproves and never raise them again. Uphold the others only with evidence of your own.
 
 Audit the full cumulative implementation in the isolated worktree (`git diff context.workspace.base_commit..HEAD` and `git log context.workspace.base_commit..HEAD`) against `context.spec.path`, `context.spec.requirements`, `context.spec.architecture`, and `context.spec.milestone_results`. Do not edit files, stage, or commit.
 

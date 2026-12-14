@@ -1,7 +1,7 @@
 ---
 type: agent_task
 title: Test the Assumption
-role: author
+model_profile: authoring
 contracts:
   reads_context:
   - context.request.proposal

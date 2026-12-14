@@ -1,7 +1,7 @@
 ---
 type: agent_task
 title: Implement
-role: author
+model_profile: authoring
 runtime:
   session: implementer
   max_visits: 5
@@ -27,5 +27,7 @@ routes:
     to: implement
     description: Required implementation work remains and can be continued in the same session.
 ---
+
+When you receive review findings, fix each substantiated issue within scope. Contest a finding that conflicts with the goals, expands scope or describes an unreachable failure, citing a requirement, file and line, or reproducible result. Ask the run's owner when intent is unclear or requirements conflict. Keep each finding’s severity and the original requirements intact.
 
 Attempt the repository change needed to satisfy `context.request.summary`, honoring `context.request.target_paths` and `context.request.acceptance_criteria` when present. If carryover context includes review feedback or required changes, address them directly in this pass. Validate the result, write a concise summary of what changed and how it was verified to `context.implementation.summary`, and choose `done`.
