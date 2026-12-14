@@ -69,6 +69,24 @@ jobs:
             exit 1
           fi
 
+          python3 - <<'PY'
+          import base64
+          import os
+          import sys
+
+          raw_pub = os.environ["SPARK_UPDATER_PUBKEY"].strip()
+          try:
+              lines = base64.b64decode(raw_pub, validate=True).decode("utf-8").splitlines()
+              if len(lines) < 2 or not lines[0].startswith("untrusted comment:"):
+                  raise ValueError("missing minisign untrusted comment header")
+              decoded = base64.b64decode(lines[1].strip(), validate=True)
+              if len(decoded) != 42 or decoded[:2] != b"Ed":
+                  raise ValueError(f"unexpected minisign public key payload (len={len(decoded)})")
+          except Exception as exc:
+              print(f"::error::SPARK_UPDATER_PUBKEY is not a valid Tauri minisign public key: {exc}", file=sys.stderr)
+              raise SystemExit(1)
+          PY
+
           echo "version=${workspace_version}" >> "${GITHUB_OUTPUT}"
 
       - name: Create or reuse draft GitHub Release
@@ -307,6 +325,40 @@ jobs:
           )"
           echo "path=${overlay_path}" >> "${GITHUB_OUTPUT}"
 
+      - name: Export optional Apple signing environment
+        if: matrix.is_macos
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          # Only export non-empty Apple secrets; setting APPLE_*="" overrides
+          # bundle.macOS.signingIdentity="-" and makes tauri-bundler attempt to
+          # import an empty .p12 certificate.
+          for name in \
+            APPLE_CERTIFICATE \
+            APPLE_CERTIFICATE_PASSWORD \
+            APPLE_SIGNING_IDENTITY \
+            APPLE_ID \
+            APPLE_PASSWORD \
+            APPLE_TEAM_ID
+          do
+            value="${!name:-}"
+            if [[ -n "${value}" ]]; then
+              delimiter="SPARK_APPLE_ENV_${name}_${RANDOM}_${RANDOM}"
+              {
+                echo "${name}<<${delimiter}"
+                printf '%s\n' "${value}"
+                echo "${delimiter}"
+              } >> "${GITHUB_ENV}"
+            fi
+          done
+
       - name: Build and upload desktop bundle via tauri-action
         uses: tauri-apps/tauri-action@v1
         env:
@@ -314,12 +366,6 @@ jobs:
           SPARK_REQUIRE_BUILT_FRONTEND: '1'
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           projectPath: apps/spark-desktop
           tagName: ${{ github.ref_name }}
@@ -328,6 +374,7 @@ jobs:
           releaseBody: ${{ needs.prepare-release.outputs.release_body }}
           releaseDraft: true
           uploadUpdaterJson: true
+          retryAttempts: 3
           args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config tauri.release.conf.json --config ${{ steps.overlay.outputs.path }}
 
   headless:
@@ -424,6 +471,7 @@ jobs:
           RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
           EXPECTED_VERSION: ${{ needs.prepare-release.outputs.version }}
           TAG_NAME: ${{ github.ref_name }}
+          SPARK_UPDATER_PUBKEY: ${{ vars.SPARK_UPDATER_PUBKEY }}
         run: |
           set -euo pipefail
           release_json="${RUNNER_TEMP}/release.json"
@@ -439,7 +487,9 @@ jobs:
           gh api -H "Accept: application/octet-stream" "${latest_asset_url}" > "${latest_json}"
 
           python3 - "${release_json}" "${latest_json}" "${EXPECTED_VERSION}" "${TAG_NAME}" <<'PY'
+          import base64
           import json
+          import os
           import sys
           from pathlib import Path
 
@@ -449,6 +499,30 @@ jobs:
           tag_name = sys.argv[4]
 
           errors = []
+
+          def parse_pubkey_key_id(b64_pub: str) -> bytes:
+              lines = base64.b64decode(b64_pub.strip(), validate=True).decode("utf-8").splitlines()
+              if len(lines) < 2 or not lines[0].startswith("untrusted comment:"):
+                  raise ValueError("missing minisign header")
+              raw = base64.b64decode(lines[1].strip(), validate=True)
+              if len(raw) != 42 or raw[:2] != b"Ed":
+                  raise ValueError(f"unexpected pubkey payload len={len(raw)}")
+              return raw[2:10]
+
+          def parse_sig_key_id(b64_sig: str) -> bytes:
+              lines = base64.b64decode(b64_sig.strip(), validate=True).decode("utf-8").splitlines()
+              if len(lines) < 4 or not lines[0].startswith("untrusted comment:") or not lines[2].startswith("trusted comment:"):
+                  raise ValueError("missing minisign signature headers")
+              raw = base64.b64decode(lines[1].strip(), validate=True)
+              if len(raw) != 74 or raw[:2] not in (b"Ed", b"ED"):
+                  raise ValueError(f"unexpected signature payload len={len(raw)}")
+              return raw[2:10]
+
+          try:
+              expected_key_id = parse_pubkey_key_id(os.environ["SPARK_UPDATER_PUBKEY"])
+          except Exception as exc:
+              errors.append(f"Invalid SPARK_UPDATER_PUBKEY: {exc}")
+              expected_key_id = None
 
           if latest.get("version") != expected_version:
               errors.append(
@@ -475,8 +549,18 @@ jobs:
                   continue
               if not isinstance(entry.get("url"), str) or not entry["url"].strip():
                   errors.append(f"latest.json platform {key} missing non-empty url")
-              if not isinstance(entry.get("signature"), str) or not entry["signature"].strip():
+              sig = entry.get("signature")
+              if not isinstance(sig, str) or not sig.strip():
                   errors.append(f"latest.json platform {key} missing non-empty signature")
+              elif expected_key_id is not None:
+                  try:
+                      sig_key_id = parse_sig_key_id(sig)
+                      if sig_key_id != expected_key_id:
+                          errors.append(
+                              f"latest.json platform {key} signature key id ({sig_key_id.hex()}) does not match SPARK_UPDATER_PUBKEY ({expected_key_id.hex()})"
+                          )
+                  except Exception as exc:
+                      errors.append(f"latest.json platform {key} has invalid minisign signature: {exc}")
 
           asset_names = [a["name"] for a in release.get("assets", [])]
 
@@ -528,5 +612,11 @@ jobs:
           print("Verified latest.json (all 4 platform keys) and all expected release assets.")
           PY
 
-          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" -f draft=false >/dev/null
+          published_draft="$(gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+            -F draft=false \
+            --jq '.draft')"
+          if [[ "${published_draft}" != "false" ]]; then
+            echo "::error::Expected published release ${RELEASE_ID} to have draft=false, got '${published_draft}'."
+            exit 1
+          fi
           echo "Published Spark release ${TAG_NAME} (id=${RELEASE_ID})."

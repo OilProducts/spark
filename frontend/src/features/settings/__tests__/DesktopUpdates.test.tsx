@@ -133,6 +133,13 @@ describe('Desktop updates UX', () => {
         await user.click(screen.getAllByRole('button', { name: 'Release notes' })[0])
         expect(openUrl).toHaveBeenCalledWith('https://github.com/OilProducts/spark/releases/tag/v0.2.0')
 
+        // Failing to open release notes surfaces the error honestly instead of swallowing it.
+        openUrl.mockRejectedValueOnce(new Error('Opener blocked by policy'))
+        await user.click(screen.getAllByRole('button', { name: 'Release notes' })[0])
+        expect(await screen.findByTestId('desktop-update-error-notice')).toHaveTextContent('Opener blocked by policy')
+        await user.click(screen.getByRole('button', { name: 'Dismiss' }))
+        expect(await screen.findByTestId('desktop-update-notice')).toBeVisible()
+
         // Remind me later hides the banner for the session while keeping Settings card actionable.
         await user.click(screen.getByRole('button', { name: 'Remind me later' }))
         expect(screen.queryByTestId('desktop-update-notice')).toBeNull()

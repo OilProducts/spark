@@ -1,5 +1,4 @@
 import { useEffect } from 'react'
-import { openUrl } from '@tauri-apps/plugin-opener'
 
 import { AppNotice } from '@/components/app/app-notice'
 import { useDialogController } from '@/components/app/dialog-controller'
@@ -9,6 +8,7 @@ import {
     deferUpdateVersion,
     dismissInstallError,
     installDesktopUpdateAndRestart,
+    openDesktopReleaseNotes,
     scheduleStartupDesktopUpdateCheck,
     useDesktopUpdater,
 } from '@/features/settings/services/desktopUpdater'
@@ -95,7 +95,7 @@ export function DesktopUpdateNotice() {
                         <Button
                             size="sm"
                             variant="outline"
-                            onClick={() => void openUrl(release_url).catch(() => {})}
+                            onClick={() => void openDesktopReleaseNotes(release_url)}
                         >
                             Release notes
                         </Button>

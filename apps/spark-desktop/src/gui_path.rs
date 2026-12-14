@@ -27,8 +27,10 @@ const MAX_PROBE_STDOUT_BYTES: usize = 1024 * 1024;
 /// Hydrates the desktop process `PATH` from the user's interactive login shell
 /// plus standard Unix tool directories.
 ///
-/// Must be called at the very start of `spark_desktop::run()` while the
-/// process is still single-threaded.
+/// Must be called at the very start of `spark_desktop::run()` before Tauri
+/// spawns runtime threads. On timeout, `probe_login_shell` may leave a detached
+/// pipe-reader thread running; that thread only reads the child's stdout pipe
+/// and never accesses process environment variables.
 #[cfg(unix)]
 pub fn hydrate_process_path() {
     let existing = std::env::var_os("PATH");

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { openUrl } from '@tauri-apps/plugin-opener'
 
 import { getActiveEnvironmentId } from '@/lib/activeEnvironment'
 import { getTauriInvoke } from '@/lib/tauri'
@@ -237,7 +238,19 @@ export function deferUpdateVersion(version: string) {
 }
 
 export function dismissInstallError() {
-    updateSnapshot({ installError: null })
+    updateSnapshot({
+        installError: null,
+        error: snapshot.error === snapshot.installError ? null : snapshot.error,
+    })
+}
+
+export async function openDesktopReleaseNotes(url: string): Promise<void> {
+    try {
+        await openUrl(url)
+    } catch (error) {
+        const message = extractErrorMessage(error, `Unable to open release notes (${url}).`)
+        updateSnapshot({ error: message, installError: message })
+    }
 }
 
 export function formatActiveWorkWarning(activeWork: ActiveWorkSummary): string {

@@ -1,5 +1,4 @@
 import { useEffect } from 'react'
-import { openUrl } from '@tauri-apps/plugin-opener'
 
 import { useDialogController } from '@/components/app/dialog-controller'
 import { Button } from '@/components/ui/button'
@@ -11,6 +10,7 @@ import {
     checkForDesktopUpdates,
     installDesktopUpdateAndRestart,
     loadDesktopUpdaterStatus,
+    openDesktopReleaseNotes,
     useDesktopUpdater,
 } from './services/desktopUpdater'
 
@@ -91,7 +91,7 @@ export function DesktopUpdatesCard({ active = true }: { active?: boolean }) {
                                 <Button
                                     size="sm"
                                     variant="outline"
-                                    onClick={() => void openUrl(available.release_url!).catch(() => {})}
+                                    onClick={() => void openDesktopReleaseNotes(available.release_url!)}
                                 >
                                     Release notes
                                 </Button>
