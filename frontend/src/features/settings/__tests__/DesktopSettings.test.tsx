@@ -2,13 +2,14 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { DialogProvider } from '@/components/app/dialog-controller'
+import { resetDesktopUpdaterForTests } from '../services/desktopUpdater'
 import { SettingsPanel } from '../SettingsPanel'
 
 vi.mock('@/components/model-chooser/useModelOptions', () => ({ useModelOptions: () => null, refreshModelOptions: () => {} }))
 vi.mock('../hooks/useModelSettingsEditor', () => ({ useModelSettingsEditor: () => ({ saved: null, draft: null, pending: false, dirty: false, error: '', message: '', setDraft: vi.fn(), save: vi.fn(), discard: vi.fn() }) }))
 vi.mock('../RuntimeSettingsEditor', () => ({ RuntimeSettingsEditor: () => null }))
 
-afterEach(() => { cleanup(); delete window.__TAURI__ })
+afterEach(() => { cleanup(); delete window.__TAURI__; resetDesktopUpdaterForTests() })
 
 const openDesktopServerDisclosure = async (user: ReturnType<typeof userEvent.setup>) => {
     const summary = screen.getByText('Advanced desktop access')
@@ -25,8 +26,11 @@ it('saves Desktop changes explicitly with confirmation and a revision, retaining
         server_url: 'http://127.0.0.1:45678/', requires_restart: false,
         remote_access_warning: 'Other devices can reach this server.',
     }
-    const invoke = vi.fn().mockImplementation((command: string) => command === 'desktop_server_settings'
-        ? Promise.resolve(original) : Promise.reject(new Error('Settings changed. Reload before saving.')))
+    const invoke = vi.fn().mockImplementation((command: string) => {
+        if (command === 'desktop_server_settings') return Promise.resolve(original)
+        if (command === 'desktop_updater_status') return Promise.resolve({ current_version: '0.1.0', state: { kind: 'up_to_date' } })
+        return Promise.reject(new Error('Settings changed. Reload before saving.'))
+    })
     window.__TAURI__ = { core: { invoke } }
     render(<DialogProvider><SettingsPanel /></DialogProvider>)
     await user.click(screen.getByRole('tab', { name: 'System' }))
@@ -59,8 +63,11 @@ it('refreshes native settings on live changes and keeps a dirty draft with its o
         server_url: 'http://127.0.0.1:45678/', requires_restart: false,
         remote_access_warning: 'Other devices can reach this server.',
     }
-    const invoke = vi.fn().mockImplementation((command: string) => command === 'desktop_server_settings'
-        ? Promise.resolve(current) : Promise.reject(new Error('Conflict')))
+    const invoke = vi.fn().mockImplementation((command: string) => {
+        if (command === 'desktop_server_settings') return Promise.resolve(current)
+        if (command === 'desktop_updater_status') return Promise.resolve({ current_version: '0.1.0', state: { kind: 'up_to_date' } })
+        return Promise.reject(new Error('Conflict'))
+    })
     window.__TAURI__ = { core: { invoke } }
     render(<DialogProvider><SettingsPanel /></DialogProvider>)
     await user.click(screen.getByRole('tab', { name: 'System' }))
@@ -87,8 +94,11 @@ it('refreshes native settings on live changes and keeps a dirty draft with its o
 it('shows the native section while loading, reports initial failure, and retries', async () => {
     const user = userEvent.setup()
     let reject!: (error: Error) => void
-    const invoke = vi.fn().mockImplementation((command: string) => command === 'desktop_server_settings'
-        ? new Promise((_, fail) => { reject = fail }) : Promise.reject(new Error('Unsupported')))
+    const invoke = vi.fn().mockImplementation((command: string) => {
+        if (command === 'desktop_server_settings') return new Promise((_, fail) => { reject = fail })
+        if (command === 'desktop_updater_status') return Promise.resolve({ current_version: '0.1.0', state: { kind: 'up_to_date' } })
+        return Promise.reject(new Error('Unsupported'))
+    })
     window.__TAURI__ = { core: { invoke } }
     render(<DialogProvider><SettingsPanel /></DialogProvider>)
     await user.click(screen.getByRole('tab', { name: 'System' }))

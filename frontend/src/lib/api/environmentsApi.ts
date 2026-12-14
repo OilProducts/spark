@@ -1,4 +1,5 @@
 import { parseFormQuestion, type FormQuestion, type FormReply } from '@/lib/forms'
+import { getTauriInvoke } from '@/lib/tauri'
 import { fetchWorkspaceJsonValidated } from './apiClient'
 import {
     parseEnvironmentLink,
@@ -296,7 +297,7 @@ function parseDelegations(payload: unknown, endpoint: string): DelegationOut[] {
 }
 
 export async function updateLanSharing(input: { enabled: boolean; confirmed?: boolean; port?: number }): Promise<LanSharingStatus> {
-    const invoke = window.__TAURI__?.core?.invoke
+    const invoke = getTauriInvoke()
     if (invoke) {
         let payload: unknown
         try {

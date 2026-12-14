@@ -11,6 +11,17 @@
           "set_desktop_lan_sharing_enabled"
         ]
       }
+    },
+    {
+      "identifier": "allow-desktop-updater",
+      "description": "Allows the Spark desktop frontend to check for and install signed desktop updates.",
+      "commands": {
+        "allow": [
+          "desktop_updater_status",
+          "desktop_check_for_updates",
+          "desktop_install_update_and_restart"
+        ]
+      }
     }
   ]
 }

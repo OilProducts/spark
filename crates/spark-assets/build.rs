@@ -3,10 +3,25 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=SPARK_REQUIRE_BUILT_FRONTEND");
+
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"));
     let frontend_dist = manifest_dir.join("../../frontend/dist");
+    let require_built_frontend = env::var("SPARK_REQUIRE_BUILT_FRONTEND")
+        .ok()
+        .map(|value| {
+            let trimmed = value.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        })
+        .unwrap_or(false);
     let frontend_embed_dir = if frontend_dist.join("index.html").is_file() {
         frontend_dist
+    } else if require_built_frontend {
+        panic!(
+            "SPARK_REQUIRE_BUILT_FRONTEND is set, but {} is missing. \
+             Run `npm --prefix frontend run build` before compiling.",
+            frontend_dist.join("index.html").display()
+        );
     } else {
         write_fallback_frontend_dist(&manifest_dir)
     };

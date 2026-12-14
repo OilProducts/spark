@@ -32,6 +32,7 @@ import { reportRunsTransportLost, requestRunsTransportReconnect, useRunsTranspor
 import { addsEntry, closesTrigger, missionKey, parsePlaceHash, placeHash, placeOf, roleKey, type Place } from './runsRouting'
 import { defaultProjectChoice } from '@/features/projects/model/projectChoices'
 import { refreshAttention } from './useAttention'
+import { DesktopUpdateNotice } from './DesktopUpdateNotice'
 
 type ConversationStreamArgs = Parameters<typeof useConversationStream>[0]
 
@@ -919,6 +920,7 @@ export function RefusedFlowSaveNotices() {
 export function AppNotices() {
     return (
         <div data-testid="app-notices" className="flex shrink-0 flex-col gap-2 px-3 pt-3 empty:hidden">
+            <DesktopUpdateNotice />
             <ModelDefaultsController />
             <ClientPreferencesController />
             <RefusedFlowSaveNotices />

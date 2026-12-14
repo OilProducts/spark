@@ -67,6 +67,8 @@ when it cannot be resolved; it is not silently replaced with defaults.
 
 Server and Desktop bootstrap read `config/spark.toml` under its document lock before loading persisted runtime choices; a missing document is created with `schema_version = 1`. A core document declaring any other `schema_version` is rejected with an error naming the file and the version found. Historical run snapshots, transcripts, tasks, caches and session state remain outside settings documents.
 
+For desktop installer updates, release signing configuration, and how Spark handles incompatible stored-data versions on relaunch, see [Installation and Releases](installation-and-releases.md).
+
 Trigger definitions remain in their existing TOML files. Trigger reads include `revision`; PATCH bodies require `expected_revision`, and DELETE requires the `expected_revision` query parameter. Both use the shared per-document lock, reject stale writes with HTTP 409, and validate definition writes before atomic replacement. New definitions can only create an absent document. Runtime trigger state remains separate. CLI updates carry the revision in `--json`; deletion uses `spark trigger delete <id> --project <path> --expected-revision <revision> --base-url <url>`. Trigger drafts retain their original revision across live changes and failed saves; Discard reloads current values.
 
 Client preference reads use `GET /workspace/api/settings?client_id=<id>` or

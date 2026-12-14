@@ -19,6 +19,7 @@
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
+  <a href="docs/installation-and-releases.md">Installation &amp; releases</a> ·
   <a href="#how-it-fits-together">How it fits together</a> ·
   <a href="#agent-harnesses">Agent harnesses</a> ·
   <a href="#development">Development</a> ·
@@ -97,7 +98,13 @@ flowchart LR
 
 ## Quick start
 
-### Requirements
+### Install a release (Desktop or headless)
+
+Download a standalone installer for **Spark Desktop** (macOS Apple Silicon & Intel `.dmg`, Linux x64 `.AppImage`, Windows x64 NSIS `.exe` — each bundling the matching `spark` CLI and signed desktop updates) or a headless archive (`spark-headless-<tag>-<triple>.tar.gz` with `bin/spark-server` and `bin/spark`) from GitHub Releases.
+
+See [Installation and Releases](docs/installation-and-releases.md) for platform install notes (macOS Gatekeeper, Linux FUSE, Windows SmartScreen), runtime prerequisites, desktop update behavior, and operator release/signing setup.
+
+### Requirements (building from source)
 
 | Tool | Why |
 | --- | --- |

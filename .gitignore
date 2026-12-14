@@ -21,4 +21,5 @@ agent-notes.md
 
 # Local change records and generated output
 /changes/
+/apps/spark-desktop/binaries/
 *.log

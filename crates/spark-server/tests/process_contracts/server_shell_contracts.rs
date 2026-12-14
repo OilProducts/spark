@@ -24,7 +24,7 @@ fn starter_flow_files() -> Vec<String> {
 }
 
 const TOP_LEVEL_HELP: &str = concat!(
-    "usage: spark-server [-h] {serve,init} ...\n",
+    "usage: spark-server [-h] [-V] {serve,init} ...\n",
     "\n",
     "Spark operator CLI\n",
     "\n",
@@ -36,7 +36,38 @@ const TOP_LEVEL_HELP: &str = concat!(
     "\n",
     "options:\n",
     "  -h, --help            show this help message and exit\n",
+    "  -V, --version         show version and exit\n",
 );
+
+#[test]
+fn version_flags_exit_zero_with_workspace_version_without_touching_spark_home() {
+    let expected = format!("spark-server {}\n", env!("CARGO_PKG_VERSION"));
+    let env = BTreeMap::new();
+    for flag in ["--version", "-V"] {
+        let output = run_with_args_and_env(["spark-server", flag], &env);
+        assert_eq!(output.exit_code, 0, "spark-server {flag}");
+        assert_eq!(output.stdout, expected, "spark-server {flag}");
+        assert_eq!(output.stderr, "", "spark-server {flag}");
+
+        let proc_out = Command::new(env!("CARGO_BIN_EXE_spark-server"))
+            .arg(flag)
+            .env_clear()
+            .output()
+            .expect("run spark-server");
+        let stderr = String::from_utf8_lossy(&proc_out.stderr);
+        assert_eq!(
+            proc_out.status.code(),
+            Some(0),
+            "spark-server {flag}: {stderr}"
+        );
+        assert_eq!(stderr, "", "spark-server {flag}");
+        assert_eq!(
+            String::from_utf8(proc_out.stdout).expect("stdout utf8"),
+            expected,
+            "spark-server {flag}"
+        );
+    }
+}
 
 #[test]
 fn top_level_help_lists_server_commands_and_rejects_worker() {
@@ -115,7 +146,7 @@ fn service_is_an_unknown_command() {
     assert_eq!(output.stdout, "");
     assert_eq!(
         output.stderr,
-        "usage: spark-server [-h] {serve,init} ...\n\
+        "usage: spark-server [-h] [-V] {serve,init} ...\n\
 spark-server: error: argument command: invalid choice: 'service'\n"
     );
 }

@@ -456,6 +456,23 @@ fn help_examples_build_valid_request_plans() {
     );
 }
 
+#[test]
+fn version_flags_exit_zero_with_workspace_version() {
+    let expected = format!("spark {}\n", env!("CARGO_PKG_VERSION"));
+    for flag in ["--version", "-V"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_spark"))
+            .arg(flag)
+            .env_clear()
+            .output()
+            .expect("run spark");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "spark {flag}: {stderr}");
+        assert_eq!(stderr, "", "spark {flag}");
+        let stdout = String::from_utf8(output.stdout).expect("stdout utf8");
+        assert_eq!(stdout, expected, "spark {flag}");
+    }
+}
+
 fn split_shell_words(text: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut current: Option<String> = None;

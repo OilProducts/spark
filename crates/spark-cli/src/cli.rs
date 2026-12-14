@@ -15,6 +15,7 @@ pub(crate) const CONNECTION_PROVIDERS: &[&str] = &["claude", "codex"];
 
 fn cli() -> Command {
     Command::new("spark")
+        .version(env!("CARGO_PKG_VERSION"))
         .about("Drive Spark from a shell: flows, runs, conversations, the inbox, models, provider usage and connections, projects, missions, roles, triggers, settings and delegation.")
         .subcommand_required(true)
         .arg_required_else_help(true)
@@ -1108,7 +1109,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Vec<String>, ArgMatches), Comman
 fn clap_failure(error: clap::Error, root: &Command, args: &[String]) -> CommandOutput {
     if matches!(
         error.kind(),
-        ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+        ErrorKind::DisplayHelp
+            | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+            | ErrorKind::DisplayVersion
     ) {
         return CommandOutput::stdout(0, error.render().to_string());
     }

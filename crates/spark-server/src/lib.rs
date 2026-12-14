@@ -24,7 +24,7 @@ const EXIT_GENERAL_FAILURE: i32 = 1;
 const EXIT_USAGE_ERROR: i32 = 2;
 
 const TOP_LEVEL_HELP: &str = concat!(
-    "usage: spark-server [-h] {serve,init} ...\n",
+    "usage: spark-server [-h] [-V] {serve,init} ...\n",
     "\n",
     "Spark operator CLI\n",
     "\n",
@@ -36,6 +36,7 @@ const TOP_LEVEL_HELP: &str = concat!(
     "\n",
     "options:\n",
     "  -h, --help            show this help message and exit\n",
+    "  -V, --version         show version and exit\n",
 );
 
 const SERVE_HELP: &str = concat!(
@@ -153,6 +154,9 @@ where
 fn run_server_shell(args: &[String], env: &impl Environment) -> CommandOutput {
     if args.is_empty() || is_help_arg(&args[0]) {
         return CommandOutput::stdout(0, TOP_LEVEL_HELP);
+    }
+    if is_version_arg(&args[0]) {
+        return CommandOutput::stdout(0, format!("spark-server {}\n", env!("CARGO_PKG_VERSION")));
     }
     // Help never reaches a command's setup, which writes to the Spark home.
     if args[1..].iter().any(|arg| is_help_arg(arg)) {
@@ -576,7 +580,7 @@ fn usage_error(message: impl AsRef<str>) -> CommandOutput {
     CommandOutput::stderr(
         EXIT_USAGE_ERROR,
         format!(
-            "usage: spark-server [-h] {{serve,init}} ...\n\
+            "usage: spark-server [-h] [-V] {{serve,init}} ...\n\
 spark-server: error: {}\n",
             message.as_ref()
         ),
@@ -585,6 +589,10 @@ spark-server: error: {}\n",
 
 fn is_help_arg(value: &str) -> bool {
     value == "-h" || value == "--help"
+}
+
+fn is_version_arg(value: &str) -> bool {
+    value == "-V" || value == "--version"
 }
 
 fn write_process_output(output: &CommandOutput) {

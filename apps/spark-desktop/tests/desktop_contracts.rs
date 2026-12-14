@@ -391,7 +391,7 @@ fn desktop_permissions_are_restricted_to_expected_commands_and_origins() {
     );
     let desktop: serde_json::Value =
         serde_json::from_str(include_str!("../permissions/desktop.json")).unwrap();
-    assert_eq!(desktop["permission"].as_array().unwrap().len(), 1);
+    assert_eq!(desktop["permission"].as_array().unwrap().len(), 2);
     assert_eq!(
         desktop["permission"][0]["identifier"],
         "allow-desktop-settings"
@@ -408,10 +408,25 @@ fn desktop_permissions_are_restricted_to_expected_commands_and_origins() {
         })
     );
     assert_eq!(
+        desktop["permission"][1]["identifier"],
+        "allow-desktop-updater"
+    );
+    assert_eq!(
+        desktop["permission"][1]["commands"],
+        serde_json::json!({
+            "allow": [
+                "desktop_updater_status",
+                "desktop_check_for_updates",
+                "desktop_install_update_and_restart"
+            ]
+        })
+    );
+    assert_eq!(
         permissions,
         &vec![
             serde_json::json!("core:default"),
             serde_json::json!("allow-desktop-settings"),
+            serde_json::json!("allow-desktop-updater"),
             serde_json::json!({
                 "identifier": "opener:allow-open-url",
                 "allow": [{"url": "http://*"}, {"url": "https://*"}]
@@ -922,4 +937,1013 @@ fn env_dumping_agent(dir: &std::path::Path) -> std::path::PathBuf {
         fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
     }
     agent
+}
+
+// ---------------------------------------------------------------------------
+// Unix GUI PATH hydration, startup-error page, and signed desktop updater E2E
+// ---------------------------------------------------------------------------
+
+// Throwaway minisign public keys and static signature over TEST_UPDATER_PAYLOAD.
+// No private key is committed anywhere in the repository.
+const TEST_UPDATER_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE4RTAxQTRDM0MwNjE2QjYKUldTMkZnWThUQnJnR0lYT1FFZm8vek9FcXYySlovd0dZY2tDc1FyeHUyeVFyWE5TaExHcEpGRmgK";
+const TEST_UPDATER_WRONG_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZFOUIyRThGN0FCNUYzRkIKUldUNzg3VjZqeTZiYnFqbm9WalpyRCtMb1NwUTVUY3p6Yytjb2U5emg4YVJTNDlTT2RBdDU5Qm8K";
+const TEST_UPDATER_PAYLOAD: &[u8] = b"spark-updater-test-payload-v1\n";
+const TEST_UPDATER_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMkZnWThUQnJnR0hIa2JIMzZUNSs4L3Y3ekVEWnBWVGZxcS95cHltY2xCM0VoNE1UdVo1bzUvOW9oZ3hzamFrRGgzOVVUeVNyRHB5Rm9OUWJNb2YybWQ4OFNSL2p5b2dvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTc1MjQ0CWZpbGU6cGF5bG9hZC5iaW4KSVVvYUhzc2ZEajlWWnllR20vVzVSV09xQXB2UXVpeUZtYVlKR0VBQzI1QUViZmphdURVMjRGeThwc3lHdm5nMVpIeTJJcFZtK1h5YkFWYlAxanVzQWc9PQo=";
+
+#[test]
+fn gui_path_extracts_sentinel_path_ignoring_rc_noise() {
+    use spark_desktop::gui_path::extract_sentinel_path;
+
+    let noisy = b"Welcome to zsh!\nmotd line\n__SPARK_PATH_START__/opt/homebrew/bin:/usr/local/bin:/usr/bin__SPARK_PATH_END__\nbye\n";
+    assert_eq!(
+        extract_sentinel_path(noisy),
+        Some(std::ffi::OsString::from(
+            "/opt/homebrew/bin:/usr/local/bin:/usr/bin"
+        ))
+    );
+    assert_eq!(extract_sentinel_path(b"no sentinels here"), None);
+    assert_eq!(
+        extract_sentinel_path(b"__SPARK_PATH_START____SPARK_PATH_END__"),
+        None
+    );
+}
+
+#[test]
+fn gui_path_merges_shell_before_existing_and_existing_fallbacks_with_dedup() {
+    use spark_desktop::gui_path::merge_paths;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let shell_bin = temp.path().join("shell-bin");
+    let shared_bin = temp.path().join("shared-bin");
+    let existing_bin = temp.path().join("existing-bin");
+    let fallback_bin = temp.path().join("fallback-bin");
+    let missing_fallback = temp.path().join("missing-bin");
+    for dir in [&shell_bin, &shared_bin, &existing_bin, &fallback_bin] {
+        fs::create_dir_all(dir).expect("create bin dir");
+    }
+
+    let shell_path = std::env::join_paths([&shell_bin, &shared_bin]).expect("join shell path");
+    let existing_path =
+        std::env::join_paths([&shared_bin, &existing_bin]).expect("join existing path");
+    let merged = merge_paths(
+        Some(shell_path.as_os_str()),
+        Some(existing_path.as_os_str()),
+        &[shared_bin.clone(), fallback_bin.clone(), missing_fallback],
+    )
+    .expect("merged path");
+
+    let entries: Vec<std::path::PathBuf> = std::env::split_paths(&merged).collect();
+    assert_eq!(
+        entries,
+        vec![shell_bin, shared_bin, existing_bin, fallback_bin]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn gui_path_probes_interactive_login_shell_and_bounds_hangs_and_background_stdout() {
+    use spark_desktop::gui_path::probe_login_shell;
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+
+    // 1. Fake shell verifying `-ilc` flags, rc noise, and interactive-only PATH export.
+    let interactive_shell = temp.path().join("fake-interactive-shell");
+    fs::write(
+        &interactive_shell,
+        "#!/bin/sh\n\
+         if [ \"$1\" != \"-ilc\" ]; then\n\
+           echo \"expected -ilc, got $1\" >&2\n\
+           exit 1\n\
+         fi\n\
+         printf 'interactive rc noise\\n'\n\
+         PATH=\"/interactive/rc/bin:/usr/bin\"\n\
+         export PATH\n\
+         exec /bin/sh -c \"$2\"\n",
+    )
+    .expect("write interactive shell");
+    fs::set_permissions(&interactive_shell, fs::Permissions::from_mode(0o755)).unwrap();
+    let probed = probe_login_shell(&interactive_shell, Duration::from_secs(2));
+    assert_eq!(
+        probed,
+        Some(std::ffi::OsString::from("/interactive/rc/bin:/usr/bin"))
+    );
+
+    // 2. Hanging shell exceeding timeout is killed and returns None promptly.
+    let hanging_shell = temp.path().join("fake-hanging-shell");
+    fs::write(&hanging_shell, "#!/bin/sh\nsleep 10\n").expect("write hanging shell");
+    fs::set_permissions(&hanging_shell, fs::Permissions::from_mode(0o755)).unwrap();
+    let started = Instant::now();
+    assert_eq!(
+        probe_login_shell(&hanging_shell, Duration::from_millis(200)),
+        None
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "hanging shell probe took {:?}",
+        started.elapsed()
+    );
+
+    // 3. Backgrounded rc child holding stdout open after the sentinel still returns promptly with the path.
+    let bg_with_sentinel = temp.path().join("fake-bg-sentinel-shell");
+    fs::write(
+        &bg_with_sentinel,
+        "#!/bin/sh\n\
+         (sleep 10) &\n\
+         PATH=\"/bg/holder/bin:/usr/bin\"\n\
+         export PATH\n\
+         /bin/sh -c \"$2\"\n",
+    )
+    .expect("write bg sentinel shell");
+    fs::set_permissions(&bg_with_sentinel, fs::Permissions::from_mode(0o755)).unwrap();
+    let started = Instant::now();
+    assert_eq!(
+        probe_login_shell(&bg_with_sentinel, Duration::from_millis(500)),
+        Some(std::ffi::OsString::from("/bg/holder/bin:/usr/bin"))
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "bg stdout sentinel probe took {:?}",
+        started.elapsed()
+    );
+
+    // 4. Backgrounded child holding stdout open without emitting the sentinel still returns None within deadline.
+    let bg_without_sentinel = temp.path().join("fake-bg-hang-shell");
+    fs::write(
+        &bg_without_sentinel,
+        "#!/bin/sh\n\
+         (sleep 10) &\n\
+         exit 0\n",
+    )
+    .expect("write bg hang shell");
+    fs::set_permissions(&bg_without_sentinel, fs::Permissions::from_mode(0o755)).unwrap();
+    let started = Instant::now();
+    assert_eq!(
+        probe_login_shell(&bg_without_sentinel, Duration::from_millis(200)),
+        None
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "bg stdout hang probe took {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn startup_error_page_escapes_html_and_displays_verbatim_error() {
+    let schema_error = spark_storage::StorageError::UnsupportedConversationDatabase {
+        path: std::path::PathBuf::from("/tmp/<spark>&\"home\"/'state.sqlite3'"),
+        found: 14,
+        expected: 15,
+    }
+    .to_string();
+
+    let html = spark_desktop::render_startup_error_html(&schema_error);
+    assert!(html.contains("<title>Spark failed to start</title>"));
+    assert!(html.contains("&lt;spark&gt;&amp;&quot;home&quot;/&#39;state.sqlite3&#39;"));
+    assert!(!html.contains("<spark>"));
+    assert!(
+        html.contains("To reset it, stop every Spark server and desktop app using this Spark home")
+    );
+    assert!(html.contains("state.sqlite3&#39;-wal"));
+}
+
+#[test]
+fn updater_config_and_unconfigured_state_and_release_url_derivation() {
+    use spark_desktop::updater::{
+        configured_updater_endpoints, release_url_from_endpoints, DesktopUpdaterState,
+        UpdaterRuntime, UNCONFIGURED_UPDATER_MESSAGE,
+    };
+
+    let mut config = tauri::Config::default();
+    assert_eq!(configured_updater_endpoints(&config), None);
+
+    config.plugins.0.insert(
+        "updater".to_string(),
+        serde_json::json!({
+            "pubkey": "  ",
+            "endpoints": ["https://github.com/OilProducts/spark/releases/latest/download/latest.json"]
+        }),
+    );
+    assert_eq!(configured_updater_endpoints(&config), None);
+
+    config.plugins.0.insert(
+        "updater".to_string(),
+        serde_json::json!({
+            "pubkey": TEST_UPDATER_PUBKEY,
+            "endpoints": []
+        }),
+    );
+    assert_eq!(configured_updater_endpoints(&config), None);
+
+    config.plugins.0.insert(
+        "updater".to_string(),
+        serde_json::json!({
+            "pubkey": TEST_UPDATER_PUBKEY,
+            "endpoints": ["https://github.com/OilProducts/spark/releases/latest/download/latest.json"]
+        }),
+    );
+    let endpoints = configured_updater_endpoints(&config).expect("configured endpoints");
+    assert_eq!(
+        release_url_from_endpoints(&endpoints, "0.2.0"),
+        Some("https://github.com/OilProducts/spark/releases/tag/v0.2.0".to_string())
+    );
+    assert_eq!(
+        release_url_from_endpoints(&endpoints, "v0.2.0"),
+        Some("https://github.com/OilProducts/spark/releases/tag/v0.2.0".to_string())
+    );
+    assert_eq!(
+        release_url_from_endpoints(&["http://127.0.0.1:8080/latest.json".to_string()], "0.2.0"),
+        None
+    );
+
+    let unconfigured = UpdaterRuntime::unconfigured("0.1.0");
+    assert_eq!(
+        unconfigured.status().state,
+        DesktopUpdaterState::Unconfigured {
+            message: UNCONFIGURED_UPDATER_MESSAGE.to_string(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn updater_e2e_verifies_signatures_errors_versions_and_active_work_gates() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use axum::extract::State as AxumState;
+    use axum::http::StatusCode;
+    use axum::routing::get;
+    use axum::Router;
+    use spark_desktop::updater::{
+        install_update_with_hooks, read_active_work, ActiveWorkSummary, DesktopUpdaterState,
+        InstallUpdateOutcome, UpdaterRuntime,
+    };
+    use tauri_plugin_updater::UpdaterExt;
+
+    #[derive(Clone)]
+    struct FeedServerState {
+        latest_json: Arc<std::sync::Mutex<String>>,
+        payload: Arc<std::sync::Mutex<Vec<u8>>>,
+        payload_hits: Arc<AtomicUsize>,
+        on_payload_request: Arc<std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>>>,
+    }
+
+    async fn serve_latest(AxumState(state): AxumState<FeedServerState>) -> (StatusCode, String) {
+        (StatusCode::OK, state.latest_json.lock().unwrap().clone())
+    }
+
+    async fn serve_payload(AxumState(state): AxumState<FeedServerState>) -> (StatusCode, Vec<u8>) {
+        state.payload_hits.fetch_add(1, Ordering::SeqCst);
+        if let Some(hook) = state.on_payload_request.lock().unwrap().as_ref() {
+            hook();
+        }
+        (StatusCode::OK, state.payload.lock().unwrap().clone())
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback feed");
+    let addr = listener.local_addr().expect("feed addr");
+    let latest_url = format!("http://{addr}/latest.json");
+    let payload_url = format!("http://{addr}/Spark.bin");
+
+    let target_key = tauri_plugin_updater::target()
+        .unwrap_or_else(|| format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH));
+
+    let make_manifest = |version: &str, signature: &str| {
+        serde_json::json!({
+            "version": version,
+            "notes": "Signed release notes summary",
+            "pub_date": "2026-12-13T12:00:00Z",
+            "platforms": {
+                target_key.clone(): {
+                    "signature": signature,
+                    "url": payload_url,
+                }
+            }
+        })
+        .to_string()
+    };
+
+    let server_state = FeedServerState {
+        latest_json: Arc::new(std::sync::Mutex::new(make_manifest(
+            "99.0.0",
+            TEST_UPDATER_SIGNATURE,
+        ))),
+        payload: Arc::new(std::sync::Mutex::new(TEST_UPDATER_PAYLOAD.to_vec())),
+        payload_hits: Arc::new(AtomicUsize::new(0)),
+        on_payload_request: Arc::new(std::sync::Mutex::new(None)),
+    };
+
+    let app_router = Router::new()
+        .route("/latest.json", get(serve_latest))
+        .route("/Spark.bin", get(serve_payload))
+        .with_state(server_state.clone());
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app_router).await;
+    });
+
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.config_mut().plugins.0.insert(
+        "updater".to_string(),
+        serde_json::json!({
+            "pubkey": TEST_UPDATER_PUBKEY,
+            "endpoints": [latest_url.clone()]
+        }),
+    );
+    let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .build(context)
+        .expect("build mock tauri app");
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let data_dir = temp.path().join("spark-home");
+    fs::create_dir_all(&data_dir).expect("spark home");
+    // Initialize empty state DB.
+    let db = spark_storage::StateDatabase::open_shared(&data_dir).expect("open db");
+    assert_eq!(
+        read_active_work(&data_dir).unwrap(),
+        ActiveWorkSummary::default()
+    );
+
+    let github_endpoints = vec![
+        "https://github.com/OilProducts/spark/releases/latest/download/latest.json".to_string(),
+    ];
+
+    // Case 1: Discovery + valid minisign download invokes apply_install & on_restart.
+    let update = app
+        .updater_builder()
+        .pubkey(TEST_UPDATER_PUBKEY)
+        .endpoints(vec![latest_url.parse().unwrap()])
+        .unwrap()
+        .build()
+        .unwrap()
+        .check()
+        .await
+        .expect("check update")
+        .expect("update available");
+    let runtime = tokio::sync::Mutex::new(UpdaterRuntime::configured(env!("CARGO_PKG_VERSION")));
+    let status = runtime
+        .lock()
+        .await
+        .record_available(update, &github_endpoints);
+    assert_eq!(
+        status.state,
+        DesktopUpdaterState::Available {
+            version: "99.0.0".to_string(),
+            notes: Some("Signed release notes summary".to_string()),
+            pub_date: status.state.state_pub_date_for_test(),
+            release_url: Some(
+                "https://github.com/OilProducts/spark/releases/tag/v99.0.0".to_string()
+            ),
+        }
+    );
+
+    let installed_bytes = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let restarted = Arc::new(AtomicBool::new(false));
+    let outcome = install_update_with_hooks(
+        &runtime,
+        &data_dir,
+        false,
+        {
+            let installed_bytes = installed_bytes.clone();
+            move |_update, bytes| {
+                *installed_bytes.lock().unwrap() = bytes;
+                Ok(())
+            }
+        },
+        {
+            let restarted = restarted.clone();
+            move || restarted.store(true, Ordering::SeqCst)
+        },
+    )
+    .await
+    .expect("valid signed update installs");
+    assert_eq!(outcome, InstallUpdateOutcome::Restarting);
+    assert_eq!(
+        installed_bytes.lock().unwrap().as_slice(),
+        TEST_UPDATER_PAYLOAD
+    );
+    assert!(restarted.load(Ordering::SeqCst));
+
+    // Case 2: Tampered archive payload fails signature verification before apply_install.
+    let mut tampered = TEST_UPDATER_PAYLOAD.to_vec();
+    tampered[0] ^= 0xff;
+    *server_state.payload.lock().unwrap() = tampered;
+    let update = app
+        .updater_builder()
+        .pubkey(TEST_UPDATER_PUBKEY)
+        .endpoints(vec![latest_url.parse().unwrap()])
+        .unwrap()
+        .build()
+        .unwrap()
+        .check()
+        .await
+        .expect("check update")
+        .expect("update available");
+    runtime
+        .lock()
+        .await
+        .record_available(update, &github_endpoints);
+    let install_called = Arc::new(AtomicBool::new(false));
+    let err = install_update_with_hooks(
+        &runtime,
+        &data_dir,
+        false,
+        {
+            let install_called = install_called.clone();
+            move |_, _| {
+                install_called.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+        },
+        || panic!("restart must not run on tampered payload"),
+    )
+    .await
+    .expect_err("tampered payload must fail signature verification");
+    assert!(!install_called.load(Ordering::SeqCst));
+    assert!(
+        err.to_ascii_lowercase().contains("signature")
+            || err.to_ascii_lowercase().contains("download"),
+        "{err}"
+    );
+    assert!(matches!(
+        runtime.lock().await.status().state,
+        DesktopUpdaterState::Error { .. }
+    ));
+
+    // Restore valid payload for remaining cases.
+    *server_state.payload.lock().unwrap() = TEST_UPDATER_PAYLOAD.to_vec();
+
+    // Case 3: Wrong public key fails signature verification before apply_install.
+    let update = app
+        .updater_builder()
+        .pubkey(TEST_UPDATER_WRONG_PUBKEY)
+        .endpoints(vec![latest_url.parse().unwrap()])
+        .unwrap()
+        .build()
+        .unwrap()
+        .check()
+        .await
+        .expect("check update")
+        .expect("update available");
+    runtime
+        .lock()
+        .await
+        .record_available(update, &github_endpoints);
+    let err = install_update_with_hooks(
+        &runtime,
+        &data_dir,
+        false,
+        |_, _| panic!("apply_install must not run with wrong pubkey"),
+        || panic!("restart must not run with wrong pubkey"),
+    )
+    .await
+    .expect_err("wrong public key must fail signature verification");
+    assert!(
+        err.to_ascii_lowercase().contains("signature")
+            || err.to_ascii_lowercase().contains("key")
+            || err.to_ascii_lowercase().contains("download"),
+        "{err}"
+    );
+
+    // Case 4: Malformed latest.json and unreachable endpoint return honest errors.
+    *server_state.latest_json.lock().unwrap() = "{not valid json".to_string();
+    let malformed_err = app
+        .updater_builder()
+        .pubkey(TEST_UPDATER_PUBKEY)
+        .endpoints(vec![latest_url.parse().unwrap()])
+        .unwrap()
+        .build()
+        .unwrap()
+        .check()
+        .await
+        .err()
+        .expect("malformed manifest must error");
+    assert!(!malformed_err.to_string().is_empty());
+
+    let unreachable_err = app
+        .updater_builder()
+        .pubkey(TEST_UPDATER_PUBKEY)
+        .endpoints(vec!["http://127.0.0.1:1/latest.json".parse().unwrap()])
+        .unwrap()
+        .build()
+        .unwrap()
+        .check()
+        .await
+        .err()
+        .expect("unreachable endpoint must error");
+    assert!(!unreachable_err.to_string().is_empty());
+
+    // Case 5: Matching or older version returns Ok(None) -> UpToDate.
+    *server_state.latest_json.lock().unwrap() =
+        make_manifest(env!("CARGO_PKG_VERSION"), TEST_UPDATER_SIGNATURE);
+    let same_ver = app
+        .updater_builder()
+        .pubkey(TEST_UPDATER_PUBKEY)
+        .endpoints(vec![latest_url.parse().unwrap()])
+        .unwrap()
+        .build()
+        .unwrap()
+        .check()
+        .await
+        .expect("check same version");
+    assert!(same_ver.is_none());
+    let up_to_date = runtime.lock().await.record_up_to_date();
+    assert_eq!(up_to_date.state, DesktopUpdaterState::UpToDate);
+
+    // Restore 99.0.0 manifest for active-work cases.
+    *server_state.latest_json.lock().unwrap() = make_manifest("99.0.0", TEST_UPDATER_SIGNATURE);
+
+    // Case 6a: Idle NeedsYou mission with no active/waiting runs and no unsettled turns does NOT block.
+    let project_path = temp.path().join("project");
+    fs::create_dir_all(&project_path).unwrap();
+    let project_path_str = project_path.to_string_lossy().into_owned();
+    let project_paths = spark_storage::ProjectRegistry::new(&data_dir)
+        .ensure_project_paths(&project_path_str)
+        .expect("register project");
+    spark_storage::workspace_records::RecordRepository::missions(
+        &data_dir,
+        &project_paths.project_id,
+    )
+    .write(
+        "mission-needs-you",
+        &serde_json::json!({
+            "mission_id": "mission-needs-you",
+            "title": "Waiting on user",
+            "status": "needs_you"
+        }),
+    )
+    .expect("write idle needs_you mission");
+    assert_eq!(
+        read_active_work(&data_dir).unwrap(),
+        ActiveWorkSummary::default()
+    );
+
+    let insert_run = |run_id: &str, status: &str| {
+        let project_id = project_paths.project_id.clone();
+        let project_path_str = project_path_str.clone();
+        let run_id = run_id.to_string();
+        let status = status.to_string();
+        db.write_run::<_, spark_storage::StorageError>(|tx| {
+            tx.insert_run(&spark_storage::StoredRunRow {
+                run_id: run_id.clone(),
+                project_id,
+                project_path: project_path_str.clone(),
+                working_directory: project_path_str,
+                owner_conversation_id: None,
+                title: Some("Test run".to_string()),
+                status,
+                parent_run_id: None,
+                parent_node_id: None,
+                root_run_id: run_id,
+                child_invocation_index: None,
+                sort_key: "2026-12-13T12:00:00Z".to_string(),
+                revision: 1,
+                record_json: serde_json::json!({}),
+                subtree_usage_json: None,
+            })?;
+            Ok(())
+        })
+        .expect("insert run");
+    };
+
+    // Case 6b: Waiting run (human gate) blocks pre-download without fetching payload.
+    insert_run("run-waiting-1", "waiting");
+    assert_eq!(
+        read_active_work(&data_dir).unwrap(),
+        ActiveWorkSummary {
+            active_runs: 1,
+            active_sessions: 0,
+        }
+    );
+    let hits_before = server_state.payload_hits.load(Ordering::SeqCst);
+    let update = app
+        .updater_builder()
+        .pubkey(TEST_UPDATER_PUBKEY)
+        .endpoints(vec![latest_url.parse().unwrap()])
+        .unwrap()
+        .build()
+        .unwrap()
+        .check()
+        .await
+        .unwrap()
+        .unwrap();
+    runtime
+        .lock()
+        .await
+        .record_available(update, &github_endpoints);
+    let outcome = install_update_with_hooks(
+        &runtime,
+        &data_dir,
+        false,
+        |_, _| panic!("pre-download gate must prevent install"),
+        || panic!("pre-download gate must prevent restart"),
+    )
+    .await
+    .expect("blocked outcome");
+    assert_eq!(
+        outcome,
+        InstallUpdateOutcome::BlockedByActiveWork {
+            active_work: ActiveWorkSummary {
+                active_runs: 1,
+                active_sessions: 0,
+            }
+        }
+    );
+    assert_eq!(
+        server_state.payload_hits.load(Ordering::SeqCst),
+        hits_before,
+        "pre-download gate must not download payload"
+    );
+
+    // Case 6c: force_with_active_work = true proceeds past the gate.
+    let forced_install = Arc::new(AtomicBool::new(false));
+    let forced_restart = Arc::new(AtomicBool::new(false));
+    let outcome = install_update_with_hooks(
+        &runtime,
+        &data_dir,
+        true,
+        {
+            let forced_install = forced_install.clone();
+            move |_, bytes| {
+                assert_eq!(bytes, TEST_UPDATER_PAYLOAD);
+                forced_install.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+        },
+        {
+            let forced_restart = forced_restart.clone();
+            move || forced_restart.store(true, Ordering::SeqCst)
+        },
+    )
+    .await
+    .expect("forced install succeeds");
+    assert_eq!(outcome, InstallUpdateOutcome::Restarting);
+    assert!(forced_install.load(Ordering::SeqCst));
+    assert!(forced_restart.load(Ordering::SeqCst));
+
+    // Clear waiting run to completed and verify unsettled conversation blocks.
+    db.write_run::<_, spark_storage::StorageError>(|tx| {
+        tx.write_run_record(&spark_storage::StoredRunRow {
+            run_id: "run-waiting-1".to_string(),
+            project_id: project_paths.project_id.clone(),
+            project_path: project_path_str.clone(),
+            working_directory: project_path_str.clone(),
+            owner_conversation_id: None,
+            title: Some("Test run".to_string()),
+            status: "completed".to_string(),
+            parent_run_id: None,
+            parent_node_id: None,
+            root_run_id: "run-waiting-1".to_string(),
+            child_invocation_index: None,
+            sort_key: "2026-12-13T12:00:00Z".to_string(),
+            revision: 2,
+            record_json: serde_json::json!({}),
+            subtree_usage_json: None,
+        })?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        read_active_work(&data_dir).unwrap(),
+        ActiveWorkSummary::default()
+    );
+
+    // Case 6d: Unsettled conversation blocks pre-download.
+    let store = spark_storage::ConversationStore::open(&data_dir).expect("open store");
+    let conversations = spark_storage::ConversationRepository::new(store);
+    conversations
+        .accept_message(
+            "conv-unsettled-1",
+            &project_path_str,
+            spark_storage::conversation::MessageInput {
+                admission: spark_storage::conversation::Admission::Start,
+                user_turn_id: "turn-user-1".to_string(),
+                content: "Hello".to_string(),
+                attachments: None,
+                client_request_sha256: None,
+                expected_settings_revision: 0,
+                settings: spark_storage::conversation::ConversationMetadataPatch::default(),
+                held: false,
+                assistant_turn_id: "turn-assistant-1".to_string(),
+                execution_settings: serde_json::json!({}),
+            },
+        )
+        .expect("accept message");
+    assert_eq!(
+        read_active_work(&data_dir).unwrap(),
+        ActiveWorkSummary {
+            active_runs: 0,
+            active_sessions: 1,
+        }
+    );
+    let update = app
+        .updater_builder()
+        .pubkey(TEST_UPDATER_PUBKEY)
+        .endpoints(vec![latest_url.parse().unwrap()])
+        .unwrap()
+        .build()
+        .unwrap()
+        .check()
+        .await
+        .unwrap()
+        .unwrap();
+    runtime
+        .lock()
+        .await
+        .record_available(update, &github_endpoints);
+    let outcome = install_update_with_hooks(
+        &runtime,
+        &data_dir,
+        false,
+        |_, _| panic!("unsettled session must block install"),
+        || panic!("unsettled session must block restart"),
+    )
+    .await
+    .expect("blocked by active session");
+    assert_eq!(
+        outcome,
+        InstallUpdateOutcome::BlockedByActiveWork {
+            active_work: ActiveWorkSummary {
+                active_runs: 0,
+                active_sessions: 1,
+            }
+        }
+    );
+
+    // Settle the conversation so active work returns to 0, then test Case 6e:
+    // a run starts DURING the payload download -> triggers post-download re-check.
+    conversations
+        .settle_execution(
+            "conv-unsettled-1",
+            &project_path_str,
+            "turn-assistant-1",
+            spark_storage::conversation::ExecutionOutcome::Returned {
+                final_text: Some("Done".to_string()),
+                token_usage: None,
+                token_usage_breakdown: None,
+                app_thread_id: None,
+                app_turn_id: None,
+                thread_resume_failure: None,
+                continued_question: None,
+            },
+            &std::collections::BTreeMap::new(),
+        )
+        .expect("settle execution");
+    assert_eq!(
+        read_active_work(&data_dir).unwrap(),
+        ActiveWorkSummary::default()
+    );
+
+    let db_for_hook = db.clone();
+    let project_id_for_hook = project_paths.project_id.clone();
+    let project_path_for_hook = project_path_str.clone();
+    let inserted_mid_download = Arc::new(AtomicBool::new(false));
+    *server_state.on_payload_request.lock().unwrap() = Some(Box::new({
+        let inserted = inserted_mid_download.clone();
+        move || {
+            if !inserted.swap(true, Ordering::SeqCst) {
+                db_for_hook
+                    .write_run::<_, spark_storage::StorageError>(|tx| {
+                        tx.insert_run(&spark_storage::StoredRunRow {
+                            run_id: "run-mid-download".to_string(),
+                            project_id: project_id_for_hook.clone(),
+                            project_path: project_path_for_hook.clone(),
+                            working_directory: project_path_for_hook.clone(),
+                            owner_conversation_id: None,
+                            title: Some("Mid-download run".to_string()),
+                            status: "running".to_string(),
+                            parent_run_id: None,
+                            parent_node_id: None,
+                            root_run_id: "run-mid-download".to_string(),
+                            child_invocation_index: None,
+                            sort_key: "2026-12-13T12:01:00Z".to_string(),
+                            revision: 1,
+                            record_json: serde_json::json!({}),
+                            subtree_usage_json: None,
+                        })?;
+                        Ok(())
+                    })
+                    .expect("insert mid-download run");
+            }
+        }
+    }));
+
+    let outcome = install_update_with_hooks(
+        &runtime,
+        &data_dir,
+        false,
+        |_, _| panic!("post-download active-work check must block install"),
+        || panic!("post-download active-work check must block restart"),
+    )
+    .await
+    .expect("blocked post-download");
+    assert_eq!(
+        outcome,
+        InstallUpdateOutcome::BlockedByActiveWork {
+            active_work: ActiveWorkSummary {
+                active_runs: 1,
+                active_sessions: 0,
+            }
+        }
+    );
+    assert!(inserted_mid_download.load(Ordering::SeqCst));
+
+    // Confirm the update was re-cached after post-download block so forcing succeeds without re-checking.
+    *server_state.on_payload_request.lock().unwrap() = None;
+    let outcome = install_update_with_hooks(
+        &runtime,
+        &data_dir,
+        true,
+        |_, bytes| {
+            assert_eq!(bytes, TEST_UPDATER_PAYLOAD);
+            Ok(())
+        },
+        || {},
+    )
+    .await
+    .expect("re-cached update installs when forced");
+    assert_eq!(outcome, InstallUpdateOutcome::Restarting);
+
+    server_task.abort();
+}
+
+trait UpdaterStateTestExt {
+    fn state_pub_date_for_test(&self) -> Option<String>;
+}
+
+impl UpdaterStateTestExt for spark_desktop::updater::DesktopUpdaterState {
+    fn state_pub_date_for_test(&self) -> Option<String> {
+        match self {
+            spark_desktop::updater::DesktopUpdaterState::Available { pub_date, .. } => {
+                pub_date.clone()
+            }
+            _ => None,
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires SPARK_TEST_UPDATER_ARTIFACT, SPARK_TEST_UPDATER_SIG, and SPARK_TEST_UPDATER_PUBKEY"]
+async fn updater_e2e_verifies_real_packaged_artifact_and_rejects_tampered_copy() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use axum::extract::State as AxumState;
+    use axum::http::StatusCode;
+    use axum::routing::get;
+    use axum::Router;
+    use spark_desktop::updater::{install_update_with_hooks, InstallUpdateOutcome, UpdaterRuntime};
+    use tauri_plugin_updater::UpdaterExt;
+
+    let artifact_path =
+        std::env::var("SPARK_TEST_UPDATER_ARTIFACT").expect("SPARK_TEST_UPDATER_ARTIFACT");
+    let sig_path = std::env::var("SPARK_TEST_UPDATER_SIG").expect("SPARK_TEST_UPDATER_SIG");
+    let pubkey_path =
+        std::env::var("SPARK_TEST_UPDATER_PUBKEY").expect("SPARK_TEST_UPDATER_PUBKEY");
+
+    let artifact_bytes = fs::read(&artifact_path).expect("read artifact");
+    let sig_text = fs::read_to_string(&sig_path)
+        .expect("read sig")
+        .trim()
+        .to_string();
+    let pubkey_text = fs::read_to_string(&pubkey_path)
+        .expect("read pubkey")
+        .trim()
+        .to_string();
+
+    #[derive(Clone)]
+    struct ArtifactFeed {
+        latest_json: String,
+        payload: Arc<std::sync::Mutex<Vec<u8>>>,
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let addr = listener.local_addr().expect("addr");
+    let latest_url = format!("http://{addr}/latest.json");
+    let payload_url = format!("http://{addr}/artifact.tar.gz");
+    let target_key = tauri_plugin_updater::target()
+        .expect("current updater target")
+        .to_string();
+
+    let latest_json = serde_json::json!({
+        "version": "99.0.0",
+        "notes": "Real packaged artifact verification",
+        "pub_date": "2026-12-13T12:00:00Z",
+        "platforms": {
+            target_key: {
+                "signature": sig_text,
+                "url": payload_url,
+            }
+        }
+    })
+    .to_string();
+
+    let feed = ArtifactFeed {
+        latest_json,
+        payload: Arc::new(std::sync::Mutex::new(artifact_bytes.clone())),
+    };
+    let router = Router::new()
+        .route(
+            "/latest.json",
+            get(|AxumState(state): AxumState<ArtifactFeed>| async move {
+                (StatusCode::OK, state.latest_json)
+            }),
+        )
+        .route(
+            "/artifact.tar.gz",
+            get(|AxumState(state): AxumState<ArtifactFeed>| async move {
+                (StatusCode::OK, state.payload.lock().unwrap().clone())
+            }),
+        )
+        .with_state(feed.clone());
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.config_mut().plugins.0.insert(
+        "updater".to_string(),
+        serde_json::json!({
+            "pubkey": pubkey_text,
+            "endpoints": [latest_url.clone()]
+        }),
+    );
+    let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .build(context)
+        .expect("build mock app");
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let data_dir = temp.path().join("spark-home");
+    fs::create_dir_all(&data_dir).unwrap();
+    let _ = spark_storage::StateDatabase::open_shared(&data_dir).unwrap();
+
+    // 1. Valid real artifact passes signature verification.
+    let update = app
+        .updater_builder()
+        .pubkey(&pubkey_text)
+        .endpoints(vec![latest_url.parse().unwrap()])
+        .unwrap()
+        .build()
+        .unwrap()
+        .check()
+        .await
+        .expect("check real artifact")
+        .expect("update available");
+    let runtime = tokio::sync::Mutex::new(UpdaterRuntime::configured(env!("CARGO_PKG_VERSION")));
+    runtime.lock().await.record_available(update, &[]);
+    let saw_exact_bytes = Arc::new(AtomicBool::new(false));
+    let outcome = install_update_with_hooks(
+        &runtime,
+        &data_dir,
+        false,
+        {
+            let saw_exact_bytes = saw_exact_bytes.clone();
+            let expected = artifact_bytes.clone();
+            move |_, bytes| {
+                assert_eq!(bytes.len(), expected.len());
+                assert_eq!(bytes, expected);
+                saw_exact_bytes.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+        },
+        || {},
+    )
+    .await
+    .expect("real signed artifact must verify");
+    assert_eq!(outcome, InstallUpdateOutcome::Restarting);
+    assert!(saw_exact_bytes.load(Ordering::SeqCst));
+
+    // 2. Tampered copy fails signature verification before apply_install.
+    let mut tampered = artifact_bytes;
+    tampered[0] ^= 0xff;
+    *feed.payload.lock().unwrap() = tampered;
+    let update = app
+        .updater_builder()
+        .pubkey(&pubkey_text)
+        .endpoints(vec![latest_url.parse().unwrap()])
+        .unwrap()
+        .build()
+        .unwrap()
+        .check()
+        .await
+        .expect("check tampered artifact")
+        .expect("update available");
+    runtime.lock().await.record_available(update, &[]);
+    install_update_with_hooks(
+        &runtime,
+        &data_dir,
+        false,
+        |_, _| panic!("tampered real artifact must not install"),
+        || panic!("tampered real artifact must not restart"),
+    )
+    .await
+    .expect_err("tampered real artifact must fail signature verification");
+
+    server_task.abort();
 }
